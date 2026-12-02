@@ -1,31 +1,17 @@
-//! The constructors a `this(...)` delegation can name: its class's primary and secondary constructors.
+//! The constructors a `this(...)` delegation can name: its class's primary and secondary constructors,
+//! the delegating one included, as kotlinc lists them.
 
 use super::*;
-
-/// What a `this(...)` delegation's candidate list is built for.
-#[derive(Clone, Copy)]
-pub(super) struct ThisCandidatePolicy {
-    /// Whether a candidate may be reached with an omitted default parameter.
-    pub(super) supports_default_abi: bool,
-    /// Whether the delegating constructor is listed, as when a failure is reported against every
-    /// constructor `this(...)` could name.
-    pub(super) include_self: bool,
-}
 
 impl Checker<'_> {
     pub(super) fn this_ctor_delegation_candidates(
         &self,
         scope: &CheckerScope<'_>,
         class: &ClassDecl,
-        secondary: usize,
         primary_params: &[Ty],
         secondary_params: &[Vec<Ty>],
-        policy: ThisCandidatePolicy,
+        supports_default_abi: bool,
     ) -> Vec<CtorDelegationCandidate> {
-        let ThisCandidatePolicy {
-            supports_default_abi,
-            include_self,
-        } = policy;
         let mut candidates = Vec::new();
         let context_count = class
             .context_params
@@ -78,9 +64,6 @@ impl Checker<'_> {
             });
         }
         for (index, constructor) in class.secondary_ctors.iter().enumerate() {
-            if index == secondary && !include_self {
-                continue;
-            }
             let params = &secondary_params[index];
             let secondary_context_count = class
                 .context_params

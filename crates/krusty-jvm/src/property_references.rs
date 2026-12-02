@@ -10,7 +10,7 @@ pub(crate) use inline_getters::SplicedGetters;
 pub(crate) use delegated_arrays::DelegatedPropertyArrays;
 
 pub(crate) use realization::{
-    PropertyAccessorRole, PropertyFieldAccess, PropertyReferenceRealization,
+    ObjectStaticAccessors, PropertyAccessorRole, PropertyFieldAccess, PropertyReferenceRealization,
     PropertyReferenceRealizations, ProtectedReferenceBridgeMethod,
 };
 
@@ -211,6 +211,7 @@ pub(super) fn realize(
                     ModulePropertySite {
                         caller: reference_owner,
                         dispatch: None,
+                        object_static: object_static_accessors(ir, target),
                     },
                 )?
             }
@@ -254,6 +255,7 @@ pub(super) fn realize(
                                 .and_then(|property| property.owner),
                         )
                         .map_err(|()| PropertyReferenceRealizationTarget::Module(property))?,
+                        object_static: object_static_accessors(ir, property),
                     },
                 )?;
                 realization.module_suffix_getter &= !written_getter;
@@ -659,6 +661,7 @@ fn classifier_property(
             getter_bridge_owner: None,
             setter_bridge_owner: None,
             reflection_getter: None,
+            object_static: Default::default(),
             protected_bridge: None,
             protected_getter_bridge: None,
             protected_setter_bridge: None,
@@ -856,6 +859,7 @@ fn external_property(
             getter_bridge_owner: None,
             setter_bridge_owner: None,
             reflection_getter: None,
+            object_static: Default::default(),
             protected_bridge: None,
             protected_getter_bridge: None,
             protected_setter_bridge: None,
@@ -922,12 +926,24 @@ fn callable_descriptor(callable: &krusty::backend::BackendCallableFact) -> Strin
 }
 
 /// Where a source property reference sits, beyond the declaration it selected.
+fn object_static_accessors(ir: &IrFile, target: PropertyId) -> ObjectStaticAccessors {
+    let side = |side| {
+        super::ir_emit::jvm_static_members::module_singleton_static_accessor(ir, target, side)
+    };
+    ObjectStaticAccessors {
+        getter: side(super::ir_emit::PropertyAccessorSide::Getter),
+        setter: side(super::ir_emit::PropertyAccessorSide::Setter),
+    }
+}
+
 struct ModulePropertySite {
     /// Lexical class containing the reference. A protected member uses it as the bridge owner.
     caller: Option<TypeName>,
     /// Instance member written on a classifier (`A::parent` while `parent` is declared on a
     /// supertype). `None` for a delegated metadata reference, which names the declaration.
     dispatch: Option<ReferencedMemberDispatch>,
+    /// The named object whose static accessors the reference calls, per side.
+    object_static: ObjectStaticAccessors,
 }
 
 /// The classifier an instance property reference was written on, and whether calls through it
@@ -1104,12 +1120,16 @@ fn module_property(
         parameters.extend(value);
         parameters
     };
+    let object_static = site.object_static;
     let getter_descriptor = if access_bridge {
         Some(krusty::jvm::names::method_descriptor(
             &[Ty::obj_name(owner)],
             property.ty,
         ))
-    } else if property.extension_receiver.is_some() || !contexts.is_empty() {
+    } else if property.extension_receiver.is_some()
+        || !contexts.is_empty()
+        || object_static.getter.is_some()
+    {
         Some(krusty::jvm::names::method_descriptor(
             &accessor_parameters(None),
             property.ty,
@@ -1142,7 +1162,11 @@ fn module_property(
             &[Ty::obj_name(owner), property.ty],
             Ty::Unit,
         ))
-    } else if reference_mutable && (property.extension_receiver.is_some() || !contexts.is_empty()) {
+    } else if reference_mutable
+        && (property.extension_receiver.is_some()
+            || !contexts.is_empty()
+            || object_static.setter.is_some())
+    {
         Some(krusty::jvm::names::method_descriptor(
             &accessor_parameters(Some(property.ty)),
             Ty::Unit,
@@ -1211,6 +1235,7 @@ fn module_property(
             getter_bridge_owner: None,
             setter_bridge_owner: None,
             reflection_getter,
+            object_static,
             protected_bridge,
             protected_getter_bridge: None,
             protected_setter_bridge: None,

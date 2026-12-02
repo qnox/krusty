@@ -209,7 +209,7 @@ pub fn native_analysis_with_plugins(
     module_name: &str,
     diags: &mut krusty::diag::DiagSink,
 ) -> Option<(krusty::frontend::StreamingSourceSetAnalysis, Vec<String>)> {
-    common::native_backend::analyze_natively(sources, libraries, true, module_name, diags)
+    common::native_backend::analyze_natively(sources, libraries, true, None, module_name, diags)
 }
 
 /// A positive front-end coverage test upgraded to true e2e: the source must be checker-clean, the

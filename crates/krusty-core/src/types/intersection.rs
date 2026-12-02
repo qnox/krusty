@@ -297,13 +297,7 @@ fn approximate_functions(
         .iter()
         .map(|signature| signature.ret)
         .collect::<Vec<_>>();
-    Some(Ty::fun_with_shape(
-        params,
-        covariant_join(&returns, variance_at)?,
-        first.context_count,
-        first.has_receiver,
-        first.suspend,
-    ))
+    Some(first.with_components(params, covariant_join(&returns, variance_at)?))
 }
 
 fn covariant_join(

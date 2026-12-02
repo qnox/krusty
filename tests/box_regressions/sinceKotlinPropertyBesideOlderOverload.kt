@@ -1,3 +1,4 @@
+// API_VERSION: 2.4
 // MODULE: lib
 // FILE: lib.kt
 package probe

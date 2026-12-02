@@ -390,6 +390,7 @@ impl Emitter<'_> {
         // A callable's own scope is its body. A value-returning lambda keeps those locals
         // open through the return, the same way a statement-position callable scope does.
         let mut anchored = false;
+        let mut lambda_returned = false;
         if !anchored_lambda_result && !self.ir.callable_scopes.contains(&block) {
             self.adapt_pending_copied_result_before_lambda_close(stmts, value, code);
             self.close_external_inline_frame(block, code);
@@ -400,6 +401,7 @@ impl Emitter<'_> {
             if self.transformer_owns_method() && self.opens_same_module_function_frame(block) {
                 self.return_from_copied_function(value, code);
             }
+            lambda_returned = self.return_from_spliced_lambda(stmts, code);
             self.close_scope_locals(code, false);
             if function_bracket {
                 // The caller's stack is back before the caller's line resumes
@@ -447,8 +449,9 @@ impl Emitter<'_> {
                 .filter(|pending| pending.defers_frame_close())
             {
                 pending.closes_spliced_frame = true;
+                pending.lambda_returned = lambda_returned;
             } else {
-                self.close_spliced_lambda_frame(block, false, code);
+                self.close_spliced_lambda_frame_with(block, false, true, lambda_returned, code);
             }
         }
         if let Some((invocation, ret)) = deferred_invocation_result {
@@ -472,6 +475,18 @@ impl Emitter<'_> {
         // ordinary after-frame path.
         let adapts_before_lambda_close = self.active_safe_call_selector_contains(block)
             && self.trailing_value_opens_spliced_lambda_frame(value);
+        // The copied body returns a suspension point's erased result as its declaration does:
+        // kotlinc's template coerces it to the declaration's erased result, and the caller
+        // narrows it to the call site's type once the frame has returned.
+        if self.ir.is_inline_result_boundary(block)
+            && self.erases_copied_frame_result(block)
+            && self.erased_suspension_point(value).is_some()
+        {
+            return Some(CopiedFrameResult::Suspension {
+                value,
+                ty: self.value_ty(value),
+            });
+        }
         let tail = self.copied_frame_tail(block, value)?;
         let expression = tail.expression();
         match *self.ir.expr(expression) {
@@ -827,6 +842,10 @@ impl Emitter<'_> {
                 self.emit_value(value, code);
                 result
             }
+            CopiedFrameResult::Suspension { value, .. } => {
+                self.emit_erased_suspension(value, code);
+                result
+            }
             CopiedFrameResult::Coercion {
                 expression,
                 arg,
@@ -892,6 +911,11 @@ impl Emitter<'_> {
                     code.forget_line();
                     code.mark_line(caller_line);
                     self.narrow_invocation_result(ret, code);
+                }
+            }
+            CopiedFrameResult::Suspension { ty, .. } => {
+                if !code.is_dead() {
+                    self.coerce_erased_suspension_result(ty, code);
                 }
             }
             CopiedFrameResult::Coercion {
@@ -1023,11 +1047,16 @@ impl Emitter<'_> {
         // inlined lambda's invocation is a call of the callee's own, whose line its frame's close
         // already restored, so the return stays on it.
         let mut returned = value;
+        // A `suspendCoroutineUninterceptedOrReturn` block is an inline call of its own, which
+        // ends on its own last line.
         while let Some(IrExpr::Block {
             stmts,
             value: Some(inner),
         }) = returned
-            .filter(|&expression| !self.closes_copied_function_frame(expression))
+            .filter(|&expression| {
+                !self.closes_copied_function_frame(expression)
+                    && !self.ir.is_unintercepted_suspension(expression)
+            })
             .map(|expression| self.ir.expr(expression))
         {
             if self.opens_spliced_lambda_frame(stmts) {
@@ -1539,17 +1568,35 @@ impl Emitter<'_> {
     /// at the invocation the lambda replaced. The local-end label sits on the `nop`, and the next
     /// debug point (the inline-function frame's end, or the consumer) keeps it.
     fn close_spliced_lambda_frame(&mut self, block: u32, brace: bool, code: &mut CodeBuilder) {
-        self.close_spliced_lambda_frame_with(block, brace, true, code);
+        self.close_spliced_lambda_frame_with(block, brace, true, false, code);
+    }
+
+    /// kotlinc's inliner replaces the return of a lambda it inlines with `nop; goto end`
+    /// (`MethodInliner.processReturns`), and the lambda's own locals (its parameters and frame
+    /// marker) end at that `end`. Written here, before the frame's locals close, in a method the
+    /// transformer takes; whether it was.
+    fn return_from_spliced_lambda(&mut self, stmts: &[u32], code: &mut CodeBuilder) -> bool {
+        if code.is_dead()
+            || !self.transformer_owns_method()
+            || !self.opens_spliced_lambda_frame(stmts)
+        {
+            return false;
+        }
+        code.nop();
+        jump_to_next(code);
+        true
     }
 
     /// [`Self::close_spliced_lambda_frame`], where `marks_line` is false when the coercion of the
     /// frame's result already wrote the call's line back (see `restored_call_line`): the closing
-    /// mark would repeat that entry.
+    /// mark would repeat that entry. `returned` when [`Self::return_from_spliced_lambda`] already
+    /// wrote the lambda's return.
     fn close_spliced_lambda_frame_with(
         &mut self,
         block: u32,
         brace: bool,
         marks_line: bool,
+        returned: bool,
         code: &mut CodeBuilder,
     ) {
         let IrExpr::Block { stmts, .. } = self.ir.expr(block) else {
@@ -1575,11 +1622,14 @@ impl Emitter<'_> {
                 self.mark_expression_line(block, line, code);
             }
         } else if self.transformer_owns_method() {
-            // kotlinc's inliner replaces the lambda's return with a jump past its body
+            // kotlinc's inliner replaces the lambda's return with `nop; goto end`
             // (`MethodInliner.processReturns`), where the line in effect resumes. The jump ends the
             // coroutine transformer's search for the line after a suspension in the body
-            // (`nextDefinitelyHitLineNumber`); the optimizer then removes it.
-            jump_to_next(code);
+            // (`nextDefinitelyHitLineNumber`); the optimizer then removes both.
+            if !returned {
+                code.nop();
+                jump_to_next(code);
+            }
             self.mark_frame_resumption_line(block, marks_line, code);
             // An external declaration whose body is this call returns its result right away: the
             // inliner replaces that return the same way, keeping the `nop` on the resumed line.
@@ -1979,6 +2029,7 @@ impl Emitter<'_> {
                 pending.block,
                 false,
                 !pending.restored_call_line,
+                pending.lambda_returned,
                 code,
             );
             if reset {
@@ -2159,6 +2210,11 @@ fn inline_stack_coercion_owner(
 /// empty value wrappers.
 fn spliced_lambda_result_owner(ir: &krusty::ir::IrFile, mut expression: u32) -> Option<u32> {
     loop {
+        // A `suspendCoroutineUninterceptedOrReturn` block's result is the primitive's, which its
+        // body returns after the lambda's frame closes and the suspension is probed.
+        if ir.is_unintercepted_suspension(expression) {
+            return None;
+        }
         let IrExpr::Block { stmts, value } = ir.expr(expression) else {
             return None;
         };
@@ -2380,6 +2436,12 @@ enum CopiedFrameResult {
         ret: Ty,
         adapts_before_lambda_close: bool,
     },
+    /// A value that is a suspension point the transformer takes, whose erased result the copied
+    /// body returns, narrowed to the value's type `ty` once the frame has returned.
+    Suspension {
+        value: u32,
+        ty: Ty,
+    },
     /// A nested provider plan still owns the adaptation; the copied frame only delays it until
     /// its own locals have ended.
     ProviderInvocation {
@@ -2488,6 +2550,8 @@ pub(super) struct PendingInlineStackCoercion {
     saved: Option<i32>,
     reserved: Option<Vec<TempSlot>>,
     closes_spliced_frame: bool,
+    /// The block already wrote its lambda's return (`return_from_spliced_lambda`).
+    lambda_returned: bool,
     /// The coercion wrote the call's line back ahead of its cast, which is the entry the frame's
     /// closing mark would otherwise add.
     restored_call_line: bool,
@@ -2505,6 +2569,7 @@ impl PendingInlineStackCoercion {
             saved: None,
             reserved: None,
             closes_spliced_frame: false,
+            lambda_returned: false,
             restored_call_line: false,
         }
     }
