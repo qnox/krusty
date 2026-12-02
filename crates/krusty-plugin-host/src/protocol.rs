@@ -256,13 +256,16 @@ fn put_callable(payload: &mut Vec<u8>, identity: &CallableIdentity) {
         CallableKind::Function { .. } => payload.push(0),
         CallableKind::Property { .. } => payload.push(1),
         CallableKind::Constructor => payload.push(2),
+        CallableKind::PropertySetter { .. } => payload.push(3),
     }
     put_str(payload, &identity.package);
     put_list(payload, &identity.classes, |payload, class| {
         put_str(payload, class)
     });
     match &identity.kind {
-        CallableKind::Function { name } | CallableKind::Property { name } => put_str(payload, name),
+        CallableKind::Function { name }
+        | CallableKind::Property { name }
+        | CallableKind::PropertySetter { name } => put_str(payload, name),
         CallableKind::Constructor => {}
     }
     payload.extend_from_slice(&identity.type_parameters.to_be_bytes());
@@ -332,6 +335,9 @@ fn read_callable(payload: &mut Payload) -> io::Result<CallableIdentity> {
             name: payload.string()?,
         },
         2 => CallableKind::Constructor,
+        3 => CallableKind::PropertySetter {
+            name: payload.string()?,
+        },
         tag => return Err(malformed(format!("unknown callable kind {tag}"))),
     };
     Ok(CallableIdentity {
