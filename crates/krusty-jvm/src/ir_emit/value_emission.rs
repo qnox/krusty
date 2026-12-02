@@ -1601,6 +1601,10 @@ impl super::Emitter<'_> {
                 );
             }
             IrExpr::UnitInstance => {
+                if self.has_retained_mapped_inline_unit_line(e) {
+                    self.mark_expression_start(e, code);
+                    code.nop();
+                }
                 let f = self.cw.fieldref("kotlin/Unit", "INSTANCE", "Lkotlin/Unit;");
                 code.getstatic(f, 1);
             }

@@ -333,6 +333,21 @@ impl CodeBuilder {
         })
     }
 
+    /// Whether the code ends on a `Unit` load that is popped again right behind a line's `nop`
+    /// anchor: an inlined expansion's closing `nop` and its discarded result. The pair is dropped
+    /// when the method is finished, which leaves the `nop` as the line's only instruction.
+    pub fn ends_on_discarded_unit_after_anchor_nop(&self) -> bool {
+        const GETSTATIC: u8 = 0xb2;
+        const POP: u8 = 0x57;
+        let len = self.bytes.len();
+        len >= 5
+            && self.bytes[len - 1] == POP
+            && self.bytes[len - 4] == GETSTATIC
+            && self.line_marks.last().is_some_and(|&(pc, _)| {
+                usize::from(pc) + 5 == len && self.bytes[usize::from(pc)] == 0x00
+            })
+    }
+
     /// The recorded `LineNumberTable` marks (empty for a body emitted without line info).
     pub fn line_marks(&self) -> &[(u16, u16)] {
         &self.line_marks
