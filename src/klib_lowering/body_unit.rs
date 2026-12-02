@@ -1270,6 +1270,26 @@ impl<'s> CallLinker for Linker<'_, 's> {
         self.sources.callees.continuation_intrinsic(&identity)
     }
 
+    fn unintercepted_suspension(
+        &self,
+        signature: &KlibDeclarationSignature,
+    ) -> Result<Option<super::body_lowering::UninterceptedSuspensionCall>, KlibBodyDeclineReason>
+    {
+        let identity = match self
+            .sources
+            .bodies
+            .linked_origin(&self.active_module, signature)
+        {
+            KlibCalleeOrigin::Exact(identity) => identity,
+            // An intrinsic is a positive fact about one exact declaration; the call's own
+            // linking reports the canonical producer-origin ambiguity.
+            KlibCalleeOrigin::Missing | KlibCalleeOrigin::Ambiguous => return Ok(None),
+        };
+        self.sources
+            .callees
+            .unintercepted_suspension(&identity, self.sources.bodies)
+    }
+
     fn sam_declaration(
         &self,
         classifier: &KlibPublicIdSignature,
@@ -2393,7 +2413,7 @@ impl<'s> Linker<'_, 's> {
                     .get(identity)
                     .ok_or(KlibBodyDeclineReason::NoBody)?
             }
-            None => self.declare_callee(ir, identity, Some(selected), arena, declaration)?,
+            None => self.declare(ir, identity, Some(selected), arena, declaration)?,
         };
         let declared = &ir.functions[function as usize];
         let (Some(receiver), params) = (
