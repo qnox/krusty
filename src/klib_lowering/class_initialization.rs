@@ -779,18 +779,21 @@ fn initialization_callees(
         .as_ref()
         .filter(|superclass| superclass.materialized)
         .map(|superclass| superclass.constructor.clone());
-    plan.header
-        .arena
-        .emitted_callable_symbols_from(roots, super::EMITTED_CALL_FORMS)
-        .into_iter()
-        // The class's dispatched members are always emitted with it, as dispatch reaches them,
-        // and so are the accessors of the storage it owns.
-        .chain(
-            plan.dispatched
-                .iter()
-                .chain(&plan.storage_accessors)
-                .map(|function| &function.base.symbol),
-        )
+    // What the initializers reach, with each local class they construct or read, as the body of
+    // a function is walked.
+    let reached = bodies.emitted_roots_callables(
+        &plan.header.contract.module,
+        plan.header.arena,
+        roots,
+        super::EMITTED_CALL_FORMS,
+    );
+    // The class's dispatched members are always emitted with it, as dispatch reaches them, and
+    // so are the accessors of the storage it owns.
+    let owned = plan
+        .dispatched
+        .iter()
+        .chain(&plan.storage_accessors)
+        .map(|function| &function.base.symbol)
         .filter_map(|symbol| match &symbol.signature {
             KlibIrSignature::Public(signature) => {
                 Some(KlibDeclarationSignature::Public(signature.clone()))
@@ -805,7 +808,10 @@ fn initialization_callees(
                 KlibCalleeOrigin::Exact(identity) => Some(identity),
                 KlibCalleeOrigin::Missing | KlibCalleeOrigin::Ambiguous => None,
             }
-        })
+        });
+    reached
+        .into_iter()
+        .chain(owned)
         // A materialized superclass is initialized first, through its own constructor.
         .chain(superclass)
         .chain(entries_factory(plan, callees).cloned())

@@ -225,6 +225,16 @@ pub(crate) struct EmittedBody {
     pub(crate) inherited_defaults: Vec<(KlibDependencyCallable, Vec<KlibDependencyCallable>)>,
 }
 
+/// The symbols a body or an initialization reaches directly, before the local classes they
+/// construct or read are materialized.
+struct LocalClassSeeds<'a> {
+    symbols: Vec<&'a KlibIrSymbol>,
+    objects: Vec<&'a KlibIrSymbol>,
+    sams: Vec<&'a KlibIrSymbol>,
+    entries: Vec<&'a KlibIrSymbol>,
+    supers: Vec<&'a KlibIrSymbol>,
+}
+
 /// Distinct inventories from one authenticated emitted-body traversal. Declaration roots never
 /// become executable call obligations merely by sharing this walk with callable symbols.
 #[derive(Default)]
@@ -1544,7 +1554,6 @@ impl KlibDeclarationBodies {
                 );
             }
         }
-        let mut classifiers = Vec::new();
         if let Some(file) = self.top_level_file(identity) {
             for initializer in self.module_file_initializers(&identity.module, file, false) {
                 let roots = vec![initializer.initializer];
@@ -1575,9 +1584,72 @@ impl KlibDeclarationBodies {
                 );
             }
         }
-        // A constructed local class, or a local object whose value a body reads, is materialized
-        // with every member and its superclass delegation, in the arena that serializes that
-        // class. Its object value is the unit's own, so it leaves the read objects.
+        self.inventory_with_local_classes(
+            &identity.module,
+            trees,
+            LocalClassSeeds {
+                symbols,
+                objects,
+                sams,
+                entries,
+                supers,
+            },
+            forms,
+        )
+    }
+
+    /// What the callable edges reached from `roots`, expressions of `arena`, a class's arena in
+    /// `module`, include once each local class they construct or read is materialized.
+    pub(crate) fn emitted_roots_callables(
+        &self,
+        module: &str,
+        arena: &KlibIrArena,
+        roots: Vec<crate::metadata::klib_ir::tree::KlibIrExprId>,
+        forms: crate::metadata::klib_ir::tree::EmittedCallForms,
+    ) -> Vec<KlibDependencyCallable> {
+        let Some(&library) = self.modules.get(module) else {
+            return Vec::new();
+        };
+        let trees = &self.libraries[library];
+        let seeds = LocalClassSeeds {
+            symbols: arena.emitted_callable_symbols_from(roots.clone(), forms),
+            objects: arena.emitted_object_symbols_from(roots.clone(), forms),
+            sams: arena.emitted_sam_classifiers_from(roots.clone(), forms),
+            entries: arena.emitted_enum_entry_symbols_from(roots.clone(), forms),
+            supers: arena.emitted_super_call_symbols_from(roots, forms),
+        };
+        self.inventory_with_local_classes(module, trees, seeds, forms)
+            .callables
+            .into_iter()
+            .filter_map(|symbol| declaration_signature(&symbol.signature))
+            .filter_map(
+                |declaration| match self.linked_origin(module, &declaration) {
+                    KlibCalleeOrigin::Exact(callee) => Some(callee),
+                    KlibCalleeOrigin::Missing | KlibCalleeOrigin::Ambiguous => None,
+                },
+            )
+            .collect()
+    }
+
+    /// The inventory of `seeds` with every local class they construct, or local object whose
+    /// value they read, materialized with every member and its superclass delegation, in the
+    /// arena that serializes that class.
+    fn inventory_with_local_classes<'a>(
+        &'a self,
+        module: &str,
+        trees: &'a KlibIrModuleTrees,
+        seeds: LocalClassSeeds<'a>,
+        forms: crate::metadata::klib_ir::tree::EmittedCallForms,
+    ) -> EmittedBodyInventory<'a> {
+        let LocalClassSeeds {
+            mut symbols,
+            mut objects,
+            mut sams,
+            mut entries,
+            mut supers,
+        } = seeds;
+        let mut classifiers = Vec::new();
+        // Its object value is the unit's own, so it leaves the read objects.
         let mut classes = crate::fx_hash::HashSet::default();
         let mut read_objects = Vec::new();
         let mut inherited_defaults = Vec::new();
@@ -1606,9 +1678,7 @@ impl KlibDeclarationBodies {
                     }),
                 );
                 // A class whose supertypes do not resolve declines where it is materialized.
-                if let Ok(inherited) =
-                    self.inherited_implementations(&identity.module, class_arena, class)
-                {
+                if let Ok(inherited) = self.inherited_implementations(module, class_arena, class) {
                     inherited_defaults.extend(
                         inherited
                             .into_iter()

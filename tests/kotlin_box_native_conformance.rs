@@ -1329,6 +1329,14 @@ fn native_links_a_library_s_nested_classes_from_its_klib() {
 }
 
 #[test]
+fn native_reads_the_standard_library_s_kotlin_version_through_its_klib() {
+    expect_native_klib_route(
+        include_str!("box_regressions/multimodule/kotlinVersionCurrentRead.kt"),
+        "nativeKotlinVersionCurrentRead",
+    );
+}
+
+#[test]
 fn native_links_a_library_s_class_bodies_from_its_klib() {
     expect_native_klib_route(
         include_str!("box_regressions/multimodule/libraryClassBodies.kt"),
