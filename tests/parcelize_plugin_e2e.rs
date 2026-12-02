@@ -75,10 +75,20 @@ public final class Parcel {
 
 /// The `android.os` stubs, compiled once per test, and the Parcelize runtime's annotations.
 fn android_classpath() -> Vec<PathBuf> {
-    let sources = [
+    android_classpath_with(&[])
+}
+
+/// The Android stubs plus `extra` Java sources.
+fn android_classpath_with(extra: &[(&str, &str)]) -> Vec<PathBuf> {
+    let mut sources = vec![
         ("Parcelable.java".to_string(), PARCELABLE.to_string()),
         ("Parcel.java".to_string(), PARCEL.to_string()),
     ];
+    sources.extend(
+        extra
+            .iter()
+            .map(|(name, text)| (name.to_string(), text.to_string())),
+    );
     let (stubs, _) =
         common::javac_compile(&sources, &[]).expect("javac compiles the android stubs");
     vec![stubs, kotlinc_plugin_jar("parcelize-runtime.jar")]
@@ -335,6 +345,50 @@ fn a_class_parcelable_through_a_supertype_matches_kotlinc_and_round_trips() {
     assert_same_classes_and_box(&reference, &krusty, &runtime);
 }
 
+const PARCELABLE_SUBTYPE_PROPERTIES: &str = r#"package demo
+
+import android.os.Parcel
+import android.os.Parcelable
+import kotlinx.parcelize.Parcelize
+
+sealed interface Target : Parcelable
+
+@Parcelize
+data class Room(val id: String) : Target
+
+@Parcelize
+data class Call(val room: Room) : Target
+
+@Parcelize
+data class Screen(val target: Target, val maybe: Target?, val raw: Parcelable?) : Parcelable
+
+fun box(): String {
+    val parcel = Parcel.obtain()
+    val screen = Screen(Call(Room("r")), null, Room("raw"))
+    screen.writeToParcel(parcel, 0)
+    parcel.setDataPosition(0)
+    @Suppress("UNCHECKED_CAST")
+    val creator = Screen::class.java.getField("CREATOR").get(null) as Parcelable.Creator<Screen>
+    if (creator.createFromParcel(parcel) != screen) return "screen"
+    return "OK"
+}
+"#;
+
+/// A property typed as a `Parcelable` subtype is written with `writeParcelable` and read back
+/// through `readParcelable` cast to its type, like kotlinc.
+#[test]
+fn parcelable_subtype_properties_match_kotlinc_and_round_trip() {
+    let fixture = PluginFixture::new("parcelize-parcelable-properties");
+    let sources = [("Screen.kt", PARCELABLE_SUBTYPE_PROPERTIES)];
+    let switches = parcelize_switches();
+    let classpath = android_classpath();
+    let reference = fixture.kotlinc("main", &sources, &classpath, &switches);
+    let krusty = fixture.krusty("main", &sources, &classpath, &switches);
+    let mut runtime = classpath;
+    runtime.push(common::stdlib_jar());
+    assert_same_classes_and_box(&reference, &krusty, &runtime);
+}
+
 const OBJECTS: &str = r#"package demo
 
 import android.os.Parcel
@@ -451,6 +505,60 @@ class Tags(val tags: List<String>) : Parcelable
 
 @Parcelize
 interface Marker : Parcelable
+
+@Parcelize
+class Bundled(val extras: android.os.Bundle) : Parcelable
+
+@Parcelize
+class Persistable(val extras: android.os.PersistableBundle) : Parcelable
+
+@Parcelize
+class Flags(val flags: android.util.SparseBooleanArray) : Parcelable
+
+@JvmInline
+value class Token(val value: String) : Parcelable {
+    override fun describeContents(): Int = 0
+    override fun writeToParcel(parcel: android.os.Parcel, flags: Int) = parcel.writeString(value)
+}
+
+@Parcelize
+class Tokens(val token: Token) : Parcelable
+
+@Parcelize
+class Elsewhere(val inner: Other) : Parcelable
+"#;
+
+const UNSUPPORTED_OTHER_FILE: &str = r#"package demo
+
+import android.os.Parcelable
+import kotlinx.parcelize.Parcelize
+
+@Parcelize
+class Other(val id: Int) : Parcelable
+"#;
+
+const BUNDLE: &str = r#"package android.os;
+
+public class Bundle implements Parcelable {
+    public int describeContents() { return 0; }
+    public void writeToParcel(Parcel dest, int flags) {}
+}
+"#;
+
+const PERSISTABLE_BUNDLE: &str = r#"package android.os;
+
+public class PersistableBundle implements Parcelable {
+    public int describeContents() { return 0; }
+    public void writeToParcel(Parcel dest, int flags) {}
+}
+"#;
+
+const SPARSE_BOOLEAN_ARRAY: &str = r#"package android.util;
+
+public class SparseBooleanArray implements android.os.Parcelable {
+    public int describeContents() { return 0; }
+    public void writeToParcel(android.os.Parcel dest, int flags) {}
+}
 "#;
 
 /// A class the port does not cover yet is refused with a diagnostic naming it, never compiled
@@ -458,12 +566,19 @@ interface Marker : Parcelable
 #[test]
 fn unsupported_parcelized_classes_are_refused() {
     let fixture = PluginFixture::new("parcelize-unsupported");
-    let sources = [("Tags.kt", UNSUPPORTED)];
+    let sources = [
+        ("Tags.kt", UNSUPPORTED),
+        ("Other.kt", UNSUPPORTED_OTHER_FILE),
+    ];
     assert_eq!(
         fixture.krusty_refuses(
             "main",
             &sources,
-            &android_classpath(),
+            &android_classpath_with(&[
+                ("Bundle.java", BUNDLE),
+                ("PersistableBundle.java", PERSISTABLE_BUNDLE),
+                ("SparseBooleanArray.java", SPARSE_BOOLEAN_ARRAY),
+            ]),
             &parcelize_switches()
         ),
         "<fixture>/main/src/Tags.kt:7:1: error: krusty's Parcelize compiler plugin does not \
@@ -474,6 +589,26 @@ fn unsupported_parcelized_classes_are_refused() {
          support a parcelized interface, annotation or value class yet; compile this module \
          with kotlinc\n\
          interface Marker : Parcelable\n\
+         ^\n\
+         <fixture>/main/src/Tags.kt:13:1: error: krusty's Parcelize compiler plugin does not \
+         support a property of this type yet; compile this module with kotlinc\n\
+         class Bundled(val extras: android.os.Bundle) : Parcelable\n\
+         ^\n\
+         <fixture>/main/src/Tags.kt:16:1: error: krusty's Parcelize compiler plugin does not \
+         support a property of this type yet; compile this module with kotlinc\n\
+         class Persistable(val extras: android.os.PersistableBundle) : Parcelable\n\
+         ^\n\
+         <fixture>/main/src/Tags.kt:19:1: error: krusty's Parcelize compiler plugin does not \
+         support a property of this type yet; compile this module with kotlinc\n\
+         class Flags(val flags: android.util.SparseBooleanArray) : Parcelable\n\
+         ^\n\
+         <fixture>/main/src/Tags.kt:28:1: error: krusty's Parcelize compiler plugin does not \
+         support a property of this type yet; compile this module with kotlinc\n\
+         class Tokens(val token: Token) : Parcelable\n\
+         ^\n\
+         <fixture>/main/src/Tags.kt:31:1: error: krusty's Parcelize compiler plugin does not \
+         support a property of this type yet; compile this module with kotlinc\n\
+         class Elsewhere(val inner: Other) : Parcelable\n\
          ^\n"
     );
 }

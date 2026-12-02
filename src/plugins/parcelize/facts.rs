@@ -41,6 +41,13 @@ pub(super) struct ParcelableProperty {
 }
 
 const PARCELABLE: &str = "android/os/Parcelable";
+/// The `Parcelable` classes kotlinc parcels through a serializer of their own: bundles and
+/// sparse boolean arrays.
+const BUNDLES: [&str; 3] = [
+    "android/os/Bundle",
+    "android/os/PersistableBundle",
+    "android/util/SparseBooleanArray",
+];
 const PARCELER: &str = "kotlinx/parcelize/Parceler";
 
 /// The plugin-owned body a generated member holds until [`super::generate`] completes it.
@@ -71,7 +78,23 @@ pub(super) fn record(
         Some(fact) if fact.in_module && fact.is_final && parcelized_here.contains(&classifier) => {
             ClassifierShape::FileParcelize
         }
-        _ if classifier.matches(super::PARCELABLE) => ClassifierShape::Parcelable,
+        // A value class is boxed to be parcelled, which is its own serializer.
+        Some(fact) if fact.value_class.is_some() => ClassifierShape::Other,
+        // kotlinc parcels a final `@Parcelize` class of the module through its own `CREATOR`,
+        // which only the classes of this file have here.
+        Some(fact)
+            if fact.in_module
+                && fact.is_final
+                && fact
+                    .annotations
+                    .iter()
+                    .any(|annotation| annotations.contains(&annotation.annotation)) =>
+        {
+            ClassifierShape::Other
+        }
+        // kotlinc has dedicated bundle and sparse-array serializers ahead of the generic Parcelable one.
+        _ if BUNDLES.iter().any(|bundle| classifier.matches(bundle)) => ClassifierShape::Other,
+        _ if inherits(&*runtime, classifier, PARCELABLE) => ClassifierShape::Parcelable,
         _ => ClassifierShape::Other,
     };
     let inherited = |classifier: TypeName, target: &str| inherits(runtime, classifier, target);
