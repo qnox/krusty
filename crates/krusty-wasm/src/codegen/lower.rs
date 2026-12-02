@@ -2002,6 +2002,21 @@ impl<'a> Body<'a> {
                 self.array_storage_read(element, *receiver)?;
             }
             IrExpr::Checked(ref checked_op)
+                if let krusty::ir::IrCheckedOperation::ExternalPropertyRead {
+                    target,
+                    dispatch: krusty::ir::IrPropertyDispatch::Ordinary,
+                    receiver: Some(receiver),
+                    arguments,
+                    parameters,
+                    ..
+                } = &**checked_op
+                    && parameters.is_empty()
+                    && arguments.is_empty()
+                    && self.is_string_chars_property(*target) =>
+            {
+                self.string_storage(*receiver)?;
+            }
+            IrExpr::Checked(ref checked_op)
                 if let krusty::ir::IrCheckedOperation::ExternalPropertyRead { target, .. } =
                     &**checked_op
                     && self.is_array_size_property(*target) =>

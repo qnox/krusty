@@ -197,7 +197,7 @@ impl Body<'_> {
     }
 
     /// Leave the selected String receiver's UTF-16 storage array on the stack.
-    fn string_storage(&mut self, receiver: u32) -> Result<(), Unsupported> {
+    pub(super) fn string_storage(&mut self, receiver: u32) -> Result<(), Unsupported> {
         self.value(receiver, Ty::String)?;
         self.code
             .ref_as_non_null()
