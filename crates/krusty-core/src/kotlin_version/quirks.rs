@@ -250,6 +250,7 @@ quirks! {
         since: None,
         fixed_in: Some(KotlinVersion::new(2, 5, 0)),
         kind: Defect,
+        platforms: [Jvm],
     }
     /// A not-null operator (`!!`, the left of `?:`, the receiver of `?.`) applied to a nullable
     /// intersection fixed below an upper type (`pick(a, b)!!` with `S : Base`) narrows it to a new

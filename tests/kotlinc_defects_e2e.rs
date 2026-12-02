@@ -303,16 +303,17 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             wasm: None,
         }),
         Quirk::InlineObjectFieldKeepsOriginalNestedType => Some(Defect {
-            platforms: &[Platform::Jvm],
             fixed_on: &[],
             source: INLINE_OBJECT_NESTED_FIELD,
             java: &[],
+            separate_fragments: false,
             with_defect: Outcome::Answer(
                 "ERROR:NoSuchFieldError:Class MainKt$box$$inlined$untyped$1 does not have member \
                  field 'MainKt$box$$inlined$untyped$1$1 nested'"
                     .to_string(),
             ),
             fixed: Outcome::Answer("OK".to_string()),
+            wasm: None,
         }),
         Quirk::ArrayListAddAllGrowsBeforeReadingItsArgument => Some(Defect {
             fixed_on: &[KotlincPlatform::Jvm],
