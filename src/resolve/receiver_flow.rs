@@ -553,7 +553,10 @@ impl CompletedFlow {
             // This is a fact proved by a completed expression, not a source write. Actual
             // assignments already record their binding identity while they are checked; using the
             // write API here would make an enclosing catch discard a still-valid entry narrowing.
-            scope.narrow_local(&name, Some(ty));
+            // Recording on this frame only also leaves an enclosing smart cast in place: a local
+            // function's body is not an edge of its caller, so publishing the declared type of a
+            // variable the function never assigned must not wipe the caller's proof.
+            scope.record_local_flow_fact(&name, ty);
         }
     }
 

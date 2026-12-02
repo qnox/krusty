@@ -667,3 +667,71 @@ fun stable(input: CharSequence?): Int =
         ]
     );
 }
+
+/// A nested `if` or local function that never writes the variable must not drop the smart cast
+/// proved by `if (row == null) row = item`. Both compilers accept the program and report nothing.
+#[test]
+fn nested_type_test_keeps_an_outer_var_smart_cast() {
+    const SRC: &str = "interface Row { val n: Int }\n\
+class Item(override val n: Int) : Row\n\
+open class Mark\n\
+fun afterNestedTypeTest(target: Any): Int {\n\
+    var row: Row? = null\n\
+    if (row == null) row = Item(3)\n\
+    return run {\n\
+        if (target is Mark) target.hashCode()\n\
+        row.n\n\
+    }\n\
+}\n\
+fun afterLocalTypeTest(target: Any): Int {\n\
+    var row: Row? = null\n\
+    if (row == null) row = Item(4)\n\
+    fun local(): Int {\n\
+        if (target is Mark) target.hashCode()\n\
+        return row.n\n\
+    }\n\
+    if (local() != 4) return -1\n\
+    return row.n\n\
+}\n\
+fun box(): String {\n\
+    if (afterNestedTypeTest(Mark()) != 3) return \"block\"\n\
+    if (afterLocalTypeTest(Mark()) != 4) return \"local\"\n\
+    return \"OK\"\n\
+}\n";
+    let result = common::compiler_diagnostics(&[("Main.kt", SRC)], &[]);
+    assert_eq!(
+        (
+            result.krusty_code,
+            common::compiler_errors(&result.krusty_stderr),
+            common::compiler_errors(&result.krusty_stdout),
+        ),
+        (0, Vec::<common::CompilerError>::new(), Vec::new()),
+        "krusty: {}{}",
+        result.krusty_stdout,
+        result.krusty_stderr
+    );
+    assert_eq!(
+        (
+            result.reference_code,
+            common::compiler_errors(&result.reference_stderr),
+        ),
+        (0, Vec::<common::CompilerError>::new()),
+        "kotlinc: {}",
+        result.reference_stderr
+    );
+    same_box("nested_type_test_keeps_var_smart_cast", SRC);
+}
+
+/// A nested write of null still ends the smart cast. The diagnostic list matches kotlinc.
+#[test]
+fn nested_null_write_still_ends_the_smart_cast() {
+    const SRC: &str = "fun nestedNullWrite(): Int {\n\
+    var text: String? = \"abc\"\n\
+    if (text != null) {\n\
+        run { text = null }\n\
+        return text.length\n\
+    }\n\
+    return -1\n\
+}\n";
+    same_rejection("nested_null_write_ends_smart_cast", SRC);
+}
