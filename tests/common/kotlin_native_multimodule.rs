@@ -444,12 +444,12 @@ mod tests {
             },
         ];
         assert_eq!(modules, expected);
-        let flags = krusty::features::FeatureTable::for_version(
+        let flag = krusty::features::FeatureTable::for_version(
             krusty::kotlin_version::environment_release(),
         )
         .expect("the pinned feature table")
-        .language_arguments("+CompanionBlocks");
-        assert_eq!(arguments, flags);
+        .language_argument("+CompanionBlocks");
+        assert_eq!(arguments, vec![flag]);
     }
 
     #[test]
