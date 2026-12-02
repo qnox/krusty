@@ -426,12 +426,14 @@ impl Checker<'_> {
             crate::symbol_resolver::ty_subst_keep_unbound(target, &alias_bindings)
         };
         let result = match expected_function {
-            // An expected result that still mentions an unbound type variable of the enclosing
-            // call (`Box<T1>`) fixes nothing the reference's own parameters have not already
-            // decided; the inferred arguments (`Box<Int>` from an `Int` parameter) win.
+            // An expected result that still mentions a type variable of the enclosing call
+            // (`Box<T1>`) fixes nothing the reference's own parameters have not already decided;
+            // the inferred arguments (`Box<Int>` from an `Int` parameter) win. A type parameter
+            // lexically in scope (`fun <T> f(): (T) -> Box<T> = ::Box`) names the enclosing
+            // declaration's own type and stays the contextual result.
             Some(expected)
                 if expected.ret.kotlin_class_internal() == Some(internal)
-                    && !(expected.ret.mentions_ty_param()
+                    && !(self.result_is_open_call_variable(scope, expected.ret)
                         && !inferred_result.mentions_ty_param()) =>
             {
                 expected.ret
@@ -505,6 +507,12 @@ impl Checker<'_> {
                 declaration_diagnostic,
             },
         ))
+    }
+
+    /// Whether `result` still mentions a type variable that no enclosing declaration fixes.
+    fn result_is_open_call_variable(&self, scope: &CheckerScope<'_>, result: Ty) -> bool {
+        let lexical = scope.lexical_tparam_identities();
+        result.mentions_open_ty_param(&|formal| lexical.iter().any(|identity| identity == formal))
     }
 
     fn publish_constructor_reference(
