@@ -123,6 +123,14 @@ pub fn cannot_infer_parameter_type(type_parameter: &str) -> NamedMessage {
     }
 }
 
+/// `ABSTRACT_SUPER_CALL`: `super.f()` where every `f` on that supertype is abstract.
+pub fn abstract_super_call() -> NamedMessage {
+    NamedMessage {
+        name: names::ABSTRACT_SUPER_CALL,
+        message: "Abstract member cannot be accessed directly.".to_string(),
+    }
+}
+
 /// `NO_VALUE_FOR_PARAMETER`: a call that passes no argument to a parameter without a default.
 pub fn no_value_for_parameter(parameter: &str) -> NamedMessage {
     NamedMessage {

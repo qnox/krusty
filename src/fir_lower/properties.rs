@@ -1340,6 +1340,7 @@ fn materialize_member_property(
                 name: property.name.clone(),
                 ty: storage_ty,
                 constructor_store_line: 0,
+                source_order: Some(property.source_order),
                 type_param: field_type_parameter,
                 default: None,
                 flags: IrfFlags::default()

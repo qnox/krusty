@@ -38,8 +38,8 @@ mod call_storage;
 mod expression_storage;
 mod ranges;
 pub use ranges::{
-    FirIndices, FirProgressionClass, FirProgressionSource, FirRangeComparisonProvenance,
-    FirRangeCounterKind, FirRangeOperation, FirRuntimeConstruction, FirRuntimeFunction,
+    FirIndices, FirProgressionClass, FirProgressionSource, FirRangeCounterKind, FirRangeOperation,
+    FirRuntimeConstruction, FirRuntimeFunction,
 };
 mod indexed_iteration;
 pub use indexed_iteration::{FirBuiltinIterableKind, FirCharSequenceIndexing};
@@ -1213,23 +1213,6 @@ pub enum FirExprKind {
         call: FirCall,
         negated: bool,
     },
-    /// `value in start..end` over the closed range `Comparable.rangeTo` builds (kotlinc's
-    /// `RangeContainsLowering` with a `ComparableRangeToHandler` header): `lower` is the selected
-    /// `Comparable.compareTo` of the value with `start`; the value is compared with `upper_bound`
-    /// through the same member. Neither the range nor its `contains` is called.
-    ComparableRangeContainment {
-        lower: FirCall,
-        upper_bound: FirExprId,
-        negated: bool,
-    },
-    /// `value in receiver.indices` (kotlinc's `RangeContainsLowering` over an `IndicesHandler`
-    /// header): `0 <= value && value < size`, compared in `comparison`. Neither `indices` nor
-    /// `contains` is called.
-    IndicesContainment {
-        value: FirExprId,
-        indices: Box<FirIndices>,
-        comparison: ResolvedTy,
-    },
     CallableReference {
         target: FirCallableReferenceTarget,
         /// Exact callable shape selected by the checker. This remains a function type even when
@@ -1360,22 +1343,6 @@ pub enum FirExprKind {
         end_type: ResolvedTy,
         ends_inlined_call: bool,
         declaration: Option<crate::fir::ExternalCallableId>,
-    },
-    InRange {
-        operation: FirRangeOperation,
-        /// Exact provider role which authorized bypassing the selected range declaration and
-        /// `contains`. Source syntax alone is never sufficient evidence for this path.
-        provenance: FirRangeComparisonProvenance,
-        /// Exact primitive comparison representation selected by the frontend. This is independent
-        /// of counted-loop support: `Double`/`Float` ranges are valid membership comparisons.
-        comparison: ResolvedTy,
-        /// Provider-selected unsigned ordering consumed by common range lowering. `None` for a
-        /// signed, character or floating-point comparison.
-        unsigned_compare: Option<FirRuntimeFunction>,
-        value: FirExprId,
-        start: FirExprId,
-        end: FirExprId,
-        negated: bool,
     },
     /// Null-guarded member/extension selection. The nested selector owns the receiver exactly once;
     /// lowering guards that selected receiver and never repeats lookup or overload selection.
@@ -2625,8 +2592,7 @@ impl FirBody {
             match &expression.kind {
                 FirExprKind::Call(call)
                 | FirExprKind::ComparisonCall { call, .. }
-                | FirExprKind::ContainmentCall { call, .. }
-                | FirExprKind::ComparableRangeContainment { lower: call, .. } => {
+                | FirExprKind::ContainmentCall { call, .. } => {
                     if let Some(callable) = call.target.module() {
                         callables.insert(callable);
                     }

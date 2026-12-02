@@ -191,6 +191,16 @@ pub(crate) fn apply_subtype_arguments_from_supertype(
     subtype: Ty,
     supertype: Ty,
 ) -> Ty {
+    // An intersection supplies the arguments through whichever of its components is a supertype
+    // of `subtype`'s classifier; the first component that applies them decides.
+    if let TyKind::Intersection(parts) = supertype.non_null().kind() {
+        return parts
+            .iter()
+            .copied()
+            .map(|part| apply_subtype_arguments_from_supertype(source, subtype, part))
+            .find(|applied| *applied != subtype)
+            .unwrap_or(subtype);
+    }
     if supertype.type_args().is_empty() {
         return subtype;
     }

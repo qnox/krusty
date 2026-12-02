@@ -69,6 +69,14 @@ impl ReceiverCaptures {
     }
 }
 
+/// A selected parameter: the type the argument is checked against, and whether inference
+/// instantiated it from the callee's own type variables.
+#[derive(Clone, Copy)]
+pub(super) struct InferredParameter {
+    pub(super) expected: Ty,
+    pub(super) inferred: bool,
+}
+
 impl Checker<'_> {
     /// `receiver`'s type `ty` with each projected argument of its classifier captured. A type
     /// without a projected argument is returned unchanged.
@@ -96,13 +104,55 @@ impl Checker<'_> {
         self.capture_projected_arguments(&CaptureSite::Stable(PathRoot::Receiver(identity)), ty)
     }
 
+    /// Ensure each non-contextual argument has been type-checked so the lowerer sees real types,
+    /// then capture its value. Lambdas and callable references are postponed: both require the
+    /// selected function/SAM shape, and checking either eagerly can publish diagnostics for an
+    /// interpretation that overload selection never chooses. Checked arguments are skipped to
+    /// avoid duplicate work.
+    pub(super) fn check_eager_call_arguments(&mut self, scope: &CheckerScope<'_>, args: &[ExprId]) {
+        for &arg in args {
+            if !self.file.is_callable_syntax(arg)
+                && self.expr_types[arg.0 as usize] == Ty::Error
+                && self.postponed_context_sensitive_name(scope, arg).is_none()
+            {
+                self.expr(scope, arg);
+            }
+            self.capture_call_argument(scope, arg);
+        }
+    }
+
     /// A call argument's value is captured where it is evaluated: each occurrence of an argument
     /// expression (the same `w` twice in one call) has capture types of its own, so two of them
     /// are unrelated unless inference relates them. A value typed by a capture already, and one
     /// without a projected argument, keep their type.
-    pub(super) fn capture_call_argument(&mut self, scope: &CheckerScope<'_>, argument: ExprId) {
+    fn capture_call_argument(&mut self, scope: &CheckerScope<'_>, argument: ExprId) {
         let ty = self.expr_types[argument.0 as usize];
         self.expr_types[argument.0 as usize] = self.capture_value(scope, argument, ty);
+    }
+
+    /// The type of `value` an argument check reads against its selected parameter. A parameter
+    /// inference instantiated was solved from evidence in which a capture nested in the argument is
+    /// read through the projection it was made from (`DerivedPublisher<Cap(out T)>` supplies
+    /// `BasePublisher<Document<out T>>`). Where the solution kept a capture instead (`drain(values,
+    /// sink)` solves its variable to the receiver's capture), the argument keeps it too. A
+    /// parameter declared without call variables compares the capture itself.
+    pub(super) fn captured_call_argument(
+        &self,
+        scope: &CheckerScope<'_>,
+        value: ExprId,
+        ty: Ty,
+        parameter: InferredParameter,
+    ) -> Ty {
+        let captured = self.capture_value(scope, value, ty);
+        if parameter.inferred
+            && !parameter.expected.mentions_capture()
+            && captured.mentions_capture()
+            && !captured.non_null().is_captured()
+        {
+            captured.approximate_captures()
+        } else {
+            captured
+        }
     }
 
     /// `ty`, the type one evaluation of the expression `value` has, with its projected arguments
@@ -259,10 +309,19 @@ fn formal_bound(classifier: &LibraryType, arguments: &[Ty], captured: &[Ty], ind
         };
         bindings.insert(crate::types::TyParamName::new(formal), read);
     }
-    classifier
+    let bounds = classifier
         .type_param_bounds()
         .get(index)
-        .and_then(|bounds| bounds.first())
-        .map(|&bound| crate::types::ty_subst_keep_unbound_closed(bound, &bindings))
-        .unwrap_or_else(|| Ty::nullable(Ty::obj("kotlin/Any")))
+        .map(|bounds| {
+            bounds
+                .iter()
+                .map(|&bound| crate::types::ty_subst_keep_unbound_closed(bound, &bindings))
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    match bounds.as_slice() {
+        [] => Ty::nullable(Ty::obj("kotlin/Any")),
+        [only] => *only,
+        _ => Ty::intersection(&bounds),
+    }
 }

@@ -79,8 +79,12 @@ impl<'a> Realizations<'a> {
                 .and_then(|method| self.method(&method.name, Some(&method.desc)));
             property.deprecated_hidden =
                 annotation_method.is_some_and(|method| method.deprecated_hidden);
-            property.hidden_since =
-                annotation_method.and_then(|method| method.deprecated_hidden_since);
+            // Metadata is authoritative when it recorded `hiddenSince`. The realization fills it
+            // only for the external-payload shape, where the protobuf body is empty.
+            if property.hidden_since.is_none() {
+                property.hidden_since =
+                    annotation_method.and_then(|method| method.deprecated_hidden_since);
+            }
             property.deprecation = self.accessor_deprecation(property.annotation_method.as_ref());
             property.getter_deprecation = self.accessor_deprecation(property.getter.as_ref());
             property.setter_deprecation = self.accessor_deprecation(property.setter.as_ref());

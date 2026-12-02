@@ -692,22 +692,11 @@ fn obj_assignable(cx: &TyCtx, oracle: &dyn TypeOracle, sub: Ty, sup: Ty) -> bool
                                 .into_iter()
                                 .all(|bound| assignable_inner(cx, oracle, bound, p))
                     }
-                    // A capture nested in an argument is approximated by the projection it was
-                    // made from where an equality is required (`Document<Cap(out T)>` is the
-                    // `Document<out T>` the variable it solves is fixed to).
-                    _ => {
-                        let nested_capture = !a.is_captured() && a.mentions_capture();
-                        same_flexible_type_with(
-                            oracle,
-                            normalized_type_argument(cx, a),
-                            normalized_type_argument(cx, p),
-                        ) || (nested_capture
-                            && same_flexible_type_with(
-                                oracle,
-                                normalized_type_argument(cx, a.approximate_captures()),
-                                normalized_type_argument(cx, p),
-                            ))
-                    }
+                    _ => same_flexible_type_with(
+                        oracle,
+                        normalized_type_argument(cx, a),
+                        normalized_type_argument(cx, p),
+                    ),
                 },
             }
         })

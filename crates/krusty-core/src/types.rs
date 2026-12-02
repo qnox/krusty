@@ -86,7 +86,7 @@ pub use type_parameter_identity::{
     call_site_type_variable, constructor_type_parameter, generated_function_type_parameter,
     hidden_captured_type_parameter, is_nested_result_type_variable, metadata_type_parameter,
     nested_result_type_variable, postponed_call_type_variable, postponed_variable_origin,
-    ty_declared_at_call, ty_mentions_call_variable, CallSiteIdentity,
+    ty_declared_at_call, ty_mentions_call_variable, ty_names_call_formal, CallSiteIdentity,
 };
 
 pub use crate::assertions::{AssertionCompilation, AssertionMode};
@@ -1633,6 +1633,32 @@ impl Ty {
             }
             _ => self,
         }
+    }
+
+    /// The type kotlinc's `RangeContainsLowering` compares a membership in (`computeComparisonClass`):
+    /// the widest numeric type of the bounds and the value (`leastCommonPrimitiveNumericType`).
+    pub fn range_comparison_type(start: Ty, end: Ty, value: Ty) -> Option<Ty> {
+        let widest = |left: Ty, right: Ty| {
+            let either = |types: &[Ty]| types.contains(&left) || types.contains(&right);
+            Some(if either(&[Ty::Double]) {
+                Ty::Double
+            } else if either(&[Ty::Float]) {
+                Ty::Float
+            } else if either(&[Ty::ULong]) {
+                Ty::ULong
+            } else if either(&[Ty::UInt, Ty::UShort, Ty::UByte]) {
+                Ty::UInt
+            } else if either(&[Ty::Long]) {
+                Ty::Long
+            } else if either(&[Ty::Int, Ty::Short, Ty::Byte]) {
+                Ty::Int
+            } else if either(&[Ty::Char]) {
+                Ty::Char
+            } else {
+                return None;
+            })
+        };
+        widest(widest(start, end)?, value)
     }
 
     /// Loop counter type for a same-typed Kotlin range bound, if krusty can lower it as counted.

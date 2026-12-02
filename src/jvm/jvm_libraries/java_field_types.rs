@@ -1,0 +1,86 @@
+//! The Kotlin type a Java field declares.
+//!
+//! Java's type-use flexibility applies while a field still names its boxed references and
+//! collection interfaces, exactly as it does for a method signature.
+
+use super::generic_signatures::{parse_declared_field_gsig, parse_field_gsig};
+use super::java_nullability::java_field_type;
+use super::return_types::java_collection_return_lower_bound;
+use super::JvmLibraries;
+use crate::jvm::classreader::ClassInfo;
+use crate::types::Ty;
+
+impl JvmLibraries {
+    /// The Kotlin type of a Java field. `Map<String, Integer>` is `(Mutable)Map<String!, Int!>!`;
+    /// semanticizing first would unbox the arguments and publish a rigid read-only face, exactly as
+    /// it would for a method's result.
+    pub(super) fn java_field_declared_type(
+        &self,
+        parsed: Option<Ty>,
+        erased: Ty,
+        field: &super::super::classreader::FieldSig,
+    ) -> Ty {
+        let qualified = |ty: Ty| {
+            java_field_type(
+                java_collection_return_lower_bound(ty),
+                field.access,
+                field.nullability,
+                &field.type_argument_nullability,
+            )
+        };
+        let ty = match parsed {
+            Some(parsed) => self.semanticize_jvm_type(qualified(parsed)),
+            None => qualified(erased),
+        };
+        self.java_raw_occurrences(ty)
+    }
+
+    /// The type an instance field of a Java class declares, from its `Signature`.
+    pub(super) fn java_instance_field_type(
+        &self,
+        field: &super::super::classreader::FieldSig,
+        erased: Ty,
+        class: &ClassInfo,
+    ) -> Ty {
+        let parsed = field.signature.as_deref().and_then(|signature| {
+            parse_declared_field_gsig(
+                signature,
+                &field.descriptor,
+                &self.member_class_formal_bounds(class),
+            )
+            .map(|(ty, _)| ty)
+        });
+        self.java_field_declared_type(parsed, erased, field)
+    }
+
+    /// The type an instance field of a Kotlin class has when its metadata declares none.
+    pub(super) fn kotlin_field_signature_type(
+        &self,
+        field: &super::super::classreader::FieldSig,
+        erased: Ty,
+        class: &ClassInfo,
+    ) -> Ty {
+        field
+            .signature
+            .as_deref()
+            .and_then(|signature| {
+                parse_field_gsig(
+                    signature,
+                    &field.descriptor,
+                    &self.member_class_formal_bounds(class),
+                )
+            })
+            .map(|(ty, _)| self.semanticize_jvm_type(ty))
+            .unwrap_or(erased)
+    }
+}
+
+/// A static field's declared `Signature` when it names no type variable.
+pub(super) fn parse_declared_concrete_field_gsig(
+    signature: &str,
+    erased_descriptor: &str,
+) -> Option<Ty> {
+    let (ty, has_free) =
+        parse_declared_field_gsig(signature, erased_descriptor, &Default::default())?;
+    (!has_free).then_some(ty)
+}
