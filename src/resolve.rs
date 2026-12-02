@@ -371,6 +371,7 @@ mod qualifier_tree_type_arguments;
 mod qualifiers;
 pub(crate) mod receiver_capture_identity;
 use receiver_capture_identity::{LambdaReceiverSlot, ReceiverDeclarationRole, ReceiverLabel};
+mod captured_call_results;
 mod receiver_capture;
 mod receiver_flow;
 use receiver_flow::CompletedFlow;
@@ -1589,45 +1590,6 @@ pub struct ResolvedEnumEntry {
     /// Stable source declaration identity when the selected entry belongs to the current module.
     /// Dependency entries have no local declaration and remain target-realized static reads.
     pub declaration: Option<crate::fir::DeclarationId>,
-}
-
-impl ResolvedCall {
-    /// The result a call publishes: a capture its solution left in it reads as `approximate`.
-    fn map_result(&mut self, approximate: &dyn Fn(Ty) -> Ty) {
-        let approximate_ret = |ret: &mut Ty| {
-            if ret.mentions_capture() {
-                *ret = approximate(*ret);
-            }
-        };
-        match self {
-            Self::Member(member) => {
-                approximate_ret(&mut member.ret);
-                approximate_ret(&mut member.member.ret);
-            }
-            Self::TopLevel(call) => approximate_ret(&mut call.callable.ret),
-            Self::Companion(member) => approximate_ret(&mut member.ret),
-            Self::Extension(call) => approximate_ret(&mut call.callable.ret),
-            Self::MemberExtension { ret, .. } => approximate_ret(ret),
-            Self::LocalFunction(_) => {}
-        }
-    }
-}
-
-impl Checker<'_> {
-    /// Each selected call's recorded result with the captures its solution left in it
-    /// approximated as a call's expression type is, so the two agree at publication.
-    fn approximate_selected_call_results(&mut self) {
-        let mut calls = std::mem::take(&mut self.resolved_calls);
-        let approximate = |ty: Ty| {
-            ty.approximate_result_captures_with(&|classifier, index| {
-                crate::assignable::TypeOracle::type_param_variance(&*self, classifier, index)
-            })
-        };
-        for call in calls.values_mut() {
-            call.map_result(&approximate);
-        }
-        self.resolved_calls = calls;
-    }
 }
 
 impl ResolvedExtensionCall {

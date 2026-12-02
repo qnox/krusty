@@ -1687,7 +1687,19 @@ impl ProductionSignatureSemantics<'_> {
                 bindings.remove(formal.as_str());
             }
         }
-        let specialized = crate::symbol_resolver::ty_subst_keep_unbound(result, &bindings);
+        // The member's result slot is read, so the shared slot walk decides what a projected or
+        // captured receiver argument becomes inside it (`List<T>` through `Holder<in String>` is
+        // `List<Any?>`, the covariant formal's own bound).
+        let module = crate::module_symbols::ModuleSymbols::new(self.table);
+        let source = self.source_over(&module);
+        let specialized = crate::symbol_resolver::instantiate_slot(
+            &source,
+            generic_signature,
+            result,
+            &bindings,
+            crate::symbol_resolver::TypePosition::Out,
+            crate::symbol_resolver::UnboundSpecialization::Preserve,
+        );
         crate::trace_compiler!(
             "signature",
             "apply dispatch receiver={receiver:?} owner={owner:?} applied={applied:?} result={result:?} bindings={bindings:?} specialized={specialized:?}",
