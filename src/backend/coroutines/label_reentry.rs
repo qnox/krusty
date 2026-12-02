@@ -73,6 +73,7 @@ pub fn split_at_suspensions(
         storage,
         next_value,
         next_label: 1,
+        suspending: Vec::new(),
     };
     for &stmt in &stmts {
         split.count(ir, stmt)?;
@@ -87,6 +88,9 @@ struct Split<'a> {
     storage: &'a dyn MachineStorage,
     next_value: u32,
     next_label: u32,
+    /// The flags of the `try` regions with a `finally` that enclose the statement being rewritten:
+    /// a suspension sets each before it leaves, so their `finally` blocks stay unrun.
+    suspending: Vec<u32>,
 }
 
 /// One suspension statement: the statement and the suspension point it completes with.
@@ -178,7 +182,9 @@ impl Split<'_> {
                 finally,
                 ..
             } => {
-                if catches.iter().any(|catch| self.suspends(ir, catch.body)) || finally.is_some() {
+                if catches.iter().any(|catch| self.suspends(ir, catch.body))
+                    || finally.is_some_and(|finally| self.suspends(ir, finally))
+                {
                     return Err(ReentryDecline::UnsupportedSuspension);
                 }
                 self.count(ir, *body)
@@ -308,7 +314,38 @@ impl Split<'_> {
                 // the region, so a handler sees it), and passes every other label by.
                 let first = self.next_label;
                 let count = self.count(ir, body)?;
-                let inner = self.stmt_or_plain(ir, body)?;
+                // Leaving the activation to suspend is not an exit of the `try`: its `finally` runs
+                // when the protected statements finish, not when they pause. A flag set by every
+                // suspension return inside the region guards it.
+                let flag = finally.map(|_| self.fresh_value());
+                if let Some(flag) = flag {
+                    self.suspending.push(flag);
+                }
+                let inner = self.stmt_or_plain(ir, body);
+                if flag.is_some() {
+                    self.suspending.pop();
+                }
+                let inner = inner?;
+                let (finally, declared) = match (finally, flag) {
+                    (Some(finally), Some(flag)) => {
+                        let off = bool_const(ir, false);
+                        let declared = ir.add_expr(IrExpr::Variable {
+                            index: flag,
+                            ty: Ty::Boolean,
+                            init: Some(off),
+                            named: false,
+                        });
+                        let paused = ir.add_expr(IrExpr::GetValue(flag));
+                        let nothing = ir.add_expr(IrExpr::Block {
+                            stmts: Vec::new(),
+                            value: None,
+                        });
+                        let guarded = when(ir, vec![(Some(paused), nothing), (None, finally)]);
+                        ir.set_logical_type(guarded, Ty::Unit);
+                        (Some(guarded), Some(declared))
+                    }
+                    _ => (finally, None),
+                };
                 // A suspend call that throws instead of returning has stored its label and never
                 // reached the reset after the call, so a handler starts from the forward label.
                 let mut catches = catches;
@@ -333,7 +370,14 @@ impl Split<'_> {
                 let forward = self.label_is(ir, 0);
                 let held = self.label_in(ir, first, first + count - 1);
                 let entered = or_else(ir, forward, held);
-                Ok(when(ir, vec![(Some(entered), attempt)]))
+                let entry = when(ir, vec![(Some(entered), attempt)]);
+                Ok(match declared {
+                    Some(declared) => ir.add_expr(IrExpr::Block {
+                        stmts: vec![declared, entry],
+                        value: None,
+                    }),
+                    None => entry,
+                })
             }
             _ => Err(ReentryDecline::UnsupportedSuspension),
         }
@@ -374,7 +418,23 @@ impl Split<'_> {
         let marker = self.storage.suspended_marker(ir);
         let suspended = binary(ir, IrBinOp::RefEq, completed, marker);
         let returned = ir.add_expr(IrExpr::GetValue(result));
-        let leave = ir.add_expr(IrExpr::Return(Some(returned)));
+        let leave_value = ir.add_expr(IrExpr::Return(Some(returned)));
+        let mut leaving = Vec::with_capacity(self.suspending.len() + 1);
+        for flag in self.suspending.clone() {
+            let on = bool_const(ir, true);
+            leaving.push(ir.add_expr(IrExpr::SetValue {
+                var: flag,
+                value: on,
+            }));
+        }
+        leaving.push(leave_value);
+        let leave = match leaving[..] {
+            [only] => only,
+            _ => ir.add_expr(IrExpr::Block {
+                stmts: leaving,
+                value: None,
+            }),
+        };
         let leave_if_suspended = when(ir, vec![(Some(suspended), leave)]);
         // A call that completed without suspending goes on forward, as a resumed one does.
         let zero = int_const(ir, 0);
