@@ -75,6 +75,13 @@ impl ClassWriter {
         self.copying(|writer| writer.class_ref(internal))
     }
 
+    /// Record the signature of an inline function whose body the class copies. kotlinc maps the
+    /// callee's own signature to emit the inline call, so the nested classes its parameter and
+    /// return types name get `InnerClasses` rows even though no `invoke*` names the descriptor.
+    pub fn map_inline_callee_signature(&mut self, descriptor: &str) {
+        self.members.local_types.insert(descriptor.to_string());
+    }
+
     /// Declare a local of `descriptor`: kotlinc's type mapper maps it unless the declaration is
     /// copied from an inline function's compiled body.
     pub fn declare_local_type(&mut self, descriptor: &str) {
