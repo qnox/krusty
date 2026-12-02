@@ -41,7 +41,6 @@ mod object_instances;
 mod plugin_function;
 mod primitive_calls;
 mod private_signature_classes;
-mod range_membership;
 mod receiver_members;
 mod same_library_class;
 mod site_containers;
@@ -75,7 +74,6 @@ pub(crate) fn object_classifier(
 pub(crate) const EMITTED_CALL_FORMS: crate::metadata::klib_ir::tree::EmittedCallForms =
     crate::metadata::klib_ir::tree::EmittedCallForms {
         closure: emitted_closure_function,
-        folded_call: range_membership::folds_range_literal_membership,
         folded_calls: for_loops::folded_loop_calls,
         implied_callee: array_content_members::implied_callee,
         converted_closure: closure_forms::converted_closure,

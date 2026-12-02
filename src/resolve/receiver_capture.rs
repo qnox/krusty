@@ -259,10 +259,19 @@ fn formal_bound(classifier: &LibraryType, arguments: &[Ty], captured: &[Ty], ind
         };
         bindings.insert(crate::types::TyParamName::new(formal), read);
     }
-    classifier
+    let bounds = classifier
         .type_param_bounds()
         .get(index)
-        .and_then(|bounds| bounds.first())
-        .map(|&bound| crate::types::ty_subst_keep_unbound_closed(bound, &bindings))
-        .unwrap_or_else(|| Ty::nullable(Ty::obj("kotlin/Any")))
+        .map(|bounds| {
+            bounds
+                .iter()
+                .map(|&bound| crate::types::ty_subst_keep_unbound_closed(bound, &bindings))
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    match bounds.as_slice() {
+        [] => Ty::nullable(Ty::obj("kotlin/Any")),
+        [only] => *only,
+        _ => Ty::intersection(&bounds),
+    }
 }

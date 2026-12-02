@@ -675,7 +675,6 @@ compiler/testData/diagnostics/tests/jvm/multipleBigArityFunsImplemented.kt
 compiler/testData/diagnostics/tests/jvm/nothingToOverrideWithRawParameter.kt
 compiler/testData/diagnostics/tests/jvm/sealed/sealedInheritorInDifferentModule.kt
 compiler/testData/diagnostics/tests/jvm/signatureConflictHiddenByTypeParameter.kt
-compiler/testData/diagnostics/tests/jvm/suspensionPointInMonitor.kt
 compiler/testData/diagnostics/tests/jvm/valueClasses/cloneable.kt
 compiler/testData/diagnostics/tests/jvmNameInvalidCharacters.kt
 compiler/testData/diagnostics/tests/kt54220.kt

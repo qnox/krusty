@@ -96,8 +96,10 @@ jobs:
     if: >-
       github.event_name != 'pull_request' &&
       (github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository)
-    # A few API calls: GitHub-hosted, so it never waits behind the self-hosted runner cap.
-    runs-on: ubuntu-latest
+    # A few API calls on the utility pool, which starts jobs in seconds. On GitHub-hosted runners each
+    # comment's run waited behind the conformance jobs the router places there (about 50 runs an hour,
+    # queued up to 30 minutes and more). It checks out master's script, never a fork's code.
+    runs-on: [self-hosted, utility]
     steps:
       # Master's script, for every event.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

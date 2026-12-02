@@ -16,6 +16,11 @@ pub(crate) struct InlineFailure {
     current: Cell<Option<ExprId>>,
     /// The call that was being inlined when the failure was recorded.
     site: Cell<Option<ExprId>>,
+    /// What the inliner reported, when the category alone does not say why.
+    detail: RefCell<Option<String>>,
+    /// The inliner's report for the failure about to be recorded; [`Self::record`] and
+    /// [`Self::record_at`] take it, so a later failure never prints an earlier one's detail.
+    pending_detail: RefCell<Option<String>>,
 }
 
 impl InlineFailure {
@@ -29,18 +34,31 @@ impl InlineFailure {
 
     pub(crate) fn clear(&self) {
         *self.reason.borrow_mut() = None;
+        *self.detail.borrow_mut() = None;
+        *self.pending_detail.borrow_mut() = None;
         self.site.set(None);
+    }
+
+    /// Keep what the inliner reported for the failure that is recorded next.
+    pub(crate) fn record_detail(&self, detail: String) {
+        *self.pending_detail.borrow_mut() = Some(detail);
+    }
+
+    pub(crate) fn detail(&self) -> Option<String> {
+        self.detail.borrow().clone()
     }
 
     /// Record a failure inside the running call's inline lowering.
     pub(crate) fn record(&self, reason: &'static str) {
         *self.reason.borrow_mut() = Some(reason.to_string());
+        *self.detail.borrow_mut() = self.pending_detail.borrow_mut().take();
         self.site.set(self.current.get());
     }
 
     /// Record a failure that belongs to `call`, outside that call's inline lowering.
     pub(crate) fn record_at(&self, call: ExprId, reason: &'static str) {
         *self.reason.borrow_mut() = Some(reason.to_string());
+        *self.detail.borrow_mut() = self.pending_detail.borrow_mut().take();
         self.site.set(Some(call));
     }
 
@@ -82,15 +100,25 @@ pub(crate) fn call_identity(ir: &IrFile, call: ExprId) -> Option<String> {
     Some(format!("{}.{name}{descriptor}", owner.render()))
 }
 
-/// The diagnostic for a failed emission: `message`, then the failing call's callee on a second line
-/// (survey buckets read the first line, so they stay stable), at the call's source offset. A failure
-/// outside any call's inline lowering has offset 0 and no callee line.
-pub(crate) fn diagnostic(ir: &IrFile, site: Option<ExprId>, message: &str) -> (u32, String) {
+/// The diagnostic for a failed emission: `message`, then the failing call's callee and the
+/// inliner's own `detail` on following lines (survey buckets read the first line, so they stay
+/// stable), at the call's source offset. A failure outside any call's inline lowering has offset 0
+/// and no callee line.
+pub(crate) fn diagnostic(
+    ir: &IrFile,
+    site: Option<ExprId>,
+    detail: Option<&str>,
+    message: &str,
+) -> (u32, String) {
     let offset = site
         .and_then(|call| ir.start_offset(call))
         .unwrap_or_default();
-    match site.and_then(|call| call_identity(ir, call)) {
-        Some(callee) => (offset, format!("{message}\n  while inlining {callee}")),
-        None => (offset, message.to_owned()),
+    let mut text = message.to_owned();
+    if let Some(callee) = site.and_then(|call| call_identity(ir, call)) {
+        text.push_str(&format!("\n  while inlining {callee}"));
     }
+    if let Some(detail) = detail {
+        text.push_str(&format!("\n  inliner: {detail}"));
+    }
+    (offset, text)
 }

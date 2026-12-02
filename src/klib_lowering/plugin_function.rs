@@ -6,14 +6,15 @@
 //! never approximated.
 
 use krusty_plugin_api::ir::{
-    ClassName, Classifier, Constant, ExpressionIr, ExpressionKind, FunctionIr, TypeIdentity,
-    ValueId,
+    CallIr, Callee, ClassName, Classifier, Constant, ExpressionIr, ExpressionKind, FunctionIr,
+    TypeIdentity, ValueId,
 };
 
 use crate::metadata::id_signature::KlibPublicIdSignature;
 use crate::metadata::klib_ir::tree::{
-    KlibIrArena, KlibIrBody, KlibIrDeclarationBase, KlibIrExprId, KlibIrExprKind, KlibIrFunction,
-    KlibIrNullability, KlibIrParameter, KlibIrStatement, KlibIrType, KlibIrTypeId, KlibIrVariable,
+    KlibIrArena, KlibIrArguments, KlibIrBody, KlibIrDeclarationBase, KlibIrExprId, KlibIrExprKind,
+    KlibIrFunction, KlibIrMemberAccess, KlibIrNullability, KlibIrParameter, KlibIrStatement,
+    KlibIrType, KlibIrTypeId, KlibIrVariable,
 };
 use crate::metadata::klib_ir::{KlibIrConstant, KlibIrSignature, KlibIrSymbol, KlibIrSymbolKind};
 use crate::types::type_name;
@@ -28,8 +29,17 @@ pub struct KlibFunction {
 
 /// `function` as a KLIB IR function of the `file`th file, whose own declaration is the file-local
 /// signature at `slot`; its parameters and variables take the slots after it, in value order.
-pub fn klib_function(function: &FunctionIr, file: u32, slot: u32) -> Result<KlibFunction, String> {
+///
+/// A call to the module's own function links that function's file-local signature, which only the
+/// caller knows: `callee_slot` gives the slot of the `function`th function of the `file`th file.
+pub fn klib_function(
+    function: &FunctionIr,
+    file: u32,
+    slot: u32,
+    callee_slot: &dyn Fn(u32, u32) -> Option<u32>,
+) -> Result<KlibFunction, String> {
     let mut builder = Builder {
+        callee_slot,
         arena: KlibIrArena::default(),
         file,
         next_slot: slot,
@@ -89,14 +99,15 @@ struct Value {
     ty: KlibIrTypeId,
 }
 
-struct Builder {
+struct Builder<'a> {
+    callee_slot: &'a dyn Fn(u32, u32) -> Option<u32>,
     arena: KlibIrArena,
     file: u32,
     next_slot: u32,
     values: Vec<Value>,
 }
 
-impl Builder {
+impl Builder<'_> {
     /// The next file-local symbol, of `kind`.
     fn declare(&mut self, kind: KlibIrSymbolKind) -> KlibIrSymbol {
         let slot = self.next_slot;
@@ -242,8 +253,49 @@ impl Builder {
                     },
                 ))
             }
-            ExpressionKind::Call(_) => Err("a call".to_string()),
+            ExpressionKind::Call(call) => self.call(call, function),
         }
+    }
+
+    fn call(&mut self, call: &CallIr, function: &KlibIrSymbol) -> Result<KlibIrExprId, String> {
+        let signature = match &call.callee {
+            Callee::Module { file, function } => {
+                let slot = (self.callee_slot)(*file, *function).ok_or_else(|| {
+                    format!("the module function {function} of file {file}, which has no slot")
+                })?;
+                KlibIrSignature::FileLocal { file: *file, slot }
+            }
+            Callee::External(_) => return Err("a call to a classpath function".to_string()),
+        };
+        let ty = self.ty(&call.ty)?;
+        let mut type_arguments = Vec::new();
+        for argument in &call.type_arguments {
+            type_arguments.push(Some(self.ty(argument)?));
+        }
+        let mut arguments = Vec::new();
+        for argument in &call.arguments {
+            arguments.push(
+                argument
+                    .as_ref()
+                    .map(|argument| self.expression(argument, function))
+                    .transpose()?,
+            );
+        }
+        Ok(self.arena.push_expr(
+            Some(ty),
+            KlibIrExprKind::Call {
+                access: KlibIrMemberAccess {
+                    symbol: KlibIrSymbol {
+                        kind: KlibIrSymbolKind::Function,
+                        signature,
+                    },
+                    arguments: KlibIrArguments::Flat(arguments),
+                    type_arguments,
+                    origin: None,
+                },
+                super_qualifier: None,
+            },
+        ))
     }
 
     fn constant(&mut self, constant: &Constant) -> Result<(KlibIrTypeId, KlibIrConstant), String> {
@@ -282,11 +334,14 @@ impl Builder {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::metadata::klib_ir::tree::{KlibIrBody, KlibIrExprKind, KlibIrStatement};
+    use crate::metadata::klib_ir::tree::{
+        KlibIrArguments, KlibIrBody, KlibIrExprKind, KlibIrStatement,
+    };
     use crate::metadata::klib_ir::{KlibIrConstant, KlibIrSignature, KlibIrSymbolKind};
     use krusty_plugin_api::ir::{
-        BodyIr, ClassName, Classifier, Constant, ExpressionIr, ExpressionKind, FunctionIr,
-        ParameterIr, Span, StatementIr, TypeIdentity, ValueId, VariableIr, Visibility,
+        BodyIr, CallIr, CallableIdentity, CallableKind, Callee, ClassName, Classifier, Constant,
+        ExpressionIr, ExpressionKind, FunctionIr, ParameterIr, Span, StatementIr, TypeIdentity,
+        ValueId, VariableIr, Visibility,
     };
 
     fn kotlin(name: &str) -> TypeIdentity {
@@ -347,7 +402,8 @@ mod tests {
 
     #[test]
     fn a_function_with_values_and_a_return_becomes_a_klib_function_with_a_block_body() {
-        let KlibFunction { arena, function } = klib_function(&function(), 0, 7).unwrap();
+        let KlibFunction { arena, function } =
+            klib_function(&function(), 0, 7, &|_, _| None).unwrap();
         let parameter = &function.regular_parameters[0];
         assert_eq!(function.name, "f");
         assert_eq!(parameter.name, "a");
@@ -396,5 +452,103 @@ mod tests {
             panic!("a get: {:?}", arena.expr(*value));
         };
         assert_eq!(symbol, &variable.base.symbol);
+    }
+
+    /// `fun g(): Int { return f(1) }` where the module's `f` has the file-local slot 7.
+    fn caller(callee: Callee, arguments: Vec<Option<ExpressionIr>>) -> FunctionIr {
+        let span = Span { start: 0, end: 1 };
+        FunctionIr {
+            span,
+            name: "g".to_string(),
+            visibility: Visibility::Public,
+            parameters: Vec::new(),
+            return_type: kotlin("Int"),
+            body: BodyIr {
+                span,
+                statements: vec![StatementIr::Expression(at(ExpressionKind::Return(
+                    Box::new(at(ExpressionKind::Call(Box::new(CallIr {
+                        callee,
+                        ty: kotlin("Int"),
+                        type_arguments: Vec::new(),
+                        arguments,
+                    })))),
+                )))],
+            },
+        }
+    }
+
+    #[test]
+    fn a_call_to_a_module_function_links_the_callees_file_local_signature() {
+        let call = caller(
+            Callee::Module {
+                file: 0,
+                function: 3,
+            },
+            vec![Some(at(ExpressionKind::Constant(Constant::Int(1))))],
+        );
+        let KlibFunction { arena, function } = klib_function(&call, 0, 20, &|file, function| {
+            (file == 0 && function == 3).then_some(7)
+        })
+        .unwrap();
+        let Some(KlibIrBody::Block(statements)) = &function.body else {
+            panic!("a block body: {:?}", function.body);
+        };
+        let KlibIrStatement::Expression(returned) = &statements[0] else {
+            panic!("the return: {:?}", statements[0]);
+        };
+        let KlibIrExprKind::Return { value, .. } = &arena.expr(*returned).kind else {
+            panic!("a return: {:?}", arena.expr(*returned));
+        };
+        let KlibIrExprKind::Call { access, .. } = &arena.expr(*value).kind else {
+            panic!("a call: {:?}", arena.expr(*value));
+        };
+        assert_eq!(access.symbol.kind, KlibIrSymbolKind::Function);
+        assert_eq!(
+            access.symbol.signature,
+            KlibIrSignature::FileLocal { file: 0, slot: 7 }
+        );
+        let KlibIrArguments::Flat(arguments) = &access.arguments else {
+            panic!("flat arguments: {:?}", access.arguments);
+        };
+        let [Some(argument)] = arguments.as_slice() else {
+            panic!("one supplied argument: {arguments:?}");
+        };
+        assert_eq!(
+            arena.expr(*argument).kind,
+            KlibIrExprKind::Const(KlibIrConstant::Int(1))
+        );
+    }
+
+    #[test]
+    fn a_call_to_a_function_the_module_does_not_number_is_refused() {
+        let call = caller(
+            Callee::Module {
+                file: 0,
+                function: 9,
+            },
+            Vec::new(),
+        );
+        let error = klib_function(&call, 0, 20, &|_, _| None).err().unwrap();
+        assert_eq!(error, "the module function 9 of file 0, which has no slot");
+    }
+
+    #[test]
+    fn a_call_to_a_classpath_function_is_refused_by_what_it_is() {
+        let call = caller(
+            Callee::External(Box::new(CallableIdentity {
+                kind: CallableKind::Function {
+                    name: "h".to_string(),
+                },
+                package: "p".to_string(),
+                classes: Vec::new(),
+                type_parameters: 0,
+                context_parameters: Vec::new(),
+                extension_receiver: None,
+                value_parameters: Vec::new(),
+            })),
+            Vec::new(),
+        );
+        let error = klib_function(&call, 0, 20, &|_, _| None).err().unwrap();
+        assert_eq!(error, "a call to a classpath function");
     }
 }

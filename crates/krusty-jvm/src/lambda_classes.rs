@@ -1403,7 +1403,7 @@ fn construct(ir: &mut IrFile, site: &Site, constructor: Option<Vec<Ty>>, fresh_i
         let singleton = captures.is_empty() && !fresh_instance;
         let sam_type = sam
             .as_deref()
-            .filter(|target| singleton && !target.nullable)
+            .filter(|target| !target.nullable)
             .map(|target| Ty::obj_name(target.classifier));
         let instance = if singleton {
             IrExpr::ExternalStaticInstance {
