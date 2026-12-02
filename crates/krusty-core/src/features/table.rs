@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 use super::{DeprecationWarningFormat, LanguageVersionPolicy};
+use crate::compilation_target::CompilationTarget;
 use crate::kotlin_version::{KotlinVersion, ReleaseRecords};
 use crate::language_version::LanguageVersion;
 
@@ -47,6 +48,54 @@ pub enum BehaviorAfterSinceVersion {
     CanStillBeDisabledForNow,
 }
 
+/// The compiler platform whose code consults a language feature, read from the package of each
+/// kotlinc class that names it. `Web` is the code Kotlin/JS and Kotlin/Wasm share.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ConsumerPlatform {
+    Common,
+    Jvm,
+    Native,
+    Js,
+    Wasm,
+    Web,
+}
+
+impl ConsumerPlatform {
+    fn parse(text: &str) -> Result<Self, String> {
+        match text {
+            "common" => Ok(Self::Common),
+            "jvm" => Ok(Self::Jvm),
+            "native" => Ok(Self::Native),
+            "js" => Ok(Self::Js),
+            "wasm" => Ok(Self::Wasm),
+            "web" => Ok(Self::Web),
+            other => Err(format!("unknown consumer platform '{other}'")),
+        }
+    }
+}
+
+impl ConsumerPlatform {
+    /// Whether code of this platform runs in a compilation for `target`: the common code runs in
+    /// every one, and the web code Kotlin/JS and Kotlin/Wasm share in both of them.
+    fn consults_for(self, target: CompilationTarget) -> bool {
+        matches!(
+            (self, target),
+            (Self::Common, _)
+                | (Self::Jvm, CompilationTarget::Jvm)
+                | (Self::Native, CompilationTarget::Native)
+                | (Self::Js, CompilationTarget::Js)
+                | (
+                    Self::Wasm,
+                    CompilationTarget::WasmJs | CompilationTarget::WasmWasi
+                )
+                | (
+                    Self::Web,
+                    CompilationTarget::Js | CompilationTarget::WasmJs | CompilationTarget::WasmWasi
+                )
+        )
+    }
+}
+
 /// One `LanguageFeature` entry.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct LanguageFeature {
@@ -71,15 +120,27 @@ pub struct LanguageFeature {
     pub flag: Option<String>,
     /// The YouTrack issue kotlinc's deprecation warnings cite for the feature (`KT-11914`).
     pub issue: Option<String>,
+    /// The platforms whose compiler code consults the feature; empty when no class names it.
+    pub consumers: Vec<ConsumerPlatform>,
 }
 
 impl LanguageFeature {
+    /// Whether only other platforms' checkers consult the feature, so a compilation for `target`
+    /// behaves the same with it on or off.
+    pub fn is_inert_for(&self, target: CompilationTarget) -> bool {
+        !self.consumers.is_empty()
+            && self
+                .consumers
+                .iter()
+                .all(|platform| !platform.consults_for(target))
+    }
+
     fn parse_row(row: &str) -> Result<Self, String> {
         let columns: Vec<&str> = row.split('\t').collect();
-        let [name, since, since_api, progressive, pre_release, pre_release_before, test_only, behavior, hint_url, flag, issue, presentable_name] =
+        let [name, since, since_api, progressive, pre_release, pre_release_before, test_only, behavior, hint_url, flag, issue, consumers, presentable_name] =
             columns[..]
         else {
-            return Err(format!("expected 12 columns: {row:?}"));
+            return Err(format!("expected 13 columns: {row:?}"));
         };
         let optional_text = |text: &str| (!text.is_empty()).then(|| text.to_string());
         let version = |text: &str| {
@@ -112,6 +173,12 @@ impl LanguageFeature {
             hint_url: optional_text(hint_url),
             flag: optional_text(flag),
             issue: optional_text(issue),
+            consumers: consumers
+                .split(',')
+                .filter(|platform| !platform.is_empty())
+                .map(ConsumerPlatform::parse)
+                .collect::<Result<_, _>>()
+                .map_err(|error| format!("{name}: {error}"))?,
         })
     }
 
@@ -316,6 +383,42 @@ mod tests {
             unissued.deprecation_warning_message("message."),
             "message. This will become an error in language version 1.1."
         );
+    }
+
+    /// A feature only other platforms' checkers consult is inert for a compilation of the rest.
+    #[test]
+    fn a_feature_consulted_only_by_other_platforms_is_inert_for_a_compilation_of_the_rest() {
+        let table = FeatureTable::for_version(KotlinVersion::V2_4_21).unwrap();
+        let inert = |name: &str, target| table.get(name).unwrap().is_inert_for(target);
+        assert!(inert(
+            "JsAllowValueClassesInExternals",
+            CompilationTarget::Jvm
+        ));
+        assert!(inert(
+            "JsAllowInvalidCharsIdentifiersEscaping",
+            CompilationTarget::Jvm
+        ));
+        assert!(inert(
+            "JsAllowInvalidCharsIdentifiersEscaping",
+            CompilationTarget::Native
+        ));
+        assert!(!inert(
+            "JsAllowInvalidCharsIdentifiersEscaping",
+            CompilationTarget::Js
+        ));
+        assert!(!inert("InlineConstVals", CompilationTarget::Jvm));
+        assert!(!inert("TypeAliases", CompilationTarget::Native));
+    }
+
+    /// The web code is Kotlin/JS's and Kotlin/Wasm's, and neither the JVM's nor Native's.
+    #[test]
+    fn web_consumers_consult_for_js_and_wasm_only() {
+        let web = ConsumerPlatform::Web;
+        assert!(web.consults_for(CompilationTarget::Js));
+        assert!(web.consults_for(CompilationTarget::WasmJs));
+        assert!(!web.consults_for(CompilationTarget::Jvm));
+        assert!(!web.consults_for(CompilationTarget::Native));
+        assert!(ConsumerPlatform::Common.consults_for(CompilationTarget::Native));
     }
 
     /// `EnumEntries` is a language 1.9 feature that also needs API 1.8.

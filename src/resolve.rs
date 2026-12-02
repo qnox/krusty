@@ -293,6 +293,7 @@ mod intersection_inference;
 mod intersection_receiver_selection;
 mod invoke_selection;
 mod lexical_value_invoke;
+mod rejected_candidate_report;
 mod unnarrowed_member_receiver;
 use lexical_value_invoke::{DeferredInvokePeers, DeferredLexicalInvoke, LexicalInvokeSite};
 mod lambda_call_shapes;
@@ -382,6 +383,7 @@ mod receiver_function_values;
 use receiver_function_values::ImplicitReceiverFunctionInvoke;
 pub use receiver_function_values::ReceiverFunctionPropertyCallee;
 mod dsl_markers;
+use dsl_markers::lambda_receiver_annotations;
 mod lambda_exit_checks;
 mod package_qualifier_forms;
 mod package_qualifier_type_arguments;
@@ -3416,6 +3418,9 @@ struct LambdaShape<'a> {
     context_types: &'a [Ty],
     extension_receiver: Option<Ty>,
     value_types: &'a [Ty],
+    /// The function type the lambda is checked against, when the expectation still has one:
+    /// it owns the type-use annotations of the receiver.
+    expected_function: Option<&'static crate::types::FnSig>,
 }
 
 #[derive(Clone, Copy)]
@@ -5052,7 +5057,7 @@ impl<'a> Checker<'a> {
         // followed by the ordinary `invoke` convention. The classifier-value fast path must not
         // stop after function candidates: inherited properties on an object/companion participate
         // exactly as they do for any other value receiver (`Host.Companion.fn()`).
-        let property = match self.select_property_read(scope, receiver_ty, name) {
+        let property = match self.callee_property(scope, receiver_ty, name) {
             Ok(property) => property,
             Err(_) => {
                 self.diags.error(
@@ -5062,7 +5067,7 @@ impl<'a> Checker<'a> {
                 return ClassifierValueCall::Checked(Ty::Error);
             }
         };
-        if let Some(selection) = property {
+        if let Some((property_ty, selection)) = property {
             if let Some((visibility, owner)) = selection.access() {
                 if visibility != Visibility::Public
                     && !self.callable_accessible(visibility, owner, selection.callable_identity())
@@ -5077,9 +5082,8 @@ impl<'a> Checker<'a> {
                     return ClassifierValueCall::Checked(Ty::Error);
                 }
             }
-            let property_ty = selection.ty();
             if self.value_type_claims_call(scope, property_ty) {
-                let value_ty = self.record_property_read(scope, Some(callee), selection);
+                let value_ty = self.record_callee_property(scope, callee, selection);
                 if let Some(ret) = self.record_invoke_or_report(
                     scope,
                     CallArgs {
@@ -8836,8 +8840,7 @@ impl<'a> Checker<'a> {
                                                 LambdaShape {
                                                     context_types: contexts,
                                                     extension_receiver: receiver,
-                                                    value_types: values,
-                                                },
+                                                    value_types: values, expected_function: None, },
                                                 call_fn_name.as_deref(),
                                                 LambdaCheckMode {
                                                     suspend: false,
@@ -9123,8 +9126,8 @@ impl<'a> Checker<'a> {
                 // invoke convention. A callable value (`obj.func(args)`) flows through that shared
                 // selection. A non-callable value is FUNCTION_EXPECTED: unlike a bare `func(args)`,
                 // the member selection has already resolved the callee expression to this property.
-                let property_value = match self.select_property_read(scope, rt, &name) {
-                    Ok(Some(selection)) => {
+                let property_value = match self.callee_property(scope, rt, &name) {
+                    Ok(Some((property_ty, selection))) => {
                         if let Some((visibility, owner)) = selection.access() {
                             if visibility != Visibility::Public
                                 && self.reject_callable_if_inaccessible(
@@ -9138,7 +9141,7 @@ impl<'a> Checker<'a> {
                                 return Ty::Error;
                             }
                         }
-                        Some((selection.ty(), selection))
+                        Some((property_ty, selection))
                     }
                     Err(_) => {
                         self.diags.error(
@@ -9151,7 +9154,7 @@ impl<'a> Checker<'a> {
                 };
                 if let Some((property_ty, selection)) = property_value {
                     if self.value_type_claims_call(scope, property_ty) {
-                        let value_ty = self.record_property_read(scope, Some(callee), selection);
+                        let value_ty = self.record_callee_property(scope, callee, selection);
                         let invoke_arg_tys =
                             self.invoke_operator_arg_tys(scope, call, value_ty, args);
                         if let Some(ret) = self.record_invoke_or_report(
@@ -10960,6 +10963,7 @@ impl<'a> Checker<'a> {
                                             context_types: &[],
                                             extension_receiver: Some(receiver),
                                             value_types: pt.get(1..).unwrap_or_default(),
+                                            expected_function: None,
                                         },
                                         call_fn_name.as_deref(),
                                         LambdaCheckMode {
@@ -11171,8 +11175,7 @@ impl<'a> Checker<'a> {
                                             LambdaShape {
                                                 context_types: contexts,
                                                 extension_receiver: recv_i,
-                                                value_types: values,
-                                            },
+                                                value_types: values, expected_function: None, },
                                             suspend,
                                             call_fn_name.as_deref(),
                                         )
@@ -25101,9 +25104,6 @@ struct CtorDelegationSite<'a> {
     argument_names: &'a [Option<Span>],
     /// The delegating class's name, which a `this(...)` delegation's target constructors belong to.
     class_name: &'a str,
-    /// Every constructor `this(...)` can name, including the delegating one, when a failure is
-    /// reported; empty for a delegation whose selection candidates are all of them.
-    reporting_candidates: Vec<CtorDelegationCandidate>,
     label: &'a str,
 }
 
@@ -30277,39 +30277,34 @@ impl<'a> Checker<'a> {
             keyword,
             argument_names,
             class_name,
-            reporting_candidates,
             label,
         } = site;
-        let selected = match self.select_source_constructor(scope, arguments, &candidates) {
+        let (selectable_indices, selectable) = Self::delegation_selectable(&candidates, secondary);
+        let selected = match self.select_source_constructor(scope, arguments, &selectable) {
             SourceConstructorSelection::Selected {
                 resolved: selected, ..
             } => *selected,
             SourceConstructorSelection::NoMatch { rejected, .. } => {
-                if !self.report_single_constructor_argument_mismatches(
+                let rejected = self.delegation_rejections(
                     scope,
                     arguments,
                     &candidates,
-                    &rejected,
-                ) && !self.report_delegation_mapping_error(
-                    if keyword == Span::new(0, 0) {
-                        span
-                    } else {
-                        keyword
-                    },
-                    class_name,
-                    arguments,
-                    argument_names,
-                    if reporting_candidates.is_empty() {
-                        &candidates
-                    } else {
-                        &reporting_candidates
-                    },
-                ) {
-                    self.diags.error(
+                    secondary,
+                    (&selectable_indices, rejected),
+                );
+                self.report_delegation_failure(
+                    scope,
+                    constructor_delegation_failure::DelegationFailureSite {
                         span,
-                        format!("krusty: {label}(...) has no matching target constructor"),
-                    );
-                }
+                        keyword,
+                        class_name,
+                        label,
+                        argument_names,
+                    },
+                    arguments,
+                    &candidates,
+                    &rejected,
+                );
                 return;
             }
             SourceConstructorSelection::Ambiguous => {
@@ -31089,7 +31084,7 @@ impl<'a> Checker<'a> {
             // A function type is a structural type node, not a classifier named `<fun>`. Resolve
             // its components before entering classifier lookup so an unresolved parameter is
             // recorded at that parameter's own span rather than as a fictitious `<fun>` binding.
-            typeref_leaf(r, &mut |component| self.type_ref_ty(scope, component))
+            self.written_function_type(scope, r)
         } else {
             // Classifier selection carries the exact alias binding from the winning tower rung.
             // Never rediscover alias-ness from the spelling after a classifier has been selected:
@@ -31172,7 +31167,7 @@ impl<'a> Checker<'a> {
         };
         let base = if let Some(t) = scoped {
             t
-        } else if let Some(t) = typeref_leaf(r, &mut |x| self.type_ref_ty(scope, x)) {
+        } else if let Some(t) = self.written_function_type(scope, r) {
             t
         } else if let Some(primitive_alias) = match &self.module {
             CheckerModuleSymbols::Legacy(source) => source
@@ -31459,7 +31454,7 @@ impl<'a> Checker<'a> {
         } else if scope.tparam_contains(&r.name) {
             scope.tparam_bound(&r.name)
         } else if function_type_ref_shape(r).is_some() {
-            typeref_leaf(r, &mut |nested| self.type_ref_ty_silent(scope, nested))
+            self.written_function_type_silent(scope, r)
                 .unwrap_or(Ty::Error)
         } else {
             let (selection, _, selected_alias, _) = self.select_classifier_binding(scope, &r.name);
@@ -31493,9 +31488,7 @@ impl<'a> Checker<'a> {
                         .collect::<Vec<_>>();
                     Ty::obj_args_name(internal, &arguments)
                 }
-            } else if let Some(t) =
-                typeref_leaf(r, &mut |nested| self.type_ref_ty_silent(scope, nested))
-            {
+            } else if let Some(t) = self.written_function_type_silent(scope, r) {
                 t
             } else {
                 Ty::Error
@@ -34579,20 +34572,13 @@ impl<'a> Checker<'a> {
                                         })
                                 })
                             });
-                        let [candidates, reporting_candidates] =
-                            [false, true].map(|include_self| {
-                                c.this_ctor_delegation_candidates(
-                                    delegation_scope,
-                                    cl,
-                                    sc_index,
-                                    &primary_params,
-                                    &secondary_params,
-                                    this_delegation_candidates::ThisCandidatePolicy {
-                                        supports_default_abi,
-                                        include_self,
-                                    },
-                                )
-                            });
+                        let candidates = c.this_ctor_delegation_candidates(
+                            delegation_scope,
+                            cl,
+                            &primary_params,
+                            &secondary_params,
+                            supports_default_abi,
+                        );
                         c.select_ctor_delegation(
                             delegation_scope,
                             CtorDelegationSite {
@@ -34603,7 +34589,6 @@ impl<'a> Checker<'a> {
                                 argument_names: &sc.delegation_argument_name_spans,
                                 class_name: &cl.name,
                                 label: "this",
-                                reporting_candidates,
                             },
                             delegation,
                             candidates,
@@ -34621,7 +34606,6 @@ impl<'a> Checker<'a> {
                                 keyword: sc.delegation_keyword,
                                 argument_names: &sc.delegation_argument_name_spans,
                                 class_name: &cl.name,
-                                reporting_candidates: Vec::new(),
                                 label: "super",
                             },
                             delegation,
@@ -34648,7 +34632,6 @@ impl<'a> Checker<'a> {
                                 keyword: sc.delegation_keyword,
                                 argument_names: &sc.delegation_argument_name_spans,
                                 class_name: &cl.name,
-                                reporting_candidates: Vec::new(),
                                 label: "super",
                             },
                             &arguments,
@@ -36671,13 +36654,7 @@ impl<'a> Checker<'a> {
                     && (sam.ret == Ty::Unit
                         || self.receiver_is_assignable(
                             function,
-                            Ty::fun_with_shape(
-                                sam.params.clone(),
-                                sam.ret,
-                                sam.context_count,
-                                sam.has_receiver,
-                                sam.suspend,
-                            ),
+                            Ty::fun_with_shape(sam.params.clone(), sam.ret, sam.context_count, sam.has_receiver, sam.suspend),
                         )));
             if matches!(self.file.expr(argument), Expr::Lambda { .. }) {
                 if self.report_written_lambda_parameter_mismatch(argument, sam_function) {
@@ -36696,13 +36673,7 @@ impl<'a> Checker<'a> {
                         _ => None,
                     };
                 let accepts_shape = matches!(
-                    Ty::fun_with_shape(
-                        sam.params.clone(),
-                        sam.ret,
-                        sam.context_count,
-                        sam.has_receiver,
-                        sam.suspend,
-                    ).kind(),
+                    Ty::fun_with_shape(sam.params.clone(), sam.ret, sam.context_count, sam.has_receiver, sam.suspend).kind(),
                     TyKind::Fun(signature)
                         if self.contextual_lambda_accepts_function_shape(argument, signature)
                 );
@@ -38680,6 +38651,7 @@ impl<'a> Checker<'a> {
                     context_types: &expectation.context_types,
                     extension_receiver: expectation.receiver,
                     value_types: &expectation.value_params,
+                    expected_function: None,
                 },
                 label,
                 LambdaCheckMode {
@@ -38696,6 +38668,7 @@ impl<'a> Checker<'a> {
                     context_types: &[],
                     extension_receiver: None,
                     value_types: &expectation.value_params,
+                    expected_function: None,
                 },
                 label,
                 LambdaCheckMode {
@@ -38976,8 +38949,7 @@ impl<'a> Checker<'a> {
                                 LambdaShape {
                                     context_types: &pt[..context_count],
                                     extension_receiver: lambda_receiver,
-                                    value_types: pt.get(value_start..).unwrap_or_default(),
-                                },
+                                    value_types: pt.get(value_start..).unwrap_or_default(), expected_function: None, },
                                 false,
                                 Some(name),
                             )
@@ -39323,62 +39295,9 @@ impl<'a> Checker<'a> {
                 });
             }
             Expr::Name(n) if n == "this" => {
-                // A smart-cast narrowing (`this != null` in a nullable-prim-receiver extension)
-                // declares a `"this"` scope entry; it wins over the declared receiver type. `this`
-                // is otherwise never a scope local.
                 self.mark_current_extension_receiver_used(e);
-                let selected_receiver = self.implicit_receivers(scope).into_iter().next();
-                let declared_ty = if let Some(l) = self.lookup(scope, "this") {
-                    l.ty
-                } else {
-                    match scope.this_ty() {
-                        Some(t)
-                            if self.this_unavailable
-                                && self.static_companion_this.is_none()
-                                && self.static_singleton_this.is_none()
-                                && self.this_labels.last().is_some_and(
-                                    |(_, receiver, is_class, _)| *is_class && *receiver == t,
-                                ) =>
-                        {
-                            self.diags.error(
-                                self.span(e),
-                                "cannot access '<this>' before the instance has been initialized."
-                                    .to_string(),
-                            );
-                            Ty::Error
-                        }
-                        Some(t) => {
-                            if let Some(instance) = self
-                                .static_singleton_this
-                                .as_ref()
-                                .filter(|instance| t == Ty::obj_name(instance.classifier))
-                            {
-                                self.expr_lowers
-                                    .insert(e, ExprLowering::SingletonValue(instance.clone()));
-                            } else if let Some(instance) = self
-                                .static_companion_this
-                                .as_ref()
-                                .filter(|instance| t == Ty::obj_name(instance.companion))
-                            {
-                                self.expr_lowers.insert(
-                                    e,
-                                    ExprLowering::SingletonValue(SingletonValue {
-                                        classifier: instance.companion,
-                                        companion_owner: None,
-                                    }),
-                                );
-                            }
-                            t
-                        }
-                        None => {
-                            self.diags.error(
-                                self.span(e),
-                                "'this' is not defined in this context.".to_string(),
-                            );
-                            Ty::Error
-                        }
-                    }
-                };
+                let (declared_ty, selected_receiver) =
+                    receiver_tower::unqualified_this(self, scope, e);
                 let ty = self.actual_this_narrow(scope).unwrap_or(declared_ty);
                 if ty != declared_ty && ty != Ty::Error {
                     // The receiver expression itself is narrowed. Publish that checked conversion
@@ -45836,13 +45755,7 @@ impl<'a> Checker<'a> {
                 if let TyKind::Fun(signature) = callable.kind() {
                     self.set(
                         *initializer,
-                        Ty::fun_with_shape(
-                            signature.params.clone(),
-                            elem,
-                            signature.context_count,
-                            signature.has_receiver,
-                            signature.suspend,
-                        ),
+                        signature.with_components(signature.params.clone(), elem),
                     );
                 }
             }
@@ -46470,6 +46383,7 @@ impl<'a> Checker<'a> {
                 context_types: &[],
                 extension_receiver: Some(recv),
                 value_types,
+                expected_function: None,
             },
             false,
             label,
@@ -46602,6 +46516,7 @@ impl<'a> Checker<'a> {
                 context_types,
                 extension_receiver: receiver,
                 value_types,
+                expected_function: Some(signature),
             },
             label,
             LambdaCheckMode {
@@ -46728,7 +46643,12 @@ impl<'a> Checker<'a> {
             context_types,
             extension_receiver,
             value_types,
+            expected_function,
         } = shape;
+        // The expected function type owns the type-use annotations of the receiver this lambda
+        // binds as `this`; `@DslMarker` scope control reads them from the rung.
+        let receiver_annotations =
+            lambda_receiver_annotations(expected_function, extension_receiver);
         if let Expr::Lambda { params, body } = self.file.expr(e).clone() {
             // Publish the default closure decision too. Consumers such as anonymous-constructor
             // argument placement need to distinguish a checked deferred closure from an ordinary
@@ -46848,6 +46768,7 @@ impl<'a> Checker<'a> {
                 let lambda_scope = scope
                     .function_child(current_receiver, current_receiver_name, &outer_receivers)
                     .with_lambda_expression(lambda_expression)
+                    .with_receiver_type_annotations(receiver_annotations)
                     .with_receiver_lambda(receiver_label.map(str::to_string), mode.suspend)
                     .with_current_receiver_context(current_context);
                 let scope = &lambda_scope;
@@ -46986,6 +46907,7 @@ impl<'a> Checker<'a> {
                 context_types: &[],
                 extension_receiver: None,
                 value_types: param_types,
+                expected_function: None,
             },
             label,
             LambdaCheckMode {

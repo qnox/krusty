@@ -346,14 +346,8 @@ impl ProductionSignatureSemantics<'_> {
         } else {
             expected.ret
         };
-        let TyKind::Fun(contextual) = Ty::fun_with_shape(
-            parameters.clone(),
-            result,
-            expected.context_count,
-            expected.has_receiver,
-            expected.suspend,
-        )
-        .kind() else {
+        let TyKind::Fun(contextual) = expected.with_components(parameters.clone(), result).kind()
+        else {
             unreachable!("a contextual callable-reference shape is a function type")
         };
         if !super::callable_reference_selection::is_compatible(
@@ -366,15 +360,9 @@ impl ProductionSignatureSemantics<'_> {
         ) {
             return Err(Self::failure());
         };
-        crate::fir::ResolvedTy::new(Ty::fun_with_shape(
-            parameters,
-            result,
-            expected.context_count,
-            expected.has_receiver,
-            expected.suspend,
-        ))
-        .map(Some)
-        .map_err(|_| Self::failure())
+        crate::fir::ResolvedTy::new(expected.with_components(parameters, result))
+            .map(Some)
+            .map_err(|_| Self::failure())
     }
 
     fn declaration_extension_receiver(&self, declaration: crate::fir::DeclarationId) -> Option<Ty> {
