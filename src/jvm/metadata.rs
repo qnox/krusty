@@ -1343,6 +1343,22 @@ fn decode_metadata_type(
         return None;
     }
     let node = parse_type_node(body)?;
+    let argument_annotations = node
+        .arguments
+        .iter()
+        .map(|argument| match argument {
+            ParsedTypeArgument::Inline(body, _) => parse_type_node(body)
+                .map(|argument| written_type_use_annotations(&argument.annotations, records, d2)),
+            ParsedTypeArgument::Table(id, _) => {
+                let (body, _) = type_table_entry(type_table?, *id as usize)?;
+                parse_type_node(body).map(|argument| {
+                    written_type_use_annotations(&argument.annotations, records, d2)
+                })
+            }
+            ParsedTypeArgument::Star => Some(Vec::new()),
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let type_annotations = written_type_use_annotations(&node.annotations, records, d2);
     let mut args = node
         .arguments
         .into_iter()
@@ -1410,11 +1426,12 @@ fn decode_metadata_type(
             }
         }
         let decoded = gsig_from_kotlin_class(&internal, args, receiver_fun, context_count);
-        if suspend_fun {
+        let decoded = if suspend_fun {
             source_suspend_function_type(decoded)
         } else {
             decoded
-        }
+        };
+        with_written_function_annotations(decoded, &type_annotations, &argument_annotations)
     } else {
         let name = node
             .type_parameter_id
@@ -1450,6 +1467,75 @@ fn decode_metadata_type(
     } else {
         ty
     })
+}
+
+/// The type-use annotations a `Type` records, without the ones metadata uses for the function-type
+/// shape (`@ExtensionFunctionType`, `@ContextFunctionTypeParams`) and parameter names.
+fn written_type_use_annotations(
+    annotations: &[crate::metadata::decode::TypeAnnotation],
+    records: &[Rec],
+    d2: &[String],
+) -> Vec<TypeName> {
+    annotations
+        .iter()
+        .filter_map(|annotation| resolve_class_name(records, d2, annotation.class_id()? as usize))
+        .filter(|name| {
+            !matches!(
+                name.as_str(),
+                "kotlin/ExtensionFunctionType"
+                    | "kotlin/ContextFunctionTypeParams"
+                    | "kotlin/ParameterName"
+            )
+        })
+        .map(|name| type_name(&name))
+        .collect()
+}
+
+/// Attach the annotations written on a decoded function type and on its arguments. A `Function`
+/// type's arguments are its parameters then its result, so argument `i` annotates parameter `i`
+/// and the last annotates the result; a suspend function's result argument is the continuation,
+/// whose annotations are not the result's.
+fn with_written_function_annotations(
+    decoded: Ty,
+    type_annotations: &[TypeName],
+    argument_annotations: &[Vec<TypeName>],
+) -> Ty {
+    let TyKind::Fun(signature) = decoded.kind() else {
+        return decoded;
+    };
+    use crate::types::{FnAnnotation, FnAnnotationSite};
+    let mut written = type_annotations
+        .iter()
+        .map(|&annotation| FnAnnotation {
+            site: FnAnnotationSite::Type,
+            annotation,
+        })
+        .collect::<Vec<_>>();
+    for (index, annotations) in argument_annotations.iter().enumerate() {
+        let site = if index < signature.params.len() {
+            FnAnnotationSite::Parameter(index as u32)
+        } else if index + 1 == argument_annotations.len() && !signature.suspend {
+            FnAnnotationSite::Result
+        } else {
+            continue;
+        };
+        written.extend(
+            annotations
+                .iter()
+                .map(|&annotation| FnAnnotation { site, annotation }),
+        );
+    }
+    if written.is_empty() {
+        return decoded;
+    }
+    Ty::fun_annotated(
+        signature.params.clone(),
+        signature.ret,
+        signature.context_count,
+        signature.has_receiver,
+        signature.suspend,
+        written,
+    )
 }
 
 /// Decode every `Function` (proto field `fn_field`: 9 in a `Class`, 3 in a `Package`) of this class's
@@ -2567,6 +2653,51 @@ mod module_reader_tests {
     }
 
     #[test]
+    fn an_annotated_receiver_argument_annotates_the_function_parameter() {
+        // `(@TypeUseMarker String).() -> Unit`: the receiver argument's own `Type` carries the
+        // marker, the function type carries only `@ExtensionFunctionType`.
+        let body = [
+            0x30, 0x00, // Function1
+            0x12, 0x09, 0x12, 0x07, 0x30, 0x01, 0xa2, 0x06, 0x02, 0x08,
+            0x04, // @Marker String
+            0x12, 0x04, 0x12, 0x02, 0x30, 0x02, // Unit return
+            0xa2, 0x06, 0x02, 0x08, 0x03, // @ExtensionFunctionType
+        ];
+        let d2 = [
+            "kotlin/Function1".to_string(),
+            "kotlin/String".to_string(),
+            "kotlin/Unit".to_string(),
+            "kotlin/ExtensionFunctionType".to_string(),
+            "sample/TypeUseMarker".to_string(),
+        ];
+        assert_eq!(
+            decode_metadata_type(
+                &body,
+                &super::MetadataTypeSource {
+                    type_table: None,
+                    records: &[],
+                    d2: &d2,
+                    tparams: &HashMap::default(),
+                    bounds: &HashMap::default(),
+                },
+                false,
+                0,
+            ),
+            Some(Ty::fun_annotated(
+                vec![Ty::String],
+                Ty::Unit,
+                0,
+                true,
+                false,
+                vec![crate::types::FnAnnotation {
+                    site: crate::types::FnAnnotationSite::Parameter(0),
+                    annotation: crate::types::type_name("sample/TypeUseMarker"),
+                }],
+            ))
+        );
+    }
+
+    #[test]
     fn receiver_function_mark_is_independent_of_type_annotation_order() {
         // Type.class_name = d2[0] (`Function1`), followed by its receiver and return type arguments.
         // Type.annotation is extension field 100 (tag varint `a2 06`); each nested Annotation stores its
@@ -2586,7 +2717,19 @@ mod module_reader_tests {
             "kotlin/ExtensionFunctionType".to_string(),
             "sample/TypeUseMarker".to_string(),
         ];
-        let expected = Ty::fun_with_shape(vec![Ty::String], Ty::Unit, 0, true, false);
+        // The marker is a type-use annotation of the function type itself; the function-type shape
+        // annotation is not.
+        let expected = Ty::fun_annotated(
+            vec![Ty::String],
+            Ty::Unit,
+            0,
+            true,
+            false,
+            vec![crate::types::FnAnnotation {
+                site: crate::types::FnAnnotationSite::Type,
+                annotation: crate::types::type_name("sample/TypeUseMarker"),
+            }],
+        );
         for annotations in [
             [extension_annotation, unrelated_annotation],
             [unrelated_annotation, extension_annotation],
