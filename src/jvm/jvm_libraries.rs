@@ -69,7 +69,7 @@ mod synthetic_properties;
 mod type_safe_builtin_overrides;
 pub mod unsigned_intrinsics;
 use static_properties::StaticAccessor;
-use synthetic_properties::{accessor_property_name, setter_name_for_getter, AccessorInventory};
+use synthetic_properties::{accessor_property_name, paired_setter_name, AccessorInventory};
 
 use super::mapped_builtin_declarations::MappedBuiltinMember;
 use crate::language_version::LanguageVersion;
@@ -534,6 +534,7 @@ impl JvmLibraries {
                     inherited_by_delegation: false,
                     signature_polymorphic: false,
                     return_value_status: None,
+                    realizes_kotlin_property: false,
                 },
                 ..FunctionInfo::plain(kind, None, callable)
             };
@@ -619,6 +620,7 @@ impl JvmLibraries {
                 inherited_by_delegation: false,
                 signature_polymorphic: false,
                 return_value_status: None,
+                realizes_kotlin_property: false,
             };
             function.callable.annotations = builtin.annotations;
             let authority = builtin.compiler_builtin_owner;
@@ -803,6 +805,7 @@ impl JvmLibraries {
                     inherited_by_delegation: false,
                     signature_polymorphic: false,
                     return_value_status: Some(function.return_value_status),
+                    realizes_kotlin_property: false,
                 },
                 ..FunctionInfo::plain(
                     if receiver.is_some() {
@@ -2276,12 +2279,18 @@ impl JvmLibraries {
             // A static Java declaration blocks an inherited instance property but does not itself
             // become one. Private instance declarations are normalized as private PropertyInfo
             // records, preserving both name hiding and the exact access diagnostic.
-            let hidden_member_properties = ci
+            let mut hidden_member_properties = ci
                 .fields
                 .iter()
                 .filter(|field| field.access & ACC_STATIC != 0)
                 .map(|field| field.name.clone())
-                .collect();
+                .collect::<crate::fx_hash::HashSet<_>>();
+            // The Java spelling of a collection interface does not inherit the Kotlin properties
+            // its own methods realize. Subclasses still do: the names are hidden only on the
+            // interface that declares the realizing method.
+            for name in self.java_face_hidden_kotlin_properties(internal_name) {
+                hidden_member_properties.insert(name);
+            }
             // A mapped builtin's modality is its Kotlin declaration's: `AtomicInt` is final although
             // `java.util.concurrent.atomic.AtomicInteger` is not.
             let builtin_access = self.cp.builtin_classifier_shape_name(internal_name);
@@ -3097,12 +3106,12 @@ impl JvmLibraries {
                         .map(|signature| signature.ret)
                         .unwrap_or_else(|| function.ret.apply(getter.ret));
                     getter.ret = ty;
-                    let setter_name = setter_name_for_getter(getter_name);
-                    let setter = self
-                        .member_functions_with_renames(recv, &setter_name, function_renames)
-                        .overloads
-                        .into_iter()
-                        .find(|setter| self.pairs_java_setter(ty, &setter.semantic_params()));
+                    let setter = paired_setter_name(getter_name).and_then(|setter_name| {
+                        self.member_functions_with_renames(recv, &setter_name, function_renames)
+                            .overloads
+                            .into_iter()
+                            .find(|setter| self.pairs_java_setter(ty, &setter.semantic_params()))
+                    });
                     let setter_visibility = setter
                         .as_ref()
                         .map_or(visibility, |setter| setter.visibility);
@@ -3153,6 +3162,7 @@ impl JvmLibraries {
             use classpath_annotation_classes::java_annotation_element_properties as elements;
             overloads.extend(elements(class, cn, recv, name, &mut functions));
         }
+        self.record_kotlin_property_realizations(cn, name, &mut functions);
         if let Some(mapping) = mapped_property {
             // A mapped builtin property and its JVM getter are one property declaration, not a
             // second source function. Keep the exact realization above, but do not publish the
@@ -3234,13 +3244,7 @@ impl JvmLibraries {
                     let accessors = if classifier.is_kotlin || classifier.is_annotation() {
                         AccessorInventory::default()
                     } else {
-                        AccessorInventory::from_methods(
-                            classifier
-                                .members
-                                .iter()
-                                .filter(|member| !member.is_member_extension())
-                                .map(|member| member.name.as_str()),
-                        )
+                        self.classifier_accessors(internal_name, &classifier)
                     };
                     for name in member_names {
                         let declarations = self.declared_callables_for(
@@ -3844,6 +3848,12 @@ impl crate::libraries::SemanticPlatform for JvmLibraries {
         // here loses members such as inherited `CharSequence.length` and creates a second class model.
         // Only a group Java source maps to Kotlin has that identity: `java.lang.Void` is the realization
         // `Nothing` erases to, yet a Java or Kotlin reference to it names the ordinary Java class.
+        // A collection face that physically owns the realizing method (`java.util.Map.size`,
+        // `java.util.Collection.size`) keeps that Java classifier. The erasure table does not name
+        // those two classes: the realization records do.
+        if Self::java_face_keeps_own_realizing_methods(internal) {
+            return internal;
+        }
         super::jvm_class_map::to_kotlin_source_type_name(internal)
     }
 
@@ -3911,7 +3921,11 @@ impl crate::libraries::SemanticPlatform for JvmLibraries {
             return crate::libraries::PropertySet::default();
         }
 
-        let accessors = synthetic_properties::hierarchy_inventory(source, receiver);
+        let accessors = synthetic_properties::hierarchy_inventory(source, receiver, &|internal| {
+            self.cp
+                .find_name(internal)
+                .and_then(|class| class.record_components.clone())
+        });
         let mut overloads = Vec::new();
         for getter_name in accessors.getters(property) {
             let getter_callables =
@@ -3930,14 +3944,13 @@ impl crate::libraries::SemanticPlatform for JvmLibraries {
                     continue;
                 }
                 getter.ret = ty;
-                let setter_name = setter_name_for_getter(getter_name);
-                let setter_callables =
-                    crate::symbol_resolver::members_in_hierarchy(source, receiver, &setter_name);
-                let setter = setter_callables
-                    .functions()
-                    .iter()
-                    .find(|setter| self.pairs_java_setter(ty, &setter.semantic_params()))
-                    .cloned();
+                let setter = paired_setter_name(getter_name).and_then(|setter_name| {
+                    crate::symbol_resolver::members_in_hierarchy(source, receiver, &setter_name)
+                        .functions()
+                        .iter()
+                        .find(|setter| self.pairs_java_setter(ty, &setter.semantic_params()))
+                        .cloned()
+                });
                 let getter_declaration = function.stable_declaration;
                 let setter_declaration =
                     setter.as_ref().and_then(|setter| setter.stable_declaration);
@@ -5093,6 +5106,14 @@ mod tests {
         assert_eq!(
             libs.canonical_source_type_name(type_name("java/util/List")),
             type_name("kotlin/collections/List")
+        );
+        assert_eq!(
+            libs.canonical_source_type_name(type_name("java/util/Map")),
+            type_name("java/util/Map")
+        );
+        assert_eq!(
+            libs.canonical_source_type_name(type_name("java/util/Collection")),
+            type_name("java/util/Collection")
         );
         assert_eq!(
             libs.canonical_source_type_name(type_name("kotlin/collections/MutableList")),

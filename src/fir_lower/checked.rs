@@ -787,6 +787,7 @@ impl BodyLowering<'_> {
                 descriptor,
                 physical_result,
                 declaration,
+                overridden_declarations,
                 source_member,
                 suspend,
             } => {
@@ -864,6 +865,14 @@ impl BodyLowering<'_> {
                 // continuation and must not infer suspendness from the realized descriptor.
                 if *suspend {
                     self.ir.suspend_calls.insert(call, result.get());
+                }
+                // A dependency declaration keeps what it overrides, as at an ordinary dependency
+                // call, so a target realizing a language member keys on that declaration.
+                if let Some(crate::fir::ResolvedFunctionOverrideTarget::External(target)) =
+                    declaration
+                {
+                    self.ir
+                        .record_external_overridden_declarations(*target, overridden_declarations);
                 }
                 // A generic super declaration leaves its physical result on the call; the logical
                 // result is the coercion the caller wraps around it, as at any selected call.

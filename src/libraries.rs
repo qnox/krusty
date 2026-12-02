@@ -1774,6 +1774,7 @@ impl FunctionInfo {
         member.call_sig = self.call_sig.clone();
         member.context_count = self.context_count;
         member.contract = self.callable.contract.clone();
+        member.equality_bound = self.callable.equality_bound;
         member.implicit_classifier_callable = self.implicit_classifier_callable;
         member.plugin_expression = self.callable.plugin_expression;
         member.external_identity = self.callable.external_identity;
@@ -1822,6 +1823,10 @@ pub struct FnFlags {
     /// See [`LibraryMember::return_value_status`]. A current-module declaration leaves this `None`:
     /// its status is derived from its override edges after they are frozen.
     pub return_value_status: Option<crate::types::ReturnValueStatus>,
+    /// The JVM provider recorded that this member function is the realizing method of the Kotlin
+    /// property published under the same source name. Common candidate selection reads the flag.
+    /// It does not rediscover the link from a platform name or descriptor.
+    pub realizes_kotlin_property: bool,
 }
 
 /// All overloads of one function name applicable to a call — members AND extensions AND top-level, in one

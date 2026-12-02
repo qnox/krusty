@@ -583,23 +583,35 @@ impl KlibDeclarationBodies {
         references.into_iter().collect()
     }
 
-    /// The callable references of the constructors that run statements after delegating to another
-    /// constructor of their class, by the module serializing them. A call of such a constructor on
-    /// a class the target lays out expands from that body, so its references are bound ahead of
-    /// lowering as an inline body's are.
-    pub(super) fn constructor_body_references(&self) -> Vec<(String, KlibDeclarationSignature)> {
+    /// The callable references of the declarations a call may expand from, by the module
+    /// serializing them, bound ahead of lowering as a prepared-inline body's are:
+    /// - a constructor that runs statements after delegating to another constructor of its class,
+    ///   which a call on a class the target lays out expands from;
+    /// - an inline function with the closures and local functions nested in it, which a call
+    ///   expands from when its library prepared no copy of it (every producer before Kotlin
+    ///   2.4.20). A serialized tree holds the functions nested in its declaration, so the
+    ///   references of a tree declaring an inline function are bound whole.
+    pub(super) fn expanded_declaration_references(
+        &self,
+    ) -> Vec<(String, KlibDeclarationSignature)> {
         let mut references = HashSet::default();
         for (module, &library) in &self.modules {
-            for (arena, function) in self.libraries[library].all_functions() {
-                let runs_statements = function.constructor
-                    && matches!(&function.body,
-                        Some(KlibIrBody::Block(statements)) if statements.len() > 1);
-                if !runs_statements {
-                    continue;
-                }
-                for symbol in arena.callable_symbols(function) {
-                    if let Some(signature) = declaration_signature(&symbol.signature) {
-                        references.insert((module.clone(), signature));
+            for (arena, functions) in self.libraries[library].functions_by_tree() {
+                let declares_inline = functions.iter().any(|function| {
+                    !function.constructor
+                        && function.base.flags & crate::metadata::function_flags::IS_INLINE != 0
+                });
+                for function in functions {
+                    let runs_statements = function.constructor
+                        && matches!(&function.body,
+                            Some(KlibIrBody::Block(statements)) if statements.len() > 1);
+                    if !runs_statements && !declares_inline {
+                        continue;
+                    }
+                    for symbol in arena.callable_symbols(function) {
+                        if let Some(signature) = declaration_signature(&symbol.signature) {
+                            references.insert((module.clone(), signature));
+                        }
                     }
                 }
             }

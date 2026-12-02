@@ -32,16 +32,17 @@ impl BodyLowering<'_, '_, '_> {
             let Callee::External { params, ret, .. } = &callee else {
                 unreachable!("a frozen dependency accessor is an external call")
             };
-            if access.arguments.len() != params.len() {
-                return Err("an interface property with an invalid accessor operand count".into());
-            }
-            // Each implementor publishes the accessor under the declared frame, bridging its own
-            // representation (`ClosedDoubleRange.start: Double`) into it.
+            // The stub takes the declaration's own frame whatever types the access applies: an
+            // applied primitive or value class crosses into the declared (erased) operand and
+            // the declared result back into the applied one, as it does for a member function.
             let declared_params = realization
                 .declared_params
                 .as_deref()
                 .unwrap_or(&realization.params);
             let declared_ret = realization.declared_ret.unwrap_or(realization.ret);
+            if access.arguments.len() != params.len() {
+                return Err("an interface property with an invalid accessor operand count".into());
+            }
             let receiver = access
                 .receiver
                 .ok_or("an interface property without its receiver")?;
@@ -61,10 +62,6 @@ impl BodyLowering<'_, '_, '_> {
                 declared_params,
                 declared_ret,
             );
-            // The stub takes the accessor as the interface declares it. A site that applies the
-            // interface's type parameters (`ClosedRange<Double>.start`) crosses its operands into
-            // that declared frame and the declared result back to the applied one, as kotlinc's
-            // call through the erased accessor followed by its cast does.
             self.dependency_interface_stub(
                 member,
                 signature,
