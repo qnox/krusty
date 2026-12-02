@@ -88,6 +88,8 @@ pub(super) fn apply_file_features(file: &mut File, features: &LangFeatures) {
     );
     file.language.custom_equals_in_value_classes = features.has("CustomEqualsInValueClasses");
     file.language.normalize_nan_in_const_context = features.has("NormalizeNaNValuesInConstContext");
+    file.language.no_when_branch_matched_with_subject =
+        features.has("NoWhenBranchMatchedExceptionWithMessage");
     file.language.intrinsic_const_evaluation = features.has("IntrinsicConstEvaluation");
     file.language.return_value_checker = features.return_value_checker_mode();
     file.language.return_value_checker_is_stable = features.has("ReturnValueCheckerIsStable");
@@ -419,5 +421,30 @@ mod tests {
         );
         assert!(!older.language.forbid_java_class_property_references);
         assert_eq!(older.language.java_class_property_reference_warning, None);
+    }
+
+    #[test]
+    fn subject_when_failure_follows_the_release_that_introduced_it() {
+        let mut before = File::default();
+        apply_file_features(
+            &mut before,
+            &LangFeatures::for_release(
+                KotlinVersion::V2_4_21,
+                LanguageVersion::V2_4,
+                LanguageVersion::V2_4,
+            ),
+        );
+        assert!(!before.language.no_when_branch_matched_with_subject);
+
+        let mut rc = File::default();
+        apply_file_features(
+            &mut rc,
+            &LangFeatures::for_release(
+                KotlinVersion::V2_5_0_RC2,
+                LanguageVersion::V2_5,
+                LanguageVersion::V2_5,
+            ),
+        );
+        assert!(rc.language.no_when_branch_matched_with_subject);
     }
 }
