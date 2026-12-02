@@ -390,8 +390,7 @@ fn ordinary_class(class: &IrClass) -> bool {
             || class.is_inner_class
             || class.is_local_class
             || class.is_anonymous_object
-            || class.is_script
-            || class.is_sealed)
+            || class.is_script)
         && class.captured_type_params.is_empty()
         && class.published_nested_classifiers.is_empty()
         && !class.applied_annotations.declares_annotations()

@@ -2163,6 +2163,14 @@ fn wasm_links_a_library_s_annotation_classes_from_its_klib() {
 }
 
 #[test]
+fn wasm_links_a_library_s_sealed_classes_from_its_klib() {
+    expect_wasm_klib_route(
+        include_str!("box_regressions/multimodule/librarySealedClasses.kt"),
+        "wasmLibrarySealedClasses",
+    );
+}
+
+#[test]
 fn wasm_links_a_library_s_class_bodies_from_its_klib() {
     expect_wasm_klib_route(
         include_str!("box_regressions/multimodule/libraryClassBodies.kt"),

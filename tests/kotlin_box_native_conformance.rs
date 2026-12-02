@@ -1349,6 +1349,14 @@ fn native_links_a_library_s_annotation_classes_from_its_klib() {
 }
 
 #[test]
+fn native_links_a_library_s_sealed_classes_from_its_klib() {
+    expect_native_klib_route(
+        include_str!("box_regressions/multimodule/librarySealedClasses.kt"),
+        "nativeLibrarySealedClasses",
+    );
+}
+
+#[test]
 fn native_links_a_library_s_class_bodies_from_its_klib() {
     expect_native_klib_route(
         include_str!("box_regressions/multimodule/libraryClassBodies.kt"),

@@ -972,6 +972,22 @@ impl Translation<'_> {
         if !self.supported(ty) {
             return None;
         }
+        // A `when` proven exhaustive without an `else` gets the failure its fall-through is, as
+        // kotlinc's `else -> noWhenBranchMatchedException()`.
+        if branches.iter().all(|(condition, _)| condition.is_some())
+            && self.scope.ir.whens.exhaustive.contains_key(&expression)
+        {
+            let condition = self
+                .body
+                .push(Ty::Boolean, BodyKind::Const(IrConst::Boolean(true)));
+            let failure = call(
+                self.builtin(BuiltinOperator::NoWhenBranchMatched)?,
+                Vec::new(),
+                None,
+            );
+            let failure = self.push(Ty::Nothing, failure)?;
+            translated.push((condition, failure));
+        }
         self.push(
             ty,
             BodyKind::When {
