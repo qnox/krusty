@@ -1,12 +1,13 @@
 // Double and Float ranges' members, rendered as Kotlin renders them: bounds, emptiness, membership,
 // IEEE equality of empty and signed-zero ranges, hashCode and toString at both widths. An extreme
-// bound's text is the platform's `Double.toString`, so that range's text is compared with its bounds'
-// own text.
+// bound's text is the platform's `Double.toString`, so that
+// range's text is compared with the text of its own bounds.
 fun render(): String {
     // The cross-width comparison is a cast of a non-null range to `Any`, kept out of the inlined
     // builder lambda.
     val f = 1.5f..2.5f
     val crossWidth = (f as Any) == (1.5..2.5)
+    val extreme = 1e-5..1e10
     return buildString {
         val d = 1.0..2.0
         appendLine("$d ${d.isEmpty()} ${1.0 in d} ${2.0 in d} ${1.5 in d} ${0.5 in d} " +
@@ -22,7 +23,7 @@ fun render(): String {
             "$crossWidth ${f == (1.5f..2.5f)}")
         val g = 0.1f..0.2f
         appendLine("$g ${g.hashCode()} ${(-0.0f..1.0f) == (0.0f..1.0f)} ${(1e10..1e-5).isEmpty()} " +
-            "${"${1e-5..1e10}" == "${1e-5}..${1e10}"}")
+            "${"$extreme" == "${extreme.start}..${extreme.endInclusive}"}")
         appendLine("${(Double.NEGATIVE_INFINITY..Double.POSITIVE_INFINITY)} " +
             "${Double.MAX_VALUE in (Double.NEGATIVE_INFINITY..Double.POSITIVE_INFINITY)}")
     }
