@@ -171,9 +171,16 @@ impl Checker<'_> {
                     );
                 }
                 None => {
-                    self.diags.error(
+                    let rendered =
+                        self.diagnostic_type_name(component_receiver, &[component_receiver]);
+                    self.diags.report_error(
                         span,
-                        format!("krusty: cannot destructure this type (no operator '{comp}')"),
+                        crate::diag::NamedMessage {
+                            name: crate::diag::names::COMPONENT_FUNCTION_MISSING,
+                            message: format!(
+                                "Destructuring of type '{rendered}' requires operator function '{comp}()'."
+                            ),
+                        },
                     );
                     self.declare_local_property(scope, name, Ty::Error, is_var);
                     self.record_lexical_declaration(

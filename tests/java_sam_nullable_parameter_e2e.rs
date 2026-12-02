@@ -62,3 +62,127 @@ fn java_sam_accepts_a_non_null_explicit_parameter() {
         ]
     );
 }
+
+/// A written type argument is the constructed type. `Consumer<Int> { value: String -> }` stays
+/// `Consumer<Int>` and keeps the parameter mismatch; it is not reopened as `Consumer<String>`.
+#[test]
+fn explicit_sam_type_argument_is_not_reopened() {
+    let source = "import java.util.function.Consumer\n\
+                  \n\
+                  fun rejected() {\n\
+                  \x20   val c = Consumer<Int> { value: String -> }\n\
+                  \x20   c.accept(1)\n\
+                  \x20   c.accept(\"x\")\n\
+                  }\n\
+                  \n\
+                  fun explicitFits(): Consumer<String?> = Consumer<String?> { value: String -> }\n";
+    let result = common::compiler_diagnostics(&[("ExplicitSam.kt", source)], &[]);
+    assert_ne!(
+        result.reference_code, 0,
+        "kotlinc rejects the Int parameter"
+    );
+    assert_ne!(result.krusty_code, 0, "krusty rejects the Int parameter");
+    let mut krusty = errors(&result.krusty_stderr);
+    krusty.extend(errors(&result.krusty_stdout));
+    let reference = errors(&result.reference_stderr);
+    assert_eq!(
+        krusty, reference,
+        "krusty {krusty:?}\nkotlinc {reference:?}"
+    );
+    assert_eq!(
+        krusty
+            .iter()
+            .map(|error| (
+                error.file.as_str(),
+                error.line,
+                error.column,
+                error.message.as_str()
+            ))
+            .collect::<Vec<_>>(),
+        [
+            (
+                "ExplicitSam.kt",
+                4,
+                29,
+                "parameter type mismatch: actual type is 'String', but 'Int!' was expected."
+            ),
+            (
+                "ExplicitSam.kt",
+                6,
+                14,
+                "argument type mismatch: actual type is 'String', but 'Int' was expected."
+            ),
+        ]
+    );
+}
+
+/// `@Nullable String` is a definite nullable parameter. The lambda has to accept null, so a
+/// non-null parameter is rejected. An unannotated Java parameter stays platform and still accepts
+/// the non-null spelling; that case is the constructor above.
+#[test]
+fn nullable_java_sam_parameter_rejects_a_non_null_lambda() {
+    const NULLABLE: &str = "package org.jetbrains.annotations;\n\
+        import java.lang.annotation.*;\n\
+        @Retention(RetentionPolicy.CLASS)\n\
+        @Target({ElementType.METHOD, ElementType.FIELD, ElementType.PARAMETER, \
+        ElementType.LOCAL_VARIABLE, ElementType.TYPE_USE})\n\
+        public @interface Nullable { String value() default \"\"; }\n";
+    const FACE: &str = "import org.jetbrains.annotations.Nullable;\n\
+        public interface NullableConsumer {\n\
+        \x20   void accept(@Nullable String value);\n\
+        }\n";
+    let Some((java_dir, _)) = common::javac_compile(
+        &[
+            (
+                "org/jetbrains/annotations/Nullable.java".to_string(),
+                NULLABLE.to_string(),
+            ),
+            ("NullableConsumer.java".to_string(), FACE.to_string()),
+        ],
+        &[],
+    ) else {
+        eprintln!("skipping: JDK unavailable");
+        return;
+    };
+    let source = "fun rejected(): NullableConsumer = NullableConsumer { value: String -> }\n\
+                  fun accepted(): NullableConsumer = NullableConsumer { value: String? -> }\n";
+    let result = common::compiler_diagnostics(
+        &[("NullableSam.kt", source)],
+        std::slice::from_ref(&java_dir),
+    );
+    if let Some(root) = java_dir.parent() {
+        let _ = std::fs::remove_dir_all(root);
+    }
+    assert_ne!(
+        result.reference_code, 0,
+        "kotlinc rejects the non-null parameter"
+    );
+    assert_ne!(
+        result.krusty_code, 0,
+        "krusty rejects the non-null parameter"
+    );
+    let mut krusty = errors(&result.krusty_stderr);
+    krusty.extend(errors(&result.krusty_stdout));
+    let reference = errors(&result.reference_stderr);
+    assert_eq!(
+        krusty, reference,
+        "krusty {krusty:?}\nkotlinc {reference:?}"
+    );
+    assert_eq!(
+        krusty
+            .iter()
+            .map(|error| (
+                error.file.as_str(),
+                error.line,
+                error.column,
+                error.message.as_str()
+            ))
+            .collect::<Vec<_>>(),
+        [(
+            "NullableSam.kt",
+            1,
+            53,
+            "argument type mismatch: actual type is '(String) -> Unit', but '(String?) -> Unit' was expected."
+        )]
+    );
+}

@@ -18,25 +18,38 @@ pub(super) struct SelectedSamConstructor {
     pub signature: SamSignature,
 }
 
-/// Select a SAM construction: validate the operand against `fixed`, the application written type
-/// arguments or an enclosing expected type already determine, or infer the application from it.
+/// A SAM application the caller already fixed. Written type arguments are the constructed type.
+/// An enclosing expected type may be rebuilt from the operand when that operand does not fit.
+pub(super) enum FixedSamTarget {
+    Explicit(Ty),
+    Expected(Ty),
+}
+
+/// Written type arguments fix the constructed type. An empty argument list leaves it to inference.
+pub(super) fn explicit_sam_application(present: bool, target: Ty) -> Option<FixedSamTarget> {
+    present.then_some(FixedSamTarget::Explicit(target))
+}
+
+/// Select a SAM construction: validate the operand against `fixed`, or infer the application from
+/// it. An expectation-derived target that does not fit is inferred again from the classifier's own
+/// formals. Written type arguments are not an expected type, so a failed validation stays failed.
 pub(super) fn select_sam_constructor(
     source: &dyn SymbolSource,
     signature: SamSignature,
-    fixed: Option<Ty>,
+    fixed: Option<FixedSamTarget>,
     actual: Ty,
 ) -> Option<SelectedSamConstructor> {
     match fixed {
-        // An explicit parameter that does not fit the expected instantiation still builds the
-        // interface (`Consumer<Int?> = Consumer { value: String -> }` is `Consumer<String>`). The
-        // use site then reports that result. A parameter that fits, nullability aside, keeps the
-        // expected Java instantiation instead.
-        Some(result) => validate_fixed_application(source, signature.clone(), result, actual)
-            .or_else(|| {
+        Some(FixedSamTarget::Explicit(result)) => {
+            validate_fixed_application(source, signature, result, actual)
+        }
+        Some(FixedSamTarget::Expected(result)) => {
+            validate_fixed_application(source, signature.clone(), result, actual).or_else(|| {
                 // The expected instantiation is already substituted, so it cannot bind the
                 // classifier formal from the written parameter. Infer from the open method.
                 infer_application(source, open_sam_signature(source, &signature)?, actual)
-            }),
+            })
+        }
         None => infer_application(source, signature, actual),
     }
 }
@@ -72,7 +85,12 @@ fn validate_fixed_application(
         return None;
     };
     let expected = Ty::fun_with_shape(
-        signature.params.clone(),
+        signature
+            .params
+            .iter()
+            .copied()
+            .map(|parameter| sam_comparison_parameter(&signature, result, parameter))
+            .collect(),
         signature.ret,
         signature.context_count,
         signature.has_receiver,
@@ -82,39 +100,56 @@ fn validate_fixed_application(
         unreachable!("a SAM method always has a function shape")
     };
     let oracle = crate::symbol_resolver::SourceOracle(source);
-    let java_parameter = !signature.kotlin_interface;
     super::callable_reference_selection::is_compatible(
         &actual_function.params,
         actual_function.ret,
         actual_function.suspend,
         expected,
         false,
-        |actual, target| {
-            let assignable = |left, right| {
-                crate::assignable::is_assignable(
-                    &crate::assignable::TyCtx::new(),
-                    &oracle,
-                    left,
-                    right,
-                )
-            };
-            // Java publishes the parameter as a platform type. An explicit lambda parameter may
-            // name its non-null form, or a non-null supertype of that form
-            // (`Consumer<String?> = Consumer { value: String -> }`). A Kotlin fun interface keeps
-            // the `?`, so the same spelling builds the non-null instantiation instead.
-            assignable(actual, target)
-                || (java_parameter && assignable(actual.non_null(), target.non_null()))
+        |sam_parameter, lambda_parameter| {
+            // The parameter keeps the nullability the provider recorded. A platform `T!` accepts
+            // its non-null lower bound; a definite `T?` does not.
+            crate::assignable::is_assignable(
+                &crate::assignable::TyCtx::new(),
+                &oracle,
+                sam_parameter,
+                lambda_parameter,
+            )
         },
     )
     .then_some(SelectedSamConstructor { result, signature })
 }
 
+/// The parameter a SAM application is checked against.
+///
+/// A Java type parameter stays flexible after substitution, including when the argument is
+/// nullable (`String?` applied to `T!` is `String!`). A parameter the method itself declares
+/// nullable is not that type parameter and keeps the nullability the provider recorded. Kotlin
+/// fun interfaces are not flexible. The converted function that types a lambda keeps the
+/// signature's own parameters; only this comparison uses the flexible form, so an expected
+/// function type is not rendered with a platform marker the enhanced signature does not have.
+pub(super) fn sam_comparison_parameter(
+    signature: &SamSignature,
+    application: Ty,
+    parameter: Ty,
+) -> Ty {
+    if signature.kotlin_interface {
+        return parameter;
+    }
+    let matches_type_argument = application
+        .type_args()
+        .iter()
+        .any(|argument| *argument == parameter);
+    if matches_type_argument {
+        Ty::platform_nullable(parameter)
+    } else {
+        parameter
+    }
+}
+
 /// The SAM method with the classifier's own formals still open. A raw application would replace
 /// those formals with their bounds, and the expected instantiation already has.
-fn open_sam_signature(
-    source: &dyn SymbolSource,
-    signature: &SamSignature,
-) -> Option<SamSignature> {
+fn open_sam_signature(source: &dyn SymbolSource, signature: &SamSignature) -> Option<SamSignature> {
     let classifier = source.classifier(signature.internal)?;
     let arguments = classifier
         .type_params

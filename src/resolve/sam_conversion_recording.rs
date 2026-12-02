@@ -115,9 +115,29 @@ impl Checker<'_> {
                 })
         };
         let mut actual = crate::types::ty_declared_at_call(actual, site);
+        let fixed_application = explicit_target.is_some() || contextual_target.is_some();
+        let fixed = match explicit_target {
+            Some(result) => Some(sam_constructors::FixedSamTarget::Explicit(result)),
+            None => contextual_target.map(sam_constructors::FixedSamTarget::Expected),
+        };
         let Some(selected) =
-            select_sam_constructor(&self.fed_source(), signature, fixed_target, actual)
+            select_sam_constructor(&self.fed_source(), signature.clone(), fixed, actual)
         else {
+            // A written type argument is the constructed type even when the operand does not fit.
+            // Falling through would rebuild it as an ordinary constructor and report that instead.
+            let type_arguments_match = explicit_arguments.is_empty()
+                || self
+                    .fed_source()
+                    .classifier(internal)
+                    .is_some_and(|classifier| {
+                        classifier.type_params.len() == explicit_arguments.len()
+                    });
+            if type_arguments_match
+                && fixed_application
+                && self.report_rejected_sam_application(*argument, &signature, target, actual)
+            {
+                return Ok(Some(self.set(call, target)));
+            }
             return Ok(None);
         };
         let specialized_callable = Ty::fun_with_shape(
