@@ -482,15 +482,31 @@ impl KlibDeclarationBodies {
             }
             KlibSignatureLink::LastLibrary => (&self.library_order, signature_links::Winner::Last),
             KlibSignatureLink::FirstLibrary => (&self.input_order, signature_links::Winner::First),
+            KlibSignatureLink::FirstLibraryExceptInline => {
+                (&self.library_order, signature_links::Winner::First)
+            }
         };
+        let except_inline = link == KlibSignatureLink::FirstLibraryExceptInline;
         self.signature_links = signature_links::signature_links(
             order,
             winner,
             self.owners
-                .keys()
-                .map(|(module, signature)| (module.as_str(), signature)),
+                .iter()
+                .filter(|&((_, signature), &library)| {
+                    !except_inline || !self.is_inline_function(library, signature)
+                })
+                .map(|((module, signature), _)| (module.as_str(), signature)),
         );
         self
+    }
+
+    /// Whether `library` serializes `signature` as an inline function.
+    fn is_inline_function(&self, library: usize, signature: &KlibIrSignature) -> bool {
+        self.libraries[library]
+            .function(signature)
+            .is_some_and(|(_, function)| {
+                function.base.flags & crate::metadata::function_flags::IS_INLINE != 0
+            })
     }
 
     /// The declaration a reference bound to `identity` links to: `identity` itself, or under a link
