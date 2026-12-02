@@ -1515,7 +1515,9 @@ fn block_and_companion_object_initialization_follow_each_release() {
             include_str!("box_regressions/companionBlockInitializationOrderFrom2_5.kt"),
         ),
     ] {
-        let build = ReleaseBuild::new("InitializationOrder", source, release, features);
+        let source =
+            krusty::conformance::prepare_test_source(source, krusty::conformance::TestTarget::Jvm);
+        let build = ReleaseBuild::new("InitializationOrder", &source, release, features);
         let (expected, actual) = build.box_results();
         assert_eq!(expected, "OK", "{release}: kotlinc");
         assert_eq!(actual, expected, "{release}");
