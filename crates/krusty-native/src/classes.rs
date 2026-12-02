@@ -336,10 +336,9 @@ impl Slot {
                     slot: member.slot(),
                 },
             },
-            class_tables::Slot::ThrowableMember(member) => Self::Runtime(match member {
-                class_tables::ThrowableMember::Message => "kt_throwable_message",
-                class_tables::ThrowableMember::Cause => "kt_throwable_cause",
-            }),
+            class_tables::Slot::ThrowableMember(member) => {
+                Self::Runtime(throwable_member_symbol(member))
+            }
             class_tables::Slot::Function(function) => Self::Function(function),
             class_tables::Slot::Abstract => Self::Abstract,
             class_tables::Slot::FieldGetter { class, field } => Self::FieldGetter { class, field },
@@ -482,19 +481,19 @@ impl Representation for NativeRepresentation<'_> {
         super::intrinsics::throwable_descriptor(superclass).is_some()
     }
 
-    fn throwable_member(
+    fn dependency_callable(
         &self,
-        getter: krusty::fir::ExternalCallableId,
-    ) -> Option<class_tables::ThrowableMember> {
-        match self.callables.callable(getter)?.compiler_operation()? {
-            krusty::backend::BackendCompilerIntrinsic::ThrowableMessage => {
-                Some(class_tables::ThrowableMember::Message)
-            }
-            krusty::backend::BackendCompilerIntrinsic::ThrowableCause => {
-                Some(class_tables::ThrowableMember::Cause)
-            }
-            _ => None,
-        }
+        callable: krusty::fir::ExternalCallableId,
+    ) -> Option<&krusty::backend::BackendCallableFact> {
+        self.callables.callable(callable)
+    }
+}
+
+/// The runtime reader of one of `Throwable`'s two fields.
+pub(super) fn throwable_member_symbol(member: class_tables::ThrowableMember) -> &'static str {
+    match member {
+        class_tables::ThrowableMember::Message => "kt_throwable_message",
+        class_tables::ThrowableMember::Cause => "kt_throwable_cause",
     }
 }
 

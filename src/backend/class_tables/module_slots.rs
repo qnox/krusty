@@ -487,7 +487,11 @@ impl Planner<'_> {
         // one finds its slot by the declaration's authenticated identity.
         for edge in &class.property_overrides {
             if let ResolvedPropertyOverrideTarget::External(getter) = edge.overridden {
-                if let Some(member) = self.representation.throwable_member(getter) {
+                if let Some(member) = self
+                    .representation
+                    .dependency_callable(getter)
+                    .and_then(ThrowableMember::of_declaration)
+                {
                     if (member.slot() as usize) < entries.len() {
                         slots.insert(PlanKey::DependencyGetter(getter), member.slot());
                     }

@@ -1934,22 +1934,6 @@ pub(super) fn is_non_string_text_length(owner: krusty::types::TypeName, name: &s
             || classifier_matches(owner, "kotlin/text/StringBuilder"))
 }
 
-/// The runtime reader for one of `Throwable`'s two fields, or `None` for any other accessor.
-///
-/// Both are read by the runtime rather than by an offset here, because the class is the runtime's
-/// and so is its layout. A SUBCLASS of it declared in this file is read the same way: its storage
-/// begins with the base's, which is exactly what makes one reader answer for both.
-pub(super) fn throwable_field(owner: krusty::types::TypeName, name: &str) -> Option<&'static str> {
-    if !classifier_matches(owner, "kotlin/Throwable") {
-        return None;
-    }
-    match name {
-        "message" => Some("kt_throwable_message"),
-        "cause" => Some("kt_throwable_cause"),
-        _ => None,
-    }
-}
-
 /// The runtime entry point answering the companion object of a BUILT-IN type, if this names one.
 ///
 /// Each is declared in no file krusty compiles and carries no state — every member of one is a

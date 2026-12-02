@@ -109,17 +109,11 @@ impl Representation for WasmRepresentation<'_> {
         is_runtime_exception(self.classifiers, superclass)
     }
 
-    fn throwable_member(
+    fn dependency_callable(
         &self,
-        getter: krusty::fir::ExternalCallableId,
-    ) -> Option<krusty::backend::class_tables::ThrowableMember> {
-        use krusty::backend::class_tables::ThrowableMember;
-        use krusty::backend::BackendCompilerIntrinsic as CompilerIntrinsic;
-        match self.callables.callable(getter)?.compiler_operation()? {
-            CompilerIntrinsic::ThrowableMessage => Some(ThrowableMember::Message),
-            CompilerIntrinsic::ThrowableCause => Some(ThrowableMember::Cause),
-            _ => None,
-        }
+        callable: krusty::fir::ExternalCallableId,
+    ) -> Option<&krusty::backend::BackendCallableFact> {
+        self.callables.callable(callable)
     }
 }
 

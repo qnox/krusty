@@ -2233,12 +2233,12 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 } = &**checked_op
                     && self.throwable_field(*target).is_some() =>
             {
-                let symbol = self.throwable_field(*target).expect("just matched");
+                let member = self.throwable_field(*target).expect("just matched");
                 // A `super` read names the base's own accessor, so what the file overrides does
                 // not change which storage it reads; every other read dispatches, since a class
                 // may override the accessor.
                 let nonvirtual = matches!(dispatch, krusty::ir::IrPropertyDispatch::Super { .. });
-                self.throwable_field_read(symbol, nonvirtual, *receiver)
+                self.throwable_field_read(member, nonvirtual, *receiver)
             }
             // A getter the provider realizes as an exact operation reads as its call does.
             IrExpr::Checked(ref checked_op)

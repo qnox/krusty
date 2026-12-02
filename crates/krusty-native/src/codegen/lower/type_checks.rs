@@ -1184,14 +1184,14 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         Ok(Some(thrown.expect("a throwable constructor answers one")))
     }
 
-    /// The runtime reader for `e.message` or `e.cause`, and `None` for any other accessor.
+    /// Which `Throwable` field `e.message` or `e.cause` reads, and `None` for any other accessor.
     pub(super) fn throwable_field(
         &self,
         target: krusty::fir::ExternalPropertyId,
-    ) -> Option<&'static str> {
+    ) -> Option<krusty::backend::class_tables::ThrowableMember> {
         let property = self.file.callables.property(target)?;
         let getter = self.file.callables.callable(property.getter)?;
-        super::super::super::intrinsics::throwable_field(getter.physical_owner, &property.name)
+        krusty::backend::class_tables::ThrowableMember::of_declaration(getter)
     }
 
     /// `e.message` and `e.cause` — the two fields a `Throwable` carries, read by the runtime
@@ -1201,7 +1201,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
     /// `nonvirtual`, a `super` read of the base's own accessor, reads the runtime's storage.
     pub(super) fn throwable_field_read(
         &mut self,
-        symbol: &str,
+        member: krusty::backend::class_tables::ThrowableMember,
         nonvirtual: bool,
         receiver: u32,
     ) -> Result<Option<Value>, Unsupported> {
@@ -1210,13 +1210,9 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             return Ok(None);
         }
         if nonvirtual {
+            let symbol = crate::classes::throwable_member_symbol(member);
             return self.runtime_call(symbol, &[any()], any(), &[value]);
         }
-        let member = if symbol == "kt_throwable_cause" {
-            krusty::backend::class_tables::ThrowableMember::Cause
-        } else {
-            krusty::backend::class_tables::ThrowableMember::Message
-        };
         self.dispatch_through(
             value,
             super::model::Dispatch::Class(member.slot()),

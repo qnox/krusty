@@ -87,9 +87,12 @@ pub trait Representation {
     fn runtime_exception_base(&self, _superclass: TypeName) -> bool {
         false
     }
-    /// Which `kotlin.Throwable` member the dependency getter `getter` is, by its authenticated
-    /// declaration rather than its spelling.
-    fn throwable_member(&self, _getter: crate::fir::ExternalCallableId) -> Option<ThrowableMember> {
+    /// The frozen declaration fact of the dependency callable `callable`, which is what the tables
+    /// recognize a runtime exception's `message` and `cause` accessors by.
+    fn dependency_callable(
+        &self,
+        _callable: crate::fir::ExternalCallableId,
+    ) -> Option<&super::BackendCallableFact> {
         None
     }
 }
@@ -105,6 +108,45 @@ pub enum ThrowableMember {
 }
 
 impl ThrowableMember {
+    /// Which of these the dependency declaration `fact` is: the getter `kotlin.Throwable` itself
+    /// declares for `message` (`String?`) or `cause` (`Throwable?`), by its exact declared
+    /// signature rather than by a role a target tagged it with.
+    pub fn of_declaration(fact: &super::BackendCallableFact) -> Option<Self> {
+        let throwable = crate::types::wk::kotlin_throwable();
+        if fact.declaration_owner
+            != Some(crate::types::SemanticCallableOwner::Classifier(throwable))
+            || fact.source_receiver.is_some()
+            || fact.context_count != 0
+            || !fact
+                .declared_params
+                .as_deref()
+                .unwrap_or(&fact.params)
+                .is_empty()
+        {
+            return None;
+        }
+        let ret = fact.declared_ret.unwrap_or(fact.ret);
+        let name = fact.reflection_name.as_deref().unwrap_or(&fact.name);
+        // The property a getter reads: a Kotlin library spells its getter `<get-message>`, a
+        // classfile one by the property's own name.
+        let property = name
+            .strip_prefix("<get-")
+            .and_then(|rest| rest.strip_suffix('>'))
+            .unwrap_or(name);
+        match property {
+            "message" if ret == Ty::String || ret == Ty::nullable(Ty::String) => {
+                Some(Self::Message)
+            }
+            "cause"
+                if ret == Ty::obj_name(throwable)
+                    || ret == Ty::nullable(Ty::obj_name(throwable)) =>
+            {
+                Some(Self::Cause)
+            }
+            _ => None,
+        }
+    }
+
     /// The two, in slot order.
     pub const ALL: [Self; 2] = [Self::Message, Self::Cause];
 
