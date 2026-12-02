@@ -127,6 +127,7 @@ mod instance_field_names;
 use instance_field_names::instance_field_jvm_name;
 mod inherited_default_forwarders;
 mod inherited_member_target;
+mod interface_block_members;
 mod interface_compatibility;
 mod intrinsic_probes;
 mod lambda_class;
@@ -873,17 +874,15 @@ fn emit_jvm_interface_companion_surface(
         if array {
             emitter.cw.omit_method_lines("<clinit>", "()V");
         }
-        emit_companion_init(emitter.cw, &mut clinit, &fq_name, c);
         let mut clinit_lines = Vec::new();
-        for &(static_index, _, init) in &clinit_statics {
-            emitter.emit_interface_clinit_store(
-                c,
-                static_index,
-                init,
-                &mut clinit,
-                &mut clinit_lines,
-            );
-        }
+        interface_block_members::emit_clinit_steps(
+            &mut emitter,
+            c,
+            &fq_name,
+            &clinit_statics,
+            &mut clinit,
+            &mut clinit_lines,
+        );
         clinit.ret_void();
         clinit.ensure_locals(emitter.frame.max());
         clinit.link();
@@ -2160,16 +2159,7 @@ fn emit_class(
             version: metadata.v,
         });
     }
-    let companion_statics = field_table.finish(ir, c, &signature_formatter, &mut cw);
-    static_fields::declare(
-        ir,
-        env.run,
-        c,
-        &fq_name,
-        companion_statics,
-        &signature_formatter,
-        &mut cw,
-    );
+    field_table.declare_statics(ir, env.run, c, &fq_name, &signature_formatter, &mut cw);
     // Constructor: super(); store each ctor *parameter* into its field; then run `init_body`
     // (body-property initializers + `init {}` blocks). Fields past `ctor_param_count` are body
     // properties — not parameters — so the descriptor covers only the leading parameter fields.
@@ -2757,7 +2747,9 @@ fn emit_interface_class(
     let enable_compat = jvm_default == JvmDefaultMode::Enable;
     let mut jd_bridge_fids: Vec<u32> = Vec::new();
     let member_fids = member_schedule::interface_functions(ir, c);
+    let mut block_accessors = interface_block_members::DefaultAccessors::new(ir, c);
     for &fid in &member_fids {
+        block_accessors.emit_before(fid, ir, &fq_name, &mut cw, env, opts.param_assertions);
         if standalone_method_is_elided(ir, fid, env) {
             continue;
         }
@@ -2893,6 +2885,7 @@ fn emit_interface_class(
             }
         }
     }
+    block_accessors.emit_rest(ir, &fq_name, &mut cw, env, opts.param_assertions);
     // A collection special bridge follows the declared member it adapts and precedes the
     // compatibility access bridge for that member (`size()` before `access$getSize$jd`).
     bridge_emission::emit_bridges(ir, c, &mut cw, env);
