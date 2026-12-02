@@ -711,7 +711,6 @@ compiler/testData/diagnostics/tests/modifiers/inlineValueClass.kt
 compiler/testData/diagnostics/tests/modifiers/primaryConstructorMissingBrackets.kt
 compiler/testData/diagnostics/tests/moreThanOneOverriddenMissingK2.kt
 compiler/testData/diagnostics/tests/multifile/Annotations.kt
-compiler/testData/diagnostics/tests/multimodule/InaccessibleIntersectionType.kt
 compiler/testData/diagnostics/tests/multimodule/LambdaReceiversOfInaccessibleTypes.kt
 compiler/testData/diagnostics/tests/multimodule/duplicateClass/differentGenericArgumentsReversed.kt
 compiler/testData/diagnostics/tests/multimodule/duplicateMethod/classGenericsInParamsIndexMismatch.kt
