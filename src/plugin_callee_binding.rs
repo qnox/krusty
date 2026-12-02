@@ -191,7 +191,9 @@ fn single<T>(mut matches: Vec<T>, callee: &CallableIdentity) -> Result<T, String
 
 fn describe(callee: &CallableIdentity) -> String {
     let name = match &callee.kind {
-        CallableKind::Function { name } | CallableKind::Property { name } => name.as_str(),
+        CallableKind::Function { name }
+        | CallableKind::Property { name }
+        | CallableKind::PropertySetter { name } => name.as_str(),
         CallableKind::Constructor => "<init>",
     };
     let mut path = callee.package.clone();
@@ -317,7 +319,8 @@ fn link_top_level(
                 }
             }
         }
-        CallableKind::Property { name } => {
+        CallableKind::Property { name } | CallableKind::PropertySetter { name } => {
+            let setter = matches!(callee.kind, CallableKind::PropertySetter { .. });
             for fragment in fragments {
                 let container = MetadataContainer {
                     package,
@@ -325,21 +328,29 @@ fn link_top_level(
                     native_interop_library: fragment.native_interop_library,
                 };
                 for property in &fragment.package.properties {
+                    if setter && !property.is_var {
+                        continue;
+                    }
                     let shape = DeclaredShape {
                         formals: &property.formals,
                         contexts: &property.context_params,
                         receiver: property.receiver.as_ref(),
-                        params: &[],
+                        params: if setter {
+                            std::slice::from_ref(&property.ty)
+                        } else {
+                            &[]
+                        },
                     };
                     if &property.name == name && shape_matches(callee, &shape, &chain) {
+                        let accessor = if setter {
+                            MetadataAccessor::Setter
+                        } else {
+                            MetadataAccessor::Getter
+                        };
                         matches.push((
                             KlibIrSignature::Accessor(
-                                package_property_accessor_signature(
-                                    container,
-                                    property,
-                                    MetadataAccessor::Getter,
-                                )
-                                .map_err(error)?,
+                                package_property_accessor_signature(container, property, accessor)
+                                    .map_err(error)?,
                             ),
                             KlibIrSymbolKind::Function,
                         ));
@@ -438,14 +449,18 @@ impl MemberSearch<'_, '_> {
         substitution: &[(KotlinTypeParameterId, KotlinType)],
         inherited: bool,
     ) -> Result<bool, String> {
-        let property = matches!(self.callee.kind, CallableKind::Property { .. });
-        let (CallableKind::Function { name } | CallableKind::Property { name }) = &self.callee.kind
+        let setter = matches!(self.callee.kind, CallableKind::PropertySetter { .. });
+        let property = setter || matches!(self.callee.kind, CallableKind::Property { .. });
+        let (CallableKind::Function { name }
+        | CallableKind::Property { name }
+        | CallableKind::PropertySetter { name }) = &self.callee.kind
         else {
             return Ok(false);
         };
         let mut found = false;
         for member in members {
-            if &member.name != name || member.is_property != property {
+            if &member.name != name || member.is_property != property || (setter && !member.is_var)
+            {
                 continue;
             }
             let contexts: Vec<KotlinType> = member
@@ -457,11 +472,16 @@ impl MemberSearch<'_, '_> {
                 .receiver
                 .as_ref()
                 .map(|ty| substitute(ty, substitution));
-            let params: Vec<KotlinType> = member
-                .params
-                .iter()
-                .map(|ty| substitute(ty, substitution))
-                .collect();
+            // A setter's one parameter is the property's type.
+            let params: Vec<KotlinType> = if setter {
+                vec![substitute(&member.ret, substitution)]
+            } else {
+                member
+                    .params
+                    .iter()
+                    .map(|ty| substitute(ty, substitution))
+                    .collect()
+            };
             let shape = DeclaredShape {
                 formals: &member.formals,
                 contexts: &contexts,
@@ -473,9 +493,13 @@ impl MemberSearch<'_, '_> {
             }
             found = true;
             let signature = if property {
-                let getter =
-                    member_property_accessor_signature(container, member, MetadataAccessor::Getter)
-                        .map_err(error)?;
+                let accessor = if setter {
+                    MetadataAccessor::Setter
+                } else {
+                    MetadataAccessor::Getter
+                };
+                let getter = member_property_accessor_signature(container, member, accessor)
+                    .map_err(error)?;
                 KlibIrSignature::Accessor(if inherited {
                     getter
                         .as_member_of(self.named)
@@ -612,7 +636,9 @@ fn link_member(
                     }
                 }
             }
-            CallableKind::Function { .. } | CallableKind::Property { .. } => {
+            CallableKind::Function { .. }
+            | CallableKind::Property { .. }
+            | CallableKind::PropertySetter { .. } => {
                 let (own, around) = metadata.split_last().ok_or("a member without a class")?;
                 let named = metadata_class_signature(
                     MetadataContainer {
@@ -1005,6 +1031,53 @@ mod tests {
         assert_eq!(
             public(link(&bounded).unwrap()).member_id(),
             Some(mangled_id("bounded(0:0;0:0){0§<kotlin.Comparable<0:0>>}"))
+        );
+    }
+
+    #[test]
+    fn a_property_setter_links_its_setter_and_a_val_has_none() {
+        let setter = |name: &str, classes: &[&str], ty: TypeIdentity| {
+            let mut setter = callee(
+                CallableKind::PropertySetter {
+                    name: name.to_string(),
+                },
+                classes,
+            );
+            setter.value_parameters = vec![ty];
+            setter
+        };
+        // `var counter: Int` at the top level, `var mutable: Int` of `Outer<T>`.
+        for (name, classes) in [("counter", &[][..]), ("mutable", &["Outer"][..])] {
+            let KlibIrSignature::Accessor(accessor) =
+                link(&setter(name, classes, class("kotlin", "Int")))
+                    .unwrap()
+                    .signature
+            else {
+                panic!("an accessor signature");
+            };
+            assert_eq!(accessor.name(), format!("<set-{name}>"));
+            assert_eq!(
+                accessor.member_id(),
+                mangled_id(&format!("<set-{name}>(kotlin.Int){{}}"))
+            );
+        }
+        // The getter of the same property is another accessor.
+        let KlibIrSignature::Accessor(getter) = link(&callee(
+            CallableKind::Property {
+                name: "counter".to_string(),
+            },
+            &[],
+        ))
+        .unwrap()
+        .signature
+        else {
+            panic!("an accessor signature");
+        };
+        assert_eq!(getter.name(), "<get-counter>");
+        // `val area` has no setter.
+        assert_eq!(
+            link(&setter("area", &["Derived"], class("kotlin", "Int"))).unwrap_err(),
+            "a call to a classpath declaration `fixture.signatures.Derived.area` that no metadata declares"
         );
     }
 
