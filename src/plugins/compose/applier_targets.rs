@@ -7,6 +7,10 @@
 //! that must be the same share a number (`[0[0][_]]`); one nothing constrains is open (`_`). The
 //! pass compiles only calls within one file and no explicit target, so every applier is a
 //! variable and the inference is unification over them.
+//!
+//! A library composable that kotlinc compiled with a scheme binds the appliers it names. Its own
+//! applier is a concrete one (`androidx.compose.ui.UiComposable`), which the calling function
+//! takes too and kotlinc records as `@ComposableTarget(applier = ...)`.
 
 use crate::fx_hash::HashMap;
 use crate::ir::FunId;
@@ -17,8 +21,10 @@ pub(super) struct TargetConstraints {
     pub(super) lambdas: Vec<u32>,
     /// The lambda parameters the body calls.
     pub(super) invoked: Vec<u32>,
-    /// The calls of the file's functions the body passes lambda parameters to.
+    /// The calls of the file's functions the body passes lambda parameters to, or only makes.
     pub(super) calls: Vec<LambdaCall>,
+    /// The concrete applier of each library composable the body calls that is compiled with one.
+    pub(super) appliers: Vec<String>,
 }
 
 /// A call of a function of the same file that is passed lambda parameters.
@@ -34,12 +40,27 @@ pub(super) struct LambdaCall {
 pub(super) struct Scheme {
     target: Option<u32>,
     parameters: Vec<Option<u32>>,
+    /// The concrete applier the function's own calls need, which `@ComposableTarget` records.
+    applier: Option<String>,
+}
+
+/// Why a function's scheme cannot be inferred yet.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Unsupported {
+    /// The function calls itself, or a function whose scheme depends on its own.
+    Recursion(FunId),
+    /// A function with composable lambda parameters whose own applier is a concrete one, which
+    /// kotlinc records in a scheme this inference does not spell.
+    ConcreteWithLambdas(FunId),
 }
 
 impl Scheme {
     /// The `@ComposableInferredTarget` scheme string, when inference bound anything; kotlinc
     /// annotates only a scheme it changed from the declared all-open one.
     pub(super) fn inferred(&self) -> Option<String> {
+        if self.applier.is_some() {
+            return None;
+        }
         if self.target.is_none() && self.parameters.iter().all(Option::is_none) {
             return None;
         }
@@ -51,13 +72,18 @@ impl Scheme {
             .collect::<String>();
         Some(format!("[{}{parameters}]", item(self.target)))
     }
+
+    /// The `@ComposableTarget` applier, when the function's own calls need a concrete one.
+    pub(super) fn applier(&self) -> Option<&str> {
+        self.applier.as_deref()
+    }
 }
 
 /// The scheme of every function in `functions`, or the first function found to need its own
 /// scheme while it is inferred (a recursive call).
 pub(super) fn infer(
     functions: &HashMap<FunId, TargetConstraints>,
-) -> Result<HashMap<FunId, Scheme>, FunId> {
+) -> Result<HashMap<FunId, Scheme>, Unsupported> {
     let mut schemes = HashMap::default();
     let mut order = functions.keys().copied().collect::<Vec<_>>();
     order.sort_unstable();
@@ -72,12 +98,12 @@ fn scheme_of(
     functions: &HashMap<FunId, TargetConstraints>,
     schemes: &mut HashMap<FunId, Scheme>,
     inferring: &mut Vec<FunId>,
-) -> Result<Scheme, FunId> {
+) -> Result<Scheme, Unsupported> {
     if let Some(scheme) = schemes.get(&function) {
         return Ok(scheme.clone());
     }
     if inferring.contains(&function) {
-        return Err(function);
+        return Err(Unsupported::Recursion(function));
     }
     let constraints = &functions[&function];
     inferring.push(function);
@@ -93,8 +119,17 @@ fn scheme_of(
     for &parameter in &constraints.invoked {
         appliers.union(0, node(parameter));
     }
+    let mut applier = constraints.appliers.first().cloned();
     for call in &constraints.calls {
+        // A call that passes nothing on constrains only the applier, which a call of the function
+        // itself does not change.
+        if call.arguments.is_empty() && inferring.contains(&call.callee) {
+            continue;
+        }
         let callee = scheme_of(call.callee, functions, schemes, inferring)?;
+        if applier.is_none() {
+            applier = callee.applier.clone();
+        }
         // A fresh instance of the callee's scheme: its applier is the caller's, and each lambda
         // passed needs what the callee binds that parameter to.
         let mut instance = HashMap::default();
@@ -118,6 +153,9 @@ fn scheme_of(
         }
     }
     inferring.pop();
+    if applier.is_some() && !constraints.lambdas.is_empty() {
+        return Err(Unsupported::ConcreteWithLambdas(function));
+    }
     let roots = (0..=constraints.lambdas.len())
         .map(|item| appliers.find(item))
         .collect::<Vec<_>>();
@@ -131,7 +169,11 @@ fn scheme_of(
     };
     let target = item(roots[0]);
     let parameters = roots[1..].iter().map(|&root| item(root)).collect();
-    let scheme = Scheme { target, parameters };
+    let scheme = Scheme {
+        target,
+        parameters,
+        applier,
+    };
     schemes.insert(function, scheme.clone());
     Ok(scheme)
 }
@@ -183,6 +225,7 @@ mod tests {
         TargetConstraints {
             lambdas: lambdas.to_vec(),
             invoked: invoked.to_vec(),
+            appliers: Vec::new(),
             calls: calls
                 .iter()
                 .map(|&(callee, arguments)| LambdaCall {
@@ -228,11 +271,48 @@ mod tests {
         assert_eq!(inferred(7).as_deref(), Some("[0[0][0]]"));
     }
 
+    /// `Screen() { Host { Leaf() } }` with `Host` compiled with `my.Applier`, `Outer() { Screen() }`,
+    /// and `Plain() {}`: the callers take the applier, and the function without a call of one keeps
+    /// no scheme.
+    #[test]
+    fn a_concrete_applier_reaches_the_callers_of_its_functions() {
+        let with_applier = |calls: &[(FunId, &[(u32, u32)])]| TargetConstraints {
+            appliers: vec!["my.Applier".to_string()],
+            ..constraints(&[], &[], calls)
+        };
+        let functions = [
+            (0, with_applier(&[])),
+            (1, constraints(&[], &[], &[(0, &[])])),
+            (2, constraints(&[], &[], &[])),
+        ]
+        .into_iter()
+        .collect::<HashMap<_, _>>();
+        let schemes = infer(&functions).expect("no recursion");
+        assert_eq!(schemes[&0].applier(), Some("my.Applier"));
+        assert_eq!(schemes[&1].applier(), Some("my.Applier"));
+        assert_eq!(schemes[&2].applier(), None);
+        assert_eq!(schemes[&0].inferred(), None);
+    }
+
+    #[test]
+    fn a_function_with_lambdas_and_a_concrete_applier_is_unsupported() {
+        let functions = [(
+            0,
+            TargetConstraints {
+                appliers: vec!["my.Applier".to_string()],
+                ..constraints(&[0], &[], &[])
+            },
+        )]
+        .into_iter()
+        .collect::<HashMap<_, _>>();
+        assert_eq!(infer(&functions), Err(Unsupported::ConcreteWithLambdas(0)));
+    }
+
     #[test]
     fn a_recursive_call_is_reported() {
         let functions = [(0, constraints(&[0], &[], &[(0, &[(0, 0)])]))]
             .into_iter()
             .collect::<HashMap<_, _>>();
-        assert_eq!(infer(&functions), Err(0));
+        assert_eq!(infer(&functions), Err(Unsupported::Recursion(0)));
     }
 }
