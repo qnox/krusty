@@ -116,7 +116,6 @@ multiplatform/optionalExpectation.kt
 nullabilityAnnotationInInnerClasses.kt
 privateCompanionFields.kt
 sam/callableRefGenericFunInterface.kt
-sam/callableRefSpecializedFunInterface.kt
 sam/indySamConversionViaProxyFun.kt
 sam/nonApproxToValidSupertype.kt
 sam/nonApproxToValidSupertype2.kt

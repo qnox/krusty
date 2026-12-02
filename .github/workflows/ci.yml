@@ -819,6 +819,8 @@ jobs:
           KRUSTY_REQUIRE_KLIB: "1"
           KRUSTY_REQUIRE_KOTLIN_NATIVE: "1"
           KRUSTY_DEPS_CACHE: ${{ github.workspace }}/target/cache/krusty-deps
+          # Per-test durations: the slowest tests print after the run.
+          KRUSTY_TEST_REPORT_TIME: "1"
         run: |
           set -euo pipefail
           source scripts/test-gate-defaults.sh
