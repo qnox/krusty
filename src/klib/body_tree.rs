@@ -367,6 +367,7 @@ pub(super) fn expression_body(
 pub(super) fn constructor_body(
     scope: &BodyScope<'_>,
     target: CallTarget,
+    type_arguments: Vec<Ty>,
     arguments: &[ExprId],
     initialized: Option<crate::types::TypeName>,
 ) -> Option<FunctionBody> {
@@ -380,7 +381,7 @@ pub(super) fn constructor_body(
         Ty::Unit,
         BodyKind::DelegatingConstructorCall {
             target,
-            type_arguments: Vec::new(),
+            type_arguments,
             arguments,
         },
     );
@@ -1305,7 +1306,8 @@ impl Translation<'_, '_> {
             return Some(target);
         };
         let class = match self.ty(receiver).kind() {
-            TyKind::Obj(class, arguments) if arguments.is_empty() => class,
+            // A generic class names the same classifier at every application.
+            TyKind::Obj(class, _) => class,
             // A type parameter's member is its bound's own: no class inherits it here.
             TyKind::TyParam(..) => return Some(target),
             _ => return None,
@@ -1396,8 +1398,10 @@ impl Translation<'_, '_> {
                 dispatch_receiver,
                 extension_receiver: None,
                 context_arguments,
-                substitutions,
-            } if context_arguments.is_empty() && substitutions.is_empty() => {
+                // A class's type arguments apply to the receiver's type; a getter call has none
+                // of its own, and its result is the substituted type the expression already has.
+                substitutions: _,
+            } if context_arguments.is_empty() => {
                 let ty = self.scope.ir.logical_type(expression)?;
                 if !self.supported(ty) {
                     return None;
@@ -1480,9 +1484,10 @@ impl Translation<'_, '_> {
     ) -> Option<BodyExprId> {
         let ir = self.scope.ir;
         let ty = ir.logical_type(expression)?;
-        // A generic class passes type arguments, which this writer does not record yet.
-        if !matches!(ty.kind(), TyKind::Obj(name, arguments) if name == class && arguments.is_empty())
-        {
+        let TyKind::Obj(name, type_arguments) = ty.kind() else {
+            return None;
+        };
+        if name != class || !self.supported(ty) {
             return None;
         }
         let target = constructor_target(
@@ -1499,7 +1504,7 @@ impl Translation<'_, '_> {
             BodyKind::ConstructorCall {
                 target,
                 constructor_type_arguments: 0,
-                type_arguments: Vec::new(),
+                type_arguments: type_arguments.to_vec(),
                 arguments,
                 origin: None,
             },
