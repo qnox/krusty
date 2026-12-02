@@ -3717,7 +3717,7 @@ fn emit_placed_method(
         let slot = e.arm_transformed_machine(machine, completion);
         if marked {
             let inlined = placement.inlined_invokes(ir, fid, env, machine);
-            e.leave_inlined_invokes_unmarked(inlined);
+            e.leave_inlined_invokes_unmarked(inlined, machine);
         }
         (machine, slot)
     });
