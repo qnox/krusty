@@ -108,14 +108,19 @@ pub(crate) struct NativeCompile {
 
 /// Run `kotlinc-native` from the distribution at `root` with `args`, in a persistent server.
 pub(crate) fn kotlinc_native(root: &Path, args: &[OsString]) -> NativeCompile {
-    type Pools = Mutex<HashMap<PathBuf, Arc<server_pool::Pool<KotlinNativeServer>>>>;
+    type Pools = Mutex<HashMap<(PathBuf, Vec<String>), Arc<server_pool::Pool<KotlinNativeServer>>>>;
     static POOLS: OnceLock<Pools> = OnceLock::new();
+    // A test-only language feature is admitted by a JVM property, so servers whose compiles name
+    // one run under it on a pool of their own, exactly as the JVM reference server does.
+    let properties = krusty::conformance::reference_jvm_properties(
+        args.iter().filter_map(|argument| argument.to_str()),
+    );
     let pool = Arc::clone(
         POOLS
             .get_or_init(Default::default)
             .lock()
             .unwrap_or_else(|error| error.into_inner())
-            .entry(root.to_path_buf())
+            .entry((root.to_path_buf(), properties.clone()))
             .or_insert_with(|| {
                 Arc::new(server_pool::Pool::resident(
                     server_pool::Budget::process(),
@@ -123,7 +128,7 @@ pub(crate) fn kotlinc_native(root: &Path, args: &[OsString]) -> NativeCompile {
                 ))
             }),
     );
-    let start = || KotlinNativeServer::start(root);
+    let start = || KotlinNativeServer::start(root, &properties);
     pool.with_server(
         server_pool_cap(),
         || Some(start()),
@@ -147,7 +152,7 @@ struct KotlinNativeServer {
 }
 
 impl KotlinNativeServer {
-    fn start(root: &Path) -> Self {
+    fn start(root: &Path, properties: &[String]) -> Self {
         let jar = root.join("konan/lib/kotlin-native-compiler-embeddable.jar");
         assert!(
             jar.is_file(),
@@ -163,6 +168,7 @@ impl KotlinNativeServer {
         command
             .args(protocol_jvm_log_args("kotlinc-native"))
             .args(KOTLIN_NATIVE_SERVER_JVM_OPTIONS)
+            .args(properties)
             .arg("--enable-native-access=ALL-UNNAMED")
             .arg({
                 let mut home = OsString::from("-Dkonan.home=");
