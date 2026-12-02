@@ -84,18 +84,57 @@ impl Scheme {
 pub(super) fn infer(
     functions: &HashMap<FunId, TargetConstraints>,
 ) -> Result<HashMap<FunId, Scheme>, Unsupported> {
+    let appliers = concrete_appliers(functions);
     let mut schemes = HashMap::default();
     let mut order = functions.keys().copied().collect::<Vec<_>>();
     order.sort_unstable();
     for function in order {
-        scheme_of(function, functions, &mut schemes, &mut Vec::new())?;
+        scheme_of(
+            function,
+            functions,
+            &appliers,
+            &mut schemes,
+            &mut Vec::new(),
+        )?;
     }
     Ok(schemes)
+}
+
+/// The concrete applier each function's own calls need: the one a library callee binds, or the
+/// one a function of the file it calls needs, to a fixed point so that a cycle of calls shares it.
+fn concrete_appliers(functions: &HashMap<FunId, TargetConstraints>) -> HashMap<FunId, String> {
+    let mut appliers = functions
+        .iter()
+        .filter_map(|(&function, constraints)| {
+            Some((function, constraints.appliers.first()?.clone()))
+        })
+        .collect::<HashMap<_, _>>();
+    loop {
+        let mut changed = false;
+        for (&function, constraints) in functions {
+            if appliers.contains_key(&function) {
+                continue;
+            }
+            let inherited = constraints
+                .calls
+                .iter()
+                .find_map(|call| appliers.get(&call.callee))
+                .cloned();
+            if let Some(applier) = inherited {
+                appliers.insert(function, applier);
+                changed = true;
+            }
+        }
+        if !changed {
+            return appliers;
+        }
+    }
 }
 
 fn scheme_of(
     function: FunId,
     functions: &HashMap<FunId, TargetConstraints>,
+    appliers_of: &HashMap<FunId, String>,
     schemes: &mut HashMap<FunId, Scheme>,
     inferring: &mut Vec<FunId>,
 ) -> Result<Scheme, Unsupported> {
@@ -119,17 +158,14 @@ fn scheme_of(
     for &parameter in &constraints.invoked {
         appliers.union(0, node(parameter));
     }
-    let mut applier = constraints.appliers.first().cloned();
+    let applier = appliers_of.get(&function).cloned();
     for call in &constraints.calls {
         // A call that passes nothing on constrains only the applier, which a call of the function
         // itself does not change.
         if call.arguments.is_empty() && inferring.contains(&call.callee) {
             continue;
         }
-        let callee = scheme_of(call.callee, functions, schemes, inferring)?;
-        if applier.is_none() {
-            applier = callee.applier.clone();
-        }
+        let callee = scheme_of(call.callee, functions, appliers_of, schemes, inferring)?;
         // A fresh instance of the callee's scheme: its applier is the caller's, and each lambda
         // passed needs what the callee binds that parameter to.
         let mut instance = HashMap::default();
@@ -292,6 +328,33 @@ mod tests {
         assert_eq!(schemes[&1].applier(), Some("my.Applier"));
         assert_eq!(schemes[&2].applier(), None);
         assert_eq!(schemes[&0].inferred(), None);
+    }
+
+    /// `A` calls a library composable with `my.Applier` and `B`; `B` calls `A`: both need it,
+    /// whichever the inference meets first.
+    #[test]
+    fn a_concrete_applier_crosses_a_cycle_of_calls() {
+        let functions = [
+            (
+                0,
+                TargetConstraints {
+                    appliers: vec!["my.Applier".to_string()],
+                    ..constraints(&[], &[], &[(1, &[])])
+                },
+            ),
+            (1, constraints(&[], &[], &[(0, &[])])),
+            (2, constraints(&[], &[], &[(1, &[])])),
+        ]
+        .into_iter()
+        .collect::<HashMap<_, _>>();
+        let schemes = infer(&functions).expect("no lambda is passed around the cycle");
+        for function in 0..3 {
+            assert_eq!(
+                schemes[&function].applier(),
+                Some("my.Applier"),
+                "{function}"
+            );
+        }
     }
 
     #[test]
