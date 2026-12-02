@@ -853,7 +853,12 @@ impl Checker<'_> {
             return true;
         }
         receiver.map_or_else(
-            || self.callable_reference_adapts_to(scope, argument, expected),
+            || {
+                self.callable_reference_adapts_to(scope, argument, expected)
+                    || self
+                        .constructor_reference_adapts_to(scope, name, expected_function)
+                        .unwrap_or(false)
+            },
             |receiver| {
                 self.receiver_qualified_callable_reference_adapts_to(
                     scope,
