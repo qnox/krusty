@@ -957,6 +957,7 @@ impl Emitter<'_> {
             physical,
             supplies,
         } = *call;
+        self.cw.map_inline_callee_signature(target.descriptor);
         let temporaries = parameters.temporaries();
 
         // Arguments, in order: each is stored right after it is evaluated.
