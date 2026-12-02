@@ -865,6 +865,18 @@ pub trait IrPlugin {
         false
     }
 
+    /// Whether this plugin lowers the calls of the inline dependency functions `owner` declares
+    /// before they are serialized. A compilation that writes a library keeps other inline calls
+    /// for the program that links it, but these it expands from their serialized bodies, so the
+    /// plugin lowers what they do with its declarations, as kotlinc's plugin lowers them before
+    /// serialization.
+    fn expands_dependency_inline_calls_of(
+        &self,
+        _owner: crate::types::SemanticCallableOwner,
+    ) -> bool {
+        false
+    }
+
     /// Add interfaces or superclasses to existing classes.
     fn generate_supertypes(&self, _ir: &mut IrFile, _ctx: &PluginContext) {}
 
@@ -1583,6 +1595,17 @@ impl PluginHost {
         self.plugins
             .iter()
             .any(|plugin| plugin.replaces_dependency_calls_of(owner))
+    }
+
+    /// Whether a registered plugin [lowers the inline calls of `owner`'s dependency
+    /// functions](IrPlugin::expands_dependency_inline_calls_of).
+    pub fn expands_dependency_inline_calls_of(
+        &self,
+        owner: crate::types::SemanticCallableOwner,
+    ) -> bool {
+        self.plugins
+            .iter()
+            .any(|plugin| plugin.expands_dependency_inline_calls_of(owner))
     }
 
     /// Every registered plugin's [`IrPlugin::sam_with_receiver_annotations`].

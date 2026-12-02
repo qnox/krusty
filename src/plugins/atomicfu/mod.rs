@@ -65,6 +65,13 @@ impl IrPlugin for AtomicfuPlugin {
         source_facts::declares_atomics(owner)
     }
 
+    fn expands_dependency_inline_calls_of(
+        &self,
+        owner: crate::types::SemanticCallableOwner,
+    ) -> bool {
+        source_facts::is_atomicfu_package(owner)
+    }
+
     fn transform_bodies(&self, ir: &mut IrFile, _ctx: &PluginContext) {
         field_updaters::transform(ir);
     }
