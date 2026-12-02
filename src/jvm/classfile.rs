@@ -1652,6 +1652,9 @@ impl ClassWriter {
             }
             (name, body)
         });
+        // The Record attribute's name and component strings are constant-pool entries. Intern them
+        // before the pool is serialized; a later intern is absent from the pool the class file writes.
+        let record_attr = self.record_attribute();
         let mut out = Vec::new();
         u4(&mut out, 0xCAFEBABE);
         u2(&mut out, self.version.minor());
@@ -1877,6 +1880,7 @@ impl ClassWriter {
                 bootstrap_attr,
                 permitted_attr,
             ],
+            record_attr,
         );
         u2(&mut out, ordered.len() as u16);
         for (name, bytes) in &ordered {

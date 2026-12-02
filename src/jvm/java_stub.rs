@@ -1698,6 +1698,13 @@ mod tests {
             ci.method("y", "()Ljava/lang/String;").is_some(),
             "component accessor y()"
         );
+        assert_eq!(
+            ci.record_components
+                .as_ref()
+                .map(|names| names.iter().map(Box::as_ref).collect::<Vec<_>>()),
+            Some(vec!["x", "y"]),
+            "the Record attribute names the components"
+        );
         let constructor = ci
             .method("<init>", "(ILjava/lang/String;)V")
             .expect("canonical ctor");

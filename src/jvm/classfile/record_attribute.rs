@@ -93,6 +93,7 @@ pub(super) fn assemble_ordered_attributes(
     enclosing_method: Option<(u16, Vec<u8>)>,
     signature_name: Option<u16>,
     tail: [Option<(u16, Vec<u8>)>; 7],
+    record: Option<(u16, Vec<u8>)>,
 ) -> Vec<(u16, Vec<u8>)> {
     let mut ordered = std::mem::take(&mut writer.class_attributes);
     ordered.extend(inner_classes);
@@ -103,6 +104,6 @@ pub(super) fn assemble_ordered_attributes(
         ordered.push((signature_name.unwrap(), body));
     }
     ordered.extend(tail.into_iter().flatten());
-    ordered.extend(writer.record_attribute());
+    ordered.extend(record);
     ordered
 }
