@@ -59,9 +59,8 @@ fn a_fun_interface_reference_in_an_inline_function_compiles() {
     );
 }
 
-const ADAPTED_PROGRAM: &str =
-    include_str!("box_regressions/funInterfaceAdaptedReferenceEquality.kt");
-const ADAPTED_STEM: &str = "FunInterfaceAdaptedReferenceEquality";
+const ADAPTED_PROGRAM: &str = include_str!("box_regressions/funInterfaceAdaptedReference.kt");
+const ADAPTED_STEM: &str = "FunInterfaceAdaptedReference";
 
 #[test]
 fn an_adapted_fun_interface_reference_delegates_to_an_adapted_reference() {
@@ -82,10 +81,7 @@ fn an_adapted_fun_interface_reference_delegates_to_an_adapted_reference() {
         .map(|(name, _)| name.as_str())
         .filter(|name| name.contains('$'))
         .collect::<Vec<_>>();
-    assert_eq!(
-        fused,
-        ["FunInterfaceAdaptedReferenceEqualityKt$box$greet$1"]
-    );
+    assert_eq!(fused, ["FunInterfaceAdaptedReferenceKt$box$greet$1"]);
     common::byte_diff_against_kotlinc_cp(
         ADAPTED_STEM,
         ADAPTED_PROGRAM,
