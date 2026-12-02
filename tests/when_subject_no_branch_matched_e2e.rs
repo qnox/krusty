@@ -1,23 +1,12 @@
 //! Under `+NoWhenBranchMatchedExceptionWithMessage` an exhaustive subject `when` without an `else`
 //! fails by passing its subject to `kotlin.internal.throwNoWhenBranchMatchedException`; a release
-//! without the feature keeps the plain `NoWhenBranchMatchedException()`.
+//! without the feature keeps the plain `NoWhenBranchMatchedException()`. Each release's output is
+//! compared with kotlinc's own build of the same program against that release's stdlib.
 use std::path::PathBuf;
-use std::rc::Rc;
 
-use krusty::compilation_target::CompilationTarget;
-use krusty::diag::DiagSink;
-use krusty::features::{LangFeatures, Session};
-use krusty::jvm::classpath::Classpath;
 use krusty::kotlin_version::KotlinVersion;
-use krusty::language_version::LanguageVersion;
-use krusty::source::SourceInput;
 
-use super::common;
-
-/// The stdlib API this feature relies on, declared the way the 2.5 stdlib does.
-const FAILURE: &str = "package kotlin.internal\n\
-                       fun throwNoWhenBranchMatchedException(subject: Any?): Nothing =\n\
-                       \x20   throw NoWhenBranchMatchedException(\"No branch matched for subject: $subject\")\n";
+use crate::common;
 
 const SOURCE: &str = "sealed interface S\n\
                       class K : S\n\
@@ -45,60 +34,81 @@ const SOURCE: &str = "sealed interface S\n\
                       \x20   else -> 0\n\
                       }\n";
 
-fn compile(release: KotlinVersion, language: LanguageVersion, lib: PathBuf) -> Vec<u8> {
-    let mut diags = DiagSink::new();
-    let jars = vec![lib, common::stdlib_jar(), common::jdk_modules()];
-    let cp = Rc::new(Classpath::new(jars));
-    let platform = Box::new(
-        krusty::jvm::jvm_libraries::JvmLibraries::new(cp.clone())
-            .expect("JVM provider initialization"),
-    );
-    let stems = ["Subject".to_string()];
-    let analysis = krusty::frontend::analyze_source_set_in_and_prepare(
-        &[SourceInput::kotlin(SOURCE).with_file_stem("Subject")],
-        common::with_native_plugins(CompilationTarget::Jvm, platform),
-        &Session::new(
-            LangFeatures::for_release(release, language, language),
-            "main",
-        ),
-        |files, symbols| krusty::jvm::prepare_module_symbols(files, &stems, symbols),
-        &mut diags,
-    );
-    let outputs = krusty::compiler::emit_analyzed(
-        analysis,
-        &stems,
-        &krusty_jvm::JvmBackend::new(cp),
-        &mut diags,
-    );
-    assert!(!diags.has_errors(), "{:?}", diags.diags);
-    outputs
+/// The `kotlin-stdlib.jar` of the kotlinc distribution for `release`.
+fn stdlib(release: KotlinVersion) -> PathBuf {
+    common::kotlinc_server::kotlinc_lib_for_release(&release.to_string())
+        .unwrap_or_else(|| panic!("kotlinc {release} is provisioned"))
+        .join("kotlin-stdlib.jar")
+}
+
+fn krusty_facade(release: KotlinVersion, metadata_version: Option<[i32; 3]>) -> Vec<u8> {
+    let language = krusty::language_version::LanguageVersion::default_for(release);
+    let settings =
+        krusty::language_settings::LanguageSettings::for_release(release, language, None, &[])
+            .expect("release settings");
+    let files = common::source_set_compile::compile(
+        &[("Main.kt", SOURCE)],
+        &[stdlib(release)],
+        Some(common::jdk_modules().as_path()),
+        None,
+        metadata_version,
+        &settings,
+    )
+    .expect("krusty compiles the program");
+    files
         .into_iter()
-        .find(|(path, _)| path == "SubjectKt.class")
+        .find(|(name, _)| name.trim_end_matches(".class") == "MainKt")
         .expect("the file facade is emitted")
         .1
 }
 
-fn count(haystack: &[u8], needle: &str) -> usize {
-    haystack
-        .windows(needle.len())
-        .filter(|window| *window == needle.as_bytes())
-        .count()
+fn kotlinc_facade(release: KotlinVersion) -> Vec<u8> {
+    let release_name = release.to_string();
+    let work = common::scratch_dir().expect("scratch directory");
+    let main = work.join("Main.kt");
+    std::fs::write(&main, SOURCE).expect("write the program");
+    let output = work.join("out");
+    let args = vec![
+        main.to_string_lossy().into_owned(),
+        "-d".to_string(),
+        output.to_string_lossy().into_owned(),
+        "-cp".to_string(),
+        stdlib(release).to_string_lossy().into_owned(),
+    ];
+    let (code, diagnostics) =
+        common::kotlinc_server::kotlinc_compile_for_release(&release_name, &args)
+            .unwrap_or_else(|| panic!("kotlinc {release_name} is unavailable"));
+    assert_eq!(
+        code, 0,
+        "kotlinc {release_name} rejected the program: {diagnostics}"
+    );
+    let facade = std::fs::read(output.join("MainKt.class")).expect("kotlinc emits the facade");
+    let _ = std::fs::remove_dir_all(work);
+    facade
+}
+
+fn mentions(class: &[u8], name: &str) -> bool {
+    class
+        .windows(name.len())
+        .any(|window| window == name.as_bytes())
 }
 
 #[test]
 fn an_exhaustive_subject_when_passes_its_subject_to_the_failure_function_from_2_5() {
-    let lib = common::compile_lib("when_subject_failure", FAILURE).expect("library compiles");
-    let facade = compile(KotlinVersion::V2_5_0_RC2, LanguageVersion::V2_5, lib);
-    // The constant pool records the callee once however many `when`s call it; the plain exception
-    // is only constructed by a `when` that keeps it.
-    assert_eq!(count(&facade, "throwNoWhenBranchMatchedException"), 1);
-    assert_eq!(count(&facade, "kotlin/NoWhenBranchMatchedException"), 0);
+    let release = KotlinVersion::V2_5_0_RC2;
+    let krusty = krusty_facade(release, Some([2, 5, 0]));
+    let kotlinc = kotlinc_facade(release);
+    assert!(mentions(&kotlinc, "throwNoWhenBranchMatchedException"));
+    assert!(!mentions(&kotlinc, "kotlin/NoWhenBranchMatchedException"));
+    assert!(krusty == kotlinc, "MainKt differs from kotlinc {release}");
 }
 
 #[test]
 fn a_release_without_the_feature_keeps_the_plain_exception() {
-    let lib = common::compile_lib("when_subject_failure", FAILURE).expect("library compiles");
-    let facade = compile(KotlinVersion::V2_4_21, LanguageVersion::V2_4, lib);
-    assert_eq!(count(&facade, "throwNoWhenBranchMatchedException"), 0);
-    assert_eq!(count(&facade, "kotlin/NoWhenBranchMatchedException"), 1);
+    let release = KotlinVersion::V2_4_21;
+    let krusty = krusty_facade(release, None);
+    let kotlinc = kotlinc_facade(release);
+    assert!(mentions(&kotlinc, "kotlin/NoWhenBranchMatchedException"));
+    assert!(!mentions(&kotlinc, "throwNoWhenBranchMatchedException"));
+    assert!(krusty == kotlinc, "MainKt differs from kotlinc {release}");
 }
