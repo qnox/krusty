@@ -134,11 +134,13 @@ impl StorageGroup {
     }
 }
 
-/// Whether block-property storage `index` lives in its interface's storage class.
+/// Whether block-property storage `index` lives in its interface's storage class. A constant's
+/// or a `@JvmField` property's field is public, so it stays on the interface.
 pub(super) fn in_interface_storage_class(ir: &IrFile, index: u32) -> bool {
     let storage = &ir.statics[index as usize];
     ir.companion_blocks.is_storage(index)
         && !storage.is_const
+        && !ir.is_jvm_field_static(index)
         && owning_interface(ir, index).is_some()
 }
 
