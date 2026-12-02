@@ -475,11 +475,14 @@ impl MetadataStamp {
     }
 }
 
+/// One `LocalVariableTable` row declared ahead of emission: name, descriptor, slot.
+pub type LocalRow = (String, String, u16);
+
 pub struct ClassWriter {
     cp: ConstPool,
     /// Local-variable rows of methods whose table is attached after the method is added, by name
     /// and descriptor (see [`ClassWriter::expect_method_locals`]).
-    expected_method_locals: HashMap<(String, String), Vec<(String, String, u16)>>,
+    expected_method_locals: HashMap<(String, String), Vec<LocalRow>>,
     /// Every internal class name mentioned in class-type position by a field/method descriptor, a
     /// pool descriptor, or a generic signature, with the sizes it was computed from.
     ///

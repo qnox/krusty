@@ -285,7 +285,7 @@ impl ClassWriter {
         &mut self,
         name: &str,
         descriptor: &str,
-        locals: Vec<(String, String, u16)>,
+        locals: Vec<super::LocalRow>,
     ) {
         self.expected_method_locals
             .insert((name.to_string(), descriptor.to_string()), locals);
