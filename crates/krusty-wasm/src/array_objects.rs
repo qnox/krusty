@@ -51,8 +51,9 @@ pub(super) struct ArrayObjects {
     primitives: HashMap<Ty, ArrayForm>,
     /// Unsigned array classes by element type.
     unsigned: HashMap<Ty, ArrayForm>,
-    /// The class each unsigned array form's interface-member implementations are recorded for.
-    unsigned_classes: HashMap<Ty, ClassRef>,
+    /// The interface-dispatch record of each unsigned array class's object, by element type: the
+    /// record the class's library members and interfaces are recorded against.
+    unsigned_records: HashMap<Ty, ClassRef>,
 }
 
 impl ArrayObjects {
@@ -64,7 +65,7 @@ impl ArrayObjects {
         to_string: u32,
     ) -> Self {
         let methods = [objects.identity_equals, identity.hash_code, to_string];
-        let (_, object, table) = declare_object(
+        let (object, table, _) = declare_object(
             module,
             objects,
             identity,
@@ -82,24 +83,12 @@ impl ArrayObjects {
             },
             primitives: HashMap::default(),
             unsigned: HashMap::default(),
-            unsigned_classes: HashMap::default(),
+            unsigned_records: HashMap::default(),
         }
     }
 }
 
 impl Runtime {
-    /// The unsigned array classes this module has declared, with their element types.
-    pub(super) fn unsigned_array_forms(&self) -> Vec<(Ty, ArrayForm, ClassRef)> {
-        let mut forms = self
-            .arrays
-            .unsigned
-            .iter()
-            .map(|(element, form)| (*element, *form, self.arrays.unsigned_classes[element]))
-            .collect::<Vec<_>>();
-        forms.sort_unstable_by_key(|(_, form, _)| form.object);
-        forms
-    }
-
     /// The form of `array`'s values and the type of the element its storage holds: `Any?` for a
     /// reference array, the primitive itself for a primitive one.
     pub(super) fn array_form(&mut self, module: &mut Module, array: Ty) -> Option<(ArrayForm, Ty)> {
@@ -129,7 +118,7 @@ impl Runtime {
             let to_string = module.declare();
             let equals = module.declare();
             let hash_code = module.declare();
-            let (class_ref, object, table) = declare_object(
+            let (object, table, record) = declare_object(
                 module,
                 &mut self.objects,
                 &self.identity,
@@ -137,6 +126,7 @@ impl Runtime {
                 class,
                 ([equals, hash_code, to_string], Some(signed_form.object)),
             );
+            self.arrays.unsigned_records.insert(element, record);
             self.define_unsigned_array_value_methods(
                 module,
                 (equals, hash_code),
@@ -158,8 +148,6 @@ impl Runtime {
                 view: Some((signed_form.object, signed_form.table)),
             };
             self.arrays.unsigned.insert(element, form);
-            self.arrays.unsigned_classes.insert(element, class_ref);
-            self.implement_unsigned_array_members(module, element, form, class_ref);
             return Some((form, element));
         }
         let (packed, read) = primitive_storage(element)?;
@@ -181,7 +169,7 @@ impl Runtime {
             self.identity.hash_code,
             to_string,
         ];
-        let (_, object, table) = declare_object(
+        let (object, table, _) = declare_object(
             module,
             &mut self.objects,
             &self.identity,
@@ -201,8 +189,25 @@ impl Runtime {
     }
 }
 
+impl Runtime {
+    /// The record interface dispatch keeps for the object of the unsigned array class `array`
+    /// (`UIntArray`): the one record of the class, whether its object is reached as the runtime
+    /// array or as the library class's receiver. `None` for a type that is no unsigned array.
+    pub(super) fn unsigned_array_record(
+        &mut self,
+        module: &mut Module,
+        array: Ty,
+    ) -> Option<ClassRef> {
+        let array = array.non_null();
+        let element = array.array_elem()?;
+        unsigned_carrier_element(element)?;
+        self.array_form(module, array)?;
+        self.arrays.unsigned_records.get(&element).copied()
+    }
+}
+
 /// The signed element whose array an unsigned array class (`UIntArray`) wraps.
-pub(super) fn unsigned_carrier_element(element: Ty) -> Option<Ty> {
+fn unsigned_carrier_element(element: Ty) -> Option<Ty> {
     Some(match element.kind() {
         TyKind::UBYTE => Ty::Byte,
         TyKind::USHORT => Ty::Short,
@@ -242,7 +247,7 @@ fn declare_object(
     storage: u32,
     class: krusty::types::TypeName,
     (methods, view): ([u32; 3], Option<u32>),
-) -> (ClassRef, u32, u32) {
+) -> (u32, u32, ClassRef) {
     let mut fields = vec![
         immutable(ValType::reference(objects.any_table)),
         immutable(ValType::I32),
@@ -256,7 +261,7 @@ fn declare_object(
         supertype: Some(identity.object),
         open: false,
     });
-    let (class_ref, itable) = objects
+    let (record, itable) = objects
         .interfaces
         .class(module, objects.itable, vec![object]);
     let info = objects.type_infos.global(module, class);
@@ -269,5 +274,5 @@ fn declare_object(
     objects.push_type_info(&mut init, Some(info));
     init.struct_new(objects.any_table);
     let table = module.constant_global(ValType::reference(objects.any_table), init);
-    (class_ref, object, table)
+    (object, table, record)
 }
