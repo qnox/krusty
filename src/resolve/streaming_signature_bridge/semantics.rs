@@ -3324,9 +3324,6 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                 return Ok(result);
             }
         }
-        if let Some(result) = self.singleton_property(scope, receiver.get(), spelling, demand)? {
-            return Ok(result);
-        }
         // A library COMPANION CONSTANT (`Int.MAX_VALUE`, `Double.NaN`, `Char.MIN_VALUE`). These are
         // compile-time constants carried on the companion classifier's `constants` map, not member
         // properties, so no member lookup can reach them. The checker consults the same channel via
