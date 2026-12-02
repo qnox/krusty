@@ -49,6 +49,7 @@ mod language_versions;
 mod session;
 mod table;
 
+pub use crate::compilation_target::CompilationTarget;
 pub use deprecation_migrations::DeprecationMigration;
 pub use deprecation_migrations::DeprecationMigrations;
 pub use language_versions::{vendored_language_versions, LanguageVersionPolicy, VersionStatus};
@@ -301,11 +302,7 @@ impl LangFeatures {
     /// Whether enabling `name` in a compilation for `target` changes nothing krusty does not model:
     /// the feature is modeled, only other platforms' checkers consult it, or every effect it has is
     /// gated off by a feature these settings enable.
-    pub fn models_enabled(
-        &self,
-        name: &str,
-        target: crate::compilation_target::CompilationTarget,
-    ) -> bool {
+    pub fn models_enabled(&self, name: &str, target: CompilationTarget) -> bool {
         Self::models(name)
             || self
                 .table()

@@ -18,7 +18,7 @@ pub mod ast_print;
 mod ast_validate;
 pub mod backend;
 mod callable_access;
-pub use krusty_core::compilation_target;
+pub mod compilation_target;
 pub mod compiler;
 pub mod conformance;
 pub(crate) use krusty_core::context_parameters;

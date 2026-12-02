@@ -7,7 +7,7 @@
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use krusty::compilation_target::CompilationTarget;
+use krusty::features::CompilationTarget;
 use krusty::jvm::classpath::Classpath;
 use krusty::jvm::compilation_inputs::{JdkApi, JdkReleaseError, JvmCompilationInputInventory};
 use krusty::kotlin_version::KotlinVersion;

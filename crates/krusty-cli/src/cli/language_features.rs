@@ -3,10 +3,9 @@
 //! (`LanguageSettingsParser`, `configureLanguageFeaturesFromInternalArgs`), with the notices,
 //! warnings and errors kotlinc reports about them.
 
-use krusty::compilation_target::CompilationTarget;
 use krusty::features::{
-    BehaviorAfterSinceVersion, FeatureSetting, FeatureTable, LangFeatures, LanguageFeature,
-    LanguageVersionPolicy,
+    BehaviorAfterSinceVersion, CompilationTarget, FeatureSetting, FeatureTable, LangFeatures,
+    LanguageFeature, LanguageVersionPolicy,
 };
 use krusty::language_version::LanguageVersion;
 
