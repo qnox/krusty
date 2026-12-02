@@ -498,8 +498,9 @@ fn dependency_constructors(platform: &dyn SemanticPlatform, target: TypeName) ->
             inline: false,
             java_field: false,
             annotation_constructor: annotation.then(|| crate::fir::AnnotationConstructorDefaults {
-                every_parameter_defaulted: (0..parameters.len())
-                    .all(|index| defaults.get(index).copied().unwrap_or(false)),
+                defaulted: (0..parameters.len())
+                    .map(|index| defaults.get(index).copied().unwrap_or(false))
+                    .collect(),
             }),
         }
     };

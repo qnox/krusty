@@ -44,11 +44,13 @@ mod indexed_convention_selection;
 mod lambda_call_shape;
 mod member_hierarchy;
 mod member_property_selection;
+pub use member_property_selection::ShadowingKotlinProperty;
 mod member_specialization;
 mod overload_selection;
 mod postponed_lambda_selection;
 mod property_candidates;
 mod property_references;
+mod receiver_function_shapes;
 pub use property_references::ResolvedPropertyRef;
 use property_references::{
     build_property_reference_from_declaration, select_extension_property_ref,
@@ -125,8 +127,9 @@ pub(crate) use member_specialization::{
     instantiate_signature_parameters, instantiate_signature_result, instantiate_slot,
     instantiate_vararg_element, specialize_inline_collection_transform,
     specialize_inline_iteration_traversal, specialize_signature_input_type,
-    specialize_signature_output_type, specialize_signature_receiver_type, InputProjection,
-    TypePosition, UnboundSpecialization,
+    specialize_signature_output_type, specialize_signature_receiver_type,
+    specialized_function_params, specialized_member_params, InputProjection, TypePosition,
+    UnboundSpecialization,
 };
 use member_specialization::{
     bind_member_return, bind_member_return_from_call_args_tracking,
@@ -151,7 +154,8 @@ use property_candidates::source_property_visible;
 pub(crate) use receiver_mro::{function_shape_matches, ReceiverMro};
 pub(crate) use resolved_symbol::ErrorReceiverSelection;
 pub use resolved_symbol::{
-    AmbiguousExtensionProperty, MemberFacets, ResolvedPropertySetter, SymRecv, Symbol,
+    AmbiguousExtensionProperty, EqualCandidates, MemberFacets, ResolvedPropertySetter, SymRecv,
+    Symbol,
 };
 pub(crate) use sam::{semantic_sam_signature, SamMethodDeclaration, SamMethodFrame, SamSignature};
 use scope_level_callables::{
@@ -202,79 +206,6 @@ impl crate::assignable::TypeOracle for SourceOracle<'_> {
 }
 
 pub(crate) use crate::types::{ty_subst, ty_subst_keep_unbound};
-
-/// Specialize the selected member's lambda-parameter slots from concrete argument evidence.
-///
-/// This is shared by Java SAM and Kotlin function-type expectations; naming it after either
-/// origin would encourage the checker to grow parallel specialization paths for semantically
-/// identical lambda arguments.
-pub(crate) fn specialized_member_params(
-    member: &LibraryMember,
-    args: &[CallArgKind],
-    type_args: &[Ty],
-) -> Vec<Ty> {
-    specialized_params(
-        &member.params,
-        member.generic_sig.as_ref(),
-        Some(&member.call_sig),
-        args,
-        type_args,
-    )
-}
-
-/// Specialize a function candidate while leaving unresolved lambda-owned variables unbound. A
-/// materialized lambda's concrete type is ordinary evidence, matching overload selection; graph
-/// evaluation invokes this only after selection, without publishing its temporary `Error` probe.
-pub(crate) fn specialized_function_params(
-    function: &FunctionInfo,
-    args: &[CallArgKind],
-    type_args: &[Ty],
-) -> Vec<Ty> {
-    let parameters = function.applied_params();
-    specialized_params(
-        parameters.as_ref(),
-        function.generic_sig.as_ref(),
-        Some(&function.call_sig),
-        args,
-        type_args,
-    )
-}
-
-fn specialized_params(
-    params: &[Ty],
-    generic_sig: Option<&GenericSig>,
-    call_sig: Option<&CallSig>,
-    args: &[CallArgKind],
-    type_args: &[Ty],
-) -> Vec<Ty> {
-    let Some(gsig) = generic_sig.filter(|sig| sig.params.len() == params.len()) else {
-        return params.to_vec();
-    };
-    // Explicit call type arguments bind the formals before argument inference. `CallArgKind`
-    // deliberately owns the syntactic lambda/literal provenance, so this generic specialization
-    // never has to keep parallel boolean slices aligned with the argument types.
-    let mut binds = seeded_gsig_binds(gsig, type_args);
-    for (index, (&param, arg)) in gsig.params.iter().zip(args).enumerate() {
-        if call_sig.is_some_and(|call_sig| !call_sig.parameter_contributes_to_inference(index)) {
-            continue;
-        }
-        if !arg.is_omitted_default()
-            && (!arg.is_lambda_literal() || arg.contributes_type_to_inference())
-        {
-            unify_inferred_ty(param, arg.type_for(param), &mut binds);
-        }
-    }
-    let mut specialized = params.to_vec();
-    for (index, parameter) in specialized.iter_mut().enumerate() {
-        if args
-            .get(index)
-            .is_some_and(|argument| argument.is_lambda_literal())
-        {
-            *parameter = ty_subst_keep_unbound(gsig.params[index], &binds);
-        }
-    }
-    specialized
-}
 
 fn specialized_constructor_params(
     src: &dyn SymbolSource,
@@ -1105,35 +1036,6 @@ impl<'a> SymbolResolver<'a> {
         }
     }
 
-    /// Parameter shapes of a receiver callable family after receiver and already-typed argument
-    /// inference, without selecting an overload. A postponed lambda may be needed to distinguish
-    /// otherwise applicable overloads; the caller may use only facts common to every returned
-    /// shape to type that lambda, then invoke ordinary overload selection again with its final type.
-    pub(crate) fn receiver_function_parameter_shapes(
-        &self,
-        receiver: Ty,
-        args: &[CallArgKind],
-        type_args: &[Ty],
-        callables: &Callables,
-    ) -> Vec<Vec<Ty>> {
-        callables
-            .functions()
-            .iter()
-            .filter_map(|candidate| {
-                let binding_receiver = candidate
-                    .semantic_receiver()
-                    .and_then(|declared| {
-                        self.receiver_mro(receiver)
-                            .binding_receiver(&self.src, declared)
-                    })
-                    .unwrap_or(receiver);
-                let parameters =
-                    logical_call_params(&self.src, candidate, binding_receiver, args, type_args);
-                (parameters.len() == args.len()).then_some(parameters)
-            })
-            .collect()
-    }
-
     /// Apply a convention constraint expressed on a selected supertype back to a raw concrete
     /// receiver. The classifier's own stable type parameters are substituted through its declared
     /// supertype templates, so `Single<T> : Entity<T?>` constrained as `Entity<List<Any>?>` becomes
@@ -1214,48 +1116,6 @@ impl<'a> SymbolResolver<'a> {
     ) -> ResolvedMember {
         let member = selected.member_with_return(ret);
         ResolvedMember::from_function(receiver, &selected, member, ret)
-    }
-
-    /// Select the nearest in-scope extension property, rejecting equal-rank candidates.
-    pub fn select_extension_property(
-        &self,
-        receiver: Ty,
-        name: &str,
-    ) -> Result<Option<PropertyInfo>, AmbiguousExtensionProperty> {
-        self.select_extension_property_for_access(receiver, name, PropertyAccess::Read)
-    }
-
-    pub(crate) fn select_extension_property_for_write(
-        &self,
-        receiver: Ty,
-        name: &str,
-    ) -> Result<Option<PropertyInfo>, AmbiguousExtensionProperty> {
-        self.select_extension_property_for_access(receiver, name, PropertyAccess::Write)
-    }
-
-    fn select_extension_property_for_access(
-        &self,
-        receiver: Ty,
-        name: &str,
-        access: PropertyAccess,
-    ) -> Result<Option<PropertyInfo>, AmbiguousExtensionProperty> {
-        let levels = self.symbol_levels_in_scope(name);
-        for symbols in &levels {
-            let visible = level_properties(symbols)
-                .filter(|property| source_property_visible(self.lib, property));
-            if let Some(property) =
-                self.select_extension_property_from_callables(receiver, name, access, visible)?
-            {
-                return Ok(Some(property));
-            }
-        }
-        if !self.visibility_suppressed {
-            return Ok(None);
-        }
-        // kotlinc's visibility error is one applicability group across the tower: once no level
-        // has a visible extension property, the invisible ones of every level compete together.
-        let all = levels.iter().flat_map(|symbols| level_properties(symbols));
-        self.select_extension_property_from_callables(receiver, name, access, all)
     }
 
     /// Classify one interned type identity. The type-side counterpart of [`resolve_symbol`].
@@ -1642,6 +1502,7 @@ impl<'a> SymbolResolver<'a> {
                         ty,
                         name,
                         PropertyAccess::Read,
+                        EqualCandidates::Ambiguous,
                         callables.properties(),
                     )
                     .ok()
@@ -2010,7 +1871,7 @@ impl<'a> SymbolResolver<'a> {
     ) -> Option<Ty> {
         // The SAME shape the emit handle is built from — the argument normalization a `vararg` or a
         // defaulted call needs is part of what the call returns, not part of how it is emitted.
-        let semantic_params = overload.semantic_params();
+        let semantic_params = overload.value_params();
         let arg_tys = args
             .iter()
             .enumerate()
@@ -2052,7 +1913,7 @@ impl<'a> SymbolResolver<'a> {
             .enumerate()
             .map(|(index, slot)| {
                 slot.map(CallArgKind::Typed).unwrap_or_else(|| {
-                    CallArgKind::Typed(o.semantic_params().get(index).copied().unwrap_or(Ty::Error))
+                    CallArgKind::Typed(o.value_params().get(index).copied().unwrap_or(Ty::Error))
                 })
             })
             .collect::<Vec<_>>();
@@ -2769,6 +2630,7 @@ pub struct SelectedMemberProperty {
     /// Synthetic accessor properties of the same classifier that tie with `property` through a
     /// different getter method (`isX()` and `getIsX()`). Non-empty means the read is ambiguous.
     pub competing_accessors: Vec<PropertyInfo>,
+    pub shadowing_kotlin_property: Option<ShadowingKotlinProperty>,
 }
 
 impl SelectedMemberProperty {

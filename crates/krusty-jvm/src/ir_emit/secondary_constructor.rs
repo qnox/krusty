@@ -141,7 +141,7 @@ pub(super) fn written_signature(
         .collect::<Vec<_>>();
     super::method_signatures::written_signature(
         access,
-        false,
+        super::method_signatures::SignatureKeeping::default(),
         &method_descriptor(&unprefixed, Ty::Unit),
         Some(signature),
     )

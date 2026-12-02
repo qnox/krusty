@@ -7,19 +7,36 @@
 
 use super::super::super::symbols::{module_class_activation_symbol, ClassActivationEntry};
 use super::*;
-use krusty::backend::class_statics::ClassStaticPlan;
+use krusty::backend::class_statics::{ClassStaticPlan, ClassStaticTarget};
 use krusty::ir::IrClassActivationStep;
 
 /// A file's class static plan, and the emitted initializer of each class it gives statics.
 pub(super) struct FileClassStatics {
     pub(super) plan: ClassStaticPlan,
-    initializers: HashMap<ClassId, ClassInitializer>,
+    initializers: HashMap<(ClassId, StaticsPhase), ClassInitializer>,
+}
+
+/// Which of a class's statics an initializer runs: the ones written before its companion object,
+/// or the ones written after it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum StaticsPhase {
+    BeforeCompanion,
+    AfterCompanion,
+}
+
+impl StaticsPhase {
+    fn symbol_prefix(self) -> &'static str {
+        match self {
+            Self::BeforeCompanion => "kt_classinit",
+            Self::AfterCompanion => "kt_classinit_after_companion",
+        }
+    }
 }
 
 impl FileClassStatics {
     /// Plan the file's class statics; their initializers are declared once its statics are.
     pub(super) fn plan(ir: &IrFile) -> Result<Self, Unsupported> {
-        let plan = ClassStaticPlan::new(ir).map_err(|unordered| {
+        let plan = ClassStaticPlan::new(ir, ClassStaticTarget::Native).map_err(|unordered| {
             declined!(
                 "a non-`const` property stored on `{}`",
                 unordered.owner.render()
@@ -44,30 +61,36 @@ impl<'a> FileLowering<'a> {
     /// Declare the initializer function and flag of every class the plan gives statics.
     pub(super) fn declare_class_initializers(&mut self) -> Result<(), Unsupported> {
         let ir = self.ir;
-        let classes: Vec<ClassId> = self
+        let groups: Vec<(ClassId, bool)> = self
             .class_statics
             .plan
             .classes()
             .iter()
-            .map(|group| group.class)
+            .map(|group| (group.class, group.after_companion.is_some()))
             .collect();
-        for class in classes {
+        for (class, has_after) in groups {
             let declaration = &ir.classes[class as usize];
             let base = super::super::super::symbols::c_identifier(&declaration.fq_name());
-            let function =
-                self.declare_local_function(&format!("kt_classinit_{base}"), &[], Ty::Unit)?;
-            let flag = self.declare_local_data(&format!("kt_classinit_done_{base}"), true)?;
-            let mut description = DataDescription::new();
-            description.define(Box::new([0u8]));
-            description.set_align(1);
-            self.module
-                .define_data(flag, &description)
-                .map_err(|error| {
-                    format!("defining the initialization flag of `{base}` ({error})")
-                })?;
-            self.class_statics
-                .initializers
-                .insert(class, ClassInitializer { function, flag });
+            let phases = [StaticsPhase::BeforeCompanion]
+                .into_iter()
+                .chain(has_after.then_some(StaticsPhase::AfterCompanion));
+            for phase in phases {
+                let prefix = phase.symbol_prefix();
+                let function =
+                    self.declare_local_function(&format!("{prefix}_{base}"), &[], Ty::Unit)?;
+                let flag = self.declare_local_data(&format!("{prefix}_done_{base}"), true)?;
+                let mut description = DataDescription::new();
+                description.define(Box::new([0u8]));
+                description.set_align(1);
+                self.module
+                    .define_data(flag, &description)
+                    .map_err(|error| {
+                        format!("defining the initialization flag of `{base}` ({error})")
+                    })?;
+                self.class_statics
+                    .initializers
+                    .insert((class, phase), ClassInitializer { function, flag });
+            }
         }
         Ok(())
     }
@@ -75,11 +98,19 @@ impl<'a> FileLowering<'a> {
     /// Define every class initializer [`Self::declare_class_initializers`] declared.
     pub(super) fn define_class_initializers(&mut self) -> Result<(), Unsupported> {
         let ir = self.ir;
-        for position in 0..self.class_statics.plan.classes().len() {
-            let group = &self.class_statics.plan.classes()[position];
-            let class = group.class;
-            let declarations: Vec<_> = group
-                .statics
+        let mut work: Vec<(ClassId, StaticsPhase, Vec<u32>)> = Vec::new();
+        for group in self.class_statics.plan.classes() {
+            work.push((
+                group.class,
+                StaticsPhase::BeforeCompanion,
+                group.statics.to_vec(),
+            ));
+            if let Some(after) = &group.after_companion {
+                work.push((group.class, StaticsPhase::AfterCompanion, after.to_vec()));
+            }
+        }
+        for (class, phase, statics) in work {
+            let declarations: Vec<_> = statics
                 .iter()
                 .map(|&index| {
                     let declaration = &ir.statics[index as usize];
@@ -90,9 +121,17 @@ impl<'a> FileLowering<'a> {
                     )
                 })
                 .collect();
-            let initializer = &self.class_statics.initializers[&class];
+            let initializer = &self.class_statics.initializers[&(class, phase)];
             let (function, flag) = (initializer.function, initializer.flag);
-            let name = format!("{}.<clinit>", ir.classes[class as usize].fq_name());
+            let name = match phase {
+                StaticsPhase::BeforeCompanion => {
+                    format!("{}.<clinit>", ir.classes[class as usize].fq_name())
+                }
+                StaticsPhase::AfterCompanion => format!(
+                    "{}.<clinit after companion>",
+                    ir.classes[class as usize].fq_name()
+                ),
+            };
             let signature = self.signature_of(&[], Ty::Unit)?;
             self.emit_function(function, signature, Ty::Unit, &name, &mut |body, _| {
                 let flag_address = body.data_address(flag);
@@ -164,12 +203,9 @@ impl FileLowering<'_> {
     }
 
     /// Define the entries another file of the module calls for a step of initializing a class of
-    /// this one: its own statics, and its companion. Each runs this file's initializer first, as
-    /// every entry into the file does.
-    pub(super) fn define_class_activation_entries(
-        &mut self,
-        file_init: FuncId,
-    ) -> Result<(), Unsupported> {
+    /// this one: its own statics, and its companion. Initializing a class does not initialize its
+    /// file: an access to a top-level property of the file does that itself.
+    pub(super) fn define_class_activation_entries(&mut self) -> Result<(), Unsupported> {
         if self.unit_kind != krusty::backend::CheckedIrUnitKind::Source {
             return Ok(());
         }
@@ -180,17 +216,38 @@ impl FileLowering<'_> {
                 continue;
             }
             let declaration = &ir.classes[class as usize];
-            for &step in declaration.activation.steps.iter() {
+            for &step in declaration.activation.native_steps.iter() {
                 let (entry, target) = match step {
                     IrClassActivationStep::OwnStatics(owner) if owner == declaration.fq_name => {
-                        let initializer =
-                            self.class_statics.initializers.get(&class).ok_or_else(|| {
+                        let initializer = self
+                            .class_statics
+                            .initializers
+                            .get(&(class, StaticsPhase::BeforeCompanion))
+                            .ok_or_else(|| {
                                 declined!(
                                     "the statics of `{}` without an initializer",
                                     declaration.fq_name()
                                 )
                             })?;
                         (ClassActivationEntry::Statics, initializer.function)
+                    }
+                    IrClassActivationStep::OwnStaticsAfterCompanion(owner)
+                        if owner == declaration.fq_name =>
+                    {
+                        let initializer = self
+                            .class_statics
+                            .initializers
+                            .get(&(class, StaticsPhase::AfterCompanion))
+                            .ok_or_else(|| {
+                                declined!(
+                                    "the statics of `{}` after its companion without an initializer",
+                                    declaration.fq_name()
+                                )
+                            })?;
+                        (
+                            ClassActivationEntry::StaticsAfterCompanion,
+                            initializer.function,
+                        )
                     }
                     IrClassActivationStep::Companion(owner) if owner == declaration.fq_name => (
                         ClassActivationEntry::Companion,
@@ -206,11 +263,6 @@ impl FileLowering<'_> {
                     .declare_function(&symbol, Linkage::Hidden, &signature)
                     .map_err(|error| declined!("declaring `{symbol}` ({error})"))?;
                 self.emit_function(function, signature, Ty::Unit, &symbol, &mut |body, _| {
-                    let init = body.func_ref(file_init);
-                    body.emit_call(init, &[])?;
-                    if body.terminated {
-                        return Ok(());
-                    }
                     let target = body.func_ref(target);
                     body.emit_call(target, &[])?;
                     Ok(())
@@ -236,7 +288,12 @@ impl BodyLowering<'_, '_, '_> {
         let steps = steps(&self.file.ir.classes[class as usize].activation.native).to_vec();
         for step in steps {
             match step {
-                IrClassActivationStep::OwnStatics(owner) => self.run_class_statics(owner)?,
+                IrClassActivationStep::OwnStatics(owner) => {
+                    self.run_class_statics(owner, StaticsPhase::BeforeCompanion)?
+                }
+                IrClassActivationStep::OwnStaticsAfterCompanion(owner) => {
+                    self.run_class_statics(owner, StaticsPhase::AfterCompanion)?
+                }
                 IrClassActivationStep::Companion(owner) => self.initialize_companion(owner)?,
                 IrClassActivationStep::Dependency(superclass) => {
                     self.activate_dependency_superclass(superclass)?;
@@ -251,10 +308,20 @@ impl BodyLowering<'_, '_, '_> {
 
     /// Run `owner`'s own statics: this file's initializer of it, or the entry the file that
     /// declares it defines.
-    fn run_class_statics(&mut self, owner: TypeName) -> Result<(), Unsupported> {
+    fn run_class_statics(
+        &mut self,
+        owner: TypeName,
+        phase: StaticsPhase,
+    ) -> Result<(), Unsupported> {
         match self.file.ir.class_id_by_name(owner) {
-            Some(class) => self.initialize_own_statics(class),
-            None => self.call_activation_entry(owner, ClassActivationEntry::Statics),
+            Some(class) => self.initialize_own_statics(class, phase),
+            None => self.call_activation_entry(
+                owner,
+                match phase {
+                    StaticsPhase::BeforeCompanion => ClassActivationEntry::Statics,
+                    StaticsPhase::AfterCompanion => ClassActivationEntry::StaticsAfterCompanion,
+                },
+            ),
         }
     }
 
@@ -283,12 +350,16 @@ impl BodyLowering<'_, '_, '_> {
     }
 
     /// Run `class`'s own statics here unless they already ran.
-    pub(super) fn initialize_own_statics(&mut self, class: ClassId) -> Result<(), Unsupported> {
+    fn initialize_own_statics(
+        &mut self,
+        class: ClassId,
+        phase: StaticsPhase,
+    ) -> Result<(), Unsupported> {
         let function = self
             .file
             .class_statics
             .initializers
-            .get(&class)
+            .get(&(class, phase))
             .ok_or_else(|| declined!("class statics without an initializer"))?
             .function;
         let func_ref = self.func_ref(function);
@@ -302,17 +373,32 @@ impl BodyLowering<'_, '_, '_> {
         self.activate_class(class, |triggers| &triggers.on_constructor_entry)
     }
 
-    /// Initialize the class that owns static `index`, before that static is read or written.
+    /// Initialize what owns static `index`, before that static is read or written: the class
+    /// that declares it, or else its file, whose initialization is first triggered by an access
+    /// to one of its top-level properties wherever the access is written.
     pub(super) fn initialize_static_owner(&mut self, index: u32) -> Result<(), Unsupported> {
         match self.file.class_statics.plan.access_activation(index) {
             Some(class) => self.activate_class(class, |triggers| &triggers.on_static_use),
-            None => Ok(()),
+            None => self.initialize_own_file(),
         }
     }
 
+    /// Run this file's initialization, which does nothing once it has run.
+    pub(super) fn initialize_own_file(&mut self) -> Result<(), Unsupported> {
+        let init = self.file.file_init.ok_or_else(|| {
+            "a top-level access before its file's initializer is declared".to_string()
+        })?;
+        let init = self.func_ref(init);
+        self.emit_call(init, &[])?;
+        Ok(())
+    }
+
     /// A block function or accessor is a static member of its class: entering one initializes
-    /// the class.
+    /// the class. Entering a top-level function initializes its file, however it was reached.
     pub(super) fn enter_block_function(&mut self, function: FunId) -> Result<(), Unsupported> {
+        if self.file.file_initialization.function_initializes(function) {
+            self.initialize_own_file()?;
+        }
         match self
             .file
             .class_statics

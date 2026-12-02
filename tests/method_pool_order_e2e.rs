@@ -116,6 +116,28 @@ fn assert_identical_against(
     }
 }
 
+/// The methods of a class in the order its class file lists them, by name and descriptor.
+fn method_sequence(class: &[u8]) -> Vec<(String, String)> {
+    krusty::jvm::classreader::parse_class(class)
+        .expect("a well-formed class file")
+        .methods
+        .into_iter()
+        .map(|method| (method.name.to_string(), method.descriptor.to_string()))
+        .collect()
+}
+
+/// The members of each class in the same order as kotlinc writes them. For a face whose forwarders
+/// also differ by annotations, which are pinned elsewhere, only the order is compared.
+fn assert_same_member_order(stem: &str, src: &str, classes: &[&str]) {
+    for (class, reference, krusty) in build_both(stem, src, classes, &[common::stdlib_jar()]) {
+        assert_eq!(
+            method_sequence(&krusty),
+            method_sequence(&reference),
+            "{class} lists its members in another order than kotlinc"
+        );
+    }
+}
+
 #[test]
 fn a_member_default_stub_interns_its_header_before_its_body() {
     assert_identical(
@@ -667,6 +689,25 @@ fun test() {
     );
 }
 
+/// The no-argument constructor of an all-default primary constructor precedes the lambdas the
+/// class lifts, which a later lowering appends.
+#[test]
+fn a_no_argument_constructor_precedes_the_lifted_lambdas() {
+    assert_identical_with_stdlib(
+        "DefaultCtorLambdas",
+        r#"class A(val a: String = "d ") {
+    fun use(): String {
+        var temp = ""
+        val set = { temp = a + a }
+        set()
+        return temp
+    }
+}
+"#,
+        &["A"],
+    );
+}
+
 /// A lifted local function's continuation re-enters through an `access$` bridge that kotlinc
 /// writes in the order it lifts the functions: the deepest local function first.
 #[test]
@@ -762,5 +803,108 @@ fn a_sam_adapter_in_a_parameter_default_follows_the_default_order() {
 ): String = "x"
 "#,
         &["DefaultSamAdapterKt"],
+    );
+}
+
+/// A class's initializers are lowered into its constructor, which kotlinc visits before the
+/// class's member functions, so their private accessors come first whatever the source order.
+#[test]
+fn an_initializer_accessor_precedes_the_members_accessors_of_its_class() {
+    assert_identical(
+        "InitializerAccessorOrder",
+        r#"private var state = 0
+private fun check(value: Int) {}
+
+class Holder {
+    fun run() {
+        check(0)
+    }
+
+    init {
+        state = 1
+    }
+}
+
+fun box(): String {
+    Holder().run()
+    return "OK"
+}
+"#,
+        &["InitializerAccessorOrderKt"],
+    );
+}
+
+/// A class with only secondary constructors has no primary constructor to visit first: its
+/// initializers run in each constructor, which keeps its declaration position, so their accessors
+/// stay in source order.
+#[test]
+fn a_secondary_constructor_only_class_keeps_its_accessors_in_source_order() {
+    assert_identical(
+        "SecondaryOnlyAccessorOrder",
+        r#"private fun first() {}
+private fun second() {}
+
+class Holder {
+    fun run() {
+        first()
+    }
+
+    init {
+        second()
+    }
+
+    constructor()
+}
+
+fun box(): String {
+    Holder().run()
+    return "OK"
+}
+"#,
+        &["SecondaryOnlyAccessorOrderKt"],
+    );
+}
+
+/// A delegation to a mutable mapped collection interface writes the members the interface
+/// declares first, then the ones it inherits in the order of the mapped Java class: an iterator's
+/// `hasNext` leads `next`. A read-only face keeps the Kotlin order.
+#[test]
+fn a_mutable_mapped_delegation_orders_inherited_members_like_the_java_class() {
+    assert_identical_with_stdlib(
+        "MappedDelegationOrder",
+        r#"class Cursor(source: MutableIterator<String>) : MutableIterator<String> by source
+class View(source: Collection<String>) : Collection<String> by source
+class Window(source: ListIterator<String>) : ListIterator<String> by source
+"#,
+        &["Cursor", "View", "Window"],
+    );
+}
+
+/// The members a delegation to `MutableCollection`, `MutableList`, `MutableSet` or `MutableMap`
+/// forwards are listed in kotlinc's order: the interface's own, then the inherited ones in the Java
+/// class's order, each bridge after its forwarder.
+#[test]
+fn a_mutable_collection_delegation_lists_its_members_in_the_java_order() {
+    assert_same_member_order(
+        "MutableCollectionDelegationOrder",
+        r#"class Bag(source: MutableCollection<String>) : MutableCollection<String> by source
+class Distinct(source: MutableSet<String>) : MutableSet<String> by source
+class Table(source: MutableMap<String, Int>) : MutableMap<String, Int> by source
+"#,
+        &["Bag", "Distinct", "Table"],
+    );
+}
+
+/// The inherited run is ordered by the Java class's own methods, joined by name and erased
+/// descriptor: `previous` returns `String` here but `Object` in `ListIterator`, and its bridge follows
+/// it. A `MutableCollection`, `MutableList` or `MutableMap` face also carries the annotations of the
+/// members it forwards, so those faces are pinned with the annotation carry-over.
+#[test]
+fn a_mutable_list_iterator_delegation_joins_the_java_class_by_signature() {
+    assert_identical_with_stdlib(
+        "MappedCollectionDelegationOrder",
+        r#"class Walker(source: MutableListIterator<String>) : MutableListIterator<String> by source
+"#,
+        &["Walker"],
     );
 }

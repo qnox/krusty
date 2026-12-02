@@ -521,6 +521,47 @@ fn property_annotation_keeps_its_qualified_identity() {
 }
 
 #[test]
+fn a_property_keeps_its_since_kotlin_version() {
+    let strings = [
+        "marker",
+        "kotlin",
+        "String",
+        "SinceKotlin",
+        "version",
+        "2.5",
+    ];
+    let qnames = [
+        qname(1, None, 1),
+        qname(2, Some(0), 0),
+        qname(3, Some(0), 0),
+    ];
+    let mut value = Vec::new();
+    int_field(&mut value, 1, 8);
+    int_field(&mut value, 5, 5);
+    let mut argument = Vec::new();
+    int_field(&mut argument, 1, 4);
+    bytes_field(&mut argument, 2, &value);
+    let mut annotation = Vec::new();
+    int_field(&mut annotation, 1, 2);
+    bytes_field(&mut annotation, 2, &argument);
+    let mut property = property_with_return(0, &class_type(1));
+    bytes_field(&mut property, 170, &annotation);
+    let mut package = Vec::new();
+    bytes_field(&mut package, 4, &property);
+    let package = parse_package_fragment_checked(&fragment(&strings, &qnames, &package))
+        .expect("valid since-kotlin property");
+    assert_eq!(
+        package.properties[0].since_kotlin,
+        Some(crate::language_version::LanguageVersion::V2_5)
+    );
+    assert_eq!(package.properties[0].hidden_since, None);
+    assert_eq!(
+        package.properties[0].annotations,
+        [crate::types::type_name("kotlin/SinceKotlin")]
+    );
+}
+
+#[test]
 fn inner_class_supertype_resolves_the_enclosing_class_type_parameter() {
     let strings = ["p", "Outer", "Inner", "T", "Base", "StaticNested"];
     let qnames = [

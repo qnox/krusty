@@ -1,6 +1,7 @@
 //! Source-owned class-member scheduling for JVM emission.
 
 use super::secondary_constructor::defer_serialization_constructor;
+use super::EmitEnv;
 use krusty::ir::{IrClass, IrFile, IrProperty, IrSecondaryCtor};
 
 /// One entry of a file facade's method table.
@@ -130,6 +131,30 @@ pub(super) enum SourceOrderedMember<'a> {
     SecondaryConstructor(usize, &'a IrSecondaryCtor),
 }
 
+/// Reorder the forwarders of a mutable mapped delegation among the slots they occupy, by the
+/// plan's rank; every other member keeps its place.
+pub(super) fn delegated_members_in_java_order<'a>(
+    ir: &'a IrFile,
+    class: &'a IrClass,
+    deferred_serialization_constructor: Option<u32>,
+    env: &EmitEnv,
+) -> Vec<SourceOrderedMember<'a>> {
+    let members = source_ordered_members(ir, class, deferred_serialization_constructor);
+    let plan = &env.collection_members.delegation_order;
+    let rank_of = |member: &SourceOrderedMember<'a>| match member {
+        SourceOrderedMember::Function(function) => plan.rank(*function),
+        SourceOrderedMember::Property(property) => property
+            .getter
+            .or(property.setter)
+            .and_then(|accessor| plan.rank(accessor)),
+        _ => None,
+    };
+    if plan.is_empty() {
+        return members;
+    }
+    plan.reorder(members, rank_of)
+}
+
 /// Interleave source declarations through one stable ordering key. Generated constructors are
 /// excluded only when their producer recorded an exact later placement; JVM access flags never
 /// participate in this semantic schedule.
@@ -198,14 +223,29 @@ pub(super) fn source_ordered_members<'a>(
                 )
             }),
     );
-    ordered.extend(
-        static_default_accessors(ir, class).map(|(key, index, accessor)| {
+    for (index, property) in ir.statics.iter().enumerate() {
+        let index = index as u32;
+        if !ir.companion_blocks.is_storage(index) || property.owner != Some(class.fq_name_id()) {
+            continue;
+        }
+        for (accessor, present) in [
             (
-                key,
-                SourceOrderedMember::StaticDefaultAccessor(index, accessor),
-            )
-        }),
-    );
+                StaticAccessor::Getter,
+                ir.has_jvm_default_static_getter(index),
+            ),
+            (
+                StaticAccessor::Setter,
+                ir.has_jvm_default_static_setter(index),
+            ),
+        ] {
+            if present {
+                ordered.push((
+                    (property.source_order, slot(accessor)),
+                    SourceOrderedMember::StaticDefaultAccessor(index, accessor),
+                ));
+            }
+        }
+    }
     ordered.extend(
         class
             .methods
@@ -320,39 +360,6 @@ fn follow_generated_any_impls(ir: &IrFile, ordered: &mut Vec<SourceOrderedMember
         .expect("the generated `-impl` is still scheduled");
         ordered.insert(implementation + 1, moved);
     }
-}
-
-/// The compiler-default accessors of the `companion { … }` block properties `class` stores, each
-/// keyed at its property's place among the class's members, the getter before the setter.
-pub(super) fn static_default_accessors<'a>(
-    ir: &'a IrFile,
-    class: &'a IrClass,
-) -> impl Iterator<Item = ((u32, u8), u32, super::static_fields::StaticAccessor)> + 'a {
-    use super::static_fields::StaticAccessor;
-    (0..ir.statics.len() as u32)
-        .filter(move |&index| {
-            ir.companion_blocks.is_storage(index)
-                && ir.statics[index as usize].owner == Some(class.fq_name_id())
-        })
-        .flat_map(move |index| {
-            let order = ir.statics[index as usize].source_order;
-            [
-                (
-                    StaticAccessor::Getter,
-                    0,
-                    ir.has_jvm_default_static_getter(index),
-                ),
-                (
-                    StaticAccessor::Setter,
-                    1,
-                    ir.has_jvm_default_static_setter(index),
-                ),
-            ]
-            .into_iter()
-            .filter_map(move |(accessor, slot, present)| {
-                present.then_some(((order, slot), index, accessor))
-            })
-        })
 }
 
 /// The schedule key of an `interface by` forwarder. kotlinc generates delegated members after the
@@ -488,10 +495,22 @@ pub(super) fn enum_member_schedule(ir: &IrFile, class: &IrClass) -> EnumMemberSc
     }
 }
 
+/// Where kotlinc writes the no-argument constructor an all-default primary constructor gets: before
+/// the lambdas it lifts for the class, after the local functions. `None` when no lambda follows, so
+/// the constructor ends the class's members.
+pub(super) fn default_constructor_slot(
+    ir: &IrFile,
+    lifted: &[SourceOrderedMember],
+) -> Option<usize> {
+    lifted.iter().position(|member| {
+        matches!(member, SourceOrderedMember::Function(function) if is_lifted_lambda(ir, *function))
+    })
+}
+
 /// Whether a lifted function implements a lambda, rather than a local function or a local delegated
 /// property's accessor (which, like a lambda, has no source name of its own). A lambda a compiler
 /// plugin generates is one too, though no source lambda gives it an origin.
-fn is_lifted_lambda(ir: &IrFile, function: u32) -> bool {
+pub(super) fn is_lifted_lambda(ir: &IrFile, function: u32) -> bool {
     ir.lambda_origins.contains_key(&function)
         || ir.lifted_functions.get(&function).is_some_and(|(_, site)| {
             site.path.last().is_some_and(|step| {

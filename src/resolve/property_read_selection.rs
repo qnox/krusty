@@ -6,6 +6,8 @@
 
 use super::scope::PropertyPathStability;
 use super::*;
+use crate::kotlin_version::Quirk;
+use crate::symbol_resolver::EqualCandidates;
 
 pub(super) struct PropertyReadMemberSelection {
     pub(super) name: String,
@@ -28,6 +30,8 @@ pub(super) struct PropertyReadMemberSelection {
     pub(super) source_member: Option<crate::libraries::SourceMember>,
     pub(super) stable_declaration: Option<crate::fir::DeclarationId>,
     pub(super) access: Option<(Visibility, TypeName)>,
+    /// The invisible Kotlin property a selected Java field hides (KT-56386).
+    pub(super) shadowing_kotlin_property: Option<crate::symbol_resolver::ShadowingKotlinProperty>,
     /// Whether a second read through the same receiver returns the same value.
     pub(super) read_stability: PropertyPathStability,
 }
@@ -36,6 +40,9 @@ pub(super) enum PropertyReadAmbiguity {
     MemberExtension,
     Extension,
     MissingContext,
+    /// A checked body-local property whose declaration the module provider does not publish: an
+    /// overlay and provider disagreement, never a missing context value.
+    UnpublishedLocalProperty,
     /// Synthetic properties of one classifier declared by different accessor methods.
     Accessors(Vec<String>),
 }
@@ -129,12 +136,46 @@ impl Checker<'_> {
         receiver: Ty,
         name: &str,
     ) -> Result<Option<PropertyReadSelection>, PropertyReadAmbiguity> {
+        self.property_read_among(scope, receiver, name, EqualCandidates::Ambiguous)
+    }
+
+    /// [`Self::select_property_read`] for the callee of an invoke call (`name { ... }`). Releases
+    /// with [`Quirk::InvokeCallTakesFirstOfAmbiguousExtensionProperties`] bind the first of
+    /// several equally specific extension properties instead of reporting them.
+    pub(super) fn invoke_callee_property_read(
+        &self,
+        scope: &CheckerScope<'_>,
+        receiver: Ty,
+        name: &str,
+    ) -> Result<Option<PropertyReadSelection>, PropertyReadAmbiguity> {
+        let equal = if self
+            .file
+            .language
+            .reference
+            .has(Quirk::InvokeCallTakesFirstOfAmbiguousExtensionProperties)
+        {
+            EqualCandidates::FirstDeclared
+        } else {
+            EqualCandidates::Ambiguous
+        };
+        self.property_read_among(scope, receiver, name, equal)
+    }
+
+    fn property_read_among(
+        &self,
+        scope: &CheckerScope<'_>,
+        receiver: Ty,
+        name: &str,
+        equal: EqualCandidates,
+    ) -> Result<Option<PropertyReadSelection>, PropertyReadAmbiguity> {
         // The first candidate the use site cannot see. Each later level is still asked for a
         // visible one; this is the answer only when none has it, so its access is what is reported.
         let mut invisible = None;
         if !crate::assignable::can_be_null(self, receiver) {
             let local = self.checked_body_local_property(receiver, name).cloned();
             if let Some(local) = local {
+                let context_access =
+                    self.body_local_property_context_access(scope, receiver, name, &local)?;
                 return Ok(Some(PropertyReadSelection::Member(Box::new(
                     PropertyReadMemberSelection {
                         name: name.to_string(),
@@ -146,12 +187,13 @@ impl Checker<'_> {
                         accessor: None,
                         producer: crate::libraries::PropertyProducer::KotlinAccessor,
                         metadata_constant_read: false,
-                        context_access: None,
+                        context_access,
                         compiler_intrinsic: None,
                         compile_time_constant: None,
                         source_member: Some(local.source_member),
                         stable_declaration: local.stable_declaration,
                         access: Some((local.visibility, local.owner)),
+                        shadowing_kotlin_property: None,
                         read_stability: PropertyPathStability::Unstable,
                     },
                 ))));
@@ -180,6 +222,7 @@ impl Checker<'_> {
                 }
                 let owner = selected.owner;
                 let visibility = selected.visibility;
+                let shadowing_kotlin_property = selected.shadowing_kotlin_property;
                 let publication = selected.read(receiver);
                 let mut selected_property = selected.property;
                 let checked_ty = selected_property.as_mut().and_then(|property| {
@@ -275,6 +318,7 @@ impl Checker<'_> {
                         .as_ref()
                         .and_then(|property| property.stable_declaration),
                     access: (visibility != Visibility::Public).then_some((visibility, owner)),
+                    shadowing_kotlin_property,
                     read_stability: selected_property.as_ref().map_or(
                         PropertyPathStability::Unstable,
                         |property| {
@@ -344,7 +388,7 @@ impl Checker<'_> {
         // cannot poison an otherwise exact member read. An invisible member does not win.
         let type_variables = self.postponed_type_variables_in(receiver);
         let resolver = self.resolver().with_type_variables(&type_variables);
-        let extension = match resolver.select_extension_property(receiver, name) {
+        let extension = match resolver.extension_property_for_invoke(receiver, name, equal) {
             Ok(property) => property,
             Err(_) => return Err(PropertyReadAmbiguity::Extension),
         };
@@ -495,6 +539,10 @@ impl Checker<'_> {
             PropertyReadAmbiguity::MissingContext => self
                 .diags
                 .error(span, format!("No context argument for '{name}' found.")),
+            PropertyReadAmbiguity::UnpublishedLocalProperty => self.diags.error(
+                span,
+                super::body_local_property_selection::unpublished_local_property_message(name),
+            ),
             PropertyReadAmbiguity::Accessors(candidates) => {
                 self.report_accessor_ambiguity(span, candidates)
             }

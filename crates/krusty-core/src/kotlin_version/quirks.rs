@@ -179,6 +179,15 @@ quirks! {
         kind: PlatformBehavior,
         platforms: [WasmJs, WasmWasi],
     }
+    /// The JVM optimizer's constant-condition elimination leaves a `goto` that carries a known
+    /// `int` to an `if<cond>` jumping there, instead of sending it straight to the branch that
+    /// constant takes: a materialized Boolean is tested again (`iconst_1; goto L; …; L: ifne`).
+    ConstantGotoNotThreadedToComparison {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [Jvm],
+    }
     /// `-Xreturn-value-checker` takes only `disable`, `check` and `full`; from 2.5 it also takes
     /// `default`, which leaves the mode to the language version.
     ReturnValueCheckerHasNoDefaultMode {
@@ -223,11 +232,23 @@ quirks! {
         kind: Defect,
         platforms: [Jvm],
     }
-    /// A function reference class's constructor numbers its bound receiver parameter
-    /// (`receiver0`). From 2.5 kotlinc passes at most one bound receiver and names it `receiver`.
-    FunctionReferenceNumbersBoundReceiver {
+    /// kotlinc's Parcelize plugin appends the `CREATOR` field to the parcelized class, after its
+    /// other declarations: it follows the class's own fields and initializes after the companion
+    /// object. From 2.5 it inserts `CREATOR` before every declaration, so it leads the field table
+    /// and initializes before the companion object.
+    ParcelizeCreatorIsLastDeclaration {
         since: None,
-        fixed_in: Some(KotlinVersion::new(2, 5, 0)),
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [],
+    }
+    /// A class's `Companion` field leads its field table, before the instance fields, and the
+    /// statics hoisted from its companion object follow the instance fields. From 2.5 kotlinc
+    /// writes the field table in program order: the `Companion` field and the companion's hoisted
+    /// statics stand where the `companion object` is declared among the class's properties.
+    CompanionFieldLeadsFieldTable {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
         kind: Output,
         platforms: [],
     }
@@ -235,7 +256,17 @@ quirks! {
     /// constructed, then every `companion { }` block property of the class is stored, then the
     /// companion's initializer body runs. From 2.5 kotlinc initializes in program order: the block
     /// properties written before the `companion object`, the companion, then the ones after it.
+    /// kotlinc-native has it too; kotlinc-wasm initializes in program order in every release. A
+    /// defect: the program's side effects run in another order than it is written in.
     ClassStaticsInitializeBeforeCompanionBody {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Defect,
+        platforms: [Jvm, Native],
+    }
+    /// A function reference class's constructor numbers its bound receiver parameter
+    /// (`receiver0`). From 2.5 kotlinc passes at most one bound receiver and names it `receiver`.
+    FunctionReferenceNumbersBoundReceiver {
         since: None,
         fixed_in: Some(KotlinVersion::new(2, 5, 0)),
         kind: Output,
@@ -284,6 +315,17 @@ quirks! {
         kind: Output,
         platforms: [],
     }
+    /// With `-Xseparate-kmp-compilation`, kotlinc-native crashes actualizing a platform fragment's
+    /// class that redeclares a class of a library a common fragment names with
+    /// `-Xfragment-dependency`: `NoSuchElementException: Key Module <platform> is missing in the
+    /// map` (KT-89466). The fragments compiled together, as kotlinc's own Native box runner does,
+    /// build the program, and so does a library only another library of the fragment reaches.
+    SeparateKmpCompilationCannotActualizeAFragmentLibraryClass {
+        since: None,
+        fixed_in: None,
+        kind: Defect,
+        platforms: [Native],
+    }
     /// A fragment's session silently ignores a `-Xfragment-dependency` it cannot load as a KLIB,
     /// such as a JVM class directory or a missing path. From 2.5 that path is the fragment's JVM
     /// classpath, kept out of the fragments that do not refine it.
@@ -302,17 +344,40 @@ quirks! {
         kind: Output,
         platforms: [],
     }
+    /// A suspend lambda's state machine checks the resumption result (`throwOnFailure`) at the
+    /// start of every state. From 2.5 kotlinc checks it once, before the `tableswitch`, unless a
+    /// suspension point lies inside a protected range; a named suspend function still checks it
+    /// in every state.
+    SuspendLambdaChecksResultInEveryState {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [],
+    }
     /// The Kotlin/Native and Kotlin/Wasm standard library's `ArrayList.addAll` makes room for the
     /// new elements before it reads the argument, so a range of the list being appended to is
     /// invalidated first: `list.addAll(list.subList(0, 2))` raises
-    /// `ConcurrentModificationException` and leaves the list grown by two nulls. The JVM's reads
-    /// the argument first and appends the range. A library behavior, which only those platforms'
-    /// backends test.
+    /// `ConcurrentModificationException` and leaves the list grown by two nulls, and
+    /// `list.addAll(index, list.subList(0, 2))` raises the same way after opening its gap. The
+    /// JVM's reads the argument first and inserts the range. A library behavior, which only those
+    /// platforms' backends test.
     ArrayListAddAllGrowsBeforeReadingItsArgument {
         since: None,
         fixed_in: None,
         kind: PlatformBehavior,
         platforms: [Native, WasmJs, WasmWasi],
+    }
+    /// On Kotlin/Native a read-only collection built by the standard library (`listOf(1, 2, 3)`,
+    /// `emptyList()`) is no `MutableList`, so an `is` check against a mutable collection interface
+    /// answers false for it, where the JVM's `Arrays.asList` is a `java.util.List` and the same
+    /// check answers true. Only the Native backend tests it, which answers the check from the
+    /// runtime's mutable marker; without the quirk it asks the read-only interface's marker, as
+    /// the JVM's lists do.
+    ReadOnlyCollectionIsNoMutableCollection {
+        since: None,
+        fixed_in: None,
+        kind: PlatformBehavior,
+        platforms: [Native],
     }
     /// Kotlin/Native and Kotlin/Wasm check no receiver for `null`: a member call, property access
     /// or array access on a `null` that an unchecked cast or kotlinc's own code let through as a
@@ -353,6 +418,18 @@ quirks! {
         kind: PlatformBehavior,
         platforms: [WasmJs, WasmWasi],
     }
+    /// Kotlin/Wasm initializes a file when a lambda declared in it runs, as well as on the first
+    /// access to one of its top-level properties or functions: a program that only constructs the
+    /// file's classes and calls a lambda of one of them runs the file's top-level initializers at
+    /// that call. KT-91167 tracks the suspend-lambda case, fixed in 2.5.0-RC; an ordinary lambda
+    /// still does it in 2.5.0-RC2. The JVM and Native initialize a file only on top-level access.
+    /// A backend quirk, which only the Wasm backend tests.
+    WasmLambdaRunInitializesItsFile {
+        since: None,
+        fixed_in: None,
+        kind: Defect,
+        platforms: [WasmJs, WasmWasi],
+    }
     /// A Kotlin subclass of a Java class that realizes a builtin under another JVM name and also
     /// declares a method under the builtin's Kotlin name (`charAt(int)` beside its own
     /// `get(int)`) gets the builtin's entry under the Kotlin name, delegating to the renamed
@@ -360,6 +437,17 @@ quirks! {
     /// a class over a final one fails to load. The Java method is not the builtin's override, so a
     /// subclass inherits it unchanged.
     JavaRenamedBuiltinEntryOverridesJavaMember {
+        since: None,
+        fixed_in: None,
+        kind: Defect,
+        platforms: [Jvm],
+    }
+    /// The inliner takes a class by its spelling, and a name containing `$sam$` is a SAM wrapper.
+    /// The class a lambda in an inline function named `sam` gets (`FileKt$sam$1`) is therefore
+    /// neither regenerated for a call site's reified type arguments nor copied: the call site
+    /// reuses it unspecialized and its reified operation throws `UnsupportedOperationException` at
+    /// run time. No KT issue tracks it yet.
+    InlineLambdaClassNamedLikeSamWrapperIsNotRegenerated {
         since: None,
         fixed_in: None,
         kind: Defect,
@@ -377,6 +465,18 @@ quirks! {
         fixed_in: None,
         kind: Defect,
         platforms: [Native],
+    }
+    /// A Kotlin/Wasm program keeps one declaration of each signature that several of its
+    /// libraries serialize, the one of the first library in its `-libraries` order, whatever the
+    /// libraries depend on, and links every reference to the signature there, inline functions'
+    /// included. A library calling its dependency's `shared.answer()` reaches an unrelated
+    /// library's `shared.answer()` listed before it. No KT issue tracks it yet. A link quirk, which
+    /// only a Wasm program's link tests.
+    LinkBindsASignatureToTheFirstLibraryDeclaringIt {
+        since: None,
+        fixed_in: None,
+        kind: Defect,
+        platforms: [WasmJs, WasmWasi],
     }
     /// kotlinc-native's atomicfu plugin lowers `addAndGet(delta)` as `getAndAdd(delta) + delta`
     /// with a copy of the argument, so the delta expression is evaluated a second time after the
@@ -450,6 +550,17 @@ quirks! {
         fixed_in: None,
         kind: PlatformBehavior,
         platforms: [Native],
+    }
+    /// A call `name { ... }` or `receiver.name { ... }` whose callee is a property reached through
+    /// the invoke convention does not report two equally specific extension properties of that
+    /// name as ambiguous: it binds the first of them in import order and takes the lambda's
+    /// parameter types from it. Reading the property alone, or calling `name.invoke { ... }`,
+    /// reports the ambiguity. No KT issue tracks it yet.
+    InvokeCallTakesFirstOfAmbiguousExtensionProperties {
+        since: None,
+        fixed_in: None,
+        kind: Defect,
+        platforms: [Jvm, Native, WasmJs, WasmWasi],
     }
 }
 
@@ -597,6 +708,16 @@ mod tests {
             "no supported release has {stale:?} anymore: delete the quirk and the branches that \
              test it"
         );
+    }
+
+    #[test]
+    fn an_ordinary_lambdas_run_initializes_its_file_on_wasm_through_2_5_0_rc2() {
+        for release in [KotlinVersion::V2_4_21, KotlinVersion::V2_5_0_RC2] {
+            assert!(
+                Quirks::of_release(release).has(Quirk::WasmLambdaRunInitializesItsFile),
+                "{release}"
+            );
+        }
     }
 
     #[test]

@@ -83,6 +83,9 @@ pub const APPLIED: &[&str] = &[
 
 /// The arguments krusty accepts without acting on them, by canonical name.
 pub const INERT: &[&str] = &[
+    // This flag only lifts kotlinc's check that the JVM it runs on is at least 17. krusty does not
+    // run that check, so it already compiles as kotlinc does under the flag.
+    "-Xallow-pre-17-runtime-jdk",
     // krusty does not reserve the `kotlin` package, so it already compiles declarations there as
     // kotlinc does once this argument lifts the reservation.
     "-Xallow-kotlin-package",

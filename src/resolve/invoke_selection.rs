@@ -133,7 +133,7 @@ impl Checker<'_> {
         receiver: Ty,
         name: &str,
     ) -> Result<Option<PropertyReadSelection>, PropertyReadAmbiguity> {
-        let Some(selection) = self.select_property_read(scope, receiver, name)? else {
+        let Some(selection) = self.invoke_callee_property_read(scope, receiver, name)? else {
             return Ok(None);
         };
         Ok(self
@@ -472,7 +472,9 @@ impl Checker<'_> {
         {
             return None;
         }
-        let property = self.select_property_read(scope, receiver, name).ok()??;
+        let property = self
+            .invoke_callee_property_read(scope, receiver, name)
+            .ok()??;
         let value = self.declared_function_semantic_type(property.ty());
         if value.non_null().is_fun() {
             return None;
@@ -1272,6 +1274,18 @@ impl Checker<'_> {
         } else {
             self.invoke_function_view(scope, receiver, receiver_ty)
                 .unwrap_or(receiver_ty)
+        };
+        // A function value whose type keeps a star (a `Function1<*, *>`, or an alias expanded with
+        // one) is invoked through its projection: a star parameter admits no argument and a star
+        // result reads as its bound.
+        let semantic_receiver_ty = if semantic_receiver_ty.non_null().is_fun() {
+            semantic_receiver_ty.rewrap_nullability(
+                super::lambda_call_shapes::projected_function_shape(
+                    semantic_receiver_ty.non_null(),
+                ),
+            )
+        } else {
+            semantic_receiver_ty
         };
         crate::trace_compiler!(
             "resolve",

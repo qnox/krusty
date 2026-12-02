@@ -127,6 +127,9 @@ pub enum FirInlineBodyPlan {
         /// parameter as its erased bound; an unconstrained parameter is absent because its bound
         /// erases to `Object` and the specialized reference stays.
         declared_receiver: Option<ResolvedTy>,
+        /// Declared value-parameter types, in plan parameter order, before call-site
+        /// substitution. Empty when the provider records no generic signature.
+        declared_parameters: Box<[ResolvedTy]>,
     },
     /// Declaration-scoped iterator expansion for the exact selected inline `forEach` declaration.
     /// All three convention calls were selected by the checker at the call site; lowering only

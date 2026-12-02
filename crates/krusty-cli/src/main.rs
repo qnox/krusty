@@ -124,7 +124,7 @@ fn main() {
     }
     if let Some(report) = error_report(&opts) {
         eprint!("{report}");
-        std::process::exit(if fails_kotlinc_too(&opts) { 1 } else { 2 });
+        std::process::exit(opts.error_exit_status());
     }
     eprint!("{}", parse_report(&opts));
     if opts.sources.is_empty() && !opts.allow_no_source_files {
@@ -246,7 +246,7 @@ fn run_refusals(argv: Vec<String>) {
 fn refusals(opts: &cli::Options) -> Result<Vec<String>, String> {
     let invalid = argument_error_report(opts)
         .or_else(|| {
-            fails_kotlinc_too(opts)
+            opts.fails_kotlinc_too()
                 .then(|| error_report(opts))
                 .flatten()
         })
@@ -613,15 +613,6 @@ fn argument_error_report(opts: &cli::Options) -> Option<String> {
     Some(report)
 }
 
-/// Whether an option error is kotlinc's own rather than a refusal of something kotlinc compiles.
-/// kotlinc exits with `COMPILATION_ERROR` (1) once its configuration reports any error, so such a
-/// command line exits 1 here too; one whose every error is a refusal exits 2.
-fn fails_kotlinc_too(opts: &cli::Options) -> bool {
-    opts.errors
-        .iter()
-        .any(|error| !opts.refusals.contains(error))
-}
-
 /// The options krusty reports and exits on before compiling: invalid ones, as kotlinc's `error:`
 /// lines, and ones krusty refuses, as `krusty: error:` lines.
 fn error_report(opts: &cli::Options) -> Option<String> {
@@ -776,8 +767,15 @@ pub fn compile(opts: &cli::Options) -> Result<usize, CompileError> {
     ));
     // Construction is fallible: a corrupt selected dependency remains a terminal frontend
     // diagnostic and never becomes a queryable provider with an empty symbol index.
-    let libraries = JvmLibraries::new(cp.clone())
-        .map(|libraries| libraries.with_api_version(opts.language_settings.api_version));
+    let libraries = JvmLibraries::new(cp.clone()).map(|libraries| {
+        libraries
+            .with_api_version(opts.language_settings.api_version)
+            .with_concurrent_map_purely_implemented(
+                opts.language_settings
+                    .features
+                    .has("ConcurrentMapPurelyImplemented"),
+            )
+    });
     let platform =
         krusty::frontend::PlatformProvider::jvm(libraries).with_native_plugins(plugins.native);
     let source_inputs = opts

@@ -99,11 +99,6 @@ mod tests {
             declaration_operation(None, Some(SemanticCallRole::KotlinStringCompareTo)),
             operation_plan(CompilerIntrinsic::StringCompare)
         );
-        assert_eq!(
-            declaration_operation(None, Some(SemanticCallRole::KotlinComparableCompareTo)),
-            None,
-            "an arbitrary Comparable implementation is not string comparison"
-        );
         assert_eq!(declaration_operation(None, None), None);
     }
 

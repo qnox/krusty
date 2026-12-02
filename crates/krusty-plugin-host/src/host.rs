@@ -282,8 +282,8 @@ mod tests {
 
     /// The release a fixture host greets with: an opaque token, since the handshake only compares it.
     const RELEASE: &str = "1.2.34";
-    /// The host's greeting for protocol 6 and [`RELEASE`], as `printf` octal escapes.
-    const HELLO: &str = r"\000\000\000\017\000\000\000\000\006\000\000\000\0061.2.34";
+    /// The host's greeting for protocol 7 and [`RELEASE`], as `printf` octal escapes.
+    const HELLO: &str = r"\000\000\000\017\000\000\000\000\007\000\000\000\0061.2.34";
     const GRACE: Duration = Duration::from_millis(300);
 
     /// A host that writes its pid to `pid_file`, greets, then runs `then` in the same process.

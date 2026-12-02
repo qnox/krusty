@@ -1105,6 +1105,7 @@ mod tests {
             backing_field: Some(0),
             is_var: false,
             is_open: true,
+            dispatched: true,
             modifiers: Default::default(),
             delegate_field: None,
             has_constant_initializer: false,

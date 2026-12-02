@@ -115,13 +115,15 @@ impl KotlinVersion {
         versions
     }
 
-    /// Every release krusty holds recorded data for: the supported ones, and the releases it models
-    /// ahead of claiming them ([`MODELED_AHEAD_OF_SUPPORT`]). A modeled release is reachable
-    /// through `LangFeatures::for_release` and the like, never through a flag, the environment or
-    /// the manifest, so no compilation selects it by accident.
+    /// Every release krusty holds recorded data for: the manifest's supported releases and the
+    /// releases it lists as modeled. A modeled release has vendored tables ahead of the claim that
+    /// krusty validates it; it is reachable through `LangFeatures::for_release` and the like, never
+    /// through a flag, the environment or [`Self::supported`], so no compilation selects it by
+    /// accident. Only the manifest says which releases these are.
     pub fn modeled() -> Vec<Self> {
-        let mut versions = Self::supported();
-        versions.extend(MODELED_AHEAD_OF_SUPPORT);
+        let manifest = include_str!("../../../kotlin-versions");
+        let mut versions = manifest_versions(manifest);
+        versions.extend(manifest_modeled_versions(manifest));
         versions.sort();
         versions.dedup();
         versions
@@ -184,6 +186,20 @@ fn manifest_versions(manifest: &str) -> Vec<KotlinVersion> {
         .map(|version| {
             KotlinVersion::parse(version).unwrap_or_else(|| {
                 panic!("invalid reference version {version:?} in kotlin-versions")
+            })
+        })
+        .collect()
+}
+
+/// The releases a manifest lists as modeled: a `#modeled <version>` line. Every other reader of the
+/// manifest skips a `#` line, so a modeled release is never mistaken for a supported one.
+fn manifest_modeled_versions(manifest: &str) -> Vec<KotlinVersion> {
+    manifest
+        .lines()
+        .filter_map(|line| line.strip_prefix("#modeled")?.split_whitespace().next())
+        .map(|version| {
+            KotlinVersion::parse(version).unwrap_or_else(|| {
+                panic!("invalid modeled reference version {version:?} in kotlin-versions")
             })
         })
         .collect()
@@ -476,6 +492,27 @@ mod tests {
             KotlinVersion::parse("2.4.20-RC").unwrap().to_string(),
             "2.4.20-RC"
         );
+    }
+
+    #[test]
+    fn a_modeled_line_adds_a_release_without_supporting_it() {
+        let manifest = "# comment\n2.4.21 -\n#modeled 2.5.0-RC2 because its tables are vendored\n";
+        assert_eq!(manifest_versions(manifest), [KotlinVersion::V2_4_21]);
+        assert_eq!(
+            manifest_modeled_versions(manifest),
+            [KotlinVersion::V2_5_0_RC2]
+        );
+        assert!(manifest_modeled_versions("2.4.21 -\n# modeled 2.5.0-RC2\n").is_empty());
+        assert_eq!(
+            KotlinVersion::modeled(),
+            [KotlinVersion::V2_4_21, KotlinVersion::V2_5_0_RC2]
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "invalid modeled reference version")]
+    fn a_modeled_line_names_a_release_identity() {
+        manifest_modeled_versions("#modeled 2.5.0-SNAPSHOT\n");
     }
 
     #[test]

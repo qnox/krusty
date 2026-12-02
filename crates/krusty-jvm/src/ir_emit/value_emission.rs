@@ -20,17 +20,6 @@ use super::{
 mod virtual_call;
 
 impl super::Emitter<'_> {
-    /// Whether `class`, declared by another file of the module or by a dependency, is realized as a
-    /// JVM interface.
-    fn classifier_is_interface(&self, class: krusty::types::TypeName) -> bool {
-        self.classifiers.classifier(class).is_some_and(|fact| {
-            matches!(
-                fact.kind,
-                krusty::libraries::TypeKind::Interface | krusty::libraries::TypeKind::Annotation
-            )
-        })
-    }
-
     pub(super) fn emit_physical_value_node(
         &mut self,
         e: u32,
@@ -974,14 +963,12 @@ impl super::Emitter<'_> {
                     // A top-level function from another file → `invokestatic <facade>.<name>(desc)`.
                     let param_tys = jvm_tys(params);
                     let ret = jvm_declared_ty(ret);
-                    // A `companion { … }` block member of an interface another file declares is a
-                    // static of that interface.
                     let owner_is_interface =
                         super::super::module_calls::static_owner_is_jvm_interface(
                             self.ir,
                             *facade,
                             *module_target,
-                        ) || self.classifier_is_interface(*facade);
+                        );
                     let (facade, name) = (facade.render(), name.clone());
                     // A private function is reachable from this file only because a non-private
                     // inline function called it. The caller's class file uses the public accessor
@@ -1068,6 +1055,8 @@ impl super::Emitter<'_> {
                     // resolving the bridge's header, as kotlinc's `IrInlineCodegen` does.
                     if inline.can_inline() {
                         let call_frame = self.frame.mark();
+                        let run = self.run;
+                        let enclosing_site = run.inline_failure.enter(e);
                         let spliced = self.try_splice_static_inline(
                             bytecode_inline_call::StaticSpliceRequest {
                                 call_expression: e,
@@ -1081,6 +1070,7 @@ impl super::Emitter<'_> {
                             },
                             code,
                         );
+                        run.inline_failure.leave(enclosing_site);
                         // The call's temporaries go with its frame, as kotlinc's `leaveTemps` does.
                         self.frame.drop_to(call_frame);
                         // A lowering that owned the call, even one that failed, is final: only a
@@ -1100,7 +1090,7 @@ impl super::Emitter<'_> {
                                 "emit",
                                 "inline splice failed for {owner}.{name}{descriptor}"
                             );
-                            self.run.set_inline_bail("inline splice failed");
+                            self.run.inline_failure.record_at(e, "inline splice failed");
                         }
                     }
                     // A public inline member whose body is not inlined is the member call its
@@ -1616,6 +1606,18 @@ impl super::Emitter<'_> {
             IrExpr::UnitInstance => {
                 let f = self.cw.fieldref("kotlin/Unit", "INSTANCE", "Lkotlin/Unit;");
                 code.getstatic(f, 1);
+            }
+            // kotlinc completes a body that produces no result with `Unit.INSTANCE` when the
+            // method returns `Object` and with `null` for any other reference return.
+            IrExpr::NoResult => {
+                let physical = super::ir_ty_to_jvm(&self.ret);
+                if krusty::jvm::names::type_descriptor(physical.non_null()) == "Ljava/lang/Object;"
+                {
+                    let f = self.cw.fieldref("kotlin/Unit", "INSTANCE", "Lkotlin/Unit;");
+                    code.getstatic(f, 1);
+                } else {
+                    code.aconst_null();
+                }
             }
             IrExpr::CurrentContinuation if self.emit_fake_continuation(e, code) => {}
             IrExpr::CurrentContinuation => {
