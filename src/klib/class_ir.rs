@@ -53,6 +53,8 @@ enum PreparedMember {
     /// An `init { … }` block's statements, which run in the primary constructor with `this`
     /// and the primary constructor's parameters in scope.
     Initializer(FunctionBody),
+    /// A class declared in this class's body, written among its declarations.
+    Class(Box<PreparedClass>),
 }
 
 struct PreparedConstructor {
@@ -74,22 +76,44 @@ pub(super) fn collect(
     declarations: &DeclarationSignatures,
     facts: &BodyFacts<'_>,
 ) -> Option<Vec<PreparedClass>> {
-    classes
+    let mut count = 0;
+    let top_level = classes
         .iter()
-        .map(|class| prepared_class(ir, file_name, class, declarations, facts))
-        .collect()
+        .filter(|class| {
+            matches!(
+                class.declaration_context,
+                Some(crate::ir::IrClassDeclarationContext::TopLevel)
+            )
+        })
+        .map(|class| {
+            prepared_class(
+                ir,
+                file_name,
+                class,
+                classes,
+                declarations,
+                facts,
+                &mut count,
+            )
+        })
+        .collect::<Option<Vec<_>>>()?;
+    // A class whose enclosing class is not among `classes` would be dropped without a word.
+    (count == classes.len()).then_some(top_level)
 }
 
 fn prepared_class(
     ir: &IrFile,
     file_name: &str,
     class: &IrClass,
+    classes: &[&IrClass],
     declarations: &DeclarationSignatures,
     facts: &BodyFacts<'_>,
+    count: &mut usize,
 ) -> Option<PreparedClass> {
     if !ordinary_class(class) {
         return None;
     }
+    *count += 1;
     let class_id = ir.class_id_by_name(class.fq_name)?;
     let signature = facts.exports.classifier(class_id)?.signature.clone();
     let record = ir.class_declarations.get(&class.fq_name_id())?.as_ref()?;
@@ -137,7 +161,7 @@ fn prepared_class(
         let super_target = superclass_constructor(&scope, class)?;
         // An object's constructor is private, so no other module names it; it is nullary.
         let signature = if class.is_object {
-            nullary_constructor(&signature, &class_name(class)?)
+            nullary_constructor(&signature)
         } else {
             public(super::body_tree::constructor_target(
                 &scope,
@@ -246,6 +270,20 @@ fn prepared_class(
             PreparedMember::Constructor(prepared),
         ));
     }
+    for nested in classes.iter().filter(|nested| {
+        matches!(
+            nested.declaration_name.as_ref(),
+            Some(crate::types::ClassifierDeclarationName::Nested { owner, .. }) if *owner == class.fq_name
+        )
+    }) {
+        let nested_id = ir.class_id_by_name(nested.fq_name)?;
+        let prepared = prepared_class(ir, file_name, nested, classes, declarations, facts, count)?;
+        body_members.push((
+            Some(ir.class_source_order(nested_id)?),
+            None,
+            PreparedMember::Class(Box::new(prepared)),
+        ));
+    }
     for &function in &class.methods {
         let prepared = prepared_function(
             ir,
@@ -306,10 +344,12 @@ fn ordinary_class(class: &IrClass) -> bool {
         && !class.is_compiler_generated
         && matches!(
             class.declaration_context,
-            Some(crate::ir::IrClassDeclarationContext::TopLevel)
+            Some(
+                crate::ir::IrClassDeclarationContext::TopLevel
+                    | crate::ir::IrClassDeclarationContext::Member
+            )
         )
-        && !(class.is_companion
-            || class.is_enum
+        && !(class.is_enum
             || class.is_enum_entry
             || class.is_annotation
             || class.is_data
@@ -321,7 +361,6 @@ fn ordinary_class(class: &IrClass) -> bool {
             || class.is_script
             || class.is_sealed)
         && class.captured_type_params.is_empty()
-        && class.companion_class.is_none()
         && class.published_nested_classifiers.is_empty()
         && !class.applied_annotations.declares_annotations()
         && !class.explicit_param_stores
@@ -402,8 +441,8 @@ fn initializers(
 
 fn class_name(class: &IrClass) -> Option<String> {
     match class.declaration_name.as_ref()? {
-        crate::types::ClassifierDeclarationName::TopLevel { name, .. } => Some(name.to_string()),
-        _ => None,
+        crate::types::ClassifierDeclarationName::TopLevel { name, .. }
+        | crate::types::ClassifierDeclarationName::Nested { name, .. } => Some(name.to_string()),
     }
 }
 
@@ -468,24 +507,27 @@ fn superclass_constructor(scope: &BodyScope<'_>, class: &IrClass) -> Option<Call
 }
 
 fn any_constructor() -> KlibPublicIdSignature {
-    nullary_constructor(
-        &KlibPublicIdSignature::classifier("kotlin/Any".into()),
-        "Any",
-    )
+    nullary_constructor(&KlibPublicIdSignature::classifier("kotlin/Any".into()))
 }
 
-/// The nullary constructor of the top-level, non-generic class `class` named `name`.
-fn nullary_constructor(class: &KlibPublicIdSignature, name: &str) -> KlibPublicIdSignature {
+/// The nullary constructor of the non-generic class `class`, whose enclosing classes are
+/// non-generic too.
+fn nullary_constructor(class: &KlibPublicIdSignature) -> KlibPublicIdSignature {
     use crate::metadata::id_signature::{
         callable_signature, CallableShape, ClassScope, DeclarationContainer, Placement,
     };
     use crate::metadata::semantic::KotlinType;
 
-    let classes = [ClassScope::<KotlinType> {
-        name,
-        type_parameters: Vec::new(),
-        expect: false,
-    }];
+    let classes = class
+        .declaration()
+        .segments()
+        .iter()
+        .map(|name| ClassScope::<KotlinType> {
+            name,
+            type_parameters: Vec::new(),
+            expect: false,
+        })
+        .collect::<Vec<_>>();
     callable_signature(
         DeclarationContainer {
             package: class.package().segments(),
@@ -711,6 +753,7 @@ impl PreparedClass {
             PreparedMember::Property(property) => property.links(module),
             PreparedMember::Function(function) => function.links(module),
             PreparedMember::Initializer(body) => body.links(module),
+            PreparedMember::Class(nested) => nested.links(module),
         })
     }
 }
@@ -783,6 +826,13 @@ impl<'w> ClassWriter<'w> {
                 }
                 PreparedMember::Initializer(body) => {
                     self.initializer(body, this_symbol, &primary_parameters)
+                }
+                PreparedMember::Class(nested) => {
+                    // The nested class sets its own member scope and clears it; this class's
+                    // resumes for the members after it.
+                    let (_, declaration) = ClassWriter::new(self.writer).class(nested);
+                    self.writer.tables.class_parameters = scope.clone();
+                    declaration
                 }
             };
             encoded.field_bytes(5, &member);
