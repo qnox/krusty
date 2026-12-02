@@ -18,13 +18,11 @@ pub(crate) fn publish_checked_declaration_annotations(
 ) {
     let mut constructor_properties = Vec::new();
     let mut application_retentions = Vec::new();
-    // Signature finalization can return before it copies these defaults onto the module index
-    // (an unpublishable contract, a declined header). The check below reads that index, and a
-    // declared `@Retention` replaces the default only after the default is registered.
+    // The header default is published once, here, before a declared `@Retention` replaces it.
+    // This pass runs for every header that finalized, including when signature finalization
+    // returned early.
     for (&classifier, &retention) in &table.annotation_retentions {
-        if index.annotation_retention(classifier).is_none()
-            && index.classifier_declaration(classifier).is_some()
-        {
+        if index.classifier_declaration(classifier).is_some() {
             index.publish_annotation_policy(classifier, retention);
         }
     }
