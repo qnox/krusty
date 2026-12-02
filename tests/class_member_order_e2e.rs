@@ -309,3 +309,24 @@ fn a_class_appends_private_member_bridges_after_its_members() {
          }\n",
     );
 }
+
+#[test]
+fn a_crossinline_lambda_with_parameters_is_spliced_into_a_regenerated_object_member() {
+    // The lambda body runs inside the regenerated object's own member: the file facade gains no
+    // lambda helper and no `access$` bridge for it.
+    assert_same_member_order(
+        "SplicedObjectLambda",
+        "inline fun <T : Any> T.visit(crossinline action: (T) -> Unit): () -> Unit =\n\
+         \x20   object : () -> Unit {\n\
+         \x20       override fun invoke() = action(this@visit)\n\
+         \x20   }\n\
+         interface Sink<T> { suspend fun emit(value: T) }\n\
+         suspend inline fun <T : Any> T.forward(crossinline action: suspend (T) -> Unit): Sink<T> =\n\
+         \x20   object : Sink<T> {\n\
+         \x20       override suspend fun emit(value: T) = action(value)\n\
+         \x20   }\n\
+         var seen = 0\n\
+         fun run(): () -> Unit = 1.visit { seen = it + 1 }\n\
+         suspend fun send(): Sink<Int> = 1.forward { seen = it + 1 }\n",
+    );
+}

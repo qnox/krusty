@@ -2066,18 +2066,16 @@ fn consume_trivially_spliceable_lambdas(
         let Some(function) = ir.functions.get(lambda.impl_fn as usize) else {
             return Err(malformed(class_name));
         };
-        if ir.suspend_funs.contains(&lambda.impl_fn) {
-            continue;
-        }
         let parameters = function.params.len();
+        let suspends = ir.suspend_funs.contains(&lambda.impl_fn);
         if lambda.capture_count != 0 {
-            if parameters != lambda.capture_count {
+            if suspends || parameters != lambda.capture_count {
                 continue;
             }
             lifts.push(lambda);
             continue;
         }
-        if parameters != 0 || body_uses_values(ir, lambda.inline_body) {
+        if parameters == 0 && body_uses_values(ir, lambda.inline_body) {
             continue;
         }
         if !inline_lambda_into_field_invokes(
@@ -2601,6 +2599,16 @@ fn inline_lambda_into_field_invokes(
     inline_callee: &str,
 ) -> bool {
     let (inline_body, implementation) = (lambda.inline_body, lambda.impl_fn);
+    let parameter_types = ir.functions[implementation as usize].params.clone();
+    let parameter_names = ir
+        .function_parameter_identities(implementation)
+        .map(|identities| {
+            identities
+                .iter()
+                .map(|identity| identity.source_name.clone())
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
     let mut roots = ir.classes[class as usize]
         .methods
         .iter()
@@ -2633,21 +2641,64 @@ fn inline_lambda_into_field_invokes(
         }
         if let IrExpr::InvokeFunction { func, args, .. } = ir.expr(expression) {
             if let Some(read) = capture_field_read(ir, *func, class, field) {
-                if !args.is_empty() {
+                if args.len() != parameter_types.len() {
                     return false;
                 }
                 invoked_reads.insert(read);
-                invocations.push(expression);
+                invocations.push((expression, args.clone()));
             }
         }
     }
     if invocations.is_empty() || field_reads != invoked_reads {
         return false;
     }
-    for invocation in invocations {
+    for (invocation, arguments) in invocations {
         let (body, _) = crate::ir::clone_expression_dag(ir, inline_body);
-        ir.exprs[invocation as usize] =
-            spliced_lambda_frame(ir, body, implementation, inline_callee);
+        // Each argument is evaluated once, in order, into the slot the lambda's parameter becomes.
+        let first = ir.next_value_slot();
+        let formal_slots = (0..parameter_types.len() as u32)
+            .map(|offset| first + offset)
+            .collect::<Vec<_>>();
+        let local_base = first + formal_slots.len() as u32;
+        if super::super::source_calls::rehome_inline_body_values(
+            ir,
+            body,
+            &formal_slots,
+            local_base,
+        )
+        .is_none()
+        {
+            return false;
+        }
+        let declarations = arguments
+            .into_iter()
+            .zip(parameter_types.iter().copied())
+            .zip(formal_slots)
+            .enumerate()
+            .map(|(position, ((argument, ty), index))| {
+                let name = parameter_names.get(position).cloned().flatten();
+                let declaration = ir.add_expr(IrExpr::Variable {
+                    index,
+                    ty,
+                    init: Some(argument),
+                    named: name.is_some(),
+                });
+                if let Some(name) = name {
+                    ir.value_names.insert(declaration, name);
+                }
+                declaration
+            })
+            .collect::<Vec<_>>();
+        let frame = spliced_lambda_frame(ir, body, implementation, inline_callee);
+        ir.exprs[invocation as usize] = if declarations.is_empty() {
+            frame
+        } else {
+            let value = ir.add_expr(frame);
+            IrExpr::Block {
+                stmts: declarations,
+                value: Some(value),
+            }
+        };
         ir.suspend_calls.remove(&invocation);
         ir.suspend_call_overridden_results.remove(&invocation);
     }
