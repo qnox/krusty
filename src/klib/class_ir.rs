@@ -25,7 +25,10 @@ use super::property_ir::{
     PreparedProperty,
 };
 use crate::fir::ResolvedPropertyOverrideTarget;
-use crate::ir::{CtorDelegateTarget, IrClass, IrExpr, IrFile, IrLocalPropertyLayout, IrProperty};
+use crate::ir::{
+    CtorDelegateTarget, IrClass, IrDataClassMemberRole, IrExpr, IrFile, IrLocalPropertyLayout,
+    IrProperty,
+};
 use crate::libraries::KlibDeclarationSignature;
 use crate::metadata::id_signature::{KlibAccessorIdSignature, KlibPublicIdSignature};
 use crate::metadata::protobuf::Pb;
@@ -44,6 +47,8 @@ pub(super) struct PreparedClass {
     type_parameters: Vec<PreparedTypeParameter>,
     supertypes: Vec<Ty>,
     members: Vec<PreparedMember>,
+    /// A value class's underlying property, by name and type.
+    value_representation: Option<(String, Ty)>,
 }
 
 enum PreparedMember {
@@ -184,9 +189,17 @@ fn prepared_class(
         }));
     }
     let mut body_members = Vec::new();
+    let mut underlying = None;
     for (index, property) in class.properties.iter().enumerate() {
         let prepared = prepared_property(ir, file_name, class, index, property, &scope, facts)?;
         let parameter = prepared.initializing_parameter();
+        if class.is_value {
+            underlying = Some((
+                prepared.signature().clone(),
+                prepared.name().to_owned(),
+                prepared.ty(),
+            ));
+        }
         body_members.push((
             parameter.is_none().then_some(prepared.source_order()),
             parameter,
@@ -284,7 +297,11 @@ fn prepared_class(
             PreparedMember::Class(Box::new(prepared)),
         ));
     }
-    for &function in &class.methods {
+    for &function in class
+        .methods
+        .iter()
+        .filter(|function| !ir.is_data_class_member(class.fq_name, **function))
+    {
         let prepared = prepared_function(
             ir,
             file_name,
@@ -303,10 +320,46 @@ fn prepared_class(
     // Constructor-declared properties keep their parameter order ahead of the body's members.
     body_members.sort_by_key(|(order, parameter, _)| (order.is_some(), *parameter, *order));
     members.extend(body_members.into_iter().map(|(_, _, member)| member));
+    let name = class_name(class)?;
+    let value_representation = match underlying {
+        Some((property, property_name, property_type)) if class.is_value => {
+            // The one backing field is the only state: the generated members read it.
+            if class.properties.len() != 1 || primary_parameters.len() != 1 {
+                return None;
+            }
+            let generated = super::body_tree::generated_members(
+                facts.builtins,
+                &super::body_tree::ValueClass {
+                    signature: &signature,
+                    name: &name,
+                    file_name,
+                    self_type,
+                    property: &property,
+                    property_name: &property_name,
+                    property_type,
+                    generates: super::body_tree::GeneratedMembers {
+                        to_string: ir
+                            .data_class_member(class.fq_name, IrDataClassMemberRole::ToString)
+                            .is_some(),
+                        hash_code: ir
+                            .data_class_member(class.fq_name, IrDataClassMemberRole::HashCode)
+                            .is_some(),
+                        equals: ir
+                            .data_class_member(class.fq_name, IrDataClassMemberRole::Equals)
+                            .is_some(),
+                    },
+                },
+            )?;
+            members.extend(generated.into_iter().map(PreparedMember::Function));
+            Some((property_name, property_type))
+        }
+        _ if class.is_value => return None,
+        _ => None,
+    };
     Some(PreparedClass {
         signature,
         source_order: ir.class_source_order(class_id)?,
-        name: class_name(class)?,
+        name,
         flags: crate::metadata::declaration_flags::class_flags(ir, class),
         self_type,
         type_parameters: class_parameters
@@ -315,6 +368,7 @@ fn prepared_class(
             .collect(),
         supertypes: supertypes(ir, class),
         members,
+        value_representation,
     })
 }
 
@@ -353,7 +407,6 @@ fn ordinary_class(class: &IrClass) -> bool {
         && !(class.is_enum
             || class.is_enum_entry
             || class.is_data
-            || class.is_value
             || class.is_full_value
             || class.is_inner_class
             || class.is_local_class
@@ -633,7 +686,8 @@ fn prepared_property(
             _ => None,
         }
     };
-    let getter_signature = accessor(false)?;
+    let getter_signature = accessor(false);
+    let getter_signature = getter_signature?;
     let ty = property.ty;
     if !supported_type(ty, scope.type_parameters) {
         return None;
@@ -843,6 +897,13 @@ impl<'w> ClassWriter<'w> {
             .map(|ty| u64::from(self.writer.tables.ty(*ty, &[])))
             .collect::<Vec<_>>();
         encoded.field_packed_varints(6, &supertypes);
+        if let Some((property, ty)) = &class.value_representation {
+            let tables = &mut self.writer.tables;
+            let mut representation = Pb::new();
+            representation.field_varint(1, u64::from(tables.string(property)));
+            representation.field_varint(2, u64::from(tables.ty(*ty, &[])));
+            encoded.field_message(7, &representation);
+        }
         self.writer.tables.class_parameters.clear();
         let mut declaration = Pb::new();
         declaration.field_message(2, &encoded);

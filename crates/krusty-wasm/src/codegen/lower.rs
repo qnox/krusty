@@ -2517,12 +2517,20 @@ impl<'a> Body<'a> {
             }
             (Some(l), Some(r)) if rank(l).is_some() && rank(r).is_some() => {
                 let wide = if rank(l) >= rank(r) { l } else { r };
-                if matches!(wide, ValType::F32 | ValType::F64) && mode != EqualityMode::Ieee754 {
-                    return Err("structural floating-point equality".into());
-                }
                 let ty = widened(wide);
                 self.value(lhs, ty)?;
                 self.value(rhs, ty)?;
+                if matches!(wide, ValType::F32 | ValType::F64) && mode != EqualityMode::Ieee754 {
+                    // Structural equality of two floating values is `Double.equals`, not IEEE.
+                    let right = self.local(wide);
+                    let left = self.local(wide);
+                    self.code.local_set(right).local_set(left);
+                    crate::boxes::total_order_equality(&mut self.code, wide, left, right);
+                    if negate {
+                        self.code.op(EQZ32);
+                    }
+                    return Ok(());
+                }
                 let opcode = match wide {
                     ValType::I32 => EQ32,
                     ValType::I64 => EQ64,

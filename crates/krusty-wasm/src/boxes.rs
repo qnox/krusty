@@ -309,13 +309,7 @@ fn equals(value: ValType, structure: u32) -> (Vec<ValType>, Code) {
             code.local_get(2).local_get(3).op(EQ64);
         }
         _ => {
-            let (ne, bits, bits_eq) = floating(value);
-            // Both NaN, or the same bits.
-            code.local_get(2).local_get(2).op(ne);
-            code.local_get(3).local_get(3).op(ne);
-            code.op(AND32);
-            code.local_get(2).op(bits).local_get(3).op(bits).op(bits_eq);
-            code.op(OR32);
+            total_order_equality(&mut code, value, 2, 3);
         }
     }
     code.else_().i32_const(0).end();
@@ -367,6 +361,21 @@ impl Runtime {
         );
         (Vec::new(), code)
     }
+}
+
+/// Leaves whether the floating locals `left` and `right` are the JVM's `Double.equals` equal: both
+/// NaN, or the same bits, so `0.0` differs from `-0.0` and every NaN equals every other.
+pub(super) fn total_order_equality(code: &mut Code, value: ValType, left: u32, right: u32) {
+    let (ne, bits, bits_eq) = floating(value);
+    code.local_get(left).local_get(left).op(ne);
+    code.local_get(right).local_get(right).op(ne);
+    code.op(AND32);
+    code.local_get(left)
+        .op(bits)
+        .local_get(right)
+        .op(bits)
+        .op(bits_eq);
+    code.op(OR32);
 }
 
 /// The NaN test, the reinterpretation as bits and the bits' equality of a floating carrier.

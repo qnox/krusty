@@ -27,7 +27,19 @@ impl FileLowering<'_> {
     pub(in super::super) fn define_value_box_entry_points(&mut self) -> Result<(), Unsupported> {
         for class in 0..self.ir.classes.len() as ClassId {
             let classifier = self.ir.classes[class as usize].fq_name;
-            if !self.values.is_module_declared(classifier) {
+            // A value class a library KLIB declares is laid out by the file that lowers its class,
+            // and published by its KLIB identity for every file that only boxes it.
+            let identity = crate::laid_out_classes::producer_class_identity(
+                self.unit_kind,
+                self.dependency_signatures.classifier(class),
+                self.classifiers
+                    .classifier(classifier)
+                    .as_deref()
+                    .and_then(|fact| fact.klib_identity.as_ref()),
+            )?;
+            if !self.values.is_module_declared(classifier)
+                && !(self.values.is_value_class(classifier) && identity.is_some())
+            {
                 continue;
             }
             let (box_symbol, unbox_symbol) =
@@ -58,9 +70,9 @@ impl FileLowering<'_> {
                 body.terminate();
                 Ok(())
             })?;
-            if let Some(identity) = self.dependency_signatures.classifier(class) {
+            if let Some(identity) = identity {
                 self.value_boxes.push((
-                    identity.clone(),
+                    identity,
                     ValueBoxEntries {
                         box_symbol,
                         unbox_symbol,

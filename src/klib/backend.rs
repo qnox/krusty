@@ -944,19 +944,50 @@ fn record_class_function_exports(
             if declaration.visibility == crate::types::Visibility::Private {
                 continue;
             }
-            let FunctionOrigin::Declared(callable) = origin else {
-                continue;
-            };
-            let function = ir
-                .checked_callable_functions
-                .get(callable)
-                .copied()
-                .ok_or_else(|| {
-                    format!(
-                        "class function {} has no IR body identity",
-                        declaration.name
+            let function = match origin {
+                FunctionOrigin::Declared(callable) => ir
+                    .checked_callable_functions
+                    .get(callable)
+                    .copied()
+                    .ok_or_else(|| {
+                        format!(
+                            "class function {} has no IR body identity",
+                            declaration.name
+                        )
+                    })?,
+                // The `equals`, `hashCode` and `toString` common lowering generates are
+                // declarations of the class like any other: the metadata publishes them.
+                FunctionOrigin::DataMember(role) => ir
+                    .data_class_member(source.fq_name_id(), *role)
+                    .ok_or_else(|| {
+                        format!(
+                            "generated class function {} has no IR body identity",
+                            declaration.name
+                        )
+                    })?,
+                FunctionOrigin::ValueClassAny(member) => ir
+                    .data_class_member(
+                        source.fq_name_id(),
+                        match member {
+                            crate::ir::IrValueClassAnyMember::Equals => {
+                                crate::ir::IrDataClassMemberRole::Equals
+                            }
+                            crate::ir::IrValueClassAnyMember::HashCode => {
+                                crate::ir::IrDataClassMemberRole::HashCode
+                            }
+                            crate::ir::IrValueClassAnyMember::ToString => {
+                                crate::ir::IrDataClassMemberRole::ToString
+                            }
+                        },
                     )
-                })?;
+                    .ok_or_else(|| {
+                        format!(
+                            "generated class function {} has no IR body identity",
+                            declaration.name
+                        )
+                    })?,
+                _ => continue,
+            };
             let signature = package_function_signature(container, declaration)
                 .map_err(|error| format!("{name}.{}: {error}", declaration.name))?;
             let receiver = if declaration.is_static {
