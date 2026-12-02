@@ -522,12 +522,18 @@ fn flexible_argument(declared: Ty, specialized: Ty, type_parameters: BoundTypePa
         }
         (TyKind::TyParam(_, bound) | TyKind::Var(_, bound), _)
             if bound.is_platform_nullable()
-                && specialized.is_reference()
                 && !specialized.is_nullable()
                 && !specialized.is_platform_nullable()
                 && match type_parameters {
-                    BoundTypeParameters::Rigid => !specialized.is_ty_param(),
-                    BoundTypeParameters::Flexible => true,
+                    BoundTypeParameters::Rigid => {
+                        specialized.is_reference() && !specialized.is_ty_param()
+                    }
+                    // A Java type variable is a reference. An explicit primitive argument is
+                    // that variable's boxed platform type (`Box.create<Int>()` is `Box<Int!>!`),
+                    // not the rigid scalar `Int`.
+                    BoundTypeParameters::Flexible => {
+                        specialized.is_reference() || specialized.scalar_value_repr().is_some()
+                    }
                     // A parameter keeps a not-null argument as written; only a nullable one
                     // gains the not-null face.
                     BoundTypeParameters::FlexibleInput => false,
