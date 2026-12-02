@@ -1,4 +1,8 @@
-//! The KLIB signature of a classpath declaration a plugin's returned IR calls.
+//! The KLIB symbol of each classpath declaration a plugin's returned IR calls.
+//!
+//! This is the binding step at the plugin boundary: it runs once per function, before any KLIB
+//! body is built, and records the symbol and its kind in an [`ExternalCallees`] table. The KLIB
+//! body lowering consumes that table and never searches the classpath or decides an ambiguity.
 //!
 //! The plugin names the declaration by its owner and its signature, as kotlinc's IR spells them.
 //! That names the declaration but does not carry what kotlinc's mangled signature also records: a
@@ -8,8 +12,8 @@
 //! declaration, or several, is refused.
 
 use krusty_plugin_api::ir::{
-    CallableIdentity, CallableKind, ClassName, Classifier, TypeArgument, TypeIdentity,
-    TypeParameterOwner,
+    CallableIdentity, CallableKind, Callee, ClassName, Classifier, ExpressionIr, ExpressionKind,
+    FunctionIr, StatementIr, TypeArgument, TypeIdentity, TypeParameterOwner,
 };
 
 use crate::metadata::id_signature::{
@@ -179,11 +183,6 @@ fn shape_matches(
         && types_match(&callee.value_parameters, shape.params, shape.formals, chain)
 }
 
-/// What a callee links to: the signature, and the kind of symbol it names.
-pub(super) struct Linked {
-    pub symbol: KlibIrSymbol,
-}
-
 fn single<T>(mut matches: Vec<T>, callee: &CallableIdentity) -> Result<T, String> {
     match matches.len() {
         1 => Ok(matches.remove(0)),
@@ -219,11 +218,73 @@ fn error(error: impl std::fmt::Display) -> String {
     error.to_string()
 }
 
+/// The symbol and kind each external callee of a plugin function is bound to.
+#[derive(Debug, Default)]
+pub struct ExternalCallees(Vec<(CallableIdentity, KlibIrSymbol)>);
+
+impl ExternalCallees {
+    /// The table of a function that calls nothing outside the module.
+    pub fn none() -> Self {
+        Self::default()
+    }
+
+    /// Bind every external callee `function` calls, or refuse the first identity that names no
+    /// declaration or several.
+    pub fn bind(function: &FunctionIr, packages: &dyn ClasspathPackages) -> Result<Self, String> {
+        let mut table = Self::default();
+        for statement in &function.body.statements {
+            match statement {
+                StatementIr::Variable(variable) => {
+                    if let Some(initializer) = &variable.initializer {
+                        table.bind_expression(initializer, packages)?;
+                    }
+                }
+                StatementIr::Expression(expression) => {
+                    table.bind_expression(expression, packages)?;
+                }
+            }
+        }
+        Ok(table)
+    }
+
+    /// The symbol `callee` was bound to.
+    pub(crate) fn symbol(&self, callee: &CallableIdentity) -> Option<&KlibIrSymbol> {
+        self.0
+            .iter()
+            .find_map(|(bound, symbol)| (bound == callee).then_some(symbol))
+    }
+
+    fn bind_expression(
+        &mut self,
+        expression: &ExpressionIr,
+        packages: &dyn ClasspathPackages,
+    ) -> Result<(), String> {
+        match &expression.kind {
+            ExpressionKind::Constant(_) | ExpressionKind::GetValue(_) => Ok(()),
+            ExpressionKind::SetValue { to: inner, .. } | ExpressionKind::Return(inner) => {
+                self.bind_expression(inner, packages)
+            }
+            ExpressionKind::Call(call) => {
+                if let Callee::External(callee) = &call.callee {
+                    if self.symbol(callee).is_none() {
+                        let symbol = link_callee(callee, packages)?;
+                        self.0.push(((**callee).clone(), symbol));
+                    }
+                }
+                call.arguments
+                    .iter()
+                    .flatten()
+                    .try_for_each(|argument| self.bind_expression(argument, packages))
+            }
+        }
+    }
+}
+
 /// The symbol `callee` links to in the classpath's KLIB IR.
-pub(super) fn link_callee(
+fn link_callee(
     callee: &CallableIdentity,
     packages: &dyn ClasspathPackages,
-) -> Result<Linked, String> {
+) -> Result<KlibIrSymbol, String> {
     let package: Vec<String> = callee
         .package
         .split('.')
@@ -236,7 +297,7 @@ pub(super) fn link_callee(
     } else {
         link_member(callee, &package, packages, &fragments)?
     };
-    Ok(Linked { symbol })
+    Ok(symbol)
 }
 
 fn link_top_level(
@@ -628,17 +689,17 @@ fn link_member(
 }
 
 #[cfg(test)]
-pub(super) mod fixture {
+pub(crate) mod fixture {
     use super::*;
     use crate::klib::KlibArchive;
     use crate::metadata::semantic::parse_package_fragment_checked;
     use std::path::Path;
 
     /// kotlinc-native's library for `tests/fixtures/klib_signatures`.
-    pub(in crate::klib_lowering) struct Fixture(Vec<(String, KotlinPackage)>);
+    pub(crate) struct Fixture(Vec<(String, KotlinPackage)>);
 
     impl Fixture {
-        pub(in crate::klib_lowering) fn open() -> Self {
+        pub(crate) fn open() -> Self {
             let path = Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("tests/fixtures/klib_signatures/signatures.klib");
             let archive = KlibArchive::open(&path).expect("the signature fixture KLIB opens");
@@ -655,6 +716,30 @@ pub(super) mod fixture {
                     })
                     .collect(),
             )
+        }
+    }
+
+    impl Fixture {
+        /// The fragments of `package`, with every class keyed as a fragment of the root
+        /// package keys it: by its name, without the package.
+        pub(crate) fn as_root_package(self, package: &str) -> Vec<KotlinPackage> {
+            let prefix = format!("{}/", package.replace('.', "/"));
+            let unprefixed = |key: String| key.strip_prefix(&prefix).unwrap_or(&key).to_owned();
+            self.0
+                .into_iter()
+                .filter(|(name, _)| name == package)
+                .map(|(_, mut declared)| {
+                    declared.classes = std::mem::take(&mut declared.classes)
+                        .into_iter()
+                        .map(|(key, class)| (unprefixed(key), class))
+                        .collect();
+                    declared.class_order = std::mem::take(&mut declared.class_order)
+                        .into_iter()
+                        .map(unprefixed)
+                        .collect();
+                    declared
+                })
+                .collect()
         }
     }
 
@@ -724,7 +809,7 @@ mod tests {
     }
 
     fn link(callee: &CallableIdentity) -> Result<KlibIrSymbol, String> {
-        link_callee(callee, &Fixture::open()).map(|linked| linked.symbol)
+        link_callee(callee, &Fixture::open())
     }
 
     fn public(symbol: KlibIrSymbol) -> crate::metadata::id_signature::KlibPublicIdSignature {
@@ -732,6 +817,75 @@ mod tests {
             panic!("a public signature: {:?}", symbol.signature);
         };
         signature
+    }
+
+    /// The fixture's declarations in the root package, which has no package segments.
+    struct RootPackage(Vec<KotlinPackage>);
+
+    impl ClasspathPackages for RootPackage {
+        fn fragments(&self, package: &[String]) -> Vec<PackageFragment<'_>> {
+            if package.is_empty() {
+                self.0
+                    .iter()
+                    .map(|package| PackageFragment {
+                        package,
+                        native_interop_library: false,
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            }
+        }
+    }
+
+    fn root_link(callee: &CallableIdentity) -> Result<KlibIrSymbol, String> {
+        let root = RootPackage(Fixture::open().as_root_package(PACKAGE));
+        link_callee(callee, &root)
+    }
+
+    #[test]
+    fn a_declaration_of_the_root_package_has_no_package_segments() {
+        let mut bounded = function("bounded", &[]);
+        bounded.package = String::new();
+        bounded.type_parameters = 1;
+        let a = || parameter(TypeParameterOwner::Callable, 0);
+        bounded.value_parameters = vec![a(), a()];
+        let signature = public(root_link(&bounded).unwrap());
+        assert!(signature.package().segments().is_empty());
+        assert_eq!(signature.declaration().segments(), ["bounded"]);
+        assert_eq!(
+            signature.member_id(),
+            Some(mangled_id("bounded(0:0;0:0){0§<kotlin.Comparable<0:0>>}"))
+        );
+        let mut constructor = callee(CallableKind::Constructor, &["Derived"]);
+        constructor.package = String::new();
+        constructor.value_parameters = vec![class("kotlin", "String")];
+        let signature = public(root_link(&constructor).unwrap());
+        assert!(signature.package().segments().is_empty());
+        assert_eq!(signature.declaration().segments(), ["Derived", "<init>"]);
+    }
+
+    #[test]
+    fn a_member_of_a_nested_class_names_the_type_parameters_of_both_levels() {
+        // `fun both(outer: T, inner: U)` of `Outer<T>.Inner<U>`.
+        let class_name = |classes: &[&str]| ClassName {
+            package: PACKAGE.to_string(),
+            classes: classes.iter().map(ToString::to_string).collect(),
+        };
+        let mut both = function("both", &["Outer", "Inner"]);
+        both.value_parameters = vec![
+            parameter(TypeParameterOwner::Class(class_name(&["Outer"])), 0),
+            parameter(
+                TypeParameterOwner::Class(class_name(&["Outer", "Inner"])),
+                0,
+            ),
+        ];
+        let signature = public(link(&both).unwrap());
+        assert_eq!(
+            signature.declaration().segments(),
+            ["Outer", "Inner", "both"]
+        );
+        assert_eq!(signature.member_id(), Some(mangled_id("both(2:0;1:0){}")));
     }
 
     #[test]
