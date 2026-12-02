@@ -632,7 +632,6 @@ pub(crate) fn is_runtime_entry_ir(
             .iter()
             .any(|parameter| parameter.vararg_element_type.is_some()),
         context_parameters: !function.context_parameters.is_empty(),
-        type_parameters: !function.type_parameters.is_empty(),
         defaulted_parameters: parameters
             .iter()
             .any(|parameter| parameter.default_value.is_some()),

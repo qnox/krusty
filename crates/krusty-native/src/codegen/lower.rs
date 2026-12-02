@@ -23,6 +23,8 @@ mod classes_literal;
 mod classifier_shapes;
 mod compiler_intrinsics;
 mod declared_capabilities;
+mod unsupported;
+pub use unsupported::Unsupported;
 mod dispatch;
 mod entry;
 mod enums;
@@ -33,14 +35,13 @@ mod frame_objects;
 mod intrinsic_operations;
 use arithmetic::scalar_bound;
 use carrier::{box_suffix, machine_carrier, scalar_suffix, Carrier};
-use declared_capabilities::{
-    declares_its_own_comparable, implemented_collections, implemented_dependencies,
-    overrides_a_throwable_accessor,
-};
+pub use declared_capabilities::ProgramDeclarations;
+use declared_capabilities::{implemented_collections, overrides_a_throwable_accessor};
 mod atomic_accesses;
 mod functions;
 mod implementor_dispatch;
 mod imported_functions;
+mod interface_descriptors;
 mod interface_records;
 pub(super) use imported_functions::ImportedAbis;
 mod lists;
@@ -88,58 +89,6 @@ use super::super::laid_out_classes::{
 use super::super::symbols::Symbols;
 use super::{Entry, BOX_RESULT_FRAME, PROGRAM_ENTRY};
 use crate::NativeTarget;
-
-/// A construct the lowering declined, and the checked node it was declined at.
-///
-/// The phrase is presentation; the node is identity. The innermost expression or statement a
-/// decline leaves through records its common-IR origin, and an outer one never replaces it, so the
-/// diagnostic lands on the node that could not be lowered rather than on whatever encloses it.
-#[derive(Debug)]
-pub struct Unsupported {
-    construct: String,
-    origin: Option<krusty::fir::OriginId>,
-}
-
-impl Unsupported {
-    /// The construct, phrased for a diagnostic.
-    pub fn construct(&self) -> &str {
-        &self.construct
-    }
-
-    /// The checked origin of the node the construct was declined at, when one recorded it.
-    pub fn origin(&self) -> Option<krusty::fir::OriginId> {
-        self.origin
-    }
-
-    /// Attribute this decline to `origin` unless a more deeply nested node already claimed it.
-    fn at(mut self, origin: Option<krusty::fir::OriginId>) -> Self {
-        if self.origin.is_none() {
-            self.origin = origin;
-        }
-        self
-    }
-}
-
-impl From<String> for Unsupported {
-    fn from(construct: String) -> Self {
-        Self {
-            construct,
-            origin: None,
-        }
-    }
-}
-
-impl From<&str> for Unsupported {
-    fn from(construct: &str) -> Self {
-        construct.to_string().into()
-    }
-}
-
-impl std::fmt::Display for Unsupported {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(&self.construct)
-    }
-}
 
 /// `format!` for a decline: the phrase of an [`Unsupported`] with no origin yet.
 macro_rules! declined {
@@ -244,6 +193,10 @@ pub struct FileInput<'a> {
     /// Dependency interface members a library default implements without a lowered body, with
     /// the reason; shared by the whole emission session.
     pub unimplementable_interface_members: &'a mut HashMap<Vec<u8>, String>,
+    /// What the files lowered so far declare, which a file lowered later reads beside its own: a
+    /// dependency body emitted for the program calls through a type the program puts a class of
+    /// its own behind exactly as the program itself would.
+    pub program_declarations: &'a mut ProgramDeclarations,
     /// The accessors synthesized for each reference to a dependency property, by site; see
     /// [`crate::dependency_references`].
     pub dependency_properties:
@@ -286,11 +239,15 @@ pub fn lower_file(
         dependency_instances,
         dependency_interface_numbers,
         unimplementable_interface_members,
+        program_declarations,
         value_classes,
         slot_plan,
         module_facts,
         laid_out,
     } = input;
+    if unit_kind == krusty::backend::CheckedIrUnitKind::Source {
+        program_declarations.absorb(ir, classifiers, |owner| laid_out.get(owner).is_some());
+    }
     let class_model = model::build(
         ir,
         value_classes,
@@ -398,10 +355,9 @@ pub fn lower_file(
         // a thunk could be emitted for, and only the model knows that.
         unwalkable_collections: krusty::fx_hash::HashSet::default(),
         walkable_classes: krusty::fx_hash::HashMap::default(),
-        declares_its_own_comparable: declares_its_own_comparable(ir),
-        implemented_dependencies: implemented_dependencies(ir, |owner| {
-            laid_out.get(owner).is_some()
-        }),
+        declares_its_own_comparable: program_declarations.declares_comparable_with(ir),
+        implemented_dependencies: program_declarations
+            .implemented_dependencies_with(ir, |owner| laid_out.get(owner).is_some()),
         module_name,
         unit_kind,
         dependency_signatures,
@@ -614,8 +570,8 @@ struct FileLowering<'a> {
     static_classes: HashMap<DataId, DataId>,
     /// The program-wide static objects this file emits, each the COMDAT group of its own section.
     comdat_objects: Vec<DataId>,
-    /// The nominal descriptors of dependency classes this file asked about, by symbol.
-    nominal_descriptors: HashMap<String, DataId>,
+    /// The nominal descriptors of dependency classifiers this file asked about, by identity.
+    nominal_descriptors: HashMap<krusty::backend::KlibClassIdentity, DataId>,
     /// String literal data, deduplicated by content.
     strings: HashMap<Vec<u8>, DataId>,
     /// The interned string OBJECT for each distinct literal text — one slot per text, filled on

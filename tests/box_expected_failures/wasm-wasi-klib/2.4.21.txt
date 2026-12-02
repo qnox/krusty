@@ -121,17 +121,9 @@ companionBlocksAndExtensions/initializersTriggeredByObject.kt
 constants/kt9532.kt
 contextParameters/contextualCallableReference.kt
 contextParameters/explicitPassing.kt
-contextParameters/suspendContextParemetersWithExtension.kt
 contracts/kt39374.kt
 contracts/referenceToGenericInDeserializedContract.kt
 controlStructures/breakContinueInExpressions/breakInLoopConditions.kt
-controlStructures/forInArrayWithIndex/forInArrayWithIndexNameBasedDestructuringShortForm.kt
-controlStructures/forInCharSequenceWithIndex/forInCharSeqWithIndexStops.kt
-controlStructures/forInCharSequenceWithIndex/forInCharSequenceWithIndexNameBasedDestructuringShortForm.kt
-controlStructures/forInCharSequenceWithIndex/forInStringWithIndexNameBasedDestructuringFullForm.kt
-controlStructures/forInCharSequenceWithIndex/forInStringWithIndexNameBasedDestructuringShortForm.kt
-controlStructures/forInIterableWithIndex/forInListWithIndexNameBasedDestructuringShortForm.kt
-controlStructures/forInSequenceWithIndex/forInSequenceWithIndexNameBasedDestructuringShortForm.kt
 controlStructures/kt416.kt
 controlflow/for_loops_coroutines.kt
 coroutines/asyncIteratorNullMerge_1_3.kt
@@ -351,8 +343,6 @@ inlineClasses/boxReturnValueOnOverride/kt35234a.kt
 inlineClasses/bridgesWhenInlineClassImplementsGenericInterfaceGeneric.kt
 inlineClasses/callableReferences/inlineClassPrivatePrimaryVal.kt
 inlineClasses/callableReferences/inlineClassPrivatePrimaryValGeneric.kt
-inlineClasses/contextsAndAccessors/kt27513.kt
-inlineClasses/contextsAndAccessors/kt27513Generic.kt
 inlineClasses/defaultParameterValues/defaultValueOfInlineClassTypeInInlineFunInInlineClassGeneric.kt
 inlineClasses/defaultParameterValues/inlineClassPrimaryConstructorGeneric.kt
 inlineClasses/defaultParameterValues/inlineClassSecondaryConstructorGeneric.kt
@@ -455,12 +445,7 @@ properties/eagerInitializationGlobal2.kt
 properties/genericPropertyMultiModule.kt
 properties/kt4383.kt
 properties/lateinit/overrideException.kt
-ranges/contains/evaluationOrderForComparableRange.kt
-ranges/contains/inComparableRange.kt
-ranges/contains/inDoubleRangeLiteralVsComparableRangeLiteral.kt
-ranges/contains/inExtensionRange.kt
 ranges/contains/smartCastOnBothEndsGeneric.kt
-ranges/forInCharSequenceLengthDecreasedInLoopBody.kt
 ranges/forInCharSequenceWithCustomIterator.kt
 ranges/forInDownTo/forNullableIntInDownTo.kt
 ranges/forInIndices/forNullableIntInArrayIndices.kt
@@ -497,7 +482,6 @@ regressions/kt2017.kt
 regressions/kt2060.kt
 regressions/kt5056.kt
 regressions/kt6434.kt
-regressions/multimodule/inlineBuiltString.kt
 regressions/multimodule/multimoduleDirectCollectionIterator.kt
 reified/callableReferenceInlinedFun.kt
 reified/callableReferenceInlinedFunFromOtherModule.kt
@@ -533,7 +517,6 @@ stringTrim/stringTrim.kt
 strings/charSequenceGet.kt
 strings/charSequenceSubSequence.kt
 strings/kt13213a.kt
-strings/kt86478_stringBuilderSetLength.kt
 super/innerClassLabeledSuperProperty2.kt
 super/innerClassQualifiedFunctionCall.kt
 super/innerClassQualifiedPropertyAccess.kt
@@ -565,7 +548,6 @@ underscoredTypeArguments/backTicked.kt
 underscoredTypeArguments/simple.kt
 unit/kt3634.kt
 unsignedTypes/generic.kt
-vararg/varargInTailrec.kt
 wasm-new-exception-handling/returnsDifferentTypes.kt
 wasm-new-exception-handling/tryCatchFinallyWithHandleResult.kt
 wasm-new-exception-handling/tryCatchWithHandleResult.kt
