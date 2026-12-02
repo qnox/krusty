@@ -6032,7 +6032,8 @@ fun destructured(line: String) = run {
                 None,
                 crate::diag::Severity::Error,
                 crate::diag::DiagnosticKind::Compiler,
-                "krusty: cannot destructure this type (no operator 'component1')".to_string(),
+                "Destructuring of type '<error>' requires operator function 'component1()'."
+                    .to_string(),
                 None,
             ),
             (
@@ -6041,7 +6042,8 @@ fun destructured(line: String) = run {
                 None,
                 crate::diag::Severity::Error,
                 crate::diag::DiagnosticKind::Compiler,
-                "krusty: cannot destructure this type (no operator 'component2')".to_string(),
+                "Destructuring of type '<error>' requires operator function 'component2()'."
+                    .to_string(),
                 None,
             ),
         ],

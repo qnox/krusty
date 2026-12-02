@@ -268,7 +268,23 @@ pub(in crate::resolve) fn report_inapplicable_callable_candidates(
                         );
                     }
                 }
-                return checker.diags.diags.len() != before;
+                let sam_arity_explains =
+                    argument_parameters
+                        .iter()
+                        .flatten()
+                        .enumerate()
+                        .any(|(source, &parameter)| {
+                            let parameter = parameter + context_count;
+                            let Some(&declared) = semantic_params.get(parameter) else {
+                                return false;
+                            };
+                            let argument = args[source];
+                            checker.function_against_sam_of_different_arity(
+                                declared,
+                                checker.expr_types[argument.0 as usize],
+                            )
+                        });
+                return checker.diags.diags.len() != before || sam_arity_explains;
             }
             Err(_) => {}
         }

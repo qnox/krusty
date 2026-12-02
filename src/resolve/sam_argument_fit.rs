@@ -3,7 +3,56 @@
 use super::*;
 use crate::types::TyKind;
 
+/// The written value-parameter count of one lambda, beside the function shape it is checked against.
+pub(super) struct LambdaValueArity<'a> {
+    pub(super) expression: ExprId,
+    pub(super) declared_count: usize,
+    pub(super) named_context_count: usize,
+    pub(super) bind_types: &'a [Ty],
+    pub(super) expected_values: &'a [Ty],
+    pub(super) result: LambdaResultConstraint,
+    pub(super) suspend: bool,
+}
+
 impl Checker<'_> {
+    pub(super) fn check_lambda_with_sam_signature_labeled(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        expression: ExprId,
+        signature: &crate::symbol_resolver::SamSignature,
+        label: Option<&str>,
+    ) -> Ty {
+        let params = signature.params.clone();
+        let TyKind::Fun(expected_function) = Ty::fun_with_shape(
+            params.clone(),
+            signature.ret,
+            signature.context_count,
+            signature.has_receiver,
+            signature.suspend,
+        )
+        .kind() else {
+            unreachable!("function shape constructor")
+        };
+        if Self::type_is_lexically_fixed(scope, signature.ret) {
+            return self.check_lambda_with_fixed_function_type_and_params_labeled(
+                scope,
+                expression,
+                expected_function,
+                &params,
+                signature.has_receiver,
+                label,
+            );
+        }
+        self.check_lambda_with_function_type_and_params_labeled(
+            scope,
+            expression,
+            expected_function,
+            &params,
+            signature.has_receiver,
+            label,
+        )
+    }
+
     /// Whether one expression can reach a semantic SAM parameter through Kotlin's function-value
     /// conversion. Candidate providers must share this predicate: a source constructor parameter is
     /// not a different kind of applicability boundary from an ordinary callable parameter.
@@ -109,11 +158,28 @@ impl Checker<'_> {
 
     /// Report a lambda whose written parameter types the SAM method's parameters do not fit, as
     /// kotlinc does at the argument. Whether it was reported.
+    ///
+    /// A destructured lambda is one parameter. Its arity mismatch against the SAM method is
+    /// reported while the lambda is checked, before the destructuring diagnostics, so this returns
+    /// without a second message and without comparing the lambda to the interface type.
     pub(super) fn report_written_lambda_parameter_mismatch(
         &mut self,
         argument: ExprId,
         sam_function: Ty,
     ) -> bool {
+        let TyKind::Fun(sam) = sam_function.non_null().kind() else {
+            return false;
+        };
+        // The typed function can be rewritten before this commit. The source parameter count is
+        // the arity the call boundary already reported, so a destructured lambda must not also be
+        // compared with the functional interface.
+        let declared_parameters = match self.file.expr(argument) {
+            Expr::Lambda { params, .. } => params.len(),
+            _ => 0,
+        };
+        if declared_parameters != 0 && declared_parameters != sam.params.len() {
+            return true;
+        }
         let TyKind::Fun(lambda) = self.expr_types[argument.0 as usize].non_null().kind() else {
             return false;
         };
@@ -125,5 +191,213 @@ impl Checker<'_> {
             self.diags.report_error(self.span(argument), report);
         }
         true
+    }
+
+    /// Report a SAM operand that does not fit an application the caller already fixed. A mismatch
+    /// that is only nullability is the whole function type, at the lambda. A different parameter
+    /// type is reported on that parameter. Returns whether a diagnostic was reported.
+    pub(super) fn report_rejected_sam_application(
+        &mut self,
+        argument: ExprId,
+        signature: &crate::symbol_resolver::SamSignature,
+        application: Ty,
+        actual: Ty,
+    ) -> bool {
+        let TyKind::Fun(lambda) = actual.non_null().kind() else {
+            return false;
+        };
+        let expected_function = Ty::fun_with_shape(
+            signature
+                .params
+                .iter()
+                .copied()
+                .map(|parameter| {
+                    super::sam_constructors::sam_comparison_parameter(
+                        signature,
+                        application,
+                        parameter,
+                    )
+                })
+                .collect(),
+            signature.ret,
+            signature.context_count,
+            signature.has_receiver,
+            signature.suspend,
+        );
+        let TyKind::Fun(expected) = expected_function.kind() else {
+            return false;
+        };
+        let mismatches =
+            expected
+                .params
+                .iter()
+                .enumerate()
+                .filter_map(|(index, expected_parameter)| {
+                    let lambda_parameter = lambda.params.get(index).copied()?;
+                    (!self.sam_parameter_accepts(*expected_parameter, lambda_parameter))
+                        .then_some((index, *expected_parameter, lambda_parameter))
+                })
+                .collect::<Vec<_>>();
+        if mismatches.is_empty() {
+            return false;
+        }
+        let nullability_only =
+            mismatches
+                .iter()
+                .all(|(_, expected_parameter, lambda_parameter)| {
+                    expected_parameter.non_null() == lambda_parameter.non_null()
+                });
+        if nullability_only {
+            let actual_function = Ty::fun_with_shape(
+                lambda.params.clone(),
+                lambda.ret,
+                lambda.context_count,
+                lambda.has_receiver,
+                lambda.suspend,
+            );
+            if let Some(report) = self.argument_mismatch_message(expected_function, actual_function)
+            {
+                self.diags.report_error(self.span(argument), report);
+            }
+            return true;
+        }
+        let spans = self
+            .file
+            .lambda_param_spans
+            .get(&argument.0)
+            .cloned()
+            .unwrap_or_default();
+        for (index, expected_parameter, lambda_parameter) in mismatches {
+            let span = spans
+                .get(index)
+                .copied()
+                .unwrap_or_else(|| self.span(argument));
+            let context = [lambda_parameter, expected_parameter];
+            let actual_name = self.diagnostic_type_name(lambda_parameter, &context);
+            let expected_name = self.diagnostic_type_name(expected_parameter, &context);
+            self.diags.report_error(
+                span,
+                crate::diag::NamedMessage {
+                    name: crate::diag::names::EXPECTED_PARAMETER_TYPE_MISMATCH,
+                    message: format!(
+                        "Parameter type mismatch: actual type is '{actual_name}', but '{expected_name}' was expected."
+                    ),
+                },
+            );
+        }
+        true
+    }
+
+    /// A lambda with a different number of value parameters than the function it is checked
+    /// against. Reported before the body, so a destructuring diagnostic follows it.
+    pub(super) fn report_lambda_value_arity_mismatch(&mut self, mismatch: LambdaValueArity<'_>) {
+        let LambdaValueArity {
+            expression,
+            declared_count,
+            named_context_count,
+            bind_types,
+            expected_values,
+            result,
+            suspend,
+        } = mismatch;
+        if named_context_count != 0
+            || declared_count == 0
+            || declared_count == expected_values.len()
+        {
+            return;
+        }
+        let span = self.span(expression);
+        if self.diags.diags.iter().any(|diagnostic| {
+            diagnostic.span == span
+                && diagnostic.name == Some(crate::diag::names::ARGUMENT_TYPE_MISMATCH)
+        }) {
+            return;
+        }
+        let declared = &bind_types[..declared_count.min(bind_types.len())];
+        let result = match result {
+            LambdaResultConstraint::Fixed(result) => result,
+            LambdaResultConstraint::Open | LambdaResultConstraint::CallOwned => Ty::Unit,
+        };
+        let actual = Ty::fun_with_shape(declared.to_vec(), result, 0, false, suspend);
+        let expected = Ty::fun_with_shape(expected_values.to_vec(), result, 0, false, suspend);
+        if let Some(report) = self.argument_mismatch_message(expected, actual) {
+            self.diags.report_error(span, report);
+        }
+    }
+
+    /// A lambda passed where a SAM is expected, whose function arity is not the method's.
+    /// The mismatch is the function type; the interface type is not a second expected type.
+    pub(super) fn sam_function_arity_explains_mismatch(
+        &self,
+        argument: ExprId,
+        expected: Ty,
+        actual: Ty,
+    ) -> bool {
+        if !matches!(self.file.expr(argument), Expr::Lambda { .. }) {
+            return false;
+        }
+        let Some(sam) = self.semantic_sam_signature(expected) else {
+            return false;
+        };
+        let TyKind::Fun(lambda) = actual.non_null().kind() else {
+            return false;
+        };
+        !lambda.params.is_empty() && lambda.params.len() != sam.params.len()
+    }
+
+    /// `actual` is a function whose arity is not the SAM method of `expected`.
+    pub(super) fn function_against_sam_of_different_arity(&self, expected: Ty, actual: Ty) -> bool {
+        let Some(sam) = self.semantic_sam_signature(expected) else {
+            return false;
+        };
+        let TyKind::Fun(function) = actual.non_null().kind() else {
+            return false;
+        };
+        !function.params.is_empty() && function.params.len() != sam.params.len()
+    }
+
+    /// Report the function-type mismatch for a lambda whose arity is not the SAM method.
+    /// The interface type is not a second expected type. Returning true means the mismatch
+    /// is this call's argument diagnostic, so a later "none applicable" list must not replace it.
+    pub(super) fn report_function_against_sam_arity(
+        &mut self,
+        expected: Ty,
+        actual: Ty,
+        span: Span,
+    ) -> bool {
+        if !self.function_against_sam_of_different_arity(expected, actual) {
+            return false;
+        }
+        if self.diags.diags.iter().any(|diagnostic| {
+            diagnostic.span == span
+                && diagnostic.name == Some(crate::diag::names::ARGUMENT_TYPE_MISMATCH)
+        }) {
+            return true;
+        }
+        let Some(sam) = self.semantic_sam_signature(expected) else {
+            return false;
+        };
+        let expected_function = Ty::fun_with_shape(
+            sam.params.clone(),
+            sam.ret,
+            sam.context_count,
+            sam.has_receiver,
+            sam.suspend,
+        );
+        if let Some(report) = self.argument_mismatch_message(expected_function, actual.non_null()) {
+            self.diags.report_error(span, report);
+        }
+        true
+    }
+
+    fn sam_parameter_accepts(&self, sam_parameter: Ty, lambda_parameter: Ty) -> bool {
+        let source = self.fed_source();
+        let oracle = crate::symbol_resolver::SourceOracle(&source);
+        crate::assignable::is_assignable(
+            &crate::assignable::TyCtx::new(),
+            &oracle,
+            sam_parameter,
+            lambda_parameter,
+        )
     }
 }
