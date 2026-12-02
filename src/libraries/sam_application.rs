@@ -1,7 +1,7 @@
 //! Pure specialization of a selected SAM shape through normalized classifier application facts.
 
 use super::classifier_bindings;
-use crate::types::{ty_subst_keep_unbound, Ty, TyParamBindings as GSigBinds};
+use crate::types::{ty_subst_keep_unbound, Ty, TyKind, TyParamBindings as GSigBinds};
 
 pub(crate) fn sam_application_bindings(
     classifier: &crate::libraries::LibraryType,
@@ -50,6 +50,19 @@ pub(crate) fn sam_substitute(
     occurrence_bounds: &crate::types::TyParamBindings,
     bindings: &GSigBinds,
 ) -> Ty {
+    // `E!` with an explicit nullable argument is that argument. `J<String?> { x -> x.length }`
+    // types the inferred parameter as `String?`.
+    if let TyKind::PlatformNullable(inner) = declared.kind() {
+        if let TyKind::TyParam(name, _) | TyKind::Var(name, _) = inner.kind() {
+            if let Some(binding) = bindings
+                .get(name.as_str())
+                .copied()
+                .filter(|binding| matches!(binding.kind(), TyKind::Nullable(_)))
+            {
+                return binding;
+            }
+        }
+    }
     ty_subst_keep_unbound(
         crate::types::ty_with_param_bounds(declared, occurrence_bounds),
         bindings,
