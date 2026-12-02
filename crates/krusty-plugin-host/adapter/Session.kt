@@ -295,14 +295,16 @@ private fun render(argument: ArgumentIdentity): String = when (argument) {
  */
 internal fun resolve(identities: List<CallableIdentity>): List<String> {
     val ir = (session ?: throw Refused("no session is open")).ir
-    return identities.map { identity -> render(resolveIn(ir, identity), identity) }
+    return identities.map { identity ->
+        val (declaration, function) = match(ir, identity)
+        // A setter is the accessor itself: its property renders the same as its getter's.
+        render(if (identity.kind == CallableKind.PROPERTY_SETTER) function else declaration, identity)
+    }
 }
 
 /** The function [identity] names on [ir]'s classpath, refusing it as [resolve] does. */
 internal fun resolveFunction(ir: Fir2IrActualizedResult, identity: CallableIdentity): IrSimpleFunction =
     match(ir, identity).second as IrSimpleFunction
-
-private fun resolveIn(ir: Fir2IrActualizedResult, identity: CallableIdentity): IrElement = match(ir, identity).first
 
 /** The declaration [identity] names, with the function whose signature it was matched by. */
 private fun match(ir: Fir2IrActualizedResult, identity: CallableIdentity): Pair<IrElement, IrFunction> {
