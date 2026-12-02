@@ -37,6 +37,11 @@ pub(super) struct TypeReflectionFacts {
     /// names, directly or through their bounds, in first-use order. The checker published those
     /// identities; reflection reads them from the lambda class.
     lambda_type_parameters: HashMap<u32, Vec<IrTypeParameter>>,
+    /// A source lambda's function → the declarations of every type parameter its closure mentions
+    /// (kotlinc's `ClosureAnnotator` order), including those only its captured values name. A
+    /// target that gives the lambda a generic frame of its own declares these, where
+    /// [`Self::lambda_type_parameters`] holds only what the lambda's function type names.
+    lambda_closure_type_parameters: HashMap<u32, Vec<IrTypeParameter>>,
     /// Lambda implementation → whether its class is a source function or a synthesized adapter.
     lambda_class_provenance: HashMap<u32, LambdaClassProvenance>,
 }
@@ -47,6 +52,7 @@ impl TypeReflectionFacts {
         self.foreign_template_classifiers
             .values()
             .chain(self.lambda_type_parameters.values())
+            .chain(self.lambda_closure_type_parameters.values())
             .flatten()
     }
 }
@@ -209,6 +215,32 @@ impl IrFile {
         );
     }
 
+    pub(crate) fn record_lambda_closure_type_parameters(
+        &mut self,
+        lambda: u32,
+        type_params: Vec<IrTypeParameter>,
+    ) {
+        let previous = self
+            .type_reflection
+            .lambda_closure_type_parameters
+            .insert(lambda, type_params);
+        assert!(
+            previous.is_none(),
+            "a lambda's closure type parameters are recorded once"
+        );
+    }
+
+    /// The type parameters `lambda`'s closure mentions, when lowering published them.
+    pub fn recorded_lambda_closure_type_parameters(
+        &self,
+        lambda: u32,
+    ) -> Option<&[IrTypeParameter]> {
+        self.type_reflection
+            .lambda_closure_type_parameters
+            .get(&lambda)
+            .map(Vec::as_slice)
+    }
+
     pub(crate) fn record_lambda_class_provenance(
         &mut self,
         lambda: u32,
@@ -259,20 +291,22 @@ impl IrFile {
         target: u32,
         bindings: &HashMap<String, Ty>,
     ) {
-        let Some(mut parameters) = self
+        if let Some(parameters) = self
             .type_reflection
             .lambda_type_parameters
             .get(&source)
-            .cloned()
-        else {
-            return;
-        };
-        for parameter in &mut parameters {
-            for (bound, _) in &mut parameter.bounds {
-                *bound = crate::types::ty_subst_keep_unbound(*bound, bindings);
-            }
+            .map(|parameters| bound_copies(parameters, bindings))
+        {
+            self.record_lambda_type_parameters(target, parameters);
         }
-        self.record_lambda_type_parameters(target, parameters);
+        if let Some(parameters) = self
+            .type_reflection
+            .lambda_closure_type_parameters
+            .get(&source)
+            .map(|parameters| bound_copies(parameters, bindings))
+        {
+            self.record_lambda_closure_type_parameters(target, parameters);
+        }
     }
 
     /// The type parameters `lambda`'s function type names, directly or through their bounds.
@@ -294,6 +328,21 @@ impl IrFile {
             .iter()
             .map(|(classifier, signature)| (*classifier, signature))
     }
+}
+
+/// `parameters` with each bound read through `bindings`, for the copy of a lambda an inline
+/// specialization makes.
+fn bound_copies(
+    parameters: &[IrTypeParameter],
+    bindings: &HashMap<String, Ty>,
+) -> Vec<IrTypeParameter> {
+    let mut parameters = parameters.to_vec();
+    for parameter in &mut parameters {
+        for (bound, _) in &mut parameter.bounds {
+            *bound = crate::types::ty_subst_keep_unbound(*bound, bindings);
+        }
+    }
+    parameters
 }
 
 /// Each type parameter `ty` names, in the order Kotlin metadata writes the type's parts: a
