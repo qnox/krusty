@@ -25,4 +25,16 @@ impl CompilationTarget {
             Self::Js | Self::WasmJs | Self::WasmWasi | Self::Native => false,
         }
     }
+
+    /// Whether constant folding renders a `Float` or `Double` constant as text. kotlinc on the JVM
+    /// and kotlinc-native fold `"${1e-5}"` in a body to the JVM's `1.0E-5`. kotlinc-js and
+    /// kotlinc-wasm leave the text of a floating-point value to the runtime's `toString`, which
+    /// prints `0.00001`; only a `const val` initializer, which the frontend evaluates, folds it
+    /// there as on the JVM.
+    pub const fn folds_floating_point_text(self) -> bool {
+        match self {
+            Self::Jvm | Self::Native => true,
+            Self::Js | Self::WasmJs | Self::WasmWasi => false,
+        }
+    }
 }
