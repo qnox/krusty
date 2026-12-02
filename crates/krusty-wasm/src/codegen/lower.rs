@@ -2017,7 +2017,9 @@ impl<'a> Body<'a> {
             IrExpr::Checked(ref checked_op)
                 if let krusty::ir::IrCheckedOperation::ExternalPropertyRead {
                     target,
-                    dispatch: krusty::ir::IrPropertyDispatch::Ordinary,
+                    dispatch:
+                        krusty::ir::IrPropertyDispatch::Ordinary
+                        | krusty::ir::IrPropertyDispatch::Super { .. },
                     receiver,
                     arguments,
                     parameters,
@@ -2028,6 +2030,8 @@ impl<'a> Body<'a> {
                     && parameters.is_empty()
                     && let Some(field) = self.throwable_field_property(*target) =>
             {
+                // The runtime stores both fields directly, so a `super` read of one, which names
+                // the base's own accessor, reads the same storage an ordinary read does.
                 self.throwable_field_read(field, *receiver, arguments, *result)?;
             }
             IrExpr::Checked(ref checked_op)
