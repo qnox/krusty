@@ -2687,16 +2687,6 @@ fn resolved_member_from_info_tracking(
     )
 }
 
-/// The member property of a family a reference names, with or without context parameters.
-fn referenced_member_property_from_callables(callables: &Callables) -> Option<PropertyInfo> {
-    callables
-        .properties()
-        .iter()
-        .filter(|property| property.kind == PropKind::Member && property.readable())
-        .min_by_key(|property| property.receiver_rank)
-        .cloned()
-}
-
 fn member_property_from_callables(
     callables: &Callables,
     access: PropertyAccess,

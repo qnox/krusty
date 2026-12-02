@@ -73,6 +73,15 @@ impl ClassFlags {
     pub const fn with_enum(self, on: bool) -> Self {
         self.with(Self::ENUM, on)
     }
+
+    /// An open member of this classifier cannot be overridden further.
+    ///
+    /// A final class closes its members. An enum class does not: its entries are subclasses and
+    /// can override an open member even though the enum class itself is final.
+    #[inline]
+    pub(super) const fn open_member_is_effectively_final(self) -> bool {
+        self.has(Self::FINAL) && !self.has(Self::ENUM)
+    }
 }
 
 /// The compiler-built array operation a call checks as, and the label of its initializer lambda

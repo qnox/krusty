@@ -146,6 +146,16 @@ const CLASS_INITIALIZATION_ORDER: &str =
 /// range of itself.
 const LIST_ADD_ALL_OF_ITS_RANGE: &str = include_str!("kotlinc_defects/listAddAllOfItsRange.kt");
 
+/// `InlineObjectFieldKeepsOriginalNestedType`: the object the call regenerates stores a nested
+/// object of its own type, which its field does not name.
+const INLINE_OBJECT_NESTED_FIELD: &str = r#"inline fun <reified T> untyped(): Any = object {
+    val type = T::class
+    val nested = object {}
+}
+
+fun box(): String = if (untyped<Int>() is Any) "OK" else "untyped"
+"#;
+
 /// `NativeAtomicAddAndGetEvaluatesDeltaTwice`: `addAndGet` on an `Int` and a `Long` atomic, each
 /// delta recording its evaluation.
 const ATOMIC_ADD_AND_GET: &str = include_str!("kotlinc_defects/nativeAtomicAddAndGet.kt");
@@ -315,6 +325,19 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             separate_fragments: false,
             with_defect: Outcome::Answer("crv".to_string()),
             fixed: Outcome::Answer("rcv".to_string()),
+            wasm: None,
+        }),
+        Quirk::InlineObjectFieldKeepsOriginalNestedType => Some(Defect {
+            fixed_on: &[],
+            source: INLINE_OBJECT_NESTED_FIELD,
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Answer(
+                "ERROR:NoSuchFieldError:Class MainKt$box$$inlined$untyped$1 does not have member \
+                 field 'MainKt$box$$inlined$untyped$1$1 nested'"
+                    .to_string(),
+            ),
+            fixed: Outcome::Answer("OK".to_string()),
             wasm: None,
         }),
         Quirk::ArrayListAddAllGrowsBeforeReadingItsArgument => Some(Defect {
@@ -514,6 +537,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         Quirk::ParcelizeCreatorIsLastDeclaration
         | Quirk::CompanionFieldLeadsFieldTable
         | Quirk::NotNullOperatorDropsIntersectionApproximation
+        | Quirk::JvmTargetsEndAt26
         | Quirk::TailrecDotlessCallReportedAtOperator
         | Quirk::TailrecUnitObjectReturnFollowsCall
         | Quirk::SuspendLambdaChecksResultInEveryState
