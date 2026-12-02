@@ -120,20 +120,6 @@ fn prim_wrapper(t: Ty) -> Option<(&'static str, &'static str)> {
     })
 }
 
-/// The Kotlin qualified name of a classifier, as kotlinc renders an annotation's `toString`: the
-/// package, then every lexical owner and the class itself, all dot-separated (`a.Outer.Inner`),
-/// where the JVM name joins nested classes with `$`.
-fn kotlin_qualified_name(name: krusty::types::TypeName) -> String {
-    match name.exact_nested_owner() {
-        Some(owner) => format!(
-            "{}.{}",
-            kotlin_qualified_name(owner),
-            name.nested_segment_ref()
-        ),
-        None => name.render().replace('/', "."),
-    }
-}
-
 /// Emit the synthetic IMPLEMENTATION class for a Kotlin annotation instantiation (`A(args)`): a final
 /// class implementing the annotation interface `iface` and the full `java.lang.annotation.Annotation`
 /// contract — private final fields, a constructor, per-member accessors (`x()`/`s()`), `annotationType()`,
@@ -326,7 +312,7 @@ pub(super) fn emit_annotation_impl_class(
     emit_annotation_tostring(
         &mut cw,
         &fq,
-        &kotlin_qualified_name(iface_name),
+        &iface_name.kotlin_qualified_name(),
         &stored,
         &declared,
         &members,
