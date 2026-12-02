@@ -34,6 +34,13 @@ pub struct FileLanguagePolicy {
     /// property of a superclass's companion is a static field of the superclass, which a subclass
     /// may use. Without it only a `@JvmStatic` member is exposed.
     pub protected_super_companion_fields_exposed: bool,
+    /// `+EnforceMissingNamedArgumentsOnJavaAnnotation`: a positional argument of a Java annotation
+    /// written as a constructor call (a nested annotation argument) is an error, as it already is
+    /// on a top-level annotation use.
+    pub enforce_missing_named_arguments_on_java_annotation: bool,
+    /// The warning text kotlinc reports for that argument while the feature is off; `None` when the
+    /// release predates it and accepts the argument silently.
+    pub positional_java_annotation_call_argument_warning: Option<String>,
     /// `+BareArrayClassLiteral`: permit builtin `Array` without explicit type arguments on the
     /// left of `::class`; semantic resolution supplies its star projection.
     pub bare_array_class_literal: bool,

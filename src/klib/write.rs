@@ -426,7 +426,7 @@ mod tests {
     /// `-language-version <level> -Xmetadata-klib`, at every language level that release supports.
     #[test]
     fn the_stamp_follows_the_language_level_as_each_release_does() {
-        let releases = KotlinVersion::supported();
+        let releases = KotlinVersion::modeled();
         // Measured with kotlinc-native, recorded at the release where they change; a later release
         // writes the stamps of the newest record at or below it. 2.4.21 was measured at 2.0 through
         // 2.6, and 2.5.0-RC at 2.2, 2.3, 2.4, 2.5, 2.6 and 2.7.
