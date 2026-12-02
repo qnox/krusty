@@ -259,6 +259,15 @@ pub(super) enum BodyKind {
         type_arguments: Vec<Ty>,
         arguments: Vec<BodyExprId>,
     },
+    /// An enum constructor's call of `kotlin.Enum`'s constructor, whose `omitted_arguments` (the
+    /// name and ordinal) the target supplies, or an enum entry's call of its enum's constructor,
+    /// `IrEnumConstructorCall`.
+    EnumConstructorCall {
+        target: CallTarget,
+        type_arguments: Vec<Ty>,
+        arguments: Vec<BodyExprId>,
+        omitted_arguments: u32,
+    },
     /// A primary constructor's run of its class's property initializers and `init` blocks.
     InstanceInitializerCall(crate::types::TypeName),
     /// A read of the backing field of the property `property` signs.
@@ -428,6 +437,56 @@ pub(super) fn constructor_body(
         body.statements.push(BodyStatement::Expression(initializer));
     }
     Some(body)
+}
+
+/// An enum constructor's block body: its call of `kotlin.Enum<enum_type>`'s constructor, which
+/// takes the constant's name and ordinal from the target, then the run of the enum's property
+/// initializers.
+pub(super) fn enum_constructor_body(
+    enum_constructor: CallTarget,
+    enum_type: Ty,
+    initialized: crate::types::TypeName,
+) -> FunctionBody {
+    let mut body = FunctionBody::default();
+    let delegation = body.push(
+        Ty::Unit,
+        BodyKind::EnumConstructorCall {
+            target: enum_constructor,
+            type_arguments: vec![enum_type],
+            arguments: Vec::new(),
+            omitted_arguments: 2,
+        },
+    );
+    body.statements.push(BodyStatement::Expression(delegation));
+    let initializer = body.push(Ty::Unit, BodyKind::InstanceInitializerCall(initialized));
+    body.statements.push(BodyStatement::Expression(initializer));
+    body
+}
+
+/// An enum constant's initializer: its call of `target`, the enum's constructor, with the
+/// constant's `arguments`. `None` when an argument is not translated yet.
+pub(super) fn enum_entry_initializer(
+    scope: &BodyScope<'_>,
+    target: CallTarget,
+    enum_type: Ty,
+    arguments: &[ExprId],
+) -> Option<(FunctionBody, BodyExprId)> {
+    let mut translation = Translation::new(scope, HashSet::default());
+    let arguments = arguments
+        .iter()
+        .map(|argument| translation.expr(*argument))
+        .collect::<Option<Vec<_>>>()?;
+    let mut body = translation.body;
+    let call = body.push(
+        enum_type,
+        BodyKind::EnumConstructorCall {
+            target,
+            type_arguments: Vec::new(),
+            arguments,
+            omitted_arguments: 0,
+        },
+    );
+    Some((body, call))
 }
 
 /// Every local a `SET_VAR` in the body writes, which Kotlin declares `var`.

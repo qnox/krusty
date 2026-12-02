@@ -1124,7 +1124,7 @@ fn record_constructor_exports(
             class.constructors.len(),
         ));
     }
-    if source.is_interface || source.is_object || source.is_companion || source.is_enum {
+    if source.is_interface || source.is_object || source.is_companion {
         return Ok(());
     }
     let primary = record
@@ -1142,7 +1142,8 @@ fn record_constructor_exports(
         .skip(skipped)
         .zip(primary.into_iter().chain(secondaries))
     {
-        if declaration.visibility == crate::types::Visibility::Private {
+        // An enum's private constructor is a declaration its own constants call.
+        if declaration.visibility == crate::types::Visibility::Private && !source.is_enum {
             continue;
         }
         let signature = constructor_signature(container, declaration)
@@ -1155,7 +1156,8 @@ fn record_constructor_exports(
             module: module_name.to_owned(),
             declaration: crate::libraries::KlibDeclarationSignature::Public(signature),
         };
-        if source.is_abstract || source.is_sealed {
+        // An enum's constructor creates only its own constants, so it is a declaration only.
+        if source.is_abstract || source.is_sealed || source.is_enum {
             exports
                 .record_constructor_declaration(constructor, identity)
                 .map_err(str::to_owned)?;
