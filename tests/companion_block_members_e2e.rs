@@ -487,6 +487,68 @@ fn class_statics_initialize_in_program_order_on_native_from_2_5() {
     assert_eq!(answer, expected, "Native under {RELEASE}");
 }
 
+/// From 2.5 a file compiled with `CompanionBlocks` initializes a class on Native as the JVM does:
+/// the superclass chain and the default-member superinterfaces first, each with its companion
+/// object, whenever the class's companion is reached or the class is constructed. The program is
+/// the shared regression; the JVM kotlinc of the release answers `OK` first.
+#[test]
+fn native_initializes_supertypes_before_a_companion_under_companion_blocks() {
+    const RELEASE: krusty::kotlin_version::KotlinVersion =
+        krusty::kotlin_version::KotlinVersion::V2_5_0_RC2;
+    const SRC: &str = include_str!("box_regressions/companionObjectInitOrderSupertypesFirst.kt");
+    let build = ReleaseBuild::new(
+        "SupertypesFirst",
+        SRC,
+        RELEASE,
+        &["+CompanionBlocks", "+CompanionExtensions"],
+    );
+    let (expected, _) = build.box_results();
+    assert_eq!(expected, "OK", "kotlinc {RELEASE}");
+    let Some(target) = krusty_native::NativeTarget::host().filter(|t| krusty_native::can_link(*t))
+    else {
+        return;
+    };
+    let image =
+        common::native_backend::native_image_in(&[("SupertypesFirst", SRC)], target, Some(RELEASE))
+            .unwrap_or_else(|outcome| panic!("the native backend must lower it: {outcome:?}"));
+    let output = common::native_backend::run_native_image(&image, "SupertypesFirst", &[], b"")
+        .unwrap_or_else(|outcome| panic!("the program must run: {outcome:?}"));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let (_, answer) = stdout
+        .split_once(krusty_native::BOX_RESULT_FRAME)
+        .unwrap_or_else(|| panic!("the program framed no answer: {stdout:?}"));
+    assert_eq!(answer, expected, "Native under {RELEASE}");
+}
+
+/// Under `CompanionBlocks` kotlinc-native initializes a class's supertypes first but still after
+/// the constructor's arguments, which the JVM does not: the shared regression stops at its
+/// `Argued(note("2"))` check with the order kotlinc-native 2.5.0-RC2 produces.
+// PLATFORM-SPECIFIC: the answer is kotlinc-native's own, measured with the 2.5.0-RC2 distribution;
+// the JVM answers `OK` for the same program.
+#[test]
+fn native_initializes_a_class_after_its_constructor_arguments_under_companion_blocks() {
+    const RELEASE: krusty::kotlin_version::KotlinVersion =
+        krusty::kotlin_version::KotlinVersion::V2_5_0_RC2;
+    // Without the quirk directives, so the program compiles as kotlinc-native does.
+    let src = krusty::kotlin_version::QuirkFixes::without_test_directives(include_str!(
+        "box_regressions/companionBlockClassInitialization.kt"
+    ));
+    let Some(target) = krusty_native::NativeTarget::host().filter(|t| krusty_native::can_link(*t))
+    else {
+        return;
+    };
+    let image =
+        common::native_backend::native_image_in(&[("BlockInit", &src)], target, Some(RELEASE))
+            .unwrap_or_else(|outcome| panic!("the native backend must lower it: {outcome:?}"));
+    let output = common::native_backend::run_native_image(&image, "BlockInit", &[], b"")
+        .unwrap_or_else(|outcome| panic!("the program must run: {outcome:?}"));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let (_, answer) = stdout
+        .split_once(krusty_native::BOX_RESULT_FRAME)
+        .unwrap_or_else(|| panic!("the program framed no answer: {stdout:?}"));
+    assert_eq!(answer, "Fail: constructor arguments: 0BDCF1A2G");
+}
+
 /// A block member's source position is among its class's members, where it was written: the
 /// accessors and functions of a block between two methods sit between those methods.
 #[test]

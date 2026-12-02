@@ -1472,6 +1472,10 @@ pub struct IrFile {
     /// a tail call hands each callee its completion wrapped with the function's frame. The JVM
     /// realizes this per-file language decision; it does not select it itself.
     pub wraps_tail_call_continuations: bool,
+    /// The file compiles under `CompanionBlocks`. Kotlin/Native then initializes a class as the
+    /// JVM does, in the language rule's order; without it kotlinc-native initializes each class
+    /// alone ([`crate::kotlin_version::Quirk::NativeClassInitializesAlone`]).
+    pub companion_blocks_enabled: bool,
     /// What this file's compilation reproduces of kotlinc. Backends read their quirks from here,
     /// never from a process setting.
     pub reference: crate::kotlin_version::ReferenceProfile,

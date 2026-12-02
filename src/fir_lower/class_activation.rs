@@ -53,11 +53,26 @@ pub(super) fn record(index: &ResolvedModuleIndex, ir: &mut IrFile) {
             wasm: phase(wasm),
         };
     }
+    let ir_companion_blocks = ir.companion_blocks_enabled;
     for class in &mut ir.classes {
-        let native_steps = activation(index, class.fq_name, native);
-        let steps = activation(index, class.fq_name, wasm);
+        let native_steps = activation(
+            index,
+            class.fq_name,
+            SequenceRule {
+                program_order: native,
+                interface_companions: true,
+            },
+        );
+        let steps = activation(
+            index,
+            class.fq_name,
+            SequenceRule {
+                program_order: wasm,
+                interface_companions: false,
+            },
+        );
         class.activation = IrClassActivation {
-            native: native_triggers(profile, class.fq_name, &native_steps),
+            native: native_triggers(profile, ir_companion_blocks, class.fq_name, &native_steps),
             wasm: wasm_triggers(profile, class.fq_name, &steps),
             native_steps: native_steps.into_boxed_slice(),
             steps: steps.into_boxed_slice(),
@@ -73,16 +88,31 @@ fn language_triggers(class: TypeName, steps: &[IrClassActivationStep]) -> IrActi
         before_arguments: steps.into(),
         on_constructor_entry: own_statics(class, steps),
         on_static_use: steps.into(),
+        before_companion: steps
+            .iter()
+            .copied()
+            .take_while(|&step| step != IrClassActivationStep::Companion(class))
+            .collect(),
     }
 }
 
 fn native_triggers(
     profile: ReferenceProfile,
+    companion_blocks: bool,
     class: TypeName,
     steps: &[IrClassActivationStep],
 ) -> IrActivationTriggers {
     if !profile.has(Quirk::NativeClassInitializesAlone) {
         return language_triggers(class, steps);
+    }
+    if companion_blocks {
+        // With `CompanionBlocks` kotlinc-native initializes a class as the language rule does,
+        // supertypes first, but still on entry to its constructor, after the arguments.
+        return IrActivationTriggers {
+            before_arguments: Box::default(),
+            on_constructor_entry: steps.into(),
+            ..language_triggers(class, steps)
+        };
     }
     // The constructor initializes the class's companion object itself, so entering it runs only
     // the class's own statics, as under the language rule.
@@ -103,6 +133,7 @@ fn native_triggers(
         before_arguments: Box::default(),
         on_constructor_entry: own_statics(class, steps),
         on_static_use: alone,
+        before_companion: Box::default(),
     }
 }
 
@@ -127,6 +158,7 @@ fn wasm_triggers(
         before_arguments: Box::default(),
         on_constructor_entry: with_statics.iter().chain(&companions).copied().collect(),
         on_static_use: with_statics.into_boxed_slice(),
+        before_companion: Box::default(),
     }
 }
 
@@ -162,12 +194,23 @@ fn waits_for_its_class(ir: &IrFile, declaration: &IrStatic) -> bool {
         })
 }
 
+/// How a target orders the steps of initializing a class.
+#[derive(Clone, Copy)]
+struct SequenceRule {
+    /// Block properties and the companion object run in program order ([`Quirk::ClassStaticsInitializeBeforeCompanionBody`]).
+    program_order: bool,
+    /// A superinterface with a default member and a companion object is initialized with its
+    /// subclass even when it has no block property. kotlinc-native does, as the JVM does; the Wasm
+    /// order is measured separately.
+    interface_companions: bool,
+}
+
 /// The steps that initializing `class` takes: its superclass chain root first, and for each
 /// class of it the superinterfaces it initializes, its own statics, then its companion.
 fn activation(
     index: &ResolvedModuleIndex,
     class: TypeName,
-    program_order: bool,
+    rule: SequenceRule,
 ) -> Vec<IrClassActivationStep> {
     let mut chain = Vec::new();
     let mut steps = Vec::new();
@@ -190,13 +233,13 @@ fn activation(
         if !is_interface(index, declaration) {
             let mut interfaces = Vec::new();
             for interface in direct_superinterfaces(index, declaration) {
-                enumerate_superinterface(index, interface, &mut interfaces);
+                enumerate_superinterface(index, interface, rule, &mut interfaces);
             }
             for interface in interfaces {
-                own_steps(index, interface, program_order, &mut steps);
+                own_steps(index, interface, rule.program_order, &mut steps);
             }
         }
-        own_steps(index, declaration, program_order, &mut steps);
+        own_steps(index, declaration, rule.program_order, &mut steps);
     }
     steps
 }
@@ -270,21 +313,26 @@ fn source_order(index: &ResolvedModuleIndex, declaration: DeclarationId) -> Opti
 }
 
 /// JLS 12.4.2's recursive enumeration: `interface`'s own superinterfaces first, then `interface`
-/// itself when it has statics of its own and declares a non-abstract member.
+/// itself when it has statics of its own (or, under `rule`, a companion object) and declares a
+/// non-abstract member.
 fn enumerate_superinterface(
     index: &ResolvedModuleIndex,
     interface: DeclarationId,
+    rule: SequenceRule,
     order: &mut Vec<DeclarationId>,
 ) {
     if order.contains(&interface) {
         return;
     }
     for parent in direct_superinterfaces(index, interface) {
-        enumerate_superinterface(index, parent, order);
+        enumerate_superinterface(index, parent, rule, order);
     }
     let initializes = index
         .classifier_identity(interface)
-        .is_some_and(|classifier| has_class_statics(index, classifier))
+        .is_some_and(|classifier| {
+            has_class_statics(index, classifier)
+                || (rule.interface_companions && companion_of(index, interface).is_some())
+        })
         && declares_non_abstract_member(index, interface);
     if initializes && !order.contains(&interface) {
         order.push(interface);
@@ -402,7 +450,7 @@ mod tests {
         let fixed = ReferenceProfile::of_release(KotlinVersion::newest())
             .with_quirk(Quirk::NativeClassInitializesAlone, false)
             .with_quirk(Quirk::WasmClassInitializesInItsConstructor, false);
-        assert_eq!(native_triggers(fixed, class, &steps), triggers);
+        assert_eq!(native_triggers(fixed, false, class, &steps), triggers);
         assert_eq!(wasm_triggers(fixed, class, &steps), triggers);
     }
 
@@ -412,7 +460,7 @@ mod tests {
         let profile = ReferenceProfile::of_release(KotlinVersion::newest())
             .with_quirk(Quirk::NativeClassInitializesAlone, true)
             .with_quirk(Quirk::WasmClassInitializesInItsConstructor, false);
-        let triggers = native_triggers(profile, class, &steps);
+        let triggers = native_triggers(profile, false, class, &steps);
         assert!(triggers.before_arguments.is_empty());
         assert_eq!(&*triggers.on_constructor_entry, [OwnStatics(class)]);
         assert_eq!(
@@ -422,6 +470,41 @@ mod tests {
         assert_eq!(
             wasm_triggers(profile, class, &steps),
             language_triggers(class, &steps)
+        );
+    }
+
+    #[test]
+    fn kotlin_native_initializes_supertypes_first_on_constructor_entry_under_companion_blocks() {
+        let (class, steps) = leaf();
+        let profile = ReferenceProfile::of_release(KotlinVersion::newest())
+            .with_quirk(Quirk::NativeClassInitializesAlone, true);
+        let triggers = native_triggers(profile, true, class, &steps);
+        assert!(triggers.before_arguments.is_empty());
+        assert_eq!(&*triggers.on_constructor_entry, steps.as_slice());
+        assert_eq!(
+            triggers.on_static_use,
+            language_triggers(class, &steps).on_static_use
+        );
+        assert_eq!(
+            triggers.before_companion,
+            language_triggers(class, &steps).before_companion
+        );
+    }
+
+    #[test]
+    fn the_first_access_to_a_companion_runs_what_precedes_it() {
+        let (class, steps) = leaf();
+        let triggers = language_triggers(class, &steps);
+        let [base, middle, leaf] = ["p/Base", "p/Middle", "p/Leaf"].map(type_name);
+        assert_eq!(
+            &*triggers.before_companion,
+            [
+                Dependency(type_name("q/Root")),
+                OwnStatics(base),
+                Companion(base),
+                Companion(middle),
+                OwnStatics(leaf),
+            ]
         );
     }
 
@@ -446,7 +529,7 @@ mod tests {
         assert_eq!(&*triggers.on_constructor_entry, constructed.as_slice());
         assert_eq!(&*triggers.on_static_use, with_statics);
         assert_eq!(
-            native_triggers(profile, class, &steps),
+            native_triggers(profile, false, class, &steps),
             language_triggers(class, &steps)
         );
     }
