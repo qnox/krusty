@@ -709,12 +709,15 @@ fn kotlinc_compile_on(
     let (jvm_properties, compiler_args) = kotlinc_jvm_properties(args);
     properties.extend(jvm_properties);
     // A directive-selected test-only feature is admitted by the property the reference runner
-    // supplies, as the JVM reference server and the Native server do.
-    for property in
-        krusty::conformance::reference_jvm_properties(compiler_args.iter().map(String::as_str))
-    {
-        if !properties.contains(&property) {
-            properties.push(property);
+    // supplies, as the Native server does. The JVM target keeps the ordinary command line, which
+    // rejects such a feature, unless its caller passes the property itself.
+    if target != CompilationTarget::Jvm {
+        for property in
+            krusty::conformance::reference_jvm_properties(compiler_args.iter().map(String::as_str))
+        {
+            if !properties.contains(&property) {
+                properties.push(property);
+            }
         }
     }
     // A compiler kind/distribution/property set owns its own pool and class loader.
