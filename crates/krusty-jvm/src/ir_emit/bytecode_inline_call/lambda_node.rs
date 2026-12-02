@@ -152,13 +152,27 @@ impl Emitter<'_> {
         if let Some((impl_fn, captures, inline_body, arity, function_type)) =
             callable_reference_template(self.ir, argument)
         {
-            return self.callable_reference_literal(
+            let (mut literal, arity) = self.callable_reference_literal(
                 impl_fn,
                 captures,
                 inline_body,
                 arity,
                 function_type,
-            );
+            )?;
+            // kotlinc places a bound reference as a lambda that captures its receiver at the
+            // receiver expression's own type, not at the class that declares the member, so a
+            // synthetic accessor on the receiver's class takes it without a cast.
+            if let IrExpr::CallableReference(reference) = self.ir.expr(argument) {
+                if let (Some(receiver), Some(capture)) =
+                    (reference.bound_receiver, literal.capture_types.last_mut())
+                {
+                    let receiver = self.value_ty(receiver);
+                    if capture.is_reference() && receiver.is_reference() {
+                        *capture = receiver;
+                    }
+                }
+            }
+            return Ok((literal, arity));
         }
         let IrExpr::Lambda {
             impl_fn,
