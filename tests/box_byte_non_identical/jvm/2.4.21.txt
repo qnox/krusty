@@ -297,7 +297,6 @@ closures/kt47894_inlineFunWithObjectWithNothing.kt
 closures/localClassFunClosure.kt
 closures/localFunctionInInitBlock.kt
 closures/subclosuresWithinInitializers.kt
-collectionLiterals/resolvesToOperator.kt
 collections/addCollectionStubWithCovariantOverride.kt
 collections/clashWithInternalMapMethod.kt
 collections/inheritFromAbstractMutableListInt.kt
