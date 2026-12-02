@@ -83,3 +83,26 @@ impl ClassWriter {
         Some((name, body))
     }
 }
+
+/// Class attributes in kotlinc's order, with this class's `Record` attribute last. `class_attributes`
+/// is prepended; nothing else pushes it. `InnerClasses`, then `EnclosingMethod`, then `Signature`:
+/// writing the signature first transposes them on a generic class with a nested member.
+pub(super) fn assemble_ordered_attributes(
+    writer: &mut ClassWriter,
+    inner_classes: Option<(u16, Vec<u8>)>,
+    enclosing_method: Option<(u16, Vec<u8>)>,
+    signature_name: Option<u16>,
+    tail: [Option<(u16, Vec<u8>)>; 7],
+) -> Vec<(u16, Vec<u8>)> {
+    let mut ordered = std::mem::take(&mut writer.class_attributes);
+    ordered.extend(inner_classes);
+    ordered.extend(enclosing_method);
+    if let Some(signature) = writer.class_signature {
+        let mut body = Vec::new();
+        u2(&mut body, signature);
+        ordered.push((signature_name.unwrap(), body));
+    }
+    ordered.extend(tail.into_iter().flatten());
+    ordered.extend(writer.record_attribute());
+    ordered
+}

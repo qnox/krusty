@@ -1,9 +1,8 @@
-//! A parameterized `getValue` is not a bean getter, so it does not hide a Java record component.
+//! A `getValue` spelling occupies the record-component getter slot before its shape is checked.
 //!
-//! `public record Box(int value) { public int getValue(int n) { return n; } }` still exposes
-//! `b.value` as the component, type `Int`. Only a zero-parameter, non-void `getValue()` takes
-//! precedence. kotlinc 2.4.21 still reports the private field for this source: any `getValue`
-//! spelling occupies the getter slot before the parameter list is checked.
+//! `public record Box(int value) { public int getValue(int n) { return n; } }` therefore does not
+//! publish the component accessor. `b.value` is the private field, and krusty reports the same
+//! diagnostics as kotlinc 2.4.21.
 
 use super::common;
 use super::diagnostics_parity_support::{errors, ObservedError};
@@ -14,8 +13,22 @@ fn reported(stderr: &str, stdout: &str) -> Vec<ObservedError> {
     diagnostics
 }
 
+fn assert_same_diagnostics(result: &common::CompilerDiagnosticResult, expected: &[ObservedError]) {
+    let kotlinc = errors(&result.reference_stderr);
+    let krusty = reported(&result.krusty_stderr, &result.krusty_stdout);
+    assert_eq!(result.reference_code, 1, "{}", result.reference_stderr);
+    assert_eq!(
+        result.krusty_code, 1,
+        "{}\n{}",
+        result.krusty_stderr, result.krusty_stdout
+    );
+    assert_eq!(kotlinc, expected, "kotlinc diagnostics");
+    assert_eq!(krusty.len(), kotlinc.len());
+    assert_eq!(krusty, kotlinc);
+}
+
 #[test]
-fn a_parameterized_get_method_does_not_hide_the_record_component() {
+fn a_parameterized_get_method_leaves_the_private_record_field() {
     let (java_dir, _) = common::javac_compile(
         &[(
             "Box.java".to_string(),
@@ -38,68 +51,30 @@ fn a_parameterized_get_method_does_not_hide_the_record_component() {
         let _ = std::fs::remove_dir_all(root);
     }
 
-    let kotlinc_accepted = vec![ObservedError {
-        file: "Read.kt".to_string(),
-        line: 1,
-        column: 19,
-        message: "cannot access 'field value: Int': it is private in 'Box'.".to_string(),
-    }];
-    let accepted_kotlinc = errors(&accepted.reference_stderr);
-    let accepted_krusty = reported(&accepted.krusty_stderr, &accepted.krusty_stdout);
-    assert_eq!(accepted.reference_code, 1, "{}", accepted.reference_stderr);
-    assert_eq!(accepted_kotlinc.len(), kotlinc_accepted.len());
-    assert_eq!(
-        accepted_kotlinc, kotlinc_accepted,
-        "complete ordered kotlinc diagnostics"
-    );
-    assert_eq!(
-        accepted.krusty_code, 0,
-        "{}\n{}",
-        accepted.krusty_stderr, accepted.krusty_stdout
-    );
-    assert_eq!(
-        accepted_krusty.len(),
-        0,
-        "krusty diagnostic count: {accepted_krusty:?}"
-    );
-    assert_eq!(accepted_krusty, Vec::<ObservedError>::new());
-
-    let kotlinc_typed = vec![
-        ObservedError {
-            file: "Type.kt".to_string(),
+    assert_same_diagnostics(
+        &accepted,
+        &[ObservedError {
+            file: "Read.kt".to_string(),
             line: 1,
-            column: 25,
-            message: "return type mismatch: expected 'String', actual 'Int'.".to_string(),
-        },
-        ObservedError {
-            file: "Type.kt".to_string(),
-            line: 1,
-            column: 27,
+            column: 19,
             message: "cannot access 'field value: Int': it is private in 'Box'.".to_string(),
-        },
-    ];
-    let krusty_typed = vec![ObservedError {
-        file: "Type.kt".to_string(),
-        line: 1,
-        column: 25,
-        message: "return type mismatch: expected 'String', actual 'Int'.".to_string(),
-    }];
-    let typed_kotlinc = errors(&typed.reference_stderr);
-    let typed_krusty = reported(&typed.krusty_stderr, &typed.krusty_stdout);
-    assert_eq!(typed.reference_code, 1, "{}", typed.reference_stderr);
-    assert_eq!(typed_kotlinc.len(), kotlinc_typed.len());
-    assert_eq!(
-        typed_kotlinc, kotlinc_typed,
-        "complete ordered kotlinc diagnostics"
+        }],
     );
-    assert_eq!(
-        typed.krusty_code, 1,
-        "{}\n{}",
-        typed.krusty_stderr, typed.krusty_stdout
-    );
-    assert_eq!(typed_krusty.len(), krusty_typed.len());
-    assert_eq!(
-        typed_krusty, krusty_typed,
-        "complete ordered krusty diagnostics"
+    assert_same_diagnostics(
+        &typed,
+        &[
+            ObservedError {
+                file: "Type.kt".to_string(),
+                line: 1,
+                column: 25,
+                message: "return type mismatch: expected 'String', actual 'Int'.".to_string(),
+            },
+            ObservedError {
+                file: "Type.kt".to_string(),
+                line: 1,
+                column: 27,
+                message: "cannot access 'field value: Int': it is private in 'Box'.".to_string(),
+            },
+        ],
     );
 }

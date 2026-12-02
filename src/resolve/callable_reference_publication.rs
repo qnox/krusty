@@ -218,6 +218,20 @@ impl Checker<'_> {
             })
     }
 
+    /// The visible member property, typed from a body-local declaration when that declaration is
+    /// the one the reference names.
+    pub(super) fn visible_property_ref(
+        &self,
+        receiver: Ty,
+        name: &str,
+        selected: Option<crate::symbol_resolver::ResolvedPropertyRef>,
+    ) -> Option<crate::symbol_resolver::ResolvedPropertyRef> {
+        self.typed_body_local_property_ref(
+            receiver,
+            self.visible_member_property_ref(receiver, name, selected),
+        )
+    }
+
     pub(super) fn record_callable_property_ref(
         &mut self,
         expression: ExprId,
