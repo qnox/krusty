@@ -2,6 +2,7 @@
 //! shapes. Backend-specific names and descriptors are kept out of this module.
 
 mod annotation_values;
+pub mod any_member;
 pub use annotation_values::AnnotationValue;
 mod builtin_classes;
 pub use annotation_values::ExactFloat;

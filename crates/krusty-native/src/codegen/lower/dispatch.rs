@@ -794,7 +794,9 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         else {
             return None;
         };
-        AnyMember::of_declaration(self.file.callables.callable(member)?)
+        krusty::backend::class_tables::any_member_of_declaration(
+            self.file.callables.callable(member)?,
+        )
     }
 
     /// `super.f()` to a method of a superclass an earlier file laid out, through the symbol its
