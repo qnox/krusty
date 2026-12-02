@@ -783,6 +783,17 @@ impl PackageInventory {
         Some((owner, &self.classifiers[&owner]))
     }
 
+    /// Whether the inventory holds a declaration serialized under exactly `identity`.
+    pub(super) fn declares_dependency(
+        &self,
+        identity: &crate::libraries::KlibDependencyCallable,
+    ) -> bool {
+        self.dependency_function(identity).is_some()
+            || self.dependency_property(identity).is_some()
+            || self.dependency_constructor(identity).is_some()
+            || self.dependency_enum_member(identity).is_some()
+    }
+
     /// The constructor serialized under exactly `identity`, with the class that declares it.
     pub(super) fn dependency_constructor(
         &self,
