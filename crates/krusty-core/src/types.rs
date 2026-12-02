@@ -1948,6 +1948,25 @@ pub fn ty_mentions_undeclared_param<F: TyParamKey>(ty: Ty, names: &[F]) -> bool 
     )
 }
 
+/// The type parameters `ty` names outside the supplied declaration scope, each as the type that
+/// names it (its bound included), in first-occurrence order and without repeats.
+pub fn undeclared_type_parameters<F: TyParamKey>(ty: Ty, names: &[F], out: &mut Vec<Ty>) {
+    let found = std::cell::RefCell::new(Vec::new());
+    ty.mentions_marker(&|occurrence| {
+        if let TyKind::TyParam(name, _) = occurrence.kind() {
+            if !declares_formal(names, &name) {
+                found.borrow_mut().push(occurrence.non_null());
+            }
+        }
+        false
+    });
+    for parameter in found.into_inner() {
+        if !out.contains(&parameter) {
+            out.push(parameter);
+        }
+    }
+}
+
 /// Kotlin's `ReturnValueStatus` of a callable: whether a caller must use its result. It is a
 /// declaration fact that Kotlin metadata records (`Function.flags` bits 16-17, `Property.flags` bits
 /// 17-18) and that an override inherits from the first declaration it overrides; with the return
