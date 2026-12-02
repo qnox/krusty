@@ -15,7 +15,8 @@ pub(crate) use body_splice::{
     SplicedResult,
 };
 pub(crate) use result_frame::{
-    frame_exit, leaves_inline_frame, produce_sole_tail_return, InlineReturn,
+    frame_exit, leaves_inline_frame, produce_sole_tail_return, record_returned_result_end,
+    InlineReturn,
 };
 pub(crate) use specialization::{
     intrinsic_type_operand, specialize_inline_copy, type_operation_reifies,
