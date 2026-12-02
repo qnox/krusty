@@ -434,7 +434,7 @@ quirks! {
     /// [`Quirk::NativeLinkBindsANonInlineSignatureToTheFirstLibraryDeclaringIt`].
     LinkBindsASignatureToTheLastLibraryDeclaringIt {
         since: None,
-        fixed_in: Some(KotlinVersion::V2_5_0_RC2),
+        fixed_in: Some(KotlinVersion::V2_5_0),
         kind: Defect,
         platforms: [Native],
     }
@@ -446,7 +446,7 @@ quirks! {
     /// unrelated library's `shared.answer()` listed before it. A link quirk, which only a Native
     /// program's link tests.
     NativeLinkBindsANonInlineSignatureToTheFirstLibraryDeclaringIt {
-        since: Some(KotlinVersion::V2_5_0_RC2),
+        since: Some(KotlinVersion::V2_5_0),
         fixed_in: None,
         kind: Defect,
         platforms: [Native],
