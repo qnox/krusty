@@ -12,7 +12,8 @@ pub(super) fn source_only(callable: &mut LibraryCallable) {
     );
 }
 
-/// Keep the declaration's own `declared` parameters of a compiled accessor entry's `physical` ones.
+/// Keep the declaration's own `declared` parameters of a compiled accessor or member entry's
+/// `physical` ones.
 /// A compiler plugin may append parameters to the entry, as Compose gives a `@Composable` getter
 /// the composer and `$changed`: those are a synthetic tail, the declaration's parameters are the
 /// accessor's physical ones, and the descriptor still spells the whole entry, as for a function.
@@ -96,9 +97,10 @@ pub(super) fn member(
     declared: bool,
 ) {
     if declared {
-        member
-            .physical_params
-            .truncate(usize::from(dispatch) + member.params.len() + usize::from(continuation));
+        declared_prefix(
+            &mut member.physical_params,
+            usize::from(dispatch) + member.params.len() + usize::from(continuation),
+        );
     }
     match crate::libraries::physical_parameter_plan::parameter_plan(
         member.params.len(),

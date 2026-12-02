@@ -88,7 +88,9 @@ impl CheckedSourceFacts for HandoffSourceFacts<'_> {
 
 /// The parameters a compiled entry with `descriptor` takes after the `source` parameters the
 /// declaration states, whose count the callable fact publishes whether it is a top-level function
-/// or a member.
+/// or a member. A count is enough: the entry is the one the provider aligned with that declaration,
+/// so its first `source` parameters are the declaration's own, and what follows is the tail a
+/// compiler plugin appended.
 fn synthetic_parameters(descriptor: &str, source: usize) -> Box<[Ty]> {
     crate::jvm::jvm_libraries::parse_method_desc(descriptor)
         .map(|(entry, _)| entry.into_iter().skip(source).collect())
