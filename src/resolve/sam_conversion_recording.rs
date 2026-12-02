@@ -222,17 +222,19 @@ impl Checker<'_> {
 
     /// Drop diagnostics the unshaped constructor lambda committed inside its own span.
     /// The shaped recheck is the analysis that stands; diagnostics it reports are newer
-    /// than `mark` and stay.
+    /// than `mark` and stay. The sink is shared by every file and spans are per-file byte
+    /// offsets, so an error in another file is kept even when those offsets overlap.
     fn drop_superseded_unshaped_lambda_diagnostics(&mut self, lambda: ExprId, mark: usize) {
         if !matches!(self.file.expr(lambda), Expr::Lambda { .. }) {
             return;
         }
         let span = self.span(lambda);
+        let file = self.file_index;
         let mark = mark.min(self.diags.diags.len());
         let fresh = self.diags.diags.split_off(mark);
-        self.diags
-            .diags
-            .retain(|diagnostic| diagnostic.span.lo < span.lo || diagnostic.span.hi > span.hi);
+        self.diags.diags.retain(|diagnostic| {
+            diagnostic.file != file || diagnostic.span.lo < span.lo || diagnostic.span.hi > span.hi
+        });
         self.diags.diags.extend(fresh);
     }
 
