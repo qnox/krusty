@@ -1833,6 +1833,11 @@ pub(crate) fn lower_value_classes(
                     .is_some_and(|physical| physical.is_erased_top())
                 && !matches!(&ir.exprs[*arg as usize],
                     IrExpr::PropertyRead { ty, .. } if ty.non_null().is_ty_param())
+                // An element of a reference array is a reference slot: a value class stored in it
+                // is the box, whatever carrier it has.
+                && !boxedness::is_reference_array_element_read(
+                    &ir.exprs[*arg as usize],
+                )
                 && !matches!(repr_ctx.repr(*arg), Repr::Boxed(_)) =>
             {
                 let fq_name = type_operand.non_null().obj_internal().unwrap();
