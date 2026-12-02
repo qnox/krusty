@@ -111,13 +111,17 @@ fn a_star_projected_expected_type_leaves_the_variable_open() {
     assert_same(
         "star_expected",
         "fun <R> one(x: R): R = x\n\
+         class Box<out V>\n\
+         fun <T> make(): Box<List<T>> = Box()\n\
          fun f() {\n\
          \x20   val a: Set<*> = mutableSetOf()\n\
          \x20   val b: List<*> = emptyList()\n\
          \x20   val c: Set<*> = one(mutableSetOf())\n\
          \x20   val d: List<out Number> = emptyList()\n\
          \x20   val e: Set<*> = mutableSetOf<Int>()\n\
+         \x20   val g: Box<out List<String>> = make()\n\
+         \x20   val h: Box<out List<*>> = make()\n\
          }\n",
-        3,
+        4,
     );
 }

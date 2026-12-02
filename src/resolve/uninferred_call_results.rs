@@ -211,16 +211,26 @@ impl Checker<'_> {
     }
 
     /// Report the open formals of an initializer's call, including those an expected type leaves
-    /// open (`val s: Set<*> = mutableSetOf()`: a star states only the formal's own bound). The
-    /// answer is whether an initializer without a declared type stays uninferred.
+    /// open (`val s: Set<*> = mutableSetOf()`: a star states only the formal's own bound). A
+    /// declared type reports its mismatch first, and the variables a mismatching call leaves open
+    /// are that error's to report, so `declared` (the initializer's type and the declared one)
+    /// reports only when the initializer fits. The answer is whether an initializer without a
+    /// declared type stays uninferred.
     pub(super) fn report_initializer_open_formals(
         &mut self,
         scope: &CheckerScope<'_>,
         init: ExprId,
-        declared: bool,
+        declared: Option<(Ty, Ty)>,
     ) -> bool {
-        let uninferred = self.report_unbound_call_result_type_parameter(scope, init);
-        !declared && uninferred
+        match declared {
+            None => self.report_unbound_call_result_type_parameter(scope, init),
+            Some((actual, declared)) => {
+                if self.receiver_is_assignable(actual, declared) {
+                    self.report_unbound_call_result_type_parameter(scope, init);
+                }
+                false
+            }
+        }
     }
 
     /// Whether the callee of `call` carries an error other than an unresolved reference. A call
