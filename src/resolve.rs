@@ -24480,20 +24480,8 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
     let delegate_getvalue_targets = delegate_getvalue_targets.into_entries();
     let delegate_setvalue_targets = delegate_setvalue_targets.into_entries();
     let delegate_provide_targets = delegate_provide_targets.into_entries();
-    let resolved_sam_conversions = resolved_sam_conversions
-        .into_entries()
-        .into_iter()
-        .map(|(expression, mut conversion)| {
-            // The converted function declares its parameters, so a capture among them reads as its
-            // bound; see `Ty::approximate_lambda_captures`.
-            let signature = &mut conversion.signature;
-            for parameter in &mut signature.params {
-                *parameter = parameter.approximate_lambda_captures();
-            }
-            signature.ret = signature.ret.approximate_lambda_captures();
-            (expression, conversion)
-        })
-        .collect::<HashMap<_, _>>();
+    let resolved_sam_conversions =
+        captured_call_results::approximate_sam_conversions(resolved_sam_conversions.into_entries());
     if !capture_discovery && !fragment.publishes_annotation_metadata() {
         if let Some(syms) = syms.pass_one_symbols_mut() {
             publish_checked_primary_constructor_types(
@@ -24709,20 +24697,10 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
     };
     let generated_class_names = crate::frontend::settle_generated_class_names(file, naming);
     TypeInfo {
-        expr_types: expr_types
-            .into_iter()
-            .enumerate()
-            .map(|(index, ty)| match file.expr(ExprId(index as u32)) {
-                Expr::Lambda { .. } | Expr::CallableRef { .. } => ty.approximate_lambda_captures(),
-                _ => ty.approximate_captures(),
-            })
-            .collect(),
-        // A reference declares its parameters like a lambda, so a capture among them reads as its
-        // bound.
-        callable_reference_types: callable_reference_types
-            .into_iter()
-            .map(|(expression, ty)| (expression, ty.approximate_lambda_captures()))
-            .collect(),
+        expr_types: captured_call_results::approximate_expression_types(file, expr_types),
+        callable_reference_types: captured_call_results::approximate_reference_types(
+            callable_reference_types,
+        ),
         reflective_callable_references,
         exhaustive_whens,
         when_subject_plans,
@@ -27086,35 +27064,6 @@ impl<'a> Checker<'a> {
         true
     }
 
-    fn report_callable_type_argument_arity(
-        &mut self,
-        call: ExprId,
-        name: &str,
-        supplied: usize,
-        candidates: &[crate::libraries::FunctionInfo],
-    ) -> bool {
-        if supplied == 0 {
-            return false;
-        }
-        let visible = candidates
-            .iter()
-            .filter(|candidate| self.source_callable_visible(candidate))
-            .collect::<Vec<_>>();
-        let [candidate] = visible.as_slice() else {
-            return false;
-        };
-        let expected = candidate.semantic_signature().formals.len();
-        if supplied == expected {
-            return false;
-        }
-        self.report_call_type_argument_count(
-            call,
-            expected,
-            &Self::callable_candidate_display(name, candidate),
-        );
-        true
-    }
-
     /// Lambdas still participate in selection even when provisional checking produced `Ty::Error`.
     fn call_has_error_argument(&self, args: &[ExprId]) -> bool {
         args.iter().any(|&argument| {
@@ -27981,9 +27930,7 @@ impl<'a> Checker<'a> {
     fn implicit_receivers(&self, scope: &CheckerScope<'_>) -> Vec<ImplicitReceiver> {
         let mut receivers = self.declared_implicit_receivers(scope);
         self.narrow_current_implicit_receiver(scope, &mut receivers);
-        for receiver in &mut receivers {
-            receiver.ty = self.capture_implicit_receiver(receiver.identity, receiver.ty);
-        }
+        self.capture_implicit_receivers(&mut receivers);
         receivers
     }
 
@@ -35867,10 +35814,7 @@ impl<'a> Checker<'a> {
     /// checking must not make each call path rediscover that distinction.
     fn functional_parameter_shape(&self, parameter: Ty) -> Option<Ty> {
         let parameter = self.declared_function_semantic_type(parameter);
-        if parameter.non_null().is_fun() {
-            return Some(parameter.non_null());
-        }
-        Some(self.semantic_sam_signature(parameter)?.function_shape())
+        crate::symbol_resolver::function_shape(&self.fed_source(), parameter)
     }
 
     /// Check the language-defined single-argument construction of a functional interface. The
@@ -36561,16 +36505,7 @@ impl<'a> Checker<'a> {
         implicit_lambda_label: Option<&str>,
     ) {
         let ParameterTypeExpectation { expected, declared } = parameter;
-        // A lambda or callable reference is written through a capture as its lower bound
-        // (`Container<in Element>.add({})` converts the lambda to an `Element`).
-        let expected = match (self.file.expr(argument), expected.non_null().kind()) {
-            (Expr::Lambda { .. } | Expr::CallableRef { .. }, TyKind::Captured(_, bounds))
-                if bounds.lower != Ty::Nothing =>
-            {
-                expected.rewrap_nullability(bounds.lower)
-            }
-            _ => expected,
-        };
+        let expected = self.written_through_capture(argument, expected);
         self.record_reference_type_variable_inputs(argument, declared);
         // Some selected call paths validate their arguments directly rather than through
         // `selected_argument_type` (notably source constructors). Once selection supplies a
@@ -36803,15 +36738,7 @@ impl<'a> Checker<'a> {
         {
             return;
         }
-        // An argument is written through a capture as its lower bound, which decides whether the
-        // parameter accepts `null`.
-        let parameter_admits_null = match declared.kind() {
-            TyKind::Captured(_, bounds) if bounds.lower != Ty::Nothing => {
-                bounds.lower.upper_bound_admits_null()
-            }
-            _ => declared.upper_bound_admits_null(),
-        };
-        if !parameter_admits_null {
+        if !receiver_capture::parameter_admits_null(declared) {
             self.narrow_platform_value(expected, argument, PlatformNarrowing::Argument);
         }
         if self.report_uninferred_call_argument(scope, argument, expected, actual) {
@@ -38073,26 +38000,7 @@ impl<'a> Checker<'a> {
         let t = crate::wide_stack::on_wide_stack(|| {
             self.expr_inner(scope, e, expected, value_required)
         });
-        // A call completes before its consumer reads it: kotlinc approximates a captured type its
-        // result mentions, so a capture never leaves the call that introduced it. A property read
-        // keeps the capture, which is how two members of one receiver share it.
-        // A result that is checked against an expectation naming a capture is that capture's
-        // to relate: `mc.addAll(arrayListOf())` solves `arrayListOf`'s variable to the capture.
-        let t = if matches!(
-            self.file.expr(e),
-            Expr::Call { .. } | Expr::SafeCall { args: Some(_), .. }
-        ) && t.mentions_capture()
-            && !expected.is_some_and(|expected| expected.mentions_capture())
-        {
-            self.set(
-                e,
-                t.approximate_result_captures_with(&|classifier, index| {
-                    crate::assignable::TypeOracle::type_param_variance(self, classifier, index)
-                }),
-            )
-        } else {
-            t
-        };
+        let t = self.completed_call_result(e, t, expected);
         expression_finalization::finalize(self, scope, e, t);
         self.finish_return_value_check(e, t);
         self.active_lexical_policies.truncate(policy_depth);
