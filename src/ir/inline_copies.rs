@@ -176,6 +176,29 @@ impl IrFile {
             .copied()
     }
 
+    /// The type parameter an inlined declaration keeps when it was declared at a non-reified one.
+    /// kotlinc's inliner does not substitute such a parameter, so the local stays erased and holds
+    /// the reference it is given: a boxed `Int` keeps its identity, and each use unboxes it.
+    pub fn erased_inline_declaration_type(&self, declaration: ExprId) -> Option<Ty> {
+        self.inline_declared_type(declaration)
+            .filter(|declared| declared.non_null().is_ty_param())
+    }
+
+    /// The slot of every inlined declaration in `root`'s value namespace that keeps a type
+    /// parameter's erasure ([`Self::erased_inline_declaration_type`]), at that type. A backend
+    /// reading such a slot before it lowers the declaration knows the value is stored erased.
+    pub fn erased_inline_value_slot_types(&self, root: ExprId) -> HashMap<u32, Ty> {
+        super::value_namespace_expressions(self, root)
+            .into_iter()
+            .filter_map(|expression| match self.expr(expression) {
+                IrExpr::Variable { index, .. } => self
+                    .erased_inline_declaration_type(expression)
+                    .map(|erased| (*index, erased)),
+                _ => None,
+            })
+            .collect()
+    }
+
     pub(crate) fn inline_declared_types(&self) -> impl Iterator<Item = Ty> + '_ {
         self.inline_expansions
             .declared_inline_types
