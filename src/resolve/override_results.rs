@@ -210,7 +210,7 @@ impl Checker<'_> {
         }
         let (name, message) = if let Some(owner) = final_owner {
             (
-                None,
+                Some(crate::diag::names::OVERRIDING_FINAL_MEMBER),
                 format!(
                     "'{}' in '{}' is final and cannot be overridden.",
                     method.name,
