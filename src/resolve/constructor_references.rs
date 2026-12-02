@@ -469,13 +469,7 @@ impl Checker<'_> {
                         *parameter = natural_outer;
                     }
                 }
-                Ty::fun_with_shape(
-                    parameters,
-                    result,
-                    expected.context_count,
-                    expected.has_receiver,
-                    expected.suspend,
-                )
+                expected.with_components(parameters, result)
             }
             None => {
                 let mut parameters = if outer_is_bound {

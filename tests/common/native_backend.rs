@@ -229,6 +229,7 @@ pub(crate) fn analyze_with_native_libraries(
     sources: &[(&str, &str)],
     libraries: KlibLibraries,
     plugins: bool,
+    release: Option<krusty::kotlin_version::KotlinVersion>,
     module_name: &str,
     diags: &mut krusty::diag::DiagSink,
 ) -> (krusty::frontend::StreamingSourceSetAnalysis, Vec<String>) {
@@ -249,7 +250,14 @@ pub(crate) fn analyze_with_native_libraries(
         .iter()
         .map(|(stem, _)| (*stem).to_string())
         .collect();
-    let mut features = krusty::features::LangFeatures::from_environment();
+    let mut features = match release {
+        Some(release) => krusty::features::LangFeatures::for_release(
+            release,
+            krusty::language_version::LanguageVersion::default_for(release),
+            krusty::language_version::LanguageVersion::default_for(release),
+        ),
+        None => krusty::features::LangFeatures::from_environment(),
+    };
     let mut fixes = krusty::kotlin_version::QuirkFixes::NONE;
     for (stem, src) in sources {
         let source_fixes = krusty::kotlin_version::QuirkFixes::from_test_directives(src)
@@ -281,7 +289,16 @@ pub fn native_image(
     sources: &[(&str, &str)],
     target: krusty_native::NativeTarget,
 ) -> Result<Vec<u8>, NativeBox> {
-    let (objects, imports) = compile_native_sources(sources, target)?.into_parts();
+    native_image_in(sources, target, None)
+}
+
+/// [`native_image`] under `release` instead of the environment's reference release.
+pub fn native_image_in(
+    sources: &[(&str, &str)],
+    target: krusty_native::NativeTarget,
+    release: Option<krusty::kotlin_version::KotlinVersion>,
+) -> Result<Vec<u8>, NativeBox> {
+    let (objects, imports) = compile_native_sources(sources, target, release)?.into_parts();
     let object_refs: Vec<&[u8]> = objects.iter().map(Vec::as_slice).collect();
     krusty_native::link_program_with_libraries(&object_refs, &imports, target)
         .map_err(|error| NativeBox::Failed(format!("link: {error}")))
@@ -303,6 +320,7 @@ impl NativeCompilation {
 pub(crate) fn compile_native_sources(
     sources: &[(&str, &str)],
     target: krusty_native::NativeTarget,
+    release: Option<krusty::kotlin_version::KotlinVersion>,
 ) -> Result<NativeCompilation, NativeBox> {
     use krusty::diag::DiagSink;
     use krusty_native::{CraneliftBackend, Entry, NativeKlibInputs};
@@ -318,7 +336,7 @@ pub(crate) fn compile_native_sources(
     let mut diags = DiagSink::new();
     let module_name = sources.first().map(|(stem, _)| *stem).unwrap_or("module");
     let (analysis, stems) =
-        analyze_with_native_libraries(sources, libraries, false, module_name, &mut diags);
+        analyze_with_native_libraries(sources, libraries, false, release, module_name, &mut diags);
     if let Some(refusal) = diags.diags.first() {
         return Err(NativeBox::Declined(format!(
             "the frontend refused it: {}",

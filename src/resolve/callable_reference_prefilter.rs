@@ -140,6 +140,7 @@ impl Checker<'_> {
         {
             return Some(false);
         }
+        let result = classifier.declared_self_type(internal);
         Some(classifier.constructors.iter().any(|constructor| {
             self.callable_ref_parameter_plan(
                 &constructor.params,
@@ -147,6 +148,7 @@ impl Checker<'_> {
                 &expected.params,
             )
             .is_some()
+                && self.reference_result_fits(result, expected)
         }))
     }
 

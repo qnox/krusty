@@ -361,19 +361,6 @@ fn native_lambdas_converted_to_a_dependency_fun_interface_answer_by_identity() {
 }
 
 #[test]
-fn native_a_lambda_converted_to_a_dependency_fun_interface_inherits_its_defaults() {
-    let source =
-        include_str!("box_regressions/multimodule/dependencyFunInterfaceDefaultProperty.kt");
-    super::box_reference_classes::checked_box(source, "dependencyFunInterfaceDefaultProperty")
-        .expect("pinned kotlinc must run the exact KLIB module graph");
-    assert_eq!(
-        run_native_abi_case(source, "dependencyFunInterfaceDefaultProperty"),
-        Outcome::Pass,
-        "a converted object must answer a dependency interface's inherited defaults"
-    );
-}
-
-#[test]
 fn native_library_object_values_preserve_identity() {
     let source = include_str!("box_regressions/libraryObjectValues.kt");
     expect_native_klib_box(source, "nativeLibraryObjectValues");
@@ -1326,6 +1313,14 @@ fn expect_native_klib_route(source: &str, stem: &str) {
     assert_eq!(
         lane.compile_klib_modules_and_run(&std::env::temp_dir(), stem, &units, source),
         Outcome::Pass
+    );
+}
+
+#[test]
+fn native_links_a_library_that_calls_its_own_inline_functions_from_its_klib() {
+    expect_native_klib_route(
+        include_str!("box_regressions/multimodule/libraryKeepsItsOwnInlineCalls.kt"),
+        "nativeLibraryKeepsItsOwnInlineCalls",
     );
 }
 

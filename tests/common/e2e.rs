@@ -206,16 +206,20 @@ pub fn write_native_runtime_headers(directory: &std::path::Path) -> std::io::Res
 /// `None` when this build has no selected Native stdlib to analyze against.
 pub fn native_analysis(
     sources: &[(&str, &str)],
+    release: Option<krusty::kotlin_version::KotlinVersion>,
     module_name: &str,
     diags: &mut krusty::diag::DiagSink,
 ) -> Option<(krusty::frontend::StreamingSourceSetAnalysis, Vec<String>)> {
-    analyze_natively(sources, &[], false, module_name, diags)
+    analyze_natively(sources, &[], false, release, module_name, diags)
 }
 
+/// Analyze `sources` for the Native target under `release`, or under the environment's reference
+/// release when `None`. A release only modeled, not yet a supported reference, is chosen here.
 fn analyze_natively(
     sources: &[(&str, &str)],
     libraries: &[std::path::PathBuf],
     plugins: bool,
+    release: Option<krusty::kotlin_version::KotlinVersion>,
     module_name: &str,
     diags: &mut krusty::diag::DiagSink,
 ) -> Option<(krusty::frontend::StreamingSourceSetAnalysis, Vec<String>)> {
@@ -226,6 +230,7 @@ fn analyze_natively(
         sources,
         libraries,
         plugins,
+        release,
         module_name,
         diags,
     ))
@@ -236,8 +241,9 @@ fn analyze_natively(
 pub fn native_objects(
     sources: &[(&str, &str)],
     target: krusty_native::NativeTarget,
+    release: Option<krusty::kotlin_version::KotlinVersion>,
 ) -> Result<Vec<Vec<u8>>, common::native_backend::NativeBox> {
-    common::native_backend::compile_native_sources(sources, target)
+    common::native_backend::compile_native_sources(sources, target, release)
         .map(|compilation| compilation.into_parts().0)
 }
 
@@ -249,7 +255,7 @@ pub fn native_analysis_with_plugins(
     module_name: &str,
     diags: &mut krusty::diag::DiagSink,
 ) -> Option<(krusty::frontend::StreamingSourceSetAnalysis, Vec<String>)> {
-    analyze_natively(sources, libraries, true, module_name, diags)
+    analyze_natively(sources, libraries, true, None, module_name, diags)
 }
 
 /// A positive front-end coverage test upgraded to true e2e: the source must be checker-clean, the

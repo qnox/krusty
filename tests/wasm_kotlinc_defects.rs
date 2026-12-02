@@ -4,6 +4,7 @@
 //! `ArrayListAddAllGrowsBeforeReadingItsArgument` (the standard library's `ArrayList.addAll` grows
 //! the list before it reads the argument), `ArrayLiteralReadsSpreadsWhenFilled`,
 //! `StringCompareToAnswersOnlyTheSign` (`wasm-js` only),
+//! `InvokeCallTakesFirstOfAmbiguousExtensionProperties`,
 //! `StringBuilderReversedRangeIsIllegalArgument`, `SuspendFunctionCastChecksSuspendInterface`,
 //! `NullCastToNonNullTypeIsClassCast`, `NullCastToNonNullTypeParameterIsUnchecked`, `NullReceiverIsNotChecked` (a call on a `null` receiver
 //! traps), classes initializing after their constructor arguments,
@@ -42,6 +43,13 @@ struct WasmDefect {
 const BOTH: &[WasmTarget] = &[WasmTarget::Js, WasmTarget::Wasi];
 
 const DEFECTS: &[WasmDefect] = &[
+    WasmDefect {
+        stem: "wasmInvokeCallOnEqualExtensionProperties",
+        source: include_str!("box_regressions/invokeCallOnEqualExtensionProperties.kt"),
+        observed: Observed::Answer("OK"),
+        targets: BOTH,
+        arguments: &[],
+    },
     WasmDefect {
         stem: "wasmListAddAllOfItsRange",
         source: include_str!("kotlinc_defects/listAddAllOfItsRange.kt"),

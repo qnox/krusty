@@ -346,14 +346,8 @@ impl ProductionSignatureSemantics<'_> {
         } else {
             expected.ret
         };
-        let TyKind::Fun(contextual) = Ty::fun_with_shape(
-            parameters.clone(),
-            result,
-            expected.context_count,
-            expected.has_receiver,
-            expected.suspend,
-        )
-        .kind() else {
+        let TyKind::Fun(contextual) = expected.with_components(parameters.clone(), result).kind()
+        else {
             unreachable!("a contextual callable-reference shape is a function type")
         };
         if !super::callable_reference_selection::is_compatible(
@@ -366,15 +360,9 @@ impl ProductionSignatureSemantics<'_> {
         ) {
             return Err(Self::failure());
         };
-        crate::fir::ResolvedTy::new(Ty::fun_with_shape(
-            parameters,
-            result,
-            expected.context_count,
-            expected.has_receiver,
-            expected.suspend,
-        ))
-        .map(Some)
-        .map_err(|_| Self::failure())
+        crate::fir::ResolvedTy::new(expected.with_components(parameters, result))
+            .map(Some)
+            .map_err(|_| Self::failure())
     }
 
     fn declaration_extension_receiver(&self, declaration: crate::fir::DeclarationId) -> Option<Ty> {
@@ -4650,27 +4638,18 @@ pub(crate) fn finalized_streamed_signature_index(
     // stable callable/property identities published above. Close it only now; lowering will consume
     // the finished plan without reopening this symbol source.
     for (declaration, source_file, classifier, delegations) in deferred_interface_delegations {
-        let delegations = delegations
-            .into_iter()
-            .map(|(interface, delegate_source)| {
-                super::interface_delegation::resolve_interface_delegation(
-                    table,
-                    &index,
-                    source_file,
-                    classifier,
-                    interface,
-                    delegate_source,
-                )
-            })
-            .collect::<Option<Vec<_>>>();
-        let Some(delegations) = delegations else {
+        if let Err(reason) = super::interface_delegation::publish_forwarding_surface(
+            table,
+            &mut index,
+            (declaration, source_file, classifier),
+            delegations,
+        ) {
             crate::trace_compiler!(
                 "fir",
-                "signature finalization declined {declaration:?}: interface-delegation closure did not resolve",
+                "signature finalization declined {declaration:?}: {reason}",
             );
             stop_with_failure!(declaration);
-        };
-        index.publish_interface_delegations(declaration, delegations);
+        }
     }
     emit_publication_diagnostics!();
     let resolved_contracts = match resolved_contracts {

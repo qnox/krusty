@@ -2049,9 +2049,11 @@ pub(super) fn define_class_functions(
             body.code
                 .global_set(singleton.global)
                 .global_get(singleton.global)
-                .call(constructor)
-                .end()
-                .global_get(singleton.global);
+                .call(constructor);
+            if let Some(owner) = owner {
+                body.initialize_statics_after_companion_of(owner)?;
+            }
+            body.code.end().global_get(singleton.global);
             let (code, locals) = body.finish();
             let ty = module.func_type(Vec::new(), vec![REFERENCE]);
             module.define(singleton.getter, Function { ty, locals, code });
