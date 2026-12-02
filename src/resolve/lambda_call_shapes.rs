@@ -907,8 +907,11 @@ impl Checker<'_> {
                 if !written_lambda || parameter.non_null().is_fun() {
                     return parameter;
                 }
-                self.functional_parameter_shape(parameter)
-                    .unwrap_or(parameter)
+                crate::symbol_resolver::lambda_shape(
+                    &self.fed_source(),
+                    self.declared_function_semantic_type(parameter),
+                )
+                .map_or(parameter, |shape| shape.function_type())
             })
             .collect::<Vec<_>>();
         let mut binds = crate::symbol_resolver::seeded_gsig_binds(&semantic, type_args);
