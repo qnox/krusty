@@ -426,7 +426,13 @@ impl Checker<'_> {
             crate::symbol_resolver::ty_subst_keep_unbound(target, &alias_bindings)
         };
         let result = match expected_function {
-            Some(expected) if expected.ret.kotlin_class_internal() == Some(internal) => {
+            // An expected result that still mentions an unbound type variable of the enclosing
+            // call (`Box<T1>`) fixes nothing the reference's own parameters have not already
+            // decided; the inferred arguments (`Box<Int>` from an `Int` parameter) win.
+            Some(expected)
+                if expected.ret.kotlin_class_internal() == Some(internal)
+                    && !(expected.ret.mentions_ty_param() && !inferred_result.mentions_ty_param()) =>
+            {
                 expected.ret
             }
             Some(expected) if expected.ret == Ty::Unit => Ty::Unit,
