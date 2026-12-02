@@ -129,8 +129,12 @@ impl super::JvmLibraries {
     /// Java synthetic-property pairing is declaration-shape matching, not call overload selection.
     /// The setter takes one value parameter whose type equals the getter's, and a platform type
     /// `T!` equals both `T` and `T?`: a `@NotNull` setter parameter still pairs with an unannotated
-    /// getter. The method's return type is not part of the shape: a fluent or otherwise non-void
-    /// Java setter is still a `var`, and the assignment discards the result.
+    /// getter. A use-site `out` projection equals an invariant argument when that parameter is
+    /// declared `out` on the read-only face, so `List<String>` pairs with `List<? extends String>`
+    /// and `Map.Entry<? extends String, String>` pairs with `Map.Entry<String, String>`. A `? super`
+    /// wildcard, a star, a wider bound, and an invariant parameter do not. The method's return type
+    /// is not part of the shape: a fluent or otherwise non-void Java setter is still a `var`, and
+    /// the assignment discards the result.
     pub(super) fn pairs_java_setter(&self, getter: Ty, parameters: &[Ty]) -> bool {
         let [parameter] = *parameters else {
             return false;
@@ -171,13 +175,75 @@ impl super::JvmLibraries {
             _ => {}
         }
         let (left_arguments, right_arguments) = (left.type_args(), right.type_args());
-        self.library_value_form(left) == self.library_value_form(right)
-            && left_arguments.len() == right_arguments.len()
-            && left_arguments
-                .iter()
-                .zip(right_arguments)
-                .all(|(left, right)| self.flexibly_equal(*left, *right))
+        if self.library_value_form(left) != self.library_value_form(right)
+            || left_arguments.len() != right_arguments.len()
+        {
+            return false;
+        }
+        if left_arguments.is_empty() {
+            return true;
+        }
+        // The published face of a Java collection is the mutable one, whose parameters are
+        // invariant. Pairing reads the read-only face: `List`'s element and `Map`'s value are
+        // `out` there, which is what makes `? extends` the same property type as the invariant
+        // argument. `MutableList`'s own variance would leave every such setter unpaired.
+        let variances = self.read_only_parameter_variances(left);
+        left_arguments
+            .iter()
+            .zip(right_arguments)
+            .enumerate()
+            .all(|(index, (left, right))| {
+                let variance = variances
+                    .get(index)
+                    .copied()
+                    .unwrap_or(crate::types::TypeVariance::Invariant);
+                self.pairing_argument_equal(variance, *left, *right)
+            })
     }
+
+    /// Declaration-site variance of the read-only face of `ty`. A flexible Java collection is
+    /// stored as its mutable classifier; `platform_flexible_upper_bound` is that collection's
+    /// read-only classifier, and every other type is unchanged.
+    fn read_only_parameter_variances(&self, ty: Ty) -> Vec<crate::types::TypeVariance> {
+        let face = crate::jvm::jvm_class_map::platform_flexible_upper_bound(ty);
+        let Some(internal) = face.obj_internal() else {
+            return Vec::new();
+        };
+        self.classifier_record(internal)
+            .map(|classifier| classifier.type_param_variances().clone())
+            .unwrap_or_default()
+    }
+
+    /// An `out` argument equals an invariant argument of the same bound when the parameter is
+    /// declared `out`. Both sides being projections stays ordinary equality, so `? extends String`
+    /// does not pair with `? extends CharSequence`, and `? super` / `*` never collapse to an
+    /// invariant argument.
+    fn pairing_argument_equal(
+        &self,
+        variance: crate::types::TypeVariance,
+        left: Ty,
+        right: Ty,
+    ) -> bool {
+        if variance == crate::types::TypeVariance::Out {
+            if let TyKind::OutProjection(inner) = left.kind() {
+                if !is_use_site_projection(right) {
+                    return self.flexibly_equal(inner, right);
+                }
+            } else if let TyKind::OutProjection(inner) = right.kind() {
+                if !is_use_site_projection(left) {
+                    return self.flexibly_equal(left, inner);
+                }
+            }
+        }
+        self.flexibly_equal(left, right)
+    }
+}
+
+fn is_use_site_projection(ty: Ty) -> bool {
+    matches!(
+        ty.kind(),
+        TyKind::InProjection(_) | TyKind::OutProjection(_) | TyKind::StarProjection(_)
+    )
 }
 
 /// The accessor methods of one declaration scope, indexed by the synthetic property each declares.
