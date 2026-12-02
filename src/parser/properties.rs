@@ -231,7 +231,7 @@ impl Parser<'_> {
                 } else if had_parens {
                     // `get()` with parens but no body is invalid (a bare `get` — no parens — is the
                     // default accessor).
-                    self.diags.error(
+                    self.diags.syntax_error(
                         self.tok().span,
                         "expected '=' or '{' for a property getter".to_string(),
                     );

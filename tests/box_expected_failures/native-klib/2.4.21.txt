@@ -376,7 +376,6 @@ properties/genericPropertyMultiModule.kt
 properties/kt2786.kt
 ranges/contains/inComparableRange.kt
 ranges/contains/inCustomObjectRange.kt
-ranges/contains/inRangeWithCustomContains.kt
 ranges/forInCharSequenceWithCustomIterator.kt
 ranges/kt47492.kt
 reflection/classLiterals/annotationClassLiteral.kt
