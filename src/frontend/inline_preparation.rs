@@ -78,6 +78,50 @@ impl crate::fir::CheckedBodySink for DefaultArgumentSink<'_> {
     }
 }
 
+/// Why Pass 1 could not check or retain a signature default. Every such failure reaches the
+/// diagnostic sink: a declined default would otherwise leave the compilation failing with no
+/// source diagnostic.
+struct DefaultPreparationFailure {
+    declaration: Option<crate::fir::DeclarationId>,
+    reason: String,
+}
+
+impl DefaultPreparationFailure {
+    fn at_declaration(declaration: crate::fir::DeclarationId, reason: impl Into<String>) -> Self {
+        Self {
+            declaration: Some(declaration),
+            reason: reason.into(),
+        }
+    }
+
+    fn in_source(reason: impl Into<String>) -> Self {
+        Self {
+            declaration: None,
+            reason: reason.into(),
+        }
+    }
+
+    /// Report at the failing declaration when it has a source range, otherwise at the start of
+    /// the source file being checked.
+    fn report(
+        self,
+        headers: &crate::fir::StreamedHeaderModule,
+        raw_source: usize,
+        diags: &mut crate::diag::DiagSink,
+    ) {
+        let location = self
+            .declaration
+            .and_then(|declaration| headers.stub(declaration))
+            .map(|stub| (stub.source.raw(), stub.range));
+        let (file, span) = location.unwrap_or((raw_source as u32, crate::diag::Span::new(0, 0)));
+        diags.record_unexplained_failure(
+            file,
+            span,
+            format!("a signature default could not be checked: {}", self.reason),
+        );
+    }
+}
+
 struct DefaultCheckSelection {
     roots: Vec<crate::fx_hash::HashSet<crate::fir::DeclarationId>>,
     bodies: Vec<crate::fx_hash::HashSet<crate::fir::DeclarationId>>,
@@ -88,7 +132,7 @@ fn default_check_selection(
     index: &crate::fir::ResolvedModuleIndex,
     headers: &crate::fir::StreamedHeaderModule,
     source_count: usize,
-) -> Option<DefaultCheckSelection> {
+) -> Result<DefaultCheckSelection, DefaultPreparationFailure> {
     let mut roots = vec![crate::fx_hash::HashSet::default(); source_count];
     let mut bodies = vec![crate::fx_hash::HashSet::default(); source_count];
     for work in providers {
@@ -98,7 +142,10 @@ fn default_check_selection(
                 "Pass 1 default provider has no finalized anchor: {:?}",
                 work.provider,
             );
-            return None;
+            return Err(DefaultPreparationFailure::at_declaration(
+                work.provider,
+                "the declaration that owns a default argument has no finalized anchor",
+            ));
         };
         let root_id = headers.lexical_root_for_default(index, work.provider);
         let Some(root) = index.declaration_anchor(root_id) else {
@@ -107,21 +154,37 @@ fn default_check_selection(
                 "Pass 1 default lexical root has no finalized anchor provider={:?} root={root_id:?}",
                 work.provider,
             );
-            return None;
+            return Err(DefaultPreparationFailure::at_declaration(
+                work.provider,
+                "the lexical root of a default argument has no finalized anchor",
+            ));
         };
         if root.source != provider.source {
-            return None;
+            return Err(DefaultPreparationFailure::at_declaration(
+                work.provider,
+                "a default argument and its lexical root are declared in different source files",
+            ));
         }
-        let selected_bodies = bodies.get_mut(provider.source.raw() as usize)?;
+        let Some(selected_bodies) = bodies.get_mut(provider.source.raw() as usize) else {
+            return Err(DefaultPreparationFailure::at_declaration(
+                work.provider,
+                "a default argument's source file is outside the compilation",
+            ));
+        };
         // The provider selects the live syntax; the target selects the surviving semantic
         // declaration after expect/actual actualization. `bind_defaults` aliases both identities
         // to that one parser declaration for this bounded check.
         selected_bodies.insert(work.provider);
         selected_bodies.insert(work.target);
-        let selected_roots = roots.get_mut(root.source.raw() as usize)?;
+        let Some(selected_roots) = roots.get_mut(root.source.raw() as usize) else {
+            return Err(DefaultPreparationFailure::at_declaration(
+                work.provider,
+                "a default argument's lexical root is outside the compilation",
+            ));
+        };
         selected_roots.insert(root_id);
     }
-    Some(DefaultCheckSelection { roots, bodies })
+    Ok(DefaultCheckSelection { roots, bodies })
 }
 
 /// Check every signature-owned default immediately after signature finalization, while the
@@ -174,7 +237,13 @@ pub(super) fn defaults(
             ))
     });
     providers.dedup();
-    let selection = default_check_selection(&providers, index, headers, files.len())?;
+    let selection = match default_check_selection(&providers, index, headers, files.len()) {
+        Ok(selection) => selection,
+        Err(failure) => {
+            failure.report(headers, 0, diags);
+            return None;
+        }
+    };
     let mut store = crate::fir::DefaultArgumentStore::default();
     let mut sessions = (0..files.len())
         .map(|_| crate::fir::BodyCheckSession::default())
@@ -188,10 +257,14 @@ pub(super) fn defaults(
                 "fir",
                 "Pass 1 signature-default source {raw_source} is not checkable",
             );
+            DefaultPreparationFailure::in_source(format!(
+                "source {raw_source} has selected defaults but is not checkable in Pass 1"
+            ))
+            .report(headers, raw_source, diags);
             return None;
         }
         diags.set_file(raw_source as u32);
-        if !check_default_source(
+        if let Err(failure) = check_default_source(
             DefaultSourceInput {
                 file: &files[raw_source],
                 local_context: &local_contexts[raw_source],
@@ -208,6 +281,7 @@ pub(super) fn defaults(
                 diags,
             },
         ) {
+            failure.report(headers, raw_source, diags);
             return None;
         }
     }
@@ -235,7 +309,10 @@ struct DefaultSourceState<'a> {
     diags: &'a mut crate::diag::DiagSink,
 }
 
-fn check_default_source(input: DefaultSourceInput<'_>, state: DefaultSourceState<'_>) -> bool {
+fn check_default_source(
+    input: DefaultSourceInput<'_>,
+    state: DefaultSourceState<'_>,
+) -> Result<(), DefaultPreparationFailure> {
     let DefaultSourceInput {
         file,
         local_context,
@@ -290,7 +367,9 @@ fn check_default_source(input: DefaultSourceInput<'_>, state: DefaultSourceState
                 "fir",
                 "Pass 1 signature-default source binding failed source={source:?}: {error:?}",
             );
-            return false;
+            return Err(DefaultPreparationFailure::in_source(format!(
+                "its declarations could not be bound to the source: {error:?}"
+            )));
         }
     };
     let mut diagnostic_ranges = Vec::new();
@@ -350,13 +429,9 @@ fn check_default_source(input: DefaultSourceInput<'_>, state: DefaultSourceState
         )
     });
     if let Err(identity) = store.record_builtin_implementations(&info.builtin_implementations) {
-        diags.error(
-            crate::diag::Span::new(0, 0),
-            format!(
-                "internal error: inconsistent builtin implementation facts for external member {identity:?}"
-            ),
-        );
-        return false;
+        return Err(DefaultPreparationFailure::in_source(format!(
+            "inconsistent builtin implementation facts for external member {identity:?}"
+        )));
     }
     let provider_declarations = items.iter().map(|item| item.provider).collect::<Vec<_>>();
     if let Err(declarations) = crate::resolve::publish_checked_default_local_signatures(
@@ -372,7 +447,10 @@ fn check_default_source(input: DefaultSourceInput<'_>, state: DefaultSourceState
             "fir",
             "Pass 1 signature-default local publication failed: {declarations:?}",
         );
-        return false;
+        return Err(DefaultPreparationFailure {
+            declaration: declarations.first().copied(),
+            reason: format!("its local declarations could not be published: {declarations:?}"),
+        });
     }
     for item in items {
         let mut sink = DefaultArgumentSink {
@@ -403,7 +481,10 @@ fn check_default_source(input: DefaultSourceInput<'_>, state: DefaultSourceState
                 index.signature(item.target).is_some(),
                 index.callable_for_declaration(item.target).is_some(),
             );
-            return false;
+            return Err(DefaultPreparationFailure::at_declaration(
+                item.provider,
+                format!("its checked FIR could not be built: {error:?}"),
+            ));
         }
         if sink.missing_owner {
             crate::trace_compiler!(
@@ -411,10 +492,13 @@ fn check_default_source(input: DefaultSourceInput<'_>, state: DefaultSourceState
                 "Pass 1 signature-default target has no surviving callable: {:?}",
                 item.target,
             );
-            return false;
+            return Err(DefaultPreparationFailure::at_declaration(
+                item.target,
+                "the target has no surviving callable",
+            ));
         }
     }
-    true
+    Ok(())
 }
 
 pub(super) fn from_checked_analysis(

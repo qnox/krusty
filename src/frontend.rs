@@ -1871,6 +1871,21 @@ where
             "Pass 1 signature finalization failed for declarations {:?}",
             streamed_index.failures,
         );
+        // Each failed declaration is named when no source error explains the failure, so a
+        // refusal that recorded no finding is still located.
+        for declaration in &streamed_index.failures {
+            if let Some(stub) = pass1_headers.stub(*declaration) {
+                diags.record_unexplained_failure(
+                    stub.source.raw(),
+                    stub.range,
+                    format!(
+                        "the signature of this {:?} declaration could not be determined and no \
+                         finding explains it",
+                        stub.kind
+                    ),
+                );
+            }
+        }
         // Keep only successfully finalized declarations for diagnostic recovery. Failed
         // signatures are absent—not represented by `Pending` or `Error`—and the complete lazy
         // graph/header syntax is consumed here before the second source pass begins.
