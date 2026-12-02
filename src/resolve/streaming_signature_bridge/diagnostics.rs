@@ -315,17 +315,16 @@ impl ProductionSignatureSemantics<'_> {
         receiver: Ty,
         spelling: &str,
     ) -> crate::fir::DiagnosticId {
-        let hidden_deprecated = match self.with_resolver(scope, |resolver| {
-            Some(resolver.receiver_has_hidden_deprecated_member(receiver, spelling))
+        let report = match self.with_resolver(scope, |resolver| {
+            Some(
+                crate::resolve::diagnostic_selection::missing_member_message(
+                    resolver, receiver, spelling,
+                ),
+            )
         }) {
-            Ok(hidden) => hidden,
+            Ok(report) => report,
             Err(diagnostic) => return diagnostic,
         };
-        let report = crate::resolve::diagnostic_selection::unresolved_member_message(
-            spelling,
-            receiver,
-            hidden_deprecated,
-        );
         self.record_source_diagnostic(scope.owner, origin, report)
     }
 }

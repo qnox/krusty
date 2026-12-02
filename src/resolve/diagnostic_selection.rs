@@ -6,6 +6,35 @@
 use super::*;
 use crate::types::TyKind;
 
+/// `FUNCTION_EXPECTED` when `name` is a zero-argument member function used as a value.
+/// A property of the same name is selected before this probe.
+pub(crate) fn function_expected_message(
+    resolver: &crate::symbol_resolver::SymbolResolver<'_>,
+    receiver: Ty,
+    name: &str,
+) -> Option<crate::diag::NamedMessage> {
+    resolver
+        .has_zero_argument_member_function(receiver, name)
+        .then(|| crate::diagnostic_wording::function_invocation_expected(name))
+}
+
+/// The missing-member diagnostic for a signature lookup: a zero-argument function used as a
+/// value asks for the call, and every other miss is the ordinary unresolved reference.
+pub(crate) fn missing_member_message(
+    resolver: &crate::symbol_resolver::SymbolResolver<'_>,
+    receiver: Ty,
+    name: &str,
+) -> crate::diag::NamedMessage {
+    if let Some(message) = function_expected_message(resolver, receiver, name) {
+        return message;
+    }
+    unresolved_member_message(
+        name,
+        receiver,
+        resolver.receiver_has_hidden_deprecated_member(receiver, name),
+    )
+}
+
 /// `UNRESOLVED_REFERENCE` for a member looked up on an explicit receiver. A smart cast names the
 /// narrowed type, a safe call the non-null one, a platform type its Kotlin spelling, and the null
 /// literal `Nothing?`. Type parameters and failed types have no reportable receiver type.
@@ -78,6 +107,9 @@ impl Checker<'_> {
         name: &str,
         receiver_ty: Ty,
     ) -> crate::diag::NamedMessage {
+        if let Some(message) = function_expected_message(&self.resolver(), receiver_ty, name) {
+            return message;
+        }
         let hidden_deprecated = self
             .resolver()
             .receiver_has_hidden_deprecated_property_accessor(

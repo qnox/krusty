@@ -213,6 +213,7 @@ pub(crate) fn declared_function(
         inherited_by_delegation: false,
         signature_polymorphic: false,
         return_value_status: Some(function.return_value_status),
+        realizes_kotlin_property: false,
     };
     normalized
 }
