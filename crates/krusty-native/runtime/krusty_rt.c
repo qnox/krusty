@@ -1127,6 +1127,21 @@ KRef kt_string_from_char_array(KRef chars, kt_int start, kt_int size) {
     return kt_string_of((KRef)text, out, written);
 }
 
+KRef kt_string_to_char_array(KRef text, KRef destination, kt_int destination_offset, kt_int start,
+                             kt_int size) {
+    kt_char *out = (kt_char *)((KArray *)kt_array_storage(destination) + 1) + destination_offset;
+    KUnits units = kt_units_of(text);
+    kt_char unit = 0;
+    for (kt_int skipped = 0; skipped < start; skipped++) {
+        (void)kt_units_next(&units, &unit);
+    }
+    for (kt_int at = 0; at < size; at++) {
+        (void)kt_units_next(&units, &unit);
+        out[at] = unit;
+    }
+    return destination;
+}
+
 /* Render any value as bytes. `*storage` receives the heap object that owns the bytes (NULL when
    they are in static storage); a caller that allocates before it has finished with the bytes
    must keep it in a local, so the collector sees a root. */
