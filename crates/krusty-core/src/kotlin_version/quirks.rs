@@ -262,6 +262,18 @@ quirks! {
         kind: Output,
         platforms: [],
     }
+    /// A class's static state initializes with its `companion object` first: the companion is
+    /// constructed, then every `companion { }` block property of the class is stored, then the
+    /// companion's initializer body runs. From 2.5 kotlinc initializes in program order: the block
+    /// properties written before the `companion object`, the companion, then the ones after it.
+    /// kotlinc-native has it too; kotlinc-wasm initializes in program order in every release. A
+    /// defect: the program's side effects run in another order than it is written in.
+    ClassStaticsInitializeBeforeCompanionBody {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Defect,
+        platforms: [Jvm, Native],
+    }
     /// A not-null operator (`!!`, the left of `?:`, the receiver of `?.`) applied to a nullable
     /// intersection fixed below an upper type (`pick(a, b)!!` with `S : Base`) narrows it to a new
     /// intersection that publishes `Any`. From 2.5 kotlinc keeps the upper type, so the result still
@@ -400,14 +412,15 @@ quirks! {
         kind: PlatformBehavior,
         platforms: [WasmJs, WasmWasi],
     }
-    /// Kotlin/Wasm before 2.5 initializes a file when a lambda declared in it runs, as well as on
-    /// the first access to one of its top-level properties or functions (KT-91167): a program that
-    /// only constructs the file's classes and calls a lambda of one of them runs the file's
-    /// top-level initializers at that call. Kotlin 2.5 and the JVM and Native initialize a file only
-    /// on top-level access. A backend quirk, which only the Wasm backend tests.
+    /// Kotlin/Wasm initializes a file when a lambda declared in it runs, as well as on the first
+    /// access to one of its top-level properties or functions: a program that only constructs the
+    /// file's classes and calls a lambda of one of them runs the file's top-level initializers at
+    /// that call. KT-91167 tracks the suspend-lambda case, fixed in 2.5.0-RC; an ordinary lambda
+    /// still does it in 2.5.0-RC2. The JVM and Native initialize a file only on top-level access.
+    /// A backend quirk, which only the Wasm backend tests.
     WasmLambdaRunInitializesItsFile {
         since: None,
-        fixed_in: Some(KotlinVersion::V2_5_0),
+        fixed_in: None,
         kind: Defect,
         platforms: [WasmJs, WasmWasi],
     }
@@ -531,6 +544,17 @@ quirks! {
         fixed_in: None,
         kind: PlatformBehavior,
         platforms: [Native],
+    }
+    /// A call `name { ... }` or `receiver.name { ... }` whose callee is a property reached through
+    /// the invoke convention does not report two equally specific extension properties of that
+    /// name as ambiguous: it binds the first of them in import order and takes the lambda's
+    /// parameter types from it. Reading the property alone, or calling `name.invoke { ... }`,
+    /// reports the ambiguity. No KT issue tracks it yet.
+    InvokeCallTakesFirstOfAmbiguousExtensionProperties {
+        since: None,
+        fixed_in: None,
+        kind: Defect,
+        platforms: [Jvm, Native, WasmJs, WasmWasi],
     }
 }
 
@@ -678,6 +702,16 @@ mod tests {
             "no supported release has {stale:?} anymore: delete the quirk and the branches that \
              test it"
         );
+    }
+
+    #[test]
+    fn an_ordinary_lambdas_run_initializes_its_file_on_wasm_through_2_5_0_rc2() {
+        for release in [KotlinVersion::V2_4_21, KotlinVersion::V2_5_0_RC2] {
+            assert!(
+                Quirks::of_release(release).has(Quirk::WasmLambdaRunInitializesItsFile),
+                "{release}"
+            );
+        }
     }
 
     #[test]

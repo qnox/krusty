@@ -235,7 +235,9 @@ pub use sam_target::{
     IrSamMethod, IrSamMethodFrame, IrSamPlacement, IrSamTarget, IrSamTypeParameter,
 };
 pub use site_class_names::{IrSiteClassContainer, IrSiteClassName};
-pub use static_properties::{IrStatic, IrStaticAccessor, IrStaticAccessors};
+pub use static_properties::{
+    IrStatic, IrStaticAccessor, IrStaticAccessors, IrStaticPhase, IrStaticPhases,
+};
 pub use type_check_role::TypeCheckRole;
 pub use type_reflection::IrGenericTopLevelProperty;
 use type_reflection::TypeReflectionFacts;
