@@ -256,11 +256,12 @@ quirks! {
     /// constructed, then every `companion { }` block property of the class is stored, then the
     /// companion's initializer body runs. From 2.5 kotlinc initializes in program order: the block
     /// properties written before the `companion object`, the companion, then the ones after it.
-    /// kotlinc-native has it too; kotlinc-wasm initializes in program order in every release.
+    /// kotlinc-native has it too; kotlinc-wasm initializes in program order in every release. A
+    /// defect: the program's side effects run in another order than it is written in.
     ClassStaticsInitializeBeforeCompanionBody {
         since: None,
         fixed_in: Some(KotlinVersion::V2_5_0),
-        kind: Output,
+        kind: Defect,
         platforms: [Jvm, Native],
     }
     /// A not-null operator (`!!`, the left of `?:`, the receiver of `?.`) applied to a nullable

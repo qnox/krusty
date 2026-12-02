@@ -124,6 +124,18 @@ fun box(): String {
 }
 "#;
 
+/// A class's `companion { … }` block properties and its `companion object` initialize in program
+/// order from 2.5; before, every block property is stored before the companion's initializer body.
+const CLASS_STATICS_AROUND_COMPANION: &str = "// LANGUAGE: +CompanionBlocksAndExtensions\n\
+    var log = \"\"\n\
+    fun l(s: String): String { log += s; return s }\n\
+    class A {\n\
+    \x20   companion { val b1 = l(\"b1\") }\n\
+    \x20   companion object { val o1 = l(\"o1\") }\n\
+    \x20   companion { val b2 = l(\"b2\") }\n\
+    }\n\
+    fun box(): String { A.b1; return log }\n";
+
 /// `NativeClassInitializesAlone` and `WasmClassInitializesInItsConstructor`: a subclass is
 /// constructed from an argument; `box()` reports the order its superclass's statics, its own and
 /// the argument ran in.
@@ -320,6 +332,15 @@ fn defect(quirk: Quirk) -> Option<Defect> {
                 through: Quirk::NullTypeParameterFunctionValueIsDereferenced,
             }),
         }),
+        Quirk::ClassStaticsInitializeBeforeCompanionBody => Some(Defect {
+            fixed_on: &[KotlincPlatform::WasmJs, KotlincPlatform::WasmWasi],
+            source: CLASS_STATICS_AROUND_COMPANION,
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Answer("b1b2o1".to_string()),
+            fixed: Outcome::Answer("b1o1b2".to_string()),
+            wasm: None,
+        }),
         Quirk::NativeClassInitializesAlone => Some(Defect {
             fixed_on: &[KotlincPlatform::Jvm],
             source: CLASS_INITIALIZATION_ORDER,
@@ -468,8 +489,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             fixed: Outcome::Answer("equal".to_string()),
             wasm: None,
         }),
-        Quirk::ClassStaticsInitializeBeforeCompanionBody
-        | Quirk::ParcelizeCreatorIsLastDeclaration
+        Quirk::ParcelizeCreatorIsLastDeclaration
         | Quirk::CompanionFieldLeadsFieldTable
         | Quirk::NotNullOperatorDropsIntersectionApproximation
         | Quirk::TailrecDotlessCallReportedAtOperator
