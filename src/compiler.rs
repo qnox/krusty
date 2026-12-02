@@ -266,6 +266,11 @@ fn emit_analyzed_into<B: Backend>(
         let features = reparse_sources.features().for_source(source.text());
         ir.recursive_type_of = features.has("JvmSupportRecursiveTypeOf");
         ir.wraps_tail_call_continuations = features.has("WrapContinuationForTailCallFunctions");
+        // `CompanionBlocks` is a feature of its own only from the release that split it from
+        // `CompanionBlocksAndExtensions`; kotlinc-native's order follows the feature, not the
+        // combined one an older release has.
+        ir.companion_blocks_enabled =
+            features.table().get("CompanionBlocks").is_some() && features.has("CompanionBlocks");
         ir.reference = features.reference();
         ir.record_floating_point_text(target);
         ir.source_debug =
