@@ -4,7 +4,9 @@
 //! kotlinc's `RangeContainsLowering` orders two unsigned values through the inline
 //! `UInt.compareTo`/`ULong.compareTo`, whose body is the stdlib's `uintCompare`/`ulongCompare`.
 //! Over a range the `Comparable` `rangeTo` builds it calls `Comparable.compareTo` instead
-//! (`ComparableRangeInfo`). The realization runs after checking and cannot select a dependency
+//! (`ComparableRangeInfo`). Membership in an `indices` range reads the receiver's size as kotlinc's
+//! `IndicesHandler` does: an array's own size, a `Collection`'s `size` or a `CharSequence`'s
+//! `length`. The realization runs after checking and cannot select a dependency
 //! declaration, so the handoff selects them through the compilation's symbol source and records
 //! their identities here.
 
@@ -20,6 +22,21 @@ pub struct IrRangeRuntime {
     pub ulong_compare: Option<IrRuntimeFunction>,
     /// The member `kotlin.Comparable.compareTo(other: T): Int`.
     pub comparable_compare_to: Option<IrRuntimeFunction>,
+    /// The member `kotlin.collections.Collection.size: Int`.
+    pub collection_size: Option<IrRuntimeProperty>,
+    /// The member `kotlin.CharSequence.length: Int`.
+    pub char_sequence_length: Option<IrRuntimeProperty>,
+    /// The member `size: Int` of each unsigned array class, a value class whose size is its own
+    /// member rather than an array's intrinsic one.
+    pub unsigned_array_sizes: Vec<(crate::types::TypeName, IrRuntimeProperty)>,
+}
+
+/// A member property range realization reads on its own, as resolution selected it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct IrRuntimeProperty {
+    pub property: crate::fir::ExternalPropertyId,
+    /// The property's declared type.
+    pub ty: Ty,
 }
 
 impl IrRangeRuntime {
@@ -30,5 +47,13 @@ impl IrRangeRuntime {
             Ty::ULong => self.ulong_compare.as_ref(),
             _ => None,
         }
+    }
+
+    /// The selected `size` of the unsigned array class `class`.
+    pub fn unsigned_array_size(&self, class: crate::types::TypeName) -> Option<IrRuntimeProperty> {
+        self.unsigned_array_sizes
+            .iter()
+            .find(|(declaring, _)| *declaring == class)
+            .map(|(_, size)| *size)
     }
 }

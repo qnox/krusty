@@ -42,7 +42,6 @@ impl FirExprKind {
             | FirExprKind::NullablePrimitiveComparison { .. }
             | FirExprKind::NullableNumericComparison { .. }
             | FirExprKind::Range { .. }
-            | FirExprKind::IndicesContainment { .. }
             | FirExprKind::SafeCall { .. }
             | FirExprKind::Elvis { .. }
             | FirExprKind::Throw(_)

@@ -415,7 +415,18 @@ impl Emitter<'_> {
             self.emit(body, code);
             self.discarding_diverges(body)
         } else {
+            let saved = self.operand_lines.synthesized_branch_unit;
+            if let IrExpr::Block {
+                stmts,
+                value: Some(value),
+            } = self.ir.expr(body)
+            {
+                if !stmts.is_empty() && matches!(self.ir.expr(*value), IrExpr::UnitInstance) {
+                    self.operand_lines.synthesized_branch_unit = Some(*value);
+                }
+            }
             self.emit_value(body, code);
+            self.operand_lines.synthesized_branch_unit = saved;
             self.adapt_physical_operand_for(body, self.value_ty(body), result_ty, code);
             self.cast_reified_branch(body, result_ty, code);
             self.diverges(body)

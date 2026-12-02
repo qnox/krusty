@@ -10,7 +10,7 @@ use krusty_plugin_host::{
 use sha2::{Digest, Sha256};
 
 mod support;
-use support::{kotlinc, runtime, start};
+use support::{kotlinc, runtime, runtime_running_java, start};
 
 /// The power-assert jar pinned for each Kotlin release the host tests run under: release, SHA-256
 /// and size. A pin names the exact bytes of one release's jar, so it is the one place a release is
@@ -123,6 +123,11 @@ fn power_assert_loads_with_its_options_and_registers_its_extensions() {
                     1
                 ),
             ],
+            fir_extensions: vec![(
+                "org.jetbrains.kotlin.fir.analysis.extensions.FirAdditionalCheckersExtension"
+                    .into(),
+                1
+            )],
         }]
     );
 }
@@ -421,6 +426,7 @@ fn fixture_plugin(registrar: &str, plugin_id: &str, irs: u32) -> LoadedPlugin {
         plugin_id: plugin_id.into(),
         supports_k2: true,
         extensions: ir_extensions(irs),
+        fir_extensions: vec![],
     }
 }
 
@@ -510,4 +516,74 @@ fn stopping_the_host_disposes_what_is_loaded() {
     host.load(&[jar], &[option]).unwrap();
     drop(host);
     assert_eq!(disposed(&marker), "second disposed\nfirst disposed\n");
+}
+
+/// Metro 1.4.5, the third-party plugin the host is built to run: release, SHA-256 and size.
+const METRO: (&str, &str, u64) = (
+    "1.4.5",
+    "e94246f0f3af1f7e8b34d4238f5c95187abf69cb940bf96d239d4a731ebb824e",
+    5_966_028,
+);
+
+/// The Java Metro's class files need: it is compiled for Java 21.
+const METRO_JAVA: u32 = 21;
+
+fn metro() -> String {
+    static JAR: OnceLock<String> = OnceLock::new();
+    JAR.get_or_init(|| {
+        let (_, env) = runtime_running_java(METRO_JAVA);
+        let pin = ArtifactPin {
+            group: "dev.zacsweers.metro".into(),
+            artifact: "compiler".into(),
+            version: METRO.0.into(),
+            sha256: METRO.1.into(),
+            size: METRO.2,
+        };
+        provision_artifact(
+            &pin,
+            "the plugin host test",
+            &env,
+            &Curl,
+            &mut std::io::stderr(),
+        )
+        .unwrap_or_else(|error| panic!("{error}"))
+        .to_string_lossy()
+        .into_owned()
+    })
+    .clone()
+}
+
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable and Metro"]
+fn metro_reports_the_fir_extensions_its_registrar_configures() {
+    let (runtime, env) = runtime_running_java(METRO_JAVA);
+    let mut host = start(&runtime, &env);
+    let plugins = host.load(&[metro()], &[]).unwrap();
+    assert_eq!(plugins.len(), 1);
+    assert_eq!(
+        plugins[0].fir_extensions,
+        [
+            (
+                "org.jetbrains.kotlin.fir.extensions.FirStatusTransformerExtension",
+                1
+            ),
+            (
+                "org.jetbrains.kotlin.fir.extensions.FirDeclarationGenerationExtension",
+                1
+            ),
+            (
+                "org.jetbrains.kotlin.fir.analysis.extensions.FirAdditionalCheckersExtension",
+                1
+            ),
+            (
+                "org.jetbrains.kotlin.fir.extensions.FirSupertypeGenerationExtension",
+                2
+            ),
+            (
+                "org.jetbrains.kotlin.fir.extensions.FirExtensionSessionComponent",
+                1
+            ),
+        ]
+        .map(|(extension, count)| (extension.to_string(), count))
+    );
 }

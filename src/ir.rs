@@ -90,7 +90,7 @@ mod coroutine_runtime;
 mod inline_copies;
 mod range_runtime;
 pub use coroutine_runtime::IrCoroutineRuntime;
-pub use range_runtime::IrRangeRuntime;
+pub use range_runtime::{IrRangeRuntime, IrRuntimeProperty};
 mod suspension_points;
 pub use suspension_points::{IrIntrinsicSuspensionPoint, IrValueClassSuspendResult};
 mod intrinsic;

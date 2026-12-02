@@ -116,6 +116,8 @@ pub struct BackendCallableFact {
     pub klib_body_parameter_defaults: Option<crate::libraries::ParamFlags>,
     /// Whether a source parameter declares a default value, as the provider's declaration says.
     pub declares_parameter_defaults: bool,
+    /// Per logical parameter, whether it declares a default value, as the provider's declaration says.
+    pub default_parameters: crate::libraries::ParamFlags,
     /// Per logical parameter, whether its declared type is a function type annotated `@Composable`.
     pub composable_parameters: crate::libraries::ParamFlags,
     /// Qualified identities of the annotations the provider recorded on this declaration. A
@@ -385,6 +387,7 @@ mod tests {
             klib_body_vararg_index: None,
             klib_body_parameter_defaults: None,
             declares_parameter_defaults: false,
+            default_parameters: Default::default(),
             composable_parameters: Default::default(),
             annotations: Box::new([]),
             signature_polymorphic: false,
@@ -849,6 +852,7 @@ mod tests {
             klib_body_vararg_index: None,
             klib_body_parameter_defaults: None,
             declares_parameter_defaults: false,
+            default_parameters: Default::default(),
             composable_parameters: Default::default(),
             annotations: Box::new([]),
             signature_polymorphic: false,
@@ -1074,7 +1078,7 @@ impl CheckedBackendCallables {
         use super::class_tables::module_classes::ModuleMember;
         use crate::fir::{ResolvedFunctionOverrideTarget, ResolvedPropertyOverrideTarget};
         let mut facts = Self::freeze(ir, provider)?;
-        facts.freeze_membership_orderings(ir, provider, classifiers)?;
+        facts.freeze_membership_dependencies(ir, provider, classifiers)?;
         let identities = classifiers
             .module()
             .classes()
@@ -1242,14 +1246,20 @@ impl CheckedBackendCallables {
 
     /// Freeze the unsigned orderings the file's range memberships compare with once counted-loop
     /// realization replaces their `contains` calls, by the recognition that realization runs.
-    pub(crate) fn freeze_membership_orderings(
+    pub(crate) fn freeze_membership_dependencies(
         &mut self,
         ir: &crate::ir::IrFile,
         provider: &dyn SymbolSource,
         classifiers: &dyn super::BackendClassifierSource,
     ) -> Result<(), DependencyFactError> {
-        let orderings = super::counted_loops::membership_orderings(ir, self, classifiers);
-        self.freeze_callables(orderings, |identity| provider.external_callable(identity))
+        let dependencies = super::counted_loops::membership_dependencies(ir, self, classifiers);
+        self.freeze_callables(dependencies.orderings, |identity| {
+            provider.external_callable(identity)
+        })?;
+        for size in dependencies.sizes {
+            self.freeze_property(size, provider)?;
+        }
+        Ok(())
     }
 
     /// Freeze the dependency property `property` with its accessors.
@@ -1443,6 +1453,7 @@ impl CheckedBackendCallables {
                 let klib_body_vararg_index = realization.klib_body_vararg_index;
                 let klib_body_parameter_defaults = realization.klib_body_parameter_defaults;
                 let declares_parameter_defaults = realization.declares_parameter_defaults;
+                let default_parameters = realization.default_parameters;
                 let composable_parameters = realization.composable_parameters;
                 let callable = realization.callable;
                 let signature_polymorphic = callable.signature_polymorphic;
@@ -1491,6 +1502,7 @@ impl CheckedBackendCallables {
                     klib_body_vararg_index,
                     klib_body_parameter_defaults,
                     declares_parameter_defaults,
+                    default_parameters,
                     composable_parameters,
                     annotations,
                     signature_polymorphic,

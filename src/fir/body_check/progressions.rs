@@ -7,21 +7,6 @@ use crate::libraries::CompilerIntrinsic;
 use crate::resolve::ResolvedCall;
 
 impl BodyFirChecker<'_> {
-    /// Materialize a direct range-comparison operand at the non-null boundary selected by the
-    /// frontend. The range and contains calls are bypassed only after resolution records their
-    /// argument/receiver decisions; checked FIR must preserve those decisions for every operand.
-    pub(super) fn direct_range_operand(
-        &mut self,
-        expression: ExprId,
-        comparison: ResolvedTy,
-    ) -> Result<crate::fir::FirExprId, BodyCheckFailure> {
-        if self.info.platform_narrowings.contains_key(&expression) {
-            self.value_at_selected_boundary(expression, comparison)
-        } else {
-            self.expression(expression)
-        }
-    }
-
     /// kotlinc's `HeaderInfoBuilder`: a loop whose iterable is a progression is counted. The
     /// iterable is matched as a `kotlin.ranges` builder (`downTo`, `until`, `step`, `reversed`), a
     /// range literal, or a progression value, in that order; `step` and `reversed` apply to the

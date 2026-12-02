@@ -1177,15 +1177,11 @@ impl ProductionSignatureSemantics<'_> {
                         slots.trailing_lambda,
                     )
                     .ok()?;
-                    Some(super::super::CallCandidateScore {
-                        rank: (
-                            0,
-                            std::cmp::Reverse(mapped.iter().filter(|slot| slot.is_none()).count()),
-                            !call_sig.vararg,
-                        ),
-                        sam_signatures: Vec::new(),
-                        lambda_result_fits: true,
-                    })
+                    Some(super::super::CallCandidateScore::fitting((
+                        0,
+                        std::cmp::Reverse(mapped.iter().filter(|slot| slot.is_none()).count()),
+                        !call_sig.vararg,
+                    )))
                 },
             },
         )

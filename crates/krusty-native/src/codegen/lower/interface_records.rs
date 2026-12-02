@@ -485,6 +485,18 @@ impl FileLowering<'_> {
                         )
                     })?;
                 let key = model::function_key(self.ir, owner, function);
+                // A final member a base class emits from its body holds no slot: its function
+                // stands in the record as it is, the receiver being the instance it is called on.
+                if carried_alike
+                    && edge.implementation_function == Some(function)
+                    && self.model.slot(owner, &key).is_none()
+                {
+                    if let Some(declared) = self.functions.get(function as usize).copied().flatten()
+                    {
+                        implemented.push((identity, DependencyImplementation::Declared(declared)));
+                        continue;
+                    }
+                }
                 let slot = self.model.slot(owner, &key).ok_or_else(|| {
                     declined!(
                         "an implementation of a dependency's interface member with no slot \

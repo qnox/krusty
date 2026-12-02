@@ -1,7 +1,8 @@
 // TARGET_BACKEND: JVM_IR
 // WITH_STDLIB
-// PLATFORM-SPECIFIC: `kotlin.jvm.JvmField` exists only on the JVM; there the compiled object stores
-// the property in a static field and the provider publishes it in the object's own namespace.
+// PLATFORM-SPECIFIC: the JVM classfile layout. The compiled object stores a `@JvmField` property in a
+// static field with no accessor, and the provider publishes that field in the object's own
+// namespace rather than as a member. `JvmField` itself is an `@OptionalExpectation` in common stdlib.
 // A dependency object's `@JvmField` property, read through a declaration whose return type is
 // inferred, chains into a member of its value.
 // MODULE: lib

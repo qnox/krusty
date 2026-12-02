@@ -69,6 +69,7 @@ impl CheckedSourceFacts for HandoffSourceFacts<'_> {
             extension: fact.source_receiver.is_some(),
             context_parameters: fact.context_count > 0,
             defaults: fact.declares_parameter_defaults,
+            default_parameters: fact.default_parameters,
             synthetic_parameters: synthetic_parameters(&fact.descriptor, &fact.physical_params),
             composable_parameters: fact.composable_parameters,
             inline_modifiers: fact.inline_modifiers.clone(),

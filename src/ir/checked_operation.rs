@@ -98,17 +98,6 @@ pub enum IrCheckedOperation {
         /// does not lay out `result`'s class realizes the construction as a call of it.
         declaration: Option<crate::fir::ExternalCallableId>,
     },
-    RangeContains {
-        operation: crate::fir::FirRangeOperation,
-        value: ExprId,
-        start: ExprId,
-        end: ExprId,
-        negated: bool,
-        counter: Ty,
-        /// Exact selected unsigned comparison consumed by common realization. `None` for every
-        /// signed, character or floating-point counter.
-        unsigned_compare: Option<IrRuntimeFunction>,
-    },
     /// One atomic access to the instance field `index` of `class` on `receiver`, which the
     /// target stdlib declares as an intrinsic over a property reference to that field. The field
     /// coordinate is the checked identity; `operands` follow [`crate::libraries::AtomicOperation`]
