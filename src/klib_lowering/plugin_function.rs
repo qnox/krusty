@@ -20,7 +20,7 @@ use crate::metadata::klib_ir::{KlibIrConstant, KlibIrSignature, KlibIrSymbol, Kl
 use crate::types::type_name;
 
 use super::local_values::IS_VAR;
-use super::plugin_callee::{link_callee, ClasspathPackages};
+use crate::plugin_ir::callee_binding::ExternalCallees;
 
 /// A function and the arena that holds its types, values and expressions.
 pub struct KlibFunction {
@@ -33,18 +33,18 @@ pub struct KlibFunction {
 ///
 /// A call to the module's own function links that function's file-local signature, which only the
 /// caller knows: `callee_slot` gives the slot of the `function`th function of the `file`th file.
-/// A call to a classpath declaration links the signature its metadata gives it, found in
-/// `classpath`.
+/// A call to a classpath declaration links the symbol the plugin boundary bound it to in
+/// `callees`; an identity the table does not hold is refused.
 pub fn klib_function(
     function: &FunctionIr,
     file: u32,
     slot: u32,
     callee_slot: &dyn Fn(u32, u32) -> Option<u32>,
-    classpath: &dyn ClasspathPackages,
+    callees: &ExternalCallees,
 ) -> Result<KlibFunction, String> {
     let mut builder = Builder {
         callee_slot,
-        classpath,
+        callees,
         arena: KlibIrArena::default(),
         file,
         next_slot: slot,
@@ -106,7 +106,7 @@ struct Value {
 
 struct Builder<'a> {
     callee_slot: &'a dyn Fn(u32, u32) -> Option<u32>,
-    classpath: &'a dyn ClasspathPackages,
+    callees: &'a ExternalCallees,
     arena: KlibIrArena,
     file: u32,
     next_slot: u32,
@@ -274,7 +274,11 @@ impl Builder<'_> {
                     signature: KlibIrSignature::FileLocal { file: *file, slot },
                 }
             }
-            Callee::External(callee) => link_callee(callee, self.classpath)?.symbol,
+            Callee::External(callee) => self
+                .callees
+                .symbol(callee)
+                .cloned()
+                .ok_or("a call to a classpath declaration the plugin boundary did not bind")?,
         };
         let constructor = symbol.kind == KlibIrSymbolKind::Constructor;
         let ty = self.ty(&call.ty)?;
@@ -348,13 +352,13 @@ impl Builder<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::plugin_callee::fixture::Fixture;
-    use super::super::plugin_callee::{ClasspathPackages, PackageFragment};
     use super::*;
     use crate::metadata::klib_ir::tree::{
         KlibIrArguments, KlibIrBody, KlibIrExprKind, KlibIrStatement,
     };
     use crate::metadata::klib_ir::{KlibIrConstant, KlibIrSignature, KlibIrSymbolKind};
+    use crate::plugin_ir::callee_binding::fixture::Fixture;
+    use crate::plugin_ir::callee_binding::{ClasspathPackages, PackageFragment};
     use krusty_plugin_api::ir::{
         BodyIr, CallIr, CallableIdentity, CallableKind, Callee, ClassName, Classifier, Constant,
         ExpressionIr, ExpressionKind, FunctionIr, ParameterIr, Span, StatementIr, TypeIdentity,
@@ -367,6 +371,10 @@ mod tests {
         fn fragments(&self, _: &[String]) -> Vec<PackageFragment<'_>> {
             Vec::new()
         }
+    }
+
+    fn bound(call: &FunctionIr) -> ExternalCallees {
+        ExternalCallees::bind(call, &Fixture::open()).unwrap()
     }
 
     fn kotlin(name: &str) -> TypeIdentity {
@@ -428,7 +436,7 @@ mod tests {
     #[test]
     fn a_function_with_values_and_a_return_becomes_a_klib_function_with_a_block_body() {
         let KlibFunction { arena, function } =
-            klib_function(&function(), 0, 7, &|_, _| None, &NoClasspath).unwrap();
+            klib_function(&function(), 0, 7, &|_, _| None, &ExternalCallees::none()).unwrap();
         let parameter = &function.regular_parameters[0];
         assert_eq!(function.name, "f");
         assert_eq!(parameter.name, "a");
@@ -516,7 +524,7 @@ mod tests {
             0,
             20,
             &|file, function| (file == 0 && function == 3).then_some(7),
-            &NoClasspath,
+            &ExternalCallees::none(),
         )
         .unwrap();
         let Some(KlibIrBody::Block(statements)) = &function.body else {
@@ -557,7 +565,7 @@ mod tests {
             },
             Vec::new(),
         );
-        let error = klib_function(&call, 0, 20, &|_, _| None, &NoClasspath)
+        let error = klib_function(&call, 0, 20, &|_, _| None, &ExternalCallees::none())
             .err()
             .unwrap();
         assert_eq!(error, "the module function 9 of file 0, which has no slot");
@@ -607,7 +615,7 @@ mod tests {
                 Some(at(ExpressionKind::Constant(Constant::Int(2)))),
             ],
         );
-        let lowered = klib_function(&call, 0, 20, &|_, _| None, &Fixture::open()).unwrap();
+        let lowered = klib_function(&call, 0, 20, &|_, _| None, &bound(&call)).unwrap();
         let KlibIrExprKind::Call { access, .. } = only_expression(&lowered) else {
             panic!("a call: {:?}", only_expression(&lowered));
         };
@@ -633,7 +641,7 @@ mod tests {
             callee,
             vec![Some(at(ExpressionKind::Constant(Constant::Int(1))))],
         );
-        let lowered = klib_function(&call, 0, 20, &|_, _| None, &Fixture::open()).unwrap();
+        let lowered = klib_function(&call, 0, 20, &|_, _| None, &bound(&call)).unwrap();
         let KlibIrExprKind::ConstructorCall {
             access,
             constructor_type_arguments,
@@ -646,14 +654,24 @@ mod tests {
     }
 
     #[test]
-    fn a_call_to_a_classpath_function_no_metadata_declares_is_refused() {
+    fn a_call_to_a_classpath_function_no_metadata_declares_is_refused_when_it_is_bound() {
         let call = caller(bounded(), Vec::new());
-        let error = klib_function(&call, 0, 20, &|_, _| None, &NoClasspath)
+        let error = ExternalCallees::bind(&call, &NoClasspath).unwrap_err();
+        assert_eq!(
+            error,
+            "a call to a classpath declaration `fixture.signatures.bounded` that no metadata declares"
+        );
+    }
+
+    #[test]
+    fn a_call_the_boundary_did_not_bind_is_refused_without_a_lookup() {
+        let call = caller(bounded(), Vec::new());
+        let error = klib_function(&call, 0, 20, &|_, _| None, &ExternalCallees::none())
             .err()
             .unwrap();
         assert_eq!(
             error,
-            "a call to a classpath declaration `fixture.signatures.bounded` that no metadata declares"
+            "a call to a classpath declaration the plugin boundary did not bind"
         );
     }
 }
