@@ -1,7 +1,8 @@
 use super::check_supported;
 use krusty::fir::ClassCaptureIdentity;
 use krusty::ir::{
-    ClassId, IrCapturedReceiver, IrClass, IrConstructorCapture, IrCtorParameterProvenance, IrFile,
+    ClassId, IrCapturedReceiver, IrClass, IrConstructorCapture, IrCtorParameterProvenance, IrExpr,
+    IrFile,
 };
 use krusty::types::{type_name, Ty};
 
@@ -197,6 +198,120 @@ fn forwarded_super_constructor_operands_are_ordinary_values() {
     for class in forwarded_classes() {
         assert_eq!(check_class(&class), Ok(()));
     }
+}
+
+#[test]
+fn an_anonymous_object_forwards_the_enclosing_dispatch_receiver() {
+    let ir = krusty::fir_lower::single_source_lowering::lower_single_source_with_jvm_stdlib(
+        include_str!("../../../../../tests/box_regressions/anonymousObjectEnclosingThis.kt"),
+        "AnonymousObjectEnclosingThis",
+    );
+    let anonymous = ir
+        .classes
+        .iter()
+        .enumerate()
+        .filter(|(_, class)| class.is_anonymous_object)
+        .collect::<Vec<_>>();
+    assert_eq!(anonymous.len(), 1, "one anonymous object");
+    let (id, class) = anonymous[0];
+    let id = id as ClassId;
+    let described = prefix_summary(&ir, id);
+    let host = ir
+        .classes
+        .iter()
+        .find(|candidate| candidate.fq_name() == "Host")
+        .unwrap_or_else(|| {
+            panic!(
+                "Host among {:?}",
+                ir.classes
+                    .iter()
+                    .map(|candidate| candidate.fq_name())
+                    .collect::<Vec<_>>()
+            )
+        });
+    assert_eq!(class.constructor_prefix_count, 1, "{described}");
+    assert_eq!(class.ctor_args.len(), 1, "{described}");
+    assert!(class.pre_super_param_fields.is_empty(), "{described}");
+    assert!(
+        class
+            .ctor_args
+            .iter()
+            .all(|argument| argument.provenance == IrCtorParameterProvenance::Value),
+        "{described}"
+    );
+    let argument = &class.ctor_args[0];
+    assert_eq!(argument.anonymous_super_forward, Some(1), "{described}");
+    assert!(!argument.is_field, "{described}");
+    assert_eq!(argument.field_index, None, "{described}");
+    assert!(argument.capture_identity.is_none(), "{described}");
+    let capture = argument
+        .capture
+        .as_ref()
+        .expect("the enclosing receiver is named on the parameter");
+    assert_eq!(capture.source_name.as_ref(), "this", "{described}");
+    assert!(!capture.inlined, "{described}");
+    assert_eq!(capture.crossinline_parameter, None, "{described}");
+    match capture.receiver.as_ref() {
+        Some(IrCapturedReceiver::Enclosing {
+            classifier,
+            owner: None,
+        }) => assert_eq!(*classifier, host.fq_name, "{described}"),
+        other => panic!("enclosing dispatch receiver, got {other:?}\n{described}"),
+    }
+    assert_eq!(class.super_args.len(), 1, "{described}");
+    assert!(
+        matches!(ir.expr(class.super_args[0]), IrExpr::GetValue(1)),
+        "the superclass call reads the forwarded receiver\n{described}"
+    );
+    assert_eq!(
+        check_supported(&ir, id),
+        Ok(()),
+        "the class uses the enclosing receiver\n{described}"
+    );
+
+    let mut local = copy_transport(&ir);
+    local.classes[id as usize].ctor_args[0]
+        .capture
+        .as_mut()
+        .unwrap()
+        .receiver = None;
+    assert_eq!(
+        check_supported(&local, id),
+        Err(format!(
+            "a class capturing its surroundings (`{}`)",
+            class.fq_name()
+        )),
+        "a captured local is not the enclosing receiver"
+    );
+}
+
+fn prefix_summary(ir: &IrFile, id: ClassId) -> String {
+    let class = &ir.classes[id as usize];
+    let arguments = class
+        .ctor_args
+        .iter()
+        .enumerate()
+        .map(|(index, argument)| {
+            format!(
+                "[{index}] {:?} forward={:?} field={}/{:?} identity={:?} ty={:?} capture={:?}",
+                argument.provenance,
+                argument.anonymous_super_forward,
+                argument.is_field,
+                argument.field_index,
+                argument.capture_identity,
+                argument.ty,
+                argument.capture
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    format!(
+        "{} inner={} prefix={} args={}\n{arguments}",
+        class.fq_name(),
+        class.is_inner_class,
+        class.constructor_prefix_count,
+        class.ctor_args.len()
+    )
 }
 
 #[test]

@@ -80,6 +80,17 @@ fn anonymous_object_initializer_uses_the_enclosing_instance() {
 }
 
 #[test]
+fn inner_generic_self_type_constructor_uses_the_outer_instance() {
+    assert_diagnostics(
+        "abstract class A<X, Y : A<X, Y>>\n\
+         abstract class B<X, T, Y : B<X, T, Y>>(delegate: A<X, *>) : A<X, Y>() {\n\
+         \x20   inner class C<R> : B<X, R, C<R>>(this)\n\
+         }\n",
+        &[],
+    );
+}
+
+#[test]
 fn inner_class_header_uses_the_outer_instance() {
     assert_diagnostics(
         "open class Super(val host: Outer)\n\

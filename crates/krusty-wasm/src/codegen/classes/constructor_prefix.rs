@@ -28,15 +28,17 @@ pub(super) fn supported(ir: &IrFile, id: ClassId) -> bool {
         return false;
     };
     // Preserve the established inner-instance path. Adding a Capture role or payload requires
-    // the complete prefix proof below even when the class is also an inner class.
+    // the complete prefix proof below even when the class is also an inner class. A bare
+    // enclosing `this` forwarded to the superclass is that dispatch receiver, named on the
+    // parameter, not a captured local.
     if class.is_inner_class
         && prefix.iter().all(|argument| {
             !matches!(
                 argument.provenance,
                 IrCtorParameterProvenance::Capture
                     | IrCtorParameterProvenance::InterfaceDelegate { .. }
-            ) && argument.capture.is_none()
-                && argument.capture_identity.is_none()
+            ) && argument.capture_identity.is_none()
+                && (argument.capture.is_none() || enclosing_dispatch_forward(ir, id, argument))
         })
     {
         return true;
@@ -48,11 +50,11 @@ pub(super) fn supported(ir: &IrFile, id: ClassId) -> bool {
             IrCtorParameterProvenance::Value => {
                 forwarded += 1;
                 argument.anonymous_super_forward == Some(forwarded)
-                    && argument.capture.is_none()
                     && argument.capture_identity.is_none()
                     && !ir.class_capture_identities.contains_key(&(id, parameter))
                     && !argument.is_field
                     && argument.field_index.is_none()
+                    && (argument.capture.is_none() || enclosing_dispatch_forward(ir, id, argument))
             }
             IrCtorParameterProvenance::InterfaceDelegate { interface, field } => {
                 delegate_parameter(ir, id, parameter, argument, interface, field)
@@ -81,6 +83,39 @@ pub(super) fn supported(ir: &IrFile, id: ClassId) -> bool {
             _ => false,
         }
     })
+}
+
+/// A superclass operand that is the enclosing dispatch receiver, passed straight through.
+///
+/// Common lowering names that parameter from the receiver and does not store it. The classifier
+/// is some other class in this file: the anonymous class is not capturing itself, and a captured
+/// local has no enclosing-receiver role.
+fn enclosing_dispatch_forward(ir: &IrFile, id: ClassId, argument: &IrCtorArg) -> bool {
+    if argument.provenance != IrCtorParameterProvenance::Value
+        || argument.anonymous_super_forward.is_none()
+        || argument.is_field
+        || argument.field_index.is_some()
+        || argument.capture_identity.is_some()
+    {
+        return false;
+    }
+    let Some(capture) = &argument.capture else {
+        return false;
+    };
+    let Some(IrCapturedReceiver::Enclosing {
+        classifier,
+        owner: None,
+    }) = capture.receiver.as_ref()
+    else {
+        return false;
+    };
+    !capture.inlined
+        && capture.crossinline_parameter.is_none()
+        && capture.source_name.as_ref() == "this"
+        && matches!(argument.ty.kind(), TyKind::Obj(_, _))
+        && ir
+            .class_id_by_name(*classifier)
+            .is_some_and(|owner| owner != id)
 }
 
 // A captured receiver is an ordinary reference only after its selected role and closure identity
