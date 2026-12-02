@@ -779,6 +779,7 @@ fn materialize_top_level_property(
             source_order,
             property_delegate: false,
             deferred: false,
+            phase: crate::ir::IrStaticPhases::default(),
         });
         if companion_block_owner.is_some() {
             ir.companion_blocks.mark_storage(storage_index);
@@ -1192,6 +1193,7 @@ fn materialize_member_property(
             source_order,
             property_delegate: false,
             deferred: false,
+            phase: crate::ir::IrStaticPhases::default(),
         });
         ir.declared_class_statics
             .entry(owner)

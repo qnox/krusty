@@ -103,6 +103,50 @@ fn named_argument_preserves_a_nested_flexible_array_element_like_kotlinc() {
 }
 
 #[test]
+fn explicit_primitive_type_argument_of_a_java_method_stays_flexible() {
+    let dependency = common::javac_compile(
+        &[(
+            "Box.java".to_string(),
+            "public class Box<T> {\n\
+             \x20 public static <T> Box<T> create() { return new Box<T>(); }\n\
+             }\n"
+            .to_string(),
+        )],
+        &[],
+    )
+    .expect("javac compiles the generic Java box")
+    .0;
+    let source = "fun bad(): Box<String?> = Box.create<Int>()\n";
+    let result = common::compiler_diagnostics(
+        &[("ExplicitPrimitive.java.kt", source)],
+        &[dependency, common::stdlib_jar()],
+    );
+    assert_ne!(result.reference_code, 0, "kotlinc must reject the fixture");
+    assert_ne!(result.krusty_code, 0, "krusty must reject the fixture");
+    let mut krusty = errors(&result.krusty_stderr);
+    krusty.extend(errors(&result.krusty_stdout));
+    let reference = errors(&result.reference_stderr);
+    assert_eq!(krusty.len(), 1, "one diagnostic, got {krusty:?}");
+    assert_eq!(
+        reference.len(),
+        1,
+        "kotlinc emits one diagnostic: {reference:?}"
+    );
+    assert_eq!(krusty, reference);
+    assert_eq!(
+        krusty
+            .iter()
+            .map(|error| (error.line, error.column, error.message.as_str()))
+            .collect::<Vec<_>>(),
+        [(
+            1,
+            27,
+            "return type mismatch: expected 'Box<String?>', actual 'Box<Int!>!'."
+        )]
+    );
+}
+
+#[test]
 fn nullable_argument_result_publishes_a_rigid_nullable_element_like_kotlinc() {
     common::assert_classes_identical_to_kotlinc_jdk(
         "NullableElement",

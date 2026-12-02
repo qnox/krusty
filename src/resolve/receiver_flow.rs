@@ -22,18 +22,36 @@ impl Checker<'_> {
         scope: &CheckerScope<'_>,
         receivers: &mut [ImplicitReceiver],
     ) {
+        // A flow fact about an enclosing receiver (`if (this == null) return`) still holds inside a
+        // receiver lambda that pushed a nearer one: `this@ext` is stable, so each rung is read at
+        // the type proved for its own identity.
+        for receiver in receivers.iter_mut().filter(|receiver| !receiver.current) {
+            let path = NarrowPath::root_only(PathRoot::Receiver(receiver.identity));
+            let declared = receiver.declared_ty;
+            if let Some(narrowed) = self
+                .lookup_path_narrowing(scope, &path)
+                .filter(|narrowed| *narrowed != declared && *narrowed != Ty::Error)
+            {
+                receiver.ty = self.receiver_view_with_proof(receiver.declared_ty, narrowed);
+            }
+        }
         let Some(narrowed) = self.actual_this_narrow(scope) else {
             return;
         };
         let Some(current) = receivers.iter_mut().find(|receiver| receiver.current) else {
             return;
         };
-        // An `is B` proof on a receiver of an incomparable declared type keeps both: bare
-        // members of the declaration and of `B` stay visible (`check(this is B); field = x`).
-        current.ty = match self.declared_constituent_beside_proof(current.declared_ty, narrowed) {
+        current.ty = self.receiver_view_with_proof(current.declared_ty, narrowed);
+    }
+
+    /// A receiver's view under a proof about it. An `is B` proof on a receiver of an incomparable
+    /// declared type keeps both: bare members of the declaration and of `B` stay visible
+    /// (`check(this is B); field = x`).
+    fn receiver_view_with_proof(&self, declared: Ty, narrowed: Ty) -> Ty {
+        match self.declared_constituent_beside_proof(declared, narrowed) {
             Some(kept) => Ty::intersection(&[narrowed, kept]),
             None => narrowed,
-        };
+        }
     }
 }
 

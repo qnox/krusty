@@ -401,15 +401,18 @@ pub(super) fn record(
             },
             _ => None,
         };
-        let direct = body
-            .statements
-            .iter()
-            .copied()
-            .filter_map(|statement| {
-                let call = initializing_call(ir, statement, &calls);
-                (calls.contains_key(&call) || invoked(call).is_some()).then_some(call)
-            })
-            .collect::<Vec<_>>();
+        let mut direct = Vec::new();
+        for &statement in &body.statements {
+            let call = initializing_call(ir, statement, &calls);
+            if calls.contains_key(&call) {
+                value_calls(ir, call, &calls, &mut direct);
+            } else if invoked(call).is_some() {
+                crate::ir::for_each_child(&ir.exprs, call, &mut |child| {
+                    value_calls(ir, child, &calls, &mut direct);
+                });
+                direct.push(call);
+            }
+        }
         direct_calls.extend(direct.iter().copied());
         // The calls that may pass a composable lambda: the composable ones and those of functions
         // that are not composable but take one, in order, among which kotlinc counts a callee's
@@ -2069,6 +2072,12 @@ impl BodyScope<'_> {
                 if values.reads_captured_local(ir, argument) {
                     return None;
                 }
+                // The result of a composable call is computed in the body, never a static value.
+                let mut computed = Vec::new();
+                value_calls(ir, argument, self.calls, &mut computed);
+                if !computed.is_empty() {
+                    return Some(ArgumentState::Uncertain);
+                }
                 argument_state(ir, argument, values)
             }))
             .collect::<Option<Vec<_>>>();
@@ -2501,6 +2510,36 @@ fn initializing_call(
             init: Some(init), ..
         } if calls.contains_key(&init) => init,
         _ => statement,
+    }
+}
+
+/// The composable calls in the value `expression` computes, in evaluation order: an operand is
+/// evaluated before the operation it feeds, so a call that is an argument of another comes first.
+/// Only the operations that compute a value from their operands are entered; a branch, a loop or
+/// a lambda runs its calls in a group of its own.
+fn value_calls(
+    ir: &IrFile,
+    expression: ExprId,
+    calls: &HashMap<ExprId, ComposableCall>,
+    out: &mut Vec<ExprId>,
+) {
+    if matches!(
+        ir.exprs[expression as usize],
+        IrExpr::Call { .. }
+            | IrExpr::MethodCall { .. }
+            | IrExpr::PrimitiveBinOp { .. }
+            | IrExpr::PrimitiveNeg { .. }
+            | IrExpr::Equality { .. }
+            | IrExpr::StringConcat(..)
+            | IrExpr::TypeOp { .. }
+            | IrExpr::NotNullAssert { .. }
+    ) {
+        crate::ir::for_each_child(&ir.exprs, expression, &mut |child| {
+            value_calls(ir, child, calls, out);
+        });
+    }
+    if calls.contains_key(&expression) {
+        out.push(expression);
     }
 }
 
