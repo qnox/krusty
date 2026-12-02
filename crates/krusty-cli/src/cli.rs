@@ -562,7 +562,7 @@ fn read(
         })
         .collect();
     finish_warning_policy(&mut opts, &parsed);
-    finish_jvm_target(&mut opts, &parsed);
+    finish_jvm_target(&mut opts, &parsed, reference_version);
     finish_language_settings(
         &mut opts,
         parsed,
