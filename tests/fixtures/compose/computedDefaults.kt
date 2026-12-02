@@ -24,6 +24,16 @@ fun Mixed(label: String, tag: String = "x", count: Int = label.length + 1) {
     Show(label + tag, count)
 }
 
+// What a default reads counts as read, whether or not the body reads anything.
+@Composable
+fun Unused(label: String, count: Int = label.length) {
+}
+
+@Composable
+fun Tail(label: String, count: Int = label.length) {
+    Show("", count)
+}
+
 // FILE: box.kt
 package screens
 

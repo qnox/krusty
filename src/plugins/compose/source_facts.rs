@@ -627,16 +627,19 @@ refusal: true,
                 target_constraints(ir, &lambdas, &sites),
             );
         }
-        // A function without a group decides nothing on its parameters.
-        let used = if plain {
-            vec![false; parameter_count as usize]
-        } else {
-            used_parameters(ir, body.block, 0, parameter_count)
-        };
         let defaults = ir
             .param_defaults(declaration.function)
             .cloned()
             .unwrap_or_default();
+        // A function without a group decides nothing on its parameters.
+        let used = if plain {
+            vec![false; parameter_count as usize]
+        } else {
+            // A default argument is evaluated inside the group, so what it reads is read too.
+            let mut roots = vec![body.block];
+            roots.extend(defaults.iter().flatten());
+            used_parameters(ir, &roots, 0, parameter_count)
+        };
         // The recompose lambda names its captured receiver `this_<function>`.
         let receiver = declaration.receiver.map(|ty| (format!("this_{name}"), ty));
         let parameters = receiver
@@ -2627,9 +2630,9 @@ fn unsupported_defaults(ir: &IrFile, function: FunId, frame: u32) -> Option<&'st
 
 /// Which of the `count` values from `first` — a function's parameters, or the values its lambda is
 /// called with — `block` reads.
-fn used_parameters(ir: &IrFile, block: ExprId, first: u32, count: u32) -> Vec<bool> {
+fn used_parameters(ir: &IrFile, roots: &[ExprId], first: u32, count: u32) -> Vec<bool> {
     let mut used = vec![false; count as usize];
-    let mut pending = vec![block];
+    let mut pending = roots.to_vec();
     while let Some(expression) = pending.pop() {
         if let IrExpr::GetValue(index) = ir.exprs[expression as usize] {
             if (first..first + count).contains(&index) {
@@ -2650,7 +2653,7 @@ fn lambda_parameters(
     captures: u32,
 ) -> Result<Vec<TrackedParameter>, &'static str> {
     let declared = &ir.functions[implementation as usize].params[captures as usize..];
-    let used = used_parameters(ir, block, captures, declared.len() as u32);
+    let used = used_parameters(ir, &[block], captures, declared.len() as u32);
     let identities = ir
         .fn_params
         .get(&implementation)
