@@ -390,10 +390,13 @@ impl Body<'_> {
             .and_then(|property| self.throwable_field(property.getter))
     }
 
-    /// Read `field` of the throwable `receiver`.
+    /// Read `field` of the throwable `receiver`: the runtime's own storage when `own`, which is
+    /// what a `super` read of the base's accessor names, and otherwise through the receiver's
+    /// table, so a class overriding the accessor answers it.
     pub(super) fn throwable_field_read(
         &mut self,
         field: ThrowableField,
+        own: bool,
         receiver: Option<u32>,
         args: &[u32],
         result: Ty,
@@ -410,10 +413,22 @@ impl Body<'_> {
             return Err("an authenticated Throwable field read of another result type".into());
         }
         self.value(receiver, throwable)?;
-        match field {
-            ThrowableField::Message => self.runtime.exceptions.message(&mut self.code),
-            ThrowableField::Cause => self.runtime.exceptions.cause(&mut self.code),
+        if own {
+            match field {
+                ThrowableField::Message => self.runtime.exceptions.message(&mut self.code),
+                ThrowableField::Cause => self.runtime.exceptions.cause(&mut self.code),
+            }
+            return Ok(());
         }
+        let member = match field {
+            ThrowableField::Message => krusty::backend::class_tables::ThrowableMember::Message,
+            ThrowableField::Cause => krusty::backend::class_tables::ThrowableMember::Cause,
+        };
+        let this = self.local(REFERENCE);
+        self.code.local_tee(this);
+        self.runtime
+            .exceptions
+            .call_member(&mut self.code, &self.runtime.objects, this, member);
         Ok(())
     }
 

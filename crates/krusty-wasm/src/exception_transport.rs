@@ -11,10 +11,11 @@
 //! [`ExceptionTransport::publish_table`]) before anything constructs it.
 
 use super::encode::{
-    Code, CompositeType, FieldType, HeapType, Module, StorageType, SubType, ValType,
+    Code, CompositeType, FieldType, Function, HeapType, Module, StorageType, SubType, ValType,
 };
 use super::identity::{IdentityObjects, PREFIX_FIELDS};
 use super::objects::{immutable, ObjectRoot, REFERENCE};
+use krusty::backend::class_tables::ThrowableMember;
 use krusty::fx_hash::HashMap;
 
 mod class_registry;
@@ -27,6 +28,9 @@ pub(super) struct ExceptionTransport {
     classes: class_registry::RuntimeClasses,
     /// The dispatch table global of each declared class, by its struct.
     tables: HashMap<u32, u32>,
+    /// The table entries reading the runtime's own `message` and `cause` fields, the defaults of
+    /// `kotlin.Throwable`'s two slots, in slot order.
+    readers: [u32; 2],
 }
 
 impl ExceptionTransport {
@@ -42,13 +46,60 @@ impl ExceptionTransport {
             supertype: Some(objects.identified),
             open: true,
         });
+        let readers = [
+            (objects.throwable_slot_types[0], MESSAGE_FIELD),
+            (objects.throwable_slot_types[1], CAUSE_FIELD),
+        ]
+        .map(|(ty, field)| {
+            let mut code = Code::default();
+            code.local_get(0)
+                .ref_cast(false, HeapType::Concrete(structure))
+                .struct_get(structure, field);
+            let function = module.declare();
+            module.define(
+                function,
+                Function {
+                    ty,
+                    locals: Vec::new(),
+                    code,
+                },
+            );
+            function
+        });
         Self {
             tag,
             structure,
             allocate_hash: identity.allocate,
             classes: class_registry::RuntimeClasses::new(structure, objects.any_table, string),
             tables: HashMap::default(),
+            readers,
         }
+    }
+
+    /// Call `member` of the throwable on the stack, which `this` holds as well: the entry of its own
+    /// table, so a class overriding the accessor answers it. Leaves the member's value.
+    pub(super) fn call_member(
+        &self,
+        code: &mut Code,
+        objects: &ObjectRoot,
+        this: u32,
+        member: ThrowableMember,
+    ) {
+        let table = objects.exception_table;
+        let ty = objects.throwable_slot_types
+            [(member.slot() - krusty::backend::class_tables::ANY_SLOTS) as usize];
+        code.local_get(this)
+            .ref_cast(false, HeapType::Concrete(objects.object))
+            .struct_get(objects.object, 0)
+            .ref_cast(false, HeapType::Concrete(table))
+            .struct_get(table, crate::objects::slot_field(member.slot()))
+            .call_ref(ty);
+    }
+
+    /// The table entry reading the runtime's own storage of `member`: what a runtime exception
+    /// class's table holds, and what a program class not overriding it inherits.
+    pub(super) fn reader(&self, member: ThrowableMember) -> u32 {
+        self.readers[(member.slot() - krusty::backend::class_tables::ANY_SLOTS) as usize]
     }
 
     /// The fields of every runtime exception struct: `$Identified`'s, then the message and cause.

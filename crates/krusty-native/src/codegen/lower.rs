@@ -35,7 +35,6 @@ use arithmetic::scalar_bound;
 use carrier::{box_suffix, machine_carrier, scalar_suffix, Carrier};
 use declared_capabilities::{
     declares_its_own_comparable, implemented_collections, implemented_dependencies,
-    overrides_a_throwable_accessor,
 };
 mod atomic_accesses;
 mod functions;
@@ -297,6 +296,7 @@ pub fn lower_file(
         slot_plan,
         &mut dependency_interface_numbers.extended,
         laid_out,
+        callables,
     )?;
     let extended = extended_elsewhere(
         ir,
@@ -393,7 +393,6 @@ pub fn lower_file(
         dependency_properties,
         dependency_property_skips: HashMap::default(),
         implemented_collections: implemented_collections(ir, classifiers),
-        overrides_a_throwable_accessor: overrides_a_throwable_accessor(ir),
         // Filled once the class model can be consulted: which classes are walkable is which ones
         // a thunk could be emitted for, and only the model knows that.
         unwalkable_collections: krusty::fx_hash::HashSet::default(),
@@ -666,9 +665,6 @@ struct FileLowering<'a> {
         &'a krusty::fx_hash::HashMap<u32, super::super::dependency_references::DependencyProperty>,
     /// Why a dependency-property reference was left without an object, keyed by expression site.
     dependency_property_skips: HashMap<u32, String>,
-    /// Whether this file redeclares `Throwable.message` or `Throwable.cause`; see
-    /// [`overrides_a_throwable_accessor`].
-    overrides_a_throwable_accessor: bool,
     /// The classes of THIS FILE the runtime can walk, by their runtime collection shape.
     ///
     /// A class implementing `kotlin.collections.Iterable` or `Iterator` records where its own
@@ -2231,23 +2227,18 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             IrExpr::Checked(ref checked_op)
                 if let IrCheckedOperation::ExternalPropertyRead {
                     target,
+                    dispatch,
                     receiver: Some(receiver),
                     ..
                 } = &**checked_op
                     && self.throwable_field(*target).is_some() =>
             {
-                let symbol = self.throwable_field(*target).expect("just matched");
-                if self.file.overrides_a_throwable_accessor {
-                    return Err(declined!(
-                        "a read of `Throwable.{}` in a file that overrides one",
-                        if symbol == "kt_throwable_cause" {
-                            "cause"
-                        } else {
-                            "message"
-                        }
-                    ));
-                }
-                self.throwable_field_read(symbol, *receiver)
+                let member = self.throwable_field(*target).expect("just matched");
+                // A `super` read names the base's own accessor, so what the file overrides does
+                // not change which storage it reads; every other read dispatches, since a class
+                // may override the accessor.
+                let nonvirtual = matches!(dispatch, krusty::ir::IrPropertyDispatch::Super { .. });
+                self.throwable_field_read(member, nonvirtual, *receiver)
             }
             // A getter the provider realizes as an exact operation reads as its call does.
             IrExpr::Checked(ref checked_op)

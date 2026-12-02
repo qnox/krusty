@@ -191,6 +191,10 @@ typedef struct KObjectHeader {
 #define KT_SLOT_EQUALS 0u    /* kt_boolean (*)(KRef self, KRef other) */
 #define KT_SLOT_HASH_CODE 1u /* kt_int (*)(KRef self) */
 #define KT_SLOT_TO_STRING 2u /* KRef (*)(KRef self) — a kotlin.String */
+/* The two slots after `Any`'s in the vtable of every `Throwable` and of every class extending one:
+   the getters of `message` and `cause`, which a class of the program may override. */
+#define KT_SLOT_THROWABLE_MESSAGE 3u /* KRef (*)(KRef self) — a kotlin.String, or NULL */
+#define KT_SLOT_THROWABLE_CAUSE 4u   /* KRef (*)(KRef self) — a kotlin.Throwable, or NULL */
 /* ---- memory ---------------------------------------------------------------------------------- */
 
 /* Record where the program's stack begins, and attach the calling thread as the first one that

@@ -85,6 +85,7 @@ mod constructor_prefix_tests;
 /// How the WasmGC form carries values, as the shared tables ask it.
 struct WasmRepresentation<'a> {
     classifiers: &'a dyn BackendClassifierSource,
+    callables: &'a krusty::backend::CheckedBackendCallables,
 }
 
 impl Representation for WasmRepresentation<'_> {
@@ -102,6 +103,17 @@ impl Representation for WasmRepresentation<'_> {
     fn owns_base(&self, superclass: TypeName) -> bool {
         superclass == krusty::types::wk::kotlin_enum()
             || is_runtime_exception(self.classifiers, superclass)
+    }
+
+    fn runtime_exception_base(&self, superclass: TypeName) -> bool {
+        is_runtime_exception(self.classifiers, superclass)
+    }
+
+    fn dependency_callable(
+        &self,
+        callable: krusty::fir::ExternalCallableId,
+    ) -> Option<&krusty::backend::BackendCallableFact> {
+        self.callables.callable(callable)
     }
 }
 
@@ -632,7 +644,10 @@ pub(super) fn module_plan(
 ) -> ModuleSlotPlan {
     ModuleSlotPlan::build_with_published_slots(
         classes,
-        &WasmRepresentation { classifiers },
+        &WasmRepresentation {
+            classifiers,
+            callables: declarations,
+        },
         declarations,
         &|name| {
             let Some(identity) = classifiers
@@ -815,31 +830,6 @@ fn check_function_invocation_support(
     Ok(())
 }
 
-/// Reject a class overriding a runtime exception's property. Its message and cause are fields the
-/// runtime reads directly, so an override has no slot that reading would reach.
-fn check_exception_storage(
-    ir: &IrFile,
-    classifiers: &dyn BackendClassifierSource,
-    id: ClassId,
-) -> Result<(), Unsupported> {
-    let class = &ir.classes[id as usize];
-    let overrides = ir
-        .property_overrides
-        .get(&class.fq_name)
-        .is_some_and(|edges| {
-            edges
-                .iter()
-                .any(|edge| is_runtime_exception(classifiers, edge.overridden_owner))
-        });
-    if overrides {
-        return Err(format!(
-            "an override of a runtime exception's property (`{}`)",
-            class.fq_name()
-        ));
-    }
-    Ok(())
-}
-
 /// Lay out every class of `ir` in `module`: types, constructors' and accessors' indices, and the
 /// dispatch tables, whose entries name `functions` (the file's function indices, by `FunId`). A
 /// superclass no class of `ir` declares is read from `laid_out`, the classes earlier files of the
@@ -875,10 +865,12 @@ pub(super) fn declare(
     for class in 0..ir.classes.len() {
         check_supported(ir, class as ClassId)?;
         check_function_invocation_support(ir, classifiers, class as ClassId)?;
-        check_exception_storage(ir, classifiers, class as ClassId)?;
     }
     let tables = class_tables::build_numbered(
-        &WasmRepresentation { classifiers },
+        &WasmRepresentation {
+            classifiers,
+            callables,
+        },
         ir,
         plan,
         &mut module_tables.extended,
@@ -1020,7 +1012,10 @@ pub(super) fn declare(
                                 parent.table_type.expect("a superclass has a table type")
                             }
                             (None, Some(superclass)) => superclass.table_type,
-                            (None, None) => objects.any_table,
+                            (None, None) => match bases[id as usize] {
+                                OwnedBase::Exception(_) => objects.exception_table,
+                                OwnedBase::None | OwnedBase::Enum => objects.any_table,
+                            },
                         }),
                         open: true,
                     })
@@ -1283,6 +1278,7 @@ impl TableEntries<'_> {
                         }
                     }
                 }
+                Slot::ThrowableMember(member) => runtime.exceptions.reader(*member),
                 Slot::Abstract => runtime.objects.trap(module, ty),
                 Slot::Function(function) => functions
                     .get(*function as usize)
@@ -1501,6 +1497,9 @@ fn slot_types<'r>(
         for (slot, entry) in table.vtable.iter().enumerate() {
             let ty = match entry {
                 Slot::AnyMember(member) => Some(objects.any_slot_types[member.slot() as usize]),
+                Slot::ThrowableMember(member) => {
+                    Some(objects.throwable_slot_types[(member.slot() - ANY_SLOTS) as usize])
+                }
                 Slot::Function(function) => Some(method_type(module, ir, *function)?),
                 Slot::FieldGetter { class, field } => {
                     let value = field_carrier(module, ir, *class, *field)?;
