@@ -385,31 +385,6 @@ fn required_closed_range_contains_roles(
     .collect()
 }
 
-/// The role of the stdlib's one generic `rangeTo`, `<T : Comparable<T>> T.rangeTo(that: T)`.
-fn comparable_range_to_role(
-    libraries: &JvmLibraries,
-) -> Option<crate::libraries::CompilerIntrinsic> {
-    let symbols = libraries.symbols(
-        SymbolNamespace::Package(type_name("kotlin/ranges")),
-        "rangeTo",
-    );
-    let generic = symbols
-        .callables
-        .functions()
-        .iter()
-        .filter(|function| {
-            function
-                .generic_sig
-                .as_ref()
-                .is_some_and(|signature| signature.formals.len() == 1)
-        })
-        .collect::<Vec<_>>();
-    let [range_to] = generic[..] else {
-        panic!("expected one generic rangeTo, found {}", generic.len());
-    };
-    range_to.callable.compiler_intrinsic
-}
-
 /// The role of the builtin `String?.plus(Any?)` extension.
 fn nullable_string_plus_role(
     libraries: &JvmLibraries,
@@ -469,11 +444,6 @@ fn selected_stdlib_builtins_publish_range_contains_but_an_earlier_copy_does_not(
         "the exact mixed numeric stdlib overloads carry the intrinsic role"
     );
     assert_eq!(
-        comparable_range_to_role(&trusted),
-        Some(crate::libraries::CompilerIntrinsic::ComparableRangeTo),
-        "the selected stdlib's Comparable rangeTo carries the intrinsic role"
-    );
-    assert_eq!(
         nullable_string_plus_role(&trusted),
         Some(crate::libraries::CompilerIntrinsic::StringPlus)
     );
@@ -513,11 +483,6 @@ fn selected_stdlib_builtins_publish_range_contains_but_an_earlier_copy_does_not(
         required_closed_range_contains_roles(&shadowed),
         vec![None; 4],
         "an earlier full stdlib copy has identical declarations but no selected-stdlib authority"
-    );
-    assert_eq!(
-        comparable_range_to_role(&shadowed),
-        None,
-        "an earlier stdlib copy's identical Comparable rangeTo has no selected-stdlib authority"
     );
     assert_eq!(
         nullable_string_plus_role(&shadowed),
@@ -661,7 +626,7 @@ fn zero_arg_clone_owners(
 }
 
 #[test]
-fn erased_top_clone_realizes_object_through_semantic_any() {
+fn erased_top_clone_realizes_object_but_not_semantic_any() {
     let (Some(stdlib), Some(jdk)) = (
         crate::toolchain::stdlib_jar(),
         crate::toolchain::jdk_modules(),
@@ -690,7 +655,7 @@ fn erased_top_clone_realizes_object_through_semantic_any() {
             .any(|supertype| crate::types::same(supertype, object_owner)),
         "Object must not publish itself as a semantic supertype"
     );
-    for classifier in [any, object_owner, type_name("kotlin/Cloneable")] {
+    for classifier in [object_owner, type_name("kotlin/Cloneable")] {
         assert_eq!(
             zero_arg_clone_owners(&libraries, classifier),
             vec![object_owner],
@@ -698,6 +663,13 @@ fn erased_top_clone_realizes_object_through_semantic_any() {
             classifier.render()
         );
     }
+    // kotlin.Any's scope is its Kotlin declaration: kotlinc exposes none of java.lang.Object's
+    // other members (`clone`, `getClass`, `wait`) on it.
+    assert_eq!(
+        zero_arg_clone_owners(&libraries, any),
+        Vec::<crate::types::TypeName>::new(),
+        "kotlin/Any declares no clone"
+    );
 }
 
 #[test]
@@ -803,8 +775,8 @@ fn comparable_compare_to_publishes_its_semantic_role() {
     };
     assert_eq!(overloads.len(), 1);
     assert_eq!(
-        overloads[0].callable.semantic_role,
-        Some(crate::types::SemanticCallRole::KotlinComparableCompareTo)
+        overloads[0].callable.semantic_role, None,
+        "Comparable's operation is known by its declaration, not by a role"
     );
 }
 

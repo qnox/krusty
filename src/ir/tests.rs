@@ -513,6 +513,7 @@ fn toplevel_default_stub_safe_value_class_param_pre_mangling() {
         name: "s".to_string(),
         ty: Ty::String,
         constructor_store_line: 0,
+        source_order: None,
         type_param: None,
         default: None,
         flags: IrfFlags::default().with_is_final(true),

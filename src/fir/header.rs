@@ -2501,7 +2501,7 @@ pub struct StreamedHeaderModule {
     pub(super) detached_types: Vec<(SourceFileId, HeaderTypeId)>,
     annotation_strings: HeaderAnnotationStringArena,
     visibility_suppressions: HeaderVisibilitySuppressionArena,
-    type_use_annotations: HeaderTypeUseAnnotationArena,
+    pub(crate) type_use_annotations: HeaderTypeUseAnnotationArena,
     /// Read freely; append through [`StreamedHeaderModule::push_stub`] so the identity index below
     /// covers the new stub (a direct push is still found — by a scan of the un-indexed tail).
     pub stubs: Vec<DeclarationStub>,

@@ -8,7 +8,7 @@ use krusty::language_settings::LanguageSettings;
 use krusty::language_version::LanguageVersion;
 use krusty_jvm::ir_emit::{JvmDefaultMode, LambdaMode, StringConcatMode};
 
-use krusty::features::{FeatureTable, LangFeatures, LanguageVersionPolicy};
+use krusty::features::{CompilationTarget, FeatureTable, LangFeatures, LanguageVersionPolicy};
 
 use super::fragments::FragmentArguments;
 use super::{
@@ -550,6 +550,7 @@ pub(super) fn finish_language_settings(
     catalog: &Catalog,
     explicit: &[(&ArgumentSpec, Recorded)],
     lifecycle: Vec<CliWarning>,
+    target: CompilationTarget,
 ) {
     if let Some(conflict) = explicit_mode_conflict(opts) {
         opts.configuration_errors.push(conflict);
@@ -625,9 +626,11 @@ pub(super) fn finish_language_settings(
     match LanguageSettings::for_release(reference_version, language_version, api_version, &settings)
     {
         Ok(settings) => {
-            for refusal in
-                language_features::unmodeled_feature_errors(&feature_arguments, &settings.features)
-            {
+            for refusal in language_features::unmodeled_feature_errors(
+                &feature_arguments,
+                &settings.features,
+                target,
+            ) {
                 opts.refuse(refusal);
             }
             let (cannot_disable, pre_release) = language_features::manual_setting_checks(
@@ -646,9 +649,11 @@ pub(super) fn finish_language_settings(
             for setting in &common {
                 before_progressive.set(&setting.feature, setting.enabled);
             }
-            if let Some(refusal) =
-                language_features::unmodeled_progressive_error(&progressive, &before_progressive)
-            {
+            if let Some(refusal) = language_features::unmodeled_progressive_error(
+                &progressive,
+                &before_progressive,
+                target,
+            ) {
                 opts.refuse(refusal);
             }
             let redundant = language_features::redundancy_warnings(
@@ -673,7 +678,7 @@ pub(super) fn finish_language_settings(
                 api_version.unwrap_or(language_version),
             );
             for refusal in
-                language_features::unmodeled_feature_errors(&feature_arguments, &features)
+                language_features::unmodeled_feature_errors(&feature_arguments, &features, target)
             {
                 opts.refuse(refusal);
             }

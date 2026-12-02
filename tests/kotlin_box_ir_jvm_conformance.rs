@@ -839,6 +839,16 @@ fn compose_remembered_lambdas_are_byte_identical_to_kotlinc() {
 }
 
 #[test]
+fn compose_library_property_reads_are_byte_identical_to_kotlinc() {
+    assert_compose_fixture_matches_kotlinc("libraryPropertyReads");
+}
+
+#[test]
+fn compose_remember_calls_are_byte_identical_to_kotlinc() {
+    assert_compose_fixture_matches_kotlinc("rememberCall");
+}
+
+#[test]
 fn compose_class_stability_is_byte_identical_to_kotlinc() {
     assert_compose_fixture_matches_kotlinc("classStability");
 }
@@ -1310,6 +1320,14 @@ fn kotlin_codegen_box_conformance() {
     {
         add_runtime_jar(Some(jar), true);
     }
+    // `// WITH_SERIALIZATION` cases run against the kotlinx.serialization runtime the plugin's
+    // generated code calls.
+    for jar in [
+        krusty::toolchain::serialization_core_jar(),
+        krusty::toolchain::serialization_json_jar(),
+    ] {
+        add_runtime_jar(jar, true);
+    }
     let runtime_classpath = plain_jars.join(":");
     let reflect_runtime_classpath = reflect_jars.join(":");
     eprintln!("box setup: Kotlin runtime jars ready");
@@ -1541,7 +1559,7 @@ fn kotlin_codegen_box_conformance() {
                                         eprintln!(
                                             "{}: command line refused: {}",
                                             file.display(),
-                                            refusals.join("; ")
+                                            refusals.messages.join("; ")
                                         )
                                     }
                                     Err(CompileFailure::Harness(reason)) => {

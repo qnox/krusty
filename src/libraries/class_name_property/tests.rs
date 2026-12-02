@@ -41,6 +41,8 @@ fn name_property(name: &str) -> PropertyInfo {
         context_kinds: Vec::new(),
         constant: None,
         annotations: Vec::new(),
+        since_kotlin: None,
+        hidden_since: None,
         return_value_status: Default::default(),
         read_stability: Default::default(),
     };

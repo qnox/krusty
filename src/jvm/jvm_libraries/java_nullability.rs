@@ -4,6 +4,7 @@
 //! A Java result additionally records how kotlinc's signature enhancement may treat it
 //! ([`ResultEnhancement`]).
 
+use super::super::classreader::{TypeArgumentQualifier, TypePathStep};
 use super::super::JavaNullability;
 use crate::libraries::ResultEnhancement;
 use crate::types::{Ty, TyKind, TypeName};
@@ -12,16 +13,33 @@ use crate::types::{Ty, TyKind, TypeName};
 /// `Enum.ENTRY == null` as always false and emits no platform guard. Every other unqualified Java
 /// reference field stays flexible, including a static field whose type is an enum but which is not
 /// an enum constant.
-pub(super) fn java_field_type(ty: Ty, access: u16, annotated: Option<JavaNullability>) -> Ty {
+pub(super) fn java_field_type(
+    ty: Ty,
+    access: u16,
+    annotated: Option<JavaNullability>,
+    qualifiers: &[TypeArgumentQualifier],
+) -> Ty {
     let nullability = if access & super::super::classreader::ACC_ENUM != 0 {
         Some(JavaNullability::NotNull)
     } else {
         annotated
     };
-    java_type_nullability(ty, nullability)
+    java_qualified_type(ty, nullability, qualifiers)
 }
 
 pub(super) fn java_type_nullability(ty: Ty, nullability: Option<JavaNullability>) -> Ty {
+    java_qualified_type(ty, nullability, &[])
+}
+
+/// A Java member type with the nullability `TYPE_USE` annotations state on it
+/// (`nullability`, the outermost classifier) and on the types written inside it (`qualifiers`):
+/// `Pair<@Nullable T, @NotNull String>` is `Pair<T?, String>`, where the unqualified
+/// `Pair<T, String>` is `Pair<T!, String!>`.
+pub(super) fn java_qualified_type(
+    ty: Ty,
+    nullability: Option<JavaNullability>,
+    qualifiers: &[TypeArgumentQualifier],
+) -> Ty {
     if !ty.is_reference() {
         return ty;
     }
@@ -30,24 +48,24 @@ pub(super) fn java_type_nullability(ty: Ty, nullability: Option<JavaNullability>
     // classifier incorrectly rejects `null` as an expanded Java `String...` element.
     let ty = match ty.non_null().kind() {
         TyKind::Obj(name, arguments) if !arguments.is_empty() => {
-            let arguments = arguments
+            let mut arguments = arguments
                 .iter()
                 .map(|argument| java_type_argument_nullability(*argument))
                 .collect::<Vec<_>>();
+            for qualifier in qualifiers {
+                qualify_written_type(&mut arguments, &qualifier.path, qualifier.nullability);
+            }
             // Retain the invariant lower bound of Java's flexible array projection. Common type
             // semantics derives `Array<out T>` as the upper bound of the surrounding platform type.
             Ty::obj_args_name(name, &arguments)
         }
-        TyKind::Fun(signature) => Ty::fun_with_shape(
+        TyKind::Fun(signature) => signature.with_components(
             signature
                 .params
                 .iter()
                 .map(|parameter| java_type_argument_nullability(*parameter))
                 .collect(),
             java_type_argument_nullability(signature.ret),
-            signature.context_count,
-            signature.has_receiver,
-            signature.suspend,
         ),
         // A Java type variable's bound is a Java type, so it admits null (`E`'s implicit bound is
         // `Any!`). As a whole member type (`E get(int)`) the variable is flexible through the
@@ -67,6 +85,12 @@ pub(super) fn java_type_nullability(ty: Ty, nullability: Option<JavaNullability>
         .and_then(super::super::jvm_class_map::wrapper_to_kotlin_prim_name)
         .map(super::super::classpath::kotlin_name_to_ty)
         .unwrap_or(ty);
+    apply_java_nullability(ty, nullability)
+}
+
+/// Fix `ty`'s nullability as a Java qualifier states it, keeping the mutability interval of a Java
+/// collection.
+fn apply_java_nullability(ty: Ty, nullability: Option<JavaNullability>) -> Ty {
     match nullability {
         // `@NotNull T` is `T & Any`: a nullable argument substituted for `T` stays non-null. A
         // collection keeps the mutability its Java type leaves open: `@NotNull List<T>` is
@@ -90,6 +114,41 @@ pub(super) fn java_type_nullability(ty: Ty, nullability: Option<JavaNullability>
             }
         }
         None => Ty::platform_nullable(ty),
+    }
+}
+
+/// Fix the nullability of the written type `path` addresses below a classifier whose arguments are
+/// `arguments`. A path that leaves the written types (a missing argument, a type that is no
+/// classifier application) qualifies nothing.
+fn qualify_written_type(arguments: &mut [Ty], path: &[TypePathStep], nullability: JavaNullability) {
+    let Some((TypePathStep::Argument(index), rest)) = path.split_first() else {
+        return;
+    };
+    if let Some(slot) = arguments.get_mut(usize::from(*index)) {
+        *slot = qualify_argument(*slot, rest, nullability);
+    }
+}
+
+fn qualify_argument(ty: Ty, path: &[TypePathStep], nullability: JavaNullability) -> Ty {
+    let Some((step, rest)) = path.split_first() else {
+        return apply_java_nullability(ty.non_null(), Some(nullability));
+    };
+    match (step, ty.kind()) {
+        (TypePathStep::WildcardBound, TyKind::OutProjection(bound)) => {
+            Ty::out_projection(qualify_argument(bound, rest, nullability))
+        }
+        (TypePathStep::WildcardBound, TyKind::InProjection(bound)) => {
+            Ty::in_projection(qualify_argument(bound, rest, nullability))
+        }
+        (TypePathStep::Argument(_), _) => match ty.non_null_keeping_mutability().kind() {
+            TyKind::Obj(name, arguments) => {
+                let mut arguments = arguments.to_vec();
+                qualify_written_type(&mut arguments, path, nullability);
+                ty.rewrap_nullability(Ty::obj_args_name(name, &arguments))
+            }
+            _ => ty,
+        },
+        _ => ty,
     }
 }
 
@@ -126,7 +185,7 @@ fn java_type_argument_nullability(ty: Ty) -> Ty {
 /// Kotlin's scope, whose edges name its own type variables rigidly.
 pub(super) fn supertype_template_nullability(
     templates: Vec<Ty>,
-    purely_implemented: Option<Ty>,
+    purely_implemented: &[Ty],
     is_mapped_builtin: bool,
     has_kotlin_metadata: bool,
 ) -> Vec<Ty> {
@@ -144,10 +203,19 @@ pub(super) fn supertype_template_nullability(
             .and_then(crate::jvm::jvm_class_map::mapped_collection)
             .map(|mapped| mapped.kind)
     };
-    let pure_collection = purely_implemented.and_then(collection);
+    // A rigid pure supertype replaces the Java edge to the same interface: the same mapped
+    // collection, or the same class for one that is not mapped.
+    let replaced_by_pure = |template: Ty| {
+        purely_implemented
+            .iter()
+            .any(|pure| match collection(*pure) {
+                Some(kind) => collection(template) == Some(kind),
+                None => template.obj_internal() == pure.obj_internal(),
+            })
+    };
     templates
         .into_iter()
-        .filter(|template| pure_collection.is_none() || collection(*template) != pure_collection)
+        .filter(|template| !replaced_by_pure(*template))
         .map(|template| match template.kind() {
             TyKind::Obj(name, arguments) if !arguments.is_empty() => Ty::obj_args_name(
                 name,
@@ -158,7 +226,7 @@ pub(super) fn supertype_template_nullability(
             ),
             _ => template,
         })
-        .chain(purely_implemented)
+        .chain(purely_implemented.iter().copied())
         .collect()
 }
 

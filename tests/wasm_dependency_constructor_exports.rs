@@ -420,6 +420,16 @@ fn wasm_official_dependency_anonymous_object_runs_its_inherited_interface_defaul
     );
 }
 
+/// An official producer's object extends a sealed class and overrides an interface member: the
+/// consumer names the declarations the override implements with the object.
+#[test]
+fn wasm_official_dependency_object_names_the_declarations_its_overrides_implement() {
+    run_against_official_producer(
+        include_str!("box_regressions/libraryObjectOverridesThroughSealedSuperclass.kt"),
+        "ObjectOverridesThroughSealedSuperclass",
+    );
+}
+
 /// An official producer's lambda calls an abstract member of its receiver's class before anything
 /// constructs the class: the call dispatches to the private subclass's override.
 #[test]

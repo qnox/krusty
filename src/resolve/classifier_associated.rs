@@ -47,7 +47,76 @@ pub(super) struct AssociatedCallSite<'a> {
     pub(super) expected: Option<Ty>,
 }
 
+/// The property a member call's callee names: an instance member, or the associated property a
+/// singleton's value also names.
+pub(super) enum CalleeProperty {
+    Member(PropertyReadSelection),
+    Associated(Box<crate::libraries::PropertyInfo>),
+}
+
+impl CalleeProperty {
+    /// An associated property's access is enforced when it is recorded.
+    pub(super) fn access(&self) -> Option<(Visibility, TypeName)> {
+        match self {
+            Self::Member(selection) => selection.access(),
+            Self::Associated(_) => None,
+        }
+    }
+
+    pub(super) fn callable_identity(&self) -> Option<crate::fir::ExternalCallableId> {
+        match self {
+            Self::Member(selection) => selection.callable_identity(),
+            Self::Associated(_) => None,
+        }
+    }
+}
+
 impl Checker<'_> {
+    /// The property a call's callee reads on `receiver`: the shared member-property selection, and
+    /// after it the associated property a singleton's value also names.
+    pub(super) fn callee_property(
+        &self,
+        scope: &CheckerScope<'_>,
+        receiver: Ty,
+        name: &str,
+    ) -> Result<Option<(Ty, CalleeProperty)>, PropertyReadAmbiguity> {
+        if let Some(selection) = self.select_property_read(scope, receiver, name)? {
+            return Ok(Some((selection.ty(), CalleeProperty::Member(selection))));
+        }
+        let Some(internal) = receiver.non_null().obj_internal() else {
+            return Ok(None);
+        };
+        if !self
+            .resolved_type_name(internal)
+            .is_some_and(|classifier| classifier.is_object())
+        {
+            return Ok(None);
+        }
+        Ok(self
+            .resolver()
+            .associated_property(internal, name)
+            .map(|property| (property.ty, CalleeProperty::Associated(Box::new(property)))))
+    }
+
+    /// Record the callee property that `callee_property` chose as the value read.
+    pub(super) fn record_callee_property(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        callee: ExprId,
+        property: CalleeProperty,
+    ) -> Ty {
+        match property {
+            CalleeProperty::Member(selection) => {
+                self.record_property_read(scope, Some(callee), selection)
+            }
+            CalleeProperty::Associated(property) => {
+                let value = self.record_associated_property(Some(callee), *property, true);
+                self.set(callee, value);
+                value
+            }
+        }
+    }
+
     /// Record one selected property from a classifier-associated namespace. Selection has already
     /// fixed the declaration identity; this step enforces access and publishes its lowering facts.
     pub(super) fn record_associated_property(
@@ -651,6 +720,7 @@ impl Checker<'_> {
     /// declaration named `name` is reachable.
     pub(super) fn associated_callable_ref(
         &mut self,
+        scope: &CheckerScope<'_>,
         expression: ExprId,
         name: &str,
         (functions, properties): (
@@ -661,8 +731,9 @@ impl Checker<'_> {
     ) -> Option<Ty> {
         if !functions.is_empty() {
             if let Some(TyKind::Fun(expected)) = expected.map(Ty::kind) {
-                return self
-                    .selected_receiverless_function_ref(expression, name, expected, functions);
+                return self.selected_receiverless_function_ref(
+                    scope, expression, name, expected, functions,
+                );
             }
             let nearest = functions
                 .iter()

@@ -400,6 +400,70 @@ pub fn ensure_maven_artifact(
     ensure_repository_artifact(MAVEN_CENTRAL, group, artifact, version, extension)
 }
 
+/// The common (`commonMain` metadata) stdlib KLIB of the reference release, the library kotlinc's
+/// own tests name `kotlin.common.stdlib.path`. Kotlin publishes it inside the exact-version
+/// `kotlin-stdlib-<version>-all.jar`, the metadata variant of `kotlin-stdlib`, as the `commonMain/`
+/// directory of an unpacked KLIB. That directory is repacked once, with the `commonMain/` prefix
+/// dropped, as `kotlin-stdlib-<version>-common.klib` beside the downloaded jar, and published with
+/// one rename so a concurrent reader never sees a partial library.
+pub fn kotlin_stdlib_common_klib() -> Result<PathBuf, String> {
+    let version = reference_version();
+    let metadata = fetch_repository_file(
+        MAVEN_CENTRAL,
+        "org.jetbrains.kotlin",
+        &MavenFile {
+            artifact: "kotlin-stdlib",
+            version: &version,
+            classifier: Some("all"),
+            extension: "jar",
+        },
+    )?;
+    let klib = metadata.with_file_name(format!("kotlin-stdlib-{version}-common.klib"));
+    if klib.is_file() {
+        return Ok(klib);
+    }
+    let staging = maven_download_path(&klib);
+    let repacked = repack_metadata_source_set(&metadata, "commonMain/", &staging);
+    if let Err(error) = repacked {
+        let _ = std::fs::remove_file(&staging);
+        return Err(format!(
+            "repack the commonMain KLIB of {}: {error}",
+            metadata.display()
+        ));
+    }
+    publish_maven_download(&staging, &klib).ok_or_else(|| format!("publish {}", klib.display()))
+}
+
+/// Copy the entries of one source set's directory in a Kotlin metadata jar into a packed KLIB at
+/// `out`, without recompressing them.
+fn repack_metadata_source_set(
+    metadata: &Path,
+    source_set: &str,
+    out: &Path,
+) -> zip::result::ZipResult<()> {
+    let mut archive = zip::ZipArchive::new(std::fs::File::open(metadata)?)?;
+    let mut writer = zip::ZipWriter::new(std::fs::File::create(out)?);
+    let mut copied = 0usize;
+    for index in 0..archive.len() {
+        let entry = archive.by_index_raw(index)?;
+        let Some(name) = entry
+            .name()?
+            .strip_prefix(source_set)
+            .filter(|name| !name.is_empty())
+            .map(str::to_string)
+        else {
+            continue;
+        };
+        writer.raw_copy_file_rename(entry, name)?;
+        copied += 1;
+    }
+    if copied == 0 {
+        return Err(zip::result::ZipError::FileNotFound);
+    }
+    writer.finish()?;
+    Ok(())
+}
+
 const MAVEN_CENTRAL: &str = "https://repo1.maven.org/maven2";
 
 /// Google's Maven repository, the only one that publishes the AndroidX artifacts (the Compose
@@ -418,6 +482,16 @@ pub fn fetch_maven_or_reason(
     version: &str,
 ) -> Result<PathBuf, String> {
     fetch_repository_artifact(MAVEN_CENTRAL, group, artifact, version, "jar")
+}
+
+/// A file of any extension from Maven Central, as [`fetch_maven_or_reason`] fetches a jar.
+pub fn fetch_maven_artifact_or_reason(
+    group: &str,
+    artifact: &str,
+    version: &str,
+    extension: &str,
+) -> Result<PathBuf, String> {
+    fetch_repository_artifact(MAVEN_CENTRAL, group, artifact, version, extension)
 }
 
 /// [`ensure_google_maven`] that says why the jar is unavailable.
@@ -448,11 +522,61 @@ fn fetch_repository_artifact(
     version: &str,
     extension: &str,
 ) -> Result<PathBuf, String> {
-    if extension.is_empty()
-        || !extension
-            .bytes()
+    fetch_repository_file(
+        repository,
+        group,
+        &MavenFile {
+            artifact,
+            version,
+            classifier: None,
+            extension,
+        },
+    )
+}
+
+/// One file of a Maven publication: `<artifact>-<version>[-<classifier>].<extension>`.
+struct MavenFile<'a> {
+    artifact: &'a str,
+    version: &'a str,
+    classifier: Option<&'a str>,
+    extension: &'a str,
+}
+
+impl MavenFile<'_> {
+    fn file_name(&self) -> String {
+        let MavenFile {
+            artifact,
+            version,
+            classifier,
+            extension,
+        } = self;
+        match classifier {
+            Some(classifier) => format!("{artifact}-{version}-{classifier}.{extension}"),
+            None => format!("{artifact}-{version}.{extension}"),
+        }
+    }
+}
+
+fn fetch_repository_file(
+    repository: &str,
+    group: &str,
+    maven_file: &MavenFile<'_>,
+) -> Result<PathBuf, String> {
+    let MavenFile {
+        artifact,
+        version,
+        classifier,
+        extension,
+    } = *maven_file;
+    let file_part_is_valid = |part: &str| {
+        part.bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+    };
+    if classifier.is_some_and(|classifier| classifier.is_empty() || !file_part_is_valid(classifier))
     {
+        return Err(format!("{classifier:?} is not a Maven classifier"));
+    }
+    if extension.is_empty() || !file_part_is_valid(extension) {
         return Err(format!("{extension:?} is not a file extension"));
     }
     let cache = std::env::var("KRUSTY_DEPS_CACHE")
@@ -466,12 +590,13 @@ fn fetch_repository_artifact(
         })
         .ok_or_else(|| "neither KRUSTY_DEPS_CACHE nor HOME is set".to_string())?;
     let _ = std::fs::create_dir_all(&cache);
-    let file = cache.join(format!("{artifact}-{version}.{extension}"));
+    let file_name = maven_file.file_name();
+    let file = cache.join(&file_name);
     if file.is_file() {
         return Ok(file);
     }
     let url = format!(
-        "{repository}/{}/{artifact}/{version}/{artifact}-{version}.{extension}",
+        "{repository}/{}/{artifact}/{version}/{file_name}",
         group.replace('.', "/"),
     );
     let download = maven_download_path(&file);
@@ -719,24 +844,26 @@ pub fn klib_libraries_for(
     target: crate::compilation_target::CompilationTarget,
 ) -> Result<Vec<PathBuf>, String> {
     let mut libraries = Vec::new();
-    if crate::conformance::plugin_corpus::named("atomicfu").enabled_by(src) {
-        if let Some(library) =
-            atomicfu_klib(target).map_err(|reason| atomicfu_klib_unavailable(target, &reason))?
-        {
-            libraries.push(library);
-        }
+    for corpus in crate::conformance::plugin_corpus::enabled_by(src) {
+        libraries.extend(
+            corpus
+                .klib_runtime_libraries(target)
+                .map_err(|reason| klib_runtime_unavailable(corpus, target, &reason))?,
+        );
     }
     Ok(libraries)
 }
 
-/// Why a `// WITH_ATOMICFU` case has no atomicfu runtime KLIB: the target and the reason the
-/// download or lookup gave, so a refused answer from Maven Central is named in the failure.
-fn atomicfu_klib_unavailable(
+/// The refusal for a directive whose plugin runtime KLIB for `target` cannot be provisioned.
+fn klib_runtime_unavailable(
+    corpus: &crate::conformance::plugin_corpus::PluginCorpus,
     target: crate::compilation_target::CompilationTarget,
     reason: &str,
 ) -> String {
     format!(
-        "box directive `// WITH_ATOMICFU` needs the atomicfu runtime KLIB for {target:?}: {reason}"
+        "box directive `// {}` needs the {} runtime KLIB for {target:?}: {reason}",
+        corpus.directive.as_deref().unwrap_or(&corpus.plugin),
+        corpus.plugin
     )
 }
 
@@ -753,35 +880,13 @@ pub fn kotlin_native_debug_static_caches(native_root: &Path) -> Option<PathBuf> 
 /// the targets without a KLIB form (the JVM lane uses [`atomicfu_runtime_jar`] and the compiler
 /// plugin instead). An `Err` says why the KLIB is unavailable: the URL and the status or deadline
 /// that stopped the download.
-///
-/// Native and Wasm `// WITH_ATOMICFU` cases resolve `kotlinx.atomicfu` against this library. Maven
-/// drops the underscores of a Kotlin/Native target name, so `linux_x64` is `atomicfu-linuxx64`.
 pub fn atomicfu_klib(
     target: crate::compilation_target::CompilationTarget,
 ) -> Result<Option<PathBuf>, String> {
-    use crate::compilation_target::CompilationTarget;
-    let artifact = match target {
-        CompilationTarget::Native => {
-            let konan = crate::native_target::NativeTarget::host()
-                .and_then(|host| host.konan_name())
-                .ok_or_else(|| "this host has no Kotlin/Native target".to_string())?;
-            format!("atomicfu-{}", konan.replace('_', ""))
-        }
-        CompilationTarget::WasmJs => "atomicfu-wasm-js".to_string(),
-        CompilationTarget::WasmWasi => "atomicfu-wasm-wasi".to_string(),
-        CompilationTarget::Jvm | CompilationTarget::Js => return Ok(None),
-    };
-    let version = crate::conformance::plugin_corpus::named("atomicfu")
-        .runtime_version("atomicfu-jvm")
-        .ok_or_else(|| "the atomicfu corpus names no `atomicfu-jvm` runtime version".to_string())?;
-    fetch_repository_artifact(
-        MAVEN_CENTRAL,
-        "org.jetbrains.kotlinx",
-        &artifact,
-        version,
-        "klib",
-    )
-    .map(Some)
+    Ok(crate::conformance::plugin_corpus::named("atomicfu")
+        .klib_runtime_libraries(target)?
+        .into_iter()
+        .next())
 }
 
 /// Locate the coroutines runtime jar used by classpath suspend tests.
@@ -1136,13 +1241,24 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_atomicfu_klib_names_the_target_and_the_download_failure() {
+    fn a_missing_plugin_runtime_klib_names_the_directive_target_and_the_download_failure() {
+        use crate::compilation_target::CompilationTarget;
+        let reason = "https://repo1.maven.org/maven2/org/jetbrains/kotlinx/atomicfu-linuxx64/0.32.1/atomicfu-linuxx64-0.32.1.klib was not downloaded after 5 attempt(s): curl: (22) The requested URL returned error: 429";
         assert_eq!(
-            atomicfu_klib_unavailable(
-                crate::compilation_target::CompilationTarget::Native,
-                "https://repo1.maven.org/maven2/org/jetbrains/kotlinx/atomicfu-linuxx64/0.32.1/atomicfu-linuxx64-0.32.1.klib was not downloaded after 5 attempt(s): curl: (22) The requested URL returned error: 429",
+            klib_runtime_unavailable(
+                crate::conformance::plugin_corpus::named("atomicfu"),
+                CompilationTarget::Native,
+                reason,
             ),
-            "box directive `// WITH_ATOMICFU` needs the atomicfu runtime KLIB for Native: https://repo1.maven.org/maven2/org/jetbrains/kotlinx/atomicfu-linuxx64/0.32.1/atomicfu-linuxx64-0.32.1.klib was not downloaded after 5 attempt(s): curl: (22) The requested URL returned error: 429"
+            format!("box directive `// WITH_ATOMICFU` needs the atomicfu runtime KLIB for Native: {reason}")
+        );
+        assert_eq!(
+            klib_runtime_unavailable(
+                crate::conformance::plugin_corpus::named("serialization"),
+                CompilationTarget::WasmJs,
+                "no network",
+            ),
+            "box directive `// WITH_SERIALIZATION` needs the serialization runtime KLIB for WasmJs: no network"
         );
     }
 
@@ -1151,5 +1267,69 @@ mod tests {
         use crate::compilation_target::CompilationTarget;
         assert_eq!(atomicfu_klib(CompilationTarget::Jvm), Ok(None));
         assert_eq!(atomicfu_klib(CompilationTarget::Js), Ok(None));
+    }
+
+    #[test]
+    fn a_classified_maven_file_names_its_classifier() {
+        let file = |classifier| MavenFile {
+            artifact: "kotlin-stdlib",
+            version: "2.5.0-RC",
+            classifier,
+            extension: "jar",
+        };
+        assert_eq!(file(None).file_name(), "kotlin-stdlib-2.5.0-RC.jar");
+        assert_eq!(
+            file(Some("all")).file_name(),
+            "kotlin-stdlib-2.5.0-RC-all.jar"
+        );
+    }
+
+    #[test]
+    fn a_metadata_source_set_repacks_as_a_klib_rooted_at_its_component() {
+        use std::io::{Read, Write};
+        let directory =
+            std::env::temp_dir().join(format!("krusty-metadata-repack-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir(&directory).expect("create scratch directory");
+        let metadata = directory.join("lib-all.jar");
+        let mut writer = zip::ZipWriter::new(std::fs::File::create(&metadata).unwrap());
+        let options = zip::write::SimpleFileOptions::default();
+        for (name, contents) in [
+            ("META-INF/kotlin-project-structure-metadata.json", "{}"),
+            ("commonMain/default/manifest", "unique_name=lib"),
+            ("commonMain/default/linkdata/module", "module"),
+            ("jvmAndNativeMain/default/manifest", "unique_name=other"),
+        ] {
+            writer.start_file(name, options).unwrap();
+            writer.write_all(contents.as_bytes()).unwrap();
+        }
+        writer.finish().unwrap();
+
+        let klib = directory.join("lib-common.klib");
+        repack_metadata_source_set(&metadata, "commonMain/", &klib).expect("repack commonMain");
+        let mut archive = zip::ZipArchive::new(std::fs::File::open(&klib).unwrap()).unwrap();
+        let mut entries = Vec::new();
+        for index in 0..archive.len() {
+            let mut entry = archive.by_index(index).unwrap();
+            let mut contents = String::new();
+            entry.read_to_string(&mut contents).unwrap();
+            entries.push((entry.name().unwrap().to_string(), contents));
+        }
+        assert_eq!(
+            entries,
+            [
+                (
+                    "default/manifest".to_string(),
+                    "unique_name=lib".to_string()
+                ),
+                ("default/linkdata/module".to_string(), "module".to_string()),
+            ]
+        );
+        assert!(
+            repack_metadata_source_set(&metadata, "absentMain/", &directory.join("absent.klib"))
+                .is_err(),
+            "a source set the jar lacks is not an empty library"
+        );
+        std::fs::remove_dir_all(directory).expect("remove scratch directory");
     }
 }

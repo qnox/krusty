@@ -172,6 +172,56 @@ impl CompactSelectedResultPublication {
         self
     }
 
+    /// The abbreviations the written type arguments `written` carry (one per formal, in order) at
+    /// each place the declaration's result mentions that formal. A mention below a nullable, a
+    /// function type or a projection is not reachable by argument indices and is left out.
+    pub(super) fn written_type_argument_abbreviations(
+        &self,
+        written: &[Option<crate::fir::ResolvedTypeAbbreviation>],
+    ) -> Vec<crate::fir::ResolvedTypeAbbreviation> {
+        fn mentions(
+            ty: Ty,
+            formal: crate::types::TyParamName,
+            path: &mut Vec<u32>,
+            out: &mut Vec<(Box<[u32]>, bool)>,
+        ) {
+            let is_formal = |ty: Ty| matches!(ty.kind(), TyKind::TyParam(name, _) | TyKind::Var(name, _) if name == formal);
+            match ty.kind() {
+                _ if is_formal(ty) => out.push((path.as_slice().into(), false)),
+                TyKind::Nullable(inner) if is_formal(inner) => {
+                    out.push((path.as_slice().into(), true));
+                }
+                TyKind::Obj(_, arguments) => {
+                    for (index, argument) in arguments.iter().enumerate() {
+                        path.push(index as u32);
+                        mentions(*argument, formal, path, out);
+                        path.pop();
+                    }
+                }
+                _ => {}
+            }
+        }
+        let Some(signature) = &self.signature else {
+            return Vec::new();
+        };
+        let mut abbreviations = Vec::new();
+        for (formal, written) in signature.formals.iter().zip(written) {
+            let Some(written) = written else {
+                continue;
+            };
+            let mut found = Vec::new();
+            mentions(self.declared, *formal, &mut Vec::new(), &mut found);
+            for (argument_path, marked_nullable) in found {
+                abbreviations.push(crate::fir::ResolvedTypeAbbreviation {
+                    argument_path,
+                    marked_nullable: written.marked_nullable || marked_nullable,
+                    ..written.clone()
+                });
+            }
+        }
+        abbreviations
+    }
+
     /// The selection with the typealias application its source declaration's published signature
     /// spells the result through, when the candidate itself carried none.
     pub(super) fn with_result_alias(
@@ -581,7 +631,7 @@ fn suppress_enhanced_flexibility(selected: Ty, published: Ty, enhancement: &Type
                 && selected.suspend == published.suspend
                 && selected.params.len() == published.params.len() =>
         {
-            Ty::fun_with_shape(
+            published.with_components(
                 selected
                     .params
                     .iter()
@@ -601,9 +651,6 @@ fn suppress_enhanced_flexibility(selected: Ty, published: Ty, enhancement: &Type
                     published.ret,
                     enhancement.argument(selected.params.len()),
                 ),
-                published.context_count,
-                published.has_receiver,
-                published.suspend,
             )
         }
         (TyKind::Nullable(selected), TyKind::Nullable(published)) => Ty::nullable(
@@ -753,7 +800,7 @@ fn publish_selected(declared: Ty, selected: Ty, bindings: &crate::types::TyParam
                 && declared.suspend == selected.suspend
                 && declared.params.len() == selected.params.len() =>
         {
-            Ty::fun_with_shape(
+            selected.with_components(
                 declared
                     .params
                     .iter()
@@ -762,9 +809,6 @@ fn publish_selected(declared: Ty, selected: Ty, bindings: &crate::types::TyParam
                     .map(|(declared, selected)| publish_selected(declared, selected, bindings))
                     .collect(),
                 publish_selected(declared.ret, selected.ret, bindings),
-                selected.context_count,
-                selected.has_receiver,
-                selected.suspend,
             )
         }
         _ => selected,
@@ -801,7 +845,7 @@ fn align_publication(publication: Ty, selected: Ty) -> Ty {
                 && publication.suspend == selected.suspend
                 && publication.params.len() == selected.params.len() =>
         {
-            Ty::fun_with_shape(
+            selected.with_components(
                 publication
                     .params
                     .iter()
@@ -810,9 +854,6 @@ fn align_publication(publication: Ty, selected: Ty) -> Ty {
                     .map(|(publication, selected)| align_publication(publication, selected))
                     .collect(),
                 align_publication(publication.ret, selected.ret),
-                selected.context_count,
-                selected.has_receiver,
-                selected.suspend,
             )
         }
         (TyKind::Nullable(publication), TyKind::Nullable(selected)) => {
@@ -857,7 +898,7 @@ fn meet_publication(left: Ty, right: Ty) -> Ty {
                 && left.suspend == right.suspend
                 && left.params.len() == right.params.len() =>
         {
-            Ty::fun_with_shape(
+            left.with_components(
                 left.params
                     .iter()
                     .copied()
@@ -865,9 +906,6 @@ fn meet_publication(left: Ty, right: Ty) -> Ty {
                     .map(|(left, right)| meet_publication(left, right))
                     .collect(),
                 meet_publication(left.ret, right.ret),
-                left.context_count,
-                left.has_receiver,
-                left.suspend,
             )
         }
         (_, _) if left == right => left,
