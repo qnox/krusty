@@ -1514,46 +1514,22 @@ impl BodyLowering<'_> {
         })
     }
 
-    /// The generic class `declared` names, applied to the type arguments the dispatch receiver
-    /// `lowered` applies to it through its hierarchy.
-    /// The type arguments `applied` binds `formals` to, each star argument read at the bound its
-    /// slot declares: a member of `ClosedRange<*>` of `ClosedRange<T : Comparable<T>>` reads `T`
-    /// as a `Comparable<*>`, as kotlinc captures the star and approximates the capture's bound.
+    /// The arguments a call through `applied` binds its class's formals to: a star reads as the
+    /// star of its declared bound, specialized by the whole application, through the one operation
+    /// source calls use.
     fn star_captures(&self, applied: Ty, formals: &[String]) -> Vec<Ty> {
-        let Some((owner, arguments)) = applied.obj_parts() else {
+        let Some(owner) = applied.kotlin_class_internal() else {
             return applied.type_args().to_vec();
         };
-        let stars = formals
-            .iter()
-            .map(|formal| {
-                (
-                    formal.clone(),
-                    Ty::star_projection(Ty::nullable(Ty::obj("kotlin/Any"))),
-                )
-            })
-            .collect::<crate::fx_hash::HashMap<_, _>>();
-        arguments
-            .iter()
-            .enumerate()
-            .map(|(slot, &argument)| {
-                if !matches!(argument.kind(), TyKind::StarProjection(_)) {
-                    return argument;
-                }
-                let mut declared = self
-                    .linker
-                    .classifier_parameter_bounds(owner, slot)
-                    .into_iter()
-                    .filter(|bound| bound.mentions_ty_param());
-                match (declared.next(), declared.next()) {
-                    (Some(bound), None) => {
-                        Ty::star_projection(crate::types::ty_subst(bound, &stars))
-                    }
-                    _ => argument,
-                }
-            })
-            .collect()
+        let bounds = (0..formals.len())
+            .map(|slot| self.linker.classifier_parameter_bounds(owner, slot))
+            .collect::<Vec<_>>();
+        let parameters = crate::types::TypeParameters::invariant(formals.to_vec(), bounds);
+        crate::libraries::application_arguments_with_star_bounds(&parameters, applied.type_args())
     }
 
+    /// The generic class `declared` names, applied to the type arguments the dispatch receiver
+    /// `lowered` applies to it through its hierarchy.
     fn class_arguments(&self, lowered: ExprId, declared: Ty) -> Lowered<Ty> {
         let actual = self.lowered_type(lowered);
         let owner = declared
