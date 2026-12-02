@@ -369,7 +369,6 @@ impl BodyScope<'_> {
         };
         let Callee::External {
             params,
-            ret,
             extension_receiver_parameter,
             ..
         } = &**callee
@@ -460,8 +459,6 @@ impl BodyScope<'_> {
                      parameter it does not inline"
                 }
             })
-        } else if !shape.inline && !matches!(ret.kind(), TyKind::Unit) {
-            Some("a call to a library composable function with a result")
         } else if !takes_composer_frame(&shape.synthetic_parameters, params.len(), shape.defaults) {
             Some(
                 "a call to a library composable function whose entry does not take the composer, \
