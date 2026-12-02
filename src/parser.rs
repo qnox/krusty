@@ -1251,8 +1251,10 @@ impl<'a> Parser<'a> {
                     }
                 }
                 _ => {
-                    self.diags
-                        .syntax_error(self.tok().span, "expected a top-level declaration");
+                    self.diags.syntax_error(
+                        self.tok().span,
+                        "Syntax error: Expecting a top level declaration.",
+                    );
                     self.recover_to_decl_boundary();
                 }
             }
@@ -2644,8 +2646,10 @@ impl<'a> Parser<'a> {
                         type_aliases.push(self.parse_type_alias_syntax());
                     }
                     _ => {
-                        self.diags
-                            .syntax_error(self.tok().span, "expected a class member declaration");
+                        self.diags.syntax_error(
+                            self.tok().span,
+                            "Syntax error: Expecting member declaration.",
+                        );
                         self.bump();
                     }
                 }
@@ -3003,7 +3007,7 @@ impl<'a> Parser<'a> {
                     _ => {
                         self.diags.syntax_error(
                             self.tok().span,
-                            "expected an interface member declaration",
+                            "Syntax error: Expecting member declaration.",
                         );
                         self.bump();
                     }
@@ -3111,8 +3115,10 @@ impl<'a> Parser<'a> {
                     type_aliases.push(self.parse_type_alias_syntax());
                 }
                 _ => {
-                    self.diags
-                        .syntax_error(self.tok().span, "expected an object member declaration");
+                    self.diags.syntax_error(
+                        self.tok().span,
+                        "Syntax error: Expecting member declaration.",
+                    );
                     self.bump();
                 }
             }
@@ -3260,8 +3266,10 @@ impl<'a> Parser<'a> {
                         type_aliases.push(self.parse_type_alias_syntax());
                     }
                     _ => {
-                        self.diags
-                            .syntax_error(self.tok().span, "expected an object member declaration");
+                        self.diags.syntax_error(
+                            self.tok().span,
+                            "Syntax error: Expecting member declaration.",
+                        );
                         self.bump();
                     }
                 }
@@ -5151,7 +5159,7 @@ fun value() = "OK"
 
         assert!(derived.supertypes.is_empty());
         assert!(diagnostics.diags.iter().any(|diagnostic| {
-            diagnostic.msg == "expected a top-level declaration"
+            diagnostic.msg == "Syntax error: Expecting a top level declaration."
                 && &source[diagnostic.span.lo as usize..diagnostic.span.hi as usize] == ":"
         }));
     }
@@ -6259,7 +6267,7 @@ typealias Box<@Marker T> = List<T>
         let tokens = lex(source, &mut diagnostics);
         let _ = parse(source, &tokens, &mut diagnostics);
         assert_eq!(diagnostics.diags.len(), 1);
-        assert_eq!(diagnostics.diags[0].msg, "syntax error: Expecting '='.");
+        assert_eq!(diagnostics.diags[0].msg, "Syntax error: Expecting '='.");
         assert_eq!(
             &source[diagnostics.diags[0].span.lo as usize..diagnostics.diags[0].span.hi as usize],
             "List"

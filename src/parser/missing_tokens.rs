@@ -12,7 +12,7 @@ impl Parser<'_> {
     pub(super) fn report_missing_token(&mut self, what: &str) {
         let at = self.missing_token_span();
         self.diags
-            .syntax_error(at, format!("syntax error: Expecting {what}."));
+            .syntax_error(at, format!("Syntax error: Expecting {what}."));
     }
 
     /// The span a failed expectation is reported at.
@@ -57,11 +57,11 @@ mod tests {
         // kotlinc reports an empty error element after `{`, before the line break: 1:10.
         assert_eq!(
             parse_messages("fun a() {\n"),
-            [("syntax error: Expecting '}'.".to_string(), 9, 9)]
+            [("Syntax error: Expecting '}'.".to_string(), 9, 9)]
         );
         assert_eq!(
             parse_messages("fun a() {  // open\n\n"),
-            [("syntax error: Expecting '}'.".to_string(), 9, 9)]
+            [("Syntax error: Expecting '}'.".to_string(), 9, 9)]
         );
     }
 
@@ -69,7 +69,7 @@ mod tests {
     fn a_missing_closing_paren_before_a_brace_is_reported_after_the_last_token() {
         assert_eq!(
             parse_messages("fun f() { g(1 }"),
-            [("syntax error: Expecting ')'.".to_string(), 13, 13)]
+            [("Syntax error: Expecting ')'.".to_string(), 13, 13)]
         );
     }
 
@@ -78,11 +78,11 @@ mod tests {
         // `x` occupies bytes 10..13 including both backticks; the empty error sits at 13.
         assert_eq!(
             parse_messages("fun f() { `x`"),
-            [("syntax error: Expecting '}'.".to_string(), 13, 13)]
+            [("Syntax error: Expecting '}'.".to_string(), 13, 13)]
         );
         assert_eq!(
             parse_messages("fun f() { g(`x` }"),
-            [("syntax error: Expecting ')'.".to_string(), 15, 15)]
+            [("Syntax error: Expecting ')'.".to_string(), 15, 15)]
         );
     }
 }

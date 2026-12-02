@@ -1368,7 +1368,8 @@ impl Parser<'_> {
                 reference
             }
             _ => {
-                self.diags.syntax_error(span, "expected an expression");
+                self.diags
+                    .syntax_error(span, "Syntax error: Expecting an expression.");
                 self.bump();
                 self.file.add_expr(Expr::Name("<error>".to_string()), span)
             }

@@ -664,7 +664,7 @@ impl<'a> Lexer<'a> {
                         let end = self.b.len() as u32;
                         self.diags.syntax_error(
                             Span::new(end, end),
-                            "syntax error: Unclosed comment.".to_string(),
+                            "Syntax error: Unclosed comment.".to_string(),
                         );
                     }
                     self.retain(RetainedKind::BlockComment, start, self.i);

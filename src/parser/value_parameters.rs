@@ -104,16 +104,16 @@ impl Parser<'_> {
         }
         if closed_by_enclosing {
             self.diags
-                .syntax_error(Span::new(open.hi, open.hi), "syntax error: Expecting ')'.");
+                .syntax_error(Span::new(open.hi, open.hi), "Syntax error: Expecting ')'.");
         } else if expecting_parameter && self.at(TokenKind::Eof) {
             // The list ended while a parameter was still required. kotlinc reports these three
             // syntax errors at the EOF token, not a parameter-name / ':' / type cascade.
             let at = self.tok().span;
             self.diags
-                .syntax_error(at, "syntax error: Parameter name expected.");
+                .syntax_error(at, "Syntax error: Parameter name expected.");
             self.diags
-                .syntax_error(at, "syntax error: Expecting comma or ')'.");
-            self.diags.syntax_error(at, "syntax error: Expecting ')'.");
+                .syntax_error(at, "Syntax error: Expecting comma or ')'.");
+            self.diags.syntax_error(at, "Syntax error: Expecting ')'.");
         } else {
             self.expect(TokenKind::RParen, "')'");
         }
