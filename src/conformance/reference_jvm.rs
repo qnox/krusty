@@ -72,7 +72,7 @@ fn language_args(src: &str) -> Vec<String> {
         .filter_map(|line| line.trim_start().strip_prefix("// LANGUAGE:"))
         .flat_map(|payload| payload.split([' ', ',', '\t']))
         .filter(|token| !token.is_empty())
-        .flat_map(|token| features.language_arguments(token))
+        .map(|token| features.language_argument(token))
         .collect();
     arguments.dedup();
     arguments
