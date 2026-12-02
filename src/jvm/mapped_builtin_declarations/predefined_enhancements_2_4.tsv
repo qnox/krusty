@@ -1,11 +1,11 @@
 # Kotlin's org.jetbrains.kotlin.load.java.typeEnhancement.PREDEFINED_FUNCTION_ENHANCEMENT_INFO_BY_SIGNATURE
-# (predefinedEnhancementInfo.kt, Kotlin 2.4.21): the nullability kotlinc's Java signature enhancement
-# gives each position of a JDK method that carries no nullability annotations of its own. The
-# entries a read-only collection face realizes as stubs (mutable_jdk_methods_2_4.tsv) are ported,
-# and `java.util.Optional.ofNullable` is ported onto the JDK class. `List.sort` and
-# `Map.remove(Object, Object)` have no entry, so every position of theirs stays flexible. The
-# `addFirst`/`removeFirst` family reports errors since language version 2.1, so its enhancement
-# applies to Kotlin 2.4 unconditionally.
+# (PredefinedEnhancementInfoKt, Kotlin 2.4.21): the nullability kotlinc's Java signature enhancement
+# gives each position of a JDK method that carries no nullability annotations of its own. Every
+# row applies to the classpath JDK method it names. A read-only collection face selects the
+# members it realizes as stubs from mutable_methods_2_4.tsv and reads those rows here.
+# `List.sort` and `Map.remove(Object, Object)` have no entry, so every position of theirs stays
+# flexible. The `addFirst`/`removeFirst` family reports errors since language version 2.1, and
+# `LinkedHashSet`'s family since 2.2, so their enhancement applies to Kotlin 2.4 unconditionally.
 # This is checked-in policy data; it is not generated during the build.
 #
 # physical JVM owner<TAB>physical method name<TAB>descriptor<TAB>result<TAB>parameter...
@@ -27,3 +27,32 @@ java/util/Map	computeIfAbsent	(Ljava/lang/Object;Ljava/util/function/Function;)L
 java/util/Map	computeIfPresent	(Ljava/lang/Object;Ljava/util/function/BiFunction;)Ljava/lang/Object;	nullable	not-platform	not-platform,not-platform,not-null,nullable
 java/util/Map	merge	(Ljava/lang/Object;Ljava/lang/Object;Ljava/util/function/BiFunction;)Ljava/lang/Object;	nullable	not-platform	not-null	not-platform,not-null,not-null,nullable
 java/util/Optional	ofNullable	(Ljava/lang/Object;)Ljava/util/Optional;	not-platform,not-null	nullable
+java/util/Iterator	forEachRemaining	(Ljava/util/function/Consumer;)V	-	not-platform,not-platform
+java/lang/Iterable	spliterator	()Ljava/util/Spliterator;	not-platform,not-platform
+java/util/Collection	stream	()Ljava/util/stream/Stream;	not-platform,not-platform
+java/util/Collection	parallelStream	()Ljava/util/stream/Stream;	not-platform,not-platform
+java/util/LinkedList	addFirst	(Ljava/lang/Object;)V	-	not-platform
+java/util/LinkedList	addLast	(Ljava/lang/Object;)V	-	not-platform
+java/util/LinkedList	removeFirst	()Ljava/lang/Object;	not-platform
+java/util/LinkedList	removeLast	()Ljava/lang/Object;	not-platform
+java/util/LinkedHashSet	addFirst	(Ljava/lang/Object;)V	-	not-platform
+java/util/LinkedHashSet	addLast	(Ljava/lang/Object;)V	-	not-platform
+java/util/LinkedHashSet	removeFirst	()Ljava/lang/Object;	not-platform
+java/util/LinkedHashSet	removeLast	()Ljava/lang/Object;	not-platform
+java/util/LinkedHashSet	getFirst	()Ljava/lang/Object;	not-platform
+java/util/LinkedHashSet	getLast	()Ljava/lang/Object;	not-platform
+java/util/Map	forEach	(Ljava/util/function/BiConsumer;)V	-	not-platform,not-platform,not-platform,not-platform
+java/util/LinkedHashMap	putFirst	(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;	nullable	not-platform	not-platform
+java/util/LinkedHashMap	putLast	(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;	nullable	not-platform	not-platform
+java/util/Optional	empty	()Ljava/util/Optional;	not-platform,not-null
+java/util/Optional	of	(Ljava/lang/Object;)Ljava/util/Optional;	not-platform,not-null	not-null
+java/util/Optional	get	()Ljava/lang/Object;	not-null
+java/util/Optional	ifPresent	(Ljava/util/function/Consumer;)V	-	not-platform,not-null
+java/lang/ref/Reference	get	()Ljava/lang/Object;	nullable
+java/util/function/Predicate	test	(Ljava/lang/Object;)Z	-	not-platform
+java/util/function/BiPredicate	test	(Ljava/lang/Object;Ljava/lang/Object;)Z	-	not-platform	not-platform
+java/util/function/Consumer	accept	(Ljava/lang/Object;)V	-	not-platform
+java/util/function/BiConsumer	accept	(Ljava/lang/Object;Ljava/lang/Object;)V	-	not-platform	not-platform
+java/util/function/Function	apply	(Ljava/lang/Object;)Ljava/lang/Object;	not-platform	not-platform
+java/util/function/BiFunction	apply	(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;	not-platform	not-platform	not-platform
+java/util/function/Supplier	get	()Ljava/lang/Object;	not-platform

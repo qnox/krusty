@@ -1,6 +1,5 @@
 // TARGET_BACKEND: JVM
-// PLATFORM-SPECIFIC: `Optional.ofNullable` of a nullable reference is `Optional<T>`. A `String?`
-// and a bare `null` both satisfy `Optional<String>`, and `isPresent` reports which one held a value.
+// PLATFORM-SPECIFIC: `java.util.Optional` is a JDK class.
 
 import java.util.Optional
 

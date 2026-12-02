@@ -1,5 +1,5 @@
-//! kotlinc's predefined nullability enhancement of the JDK methods a read-only collection face
-//! realizes as stubs (`PREDEFINED_FUNCTION_ENHANCEMENT_INFO_BY_SIGNATURE`).
+//! kotlinc's predefined nullability enhancement of JDK methods
+//! (`PREDEFINED_FUNCTION_ENHANCEMENT_INFO_BY_SIGNATURE`).
 //!
 //! The JDK declares no nullability annotations, so kotlinc enhances these signatures from a table
 //! of its own: each position of a method keeps its declared type (`not-platform`), is nullable
@@ -7,7 +7,9 @@
 //! a position the table leaves out stays flexible. The enhancement belongs to the declaration, so
 //! it applies to the declared signature before a face's type arguments are substituted: `merge` of
 //! a `Map<String, S?>` takes an `S` and returns an `S?`. The checked-in table names each method by
-//! its exact physical owner, name and descriptor.
+//! its exact physical owner, name and descriptor. A read-only collection face selects the members
+//! it realizes as stubs from `mutable_methods_2_4.tsv` and reads the same rows; the classpath
+//! applies every listed row to the JDK method it names.
 
 use crate::types::{type_name, Ty, TyKind, TypeName};
 
@@ -102,9 +104,8 @@ pub fn enhance_jdk_signature(
     apply_enhancement(enhancement, parameters, result)
 }
 
-/// `java.util.Optional.ofNullable` as the JDK class publishes it: the value parameter is nullable
-/// and the result is `Optional<T & Any>`. Collection-face rows stay with the stub that realizes
-/// them; loading `java.util.Map` does not consult this path.
+/// The listed row for this classpath JDK method, applied to the signature the class file
+/// declares. A method the table does not name stays on the ordinary Java nullability path.
 pub fn enhance_classpath_jdk_signature(
     jvm_owner: TypeName,
     physical_name: &str,
@@ -112,27 +113,22 @@ pub fn enhance_classpath_jdk_signature(
     parameters: &[Ty],
     result: Ty,
 ) -> Option<(Vec<Ty>, Ty)> {
-    if jvm_owner != type_name("java/util/Optional") {
-        return None;
-    }
     let enhancement = listed_enhancement(jvm_owner, physical_name, descriptor)?;
     Some(apply_enhancement(Some(enhancement), parameters, result))
 }
 
 /// Whether the classpath JDK method's result is enhanced to a not-null type. Java never checked
-/// that result, so a use whose declared type rejects null is guarded.
+/// that result, so a use whose declared type rejects null is guarded. A nullable result admits
+/// null, and a primitive result has no nullability.
 pub fn classpath_jdk_result_is_not_null(
     jvm_owner: TypeName,
     physical_name: &str,
     descriptor: &str,
 ) -> bool {
-    if jvm_owner != type_name("java/util/Optional") {
-        return false;
-    }
     listed_enhancement(jvm_owner, physical_name, descriptor).is_some_and(|enhancement| {
         matches!(
             enhancement.result.first(),
-            Some(Some(Qualifier::NotPlatform))
+            Some(Some(Qualifier::NotPlatform | Qualifier::DefinitelyNotNull))
         )
     })
 }
@@ -219,7 +215,9 @@ fn enhance_argument(argument: Ty, qualifiers: &[Option<Qualifier>], next: &mut u
 
 #[cfg(test)]
 mod tests {
-    use super::enhance_jdk_signature;
+    use super::{
+        classpath_jdk_result_is_not_null, enhance_classpath_jdk_signature, enhance_jdk_signature,
+    };
     use crate::types::{ty_subst_applied_arguments, type_name, Ty};
 
     fn formal(name: &str) -> Ty {
@@ -290,7 +288,8 @@ mod tests {
     }
 
     /// A method without an entry (`List.sort`), or another owner's method of the same name and
-    /// descriptor, stays flexible.
+    /// descriptor (`ArrayList.removeFirst`), stays flexible. `LinkedList.removeFirst` is listed,
+    /// so its result keeps the declared type parameter.
     #[test]
     fn an_unlisted_method_stays_flexible() {
         let e = formal("E");
@@ -317,7 +316,91 @@ mod tests {
                 &[],
                 e,
             ),
+            (vec![], e)
+        );
+        assert_eq!(
+            enhance_jdk_signature(
+                type_name("java/util/ArrayList"),
+                "removeFirst",
+                "()Ljava/lang/Object;",
+                &[],
+                e,
+            ),
             (vec![], Ty::platform_nullable(e))
         );
+    }
+
+    /// The classpath path is the same table. A collection-face row and a JDK-only row both apply
+    /// to the method they name; an unlisted method does not, and a nullable result is not a
+    /// not-null enhancement.
+    #[test]
+    fn classpath_applies_every_listed_row() {
+        let e = formal("E");
+        let (parameters, result) = enhance_classpath_jdk_signature(
+            type_name("java/util/LinkedList"),
+            "removeFirst",
+            "()Ljava/lang/Object;",
+            &[],
+            e,
+        )
+        .expect("LinkedList.removeFirst is listed");
+        assert!(parameters.is_empty());
+        assert_eq!(result, e);
+        assert!(enhance_classpath_jdk_signature(
+            type_name("java/util/ArrayList"),
+            "removeFirst",
+            "()Ljava/lang/Object;",
+            &[],
+            e,
+        )
+        .is_none());
+        let value = formal("V");
+        let (_, result) = enhance_classpath_jdk_signature(
+            type_name("java/util/Map"),
+            "putIfAbsent",
+            "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;",
+            &[formal("K"), value],
+            value,
+        )
+        .expect("Map.putIfAbsent is listed");
+        assert_eq!(result, Ty::nullable(value));
+        assert!(classpath_jdk_result_is_not_null(
+            type_name("java/util/Optional"),
+            "get",
+            "()Ljava/lang/Object;",
+        ));
+        assert!(classpath_jdk_result_is_not_null(
+            type_name("java/util/Optional"),
+            "ofNullable",
+            "(Ljava/lang/Object;)Ljava/util/Optional;",
+        ));
+        assert!(!classpath_jdk_result_is_not_null(
+            type_name("java/lang/ref/Reference"),
+            "get",
+            "()Ljava/lang/Object;",
+        ));
+        let consumer = Ty::obj_args("java/util/function/Consumer", &[Ty::in_projection(e)]);
+        let (parameters, _) = enhance_classpath_jdk_signature(
+            type_name("java/util/Iterator"),
+            "forEachRemaining",
+            "(Ljava/util/function/Consumer;)V",
+            &[consumer],
+            Ty::Unit,
+        )
+        .expect("Iterator.forEachRemaining is listed");
+        assert_eq!(parameters, [consumer]);
+        let bi_consumer = Ty::obj_args(
+            "java/util/function/BiConsumer",
+            &[Ty::in_projection(formal("K")), Ty::in_projection(value)],
+        );
+        let (parameters, _) = enhance_classpath_jdk_signature(
+            type_name("java/util/Map"),
+            "forEach",
+            "(Ljava/util/function/BiConsumer;)V",
+            &[bi_consumer],
+            Ty::Unit,
+        )
+        .expect("Map.forEach is listed");
+        assert_eq!(parameters, [bi_consumer]);
     }
 }

@@ -353,6 +353,17 @@ fn specialize_member_type_with_unbound(
             policy,
             input_projection,
         )),
+        // `T & Any` is one occurrence of `T`: the binding contributes its non-null form
+        // (`String?` becomes `String`), and a still-symbolic binding stays `U & Any`.
+        TyKind::DefinitelyNotNull(inner) => specialize_member_type_with_unbound(
+            source,
+            inner,
+            bindings,
+            position,
+            policy,
+            input_projection,
+        )
+        .contributed_through_nullable_formal(),
         TyKind::PlatformNullable(inner) => {
             let declared = inner;
             let specialized = specialize_member_type_with_unbound(
