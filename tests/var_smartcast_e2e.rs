@@ -672,32 +672,7 @@ fun stable(input: CharSequence?): Int =
 /// proved by `if (row == null) row = item`. Both compilers accept the program and report nothing.
 #[test]
 fn nested_type_test_keeps_an_outer_var_smart_cast() {
-    const SRC: &str = "interface Row { val n: Int }\n\
-class Item(override val n: Int) : Row\n\
-open class Mark\n\
-fun afterNestedTypeTest(target: Any): Int {\n\
-    var row: Row? = null\n\
-    if (row == null) row = Item(3)\n\
-    return run {\n\
-        if (target is Mark) target.hashCode()\n\
-        row.n\n\
-    }\n\
-}\n\
-fun afterLocalTypeTest(target: Any): Int {\n\
-    var row: Row? = null\n\
-    if (row == null) row = Item(4)\n\
-    fun local(): Int {\n\
-        if (target is Mark) target.hashCode()\n\
-        return row.n\n\
-    }\n\
-    if (local() != 4) return -1\n\
-    return row.n\n\
-}\n\
-fun box(): String {\n\
-    if (afterNestedTypeTest(Mark()) != 3) return \"block\"\n\
-    if (afterLocalTypeTest(Mark()) != 4) return \"local\"\n\
-    return \"OK\"\n\
-}\n";
+    const SRC: &str = include_str!("box_regressions/nestedTypeTestKeepsOuterVarSmartCast.kt");
     let result = common::compiler_diagnostics(&[("Main.kt", SRC)], &[]);
     assert_eq!(
         (
