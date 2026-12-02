@@ -185,19 +185,19 @@ pub(super) fn checked_ir_file<'a>(
     })
 }
 
-/// The classifiers of the objects the emitted source reads as values and does not declare: the
-/// library objects a unit may materialize, whose inherited members dispatch reaches.
+/// The classifiers of the objects and enums the emitted source reads and does not declare: the
+/// library classes a unit may materialize, whose inherited members dispatch reaches.
 fn source_read_objects(ir: &crate::ir::IrFile) -> Vec<crate::types::TypeName> {
     let mut objects: Vec<crate::types::TypeName> = Vec::new();
     for expression in crate::ir::emitted_body_roots(ir)
         .into_iter()
         .flat_map(|root| crate::ir::value_namespace_expressions(ir, root))
     {
-        let crate::ir::IrExpr::SingletonValue { classifier } = ir.expr(expression) else {
+        let Some(classifier) = crate::ir::instances_read(ir, expression) else {
             continue;
         };
-        if ir.class_id_by_name(*classifier).is_none() && !objects.contains(classifier) {
-            objects.push(*classifier);
+        if ir.class_id_by_name(classifier).is_none() && !objects.contains(&classifier) {
+            objects.push(classifier);
         }
     }
     objects

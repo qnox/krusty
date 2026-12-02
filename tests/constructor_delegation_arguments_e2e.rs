@@ -72,3 +72,45 @@ class Other : Base {
 ",
     );
 }
+
+#[test]
+fn a_delegation_argument_type_mismatch_matches_kotlinc() {
+    matches_kotlinc(
+        "Mismatch.kt",
+        "\
+class Box {
+    constructor(x: Int) : this(\"a\")
+}
+
+open class Base(val item: Int)
+class Child : Base {
+    constructor() : super(\"a\")
+}
+",
+    );
+}
+
+#[test]
+fn an_arity_failure_beside_one_type_mismatch_reports_the_mismatch() {
+    matches_kotlinc(
+        "ArityBesideMismatch.kt",
+        "\
+class Box(val x: String) {
+    constructor(a: Int, b: Int) : this(1)
+}
+",
+    );
+}
+
+#[test]
+fn type_mismatches_omit_the_constructor_that_never_mapped() {
+    matches_kotlinc(
+        "Mismatches.kt",
+        "\
+class Box(val x: String) {
+    constructor(flag: Boolean) : this(flag.toString())
+    constructor(a: Int, b: Int) : this(1)
+}
+",
+    );
+}

@@ -67,6 +67,7 @@ fn reserve_target(ir: &mut IrFile, class: &ParcelizedClass) -> ParcelTarget {
         source_order: u32::MAX,
         property_delegate: false,
         deferred: false,
+        phase: crate::ir::IrStaticPhases::default(),
     });
     ParcelTarget {
         name,

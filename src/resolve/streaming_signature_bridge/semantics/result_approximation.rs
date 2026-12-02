@@ -111,16 +111,13 @@ pub(super) fn denotable_signature_result(
                     })
                     .collect::<Vec<_>>(),
             ),
-            TyKind::Fun(signature) => Ty::fun_with_shape(
+            TyKind::Fun(signature) => signature.with_components(
                 signature
                     .params
                     .iter()
                     .map(|parameter| result(*parameter, denotable, visiting))
                     .collect(),
                 result(signature.ret, denotable, visiting),
-                signature.context_count,
-                signature.has_receiver,
-                signature.suspend,
             ),
             TyKind::Nullable(inner) => Ty::nullable(result(inner, denotable, visiting)),
             TyKind::PlatformNullable(inner) => {

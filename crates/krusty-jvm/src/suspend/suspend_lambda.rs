@@ -263,6 +263,7 @@ pub(super) fn route(
             continuation_class: internal.render(),
             suspensions,
             fake_continuations,
+            block_continuations: Vec::new(),
             lambda: Some(SuspendLambdaMachine {
                 parameter_reads,
                 declared_spill_fields,

@@ -36,6 +36,7 @@ pub(super) struct ParcelableProperty {
 }
 
 const PARCELABLE: &str = "android/os/Parcelable";
+const PARCELER: &str = "kotlinx/parcelize/Parceler";
 
 /// The plugin-owned body a generated member holds until [`super::generate`] completes it.
 pub(super) const GENERATED_BODY: &str = "generated-body";
@@ -68,6 +69,7 @@ pub(super) fn record(
         _ if classifier.matches(super::PARCELABLE) => ClassifierShape::Parcelable,
         _ => ClassifierShape::Other,
     };
+    let inherited = |classifier: TypeName, target: &str| inherits(runtime, classifier, target);
     for (index, class) in ir.classes.iter().enumerate() {
         let parcelized = class
             .applied_annotations
@@ -76,7 +78,7 @@ pub(super) fn record(
         if !parcelized {
             continue;
         }
-        match parcelized_class(ir, index as ClassId, &shape) {
+        match parcelized_class(ir, index as ClassId, &shape, &inherited) {
             Ok(class) => classes.push(class),
             Err(what) => rejections.push(rejection(source, class, what)),
         }
@@ -140,11 +142,31 @@ fn generated_body_placeholder(ir: &mut IrFile) -> ExprId {
     })
 }
 
+/// Whether `classifier` is, or inherits, `target`, through the supertypes the runtime reports.
+fn inherits(runtime: &dyn PluginRuntime, classifier: TypeName, target: &str) -> bool {
+    let mut pending = vec![classifier];
+    let mut seen = Vec::new();
+    while let Some(next) = pending.pop() {
+        if next.matches(target) {
+            return true;
+        }
+        if seen.contains(&next) {
+            continue;
+        }
+        seen.push(next);
+        if let Some(fact) = runtime.classifier(next) {
+            pending.extend(fact.supertypes);
+        }
+    }
+    false
+}
+
 /// The facts of a parcelized class, or the construct the port does not cover yet.
 fn parcelized_class(
     ir: &IrFile,
     index: ClassId,
     shape: &dyn Fn(TypeName) -> ClassifierShape,
+    inherited: &dyn Fn(TypeName, &str) -> bool,
 ) -> Result<ParcelizedClass, &'static str> {
     let class = &ir.classes[index as usize];
     if class.is_object
@@ -164,15 +186,18 @@ fn parcelized_class(
     if !class.superclass.matches("kotlin/Any") {
         return Err("a parcelized class with a superclass");
     }
-    if class.companion_class.is_some() {
-        return Err("a parcelized class with a companion object");
+    let has_parceler_companion = class
+        .companion_class
+        .is_some_and(|companion| inherited(companion, PARCELER));
+    if has_parceler_companion {
+        return Err("a parcelized class whose companion object is a custom Parceler");
     }
     if !class
         .interfaces
         .iter()
-        .any(|interface| interface.matches(PARCELABLE))
+        .any(|interface| inherited(interface, PARCELABLE))
     {
-        return Err("a parcelized class that does not implement Parcelable itself");
+        return Err("a parcelized class that is not Parcelable");
     }
     if !class.type_params.is_empty() {
         return Err("a generic parcelized class");

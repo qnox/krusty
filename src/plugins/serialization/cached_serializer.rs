@@ -121,6 +121,7 @@ pub(super) fn add_cached_serializer_delegate(
         source_order: u32::MAX,
         property_delegate: false,
         deferred: false,
+        phase: crate::ir::IrStaticPhases::default(),
     });
     anonymous
 }
