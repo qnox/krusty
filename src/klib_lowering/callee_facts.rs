@@ -349,14 +349,6 @@ impl<'a> KlibCalleeFacts<'a> {
         super::type_evidence::satisfies(self.class_type_oracle, parameters, argument, bound)
     }
 
-    pub(super) fn classifier_parameter_bounds(
-        &self,
-        owner: crate::types::TypeName,
-        index: usize,
-    ) -> Vec<crate::types::Ty> {
-        super::type_evidence::classifier_parameter_bounds(self.class_type_oracle, owner, index)
-    }
-
     pub(super) fn same_type(&self, left: crate::types::Ty, right: crate::types::Ty) -> bool {
         super::type_evidence::same_type(self.class_type_oracle, left, right)
     }
