@@ -558,10 +558,12 @@ pub(crate) fn generic_bindings_satisfy_bounds(
 /// Whether every failed declaration bound is waiting on `enclosing`, not a finished type.
 ///
 /// `mapNotNullTo`'s `C : MutableCollection<in R>` with `C = MutableSet<E>` asks whether
-/// `MutableSet<E>` is a `MutableCollection<in R>`. While `E` is still a postponed builder
-/// variable, that relation is a constraint on `E` (`R <: E`), so the candidate stays applicable.
-/// A concrete actual, or a variable that is not one of `enclosing`, is a definite violation.
-/// An empty `enclosing` list never defers.
+/// `MutableSet<E>` is a `MutableCollection<in R>`. That relation holds for `E = String`, so
+/// while `E` is still a postponed builder variable the candidate stays applicable. Mentioning
+/// `E` is not enough: `MutableSet<E> : Number` fails for every instantiation of `E`, and so
+/// does a nullable actual against a non-null bound. Those stay rejections. A concrete actual,
+/// or a variable that is not one of `enclosing`, is a definite violation. An empty `enclosing`
+/// list never defers.
 pub(crate) fn generic_bound_failures_wait_on(
     generic_sig: &GenericSig,
     bindings: &GSigBinds,
@@ -584,13 +586,250 @@ pub(crate) fn generic_bound_failures_wait_on(
             if admits(actual, bound) {
                 continue;
             }
-            if !crate::types::ty_mentions_param(actual, enclosing) {
+            if !bound_failure_depends_on(actual, bound, enclosing, &mut admits) {
                 return false;
             }
             deferred = true;
         }
     }
     deferred
+}
+
+/// Whether some instantiation of `enclosing` makes `actual <: bound` hold.
+///
+/// A nullable actual against a bound that cannot accept null is a failure no instantiation
+/// repairs: the `?` is outside the variable. A classifier mismatch is the same when every
+/// candidate instantiation, including the variable's upper bound and the type the bound's
+/// arguments demand, still fails `admits`.
+fn bound_failure_depends_on(
+    actual: Ty,
+    bound: Ty,
+    enclosing: &[crate::types::TyParamName],
+    admits: &mut impl FnMut(Ty, Ty) -> bool,
+) -> bool {
+    if !crate::types::ty_mentions_param(actual, enclosing)
+        && !crate::types::ty_mentions_param(bound, enclosing)
+    {
+        return false;
+    }
+    if matches!(actual.kind(), TyKind::Nullable(_))
+        && !bound.admits_null()
+        && !bound.upper_bound_admits_null()
+    {
+        return false;
+    }
+    candidate_instantiations(actual, bound, enclosing, admits)
+        .into_iter()
+        .any(|substitution| {
+            let actual = crate::types::ty_subst_formals(actual, enclosing, &substitution);
+            let bound = crate::types::ty_subst_formals(bound, enclosing, &substitution);
+            admits(actual, bound)
+        })
+}
+
+fn candidate_instantiations(
+    actual: Ty,
+    bound: Ty,
+    enclosing: &[crate::types::TyParamName],
+    admits: &mut impl FnMut(Ty, Ty) -> bool,
+) -> Vec<GSigBinds> {
+    let mut ground = Vec::new();
+    collect_ground_types(actual, enclosing, &mut ground);
+    collect_ground_types(bound, enclosing, &mut ground);
+    let mut substitutions = Vec::new();
+    let mut record = |substitution: GSigBinds| {
+        if !substitutions.contains(&substitution) {
+            substitutions.push(substitution);
+        }
+    };
+    if let Some(uppers) = upper_bound_instantiation(actual, bound, enclosing) {
+        record(uppers);
+    }
+    for candidate in ground {
+        if crate::types::ty_mentions_param(candidate, enclosing) {
+            continue;
+        }
+        if let Some(substitution) =
+            uniform_instantiation(actual, bound, enclosing, candidate, admits)
+        {
+            record(substitution);
+        }
+    }
+    if let Some(aligned) = aligned_instantiation(actual, bound, enclosing, admits) {
+        record(aligned);
+    }
+    substitutions
+}
+
+fn upper_bound_instantiation(
+    actual: Ty,
+    bound: Ty,
+    enclosing: &[crate::types::TyParamName],
+) -> Option<GSigBinds> {
+    let mut substitution = GSigBinds::default();
+    for formal in enclosing {
+        let upper = variable_upper_bound(actual, bound, formal)?;
+        if crate::types::ty_mentions_param(upper, enclosing) {
+            return None;
+        }
+        substitution.insert(*formal, upper);
+    }
+    Some(substitution)
+}
+
+fn uniform_instantiation(
+    actual: Ty,
+    bound: Ty,
+    enclosing: &[crate::types::TyParamName],
+    candidate: Ty,
+    admits: &mut impl FnMut(Ty, Ty) -> bool,
+) -> Option<GSigBinds> {
+    let mut substitution = GSigBinds::default();
+    for formal in enclosing {
+        let upper = variable_upper_bound(actual, bound, formal)?;
+        if !replacement_within_upper(candidate, upper, admits) {
+            return None;
+        }
+        substitution.insert(*formal, candidate);
+    }
+    Some(substitution)
+}
+
+fn aligned_instantiation(
+    actual: Ty,
+    bound: Ty,
+    enclosing: &[crate::types::TyParamName],
+    admits: &mut impl FnMut(Ty, Ty) -> bool,
+) -> Option<GSigBinds> {
+    let mut substitution = GSigBinds::default();
+    align_types(actual, bound, enclosing, &mut substitution);
+    if substitution.is_empty() {
+        return None;
+    }
+    for formal in enclosing {
+        let upper = variable_upper_bound(actual, bound, formal)?;
+        match substitution.get(formal).copied() {
+            Some(replacement) => {
+                if !replacement_within_upper(replacement, upper, admits) {
+                    return None;
+                }
+            }
+            None if !crate::types::ty_mentions_param(upper, enclosing) => {
+                substitution.insert(*formal, upper);
+            }
+            None => return None,
+        }
+    }
+    Some(substitution)
+}
+
+fn variable_upper_bound(actual: Ty, bound: Ty, formal: &crate::types::TyParamName) -> Option<Ty> {
+    actual
+        .type_parameter_occurrence_bound(formal.as_str())
+        .or_else(|| bound.type_parameter_occurrence_bound(formal.as_str()))
+        .or_else(|| Some(Ty::nullable(Ty::obj("kotlin/Any"))))
+}
+
+fn replacement_within_upper(
+    replacement: Ty,
+    upper: Ty,
+    admits: &mut impl FnMut(Ty, Ty) -> bool,
+) -> bool {
+    upper.non_null().is_erased_top() || admits(replacement, upper)
+}
+
+fn collect_ground_types(ty: Ty, enclosing: &[crate::types::TyParamName], out: &mut Vec<Ty>) {
+    if !crate::types::ty_mentions_param(ty, enclosing) {
+        if !out.contains(&ty) {
+            out.push(ty);
+        }
+        return;
+    }
+    match ty.kind() {
+        TyKind::Nullable(inner)
+        | TyKind::PlatformNullable(inner)
+        | TyKind::DefinitelyNotNull(inner)
+        | TyKind::MutabilityFlexible(inner)
+        | TyKind::InProjection(inner)
+        | TyKind::OutProjection(inner)
+        | TyKind::StarProjection(inner)
+        | TyKind::RawProjection(inner)
+        | TyKind::TyParam(_, inner)
+        | TyKind::Var(_, inner) => collect_ground_types(inner, enclosing, out),
+        TyKind::Obj(_, arguments) => {
+            for argument in arguments {
+                collect_ground_types(*argument, enclosing, out);
+            }
+        }
+        TyKind::Fun(signature) => {
+            for parameter in &signature.params {
+                collect_ground_types(*parameter, enclosing, out);
+            }
+            collect_ground_types(signature.ret, enclosing, out);
+        }
+        TyKind::Intersection(parts) => {
+            for part in parts {
+                collect_ground_types(*part, enclosing, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn align_types(
+    actual: Ty,
+    expected: Ty,
+    enclosing: &[crate::types::TyParamName],
+    substitution: &mut GSigBinds,
+) {
+    let actual = actual.non_null();
+    let expected = expected.non_null();
+    if let Some(name) = enclosing_variable(actual, enclosing) {
+        if !crate::types::ty_mentions_param(expected, enclosing) {
+            substitution.entry(name).or_insert(expected);
+        }
+        return;
+    }
+    if let Some(name) = enclosing_variable(expected, enclosing) {
+        if !crate::types::ty_mentions_param(actual, enclosing) {
+            substitution.entry(name).or_insert(actual);
+        }
+        return;
+    }
+    match (actual.kind(), expected.kind()) {
+        (TyKind::Obj(_, left), TyKind::Obj(_, right)) => {
+            for (&left, &right) in left.iter().zip(right.iter()) {
+                align_types(left, right, enclosing, substitution);
+            }
+        }
+        (TyKind::Fun(left), TyKind::Fun(right)) => {
+            for (&left, &right) in left.params.iter().zip(right.params.iter()) {
+                align_types(left, right, enclosing, substitution);
+            }
+            align_types(left.ret, right.ret, enclosing, substitution);
+        }
+        (TyKind::InProjection(inner) | TyKind::OutProjection(inner), _) => {
+            align_types(inner, expected, enclosing, substitution);
+        }
+        (_, TyKind::InProjection(inner) | TyKind::OutProjection(inner)) => {
+            align_types(actual, inner, enclosing, substitution);
+        }
+        _ => {}
+    }
+}
+
+fn enclosing_variable(
+    ty: Ty,
+    enclosing: &[crate::types::TyParamName],
+) -> Option<crate::types::TyParamName> {
+    match ty.kind() {
+        TyKind::TyParam(name, _) | TyKind::Var(name, _)
+            if enclosing.iter().any(|formal| formal == &name) =>
+        {
+            Some(name)
+        }
+        _ => None,
+    }
 }
 
 /// Return the first declaration-bound relation rejected by the completed call-site bindings.

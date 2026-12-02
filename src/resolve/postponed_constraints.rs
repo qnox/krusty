@@ -90,6 +90,31 @@ fn collect_site_formals(
     }
 }
 
+/// Remove every top-most frame whose variables belong to `site`, leaving an enclosing lambda's
+/// frame where it was. A nested call closes only its own frame.
+fn pop_frames_belonging_to(
+    frames: &mut Vec<PostponedCallConstraints>,
+    site: crate::types::CallSiteIdentity,
+) -> Vec<PostponedCallConstraints> {
+    let mut popped = Vec::new();
+    while frames
+        .last()
+        .is_some_and(|frame| frame_belongs_to_call(frame, site))
+    {
+        popped.push(frames.pop().expect("open call frame"));
+    }
+    popped
+}
+
+fn frame_belongs_to_call(
+    frame: &PostponedCallConstraints,
+    site: crate::types::CallSiteIdentity,
+) -> bool {
+    frame.formals.iter().any(|formal| {
+        crate::types::call_site_variable(*formal).is_some_and(|variable| variable.site == site)
+    })
+}
+
 /// The upper type a lambda's discarded tail takes from the `Unit` its result is coerced to.
 ///
 /// kotlinc still relates a tail that is itself a postponed call's variable to that `Unit`, so
@@ -1144,25 +1169,17 @@ impl Checker<'_> {
 
     /// Fold a frame opened by [`Self::reopen_call_lambda`] into `bindings`, under the declaration
     /// formals the call publishes. A solution that still names the call's own variables is not
-    /// concrete yet and stays in the frame.
+    /// concrete yet and stays out of `bindings`. The frame is removed either way: a nested call
+    /// that left it above the enclosing lambda would make that lambda's `pop` take the wrong
+    /// constraints.
     pub(super) fn absorb_open_call_frame(
         &mut self,
         call: ExprId,
         bindings: &mut crate::symbol_resolver::GSigBinds,
     ) -> bool {
         let site = self.call_site(call);
-        let belongs = |frame: &PostponedCallConstraints| {
-            frame.formals.iter().any(|formal| {
-                crate::types::call_site_variable(*formal)
-                    .is_some_and(|variable| variable.site == site)
-            })
-        };
         let mut solved = false;
-        while self.postponed_call_constraints.last().is_some_and(belongs) {
-            let frame = self
-                .postponed_call_constraints
-                .pop()
-                .expect("open call frame");
+        for frame in pop_frames_belonging_to(&mut self.postponed_call_constraints, site) {
             for formal in &frame.formals {
                 let Some(variable) = crate::types::call_site_variable(*formal) else {
                     continue;
@@ -1414,5 +1431,39 @@ mod tests {
             Ty::fun(vec![Ty::obj("example/Derived")], Ty::String),
         );
         assert_eq!(constraints.lower[formals[0].as_str()], Ty::String);
+    }
+
+    #[test]
+    fn closing_a_nested_call_frame_leaves_the_enclosing_lambda_frame() {
+        let frame = |call: u32, formal: &str| {
+            PostponedCallConstraints::for_call(
+                PostponedCallSite {
+                    compilation: 2,
+                    file: 0,
+                    call: ExprId(call),
+                    argument: crate::diag::Span::new(0, 0),
+                },
+                &[crate::types::TyParamName::new(formal)],
+            )
+        };
+        let outer = frame(11, "E");
+        let inner = frame(20, "R");
+        let inner_site = crate::types::call_site_variable(inner.formals[0])
+            .expect("nested frame formal")
+            .site;
+        let mut frames = vec![outer, inner];
+        let closed = pop_frames_belonging_to(&mut frames, inner_site);
+        assert_eq!(closed.len(), 1, "the nested call left its frame open");
+        assert_eq!(
+            frames.len(),
+            1,
+            "closing the nested call consumed the enclosing lambda frame"
+        );
+        let again = pop_frames_belonging_to(&mut frames, inner_site);
+        assert!(
+            again.is_empty(),
+            "the nested frame was still open after it was closed"
+        );
+        assert_eq!(frames.len(), 1);
     }
 }

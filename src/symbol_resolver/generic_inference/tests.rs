@@ -234,6 +234,89 @@ fn a_caller_owned_variable_does_not_defer_a_definite_bound_violation() {
     );
 }
 
+fn bound_waits(actual: Ty, bound: Ty, enclosing: &str, admits: impl FnMut(Ty, Ty) -> bool) -> bool {
+    let formal = Ty::ty_param("callee:C", bound);
+    let signature = GenericSig {
+        formals: vec!["callee:C".into()],
+        formal_bounds: vec![vec![bound]],
+        receiver: None,
+        params: vec![formal],
+        ret: formal,
+        return_policy: crate::libraries::GenericReturnPolicy::Exact,
+    };
+    let mut bindings = GSigBinds::default();
+    bindings.insert(crate::types::TyParamName::new("callee:C"), actual);
+    generic_bound_failures_wait_on(
+        &signature,
+        &bindings,
+        &[crate::types::TyParamName::new(enclosing)],
+        admits,
+    )
+}
+
+fn same_type(actual: Ty, bound: Ty) -> bool {
+    actual == bound
+}
+
+#[test]
+fn an_enclosing_variable_does_not_defer_a_classifier_mismatch() {
+    let element = Ty::ty_param("caller:E", Ty::nullable(Ty::obj("kotlin/Any")));
+    let set = Ty::obj_args("kotlin/collections/MutableSet", &[element]);
+    assert!(!bound_waits(
+        set,
+        Ty::obj("kotlin/Number"),
+        "caller:E",
+        same_type
+    ));
+}
+
+#[test]
+fn an_enclosing_variable_does_not_defer_a_nullability_mismatch() {
+    let element = Ty::ty_param("caller:E", Ty::nullable(Ty::obj("kotlin/Any")));
+    let set = Ty::nullable(Ty::obj_args("kotlin/collections/MutableSet", &[element]));
+    let bound = Ty::obj_args("kotlin/collections/MutableSet", &[Ty::String]);
+    assert!(!bound_waits(set, bound, "caller:E", same_type));
+}
+
+#[test]
+fn an_enclosing_variable_defers_a_bound_it_can_satisfy() {
+    let element = Ty::ty_param("caller:E", Ty::nullable(Ty::obj("kotlin/Any")));
+    let actual = Ty::obj_args("test/Box", &[element]);
+    let bound = Ty::obj_args("test/Box", &[Ty::String]);
+    assert!(bound_waits(actual, bound, "caller:E", same_type));
+}
+
+#[test]
+fn an_enclosing_variables_upper_bound_keeps_an_impossible_instantiation_rejected() {
+    let element = Ty::ty_param("caller:E", Ty::Int);
+    let actual = Ty::obj_args("test/Box", &[element]);
+    let bound = Ty::obj_args("test/Box", &[Ty::String]);
+    assert!(!bound_waits(actual, bound, "caller:E", same_type));
+}
+
+#[test]
+fn a_builder_element_defers_a_collection_bound_it_can_meet() {
+    let element = Ty::ty_param("caller:E", Ty::nullable(Ty::obj("kotlin/Any")));
+    let actual = Ty::obj_args("kotlin/collections/MutableSet", &[element]);
+    let bound = Ty::obj_args(
+        "kotlin/collections/MutableCollection",
+        &[Ty::in_projection(Ty::String)],
+    );
+    let admits = |actual: Ty, bound: Ty| {
+        let Some(&actual_argument) = actual.type_args().first() else {
+            return false;
+        };
+        let Some(&bound_argument) = bound.type_args().first() else {
+            return false;
+        };
+        actual_argument
+            .projection_inner()
+            .unwrap_or(actual_argument)
+            == bound_argument.projection_inner().unwrap_or(bound_argument)
+    };
+    assert!(bound_waits(actual, bound, "caller:E", admits));
+}
+
 #[test]
 fn an_open_dependent_bound_does_not_hide_a_concrete_bound_violation() {
     let any = Ty::nullable(Ty::obj("kotlin/Any"));

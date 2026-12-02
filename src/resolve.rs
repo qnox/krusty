@@ -28589,17 +28589,8 @@ impl<'a> Checker<'a> {
         if !selected_arguments_valid {
             return Ty::Error;
         }
-        if self.absorb_open_call_frame(call, &mut selected_bindings) {
-            if let Some(signature) = selected.generic_sig.as_ref() {
-                let inferred_return = crate::symbol_resolver::ty_subst_keep_unbound(
-                    signature.ret,
-                    &selected_bindings,
-                );
-                ret = selected
-                    .ret
-                    .apply(signature.apply_return_policy(self.libraries, inferred_return));
-            }
-        }
+        let reopened_return = self.apply_reopened_call_solutions(call, &mut selected_bindings);
+        let reopened_bindings = reopened_return.then(|| selected_bindings.clone());
         self.mark_selected_inline_lambdas(call, selected.flags.inline, &shape.call_sig);
         if let Some(signature) = selected.generic_sig.as_ref() {
             let mut actuals = Vec::new();
@@ -28688,27 +28679,35 @@ impl<'a> Checker<'a> {
             // named. Publish that bound only now: an earlier pass would relate the enclosing
             // builder variable to the still-open formal instead of to the solved type.
             self.publish_postponed_declaration_bounds(call, signature, &selected_bindings);
-            if has_postponed_constraints
+            let postponed_return = has_postponed_constraints
                 && crate::symbol_resolver::generic_bindings_satisfy_bounds(
                     signature,
                     &selected_bindings,
                     |actual, bound| self.generic_bound_admits(actual, bound),
-                )
-            {
-                let inferred_return = crate::symbol_resolver::ty_subst_keep_unbound(
-                    signature.ret,
-                    &selected_bindings,
                 );
-                if inferred_return != signature.ret || !signature.formals.is_empty() {
+            if postponed_return || reopened_return {
+                // Merged postponed bindings replace the commitment's return; otherwise it stands.
+                let return_bindings = reopened_bindings
+                    .as_ref()
+                    .filter(|_| !postponed_return)
+                    .unwrap_or(&selected_bindings);
+                let inferred_return =
+                    crate::symbol_resolver::ty_subst_keep_unbound(signature.ret, return_bindings);
+                if reopened_return
+                    || inferred_return != signature.ret
+                    || !signature.formals.is_empty()
+                {
                     ret = selected
                         .ret
                         .apply(signature.apply_return_policy(self.libraries, inferred_return));
                 }
-                crate::trace_compiler!(
-                    "generic_return",
-                    "selected call={} mapped bindings={selected_bindings:?} return={ret:?}",
-                    selected.callable.name,
-                );
+                if postponed_return {
+                    crate::trace_compiler!(
+                        "generic_return",
+                        "selected call={} mapped bindings={selected_bindings:?} return={ret:?}",
+                        selected.callable.name,
+                    );
+                }
             }
         }
         let omitted_default = self
@@ -44949,7 +44948,7 @@ impl<'a> Checker<'a> {
         ) {
             return Some(Ty::Error);
         }
-        // A deferred declaration bound that names an enclosing builder variable constrains it.
+        self.apply_reopened_call_solutions(e, &mut selected.bindings);
         if let Some(signature) = selected.generic_sig.as_ref() {
             self.publish_postponed_declaration_bounds(e, signature, &selected.bindings);
         }
