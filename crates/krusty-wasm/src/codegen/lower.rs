@@ -2157,13 +2157,11 @@ impl<'a> Body<'a> {
                 sam,
                 ..
             } => {
-                self.function_value(
-                    id,
-                    impl_fn,
-                    &captures,
-                    function_values::FunctionEquality::Identity,
-                    sam.as_deref(),
-                )?;
+                let equality = match sam.as_deref() {
+                    Some(target) => self.sam_conversion_equality(target, captures.len())?,
+                    None => function_values::FunctionEquality::Identity,
+                };
+                self.function_value(id, impl_fn, &captures, equality, sam.as_deref())?;
             }
             IrExpr::CallableReference(reference) => self.callable_reference(id, &reference)?,
             IrExpr::InvokeFunction {
