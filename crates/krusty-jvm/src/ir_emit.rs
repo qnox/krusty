@@ -2692,7 +2692,7 @@ fn finish_code<const ACCESS: u16>(
 
 /// [`finish_code`] for a method that carries a generic `Signature` (a facade accessor for a
 /// parameterized property type — the descriptor erases its type arguments).
-fn finish_code_sig<const ACCESS: u16>(
+pub(super) fn finish_code_sig<const ACCESS: u16>(
     cw: &mut ClassWriter,
     name: &str,
     desc: &str,
