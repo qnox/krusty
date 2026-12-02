@@ -32,6 +32,7 @@ mod supertype_cycles;
 mod top_level_conflict_identity;
 mod top_level_overload_conflicts;
 mod type_universe;
+mod type_use_binding;
 mod value_class_declaration;
 mod written_supertypes;
 

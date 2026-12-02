@@ -54,7 +54,7 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
         source_package_ids,
         source_imports,
         class_names,
-        file_class_names,
+        mut file_class_names,
         user_defined,
         user_base_classes,
     } = universe;
@@ -72,7 +72,6 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
         &file_class_names,
         &user_defined,
     );
-
     let ty_of_ref = |r: &TypeRef, classes: &ClassNames, tparams: &TParams, diags: &mut DiagSink| {
         ty_of_ref_with(r, classes, tparams, diags)
     };
@@ -200,6 +199,7 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
         );
             common || !optional
         });
+    type_use_binding::bind(&mut file_class_names, &table, files, compact_headers);
     // Register every source annotation class with the default retention. A declared `@Retention`
     // replaces it once the classifier-annotation pass has checked the application and selected its
     // enum entry; the header never reads the argument's spelling.

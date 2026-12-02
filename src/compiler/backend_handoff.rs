@@ -59,10 +59,13 @@ pub(super) fn checked_ir_file<'a>(
     if module.common_ir_coroutines && !ir.suspend_funs.is_empty() {
         ir.coroutine_runtime = symbols.coroutine_runtime();
     }
+    // Range realization orders unsigned values through two stdlib functions the source need not
+    // name; select them now, as for the coroutine runtime.
+    ir.range_runtime = symbols.range_runtime().clone();
     let mut callables = match CheckedBackendCallables::freeze_with_class_declarations(
         &ir,
         symbols.semantic_platform(),
-        module_facts.classes(),
+        &classifiers,
     ) {
         Ok(callables) => callables,
         Err(error) => {
@@ -182,19 +185,19 @@ pub(super) fn checked_ir_file<'a>(
     })
 }
 
-/// The classifiers of the objects the emitted source reads as values and does not declare: the
-/// library objects a unit may materialize, whose inherited members dispatch reaches.
+/// The classifiers of the objects and enums the emitted source reads and does not declare: the
+/// library classes a unit may materialize, whose inherited members dispatch reaches.
 fn source_read_objects(ir: &crate::ir::IrFile) -> Vec<crate::types::TypeName> {
     let mut objects: Vec<crate::types::TypeName> = Vec::new();
     for expression in crate::ir::emitted_body_roots(ir)
         .into_iter()
         .flat_map(|root| crate::ir::value_namespace_expressions(ir, root))
     {
-        let crate::ir::IrExpr::SingletonValue { classifier } = ir.expr(expression) else {
+        let Some(classifier) = crate::ir::instances_read(ir, expression) else {
             continue;
         };
-        if ir.class_id_by_name(*classifier).is_none() && !objects.contains(classifier) {
-            objects.push(*classifier);
+        if ir.class_id_by_name(classifier).is_none() && !objects.contains(&classifier) {
+            objects.push(classifier);
         }
     }
     objects
@@ -250,7 +253,12 @@ pub(super) fn prepare_common_ir(
     if preparation.property_reference_values {
         crate::backend::property_reference_values::realize(&mut file.ir);
     }
-    crate::backend::counted_loops::realize(&mut file.ir, preparation.counted_loops);
+    crate::backend::counted_loops::realize(
+        &mut file.ir,
+        &file.callables,
+        &file.classifiers,
+        preparation.counted_loops,
+    );
     crate::backend::enums::publish_constants(&mut file.ir, &mut file.dependency_exports);
     let entries_factory = enum_entries_factory.map(|factory| {
         let identity = provider
@@ -301,7 +309,7 @@ pub(super) fn prepare_common_ir(
     let mut callables = CheckedBackendCallables::freeze_with_class_declarations(
         &file.ir,
         provider,
-        file.classifiers.module().classes(),
+        &file.classifiers,
     )
     .map_err(|error| {
         crate::backend::CommonIrPreparationError::Invariant(format!(

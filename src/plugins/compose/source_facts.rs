@@ -20,6 +20,7 @@ use super::{ComposeOptions, COMPOSABLE};
 
 mod call_values;
 mod inline_library_calls;
+mod property_reads;
 use call_values::{argument_state, capture_kind, CallValues, CaptureKind};
 use inline_library_calls::{
     file_reference, has_result, unexpanded_marker_refusals, InlineCallMarker, LambdaPlacement,
@@ -115,6 +116,18 @@ pub(super) struct ComposableLambda {
     /// The form of the body an inline call places, for an [`Memoization::Inline`] lambda; its calls
     /// are `calls`.
     pub(super) inline_template: Option<ExprId>,
+    /// For an [`Memoization::Inline`] lambda the callee receives as a function value instead of
+    /// placing: its function is emitted, with the body the call would place, and keyed like any
+    /// composable lambda's.
+    pub(super) emitted: Option<EmittedLambda>,
+}
+
+/// The key `@FunctionKeyMeta` records for an emitted function of a lambda an inline call places
+/// ([`ComposableLambda::emitted`]), with the lambda's start and end offsets.
+#[derive(Clone, Copy)]
+pub(super) struct EmittedLambda {
+    pub(super) key: i32,
+    pub(super) offsets: (i32, i32),
 }
 
 impl ComposableLambda {
@@ -170,6 +183,12 @@ pub(super) struct ComposableCallSite {
     /// A library callee declares parameter defaults, so it takes a `$default` mask after its
     /// `$changed`, whether or not the call omits an argument.
     pub(super) library_mask: bool,
+    /// The library callee is inline: its body is inlined into the caller, and tests the `$default`
+    /// mask the call passes.
+    pub(super) inline_callee: bool,
+    /// For an inline library callee, the value-parameter ordinals that declare a default and
+    /// receive an argument ([`inline_library_calls::value_parameters`]).
+    pub(super) value_parameters: Vec<u32>,
     /// The first of `arguments` is the receiver of an extension function. It takes the first
     /// `$changed` slot but no `$default` bit, and is the call's dispatch receiver, not an argument.
     pub(super) receiver: bool,
@@ -233,7 +252,7 @@ pub(super) fn record(
         },
         rejections,
     );
-    reject_composable_property_reads(ir, source, composable, rejections);
+    property_reads::call_composable_getters(ir, source, composable, rejections);
     super::class_stability::declare(ir, source, runtime, rejections);
     if ir.file_annotations.applications().any(|annotation| {
         GROUP_ANNOTATIONS[4..]
@@ -519,6 +538,8 @@ refusal: true,
                     call,
                     arguments,
                     library_mask: false,
+                    inline_callee: false,
+                    value_parameters: Vec::new(),
                     receiver: false,
                     stability: Vec::new(),
                     marker: None,
@@ -553,7 +574,11 @@ refusal: true,
                 locations.extend(
                     lambda_arguments
                         .iter()
-                        .filter(|argument| argument.call == call && argument.captures)
+                        .filter(|argument| {
+                            argument.call == call
+                                && argument.captures
+                                && !scope.places_lambda(ir, argument.call, argument.lambda)
+                        })
                         .filter_map(|argument| source.expression_span(ir, argument.lambda))
                         .map(|lambda| call_location(&positions, lambda)),
                 );
@@ -2058,6 +2083,32 @@ impl BodyScope<'_> {
             });
             return None;
         };
+        let inline_callee = match found.origin {
+            CalleeOrigin::Library(target) => self
+                .source
+                .checked
+                .dependency_shape(target)
+                .is_some_and(|shape| shape.inline),
+            _ => false,
+        };
+        let first = usize::from(receiver.is_some() || file_receiver);
+        let value_parameters = match found.origin {
+            CalleeOrigin::Library(target) => self
+                .source
+                .checked
+                .dependency_shape(target)
+                .map(|shape| {
+                    inline_library_calls::value_parameters(
+                        &shape,
+                        (0u32..)
+                            .zip(&arguments[first..])
+                            .filter(|(_, argument)| **argument != ArgumentState::Omitted)
+                            .map(|(ordinal, _)| ordinal),
+                    )
+                })
+                .unwrap_or_default(),
+            _ => Vec::new(),
+        };
         let library_mask = match found.origin {
             CalleeOrigin::Library(target) => self
                 .source
@@ -2073,6 +2124,8 @@ impl BodyScope<'_> {
                 call,
                 arguments,
                 library_mask,
+                inline_callee,
+                value_parameters,
                 receiver: receiver.is_some() || file_receiver,
                 stability: Vec::new(),
                 marker,
@@ -2263,7 +2316,11 @@ impl BodyScope<'_> {
                 locations.extend(
                     nested
                         .iter()
-                        .filter(|inner| inner.call == call && inner.captures)
+                        .filter(|inner| {
+                            inner.call == call
+                                && inner.captures
+                                && !self.places_lambda(ir, inner.call, inner.lambda)
+                        })
                         .filter_map(|inner| self.source.expression_span(ir, inner.lambda))
                         .map(|lambda| call_location(self.positions, lambda)),
                 );
@@ -2336,6 +2393,7 @@ impl BodyScope<'_> {
             opening_line: positions.line(span.lo) + 1,
             calls,
             inline_template: None,
+            emitted: None,
         })
     }
 }
@@ -2650,43 +2708,6 @@ fn composable_calls(
             ))
         })
         .collect()
-}
-
-/// Reject every read of a dependency property whose getter is composable: the pass does not give
-/// a getter call the caller's composer and `$changed` yet.
-fn reject_composable_property_reads(
-    ir: &IrFile,
-    source: &PluginSourceView<'_>,
-    composable: TypeName,
-    rejections: &mut Vec<PluginRejection>,
-) {
-    for (index, expression) in ir.exprs.iter().enumerate() {
-        let IrExpr::Checked(operation) = expression else {
-            continue;
-        };
-        let crate::ir::IrCheckedOperation::ExternalPropertyRead { target, .. } = &**operation
-        else {
-            continue;
-        };
-        let composable_getter = source
-            .checked
-            .dependency_property_getter(*target)
-            .is_some_and(|getter| {
-                source
-                    .checked
-                    .dependency_annotations(getter)
-                    .contains(&composable)
-            });
-        if composable_getter {
-            rejections.push(PluginRejection {
-                refusal: true,
-                span: source
-                    .expression_span(ir, index as ExprId)
-                    .unwrap_or(crate::diag::Span::new(0, 0)),
-                message: unsupported("a read of a composable property"),
-            });
-        }
-    }
 }
 
 /// Reject every declared type that names a composable function type, except the parameters

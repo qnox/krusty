@@ -613,9 +613,11 @@ fn tparam_bound_semantic_with(
         .flatten();
     let base = parameter_reference
         .or_else(|| {
-            typeref_leaf(b, &mut |component| {
-                tparam_bound_semantic_with(component, resolve, parameter)
-            })
+            typeref_leaf(
+                b,
+                &mut |component| tparam_bound_semantic_with(component, resolve, parameter),
+                Vec::new(),
+            )
         })
         .or_else(|| {
             resolve(&b.name).map(|internal| {

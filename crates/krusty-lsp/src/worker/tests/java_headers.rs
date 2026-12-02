@@ -3,8 +3,8 @@
 
 use std::io::Cursor;
 
-use super::super::java_stub_memo::{java_stub_generations, reset_java_stub_generations};
 use super::*;
+use crate::jvm_analysis::{java_stub_generations, reset_java_stub_generations};
 
 #[test]
 fn worker_resolves_kotlin_reference_to_stubbed_java() {
@@ -148,6 +148,25 @@ fn unchanged_explicit_classpath_reuses_stubs_and_changed_contents_retry_fresh() 
         ]
     );
     std::fs::remove_dir_all(root).expect("remove classpath directory");
+}
+
+/// The analysis worker stubs Java beside the request's Kotlin. A constructor parameter that names
+/// a Kotlin classifier in that request is that classifier, so the call is not a type mismatch.
+#[test]
+fn a_java_constructor_uses_the_requests_kotlin_classifier() {
+    let kotlin = "package app\ninterface Item\nfun use(item: Item): Item = Box(item).item()\n";
+    let java = "package app;\npublic class Box {\n    public Box(Item item) {}\n    public Item item() { return null; }\n}\n";
+    let mut input = Vec::new();
+    write_analysis_request(&mut input, kotlin, &[java.to_string()], None);
+    let mut output = Vec::new();
+    run_analysis_worker(&mut Cursor::new(input), &mut output, Vec::new()).unwrap();
+    let analyses = decode_worker_output(output);
+    assert_eq!(
+        diagnostic_messages(&analyses[0]),
+        Vec::<&str>::new(),
+        "full diagnostics: {:?}",
+        analyses[0].diagnostics
+    );
 }
 
 fn write_payload_class(root: &Path) {

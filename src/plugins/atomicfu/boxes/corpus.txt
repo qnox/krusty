@@ -4,3 +4,4 @@ plugin = atomicfu
 directive = WITH_ATOMICFU
 plugin-jar = maven-kotlin:org.jetbrains.kotlin:kotlin-atomicfu-compiler-plugin-embeddable
 runtime = maven:org.jetbrains.kotlinx:atomicfu-jvm:0.32.1
+klib-runtime = org.jetbrains.kotlinx:atomicfu:0.32.1

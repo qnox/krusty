@@ -137,6 +137,11 @@ typedef struct KType {
        0, for a reference binding none. */
     const uint32_t *reference_context_offsets;
     uint32_t reference_context_count;
+    /* Nonzero on a descriptor the compiler emits for a dependency class it names by identity alone
+       (no layout of its own, or one a runtime type subclasses without the compiler's help). A
+       check against it also accepts any type on an object's chain that publishes the same
+       qualified name. */
+    uint32_t nominal;
 } KType;
 
 /* The read-only members of `Map` a program class answers, each a thunk with the fixed signature
@@ -161,6 +166,7 @@ _Static_assert(offsetof(KType, itable) == 160, "KType.itable moved");
 _Static_assert(offsetof(KType, map_members) == 168, "KType.map_members moved");
 _Static_assert(offsetof(KType, reference_context_offsets) == 176, "KType.reference_context_offsets moved");
 _Static_assert(offsetof(KType, reference_context_count) == 184, "KType.reference_context_count moved");
+_Static_assert(offsetof(KType, nominal) == 188, "KType.nominal moved");
 _Static_assert(sizeof(KType) == 192, "KType changed size");
 _Static_assert(offsetof(KMapMembers, entries) == 56, "KMapMembers.entries moved");
 
@@ -1034,6 +1040,11 @@ KRef kt_string_builder_append_new_line(KRef self);
    boxed. When a bound is refused, or the value's own `length` or `get` throws, the exception is
    pending and the builder holds what it held. */
 KRef kt_string_builder_append_range(KRef self, KRef value, KRef start_index, KRef end_index);
+
+/* `sb.insert(index, value)`: the value's text placed at the UTF-16 unit `index`, answering the
+   receiver; an index outside `0..length` raises with the builder unchanged. */
+KRef kt_string_builder_insert(KRef self, kt_int index, KRef value);
+KRef kt_string_builder_insert_chars(KRef self, kt_int index, KRef chars);
 
 /* `sb.setLength(n)`, by UTF-16 unit as Kotlin counts: shorter truncates, longer pads with NUL. */
 void kt_string_builder_set_length(KRef self, kt_int length);

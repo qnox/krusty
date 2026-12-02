@@ -1247,7 +1247,7 @@ fn prepare_inherited_default_calls(ir: &mut IrFile) -> Result<(), ModuleRealizat
                         substitutions: Vec::new(),
                         defaults: defaults.into_vec(),
                         extension_receiver_parameter,
-                        relational_operator: false,
+                        operator: None,
                     }),
                     dispatch_receiver,
                     args,
