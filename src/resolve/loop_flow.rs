@@ -435,6 +435,14 @@ impl Checker<'_> {
                 checker.check_loop_body(scope, body, &label);
             }
         });
+        // The code after the loop runs only when the condition is false, on the value that
+        // condition just read. A `var` the body assigned still has that fact: exiting
+        // `while (e != null && e !is Header)` leaves `e` as `Header?`. The exit clear above
+        // drops proofs the assignment invalidated, so this publication follows it.
+        let (casts, declined) = self.condition_narrowings(scope, cond, false);
+        let compound = matches!(self.file.expr(cond), Expr::Binary { op: BinOp::Or, .. });
+        self.apply_narrowings(scope, &casts, &declined, compound);
+        self.apply_condition_exclusions(scope, cond, false);
     }
 
     pub(super) fn stmt_do_while(
