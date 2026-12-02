@@ -594,6 +594,18 @@ impl<'u, 's> Linker<'u, 's> {
         selected: KlibBodyCallable<'s>,
     ) -> Result<super::MemberClass<'s>, KlibBodyDeclineReason> {
         let header = super::super::class_headers::authenticate(selected, self.sources.bodies)?;
+        self.materialize_header_class(ir, &header)
+    }
+
+    /// The class a member's authenticated `header` describes: an ordinary class materialized from
+    /// its initializing constructors, or a value class from its one backing field. A private
+    /// member reaches this through its own authentication, and the class is the same as a
+    /// public member's.
+    pub(super) fn materialize_header_class(
+        &mut self,
+        ir: &mut IrFile,
+        header: &super::super::class_headers::ClassMemberHeader<'s, 's>,
+    ) -> Result<super::MemberClass<'s>, KlibBodyDeclineReason> {
         let contract = header.contract;
         if contract.is_builtin_type() {
             return Err(KlibBodyDeclineReason::UnsupportedDeclaration(
@@ -601,7 +613,7 @@ impl<'u, 's> Linker<'u, 's> {
             ));
         }
         if !contract.is_value {
-            return self.materialize_ordinary_member_class(ir, &header);
+            return self.materialize_ordinary_member_class(ir, header);
         }
         if !contract.is_value || header.class.value_class_representation.is_none() {
             return Err(KlibBodyDeclineReason::SignatureMismatch(
@@ -619,7 +631,7 @@ impl<'u, 's> Linker<'u, 's> {
                 "a value class without exactly one backing field",
             ));
         };
-        let stored = super::super::class_storage::declared_field(&header, field, &mut identities)?;
+        let stored = super::super::class_storage::declared_field(header, field, &mut identities)?;
         let identity = KlibDependencyCallable {
             module: contract.module.clone(),
             declaration: KlibDeclarationSignature::Public(contract.signature.clone()),
@@ -702,7 +714,7 @@ impl<'u, 's> Linker<'u, 's> {
         // one the program's closure selected, with every declaration it overrides. An override
         // left out keeps its slot unrealized, which a call reaching it declines on.
         let realized_earlier = self.realized_classes.contains(&classifier);
-        for function in value_class_overrides(&header) {
+        for function in value_class_overrides(header) {
             if self.selects_override(&contract.module, function) {
                 self.declare_dispatched(ir, member.clone(), header.arena, function)?;
             }

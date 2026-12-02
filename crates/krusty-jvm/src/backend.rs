@@ -368,6 +368,9 @@ fn run_backend_passes_after_plugins(
             abstract_overrides: &abstract_overrides,
         },
     )?;
+    // A mutable mapped delegation's forwarders, and so their bridges, follow the mapped Java class.
+    let delegation_order = crate::mapped_delegation_order::select(ir, classpath);
+    delegation_order.reorder_bridges(ir);
     crate::collection_barriers::select(
         ir,
         &facts.override_results,
@@ -387,6 +390,7 @@ fn run_backend_passes_after_plugins(
         )?,
         abstract_overrides,
         to_array: crate::collection_to_array::select(ir, classpath, classifiers)?,
+        delegation_order,
     };
     // The value-class pass reads same-module SOURCE value classes (internal name → sole-field
     // underlying) for its erasure/mangle map from the frontend symbols directly, NOT through the
@@ -786,6 +790,8 @@ pub fn shipping_emit_options(
         param_assertions: true,
         inner_class_resolver: Some(classpath_inner_class_resolver(cp)),
         value_classes: std::rc::Rc::default(),
+        // The emitted file's reference profile replaces it (`emit_all_with_class_meta_impl`).
+        optimizer_quirks: None,
         // `-language-version` is a per-invocation option; the backend applies it with
         // `EmitOptions::with_metadata_version`. The default keeps kotlinc's no-flag stamp.
         metadata_version: None,
@@ -1234,15 +1240,25 @@ impl JvmBackend {
             &run,
         );
         let Some(classes) = classes else {
+            let site = run.inline_failure.site();
             if let Some(reason) = run.inline_bail() {
-                diags.error(
-                    krusty::diag::Span::new(0, 0),
-                    format!("krusty: JVM backend inline error: {reason}"),
+                let (offset, message) = crate::ir_emit::inline_failure::diagnostic(
+                    &ir,
+                    site,
+                    run.inline_failure.detail().as_deref(),
+                    &format!("krusty: JVM backend inline error: {reason}"),
                 );
+                diags.error(krusty::diag::Span::new(offset, offset), message);
                 return outputs;
             }
             if let Some(reason) = run.emit_error() {
-                diags.error(krusty::diag::Span::new(0, 0), reason);
+                let (offset, message) = crate::ir_emit::inline_failure::diagnostic(
+                    &ir,
+                    site,
+                    run.inline_failure.detail().as_deref(),
+                    &reason,
+                );
+                diags.error(krusty::diag::Span::new(offset, offset), message);
                 return outputs;
             }
             diags.error(
@@ -1427,7 +1443,12 @@ impl Backend for JvmBackend {
             crate::module_calls::facade_for(source, &facades)
                 .expect("a local classifier's declaring source has a file stem")
         });
-        if let Err(error) = crate::ranges::realize(&mut file.ir, self.cp.clone()) {
+        if let Err(error) = crate::ranges::realize(
+            &mut file.ir,
+            &file.callables,
+            &file.classifiers,
+            self.cp.clone(),
+        ) {
             diags.error(
                 krusty::diag::Span::new(0, 0),
                 format!("internal error: cannot realize checked range operation: {error:?}"),
@@ -2197,6 +2218,7 @@ mod tests {
             source_order: 0,
             property_delegate: false,
             deferred: false,
+            phase: krusty::ir::IrStaticPhases::default(),
         });
         ir.local_property_layouts.insert(
             property_id,

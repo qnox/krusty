@@ -2,7 +2,8 @@
 
 use super::{
     direct_supertypes, hierarchy_projection, member_hierarchy::declared_callables,
-    member_is_inheritable, PropKind, PropertyAccess, SelectedMemberProperty, SymbolResolver, Ty,
+    member_is_inheritable, Callables, PropKind, PropertyAccess, PropertyInfo,
+    SelectedMemberProperty, SymbolResolver, Ty,
 };
 use crate::symbol_source::SymbolSource;
 use crate::types::TyKind;
@@ -92,6 +93,7 @@ impl SymbolResolver<'_> {
         let mut nearer: Vec<(std::sync::Arc<crate::libraries::LibraryType>, Ty)> = Vec::new();
         let mut synthetic_fallback: Option<(SelectedMemberProperty, bool)> = None;
         let mut inaccessible_declaration: Option<SelectedMemberProperty> = None;
+        let mut hiding_kotlin_property: Option<ShadowingKotlinProperty> = None;
         while let Some((current, depth)) = queue.pop_front() {
             if let Some(parts) = hierarchy_projection::intersection_components(current) {
                 queue.extend(parts.iter().copied().map(|part| (part, depth)));
@@ -118,6 +120,18 @@ impl SymbolResolver<'_> {
                 PropertyAccess::Write => property.write_selectable(),
             });
             if depth > 0 {
+                // A private Kotlin property of a nearer supertype is not inherited, yet it still
+                // hides a Java field of the same name behind it (KT-56386).
+                if hiding_kotlin_property.is_none() {
+                    hiding_kotlin_property = local_properties
+                        .overloads
+                        .iter()
+                        .find(|property| {
+                            property.clashes_with_java_field()
+                                && !member_is_inheritable(property.visibility)
+                        })
+                        .map(ShadowingKotlinProperty::of);
+                }
                 local_properties
                     .overloads
                     .retain(|property| member_is_inheritable(property.visibility));
@@ -239,6 +253,11 @@ impl SymbolResolver<'_> {
                     ty,
                     interface,
                     visibility: property.visibility,
+                    shadowing_kotlin_property: shadowed_by_kotlin_property(
+                        &property,
+                        inaccessible_declaration.as_ref(),
+                        hiding_kotlin_property,
+                    ),
                     property: Some(property),
                     competing_accessors,
                 };
@@ -307,6 +326,24 @@ impl SymbolResolver<'_> {
         selected_val
     }
 
+    /// The reference `recv::name` to a member property, chosen among the declarations the use site
+    /// can see: a Java record component's private field never hides its accessor-backed property.
+    pub(crate) fn member_property_reference_where(
+        &self,
+        recv: Ty,
+        name: &str,
+        resolved: super::ResolvedPropertyRef,
+        visible: impl Fn(&crate::libraries::PropertyInfo) -> bool,
+    ) -> Option<super::ResolvedPropertyRef> {
+        // An intersection receiver selects through its components, not one family.
+        if hierarchy_projection::intersection_components(recv.non_null()).is_some() {
+            return Some(resolved);
+        }
+        let family = self.receiver_callable_inventory(recv, name).accessible;
+        let selected = referenced_visible_member_property(&family, visible)?;
+        super::build_property_reference_from_declaration(recv, name, &selected, family.properties())
+    }
+
     pub(super) fn declared_member_property(
         &self,
         receiver: Ty,
@@ -332,7 +369,7 @@ impl SymbolResolver<'_> {
         if hierarchy_projection::intersection_components(receiver.non_null()).is_some() {
             return self.declared_member_property(receiver, name, callables);
         }
-        super::referenced_member_property_from_callables(callables)
+        referenced_member_property_from_callables(callables)
     }
 
     pub(super) fn declared_member_property_for_write(
@@ -348,4 +385,59 @@ impl SymbolResolver<'_> {
         }
         super::member_property_from_callables(callables, PropertyAccess::Write)
     }
+}
+
+/// The member property of a family a reference names, with or without context parameters.
+pub(super) fn referenced_member_property_from_callables(
+    callables: &Callables,
+) -> Option<PropertyInfo> {
+    referenced_visible_member_property(callables, |_| true)
+}
+
+/// [`referenced_member_property_from_callables`] over the declarations the use site can see.
+pub(super) fn referenced_visible_member_property(
+    callables: &Callables,
+    visible: impl Fn(&PropertyInfo) -> bool,
+) -> Option<PropertyInfo> {
+    callables
+        .properties()
+        .iter()
+        .filter(|property| property.kind == PropKind::Member && property.readable())
+        .filter(|property| visible(property))
+        .min_by_key(|property| property.receiver_rank)
+        .cloned()
+}
+
+/// A Kotlin property that a Java field of the same name is selected behind (KT-56386): one on a
+/// nearer rung that the use site cannot see, so the scope tower continued to the field behind it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ShadowingKotlinProperty {
+    pub mutable: bool,
+    pub ty: Ty,
+}
+
+impl ShadowingKotlinProperty {
+    pub(crate) fn of(property: &crate::libraries::PropertyInfo) -> Self {
+        Self {
+            mutable: property.setter.is_some(),
+            ty: property.ty,
+        }
+    }
+}
+
+/// The Kotlin property that `field`, a Java field, is selected behind: an invisible one of a nearer
+/// rung, or a private one of a nearer supertype.
+fn shadowed_by_kotlin_property(
+    field: &crate::libraries::PropertyInfo,
+    invisible: Option<&SelectedMemberProperty>,
+    hiding: Option<ShadowingKotlinProperty>,
+) -> Option<ShadowingKotlinProperty> {
+    if field.producer != crate::libraries::PropertyProducer::Field || field.is_kotlin_declared() {
+        return None;
+    }
+    invisible
+        .and_then(|selected| selected.property.as_ref())
+        .filter(|property| property.clashes_with_java_field())
+        .map(ShadowingKotlinProperty::of)
+        .or(hiding)
 }

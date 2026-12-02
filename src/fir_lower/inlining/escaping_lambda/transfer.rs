@@ -21,13 +21,6 @@ pub(in super::super) struct EscapingLambdaPlan {
     functions: HashSet<crate::ir::FunId>,
 }
 
-impl EscapingLambdaPlan {
-    /// Whether no lambda escapes the expansion.
-    pub(in super::super) fn is_empty(&self) -> bool {
-        self.roots.is_empty() && self.functions.is_empty()
-    }
-}
-
 struct PlannedRoot {
     copy: ExprId,
     implementation: crate::ir::FunId,
@@ -177,10 +170,13 @@ pub(in super::super) struct EscapingLambdaCaller<'a> {
 /// The inline template whose escaping lambdas are specialized at one call.
 pub(in super::super) struct EscapingInlineTemplate<'a> {
     pub(in super::super) function: crate::ir::FunId,
-    pub(in super::super) owner: Option<crate::types::TypeName>,
-    pub(in super::super) source: crate::fir::SourceFileId,
+    /// The copied module declaration's owner and source file; `None` for a dependency template,
+    /// whose copies have no source lines of this compilation.
+    pub(in super::super) source: Option<(Option<crate::types::TypeName>, crate::fir::SourceFileId)>,
     pub(in super::super) callee: crate::ir::IrInlineCallee,
     pub(in super::super) callee_source_name: &'a str,
+    /// The expanded call goes through the callee's default entry.
+    pub(in super::super) callee_default_entry: bool,
 }
 
 /// Commit a previously validated plan after every fallible transformation of the containing
@@ -201,10 +197,10 @@ pub(in super::super) fn apply(
     } = caller;
     let EscapingInlineTemplate {
         function: inline_template_function,
-        owner: inline_template_owner,
         source: inline_template_source,
         callee: inline_callee,
         callee_source_name: inline_callee_source_name,
+        callee_default_entry: inline_callee_default_entry,
     } = template;
     let mut replacements = HashMap::<u32, u32>::default();
     let mut decisions = HashMap::<u32, bool>::default();
@@ -219,10 +215,10 @@ pub(in super::super) fn apply(
         caller_is_default,
         caller_source_name,
         inline_template_function,
-        inline_template_owner,
         inline_template_source,
         inline_callee,
         inline_callee_source_name,
+        inline_callee_default_entry,
     };
     for PlannedRoot {
         copy,
@@ -306,10 +302,10 @@ struct Specialization<'a> {
     caller_is_default: bool,
     caller_source_name: &'a str,
     inline_template_function: crate::ir::FunId,
-    inline_template_owner: Option<crate::types::TypeName>,
-    inline_template_source: crate::fir::SourceFileId,
+    inline_template_source: Option<(Option<crate::types::TypeName>, crate::fir::SourceFileId)>,
     inline_callee: crate::ir::IrInlineCallee,
     inline_callee_source_name: &'a str,
+    inline_callee_default_entry: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -870,12 +866,12 @@ fn specialized_lambda_function(
         // The implementation body is outside the inline template expression DAG. Record the same
         // declaration/source provenance on its copy so a regenerated class can distinguish its
         // declaration lines from the call-site lambda body spliced into it below.
-        ir.record_inline_copy_owner(
-            copy,
-            state.inline_template_function,
-            state.inline_template_owner,
-            state.inline_template_source,
-        );
+        match state.inline_template_source {
+            Some((owner, source)) => {
+                ir.record_inline_copy_owner(copy, state.inline_template_function, owner, source);
+            }
+            None => ir.mark_inline_copy(copy),
+        }
     }
     let mut shape = ir.functions[function as usize].clone();
     shape.body = Some(cloned_body);
@@ -920,6 +916,7 @@ fn specialized_lambda_function(
             caller_source_name: state.caller_source_name.to_string(),
             inline_callee: state.inline_callee,
             inline_callee_source_name: state.inline_callee_source_name.to_string(),
+            inline_callee_default_entry: state.inline_callee_default_entry,
             parent,
             consumed_inline_capture: !inline_captures.is_empty(),
         },
@@ -1269,6 +1266,14 @@ fn splice_captured_lambda_invocation(
             .get(&impl_fn)
             .and_then(|origin| origin.lexical_owner);
         ir.record_inline_copy_owner(frame, impl_fn, owner, source);
+    }
+    // A frame that yields a value stands where the call stood, so it opens on the call's line as
+    // the call did. A `Unit` frame is a statement, whose own mark already opens that line.
+    if ir
+        .logical_type(invocation)
+        .is_some_and(|ty| ty != crate::types::Ty::Unit)
+    {
+        ir.copy_position(invocation, frame);
     }
     ir.copy_inline_copy_mark(invocation, frame);
     ir.exprs[invocation as usize] = IrExpr::Block {
@@ -1944,8 +1949,6 @@ fn checked_substitutions(operation: &IrCheckedOperation) -> Option<&[IrCheckedSu
         | IrCheckedOperation::BackingFieldRead { .. }
         | IrCheckedOperation::BackingFieldWrite { .. }
         | IrCheckedOperation::RangeConstruction { .. }
-        | IrCheckedOperation::RangeContains { .. }
-        | IrCheckedOperation::ComparableRangeContains { .. }
         | IrCheckedOperation::AtomicField { .. }
         | IrCheckedOperation::FieldDesignation { .. }
         | IrCheckedOperation::AtomicFieldThrough { .. }

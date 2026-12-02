@@ -12,6 +12,8 @@
 //! instead of reaching for those locals. Do not add another declaration shape to it in place.
 
 use super::*;
+use crate::fir::DeclarationFlags;
+use crate::resolve::class_signature::stored_in;
 use crate::resolve::local_class_scope::inner_class_enclosing_type_parameters;
 
 /// Stub positions grouped by source file. Signature collection used to scan every stub in the
@@ -52,7 +54,7 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
         source_package_ids,
         source_imports,
         class_names,
-        file_class_names,
+        mut file_class_names,
         user_defined,
         user_base_classes,
     } = universe;
@@ -70,7 +72,6 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
         &file_class_names,
         &user_defined,
     );
-
     let ty_of_ref = |r: &TypeRef, classes: &ClassNames, tparams: &TParams, diags: &mut DiagSink| {
         ty_of_ref_with(r, classes, tparams, diags)
     };
@@ -198,6 +199,7 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
         );
             common || !optional
         });
+    type_use_binding::bind(&mut file_class_names, &table, files, compact_headers);
     // Register every source annotation class with the default retention. A declared `@Retention`
     // replaces it once the classifier-annotation pass has checked the application and selected its
     // enum entry; the header never reads the argument's spelling.
@@ -1526,6 +1528,7 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                             (
                                 header.name.clone(),
                                 DeclaredPropertySig {
+                                    stores_backing_field: true,
                                     ty,
                                     storage_ty: None,
                                     visibility: header.visibility,
@@ -2053,7 +2056,7 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                                 property_header.span,
                                 flags.has(crate::fir::DeclarationFlags::EXPLICIT_BACKING_FIELD),
                                 property_header.mutable,
-                                flags.has(crate::fir::DeclarationFlags::OPEN),
+                                backing_field_is_open(flags, classifier_flags),
                                 flags.has(crate::fir::DeclarationFlags::CUSTOM_GETTER),
                                 flags.has(crate::fir::DeclarationFlags::CUSTOM_SETTER),
                                 flags.has(crate::fir::DeclarationFlags::DELEGATED),
@@ -2074,7 +2077,7 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                                 classifier_flags.has(ClassFlags::INTERFACE) || bp.is_abstract,
                                 diags,
                             );
-                            validate_explicit_backing_field(bp, diags);
+                            validate_explicit_backing_field(bp, classifier_flags, diags);
                         }
                         let resolve = |name: &str| class_names.get(name);
                         let btp = ctp.extended_with(
@@ -2425,13 +2428,15 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                             ));
                         }
                         let declared_property = DeclaredPropertySig {
+                            stores_backing_field: stored_in(
+                                classifier_flags.has(ClassFlags::INTERFACE),
+                                property_header.flags,
+                            ),
                             ty: property_ty,
                             storage_ty,
                             visibility: property_header.visibility,
                             source_visible: true,
-                            is_const: property_header
-                                .flags
-                                .has(crate::fir::DeclarationFlags::CONST),
+                            is_const: property_header.flags.has(DeclarationFlags::CONST),
                             annotations: declaration_annotation_identities(
                                 compact_headers,
                                 property_header.declaration,
@@ -2453,21 +2458,13 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                                 .then_some(property_header.setter_visibility),
                             has_custom_getter: property_header
                                 .flags
-                                .has(crate::fir::DeclarationFlags::CUSTOM_GETTER)
-                                || property_header
-                                    .flags
-                                    .has(crate::fir::DeclarationFlags::DELEGATED),
-                            is_abstract: property_header
-                                .flags
-                                .has(crate::fir::DeclarationFlags::ABSTRACT),
+                                .has(DeclarationFlags::CUSTOM_GETTER)
+                                || property_header.flags.has(DeclarationFlags::DELEGATED),
+                            is_abstract: property_header.flags.has(DeclarationFlags::ABSTRACT),
                             // An abstract property is necessarily overridable even when its
                             // source omitted the redundant `open` modifier.
-                            is_open: property_header
-                                .flags
-                                .has(crate::fir::DeclarationFlags::OPEN)
-                                || property_header
-                                    .flags
-                                    .has(crate::fir::DeclarationFlags::ABSTRACT),
+                            is_open: property_header.flags.has(DeclarationFlags::OPEN)
+                                || property_header.flags.has(DeclarationFlags::ABSTRACT),
                             context_params,
                             context_param_names: property_header
                                 .context_parameters

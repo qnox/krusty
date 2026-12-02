@@ -27,7 +27,7 @@ fn implicit_non_unit_callable_result_is_a_terminal_return_statement() {
         lowered.roots.into_vec(),
         lowered.result_type.unwrap(),
         lowered.implicit_return,
-        false,
+        super::super::CallableBodyShape::DECLARED,
         None,
         origin,
     )
@@ -52,7 +52,10 @@ fn a_unit_body_falling_off_its_end_marks_its_closing_line_on_the_return() {
         Vec::new(),
         Ty::Unit,
         true,
-        true,
+        super::super::CallableBodyShape {
+            unit_as_value: true,
+            lambda_body: false,
+        },
         Some(super::super::UnitReturnLine::ClosingBrace(9)),
         origin,
     )
@@ -82,7 +85,7 @@ fn a_unit_expression_body_marks_its_end_line_on_the_return() {
         vec![expression],
         Ty::Unit,
         true,
-        false,
+        super::super::CallableBodyShape::DECLARED,
         Some(super::super::UnitReturnLine::ExpressionEnd),
         origin,
     )

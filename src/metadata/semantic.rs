@@ -215,6 +215,9 @@ pub struct KotlinFunction {
     pub annotation_applications: Vec<AnnotationApplication>,
     pub return_value_status: crate::types::ReturnValueStatus,
     pub contract: Option<std::sync::Arc<crate::contracts::Contract>>,
+    /// The `@EqualityBound` of the value parameter that declares one: an `equals` returning
+    /// `true` proves its argument has this type.
+    pub equality_bound: Option<KotlinType>,
 }
 
 #[derive(Default)]
@@ -297,6 +300,11 @@ pub struct KotlinProperty {
     pub constant: Option<crate::libraries::LibConst>,
     /// Qualified identities of annotations declared on this property.
     pub annotations: Vec<crate::types::TypeName>,
+    /// `@SinceKotlin` version. A property newer than the compilation's API level is not a candidate,
+    /// the same gate a function uses.
+    pub since_kotlin: Option<crate::language_version::LanguageVersion>,
+    /// API version at which `@DeprecatedSinceKotlin` removes this property.
+    pub hidden_since: Option<crate::language_version::LanguageVersion>,
     pub return_value_status: crate::types::ReturnValueStatus,
     /// Whether repeated reads observe one value within the declaring module.
     pub read_stability: crate::libraries::PropertyReadStability,

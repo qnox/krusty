@@ -12,12 +12,14 @@ use krusty_plugin_api::ir::{
     TypeParameterOwner,
 };
 
+use crate::fir::{ClassHeader, ClassStatus};
 use crate::script_template::{ScriptTemplateDefinition, ScriptType};
 use crate::session::SessionRequest;
 
+mod fir;
 mod module_ir;
 
-pub(crate) const PROTOCOL: u32 = 6;
+pub(crate) const PROTOCOL: u32 = 8;
 
 const HELLO: u8 = 0;
 const LOAD: u8 = 1;
@@ -36,6 +38,8 @@ const GENERATE: u8 = 13;
 const GENERATED: u8 = 14;
 const SCRIPT_DEFINITION: u8 = 15;
 const SCRIPT_DEFINED: u8 = 16;
+const FIR_STATUS: u8 = 17;
+const FIR_STATUSES: u8 = 18;
 
 /// A frame larger than this is a broken stream, not a message.
 const MAX_FRAME: u32 = 1 << 30;
@@ -65,6 +69,8 @@ pub(crate) enum Request<'a> {
     /// Build the module's IR in the session, run the loaded plugins' IR generation over it, and send
     /// back the module they left.
     Generate(&'a ModuleIr),
+    /// Run the loaded plugins' FIR status transformers over classes krusty resolved.
+    FirStatus(&'a [ClassHeader]),
     /// Read a script template's definition from its compilation configuration.
     ScriptDefinition {
         classpath: &'a [String],
@@ -82,6 +88,8 @@ pub(crate) enum Reply {
     Resolved(Vec<String>),
     /// The module the plugins' IR generation left.
     Generated(ModuleIr),
+    /// The modality each class and its functions ended with, in the order the headers were sent.
+    FirStatuses(Vec<ClassStatus>),
     ScriptDefined(ScriptTemplateDefinition),
     /// The request failed in the host; the message says why, as kotlinc would.
     Failed(String),
@@ -97,6 +105,11 @@ pub struct LoadedPlugin {
     /// Each extension point the plugin registered extensions for, by kotlinc's name for it, with how
     /// many, in registration order.
     pub extensions: Vec<(String, u32)>,
+    /// Each FIR extension the plugin's FIR registrars configure, by the name of the extension class
+    /// kotlinc registers it under (`FirDeclarationGenerationExtension`, ...), with how many
+    /// factories, in registration order. This is what a plugin asks of the FIR phases, which the
+    /// extension-point counts above do not break down: they name only the registrar.
+    pub fir_extensions: Vec<(String, u32)>,
 }
 
 pub(crate) fn write_request(out: &mut impl Write, request: &Request) -> io::Result<()> {
@@ -137,6 +150,10 @@ pub(crate) fn write_request(out: &mut impl Write, request: &Request) -> io::Resu
             payload.push(GENERATE);
             module_ir::put_module(&mut payload, module);
         }
+        Request::FirStatus(headers) => {
+            payload.push(FIR_STATUS);
+            fir::put_headers(&mut payload, headers);
+        }
         Request::ScriptDefinition {
             classpath,
             template,
@@ -176,6 +193,8 @@ pub(crate) fn read_reply(input: &mut impl Read) -> io::Result<Reply> {
                     plugin_id: payload.string()?,
                     supports_k2: payload.byte()? != 0,
                     extensions: payload.list(|payload| Ok((payload.string()?, payload.u32()?)))?,
+                    fir_extensions: payload
+                        .list(|payload| Ok((payload.string()?, payload.u32()?)))?,
                 })
             })?;
             Ok(Reply::Loaded(plugins))
@@ -185,6 +204,7 @@ pub(crate) fn read_reply(input: &mut impl Read) -> io::Result<Reply> {
         SESSION_CLOSED => Ok(Reply::SessionClosed),
         RESOLVED => Ok(Reply::Resolved(payload.list(|payload| payload.string())?)),
         GENERATED => Ok(Reply::Generated(module_ir::read_module(&mut payload)?)),
+        FIR_STATUSES => Ok(Reply::FirStatuses(fir::read_statuses(&mut payload)?)),
         SCRIPT_DEFINED => Ok(Reply::ScriptDefined(ScriptTemplateDefinition {
             file_extension: payload.string()?,
             base_class: if payload.byte()? != 0 {
@@ -579,6 +599,12 @@ mod tests {
         payload.extend_from_slice(&1u32.to_be_bytes());
         put_str(&mut payload, "org.jetbrains.kotlin.irGenerationExtension");
         payload.extend_from_slice(&2u32.to_be_bytes());
+        payload.extend_from_slice(&1u32.to_be_bytes());
+        put_str(
+            &mut payload,
+            "org.jetbrains.kotlin.fir.extensions.FirDeclarationGenerationExtension",
+        );
+        payload.extend_from_slice(&3u32.to_be_bytes());
         let mut frame = Vec::new();
         write_frame(&mut frame, &payload).unwrap();
         assert_eq!(
@@ -588,6 +614,56 @@ mod tests {
                 plugin_id: "org.example".into(),
                 supports_k2: true,
                 extensions: vec![("org.jetbrains.kotlin.irGenerationExtension".into(), 2)],
+                fir_extensions: vec![(
+                    "org.jetbrains.kotlin.fir.extensions.FirDeclarationGenerationExtension".into(),
+                    3
+                )],
+            }])
+        );
+    }
+
+    #[test]
+    fn a_fir_status_request_frames_each_header_in_field_order() {
+        use crate::fir::{ClassKind, FunctionHeader, Modality};
+        let header = ClassHeader {
+            name: ClassName {
+                package: "demo".into(),
+                classes: vec!["Service".into()],
+            },
+            kind: ClassKind::Interface,
+            modality: Some(Modality::Open),
+            annotations: vec![],
+            supertypes: vec![],
+            functions: vec![FunctionHeader {
+                name: "run".into(),
+                modality: None,
+            }],
+        };
+        let mut frame = Vec::new();
+        write_request(&mut frame, &Request::FirStatus(&[header])).unwrap();
+        let mut expected = vec![FIR_STATUS, 0, 0, 0, 1];
+        put_str(&mut expected, "demo");
+        expected.extend_from_slice(&1u32.to_be_bytes());
+        put_str(&mut expected, "Service");
+        expected.extend_from_slice(&[1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
+        put_str(&mut expected, "run");
+        expected.push(0);
+        let mut framed = (expected.len() as u32).to_be_bytes().to_vec();
+        framed.extend(expected);
+        assert_eq!(frame, framed);
+    }
+
+    #[test]
+    fn a_fir_statuses_reply_reads_each_class_and_its_functions() {
+        use crate::fir::Modality;
+        let payload = [FIR_STATUSES, 0, 0, 0, 1, 2, 0, 0, 0, 2, 2, 0];
+        let mut frame = Vec::new();
+        write_frame(&mut frame, &payload).unwrap();
+        assert_eq!(
+            read_reply(&mut frame.as_slice()).unwrap(),
+            Reply::FirStatuses(vec![ClassStatus {
+                modality: Some(Modality::Open),
+                functions: vec![Some(Modality::Open), None],
             }])
         );
     }

@@ -329,7 +329,8 @@ impl Body<'_> {
         Ok(invoke)
     }
 
-    /// The text a function value that is a property reference prints, as kotlinc-wasm prints it:
+    /// The text a function value that is a property reference prints, as kotlinc-wasm prints it
+    /// whether or not the program uses it as a `KProperty`:
     /// `property NAME (Kotlin reflection is not available)`. `None` for any other value.
     fn property_reference_text(&self, site: u32) -> Option<String> {
         let IrExpr::CallableReference(reference) = self.ir.expr(site) else {
@@ -338,13 +339,10 @@ impl Body<'_> {
         let krusty::ir::IrCallableReferenceTarget::Property(property) = &reference.target else {
             return None;
         };
-        if !property.reflective {
-            return None;
-        }
-        let name = krusty::backend::reference_names::callable_reference_name(
+        let name = krusty::backend::reference_names::property_function_reference_name(
             self.ir,
             self.callables,
-            reference,
+            property,
         )?;
         Some(format!(
             "property {name} (Kotlin reflection is not available)"

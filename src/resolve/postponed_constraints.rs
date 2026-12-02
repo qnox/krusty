@@ -406,7 +406,7 @@ impl PostponedCallConstraints {
             .filter(|(formal, _)| !self.formals.iter().any(|allowed| allowed == *formal))
             .map(|(formal, actual)| (*formal, *actual))
             .collect();
-        let expectation = Ty::fun_with_shape(
+        let expectation = function.with_components(
             function
                 .params
                 .iter()
@@ -415,9 +415,6 @@ impl PostponedCallConstraints {
                 })
                 .collect(),
             crate::symbol_resolver::ty_subst_keep_unbound(function.ret, &fixed_result_bindings),
-            function.context_count,
-            function.has_receiver,
-            function.suspend,
         );
         declared.rewrap_nullability(expectation)
     }
@@ -923,13 +920,19 @@ impl Checker<'_> {
         &self,
         signature: &Signature,
         parameter: usize,
-        argument: ExprId,
+        argument: (usize, ExprId),
+        names: Option<&[Option<String>]>,
     ) -> Option<Ty> {
         let declared = *signature.generic_sig.as_ref()?.params.get(parameter)?;
-        if signature.vararg_index == Some(parameter) && !self.file.is_spread_arg(argument) {
-            return Some(declared.array_read_elem().unwrap_or(declared));
-        }
-        Some(declared)
+        let (position, argument) = argument;
+        let packed = is_packed_vararg_argument(
+            signature.vararg_index,
+            parameter,
+            names,
+            position,
+            self.file.is_spread_arg(argument),
+        );
+        Some(packed_vararg_element(declared, packed))
     }
 
     /// [`Self::fix_postponed_lambda_inputs`] for a lambda argument whose callee declares

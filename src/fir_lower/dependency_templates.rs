@@ -41,7 +41,8 @@ pub trait DependencyInlineTemplates {
     /// Whether the compiler, not the body, gives `target` its meaning: a compiler intrinsic such
     /// as `typeOf`, whose serialized body only throws. Its call stays the checked call each target
     /// realizes, and is never expanded from a template. An intrinsic with a real body, which a
-    /// target may realize only in part, keeps its template.
+    /// target may realize only in part, keeps its template. A declaration whose calls a compiler
+    /// plugin replaces is the compiler's too, as kotlinc runs that plugin before its inliner.
     fn compiler_implemented(&self, target: ExternalCallableId) -> bool;
 }
 

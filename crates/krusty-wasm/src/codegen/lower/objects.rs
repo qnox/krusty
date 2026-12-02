@@ -1029,6 +1029,7 @@ impl Body<'_> {
                 None => self.laid_out_super_call(*callable, (params, *ret), receiver, args),
             },
             Callee::Super {
+                owner,
                 kind: IrSuperCallKind::Function,
                 declaration: Some(ResolvedFunctionOverrideTarget::External(target)),
                 params,
@@ -1037,10 +1038,122 @@ impl Body<'_> {
             } => match self.ir.dependency_methods.get(target) {
                 // The dependency member is a method of a class this file materializes.
                 Some(&function) => self.direct_member_call(function, receiver, args),
-                None => self.dependency_super_call(*target, params.len(), *ret, receiver, args),
+                None => match self.runtime_base_member(*owner, *target) {
+                    Some(member) => self.runtime_base_super_call(member, receiver, args, *ret),
+                    None => self.dependency_super_call(*target, params.len(), *ret, receiver, args),
+                },
             },
+            Callee::Super {
+                owner,
+                kind: IrSuperCallKind::PropertyGetter(property),
+                ..
+            } => self.super_property(*owner, *property, false, receiver, args),
+            Callee::Super {
+                owner,
+                kind: IrSuperCallKind::PropertySetter(property),
+                ..
+            } => self.super_property(*owner, *property, true, receiver, args),
             Callee::Super { .. } => Err("a `super` call to a library member".to_string()),
             _ => Err("a member call through this calling convention".to_string()),
+        }
+    }
+
+    /// The `kotlin.Any` member a `super` call to `target` reaches on `owner`, when the runtime owns
+    /// that base's members: `kotlin.Any` itself, or a runtime exception class, whose `toString` is
+    /// `kotlin.Throwable`'s.
+    fn runtime_base_member(
+        &self,
+        owner: TypeName,
+        target: krusty::fir::ExternalCallableId,
+    ) -> Option<RuntimeBaseMember> {
+        let throwable = if owner == krusty::types::wk::any() {
+            false
+        } else if super::super::classes::is_runtime_exception(self.classifiers, owner) {
+            true
+        } else {
+            return None;
+        };
+        let member = krusty::backend::class_tables::any_member_of_declaration(
+            self.callables.callable(target)?,
+        )?;
+        Some(RuntimeBaseMember { member, throwable })
+    }
+
+    /// `super.equals(other)`, `super.hashCode()` or `super.toString()` to a base the runtime owns:
+    /// that base's own body, which the runtime defines.
+    fn runtime_base_super_call(
+        &mut self,
+        RuntimeBaseMember { member, throwable }: RuntimeBaseMember,
+        receiver: u32,
+        args: &[u32],
+        ret: Ty,
+    ) -> Result<(), Unsupported> {
+        let any = Ty::obj_name(krusty::types::wk::any());
+        self.value(receiver, any)?;
+        let (function, result) = match (member, args) {
+            (AnyMember::Equals, [other]) => {
+                self.value(*other, Ty::nullable(any))?;
+                (self.runtime.objects.identity_equals, Ty::Boolean)
+            }
+            (AnyMember::HashCode, []) => (self.runtime.identity.hash_code, Ty::Int),
+            (AnyMember::ToString, []) => (
+                self.runtime.base_to_string(self.module, throwable),
+                Ty::String,
+            ),
+            _ => {
+                return Err("a `super` call to a `kotlin.Any` member with other operands".into());
+            }
+        };
+        self.code.call(function);
+        self.coerce_emitted_value(result, ret)
+    }
+
+    /// `super.p` and `super.p = v`: the qualifier's own realization of the property. Nothing here
+    /// dispatches, since the override that asks is what the slot reaches: a source accessor of the
+    /// qualifier runs directly, and a default one is the field the qualifier contributes.
+    fn super_property(
+        &mut self,
+        owner: TypeName,
+        target: PropertyId,
+        setter: bool,
+        receiver: u32,
+        args: &[u32],
+    ) -> Result<(), Unsupported> {
+        let (class, index) = self.member_property(None, target)?;
+        if self.ir.class_id_by_name(owner) != Some(class) {
+            return Err("a `super` property target owned by another class".to_string());
+        }
+        let property = self.ir.classes[class as usize].properties[index].clone();
+        let missing = || {
+            format!(
+                "a `super` access to `{}` with neither an accessor nor storage",
+                property.name
+            )
+        };
+        match (setter, args) {
+            (false, []) => match (property.getter, property.backing_field) {
+                (Some(getter), _) => self.direct_member_call(getter, receiver, &[]),
+                (None, Some(field)) => {
+                    self.guarded_field_read(receiver, class, field)?;
+                    match property.storage_ty {
+                        Some(storage) if storage != property.ty => {
+                            self.coerce_emitted_value(storage, property.ty)
+                        }
+                        _ => Ok(()),
+                    }
+                }
+                (None, None) => Err(missing()),
+            },
+            (true, [value]) => match (property.setter, property.backing_field) {
+                (Some(setter), _) => self.direct_member_call(setter, receiver, &[*value]),
+                (None, Some(field)) => self.field_write(receiver, class, field, *value),
+                (None, None) => Err(missing()),
+            },
+            _ => Err(format!(
+                "a `super` access to `{}` with {} operands",
+                property.name,
+                args.len()
+            )),
         }
     }
 
@@ -1153,6 +1266,7 @@ impl Body<'_> {
             // Another file's property realized through accessors also has a storage record when
             // its defining file was lowered first; the accessor entry is its access path.
             if let Some(entry) = self.module_accessor_property(target) {
+                self.initialize_storage_owner(target)?;
                 self.code.call(entry.getter);
                 return Ok(());
             }
@@ -1247,6 +1361,7 @@ impl Body<'_> {
                     .setter
                     .ok_or_else(|| "a read-only cross-file property was written".to_string())?;
                 self.value(value, entry.ty)?;
+                self.initialize_storage_owner(target)?;
                 self.code.call(setter);
                 return Ok(());
             }
@@ -1373,6 +1488,9 @@ impl Body<'_> {
                 setter
             }
         };
+        if dispatch_receiver.is_none() {
+            self.initialize_storage_owner(target)?;
+        }
         self.code.call(entry);
         Ok(())
     }
@@ -1933,9 +2051,11 @@ pub(super) fn define_class_functions(
             body.code
                 .global_set(singleton.global)
                 .global_get(singleton.global)
-                .call(constructor)
-                .end()
-                .global_get(singleton.global);
+                .call(constructor);
+            if let Some(owner) = owner {
+                body.initialize_statics_after_companion_of(owner)?;
+            }
+            body.code.end().global_get(singleton.global);
             let (code, locals) = body.finish();
             let ty = module.func_type(Vec::new(), vec![REFERENCE]);
             module.define(singleton.getter, Function { ty, locals, code });
@@ -2661,4 +2781,12 @@ impl Body<'_> {
         self.code.drop_();
         Ok(())
     }
+}
+
+/// A `kotlin.Any` member of a base the runtime owns, as a `super` call reaches it.
+#[derive(Clone, Copy)]
+struct RuntimeBaseMember {
+    member: AnyMember,
+    /// The base is a runtime exception class, whose `toString` is `kotlin.Throwable`'s.
+    throwable: bool,
 }

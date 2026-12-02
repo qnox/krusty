@@ -18,6 +18,23 @@ impl Emitter<'_> {
         parts: &[u32],
         code: &mut CodeBuilder,
     ) {
+        // A boxed inlined value is appended as the box its slot holds: kotlinc's inlined body
+        // renders the parameter's erased slot as an `Object`.
+        let reads = parts
+            .iter()
+            .filter_map(|&part| self.boxed_scalar_value_read(part))
+            .collect::<Vec<_>>();
+        let boxed_reads = reads
+            .into_iter()
+            .filter(|&read| self.boxed_scalar_reads.insert(read))
+            .collect::<Vec<_>>();
+        self.emit_string_concat_parts(concat, parts, code);
+        for read in boxed_reads {
+            self.boxed_scalar_reads.remove(&read);
+        }
+    }
+
+    fn emit_string_concat_parts(&mut self, concat: u32, parts: &[u32], code: &mut CodeBuilder) {
         if parts.len() == 1 {
             let part = parts[0];
             if matches!(self.ir.expr(part), IrExpr::Const(IrConst::String(_))) {

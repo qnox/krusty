@@ -88,6 +88,7 @@ fn function(
         annotation_applications: Vec::new(),
         return_value_status: Default::default(),
         contract: None,
+        equality_bound: None,
     }
 }
 
@@ -263,6 +264,8 @@ fn an_extension_property_with_a_type_parameter() {
         context_kinds: Vec::new(),
         constant: None,
         annotations: Vec::new(),
+        since_kotlin: None,
+        hidden_since: None,
         return_value_status: Default::default(),
         read_stability: Default::default(),
     };
@@ -361,6 +364,8 @@ fn an_extension_property_without_type_parameters() {
         context_kinds: Vec::new(),
         constant: None,
         annotations: Vec::new(),
+        since_kotlin: None,
+        hidden_since: None,
         return_value_status: Default::default(),
         read_stability: Default::default(),
     };
@@ -398,6 +403,8 @@ fn a_getter_is_a_function_with_the_property_receiver_and_type_parameters() {
         context_kinds: Vec::new(),
         constant: None,
         annotations: Vec::new(),
+        since_kotlin: None,
+        hidden_since: None,
         return_value_status: Default::default(),
         read_stability: Default::default(),
     };

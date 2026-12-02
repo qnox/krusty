@@ -60,7 +60,19 @@ impl ProductionSignatureSemantics<'_> {
                         .flatten()
                 });
                 let Ok(extension) = extension else {
-                    return Ok(None);
+                    // A singleton's value also names its classifier's associated properties:
+                    // `Charsets.UTF_8` reads the `@JvmField` an object declares, which the provider
+                    // publishes in the classifier's namespace rather than as an instance member.
+                    let Some(classifier) = receiver
+                        .non_null()
+                        .obj_internal()
+                        .filter(|classifier| self.classifier_is_singleton(*classifier))
+                    else {
+                        return Ok(None);
+                    };
+                    return Ok(self
+                        .select_qualified_associated_property(scope, classifier, spelling, demand)?
+                        .map(|selected| selected.result));
                 };
                 self.commit_postponed_assignability(scope, extension.receiver, receiver);
                 let publication = publication_origin.map(|_| {

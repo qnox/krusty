@@ -113,9 +113,9 @@ fn release_key(version: KotlinVersion) -> (u16, u16, u16) {
 /// Whether `src` applies to the kotlinc `release`: true without a `// KOTLINC_VERSION:` line. A
 /// malformed or repeated directive is an error, so a typo never silently drops a regression.
 pub fn kotlinc_release_applicable(src: &str, release: KotlinVersion) -> Result<bool, String> {
-    let mut payloads = src
-        .lines()
-        .filter_map(|line| super::directive_payload(line, DIRECTIVE));
+    let mut payloads = src.lines().enumerate().filter_map(|(index, line)| {
+        super::directive_payload(super::directive_line(index, line), DIRECTIVE)
+    });
     let Some(payload) = payloads.next() else {
         return Ok(true);
     };

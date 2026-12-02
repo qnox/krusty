@@ -75,13 +75,7 @@ pub(super) fn compact_header_star_bounds(
                 .as_deref()
                 .map(|syntax| compact_header_star_bounds(table, syntax, function.ret))
                 .unwrap_or(Some(function.ret))?;
-            Ty::fun_with_shape(
-                parameters,
-                result,
-                function.context_count,
-                function.has_receiver,
-                function.suspend,
-            )
+            function.with_components(parameters, result)
         }
         _ => resolved,
     })

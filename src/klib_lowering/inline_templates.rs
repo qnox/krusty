@@ -21,7 +21,10 @@ use super::body_lowering::{
 };
 use super::decline::{KlibBodyDecline, KlibBodyDeclineReason};
 use super::function_lowering::function_header;
-use super::function_lowering::{declare_function, prepared_inline_header, FunctionHeader};
+use super::function_lowering::{
+    declare_function, prepared_inline_header, selected_function_header, FunctionHeader,
+    HeaderPurpose,
+};
 use super::ir_builtins::IrBuiltinOperators;
 use super::klib_types::{member_owner, semantic_type, KlibTypeParameters};
 use super::lowering_checkpoint::LoweringCheckpoint;
@@ -175,15 +178,25 @@ fn lower(
     callees: TemplateCallees<'_>,
 ) -> Result<(FunId, Vec<crate::types::TyParamName>), KlibBodyDeclineReason> {
     let callable = declaration.callable;
+    // A call expands from the copy its library prepared and, when the library prepared none (every
+    // producer before Kotlin 2.4.20), from the serialized declaration itself, as kotlinc does.
+    let (bodies, prepared, (arena, function)) = match bodies.function(callable.identity()) {
+        Some(found) => (bodies, true, found),
+        None => (
+            callees.declarations,
+            false,
+            callees
+                .declarations
+                .function(callable.identity())
+                .ok_or(KlibBodyDeclineReason::Unjoined)?,
+        ),
+    };
     let mut calls = TemplateCalls {
         identity: callable.identity(),
         module: &callable.identity().module,
         callees,
         bodies,
     };
-    let (arena, function) = bodies
-        .function(callable.identity())
-        .ok_or(KlibBodyDeclineReason::Unjoined)?;
     let statements = match &function.body {
         None => return Err(KlibBodyDeclineReason::NoBody),
         Some(KlibIrBody::Synthetic(_)) => return Err(KlibBodyDeclineReason::SyntheticBody),
@@ -212,13 +225,23 @@ fn lower(
         return lower_constructor(ir, declaration, arena, function, statements, calls)
             .map(|function| (function, class_type_parameters));
     }
-    let header = prepared_inline_header(
-        callable,
-        declaration.formals,
-        calls.callees.source,
-        arena,
-        function,
-    )?;
+    let header = if prepared {
+        prepared_inline_header(
+            callable,
+            declaration.formals,
+            calls.callees.source,
+            arena,
+            function,
+        )?
+    } else {
+        selected_function_header(
+            callable,
+            HeaderPurpose::Body(None),
+            arena,
+            function,
+            Some(calls.callees.declarations),
+        )?
+    };
     let modes = expansion_modes(
         header.params(),
         header.extension_receiver_index(),
@@ -626,80 +649,28 @@ impl CallLinker for TemplateCalls<'_> {
         else {
             return Ok(None);
         };
-        let intrinsic = crate::libraries::CompilerIntrinsic::SuspendCoroutineUninterceptedOrReturn;
-        if realization.callable.compiler_intrinsic != Some(intrinsic) {
+        let Some(callable) = realization.klib_body_callable() else {
+            return Ok(None);
+        };
+        if super::continuation_intrinsics::unintercepted_suspension(callable).is_none() {
             return Ok(None);
         }
-        let Some(callable) = realization.klib_body_callable() else {
-            return Err(KlibBodyDeclineReason::SignatureMismatch(
-                "the selected suspension intrinsic has no provider body identity".to_owned(),
-            ));
-        };
         if callable.identity() != &binding.declaration {
             return Err(KlibBodyDeclineReason::SignatureMismatch(
                 "the selected suspension intrinsic resolves to another provider identity"
                     .to_owned(),
             ));
         }
-        let generic = realization.callable.generic_sig.as_deref().ok_or_else(|| {
-            KlibBodyDeclineReason::SignatureMismatch(
-                "the selected suspension intrinsic has no generic contract".to_owned(),
-            )
-        })?;
-        let [formal] = generic.formals.as_slice() else {
-            return Err(KlibBodyDeclineReason::SignatureMismatch(
-                "the selected suspension intrinsic does not have one type parameter".to_owned(),
-            ));
-        };
-        let [parameter] = realization.callable.params.as_slice() else {
-            return Err(KlibBodyDeclineReason::SignatureMismatch(
-                "the selected suspension intrinsic does not have one block parameter".to_owned(),
-            ));
-        };
         let (arena, declaration) = self
             .callees
             .declarations
             .function(&binding.declaration)
             .ok_or(KlibBodyDeclineReason::Unjoined)?;
-        let header = super::function_lowering::function_header(Some(callable), arena, declaration)?;
-        let (serialized_parameters, serialized_result, contexts, extension, receiver) =
-            header.linked_signature();
-        if realization.kind != ExternalCallableKind::TopLevel
-            || !realization.callable.suspend
-            || realization.callable.context_count != 0
-            || realization.callable.compiler_intrinsic != Some(intrinsic)
-            || serialized_parameters != realization.callable.params.as_slice()
-            || serialized_result != realization.callable.ret
-            || contexts != 0
-            || extension
-            || receiver.is_some()
-        {
-            return Err(KlibBodyDeclineReason::SignatureMismatch(
-                "the selected suspension intrinsic disagrees with its serialized header".to_owned(),
-            ));
-        }
-        let result = realization.callable.ret;
-        let is_result_formal = matches!(result.kind(), TyKind::TyParam(name, _) if name == *formal);
-        let function_shape = matches!(parameter.non_null().kind(), TyKind::Fun(function)
-            if !function.suspend
-                && function.context_count == 0
-                && !function.has_receiver
-                && function.params.len() == 1
-                && function.ret.is_nullable()
-                && function.ret.non_null() == Ty::obj("kotlin/Any")
-                && matches!(function.params[0].non_null().kind(), TyKind::Obj(owner, arguments)
-                    if owner.matches("kotlin/coroutines/Continuation")
-                        && arguments.as_slice() == std::slice::from_ref(&result)));
-        if !is_result_formal || !function_shape {
-            return Err(KlibBodyDeclineReason::SignatureMismatch(
-                "the selected suspension intrinsic has an unsupported block contract".to_owned(),
-            ));
-        }
-        Ok(Some(super::body_lowering::UninterceptedSuspensionCall {
-            parameter: *parameter,
-            result,
-            formal: *formal,
-        }))
+        super::continuation_intrinsics::authenticate_unintercepted_suspension(
+            callable,
+            arena,
+            declaration,
+        )
     }
 
     /// A template is expanded into a source file, whose read of the constant reaches the enum
@@ -1078,7 +1049,7 @@ impl CallLinker for TemplateCalls<'_> {
                 substitutions: Vec::new(),
                 defaults: Vec::new(),
                 extension_receiver_parameter: extension_receiver.then_some(context_count as u32),
-                relational_operator: false,
+                operator: None,
             },
             receiver,
             params: params.to_vec(),
@@ -1168,7 +1139,7 @@ fn generic_call(
             substitutions: Vec::new(),
             defaults: Vec::new(),
             extension_receiver_parameter: extension.then_some(context_count as u32),
-            relational_operator: false,
+            operator: None,
         },
         receiver: None,
         params,
@@ -1263,7 +1234,7 @@ fn member_call(
             substitutions: Vec::new(),
             defaults: Vec::new(),
             extension_receiver_parameter: None,
-            relational_operator: false,
+            operator: None,
         },
         receiver: Some(receiver),
         params,

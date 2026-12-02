@@ -29,7 +29,6 @@ mod enum_members;
 mod instance_storage;
 mod loops;
 mod object_literals;
-mod range_membership;
 mod safe_calls;
 mod sam_conversions;
 use safe_calls::NullProvenRead;
@@ -133,13 +132,6 @@ pub(super) struct IndicesBound {
     pub(super) ty: Ty,
 }
 
-/// The declared shape of a member a range literal's membership calls.
-pub(super) struct RangeMembershipHeader {
-    pub(super) receiver: Option<Ty>,
-    pub(super) params: Vec<Ty>,
-    pub(super) ret: Ty,
-}
-
 /// The exact provider-selected `suspendCoroutineUninterceptedOrReturn<T>` call shape.
 pub(super) struct UninterceptedSuspensionCall {
     pub(super) parameter: Ty,
@@ -170,6 +162,15 @@ pub(super) trait CallLinker {
         &self,
         _callee: &crate::libraries::KlibDeclarationSignature,
     ) -> Lowered<Option<super::primitive_calls::CommonPrimitiveCall>> {
+        Ok(None)
+    }
+
+    /// The range operation a call of `callee` builds through its declaration, on a target that
+    /// does not lay out the range class. Template linkers keep the call's ordinary boundary.
+    fn called_range_construction(
+        &self,
+        _callee: &crate::libraries::KlibDeclarationSignature,
+    ) -> Lowered<Option<crate::fir::FirRangeOperation>> {
         Ok(None)
     }
 
@@ -212,38 +213,20 @@ pub(super) trait CallLinker {
         Ok(None)
     }
 
-    /// The range construction a range literal's membership compares against, read as
-    /// [`Self::common_primitive`] reads its primitive but whatever range class the target lays
-    /// out: the membership builds no range.
-    fn range_literal_bounds(
-        &self,
-        _callee: &crate::libraries::KlibDeclarationSignature,
-    ) -> Lowered<Option<super::primitive_calls::CommonPrimitiveCall>> {
-        Ok(None)
-    }
-
     /// Whether a checked source edge or retained external export needs this exact declaration.
     /// Such calls must remain callable edges; only a compiler builtin without either obligation
     /// may be folded into a common-IR operation.
     fn requires_declaration(&self, callee: &KlibPublicIdSignature) -> Lowered<bool>;
 
-    /// Whether the serialized declaration of `callee` carries a body. A function this unit
-    /// declares gets its body only when its queued entry is lowered, so the declaration, not the
-    /// lowered function, proves a member concrete. A linker that cannot read it declines.
-    fn declares_implementation(&self, _callee: &KlibPublicIdSignature) -> Lowered<bool> {
-        unsupported("a `super` call whose member's implementation this linker cannot read")
-    }
-
-    /// The serialized header of the member `callee` an `in` over a range literal calls, read
-    /// only to prove it is the range's own membership operator: its dispatch receiver, value
-    /// parameters and result. `None` keeps the membership an ordinary checked call, as template
-    /// linkers do; a linker whose dependency preparation omits the membership's declaration
-    /// edge declines a header it cannot read instead.
-    fn range_membership_header(
+    /// Whether the serialized declaration of `member`, a function or a property accessor, carries
+    /// a body. A function this unit declares gets its body only when its queued entry is lowered,
+    /// so the declaration, not the lowered function, proves a member concrete. A linker that
+    /// cannot read it declines.
+    fn declares_implementation(
         &self,
-        _callee: &KlibPublicIdSignature,
-    ) -> Lowered<Option<RangeMembershipHeader>> {
-        Ok(None)
+        _member: &crate::libraries::KlibDeclarationSignature,
+    ) -> Lowered<bool> {
+        unsupported("a `super` call whose member's implementation this linker cannot read")
     }
 
     /// The range literal kotlinc's `ForLoopsLowering` counts through when a `for` loop iterates
@@ -792,16 +775,7 @@ impl<'a> BodyLowering<'a> {
                 if let Some(qualifier) = super_qualifier {
                     (self.super_call(qualifier, access, ty)?, ty)
                 } else {
-                    let lowered = match super::range_membership::range_literal_membership(
-                        arena, expression,
-                    ) {
-                        Some(membership) => self.range_literal_membership(membership, ty, false)?,
-                        None => None,
-                    };
-                    match lowered {
-                        Some(lowered) => (lowered, ty),
-                        None => (self.call(access, ty)?, ty),
-                    }
+                    (self.call(access, ty)?, ty)
                 }
             }
             KlibIrExprKind::Return { target, value } => {
@@ -1194,6 +1168,9 @@ impl<'a> BodyLowering<'a> {
         if let Some(narrowed) = self.null_proven_field(id, lowered, actual, expected) {
             return Ok(narrowed);
         }
+        if let Some(narrowed) = self.type_parameter_smart_cast(lowered, actual, expected) {
+            return Ok(narrowed);
+        }
         if site.is_some_and(|site| captures_star_projection(actual, expected, site)) {
             return Ok(lowered);
         }
@@ -1549,7 +1526,7 @@ struct CaptureSite<'a> {
     formals: &'a [crate::types::TyParamName],
 }
 
-/// A value typed `actual` is one of `expected` through the capture of a star projection: the
+/// A value typed `actual` is one of `expected` through the capture of a star or `in` projection: the
 /// call binds a type parameter of its callee to the star, which the serialized call states as
 /// the type parameter's bound (`Key<*>` passed to `get<E : Element>(key: Key<E>)` is read at
 /// `Key<Element>`).
@@ -1591,17 +1568,25 @@ fn captures_star_projection(actual: Ty, expected: Ty, site: CaptureSite<'_>) -> 
         let crate::types::TyKind::TyParam(name, bound) = declared.kind() else {
             return false;
         };
-        let sole = !declared_args
+        let alone_in_declaration = !declared_args
             .iter()
             .enumerate()
-            .any(|(other, argument)| other != slot && calls::names(*argument, name))
-            && site
-                .parameters
-                .iter()
-                .filter(|parameter| calls::names(**parameter, name))
-                .count()
-                == 1;
-        if !have.is_star_projection() || !site.formals.contains(&name) || !sole || *want != bound {
+            .any(|(other, argument)| other != slot && calls::names(*argument, name));
+        // A star captures apart from every other use of the parameter, so it must be the call's
+        // only one. An `in` projection is approximated by the bound alone, and the parameter's
+        // other uses are each checked against that bound on their own.
+        let capturable = if have.is_star_projection() {
+            alone_in_declaration
+                && site
+                    .parameters
+                    .iter()
+                    .filter(|parameter| calls::names(**parameter, name))
+                    .count()
+                    == 1
+        } else {
+            have.is_in_projection() && alone_in_declaration
+        };
+        if !capturable || !site.formals.contains(&name) || *want != bound {
             return false;
         }
         captured = true;
@@ -1656,6 +1641,52 @@ mod capture_conversion_tests {
         assert!(captures_star_projection(
             key(star()),
             key(Ty::obj("demo/Element")),
+            site
+        ));
+    }
+
+    #[test]
+    fn an_in_projection_is_captured_by_a_type_parameter_of_the_callee_at_its_bound() {
+        let (name, e) = formal();
+        let declared = key(e);
+        let site = CaptureSite {
+            declared,
+            parameters: &[declared],
+            formals: &[name],
+        };
+        let contravariant = Ty::in_projection(Ty::obj("demo/Element"));
+        assert!(captures_star_projection(
+            key(contravariant),
+            key(Ty::obj("demo/Element")),
+            site
+        ));
+    }
+
+    /// kotlinc-native binds `sortArrayWith<T>(array: Array<out T>, comparator: Comparator<T>)`,
+    /// called with an `Array<out T>` and a `Comparator<in T>`, at `T := Any?`, the bound the
+    /// capture of `in T` approximates to, although the array parameter applies `T` too.
+    #[test]
+    fn an_in_projection_is_captured_at_the_bound_beside_another_parameter_of_the_same_formal() {
+        let name = TyParamName::from("T");
+        let any = Ty::nullable(Ty::obj("kotlin/Any"));
+        let t = Ty::ty_param("T", any);
+        let comparator = |argument| Ty::obj_args("kotlin/Comparator", &[argument]);
+        let array = Ty::obj_args("kotlin/Array", &[Ty::out_projection(t)]);
+        let site = CaptureSite {
+            declared: comparator(t),
+            parameters: &[array, comparator(t)],
+            formals: &[name],
+        };
+        let caller = Ty::ty_param("S", any);
+        assert!(captures_star_projection(
+            comparator(Ty::in_projection(caller)),
+            comparator(any),
+            site
+        ));
+        // An `out` projection's capture approximates to its own argument, not to the bound.
+        assert!(!captures_star_projection(
+            comparator(Ty::out_projection(caller)),
+            comparator(any),
             site
         ));
     }

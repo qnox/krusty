@@ -72,8 +72,9 @@ mod module_declarations;
 mod node_positions;
 mod package_declarations;
 mod properties;
+#[cfg(test)]
+mod property_dispatch_tests;
 mod property_references;
-mod ranges;
 mod safe_call_equality;
 mod sam_conversions;
 #[cfg(test)]
@@ -1055,6 +1056,23 @@ fn directly_shared_locals(
     shared
 }
 
+/// How a callable's body is returned, beyond its checked result.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct CallableBodyShape {
+    /// The body's `Unit` result is a value the callable returns.
+    pub(super) unit_as_value: bool,
+    /// The body is a lambda's, which completes a `Nothing` tail without a result.
+    pub(super) lambda_body: bool,
+}
+
+impl CallableBodyShape {
+    /// A declared or local function, which returns the value its body produces.
+    pub(super) const DECLARED: Self = Self {
+        unit_as_value: false,
+        lambda_body: false,
+    };
+}
+
 /// The source line an implicit `Unit` return carries, which depends on the body's shape.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum UnitReturnLine {
@@ -1079,7 +1097,11 @@ pub(super) fn implicit_return_end(ir: &IrFile, value: ExprId) -> Option<u32> {
     let mut end = ir.end_line(value);
     // The outermost inline expansion owns the call's end line. A region nested inside it, and the
     // value that region returns, keep their own ends for SMAP and do not replace the call.
-    let mut inline_call_end = ir.inline_regions.contains(&value);
+    // `suspendCoroutineUninterceptedOrReturn` is an inline call too, whose block is its body.
+    let is_inline_call = |expression| {
+        ir.inline_regions.contains(&expression) || ir.is_unintercepted_suspension(expression)
+    };
+    let mut inline_call_end = is_inline_call(value);
     let mut returned = value;
     while let crate::ir::IrExpr::Block {
         value: Some(inner), ..
@@ -1087,7 +1109,7 @@ pub(super) fn implicit_return_end(ir: &IrFile, value: ExprId) -> Option<u32> {
     {
         returned = *inner;
         let inner_end = ir.end_line(returned);
-        if ir.inline_regions.contains(&returned) {
+        if is_inline_call(returned) {
             if !inline_call_end {
                 inline_call_end = true;
                 end = inner_end.or(end);
@@ -1108,10 +1130,14 @@ fn finish_callable_body(
     mut roots: Vec<ExprId>,
     result: crate::types::Ty,
     implicit_return: bool,
-    unit_as_value: bool,
+    shape: CallableBodyShape,
     unit_return_line: Option<UnitReturnLine>,
     origin: crate::fir::OriginId,
 ) -> Result<ExprId, FirLoweringFailure> {
+    let CallableBodyShape {
+        unit_as_value,
+        lambda_body,
+    } = shape;
     let first_generated = ir.exprs.len();
     if unit_as_value {
         inline_returns::materialize_unit_callable_returns(ir, &roots);
@@ -1153,8 +1179,22 @@ fn finish_callable_body(
         let value = roots
             .pop()
             .ok_or(FirLoweringFailure::MissingBodyResult { origin })?;
+        // A lambda that ends by reading a `Nothing` value produces no result: kotlinc drops the read
+        // and the backend completes the return with its own default for the physical type.
+        let implicit_end = implicit_return_end(ir, value);
+        let reads_nothing = lambda_body
+            && result.non_null() != crate::types::Ty::Nothing
+            && reads_value_only(ir, value)
+            && ir
+                .logical_type(value)
+                .is_some_and(|ty| !ty.is_nullable() && ty.non_null() == crate::types::Ty::Nothing);
+        let value = if reads_nothing {
+            ir.add_expr(crate::ir::IrExpr::NoResult)
+        } else {
+            value
+        };
         let return_value = ir.add_expr(crate::ir::IrExpr::Return(Some(value)));
-        if let Some(end) = implicit_return_end(ir, value) {
+        if let Some(end) = implicit_end {
             ir.mark_implicit_return_end_line(return_value, end);
         }
         roots.push(return_value);
@@ -1178,6 +1218,20 @@ fn finish_callable_body(
         );
     }
     Ok(body)
+}
+
+/// Whether `expression` is a plain local read, possibly in blocks that hold nothing else.
+fn reads_value_only(ir: &IrFile, mut expression: ExprId) -> bool {
+    loop {
+        match ir.expr(expression) {
+            crate::ir::IrExpr::GetValue(_) => return true,
+            crate::ir::IrExpr::Block {
+                stmts,
+                value: Some(value),
+            } if stmts.is_empty() => expression = *value,
+            _ => return false,
+        }
+    }
 }
 
 /// The end line of a `Unit` expression body's trailing root. A checked `CoerceToUnit` wraps the

@@ -8,6 +8,7 @@
 //! provider owns it in the package. The provider's callable kind records that it is top-level;
 //! the backend never infers that fact from a rendered owner or a `Kt` suffix.
 
+use krusty::types::any_member::AnyMember;
 use krusty::types::{SemanticCallableOwner, Ty, TyKind, TypeName};
 
 /// Exact selected declaration owner as the native runtime tables see it.
@@ -1531,6 +1532,21 @@ pub(super) fn scalar_member(
                     Ty::Unit,
                 ));
             }
+            // `sb.insert(index, value)`: the index is an `Int` the generator hands over unboxed, the
+            // value a reference rendered through its own `toString` as `append` renders it. It
+            // answers the builder itself.
+            // A `CharArray` inserts the characters it holds, an array of anything else is no
+            // overload the runtime realizes.
+            ("insert", [Ty::Int, value])
+                if owner.classifier_matches("kotlin/text/StringBuilder") =>
+            {
+                let symbol = match value.array_elem() {
+                    Some(Ty::Char) => "kt_string_builder_insert_chars",
+                    Some(_) => return None,
+                    None => "kt_string_builder_insert",
+                };
+                return Some((symbol, vec![reference, Ty::Int, reference], reference));
+            }
             // `s.subSequence(a, b)` is `s.substring(a, b)`; the return type only says less about the
             // result, which the call site already knows.
             ("subSequence", [Ty::Int, Ty::Int])
@@ -2101,51 +2117,20 @@ pub(super) fn runtime_member(signature: FunctionSignature<'_>) -> Option<&'stati
 /// name and shape on another owner, with no recorded override of `Any`'s, is not one of them, and
 /// nothing at the call site takes part, so an inlined copy of the call asks the same question.
 fn any_runtime_symbol(signature: FunctionSignature<'_>) -> Option<&'static str> {
-    let own = signature.owner.classifier_matches("kotlin/Any").then(|| {
-        any_declaration_symbol(
-            signature.name,
-            signature.receiver,
-            signature.params,
-            signature.ret,
-        )
-    });
-    own.flatten().or_else(|| {
-        signature.overridden.iter().find_map(|overridden| {
-            classifier_matches(overridden.owner, "kotlin/Any")
-                .then(|| {
-                    any_declaration_symbol(
-                        &overridden.name,
-                        overridden.receiver,
-                        &overridden.params,
-                        overridden.ret,
-                    )
-                })
-                .flatten()
-        })
+    AnyMember::of_signature(
+        signature.owner.classifier_matches("kotlin/Any"),
+        signature.name,
+        signature.receiver,
+        signature.params,
+        signature.ret,
+        signature.overridden,
+        |owner| classifier_matches(owner, "kotlin/Any"),
+    )
+    .map(|member| match member {
+        AnyMember::Equals => "kt_equals",
+        AnyMember::HashCode => "kt_hash_code",
+        AnyMember::ToString => "kt_to_string",
     })
-}
-
-/// The runtime function for one of `Any`'s own declarations, by its complete declared signature.
-fn any_declaration_symbol(
-    name: &str,
-    receiver: Option<Ty>,
-    params: &[Ty],
-    ret: Ty,
-) -> Option<&'static str> {
-    if receiver.is_some() {
-        return None;
-    }
-    let nullable_any = Ty::nullable(Ty::obj_name(krusty::types::wk::any()));
-    match (name, params, ret) {
-        ("toString", [], result)
-            if !matches!(result.kind(), TyKind::Nullable(_)) && is_string_type(&result) =>
-        {
-            Some("kt_to_string")
-        }
-        ("hashCode", [], Ty::Int) => Some("kt_hash_code"),
-        ("equals", [parameter], Ty::Boolean) if *parameter == nullable_any => Some("kt_equals"),
-        _ => None,
-    }
 }
 
 /// Whether the exact selected declaration is one of `Any`'s three runtime-dispatched members; see

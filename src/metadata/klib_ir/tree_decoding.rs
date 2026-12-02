@@ -322,6 +322,16 @@ impl KlibIrModuleTrees {
         })
     }
 
+    /// The function declarations of each serialized declaration tree, a top-level declaration with
+    /// every function nested in it, together with the arena that owns them.
+    pub(crate) fn functions_by_tree(
+        &self,
+    ) -> impl Iterator<Item = (&KlibIrArena, &[KlibIrFunction])> {
+        self.trees
+            .iter()
+            .map(|tree| (&tree.arena, tree.arena.functions.as_slice()))
+    }
+
     /// Index trees built by hand, as decoding indexes the trees it reads.
     #[cfg(test)]
     pub(crate) fn from_trees(trees: Vec<KlibIrDeclarationTree>) -> Result<Self, KlibIrDecodeError> {

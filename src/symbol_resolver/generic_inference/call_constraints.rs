@@ -23,6 +23,28 @@ pub(crate) fn infer_generic_call_constraints_from_symbols(
     )
 }
 
+/// Whether an integer literal argument adds no constraint of its own because every formal it
+/// touches is already fixed by the other arguments to a type the literal adapts to (`13` against
+/// `S = Byte` fixed by a `Column<Byte>`). Kotlin integer literals are adaptable lower bounds, not
+/// fixed `Int`s, so a literal that fits what the rest of the call fixed must not widen it.
+pub(crate) fn integer_literal_adapts_to_existing_bindings(
+    source: &dyn SymbolSource,
+    signature: &GenericSig,
+    literal: (usize, Ty, bool),
+    vararg_index: Option<usize>,
+    preliminary: &GSigBinds,
+    adapts_to: impl Fn(Ty) -> bool,
+) -> bool {
+    let constrained =
+        infer_generic_call_constraints_from_symbols(source, signature, [literal], vararg_index);
+    !constrained.bindings.is_empty()
+        && constrained.bindings.keys().all(|formal| {
+            preliminary
+                .get(formal)
+                .is_some_and(|&target| adapts_to(target))
+        })
+}
+
 /// Infer value-argument constraints together with the callable's semantic extension receiver.
 /// Receiver evidence participates in the same declaration-bound graph but has no source-argument
 /// ordinal, so it cannot be misreported as an argument mismatch.
@@ -155,9 +177,17 @@ fn infer_generic_call_constraints_with_receiver_and_argument_ordinals(
         if invariantly_fixed.contains(formal.as_str()) {
             continue;
         }
-        constraints
-            .nullable_flexible_roots
-            .insert(formal.to_string());
+        // A bare `null` has no type of its own. It still contributes `Nothing?`, but it does not
+        // freeze the variable: `completedFuture(null)` expected as `Future<String>` fixes `U` to
+        // `String`, and the platform parameter accepts the null. A nullable value (`String?`)
+        // does freeze it, so a non-null expectation cannot widen that value back.
+        let null_only = actual == Ty::Null
+            || matches!(actual.kind(), TyKind::Nullable(inner) if inner == Ty::Nothing);
+        if !null_only {
+            constraints
+                .nullable_flexible_roots
+                .insert(formal.to_string());
+        }
         collect_call_inference_constraints(
             source,
             variable,
