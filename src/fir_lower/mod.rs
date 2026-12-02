@@ -76,7 +76,6 @@ mod properties;
 #[cfg(test)]
 mod property_dispatch_tests;
 mod property_references;
-mod ranges;
 mod safe_call_equality;
 mod sam_conversions;
 #[cfg(test)]

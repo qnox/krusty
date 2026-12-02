@@ -83,8 +83,8 @@ impl KlibBodyClassContract {
     }
 
     /// Whether a support unit materializes this class and emits its members as functions of the
-    /// class it materializes: a value class, or a class, object or enum class that is not sealed
-    /// or expected; a generic one carries its formals, which its members' bodies read. A
+    /// class it materializes: a value class, or a class, object or enum class that is not
+    /// expected; a generic one carries its formals, which its members' bodies read. A
     /// builtin type of the common type model is neither, and neither is `kotlin.Any`, the root of
     /// every class, which each target lays out itself.
     pub(crate) fn emits_members(&self) -> bool {
@@ -97,7 +97,10 @@ impl KlibBodyClassContract {
                 super::TypeKind::Class | super::TypeKind::Object | super::TypeKind::Enum
             ) && matches!(
                 self.modality,
-                KotlinModality::Final | KotlinModality::Open | KotlinModality::Abstract
+                KotlinModality::Final
+                    | KotlinModality::Open
+                    | KotlinModality::Abstract
+                    | KotlinModality::Sealed
             ) && !self.is_expect)
     }
 

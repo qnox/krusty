@@ -27,7 +27,8 @@ impl ResolvedModuleIndex {
         &self,
         classifier: DeclarationId,
     ) -> &[ResolvedInheritedSuperclassMember] {
-        self.inherited_superclass_members
+        self.inherited
+            .superclass_members
             .get(&classifier)
             .map_or(&[], Box::as_ref)
     }
@@ -45,7 +46,8 @@ impl ResolvedModuleIndex {
             return;
         }
         assert!(
-            self.inherited_superclass_members
+            self.inherited
+                .superclass_members
                 .insert(classifier, members.into_boxed_slice())
                 .is_none(),
             "a source classifier may publish inherited superclass members only once"

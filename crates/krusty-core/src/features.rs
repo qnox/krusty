@@ -49,6 +49,7 @@ mod language_versions;
 mod session;
 mod table;
 
+pub use crate::compilation_target::CompilationTarget;
 pub use deprecation_migrations::DeprecationMigration;
 pub use deprecation_migrations::DeprecationMigrations;
 pub use language_versions::{vendored_language_versions, LanguageVersionPolicy, VersionStatus};
@@ -230,6 +231,7 @@ const MODELED_FEATURES: &[&str] = &[
     "BareArrayClassLiteral",
     "CallableReferencesToContextual",
     "CheckOptInOnPureEnumEntries",
+    "ConcurrentMapPurelyImplemented",
     "ContextParameters",
     "ContextReceivers",
     "ContextSensitiveResolutionUsingExpectedType",
@@ -297,10 +299,15 @@ impl LangFeatures {
         MODELED_FEATURES.binary_search(&name).is_ok()
     }
 
-    /// Whether enabling `name` under these settings changes nothing krusty does not model: the
-    /// feature is modeled, or every effect it has is gated off by a feature these settings enable.
-    pub fn models_enabled(&self, name: &str) -> bool {
+    /// Whether enabling `name` in a compilation for `target` changes nothing krusty does not model:
+    /// the feature is modeled, only other platforms' checkers consult it, or every effect it has is
+    /// gated off by a feature these settings enable.
+    pub fn models_enabled(&self, name: &str, target: CompilationTarget) -> bool {
         Self::models(name)
+            || self
+                .table()
+                .get(name)
+                .is_some_and(|feature| feature.is_inert_for(target))
             || SUBSUMED_FEATURES
                 .iter()
                 .any(|&(feature, by)| feature == name && self.has(by))
@@ -730,12 +737,12 @@ mod tests {
     /// Modeled before any supported release defines them: kotlinc added the feature in a release
     /// krusty does not support yet. An entry leaves this list when a supported release's table
     /// gains the feature, and the test below fails until it does.
-    const AHEAD_OF_SUPPORTED_RELEASES: &[&str] = &["NormalizeNaNValuesInConstContext"];
+    const AHEAD_OF_SUPPORTED_RELEASES: &[&str] = &[];
 
     #[test]
     fn modeled_features_are_sorted_kotlinc_features() {
         assert!(MODELED_FEATURES.windows(2).all(|pair| pair[0] < pair[1]));
-        let tables: Vec<_> = crate::kotlin_version::KotlinVersion::supported()
+        let tables: Vec<_> = crate::kotlin_version::KotlinVersion::modeled()
             .into_iter()
             .map(|version| FeatureTable::for_version(version).unwrap())
             .collect();

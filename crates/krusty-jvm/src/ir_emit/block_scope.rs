@@ -211,6 +211,7 @@ impl Emitter<'_> {
         self.link_safe_call_chain(block, code);
         let copied_caller = self.copied_function_caller(block, code);
         let enclosing_operands = self.enter_external_operand_scope(block);
+        self.reserve_receivers_read_twice(stmts, value);
         let enclosing_statement_line = self.statement_line;
         let saved = self.open_slot_scope();
         self.block_depth += 1;
@@ -1045,9 +1046,7 @@ impl Emitter<'_> {
             self.mark_expression_line(returned, line, code);
         }
         code.nop();
-        let end = code.new_label();
-        code.goto(end);
-        code.bind(end);
+        jump_to_next(code);
     }
 
     /// Whether `block`, a same-module inline function's expansion, is entered with an empty
@@ -1575,13 +1574,35 @@ impl Emitter<'_> {
                 code.forget_line();
                 self.mark_expression_line(block, line, code);
             }
-        } else if let Some(line) = self.ir.source_line(block).filter(|_| marks_line) {
-            // The spliced body ran under its own lines: kotlinc resets the line in effect after an
-            // inlined body, so the frame's closing mark is written even when it names that line.
+        } else if self.transformer_owns_method() {
+            // kotlinc's inliner replaces the lambda's return with a jump past its body
+            // (`MethodInliner.processReturns`), where the line in effect resumes. The jump ends the
+            // coroutine transformer's search for the line after a suspension in the body
+            // (`nextDefinitelyHitLineNumber`); the optimizer then removes it.
+            jump_to_next(code);
+            self.mark_frame_resumption_line(block, marks_line, code);
+            // An external declaration whose body is this call returns its result right away: the
+            // inliner replaces that return the same way, keeping the `nop` on the resumed line.
+            if self.ir.external_inline_expansions.contains(&block)
+                && !self.ir.external_frame_closes.contains_key(&block)
+            {
+                code.nop();
+                jump_to_next(code);
+            }
+            return;
+        } else {
+            self.mark_frame_resumption_line(block, marks_line, code);
+        }
+        code.nop();
+    }
+
+    /// The spliced body ran under its own lines: kotlinc resets the line in effect after an
+    /// inlined body, so the frame's closing mark is written even when it names that line.
+    fn mark_frame_resumption_line(&mut self, block: u32, marks_line: bool, code: &mut CodeBuilder) {
+        if let Some(line) = self.ir.source_line(block).filter(|_| marks_line) {
             code.forget_line();
             self.mark_expression_line(block, line, code);
         }
-        code.nop();
     }
 
     /// Emit one IR block while leaving its lexical slot scope open. The ordinary `Block` arm closes
@@ -1607,6 +1628,7 @@ impl Emitter<'_> {
         close_statement_lambda: bool,
         code: &mut CodeBuilder,
     ) -> EmittedBlock {
+        self.reserve_receivers_read_twice(&stmts, value);
         let enclosing_statement_line = self.statement_line;
         self.block_depth += 1;
         let mut dead = false;
@@ -2632,4 +2654,12 @@ pub(super) struct CopiedFrames {
     /// The omitted parameters of the expansion whose operands are being stored, by local index,
     /// that have not yet taken their slots.
     pub(super) default_slots: Vec<(u32, u32)>,
+}
+
+/// The jump kotlinc's inliner leaves where it replaces a return that falls through: to the
+/// instruction right after it.
+fn jump_to_next(code: &mut CodeBuilder) {
+    let end = code.new_label();
+    code.goto(end);
+    code.bind(end);
 }

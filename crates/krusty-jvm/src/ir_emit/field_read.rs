@@ -1,7 +1,7 @@
 //! JVM realization of checked instance-field reads.
 
 use super::{
-    instance_field_jvm_name, jvm_value_ty, slot_words, static_accessors, static_storage,
+    field_in_static_storage, instance_field_jvm_name, jvm_value_ty, slot_words, static_accessors,
     type_descriptor, Emitter,
 };
 use krusty::ir::ClassId;
@@ -44,7 +44,7 @@ impl Emitter<'_> {
         if let Some(method) = method {
             self.emit_value(receiver, code);
             code.invokestatic(method, 1, slot_words(field_ty) as i32);
-        } else if static_storage(self.ir, class_decl) {
+        } else if field_in_static_storage(self.ir, class_decl, index as usize) {
             // A static-storage object field has no instance operand. Evaluate a non-trivial
             // receiver only for its effects.
             if !self.reads_local_value(receiver) && !self.reads_singleton_receiver(receiver) {

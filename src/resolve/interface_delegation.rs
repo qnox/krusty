@@ -9,13 +9,15 @@ use crate::fx_hash::HashSet;
 use std::collections::VecDeque;
 
 mod delegate_calls;
+mod inherited_superclass_members;
 
 pub(super) use delegate_calls::delegate_member_calls;
 
 use crate::fir::{
-    ResolvedDelegatedCall, ResolvedDelegatedCallTarget, ResolvedDelegatedContextParameter,
-    ResolvedDelegatedFunction, ResolvedDelegatedFunctionDeclaration, ResolvedDelegatedMember,
-    ResolvedDelegatedModuleTarget, ResolvedDelegatedProperty, ResolvedDelegatedPropertyDeclaration,
+    PlatformMember, ResolvedDelegatedCall, ResolvedDelegatedCallTarget,
+    ResolvedDelegatedContextParameter, ResolvedDelegatedFunction,
+    ResolvedDelegatedFunctionDeclaration, ResolvedDelegatedMember, ResolvedDelegatedModuleTarget,
+    ResolvedDelegatedProperty, ResolvedDelegatedPropertyDeclaration,
     ResolvedDelegatedTypeParameter, ResolvedFunctionOverrideTarget,
     ResolvedInterfaceDelegateSource, ResolvedInterfaceDelegation, ResolvedModuleIndex, ResolvedTy,
 };
@@ -358,6 +360,28 @@ pub(super) fn function_call(
     })
 }
 
+/// How a provider's declaration is realized on its platform: the recorded target name, or its own
+/// name where the two agree, with the erased signature.
+fn platform_member(callable: &crate::libraries::LibraryCallable) -> PlatformMember {
+    PlatformMember {
+        name: callable
+            .physical_name
+            .as_deref()
+            .unwrap_or(&callable.name)
+            .into(),
+        parameters: callable.physical_params.as_slice().into(),
+        result: callable.physical_ret,
+    }
+}
+
+/// The classifier a provider records as declaring a member; a package-level owner declares none.
+fn classifier_owner(owner: Option<crate::types::SemanticCallableOwner>) -> Option<TypeName> {
+    match owner? {
+        crate::types::SemanticCallableOwner::Classifier(name) => Some(name),
+        crate::types::SemanticCallableOwner::Package(_) => None,
+    }
+}
+
 pub(super) fn delegated_function_declaration(
     source: &dyn SymbolSource,
     index: &ResolvedModuleIndex,
@@ -461,6 +485,8 @@ pub(super) fn delegated_function_declaration(
             && function.flags.operator,
         infix: matches!(target, ResolvedFunctionOverrideTarget::External(_))
             && function.flags.infix,
+        declaration_owner: classifier_owner(function.callable.declaration_owner),
+        platform: platform_member(&function.callable),
     })
 }
 
@@ -640,6 +666,12 @@ fn delegated_property(
             .setter
             .as_ref()
             .is_some_and(|setter| !setter.is_abstract),
+        declaration_owner: classifier_owner(declaration.getter.declaration_owner),
+        getter_platform: platform_member(&declaration.getter),
+        setter_platform: declaration
+            .setter
+            .as_ref()
+            .map(|setter| platform_member(setter)),
     }];
     let inherited_class = inherited_class_candidates
         .into_iter()
@@ -675,6 +707,12 @@ fn delegated_property(
                     .setter
                     .as_ref()
                     .is_some_and(|setter| !setter.is_abstract),
+                declaration_owner: classifier_owner(inherited.getter.declaration_owner),
+                getter_platform: platform_member(&inherited.getter),
+                setter_platform: inherited
+                    .setter
+                    .as_ref()
+                    .map(|setter| platform_member(setter)),
             });
         }
     }
@@ -1023,7 +1061,7 @@ pub(super) fn publish_forwarding_surface(
         .collect::<Option<Vec<_>>>()
         .ok_or("interface-delegation closure did not resolve")?;
     index.publish_interface_delegations(declaration, delegations);
-    let inherited = super::inherited_superclass_members::resolve_inherited_superclass_members(
+    let inherited = inherited_superclass_members::resolve_inherited_superclass_members(
         table,
         index,
         source_file,

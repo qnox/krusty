@@ -13,11 +13,11 @@ use crate::libraries::{FnKind, FunctionInfo};
 use crate::symbol_source::{CompositeSource, SymbolSource};
 use crate::types::{Ty, TypeName};
 
-use super::interface_delegation::{
+use super::{
     delegated_forwarder_parameter_identities, delegated_function_declaration,
     delegated_type_parameters, function_call,
 };
-use super::SymbolTable;
+use crate::resolve::SymbolTable;
 
 pub(super) fn resolve_inherited_superclass_members(
     table: &SymbolTable,
@@ -80,7 +80,9 @@ fn inherited_superclass_members(
             let declared_by_interfaces = interfaces
                 .iter()
                 .flat_map(|interface| {
-                    super::override_plans::overridable_declared_functions(source, *interface, &name)
+                    crate::resolve::override_plans::overridable_declared_functions(
+                        source, *interface, &name,
+                    )
                 })
                 .collect::<Vec<_>>();
             let obligations = declared_by_interfaces

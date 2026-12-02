@@ -52,7 +52,15 @@ pub(super) fn finalize_inherited_superclass_members(
             }
             let receiver = ir.add_expr(IrExpr::GetValue(0));
             let result = delegated_call(ir, &member.forwarder.call, receiver)?;
-            add_function_forwarder(index, ir, class, declaration, &member.forwarder, result)?;
+            add_function_forwarder(
+                index,
+                ir,
+                class,
+                declaration,
+                &member.forwarder,
+                result,
+                None,
+            )?;
         }
     }
     Ok(())

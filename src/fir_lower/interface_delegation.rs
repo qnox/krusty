@@ -98,7 +98,8 @@ pub(super) fn predeclare_interface_delegation_fields(
                 IrField::new(format!("$$delegate_{ordinal}"), delegation.interface.get())
                     .with_is_final(true)
                     .with_is_private(true)
-                    .with_compiler_generated(true),
+                    .with_compiler_generated(true)
+                    .with_interface_delegate(true),
             );
             ir.checked_interface_delegation_fields
                 .insert((declaration, ordinal), field);
@@ -174,7 +175,7 @@ fn materialize_delegation(
         class,
         ordinal: delegation_ordinal,
     } = site;
-    delegation
+    let delegated_interface = delegation
         .interface
         .get()
         .non_null()
@@ -182,6 +183,15 @@ fn materialize_delegation(
         .ok_or(FirFileLoweringFailure::MissingClassifier(declaration))?;
     let delegation_ordinal = u32::try_from(delegation_ordinal)
         .map_err(|_| FirFileLoweringFailure::ValueIdentityOverflow)?;
+    let origin = |declaration_owner: Option<crate::types::TypeName>,
+                  platform: &crate::fir::PlatformMember| {
+        crate::ir::IrInterfaceDelegationOrigin {
+            interface: delegated_interface,
+            delegation: delegation_ordinal,
+            declared_by_interface: declaration_owner == Some(delegated_interface),
+            platform: platform.clone(),
+        }
+    };
     let field = if let ResolvedInterfaceDelegateSource::ConstructorProperty(parameter) =
         delegation.source
     {
@@ -257,7 +267,15 @@ fn materialize_delegation(
                 };
                 let delegate = delegate_field_read(ir, class, field);
                 let result = delegate_member_call(ir, delegate_call, delegate)?;
-                add_function_forwarder(index, ir, class, declaration, member, result)?;
+                add_function_forwarder(
+                    index,
+                    ir,
+                    class,
+                    declaration,
+                    member,
+                    result,
+                    Some(&origin),
+                )?;
             }
             ResolvedDelegatedMember::Property(property) => {
                 let ResolvedDelegateMemberCalls::Property {
@@ -359,6 +377,18 @@ fn materialize_delegation(
                     identities.push(crate::ir::IrParameterIdentity::property_setter_value());
                     ir.fn_params
                         .insert(setter, crate::ir::FnParamInfo::identities(identities));
+                }
+                let overridden = property
+                    .overridden
+                    .first()
+                    .ok_or(FirFileLoweringFailure::MissingClassifier(declaration))?;
+                ir.interface_delegation_origins.insert(
+                    getter,
+                    origin(overridden.declaration_owner, &overridden.getter_platform),
+                );
+                if let Some((setter, platform)) = setter.zip(overridden.setter_platform.as_ref()) {
+                    ir.interface_delegation_origins
+                        .insert(setter, origin(overridden.declaration_owner, platform));
                 }
                 let implementation_owner = ir.classes[class as usize].fq_name;
                 let implementation = property
@@ -524,6 +554,13 @@ pub(super) fn record_delegate_calls(body: &crate::fir::FirBody, ir: &mut IrFile)
 /// A forwarder's call on the delegate, checked as kotlinc's implicit not-null cast checks it.
 /// The forwarding function `member` declares on `class`, whose body returns `result`, with the
 /// override edges it realizes. `declaration` names the classifier for a failure.
+/// How an interface delegation records where a forwarder's member came from, for a backend that
+/// orders the members of a mapped delegation by their Java declarations.
+type DelegationOrigin<'a> = &'a dyn Fn(
+    Option<crate::types::TypeName>,
+    &crate::fir::PlatformMember,
+) -> crate::ir::IrInterfaceDelegationOrigin;
+
 pub(super) fn add_function_forwarder(
     index: &ResolvedModuleIndex,
     ir: &mut IrFile,
@@ -531,6 +568,7 @@ pub(super) fn add_function_forwarder(
     declaration: DeclarationId,
     member: &crate::fir::ResolvedDelegatedFunction,
     result: u32,
+    origin: Option<DelegationOrigin<'_>>,
 ) -> Result<(), FirFileLoweringFailure> {
     let name = member.name.to_string();
     let params = member
@@ -548,6 +586,16 @@ pub(super) fn add_function_forwarder(
         result,
     );
     ir.fn_source_names.insert(function, member.name.to_string());
+    if let Some(origin) = origin {
+        let overridden = member
+            .overridden
+            .first()
+            .ok_or(FirFileLoweringFailure::MissingClassifier(declaration))?;
+        ir.interface_delegation_origins.insert(
+            function,
+            origin(overridden.declaration_owner, &overridden.platform),
+        );
+    }
     // The forwarder's status is the shared override rule over the declarations it
     // overrides, read from the published index.
     let status = index.delegated_function_status(&member.overridden);
@@ -752,7 +800,7 @@ pub(super) fn delegated_call(
                 substitutions: Vec::new(),
                 defaults: Vec::new(),
                 extension_receiver_parameter: None,
-                relational_operator: false,
+                operator: None,
             },
             (0..semantic_parameters.len())
                 .map(|ordinal| ir.add_expr(IrExpr::GetValue(ordinal as u32 + 1)))

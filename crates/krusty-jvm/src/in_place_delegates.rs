@@ -568,16 +568,13 @@ fn approximate_type_parameters(
             visiting.remove(name.as_str());
             approximated
         }
-        TyKind::Fun(signature) => Ty::fun_with_shape(
+        TyKind::Fun(signature) => signature.with_components(
             signature
                 .params
                 .iter()
                 .map(|parameter| approximate_type_parameters(*parameter, parameters, visiting))
                 .collect(),
             approximate_type_parameters(signature.ret, parameters, visiting),
-            signature.context_count,
-            signature.has_receiver,
-            signature.suspend,
         ),
         TyKind::Nullable(inner) => {
             approximate_type_parameter_wrapper(inner, parameters, visiting, Ty::nullable)

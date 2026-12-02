@@ -7,20 +7,42 @@
 //! argument the inheriting class applies.
 
 use crate::metadata::id_signature::{
-    callable_signature, CallableShape, DeclarationContainer, Placement,
+    callable_signature, CallableShape, ClassScope, DeclarationContainer, Placement,
+    TypeParameterShape,
 };
 use crate::metadata::klib_ir::tree::{
-    KlibIrArena, KlibIrFunction, KlibIrNullability, KlibIrType, KlibIrTypeArgument, KlibIrTypeId,
+    KlibIrArena, KlibIrClass, KlibIrFunction, KlibIrNullability, KlibIrType, KlibIrTypeArgument,
+    KlibIrTypeId,
 };
 use crate::metadata::klib_ir::{KlibIrSignature, KlibIrSymbol, KlibIrSymbolKind};
-use crate::metadata::semantic::KotlinType;
+use crate::metadata::semantic::{KotlinType, KotlinTypeParameterId};
 
 /// What each type parameter of a class stands for where an inheriting class applies it, by the
 /// symbol of the parameter's declaration.
+///
+/// The class whose fake override is being matched has its own type parameters, which a supertype's
+/// argument may name: the mangler writes such a parameter as its position in that class.
 #[derive(Clone, Default)]
-pub(super) struct Application(Vec<(KlibIrSymbol, KotlinType)>);
+pub(super) struct Application {
+    bindings: Vec<(KlibIrSymbol, KotlinType)>,
+    own: Option<Vec<KlibIrSymbol>>,
+}
 
 impl Application {
+    /// This application for the fake overrides of `class`, whose type parameters are in scope.
+    pub(super) fn rooted_at(mut self, class: &KlibIrClass) -> Self {
+        if self.own.is_none() {
+            self.own = Some(
+                class
+                    .type_parameters
+                    .iter()
+                    .map(|parameter| parameter.base.symbol.clone())
+                    .collect(),
+            );
+        }
+        self
+    }
+
     /// The application of the type parameters of `supertype`'s class, given the arguments the
     /// type `supertype` (written in `arena`, by a class applied as `self`) supplies. A parameter
     /// whose argument is not a type this model writes is left out.
@@ -33,18 +55,20 @@ impl Application {
         let KlibIrType::Simple { arguments, .. } = arena.ty(supertype) else {
             return Self::default();
         };
-        Self(
-            parameters
-                .iter()
-                .zip(arguments)
-                .filter_map(|(parameter, argument)| match argument {
-                    KlibIrTypeArgument::Type { ty, .. } => self
-                        .written(arena, *ty)
-                        .map(|written| (parameter.clone(), written)),
-                    KlibIrTypeArgument::Star => None,
-                })
-                .collect(),
-        )
+        let bindings = parameters
+            .iter()
+            .zip(arguments)
+            .filter_map(|(parameter, argument)| match argument {
+                KlibIrTypeArgument::Type { ty, .. } => self
+                    .written(arena, *ty)
+                    .map(|written| (parameter.clone(), written)),
+                KlibIrTypeArgument::Star => None,
+            })
+            .collect();
+        Self {
+            bindings,
+            own: self.own.clone(),
+        }
     }
 
     /// `ty` as the mangler reads it: a class type of plain class arguments, or a type parameter
@@ -63,12 +87,29 @@ impl Application {
         let nullable = *nullability == KlibIrNullability::MarkedNullable;
         match (classifier.kind, &classifier.signature) {
             (KlibIrSymbolKind::TypeParameter, _) => {
-                let (_, bound) = self.0.iter().find(|(symbol, _)| symbol == classifier)?;
-                let mut bound = bound.clone();
-                if let KotlinType::Class { nullable: flag, .. } = &mut bound {
-                    *flag |= nullable;
+                if let Some((_, bound)) = self
+                    .bindings
+                    .iter()
+                    .find(|(symbol, _)| symbol == classifier)
+                {
+                    let mut bound = bound.clone();
+                    match &mut bound {
+                        KotlinType::Class { nullable: flag, .. }
+                        | KotlinType::Param { nullable: flag, .. } => *flag |= nullable,
+                        _ => {}
+                    }
+                    return Some(bound);
                 }
-                Some(bound)
+                let position = self
+                    .own
+                    .as_ref()?
+                    .iter()
+                    .position(|own| own == classifier)?;
+                Some(KotlinType::Param {
+                    name: String::new(),
+                    id: KotlinTypeParameterId(position as u64),
+                    nullable,
+                })
             }
             (KlibIrSymbolKind::Class, KlibIrSignature::Public(class)) => {
                 let internal = format!(
@@ -95,12 +136,11 @@ impl Application {
     }
 
     /// The member id `function`, a member of a supertype, has as a fake override of the inheriting
-    /// class. Only a plain member function (no receiver, context or type parameter, no vararg)
-    /// whose every parameter this spells has one.
+    /// class. Only a member function without a context or type parameter and without a vararg,
+    /// whose extension receiver and every parameter this spells, has one.
     pub(super) fn member_id(&self, arena: &KlibIrArena, function: &KlibIrFunction) -> Option<u64> {
         if function.constructor
             || function.dispatch_receiver.is_none()
-            || function.extension_receiver.is_some()
             || !function.context_parameters.is_empty()
             || !function.type_parameters.is_empty()
             || function
@@ -110,6 +150,10 @@ impl Application {
         {
             return None;
         }
+        let receiver = match &function.extension_receiver {
+            Some(receiver) => Some(self.written(arena, receiver.ty)?),
+            None => None,
+        };
         let parameters = function
             .regular_parameters
             .iter()
@@ -118,16 +162,27 @@ impl Application {
         let shape = CallableShape {
             name: &function.name,
             contexts: Vec::new(),
-            receiver: None,
+            receiver: receiver.as_ref(),
             params: parameters.iter().collect(),
             vararg: None,
             type_parameters: Vec::new(),
             expect: false,
             placement: Placement::Ordinary,
         };
+        let own = self.own.as_ref().map_or(0, Vec::len);
+        let classes = [ClassScope {
+            name: "",
+            type_parameters: (0..own)
+                .map(|position| TypeParameterShape {
+                    id: KotlinTypeParameterId(position as u64),
+                    bounds: Vec::new(),
+                })
+                .collect(),
+            expect: false,
+        }];
         let container = DeclarationContainer {
             package: &[],
-            classes: &[],
+            classes: &classes,
             native_interop_library: false,
         };
         callable_signature(container, &shape).ok()?.member_id()

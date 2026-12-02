@@ -1305,6 +1305,14 @@ fn expect_native_klib_route(source: &str, stem: &str) {
 }
 
 #[test]
+fn native_links_a_library_that_calls_its_own_inline_functions_from_its_klib() {
+    expect_native_klib_route(
+        include_str!("box_regressions/multimodule/libraryKeepsItsOwnInlineCalls.kt"),
+        "nativeLibraryKeepsItsOwnInlineCalls",
+    );
+}
+
+#[test]
 fn native_links_a_library_s_class_bodies_from_its_klib() {
     expect_native_klib_route(
         include_str!("box_regressions/multimodule/libraryClassBodies.kt"),
@@ -1329,10 +1337,26 @@ fn native_links_a_library_s_top_level_function_bodies_from_its_klib() {
 }
 
 #[test]
+fn native_links_a_library_using_its_type_aliases_from_its_klib() {
+    expect_native_klib_route(
+        include_str!("box_regressions/multimodule/libraryTypeAliases.kt"),
+        "nativeLibraryTypeAliases",
+    );
+}
+
+#[test]
 fn native_links_a_library_s_top_level_properties_from_its_klib() {
     expect_native_klib_route(
         include_str!("box_regressions/multimodule/libraryTopLevelProperties.kt"),
         "nativeLibraryTopLevelProperties",
+    );
+}
+
+#[test]
+fn native_links_a_library_of_several_files_from_its_klib() {
+    expect_native_klib_route(
+        include_str!("box_regressions/multimodule/libraryMultipleFiles.kt"),
+        "nativeLibraryMultipleFiles",
     );
 }
 
