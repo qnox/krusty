@@ -614,6 +614,16 @@ quirks! {
         kind: Defect,
         platforms: [Jvm, Native, WasmJs, WasmWasi],
     }
+    /// A stored property of an interface's `companion { … }` block keeps its field in the
+    /// interface itself, as a `private static` (`final` for a `val`) field, which the JVM refuses
+    /// to load: `ClassFormatError: Illegal field modifiers`. From 2.5 the fields live in
+    /// `<Interface>$$PrivateFieldsN` classes.
+    InterfaceBlockPropertyFieldIsPrivateStatic {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Defect,
+        platforms: [Jvm],
+    }
     /// Kotlin/Wasm stores a class property's initializer even when it writes the zero its fresh
     /// field already holds, so a value a superclass constructor wrote through an override
     /// before the subclass's initializers ran is overwritten (KT-87742). kotlinc on the JVM and on
