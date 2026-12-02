@@ -3,10 +3,6 @@
 // bound's text is the platform's `Double.toString`, so that
 // range's text is compared with the text of its own bounds.
 fun render(): String {
-    // The cross-width comparison is a cast of a non-null range to `Any`, kept out of the inlined
-    // builder lambda.
-    val f = 1.5f..2.5f
-    val crossWidth = (f as Any) == (1.5..2.5)
     val extreme = 1e-5..1e10
     return buildString {
         val d = 1.0..2.0
@@ -19,8 +15,9 @@ fun render(): String {
             "${nn == nn} ${nn.hashCode()} ${e == n}")
         appendLine("${d == (1.0..2.0)} ${(0.0..1.0) == (-0.0..1.0)} ${(0.0..1.0).hashCode()} " +
             "${(-0.0..1.0).hashCode()} ${d == (1.0..3.0)}")
+        val f = 1.5f..2.5f
         appendLine("$f ${f.isEmpty()} ${2.0f in f} ${2.6f in f} ${f.hashCode()} " +
-            "$crossWidth ${f == (1.5f..2.5f)}")
+            "${(f as Any) == (1.5..2.5)} ${f == (1.5f..2.5f)}")
         val g = 0.1f..0.2f
         appendLine("$g ${g.hashCode()} ${(-0.0f..1.0f) == (0.0f..1.0f)} ${(1e10..1e-5).isEmpty()} " +
             "${"$extreme" == "${extreme.start}..${extreme.endInclusive}"}")
