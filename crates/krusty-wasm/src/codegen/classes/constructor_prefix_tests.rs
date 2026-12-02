@@ -269,6 +269,44 @@ fn an_anonymous_object_forwards_the_enclosing_dispatch_receiver() {
         "the class uses the enclosing receiver\n{described}"
     );
 
+    let mut renamed = copy_transport(&ir);
+    renamed.classes[id as usize].ctor_args[0]
+        .capture
+        .as_mut()
+        .unwrap()
+        .source_name = "host".into();
+    assert_eq!(
+        check_supported(&renamed, id),
+        Ok(()),
+        "the parameter spelling is not the receiver\n{described}"
+    );
+
+    let mut library = copy_transport(&ir);
+    {
+        let argument = &mut library.classes[id as usize].ctor_args[0];
+        argument.provenance = IrCtorParameterProvenance::Capture;
+        argument.anonymous_super_forward = None;
+        argument.ty = Ty::obj_name(host.fq_name);
+    }
+    assert_eq!(
+        check_supported(&library, id),
+        Ok(()),
+        "a library body captures the same unowned enclosing receiver\n{described}"
+    );
+    library.classes[id as usize].ctor_args[0].capture_identity =
+        Some(ClassCaptureIdentity::Receiver(0));
+    library
+        .class_capture_identities
+        .insert((id, 0), ClassCaptureIdentity::Receiver(0));
+    assert_eq!(
+        check_supported(&library, id),
+        Err(format!(
+            "a class capturing its surroundings (`{}`)",
+            class.fq_name()
+        )),
+        "a closure identity is a checked capture, not the unowned receiver"
+    );
+
     let mut local = copy_transport(&ir);
     local.classes[id as usize].ctor_args[0]
         .capture
