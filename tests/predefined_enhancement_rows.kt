@@ -46,3 +46,9 @@ fun lhsGetL(xs: LinkedHashSet<String?>): String = xs.getLast()
 fun lhmPut(m: LinkedHashMap<String, String>, k: String?, v: String?): String? = m.putFirst(k, v)
 fun lhmRet(m: LinkedHashMap<String, String>): String = m.putLast("a", "b")
 fun listRem(xs: List<String?>): String = xs.removeFirst()
+fun iterNull(i: Iterator<String>) { i.forEachRemaining(null) }
+fun iterInt(i: Iterator<String>, c: Consumer<Int>) { i.forEachRemaining(c) }
+fun iterJavaNull(i: java.util.Iterator<String>) { i.forEachRemaining(null) }
+fun iterJava(i: java.util.Iterator<String>, c: Consumer<Int>) { i.forEachRemaining(c) }
+fun mutNull(i: MutableIterator<String>) { i.forEachRemaining(null) }
+fun mutInt(i: MutableIterator<String>, c: Consumer<Int>) { i.forEachRemaining(c) }

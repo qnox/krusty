@@ -133,6 +133,25 @@ pub fn classpath_jdk_result_is_not_null(
     })
 }
 
+/// Whether parameter `index` of a classpath JDK method is enhanced to a not-null type. A flexible
+/// or nullable parameter still accepts null; `not-platform` and `not-null` do not.
+pub fn classpath_jdk_parameter_rejects_null(
+    jvm_owner: TypeName,
+    physical_name: &str,
+    descriptor: &str,
+    index: usize,
+) -> bool {
+    listed_enhancement(jvm_owner, physical_name, descriptor).is_some_and(|enhancement| {
+        matches!(
+            enhancement
+                .parameters
+                .get(index)
+                .and_then(|qualifiers| qualifiers.first().copied().flatten()),
+            Some(Qualifier::NotPlatform | Qualifier::DefinitelyNotNull)
+        )
+    })
+}
+
 fn listed_enhancement(
     jvm_owner: TypeName,
     physical_name: &str,
@@ -216,9 +235,10 @@ fn enhance_argument(argument: Ty, qualifiers: &[Option<Qualifier>], next: &mut u
 #[cfg(test)]
 mod tests {
     use super::{
-        classpath_jdk_result_is_not_null, enhance_classpath_jdk_signature, enhance_jdk_signature,
+        classpath_jdk_parameter_rejects_null, classpath_jdk_result_is_not_null,
+        enhance_classpath_jdk_signature, enhance_jdk_signature,
     };
-    use crate::types::{ty_subst_applied_arguments, type_name, Ty};
+    use crate::types::{ty_subst_applied_arguments, type_name, Ty, TyKind};
 
     fn formal(name: &str) -> Ty {
         Ty::ty_param(name, Ty::obj("kotlin/Any"))
@@ -402,5 +422,77 @@ mod tests {
         )
         .expect("Map.forEach is listed");
         assert_eq!(parameters, [bi_consumer]);
+        assert!(classpath_jdk_parameter_rejects_null(
+            type_name("java/util/Iterator"),
+            "forEachRemaining",
+            "(Ljava/util/function/Consumer;)V",
+            0,
+        ));
+        assert!(!classpath_jdk_parameter_rejects_null(
+            type_name("java/util/List"),
+            "sort",
+            "(Ljava/util/Comparator;)V",
+            0,
+        ));
+    }
+
+    /// `Iterator.forEachRemaining` is published on both spellings as the classifier's own formal
+    /// `T`, rigid, so a `String` iterator takes `Consumer<in String>` and rejects null.
+    #[test]
+    fn published_iterator_for_each_remaining_uses_the_classifier_formal() {
+        let Some(stdlib) = crate::toolchain::stdlib_jar() else {
+            return;
+        };
+        let Some(jdk) = crate::toolchain::jdk_modules() else {
+            return;
+        };
+        let libraries = crate::jvm::jvm_libraries::JvmLibraries::new(std::rc::Rc::new(
+            crate::jvm::classpath::Classpath::new(vec![stdlib, jdk]),
+        ))
+        .expect("libraries");
+        let source = &libraries as &dyn crate::symbol_source::SymbolSource;
+        for owner in ["java/util/Iterator", "kotlin/collections/Iterator"] {
+            let classifier = source
+                .classifier(type_name(owner))
+                .unwrap_or_else(|| panic!("missing {owner}"));
+            let member = classifier
+                .members
+                .iter()
+                .find(|member| member.name == "forEachRemaining")
+                .unwrap_or_else(|| panic!("{owner} has no forEachRemaining"));
+            let parameter = member
+                .generic_sig
+                .as_ref()
+                .and_then(|signature| signature.params.first())
+                .copied()
+                .unwrap_or_else(|| panic!("{owner} forEachRemaining has no generic parameter"));
+            let TyKind::Obj(consumer, arguments) = parameter.kind() else {
+                panic!("{owner} forEachRemaining parameter is {parameter:?}");
+            };
+            assert_eq!(
+                consumer,
+                type_name("java/util/function/Consumer"),
+                "{owner}"
+            );
+            let &[argument] = arguments.as_slice() else {
+                panic!("{owner} Consumer arguments are {arguments:?}");
+            };
+            let TyKind::InProjection(bound) = argument.kind() else {
+                panic!("{owner} Consumer argument is {argument:?}");
+            };
+            let TyKind::TyParam(formal, _) = bound.kind() else {
+                panic!("{owner} projection bound is {bound:?}");
+            };
+            assert_eq!(formal.as_str(), "T", "{owner}");
+            assert!(
+                !member
+                    .call_sig
+                    .platform_nullable_params
+                    .first()
+                    .copied()
+                    .unwrap_or(true),
+                "{owner} forEachRemaining accepts null"
+            );
+        }
     }
 }

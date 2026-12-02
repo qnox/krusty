@@ -253,6 +253,36 @@ fn rigid_type_variable_arguments(template: Ty) -> Ty {
     Ty::obj_args_name(name, &arguments)
 }
 
+/// Java reference parameters are flexible unless `@NotNull` or a predefined enhancement fixes
+/// them. The enhancement is the row for the physical class file, which is the owner the table
+/// names even when the published classifier is the mapped Kotlin face.
+pub(super) fn java_platform_nullable_parameters(
+    parameters: &[Ty],
+    method: &super::super::classreader::MethodSig,
+    enclosing_prefix: usize,
+    jvm_owner: TypeName,
+) -> Vec<bool> {
+    parameters
+        .iter()
+        .enumerate()
+        .map(|(index, parameter)| {
+            let annotated = method
+                .parameter_nullability
+                .get(index + enclosing_prefix)
+                .copied()
+                .flatten();
+            parameter.is_reference()
+                && annotated != Some(JavaNullability::NotNull)
+                && !crate::jvm::mapped_builtin_declarations::classpath_jdk_parameter_rejects_null(
+                    jvm_owner,
+                    &method.name,
+                    &method.descriptor,
+                    index,
+                )
+        })
+        .collect()
+}
+
 /// The enhancement a Java method's result starts from, before any overridden declaration is known.
 ///
 /// `@NotNull` enhances it outright. A method of a JDK class that realizes a mapped Kotlin builtin

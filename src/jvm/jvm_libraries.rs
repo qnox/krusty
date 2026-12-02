@@ -1297,18 +1297,12 @@ impl JvmLibraries {
                 // dedicated constructor metadata below; the enum entries accessor is retained only as
                 // an explicit classifier capability and is not published as a member.
                 let platform_nullable_params = uses_java_type_semantics.then(|| {
-                    params
-                        .iter()
-                        .enumerate()
-                        .map(|(index, parameter)| {
-                            parameter.is_reference()
-                                && m.parameter_nullability
-                                    .get(index + constructor_enclosing_prefix)
-                                    .copied()
-                                    .flatten()
-                                    != Some(JavaNullability::NotNull)
-                        })
-                        .collect::<Vec<_>>()
+                    java_nullability::java_platform_nullable_parameters(
+                        &params,
+                        m,
+                        constructor_enclosing_prefix,
+                        ci.this_class,
+                    )
                 });
                 let mut member =
                     LibraryMember::new(m.name.clone(), params, ret, m.descriptor.clone());
@@ -1587,7 +1581,7 @@ impl JvmLibraries {
                         &m.type_argument_nullability_after(constructor_enclosing_prefix),
                         uses_java_type_semantics.then_some((
                             ci.signature.as_deref(),
-                            internal_name,
+                            ci.this_class,
                             m.name.as_str(),
                             m.descriptor.as_str(),
                         )),
@@ -2148,7 +2142,7 @@ impl JvmLibraries {
                         vec![crate::types::TypeVariance::Invariant; type_params.len()]
                     })
             };
-            if is_mapped_builtin && !has_kotlin_metadata {
+            if !has_kotlin_metadata {
                 let physical_type_params = ci
                     .signature
                     .as_deref()

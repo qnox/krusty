@@ -1,6 +1,6 @@
-//! kotlinc's predefined JDK enhancement, one row per method it lists beyond the collection-face
-//! stubs. Each diagnostic is the row's nullability: a nullable type argument stays nullable, a
-//! not-null parameter rejects null, and a not-null result is not the platform type.
+//! kotlinc's predefined JDK enhancement. Each diagnostic is the row's nullability: a nullable
+//! type argument stays nullable, a not-null parameter rejects null, and a not-null result is not
+//! the platform type. `Iterator.forEachRemaining` takes a rigid `Consumer<in T>`.
 
 use super::common;
 use super::diagnostics_parity_support::errors;
@@ -199,6 +199,42 @@ const EXPECTED: &[(&str, usize, usize, &str)] = &[
         48,
         42,
         "return type mismatch: expected 'String', actual 'String?'.",
+    ),
+    (
+        "predefined_enhancement_rows.kt",
+        49,
+        56,
+        "null cannot be a value of a non-null type 'Consumer<in String>'.",
+    ),
+    (
+        "predefined_enhancement_rows.kt",
+        50,
+        73,
+        "argument type mismatch: actual type is 'Consumer<Int>', but 'Consumer<in String>' was expected.",
+    ),
+    (
+        "predefined_enhancement_rows.kt",
+        51,
+        70,
+        "null cannot be a value of a non-null type 'Consumer<in String>'.",
+    ),
+    (
+        "predefined_enhancement_rows.kt",
+        52,
+        84,
+        "argument type mismatch: actual type is 'Consumer<Int>', but 'Consumer<in String>' was expected.",
+    ),
+    (
+        "predefined_enhancement_rows.kt",
+        53,
+        62,
+        "null cannot be a value of a non-null type 'Consumer<in String>'.",
+    ),
+    (
+        "predefined_enhancement_rows.kt",
+        54,
+        79,
+        "argument type mismatch: actual type is 'Consumer<Int>', but 'Consumer<in String>' was expected.",
     ),
 ];
 
