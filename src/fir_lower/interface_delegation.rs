@@ -98,7 +98,8 @@ pub(super) fn predeclare_interface_delegation_fields(
                 IrField::new(format!("$$delegate_{ordinal}"), delegation.interface.get())
                     .with_is_final(true)
                     .with_is_private(true)
-                    .with_compiler_generated(true),
+                    .with_compiler_generated(true)
+                    .with_interface_delegate(true),
             );
             ir.checked_interface_delegation_fields
                 .insert((declaration, ordinal), field);

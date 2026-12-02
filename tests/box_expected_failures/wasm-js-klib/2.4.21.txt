@@ -287,7 +287,6 @@ delegatedProperty/genericDelegateUncheckedCast2.kt
 delegatedProperty/local/localDelegatedPropertyCall.kt
 delegatedProperty/optimizedDelegatedProperties/definedInSources.kt
 delegatedProperty/optimizedDelegatedProperties/definedInSourcesWithNonNullParameter.kt
-delegatedProperty/provideDelegate/delegatedPropertyWithIdProvideDelegate.kt
 delegatedProperty/provideDelegate/genericProvideDelegateOnNumberLiteral.kt
 delegatedProperty/valByMapDelegatedProperty.kt
 delegation/delegationDifferentModule.kt
@@ -409,7 +408,6 @@ localClass/noPrimaryConstructor.kt
 localClasses/closureWithSelfInstantiation.kt
 localClasses/kt4174.kt
 localClasses/kt45383.kt
-lower/forLoopsLowering/withIndex.kt
 multiplatform/k2/anonymousObjectAndSpecificImplementationInDeserializedIr.kt
 multiplatform/k2/basic/delegatedByExpectExtensionProperty.kt
 multiplatform/k2/basic/expectActualFakeOverrides2.kt
@@ -424,7 +422,6 @@ multiplatform/k2/basic/overridesOfExpectMembers.kt
 multiplatform/k2/basic/substitutionOverrideInCommonModule.kt
 multiplatform/k2/basic/widerVisibilityInActualClassifier.kt
 multiplatform/k2/defaultArguments/kt67488.kt
-multiplatform/k2/hmpp/arrayDequeExtension.kt
 multiplatform/k2/hmpp/iheritanceFromExpected2-2.kt
 multiplatform/k2/hmpp/inheritanceFromExpected2-3.kt
 multiplatform/k2/hmpp/inheritanceFromExpected3-3.kt
@@ -451,8 +448,6 @@ primitiveTypes/kt36952_identityEqualsWithBooleanInLocalFunction.kt
 primitiveTypes/kt46864_double.kt
 primitiveTypes/kt6590_identityEquals.kt
 primitiveTypes/kt711.kt
-primitiveTypes/kt79977.kt
-primitiveTypes/kt79977_withIncrementalCompilation.kt
 primitiveTypes/numberToChar/abstractMethodInSuperinterface.kt
 primitiveTypes/smartCastOnNullableDoubleIdentityEquals.kt
 privateConstructors/inline.kt

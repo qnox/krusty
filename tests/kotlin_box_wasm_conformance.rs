@@ -1860,6 +1860,9 @@ mod escaping_closures;
 #[path = "wasm_default_identity_hash.rs"]
 mod default_identity_hash;
 
+#[path = "wasm_class_statics_program_order.rs"]
+mod class_statics_program_order;
+
 #[path = "wasm_type_of.rs"]
 mod type_of;
 
@@ -2101,6 +2104,14 @@ fn wasm_library_abstract_members_dispatch_to_their_overrides() {
     let src = include_str!("box_regressions/libraryAbstractMemberCalls.kt");
     expect_reference_box(src, "libraryAbstractMemberCalls");
     expect_wasm_box(src, "libraryAbstractMemberCalls");
+}
+
+#[test]
+fn wasm_links_a_library_that_calls_its_own_inline_functions_from_its_klib() {
+    expect_wasm_klib_route(
+        include_str!("box_regressions/multimodule/libraryKeepsItsOwnInlineCalls.kt"),
+        "wasmLibraryKeepsItsOwnInlineCalls",
+    );
 }
 
 #[test]

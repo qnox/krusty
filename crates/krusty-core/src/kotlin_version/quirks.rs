@@ -232,6 +232,38 @@ quirks! {
         kind: Defect,
         platforms: [Jvm],
     }
+    /// kotlinc's Parcelize plugin appends the `CREATOR` field to the parcelized class, after its
+    /// other declarations: it follows the class's own fields and initializes after the companion
+    /// object. From 2.5 it inserts `CREATOR` before every declaration, so it leads the field table
+    /// and initializes before the companion object.
+    ParcelizeCreatorIsLastDeclaration {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [],
+    }
+    /// A class's `Companion` field leads its field table, before the instance fields, and the
+    /// statics hoisted from its companion object follow the instance fields. From 2.5 kotlinc
+    /// writes the field table in program order: the `Companion` field and the companion's hoisted
+    /// statics stand where the `companion object` is declared among the class's properties.
+    CompanionFieldLeadsFieldTable {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [],
+    }
+    /// A class's static state initializes with its `companion object` first: the companion is
+    /// constructed, then every `companion { }` block property of the class is stored, then the
+    /// companion's initializer body runs. From 2.5 kotlinc initializes in program order: the block
+    /// properties written before the `companion object`, the companion, then the ones after it.
+    /// kotlinc-native has it too; kotlinc-wasm initializes in program order in every release. A
+    /// defect: the program's side effects run in another order than it is written in.
+    ClassStaticsInitializeBeforeCompanionBody {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Defect,
+        platforms: [Jvm, Native],
+    }
     /// A not-null operator (`!!`, the left of `?:`, the receiver of `?.`) applied to a nullable
     /// intersection fixed below an upper type (`pick(a, b)!!` with `S : Base`) narrows it to a new
     /// intersection that publishes `Any`. From 2.5 kotlinc keeps the upper type, so the result still
@@ -267,6 +299,17 @@ quirks! {
         kind: Output,
         platforms: [],
     }
+    /// With `-Xseparate-kmp-compilation`, kotlinc-native crashes actualizing a platform fragment's
+    /// class that redeclares a class of a library a common fragment names with
+    /// `-Xfragment-dependency`: `NoSuchElementException: Key Module <platform> is missing in the
+    /// map` (KT-89466). The fragments compiled together, as kotlinc's own Native box runner does,
+    /// build the program, and so does a library only another library of the fragment reaches.
+    SeparateKmpCompilationCannotActualizeAFragmentLibraryClass {
+        since: None,
+        fixed_in: None,
+        kind: Defect,
+        platforms: [Native],
+    }
     /// A fragment's session silently ignores a `-Xfragment-dependency` it cannot load as a KLIB,
     /// such as a JVM class directory or a missing path. From 2.5 that path is the fragment's JVM
     /// classpath, kept out of the fragments that do not refine it.
@@ -280,6 +323,16 @@ quirks! {
     /// a fragment dependency is the standard library's common KLIB, so `Int` is an unresolved
     /// reference in it. From 2.5 the session reads the standard library from the JVM classpath.
     FragmentSessionLacksJvmStandardLibrary {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [],
+    }
+    /// A suspend lambda's state machine checks the resumption result (`throwOnFailure`) at the
+    /// start of every state. From 2.5 kotlinc checks it once, before the `tableswitch`, unless a
+    /// suspension point lies inside a protected range; a named suspend function still checks it
+    /// in every state.
+    SuspendLambdaChecksResultInEveryState {
         since: None,
         fixed_in: Some(KotlinVersion::V2_5_0),
         kind: Output,
@@ -349,14 +402,15 @@ quirks! {
         kind: PlatformBehavior,
         platforms: [WasmJs, WasmWasi],
     }
-    /// Kotlin/Wasm before 2.5 initializes a file when a lambda declared in it runs, as well as on
-    /// the first access to one of its top-level properties or functions (KT-91167): a program that
-    /// only constructs the file's classes and calls a lambda of one of them runs the file's
-    /// top-level initializers at that call. Kotlin 2.5 and the JVM and Native initialize a file only
-    /// on top-level access. A backend quirk, which only the Wasm backend tests.
+    /// Kotlin/Wasm initializes a file when a lambda declared in it runs, as well as on the first
+    /// access to one of its top-level properties or functions: a program that only constructs the
+    /// file's classes and calls a lambda of one of them runs the file's top-level initializers at
+    /// that call. KT-91167 tracks the suspend-lambda case, fixed in 2.5.0-RC; an ordinary lambda
+    /// still does it in 2.5.0-RC2. The JVM and Native initialize a file only on top-level access.
+    /// A backend quirk, which only the Wasm backend tests.
     WasmLambdaRunInitializesItsFile {
         since: None,
-        fixed_in: Some(KotlinVersion::V2_5_0),
+        fixed_in: None,
         kind: Defect,
         platforms: [WasmJs, WasmWasi],
     }
@@ -480,6 +534,17 @@ quirks! {
         fixed_in: None,
         kind: PlatformBehavior,
         platforms: [Native],
+    }
+    /// A call `name { ... }` or `receiver.name { ... }` whose callee is a property reached through
+    /// the invoke convention does not report two equally specific extension properties of that
+    /// name as ambiguous: it binds the first of them in import order and takes the lambda's
+    /// parameter types from it. Reading the property alone, or calling `name.invoke { ... }`,
+    /// reports the ambiguity. No KT issue tracks it yet.
+    InvokeCallTakesFirstOfAmbiguousExtensionProperties {
+        since: None,
+        fixed_in: None,
+        kind: Defect,
+        platforms: [Jvm, Native, WasmJs, WasmWasi],
     }
 }
 
@@ -627,6 +692,16 @@ mod tests {
             "no supported release has {stale:?} anymore: delete the quirk and the branches that \
              test it"
         );
+    }
+
+    #[test]
+    fn an_ordinary_lambdas_run_initializes_its_file_on_wasm_through_2_5_0_rc2() {
+        for release in [KotlinVersion::V2_4_21, KotlinVersion::V2_5_0_RC2] {
+            assert!(
+                Quirks::of_release(release).has(Quirk::WasmLambdaRunInitializesItsFile),
+                "{release}"
+            );
+        }
     }
 
     #[test]

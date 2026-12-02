@@ -17,7 +17,7 @@ use crate::session::SessionRequest;
 
 mod module_ir;
 
-pub(crate) const PROTOCOL: u32 = 6;
+pub(crate) const PROTOCOL: u32 = 7;
 
 const HELLO: u8 = 0;
 const LOAD: u8 = 1;
@@ -97,6 +97,11 @@ pub struct LoadedPlugin {
     /// Each extension point the plugin registered extensions for, by kotlinc's name for it, with how
     /// many, in registration order.
     pub extensions: Vec<(String, u32)>,
+    /// Each FIR extension the plugin's FIR registrars configure, by the name of the extension class
+    /// kotlinc registers it under (`FirDeclarationGenerationExtension`, ...), with how many
+    /// factories, in registration order. This is what a plugin asks of the FIR phases, which the
+    /// extension-point counts above do not break down: they name only the registrar.
+    pub fir_extensions: Vec<(String, u32)>,
 }
 
 pub(crate) fn write_request(out: &mut impl Write, request: &Request) -> io::Result<()> {
@@ -176,6 +181,8 @@ pub(crate) fn read_reply(input: &mut impl Read) -> io::Result<Reply> {
                     plugin_id: payload.string()?,
                     supports_k2: payload.byte()? != 0,
                     extensions: payload.list(|payload| Ok((payload.string()?, payload.u32()?)))?,
+                    fir_extensions: payload
+                        .list(|payload| Ok((payload.string()?, payload.u32()?)))?,
                 })
             })?;
             Ok(Reply::Loaded(plugins))
@@ -579,6 +586,12 @@ mod tests {
         payload.extend_from_slice(&1u32.to_be_bytes());
         put_str(&mut payload, "org.jetbrains.kotlin.irGenerationExtension");
         payload.extend_from_slice(&2u32.to_be_bytes());
+        payload.extend_from_slice(&1u32.to_be_bytes());
+        put_str(
+            &mut payload,
+            "org.jetbrains.kotlin.fir.extensions.FirDeclarationGenerationExtension",
+        );
+        payload.extend_from_slice(&3u32.to_be_bytes());
         let mut frame = Vec::new();
         write_frame(&mut frame, &payload).unwrap();
         assert_eq!(
@@ -588,6 +601,10 @@ mod tests {
                 plugin_id: "org.example".into(),
                 supports_k2: true,
                 extensions: vec![("org.jetbrains.kotlin.irGenerationExtension".into(), 2)],
+                fir_extensions: vec![(
+                    "org.jetbrains.kotlin.fir.extensions.FirDeclarationGenerationExtension".into(),
+                    3
+                )],
             }])
         );
     }

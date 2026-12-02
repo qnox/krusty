@@ -1603,7 +1603,16 @@ impl Checker<'_> {
                 "fir",
                 "refine delegate from getValue result delegate={delegate:?} ret={ret:?} expected={expected:?} bindings={bindings:?} receiver={delegate_ty:?} refined={refined:?}",
             );
-            if refined != delegate_ty && receiver_expectation != Some(refined) {
+            // `getValue`'s result only has to be a subtype of the property's type. A read-only
+            // delegate whose result already is one keeps the type its own call fixed (an argument
+            // inferred only as `Nothing` is still open to the expectation): equating its
+            // type arguments with the property type would contradict an invariant argument
+            // (`val p: String? by argument().help("..")` over a `String` delegate).
+            let result_is_subtype = !site.is_var
+                && ret.non_null() != Ty::Nothing
+                && self.receiver_is_assignable(ret, expected);
+            if !result_is_subtype && refined != delegate_ty && receiver_expectation != Some(refined)
+            {
                 return DelegateGetValueAttempt::RetryWithReceiver(refined);
             }
         }
@@ -1873,6 +1882,7 @@ impl Checker<'_> {
                                 rank: (score, std::cmp::Reverse(0), !call_sig.vararg),
                                 sam_signatures: vec![None; slots.args.len()],
                                 lambda_result_fits: true,
+                                unreachable_result: false,
                             })
                         },
                     },

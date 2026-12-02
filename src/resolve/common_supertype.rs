@@ -152,13 +152,7 @@ pub(crate) fn semantic_common_supertype_inner(
             if let Some(result) =
                 semantic_common_supertype_inner(source, oracle, left.ret, right.ret, visiting)
             {
-                let function = Ty::fun_with_shape(
-                    left.params.clone(),
-                    result,
-                    left.context_count,
-                    left.has_receiver,
-                    left.suspend,
-                );
+                let function = left.with_components(left.params.clone(), result);
                 return Some(common_result_nullability(a, b, function));
             }
         }

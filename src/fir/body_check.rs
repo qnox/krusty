@@ -42,7 +42,6 @@ mod enum_entries;
 mod enum_reflection;
 mod failure;
 mod for_each;
-mod indices_membership;
 mod inline_body_plan;
 #[cfg(test)]
 mod invoke_tests;
@@ -60,6 +59,7 @@ mod local_classes;
 mod local_function_tests;
 mod local_functions;
 mod local_increments;
+mod operator_containment;
 mod outer_values;
 mod session;
 #[cfg(test)]
@@ -717,7 +717,6 @@ impl BodyFirChecker<'_> {
             }
             | FirExprKind::ComparisonCall { .. }
             | FirExprKind::ContainmentCall { .. }
-            | FirExprKind::ComparableRangeContainment { .. }
             | FirExprKind::FunctionInvokeReference { .. }
             | FirExprKind::ExtensionFunctionBinding { .. }
             | FirExprKind::CallableReference { .. }
@@ -729,7 +728,6 @@ impl BodyFirChecker<'_> {
             | FirExprKind::TypeOperation { .. }
             | FirExprKind::NullablePrimitiveComparison { .. }
             | FirExprKind::NullableNumericComparison { .. }
-            | FirExprKind::IndicesContainment { .. }
             | FirExprKind::SafeCall { .. }
             | FirExprKind::Elvis { .. }
             | FirExprKind::StringTemplate(_)
@@ -1656,50 +1654,7 @@ impl BodyFirChecker<'_> {
                     let operator = kind.operator_name();
                     let selected_range = self.selected_operator(expression, operator);
                     let selected_contains = self.selected_operator(expression, "contains");
-                    if selected_range
-                        && selected_contains
-                        && self.selected_operator(expression, "compareTo")
-                    {
-                        let receiver = self.expression(*value)?;
-                        let mut lower = self.source_member_operator_call_on_value(
-                            expression,
-                            "compareTo",
-                            receiver,
-                            &[*start],
-                        )?;
-                        // kotlinc calls `compareTo` on the value cast to the `Comparable` it is
-                        // selected on; that view, not the value's own class, owns the dispatch.
-                        let view = match self.info.resolved_operator_call(expression, "compareTo") {
-                            Some(ResolvedCall::Member(compare_to)) => Some(compare_to.receiver),
-                            _ => None,
-                        };
-                        if let Some(view) = view {
-                            let span = self.file.expr_span(expression).ok_or_else(|| {
-                                self.failure(None, BodyCheckFailureKind::MissingSourceSpan)
-                            })?;
-                            let conversion = FirConversion {
-                                origin: self.expression_origin(expression)?,
-                                kind: FirConversionKind::SmartCast {
-                                    to: self.resolved_type(span, view)?,
-                                },
-                            };
-                            if let Some(dispatch) = lower.dispatch_receiver.as_mut() {
-                                dispatch.conversion = Some(conversion);
-                            }
-                        }
-                        // `end` is still `rangeTo`'s argument: it keeps the boundary that call
-                        // selected for it.
-                        let span = self.file.expr_span(*end).ok_or_else(|| {
-                            self.failure(None, BodyCheckFailureKind::MissingSourceSpan)
-                        })?;
-                        let bound =
-                            self.resolved_type(span, self.info.semantic_ty(*end).non_null())?;
-                        FirExprKind::ComparableRangeContainment {
-                            lower,
-                            upper_bound: self.direct_range_operand(*end, bound)?,
-                            negated: *negated,
-                        }
-                    } else if selected_range && selected_contains {
+                    if selected_range && selected_contains {
                         let range_kind = if self.selected_range_construction(expression, operator) {
                             FirExprKind::Range {
                                 operation: Self::range_operation(*kind),
@@ -1860,13 +1815,8 @@ impl BodyFirChecker<'_> {
                 }
                 Expr::Call { callee, args } => match self.file.expr(*callee) {
                     Expr::Member { receiver, .. } => {
-                        match self.indices_membership(expression, *receiver, args)? {
-                            Some(membership) => membership,
-                            None => {
-                                let call = self.qualified_call(expression, *receiver, args)?;
-                                self.operator_containment(expression, call)
-                            }
-                        }
+                        let call = self.qualified_call(expression, *receiver, args)?;
+                        self.operator_containment(expression, call)
                     }
                     Expr::IntLit(_)
                     | Expr::LongLit(_)

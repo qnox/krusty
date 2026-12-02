@@ -1351,6 +1351,12 @@ fn prepare_bodyless_externals(
                     return false;
                 }
             }
+            // A final member of a class the target lays out is emitted from its body, as the
+            // closure froze it, so a body calls the function the unit lowers.
+            if emitted_roots::is_emitted_represented_member(platform, bodies, &callee) {
+                pending.push_back(callee);
+                continue;
+            }
             match capabilities
                 .callees
                 .target_member(&callee, capabilities.target_represents_classifier)

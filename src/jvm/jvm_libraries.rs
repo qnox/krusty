@@ -130,6 +130,9 @@ pub struct JvmLibraries {
     /// `-api-version` for this compilation. It withholds `@SinceKotlin` callables newer than this
     /// level; the shared classpath keeps one record cache per API version so views never mix.
     api_version: LanguageVersion,
+    /// `ConcurrentMapPurelyImplemented` for this compilation: whether `ConcurrentHashMap` and
+    /// `ConcurrentSkipListMap` purely implement `ConcurrentMap`.
+    concurrent_map_purely_implemented: bool,
     /// Classifiers whose `@SinceKotlin` callable of a given name this compilation withheld.
     /// Keyed by the declaration's receiver or owner, not by the shared classpath cache.
     api_withheld:
@@ -226,16 +229,13 @@ impl JvmLibraries {
                     .collect::<crate::fx_hash::HashMap<_, _>>();
                 ty_subst_keep_unbound(signature, &bindings)
             }
-            TyKind::Fun(signature) => Ty::fun_with_shape(
+            TyKind::Fun(signature) => signature.with_components(
                 signature
                     .params
                     .iter()
                     .map(|param| self.semanticize_jvm_type(*param))
                     .collect(),
                 self.semanticize_jvm_type(signature.ret),
-                signature.context_count,
-                signature.has_receiver,
-                signature.suspend,
             ),
             TyKind::Nullable(inner) => Ty::nullable(self.semanticize_jvm_type(inner)),
             TyKind::PlatformNullable(inner) => {
@@ -977,6 +977,7 @@ impl JvmLibraries {
             optional_annotations,
             builtins_customizer: JvmBuiltInsCustomizer,
             api_version: LanguageVersion::default(),
+            concurrent_map_purely_implemented: false,
             api_withheld: Default::default(),
             building_types: Default::default(),
         })
@@ -1475,8 +1476,6 @@ impl JvmLibraries {
                     && ci.meta.class_kind != Some(crate::libraries::TypeKind::Object)
                     && declaration
                         .is_some_and(|declaration| !declaration.is_companion_block_member());
-                let continuation_parameter =
-                    declaration.is_some_and(|declaration| declaration.is_suspend());
                 if m.is_static() {
                     member.realization = crate::libraries::MemberRealization::Direct {
                         pass_receiver: dispatch_parameter,
@@ -1485,7 +1484,8 @@ impl JvmLibraries {
                 parameter_plans::member(
                     &mut member,
                     dispatch_parameter || constructor_enclosing_prefix > 0,
-                    continuation_parameter,
+                    declaration.is_some_and(|declaration| declaration.is_suspend()),
+                    declaration.is_some(),
                 );
                 member.semantic_role = crate::libraries::builtin_declaration::semantic_call_role(
                     crate::libraries::builtin_declaration::BuiltinMemberDeclaration {
@@ -2170,24 +2170,20 @@ impl JvmLibraries {
                         .map(|(_, _, supertypes)| supertypes)
                 })
                 .unwrap_or_default();
-            let purely_implemented = super::pure_implementations::purely_implemented_supertype(
+            let purely_implemented = super::pure_implementations::purely_implemented_supertypes(
                 internal_name,
                 &ci.annotations,
                 &type_params,
                 &type_param_bounds,
+                self.concurrent_map_purely_implemented,
             );
-            // kotlinc gives a pure implementation the interface it purely implements as a supertype
-            // of its own, where no Java edge already names that interface.
-            if let Some(interface) = purely_implemented.and_then(Ty::obj_internal) {
-                if !supertypes.iter_ids().any(|supertype| {
-                    super::jvm_class_map::type_names_map_to_same_jvm_internal(supertype, interface)
-                }) {
-                    supertypes.push_name(interface);
-                }
-            }
+            super::pure_implementations::add_missing_supertypes(
+                &mut supertypes,
+                &purely_implemented,
+            );
             let declared_supertype_templates = supertype_template_nullability(
                 declared_supertype_templates,
-                purely_implemented,
+                &purely_implemented,
                 is_mapped_builtin,
                 has_kotlin_metadata,
             );
@@ -3179,7 +3175,7 @@ impl JvmLibraries {
         }
         if let Some(hit) = self
             .cp
-            .cached_library_type_name(self.api_version, internal_name)
+            .cached_library_type_name(self.class_view(), internal_name)
         {
             return hit;
         }
@@ -3197,7 +3193,7 @@ impl JvmLibraries {
                 std::sync::Arc::new(shape)
             });
             self.cp
-                .cache_library_type_name(self.api_version, internal_name, built.clone());
+                .cache_library_type_name(self.class_view(), internal_name, built.clone());
             return built;
         }
         // A classpath `typealias` (`kotlin/collections/ArrayList` → `java/util/ArrayList`) has no class of
@@ -3294,7 +3290,7 @@ impl JvmLibraries {
         }
         .or_else(|| self.optional_annotations.classifier(internal_name));
         self.cp
-            .cache_library_type_name(self.api_version, internal_name, built.clone());
+            .cache_library_type_name(self.class_view(), internal_name, built.clone());
         built
     }
 
@@ -3320,7 +3316,7 @@ impl JvmLibraries {
         name: &str,
     ) -> std::rc::Rc<crate::libraries::ResolvedSymbols> {
         use crate::libraries::{Callables, ResolvedSymbols};
-        if let Some(cached) = self.cp.cached_symbols(self.api_version, namespace, name) {
+        if let Some(cached) = self.cp.cached_symbols(self.class_view(), namespace, name) {
             return cached;
         }
         // A typealias is a declaration in the namespace, not a JVM nested class. Package aliases
@@ -3498,7 +3494,7 @@ impl JvmLibraries {
         let importable_declaration =
             core.importable_declaration || static_field.is_some() || hidden;
         self.cp.memoize_symbols(
-            self.api_version,
+            self.class_view(),
             namespace,
             name,
             ResolvedSymbols {

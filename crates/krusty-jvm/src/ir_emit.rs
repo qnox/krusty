@@ -72,6 +72,7 @@ mod declaration_types;
 mod declared_nullability;
 mod declared_property_access;
 mod declared_property_accessor;
+mod field_table;
 use declared_property_accessor::accessor_jvm_names;
 mod default_impls;
 mod default_masks;
@@ -126,6 +127,7 @@ mod instance_field_names;
 use instance_field_names::instance_field_jvm_name;
 mod inherited_default_forwarders;
 mod inherited_member_target;
+mod interface_block_members;
 mod interface_compatibility;
 mod intrinsic_probes;
 mod lambda_class;
@@ -306,6 +308,13 @@ fn companion_of_interface(ir: &IrFile, c: &IrClass) -> bool {
 /// [`object_static_storage`] plus the interface-companion case — the storage rule emission keys on.
 fn static_storage(ir: &IrFile, c: &IrClass) -> bool {
     object_static_storage(c) || companion_of_interface(ir, c)
+}
+
+/// Whether field `field_index` of `c` is a static field. A named object's property backing fields
+/// are static, but an interface delegate (`$$delegate_N`) stays a per-instance field the
+/// constructor stores, as in kotlinc.
+fn field_in_static_storage(ir: &IrFile, c: &IrClass, field_index: usize) -> bool {
+    static_storage(ir, c) && !c.fields[field_index].is_interface_delegate()
 }
 
 fn has_ctor_marker_accessor(ir: &IrFile, class: &IrClass) -> bool {
@@ -865,17 +874,15 @@ fn emit_jvm_interface_companion_surface(
         if array {
             emitter.cw.omit_method_lines("<clinit>", "()V");
         }
-        emit_companion_init(emitter.cw, &mut clinit, &fq_name, c);
         let mut clinit_lines = Vec::new();
-        for &(static_index, _, init) in &clinit_statics {
-            emitter.emit_interface_clinit_store(
-                c,
-                static_index,
-                init,
-                &mut clinit,
-                &mut clinit_lines,
-            );
-        }
+        interface_block_members::emit_clinit_steps(
+            &mut emitter,
+            c,
+            &fq_name,
+            &clinit_statics,
+            &mut clinit,
+            &mut clinit_lines,
+        );
         clinit.ret_void();
         clinit.ensure_locals(emitter.frame.max());
         clinit.link();
@@ -2015,20 +2022,9 @@ fn emit_class(
         fq_name,
         ir.class_signature(&fq_name)
     );
-    // (The class `Signature` was set with the writer; interface refs were added with the header,
-    // before the pool seeding.)
-    // A class with a `companion object`: its `public static final Companion` field LEADS the field
-    // table (kotlinc's order), before the instance fields and any hoisted statics — but its pool
-    // entries intern LATE (the `<clinit>` body's `putstatic` introduces them; the field visit dedups).
-    if let Some(companion) = c.companion_class {
-        let desc = format!("L{};", companion.render());
-        let field = (
-            companion_field_access(ir, c, companion),
-            crate::companion_storage::field_name(c.fq_name, companion),
-            desc.as_str(),
-        );
-        cw.add_field_late_leading(field, None, Some("Lorg/jetbrains/annotations/NotNull;"));
-    }
+    // (The class `Signature` and interface refs came with the writer and header, pre-seeding.)
+    static_fields::declare_leading(ir, c, &fq_name, &signature_formatter, &mut cw);
+    let mut field_table = field_table::FieldTable::begin(ir, c, &fq_name, &mut cw);
     // `$$delegatedProperties` follows it; a singleton's follows its INSTANCE, below.
     if !static_storage(ir, c) {
         delegated_property_array::declare(env, c.fq_name, &mut cw);
@@ -2038,8 +2034,13 @@ fn emit_class(
     // Backing fields are private; access goes through the synthesized `getX()`/`setX()` accessors
     // (kotlinc does the same) — for both normal classes and objects.
     // A static-storage object's field table leads with INSTANCE, then its backing fields.
+    // Only an interface delegate is a per-instance field there.
     let mut field_order: Vec<(usize, &krusty::ir::IrField)> = if static_storage(ir, c) {
-        Vec::new()
+        c.fields
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| !field_in_static_storage(ir, c, *index))
+            .collect()
     } else {
         capture_order::physical_fields(ir, c, c.fields.iter().enumerate().collect())
     };
@@ -2056,6 +2057,7 @@ fn emit_class(
     }
     transformed_suspensions::add_spill_fields(&mut cw, transformed.as_ref());
     for (field_index, field) in field_order {
+        field_table.before_instance_field(ir, c, field, &signature_formatter, &mut cw);
         let name = &field.name;
         let ty = &field.ty;
         let acc = if is_continuation {
@@ -2069,7 +2071,7 @@ fn emit_class(
         } else if captured_storage::stores_constructor_prefix(c, field_index) {
             0x1010
         } else {
-            declared_field_access(c, field_index, static_storage(ir, c))
+            declared_field_access(c, field_index, field_in_static_storage(ir, c, field_index))
         };
         // A bare type parameter field (`val a: A`) signs `TA;`, a parameterized one its generic type;
         // a property's `x$delegate` storage signs nothing (kotlinc's `PROPERTY_DELEGATE` origin).
@@ -2157,7 +2159,7 @@ fn emit_class(
             version: metadata.v,
         });
     }
-    static_fields::declare(ir, env.run, c, &fq_name, &signature_formatter, &mut cw);
+    field_table.declare_statics(ir, env.run, c, &fq_name, &signature_formatter, &mut cw);
     // Constructor: super(); store each ctor *parameter* into its field; then run `init_body`
     // (body-property initializers + `init {}` blocks). Fields past `ctor_param_count` are body
     // properties — not parameters — so the descriptor covers only the leading parameter fields.
@@ -2294,10 +2296,16 @@ fn emit_class(
             e.this_uninitialized = false;
             // Interface delegation runs after `super(…)` and before constructor-property stores.
             // The delegate expression sees parameters, not the properties those parameters become.
+            // A named object's remaining initializers run in `<clinit>`; only its delegates are
+            // stored here, as per-instance fields.
             let initializer = c.init_body.filter(|_| !static_storage(ir, c));
-            let initializer_rest = initializer
+            let mut initializer_rest = c
+                .init_body
                 .map(|body| e.emit_interface_delegation_initializers(class_id, body, &mut ctor))
                 .unwrap_or_default();
+            if static_storage(ir, c) {
+                initializer_rest.clear();
+            }
             // Store this class's own primary-constructor parameter fields: each `val`/`var` param's arg is
             // stored to its field (the property fields are `fields[0..]` in declaration order among params);
             // a plain param is skipped (it stays a local for the initializer body). `is_field` flags come
@@ -2526,7 +2534,7 @@ fn emit_class(
     if static_storage(ir, c) {
         object_static_initialization::emit(
             ir,
-            c,
+            (class_id, c),
             facade,
             env,
             &signature_formatter,
@@ -2739,7 +2747,9 @@ fn emit_interface_class(
     let enable_compat = jvm_default == JvmDefaultMode::Enable;
     let mut jd_bridge_fids: Vec<u32> = Vec::new();
     let member_fids = member_schedule::interface_functions(ir, c);
+    let mut block_accessors = interface_block_members::DefaultAccessors::new(ir, c);
     for &fid in &member_fids {
+        block_accessors.emit_before(fid, ir, &fq_name, &mut cw, env, opts.param_assertions);
         if standalone_method_is_elided(ir, fid, env) {
             continue;
         }
@@ -2875,6 +2885,7 @@ fn emit_interface_class(
             }
         }
     }
+    block_accessors.emit_rest(ir, &fq_name, &mut cw, env, opts.param_assertions);
     // A collection special bridge follows the declared member it adapts and precedes the
     // compatibility access bridge for that member (`size()` before `access$getSize$jd`).
     bridge_emission::emit_bridges(ir, c, &mut cw, env);
@@ -3706,7 +3717,7 @@ fn emit_placed_method(
         let slot = e.arm_transformed_machine(machine, completion);
         if marked {
             let inlined = placement.inlined_invokes(ir, fid, env, machine);
-            e.leave_inlined_invokes_unmarked(inlined);
+            e.leave_inlined_invokes_unmarked(inlined, machine);
         }
         (machine, slot)
     });

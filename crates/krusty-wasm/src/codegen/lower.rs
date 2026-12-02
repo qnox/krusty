@@ -2710,8 +2710,6 @@ fn checked_operation_name(operation: &krusty::ir::IrCheckedOperation) -> &'stati
         IrCheckedOperation::BackingFieldRead { .. } => "BackingFieldRead",
         IrCheckedOperation::BackingFieldWrite { .. } => "BackingFieldWrite",
         IrCheckedOperation::RangeConstruction { .. } => "RangeConstruction",
-        IrCheckedOperation::RangeContains { .. } => "RangeContains",
-        IrCheckedOperation::ComparableRangeContains { .. } => "ComparableRangeContains",
         IrCheckedOperation::AtomicField { .. } => "AtomicField",
         IrCheckedOperation::FieldDesignation { .. } => "FieldDesignation",
         IrCheckedOperation::AtomicFieldThrough { .. } => "AtomicFieldThrough",

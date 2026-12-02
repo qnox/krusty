@@ -808,6 +808,7 @@ pub(super) fn realize(
                 context_count: target.context_count as usize,
                 has_receiver: target.has_receiver,
                 suspend: false,
+                annotations: Vec::new(),
             };
             let lambda_origin = if modes.sam_conversions == crate::ir_emit::LambdaMode::Class {
                 ir.lambda_origins.get(&fid).cloned()
@@ -1403,7 +1404,7 @@ fn construct(ir: &mut IrFile, site: &Site, constructor: Option<Vec<Ty>>, fresh_i
         let singleton = captures.is_empty() && !fresh_instance;
         let sam_type = sam
             .as_deref()
-            .filter(|target| singleton && !target.nullable)
+            .filter(|target| !target.nullable)
             .map(|target| Ty::obj_name(target.classifier));
         let instance = if singleton {
             IrExpr::ExternalStaticInstance {

@@ -1305,6 +1305,14 @@ fn expect_native_klib_route(source: &str, stem: &str) {
 }
 
 #[test]
+fn native_links_a_library_that_calls_its_own_inline_functions_from_its_klib() {
+    expect_native_klib_route(
+        include_str!("box_regressions/multimodule/libraryKeepsItsOwnInlineCalls.kt"),
+        "nativeLibraryKeepsItsOwnInlineCalls",
+    );
+}
+
+#[test]
 fn native_links_a_library_s_class_bodies_from_its_klib() {
     expect_native_klib_route(
         include_str!("box_regressions/multimodule/libraryClassBodies.kt"),
