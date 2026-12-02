@@ -441,7 +441,9 @@ fn place_lambda(
     *arity = composer_arity(lambda.parameters.len());
     captured.extend(dirty_capture);
     // The standalone function is not emitted unless the callee receives the lambda as a value, and
-    // its composable calls lack the composer: empty it, and let an emitted one take the body below.
+    // its composable calls lack the composer: retire its library calls, and empty its statements and
+    // result, which hold the calls of the caller's own file. An emitted one takes the body below.
+    retire_library_calls(ir, body);
     let standalone = lambda_body(ir, function)
         .expect("a composable lambda has a block body")
         .block;
@@ -449,6 +451,17 @@ fn place_lambda(
         stmts: Vec::new(),
         value: None,
     };
+    // The lambda's last expression is returned from the function body, outside that block.
+    if let IrExpr::Block { stmts, .. } = &ir.exprs[body as usize] {
+        if let Some(&IrExpr::Return(Some(result))) =
+            stmts.last().map(|&end| &ir.exprs[end as usize])
+        {
+            ir.exprs[result as usize] = IrExpr::Block {
+                stmts: Vec::new(),
+                value: None,
+            };
+        }
+    }
     for site in &lambda.calls {
         pass_composer(ir, slots, callees, site);
     }
