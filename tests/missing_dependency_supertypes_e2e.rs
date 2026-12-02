@@ -286,7 +286,7 @@ fun nested(): Int = over { x: Int -> applyS { 3 } }
 
 /// The reference release that introduced the check. The command line does not list it yet, so
 /// krusty compiles in process under that release's features while kotlinc is run for it.
-const RC: krusty::kotlin_version::KotlinVersion = krusty::kotlin_version::KotlinVersion::V2_5_0_RC2;
+const RC: krusty::kotlin_version::KotlinVersion = krusty::kotlin_version::KotlinVersion::V2_5_0;
 
 /// Compile `SAM_SOURCE` against the library `b` (and `a` too when `complete`) with kotlinc
 /// `-XXLanguage` `arguments` and with krusty under `RC`'s features plus `features`; both must report

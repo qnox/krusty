@@ -25,14 +25,14 @@ class KotlinVersionOrderTest {
     }
 
     @Test
-    fun theManifestSelectsTheRc2AfterTheNewestStableRelease() {
+    fun theManifestListsTheNewestStableReleaseLast() {
         val versions = supportedKotlinVersions
-        assertEquals("2.5.0-RC2", versions.last())
+        assertEquals("2.5.0", versions.last())
         assertTrue(versions.indexOf("2.4.21") < versions.lastIndex)
         assertEquals(
-            "2.5.0-RC2",
-            recordedRelease("2.5.0-RC2") { it == "2.4.21" || it == "2.5.0-RC2" },
+            "2.5.0",
+            recordedRelease("2.5.0") { it == "2.4.21" || it == "2.5.0" },
         )
-        assertEquals("2.4.21", recordedRelease("2.5.0-RC2") { it == "2.4.21" })
+        assertEquals("2.4.21", recordedRelease("2.5.0") { it == "2.4.21" })
     }
 }

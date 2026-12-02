@@ -722,7 +722,7 @@ mod tests {
 
     #[test]
     fn an_ordinary_lambdas_run_initializes_its_file_on_wasm_through_2_5_0_rc2() {
-        for release in [KotlinVersion::V2_4_21, KotlinVersion::V2_5_0_RC2] {
+        for release in [KotlinVersion::V2_4_21, KotlinVersion::V2_5_0] {
             assert!(
                 Quirks::of_release(release).has(Quirk::WasmLambdaRunInitializesItsFile),
                 "{release}"

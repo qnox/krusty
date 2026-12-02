@@ -10,12 +10,12 @@ const PROGRAM: &str = include_str!("box_regressions/ExplicitInlineValueClassSynt
 #[test]
 fn explicit_inline_value_classes_box_under_2_5_rc2() {
     let settings = krusty::language_settings::LanguageSettings::for_release(
-        KotlinVersion::V2_5_0_RC2,
+        KotlinVersion::V2_5_0,
         LanguageVersion::V2_5,
         None,
         &[],
     )
-    .expect("2.5.0-RC2 language settings");
+    .expect("2.5.0 language settings");
     let classes = common::compile_in_process_files_language_settings(
         &[("Main.kt", PROGRAM)],
         &[common::stdlib_jar()],
@@ -23,7 +23,7 @@ fn explicit_inline_value_classes_box_under_2_5_rc2() {
         &settings,
         None,
     )
-    .expect("krusty compiles the program under 2.5.0-RC2");
+    .expect("krusty compiles the program under 2.5.0");
     let box_class = common::find_box_class(&classes).expect("a box class");
     let result = common::run_box(&classes, &box_class, &[common::stdlib_jar()]);
     assert_eq!(result.as_deref(), Some("OK"));

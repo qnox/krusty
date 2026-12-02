@@ -118,7 +118,7 @@ fn enabling_the_unknown_feature_leaves_a_nested_positional_argument_alone() {
 
 /// The release that introduced the diagnostic. The command line does not list it yet, so krusty
 /// compiles in process under that release's features while kotlinc is run for it.
-const RC: krusty::kotlin_version::KotlinVersion = krusty::kotlin_version::KotlinVersion::V2_5_0_RC2;
+const RC: krusty::kotlin_version::KotlinVersion = krusty::kotlin_version::KotlinVersion::V2_5_0;
 
 /// Compile `NESTED` with kotlinc `arguments` and with krusty under `RC`'s language 2.5 plus
 /// `features`; both must report the same errors and warnings at the same positions in the same
