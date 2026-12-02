@@ -102,6 +102,7 @@ impl Emitter<'_> {
             self.emit_new_holder(class, code);
             return;
         };
+        let init = self.object_cell_stored_reference(init);
         if self.spills_operand_prefix(init) {
             let temps = self.spill_to_temps(&[init], code);
             self.emit_new_holder(class, code);
@@ -131,10 +132,42 @@ impl Emitter<'_> {
         if ir_ty_to_jvm(&elem).is_reference() {
             // The holder's `element` is `Object`, so a generic call's erased result is stored as it
             // is: kotlinc narrows it only for a consumer that needs the narrower type.
+            let value = self.object_cell_stored_reference(value);
             self.emit_consumed_operand(value, code);
             return;
         }
         self.emit_value(value, code);
+    }
+
+    /// The reference an `ObjectRef` stores.
+    ///
+    /// kotlinc writes the operand into `element` without coercing it to the variable's class. The
+    /// use site keeps that cast. After the captured-vars pass turns the box back into a local, the
+    /// local has the operand's class, so the use-site `checkcast` stays. Coercing at the store
+    /// would make the local the variable's class and the use-site cast would be deleted.
+    /// A scalar coercion still boxes; only a reference already on the stack skips the cast.
+    pub(super) fn object_cell_stored_reference(&self, value: ExprId) -> ExprId {
+        let IrExpr::TypeOp {
+            op: IrTypeOp::ImplicitCoercion,
+            arg,
+            type_operand,
+            ..
+        } = *self.ir.expr(value)
+        else {
+            return value;
+        };
+        let source = ir_ty_to_jvm(
+            &self
+                .ir
+                .physical_type(arg)
+                .unwrap_or_else(|| self.value_ty(arg)),
+        );
+        let target = ir_ty_to_jvm(&stored_value_ty(type_operand));
+        if source.is_reference() && target.is_reference() {
+            arg
+        } else {
+            value
+        }
     }
 
     fn emit_new_holder(&mut self, class: &str, code: &mut CodeBuilder) {
