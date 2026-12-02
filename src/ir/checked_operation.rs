@@ -3,7 +3,7 @@
 
 use super::{
     ExprId, IrCheckedArgument, IrCheckedConstructorTarget, IrCheckedSubstitution, IrLoopIndex,
-    IrProgressionSource, IrPropertyDispatch, IrRuntimeFunction, PropertyId,
+    IrProgressionSource, IrPropertyDispatch, IrRuntimeFunction,
 };
 use crate::types::Ty;
 
@@ -98,26 +98,6 @@ pub enum IrCheckedOperation {
         /// does not lay out `result`'s class realizes the construction as a call of it.
         declaration: Option<crate::fir::ExternalCallableId>,
     },
-    RangeContains {
-        operation: crate::fir::FirRangeOperation,
-        value: ExprId,
-        start: ExprId,
-        end: ExprId,
-        negated: bool,
-        counter: Ty,
-        /// Exact selected unsigned comparison consumed by common realization. `None` for every
-        /// signed, character or floating-point counter.
-        unsigned_compare: Option<IrRuntimeFunction>,
-    },
-    /// `value in start..end` over the closed range `Comparable.rangeTo` builds. `lower` is the
-    /// checked `value.compareTo(start)` call selected on `Comparable`; the value is compared with
-    /// `end` through the same member. Common realization orders and stores the operands as
-    /// kotlinc's `RangeContainsLowering` does.
-    ComparableRangeContains {
-        lower: ExprId,
-        end: ExprId,
-        negated: bool,
-    },
     /// One atomic access to the instance field `index` of `class` on `receiver`, which the
     /// target stdlib declares as an intrinsic over a property reference to that field. The field
     /// coordinate is the checked identity; `operands` follow [`crate::libraries::AtomicOperation`]
@@ -190,35 +170,9 @@ pub enum IrCheckedOperation {
         mutable: bool,
         substitutions: Vec<IrCheckedSubstitution>,
         adaptation: Option<Box<crate::fir::FirReferenceAdaptation>>,
-        /// The function type a source reference is a value of (`(T) -> V` for a `KProperty1<T, V>`
-        /// one), as the checker selected it. `None` for a delegated property's metadata argument,
-        /// which is no function value.
+        /// The function type the reference is a value of (`(T) -> V` for a `KProperty1<T, V>`
+        /// one), as the checker selected it. A delegated property's metadata carries the one the
+        /// checker recorded for the unbound reference its delegate is handed.
         function_type: Option<Ty>,
     },
-}
-
-/// A checked reference to a property of this module. `delegated` distinguishes the metadata
-/// value passed to a delegate from a source-written reflective reference.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct IrModulePropertyReference {
-    pub property: PropertyId,
-    pub delegated: bool,
-}
-
-impl IrCheckedOperation {
-    /// Project the selected module property and its reference role at the common IR boundary.
-    /// Other reference targets retain their own realization contracts.
-    pub fn module_property_reference(&self) -> Option<IrModulePropertyReference> {
-        match self {
-            Self::PropertyReference {
-                target: crate::fir::FirPropertyReferenceTarget::Module(property),
-                delegated,
-                ..
-            } => Some(IrModulePropertyReference {
-                property: *property,
-                delegated: *delegated,
-            }),
-            _ => None,
-        }
-    }
 }

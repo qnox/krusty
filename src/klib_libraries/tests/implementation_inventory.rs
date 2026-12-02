@@ -52,7 +52,30 @@ pub(super) struct ImplementationFact {
     pub(super) placement: CallablePlacement,
     pub(super) body: DecodedBodyState,
     pub(super) external: bool,
+    /// The declaration is abstract: a call runs the override the receiver's class supplies, so
+    /// there is no implementation of the declaration itself to cover.
+    pub(super) is_abstract: bool,
     pub(super) has_operation: bool,
+}
+
+/// Every global symbol the prebuilt Native runtime defines, read out of its objects. The runtime
+/// is one C program for every target, so any target that has one gives the same names.
+fn native_runtime_symbols() -> &'static crate::fx_hash::HashSet<String> {
+    static SYMBOLS: std::sync::OnceLock<crate::fx_hash::HashSet<String>> =
+        std::sync::OnceLock::new();
+    SYMBOLS.get_or_init(|| {
+        assert!(
+            krusty_native::prebuilt_available(),
+            "the implementation inventory reads the prebuilt Native runtime, which needs a C compiler"
+        );
+        let target = krusty_native::NativeTarget::ALL
+            .iter()
+            .copied()
+            .find(|target| krusty_native::runtime_objects(*target).is_some())
+            .expect("the Native runtime is prebuilt for at least one target");
+        krusty_native::runtime_symbols(target)
+            .unwrap_or_else(|error| panic!("the Native runtime's symbols: {error}"))
+    })
 }
 
 fn has_operation(callable: &LibraryCallable) -> bool {
@@ -125,13 +148,18 @@ fn record_callable(
         placement,
         body,
         external,
-        // A runtime entry is bound by name; whether the linked runtime defines it is the
-        // backend's to decide, so it is no compiler operation and the backlog keeps it.
-        has_operation: realization
-            .direct_c_function
-            .as_ref()
-            .is_some_and(|function| function.abi() == crate::libraries::CFunctionAbi::Interop)
-            || has_operation(callable),
+        is_abstract: callable.is_abstract,
+        // A runtime entry is bound by name, so it is implemented exactly when the Native runtime
+        // defines that symbol, which the runtime objects themselves say; one it does not define
+        // stays in the backlog.
+        has_operation: realization.direct_c_function.as_ref().is_some_and(
+            |function| match function.abi() {
+                crate::libraries::CFunctionAbi::Interop => true,
+                crate::libraries::CFunctionAbi::Runtime => {
+                    native_runtime_symbols().contains(function.symbol())
+                }
+            },
+        ) || has_operation(callable),
     };
     assert_eq!(
         facts.insert(identity.clone(), fact),
@@ -549,6 +577,7 @@ fn fact(
         placement,
         body,
         external,
+        is_abstract: false,
         has_operation,
     }
 }
@@ -581,6 +610,8 @@ pub(super) fn fixture_property(name: &str, mutable: bool) -> KotlinProperty {
         context_kinds: Vec::new(),
         constant: None,
         annotations: Vec::new(),
+        since_kotlin: None,
+        hidden_since: None,
         return_value_status: Default::default(),
         read_stability: Default::default(),
     }

@@ -70,6 +70,22 @@ pub(crate) fn sam_results_boxed_over(
         })
 }
 
+/// The declarations of `target`'s override family, other than its own method, whose parameters
+/// the interface method's slots are adapted or bridged to: the ones a module or a dependency
+/// declares, with the method's arity. `LambdaMetafactory` adaptation and the bridges of both
+/// SAM realizations read this one set.
+pub(crate) fn sam_family_frames(
+    target: &krusty::ir::IrSamTarget,
+) -> impl Iterator<Item = &krusty::ir::IrSamMethodFrame> {
+    target.dispatch_methods.iter().filter(|frame| {
+        matches!(
+            frame.method,
+            Some(krusty::ir::IrSamMethod::Module(_) | krusty::ir::IrSamMethod::External(_))
+        ) && frame.method != Some(target.method_target)
+            && frame.parameters.len() == target.declared_parameters.len()
+    })
+}
+
 /// Whether the JVM result of `target`'s method is the wrapper of its scalar Kotlin result.
 pub(crate) fn boxes_sam_result(target: &krusty::ir::IrSamTarget) -> bool {
     sam_results_boxed_over(target).next().is_some()

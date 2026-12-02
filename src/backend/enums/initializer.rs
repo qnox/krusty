@@ -156,7 +156,7 @@ fn factory_call(
             }],
             defaults: Vec::new(),
             extension_receiver_parameter: None,
-            relational_operator: false,
+            operator: None,
         },
         super::EntriesFactory::Own(function) => Callee::Local(function),
     };

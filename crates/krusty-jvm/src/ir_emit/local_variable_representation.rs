@@ -230,6 +230,32 @@ impl Emitter<'_> {
         true
     }
 
+    /// kotlinc gives a receiver that a block reads more than once its slot before the temporaries
+    /// its operand allocates (a vararg array, say), when that operand asserts an extension
+    /// receiver not null. Record which of `stmts`' operand bindings that applies to, so
+    /// [`Self::emit_local_variable`] reserves their slots ahead of the operand.
+    pub(super) fn reserve_receivers_read_twice(&mut self, stmts: &[u32], value: Option<u32>) {
+        for (position, &statement) in stmts.iter().enumerate() {
+            let IrExpr::Variable {
+                index,
+                init: Some(init),
+                ..
+            } = self.ir.expr(statement)
+            else {
+                continue;
+            };
+            if !self.ir.call_operand_bindings.contains(&statement)
+                || !krusty::ir::contains_extension_receiver_assertion(&self.ir.exprs, *init)
+            {
+                continue;
+            }
+            let later = stmts[position + 1..].iter().copied().chain(value);
+            if krusty::ir::count_value_reads(self.ir, later, *index) > 1 {
+                self.receivers_reserved_ahead.insert(statement);
+            }
+        }
+    }
+
     pub(super) fn emit_local_variable(
         &mut self,
         declaration: ExprId,
@@ -290,7 +316,8 @@ impl Emitter<'_> {
         // its operand is evaluated. A pending argument-order holder has no semantic binding until
         // its store, so initialization still sees the previous value map.
         let holds_operand = self.ir.call_operand_bindings.contains(&declaration);
-        let holds_evaluation = self.ir.argument_evaluation_bindings.contains(&declaration);
+        let holds_evaluation = self.ir.argument_evaluation_bindings.contains(&declaration)
+            || self.receivers_reserved_ahead.contains(&declaration);
         // The receiver temporary of a folded safe-call chain (`a?.b?.c`) is also delayed: the chain
         // folding declares the inner receiver's temporary first and keeps it until the chain
         // ends, so this one takes the slot above it.
@@ -658,6 +685,35 @@ impl Emitter<'_> {
 }
 
 impl Emitter<'_> {
+    /// Emit `value` for a reference consumer when it ends in a read of a value held boxed: the
+    /// consumer takes the box the slot holds, as kotlinc's inlined body passes the erased
+    /// parameter on. Returns the slot's type, or `None` when `value` reads no boxed value.
+    pub(super) fn emit_boxed_scalar_read(
+        &mut self,
+        value: ExprId,
+        code: &mut CodeBuilder,
+    ) -> Option<Ty> {
+        let read = self.boxed_scalar_value_read(value)?;
+        let inserted = self.boxed_scalar_reads.insert(read);
+        self.emit_value(value, code);
+        let ty = self.value_ty(value);
+        if inserted {
+            self.boxed_scalar_reads.remove(&read);
+        }
+        Some(ty)
+    }
+
+    /// The read that ends `value` when it reads a value held boxed in an erased slot.
+    pub(super) fn boxed_scalar_value_read(&self, value: ExprId) -> Option<ExprId> {
+        let read = self.trailing_value_read(value)?;
+        let IrExpr::GetValue(index) = *self.ir.expr(read) else {
+            return None;
+        };
+        self.boxed_scalar_values
+            .contains_key(&index)
+            .then_some(read)
+    }
+
     /// The primitive a read of a boxed value unboxes to, unless its consumer takes the box.
     pub(super) fn unboxed_scalar_read(&self, read: ExprId, index: u32) -> Option<Ty> {
         if self.boxed_scalar_reads.contains(&read) {

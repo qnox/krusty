@@ -1000,6 +1000,25 @@ impl KlibDeclarationBodies {
         };
         self.module_local_function(&identity.module, &signature)
             .is_some()
+            || self.is_private_member(identity)
+    }
+
+    /// Whether `identity` is a member its class declares `private`. A class publishes no private
+    /// member, so no provider declaration exists for one; the bodies of its own library call it.
+    fn is_private_member(&self, identity: &KlibDependencyCallable) -> bool {
+        self.function(identity).is_some_and(|(_, function)| {
+            function.dispatch_receiver.is_some()
+                && crate::metadata::semantic::declaration_visibility(function.base.flags)
+                    == crate::types::Visibility::Private
+        })
+    }
+
+    /// Whether `identity` is a function its library declares `final`.
+    pub(crate) fn is_final_function(&self, identity: &KlibDependencyCallable) -> bool {
+        self.function(identity).is_some_and(|(_, function)| {
+            crate::metadata::semantic::declaration_modality(function.base.flags)
+                == crate::metadata::semantic::KotlinModality::Final
+        })
     }
 
     /// Whether `identity` is a top-level function its library declares `internal` in its IR.

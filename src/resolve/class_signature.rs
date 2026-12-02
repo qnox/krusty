@@ -642,9 +642,11 @@ pub(super) fn generic_member_lambda_params(
     source: &dyn SymbolSource,
     plan: &GenericMemberPlan,
     parameter: usize,
+    packed_vararg: bool,
 ) -> Option<Vec<Ty>> {
     let shape = *plan.method.signature.params.get(parameter)?;
     let target = apply_inference_bindings(shape, &plan.call_bindings);
+    let target = packed_vararg_element(target, packed_vararg);
     crate::symbol_resolver::lambda_shape(source, target).map(|shape| shape.params)
 }
 
@@ -652,8 +654,10 @@ pub(super) fn module_member_lambda_params(
     source: &dyn SymbolSource,
     member: &crate::libraries::LibraryMember,
     parameter: usize,
+    packed_vararg: bool,
 ) -> Option<Vec<Ty>> {
     let param = *member.params.get(parameter)?;
+    let param = packed_vararg_element(param, packed_vararg);
     let shape = crate::symbol_resolver::lambda_shape(source, param)?;
     // A function-type parameter keeps the decoded lambda inputs when the library recorded them;
     // a functional interface's method shape is already the federated semantic form.

@@ -12,10 +12,15 @@ use super::callable_reference_selection::AdaptedRefArgument;
 use super::*;
 
 impl Checker<'_> {
-    /// Publish the selected reference `expression`'s relations to the shape it was realized in.
-    pub(super) fn publish_callable_reference_constraints(&mut self, expression: ExprId) {
+    /// Publish the selected reference `expression`'s relations to the shape it was realized in,
+    /// `realized` for a reference that is not adapted.
+    pub(super) fn publish_callable_reference_constraints(
+        &mut self,
+        expression: ExprId,
+        realized: Ty,
+    ) {
         let Some((natural_params, natural_ret, plan, realized)) =
-            self.adapted_reference_shapes(expression)
+            self.reference_shapes(expression, realized)
         else {
             return;
         };
@@ -54,12 +59,38 @@ impl Checker<'_> {
     }
 
     /// The selected callable's natural inputs and result, the plan from the realized inputs to
-    /// them, and the realized function type, for a reference realized through adaptation.
-    fn adapted_reference_shapes(
+    /// them, and the realized function type. A plain member reference passes each input straight
+    /// through, but is realized in its expected shape all the same.
+    fn reference_shapes(
         &self,
         expression: ExprId,
+        realized: Ty,
     ) -> Option<(Vec<Ty>, Ty, Vec<AdaptedRefArgument>, Ty)> {
         match self.expr_lowers.get(&expression)? {
+            ExprLowering::CallableReference {
+                binding,
+                target:
+                    target @ (CallableReferenceTarget::Member { .. }
+                    | CallableReferenceTarget::Classifier(_)),
+            } => {
+                let (member, receiver) = match (binding, target) {
+                    (
+                        CallableReferenceBinding::Unbound,
+                        CallableReferenceTarget::Member { member, receiver },
+                    ) => (member, Some(*receiver)),
+                    (_, CallableReferenceTarget::Member { member, .. })
+                    | (_, CallableReferenceTarget::Classifier(member)) => (member, None),
+                    _ => return None,
+                };
+                let natural_params = receiver
+                    .into_iter()
+                    .chain(member.params.iter().copied())
+                    .collect::<Vec<_>>();
+                let plan = (0..natural_params.len())
+                    .map(AdaptedRefArgument::Value)
+                    .collect();
+                Some((natural_params, member.ret, plan, realized))
+            }
             ExprLowering::AdaptedCallableReference {
                 binding,
                 target,

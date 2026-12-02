@@ -80,10 +80,6 @@ pub(super) fn is_closed_range(internal: TypeName) -> bool {
     is_identity(internal, &["kotlin/ranges/ClosedRange"])
 }
 
-pub(super) fn is_closed_floating_range(internal: TypeName) -> bool {
-    is_identity(internal, &["kotlin/ranges/ClosedFloatingPointRange"])
-}
-
 pub(super) fn integral_range_element(internal: TypeName) -> Option<IntegralRangeElement> {
     Some(
         if is_identity(
@@ -337,15 +333,29 @@ pub(super) fn collection_shape(
     })
 }
 
-/// The runtime marker a type check against one of Kotlin's read-only mapped collection interfaces
-/// tests: every runtime collection and every class implementing the interface wears it.
+/// The runtime marker a type check against one of Kotlin's mapped collection interfaces tests:
+/// every runtime collection and every class implementing the interface wears it. A mutable
+/// interface has a marker of its own, which the runtime's growable collections wear and its
+/// read-only ones do not, as Kotlin/Native's `listOf` answer is no `MutableList`.
+///
+/// Where the program asks for the JVM's behaviour
+/// ([`krusty::kotlin_version::Quirk::ReadOnlyCollectionIsNoMutableCollection`] off), a mutable
+/// interface is tested by its read-only interface's marker, which every runtime collection wears,
+/// as the JVM's lists are `java.util.List`s.
 pub(super) fn collection_check_descriptor(
     classifiers: &dyn BackendClassifierSource,
     internal: TypeName,
+    read_only_is_no_mutable: bool,
 ) -> Option<&'static str> {
     match classifiers.classifier(internal)?.role? {
-        ClassifierRole::MappedCollection(collection) if !collection.mutable => {
+        ClassifierRole::MappedCollection(collection) if read_only_is_no_mutable => {
             exact_collection_descriptor(collection)
+        }
+        ClassifierRole::MappedCollection(collection) => {
+            exact_collection_descriptor(MappedCollection {
+                mutable: false,
+                ..collection
+            })
         }
         _ => None,
     }
@@ -492,6 +502,27 @@ pub(super) fn class_runtime_interface_descriptors(
     descriptors
 }
 
+/// Whether the runtime represents `internal` itself, as a function type or one of Kotlin's mapped
+/// collection interfaces, so no nominal descriptor may stand for it: its markers and its tables
+/// are the runtime's own, and a library class or interface identified by its declaration alone
+/// is every other classifier.
+pub(super) fn has_runtime_representation(
+    classifiers: &dyn BackendClassifierSource,
+    internal: TypeName,
+) -> bool {
+    let role = classifiers.classifier(internal).and_then(|fact| fact.role);
+    // Every published role is one of these representations. A role added later is a new
+    // representation, and this match makes the decision for it explicit.
+    match role {
+        Some(
+            ClassifierRole::MappedCollection(_)
+            | ClassifierRole::FunctionOfArity(_)
+            | ClassifierRole::SuspendFunctionOfArity(_),
+        ) => true,
+        None => false,
+    }
+}
+
 /// The physical FunctionN marker for a published function classifier. A suspend function's
 /// physical carrier is Function(source arity + 1); semantic membership uses the separate marker
 /// selected by `function_check_descriptor` at the `is`/`as?` boundary.
@@ -635,7 +666,13 @@ impl<'a> FileLowering<'a> {
     }
 
     pub(super) fn collection_check_descriptor(&self, internal: TypeName) -> Option<&'static str> {
-        collection_check_descriptor(self.classifiers, internal)
+        collection_check_descriptor(
+            self.classifiers,
+            internal,
+            self.ir
+                .reference
+                .has(krusty::kotlin_version::Quirk::ReadOnlyCollectionIsNoMutableCollection),
+        )
     }
 
     pub(super) fn function_type_descriptor(&self, internal: TypeName) -> Option<&'static str> {

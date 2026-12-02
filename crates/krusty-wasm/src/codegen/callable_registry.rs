@@ -334,10 +334,24 @@ impl CallableRegistry {
                     sam: Some(target), ..
                 } => {
                     for frame in &target.default_methods {
-                        if let Some(krusty::ir::IrSamMethod::Module(callable)) = frame.method {
-                            targets
-                                .module
-                                .insert(callable, self.module_index(callable, wasm));
+                        match frame.method {
+                            Some(krusty::ir::IrSamMethod::Module(callable)) => {
+                                targets
+                                    .module
+                                    .insert(callable, self.module_index(callable, wasm));
+                            }
+                            // A dependency interface's default runs through the body its module
+                            // published.
+                            Some(krusty::ir::IrSamMethod::External(declaration)) => {
+                                if let Some(&index) = callables
+                                    .sam_declaration(declaration)
+                                    .and_then(|fact| fact.dependency_callable.as_ref())
+                                    .and_then(|identity| self.dependencies.get(identity))
+                                {
+                                    targets.external.insert(declaration, index);
+                                }
+                            }
+                            _ => {}
                         }
                     }
                     continue;
@@ -982,6 +996,7 @@ mod tests {
             klib_body_vararg_index: None,
             klib_body_parameter_defaults: None,
             declares_parameter_defaults: false,
+            default_parameters: Default::default(),
             composable_parameters: Default::default(),
             annotations: Box::new([]),
             signature_polymorphic: false,

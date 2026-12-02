@@ -28,15 +28,17 @@ pub(super) fn supported(ir: &IrFile, id: ClassId) -> bool {
         return false;
     };
     // Preserve the established inner-instance path. Adding a Capture role or payload requires
-    // the complete prefix proof below even when the class is also an inner class.
+    // the complete prefix proof below even when the class is also an inner class. A bare
+    // enclosing `this` forwarded to the superclass is that dispatch receiver, not a captured
+    // local.
     if class.is_inner_class
         && prefix.iter().all(|argument| {
             !matches!(
                 argument.provenance,
                 IrCtorParameterProvenance::Capture
                     | IrCtorParameterProvenance::InterfaceDelegate { .. }
-            ) && argument.capture.is_none()
-                && argument.capture_identity.is_none()
+            ) && argument.capture_identity.is_none()
+                && (argument.capture.is_none() || enclosing_dispatch_forward(ir, id, argument))
         })
     {
         return true;
@@ -48,11 +50,11 @@ pub(super) fn supported(ir: &IrFile, id: ClassId) -> bool {
             IrCtorParameterProvenance::Value => {
                 forwarded += 1;
                 argument.anonymous_super_forward == Some(forwarded)
-                    && argument.capture.is_none()
                     && argument.capture_identity.is_none()
                     && !ir.class_capture_identities.contains_key(&(id, parameter))
                     && !argument.is_field
                     && argument.field_index.is_none()
+                    && (argument.capture.is_none() || enclosing_dispatch_forward(ir, id, argument))
             }
             IrCtorParameterProvenance::InterfaceDelegate { interface, field } => {
                 delegate_parameter(ir, id, parameter, argument, interface, field)
@@ -83,6 +85,30 @@ pub(super) fn supported(ir: &IrFile, id: ClassId) -> bool {
     })
 }
 
+/// A superclass operand that is the enclosing dispatch receiver, passed straight through.
+///
+/// Common lowering does not store it. The classifier is some other class in this file, so the
+/// anonymous class is not capturing itself. A captured local has no enclosing-receiver role.
+/// The parameter's source name is the ABI spelling, not this fact.
+fn enclosing_dispatch_forward(ir: &IrFile, id: ClassId, argument: &IrCtorArg) -> bool {
+    let Some(classifier) = unowned_enclosing_classifier(argument) else {
+        return false;
+    };
+    let Some(capture) = argument.capture.as_ref() else {
+        return false;
+    };
+    argument.provenance == IrCtorParameterProvenance::Value
+        && argument.anonymous_super_forward.is_some()
+        && !argument.is_field
+        && argument.field_index.is_none()
+        && !capture.inlined
+        && capture.crossinline_parameter.is_none()
+        && matches!(argument.ty.kind(), TyKind::Obj(_, _))
+        && ir
+            .class_id_by_name(classifier)
+            .is_some_and(|owner| owner != id)
+}
+
 // A captured receiver is an ordinary reference only after its selected role and closure identity
 // survived checking together. An enclosing instance proves its declaration. A context parameter
 // proves the type list and index of its rung. A receiver lambda proves that same closure identity
@@ -90,11 +116,9 @@ pub(super) fn supported(ir: &IrFile, id: ClassId) -> bool {
 // A field ordinal alone proves none of them.
 fn captured_receiver(ir: &IrFile, argument: &IrCtorArg, receiver: &IrCapturedReceiver) -> bool {
     match receiver {
-        IrCapturedReceiver::Enclosing {
-            classifier,
-            owner: None,
-        } => library_instance_receiver(ir, argument, *classifier),
-        IrCapturedReceiver::Enclosing { .. } => enclosing_receiver(ir, argument, receiver),
+        IrCapturedReceiver::Enclosing { .. } => {
+            library_instance_receiver(ir, argument) || enclosing_receiver(ir, argument, receiver)
+        }
         IrCapturedReceiver::Context { types, index, .. } => {
             context_parameter(argument, types, *index)
         }
@@ -135,13 +159,31 @@ fn callable_receiver(argument: &IrCtorArg) -> bool {
     ) && matches!(argument.ty.kind(), TyKind::Obj(_, _) | TyKind::Fun(_))
 }
 
+// The classifier of an enclosing receiver that has no checked declaration and no capture
+// identity. A library body captures that instance, and a superclass operand forwards it.
+// `source_name` is the ABI spelling of the parameter and is not this fact.
+fn unowned_enclosing_classifier(argument: &IrCtorArg) -> Option<TypeName> {
+    if argument.capture_identity.is_some() {
+        return None;
+    }
+    match argument.capture.as_ref()?.receiver.as_ref()? {
+        IrCapturedReceiver::Enclosing {
+            classifier,
+            owner: None,
+        } => Some(*classifier),
+        _ => None,
+    }
+}
+
 // A class a support unit lowers from a library body captures the instance its declaring function
 // received (`this` of a local class in the body) with no checked declaration or closure identity,
 // as `callable_receiver` accepts for an extension receiver. The captured value is the object of
 // the class the body's own lowering named.
-fn library_instance_receiver(ir: &IrFile, argument: &IrCtorArg, classifier: TypeName) -> bool {
-    argument.capture_identity.is_none()
-        && matches!(argument.ty.kind(), TyKind::Obj(name, _) if name == classifier)
+fn library_instance_receiver(ir: &IrFile, argument: &IrCtorArg) -> bool {
+    let Some(classifier) = unowned_enclosing_classifier(argument) else {
+        return false;
+    };
+    matches!(argument.ty.kind(), TyKind::Obj(name, _) if name == classifier)
         && ir.class_id_by_name(classifier).is_some()
 }
 

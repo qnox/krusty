@@ -1253,6 +1253,54 @@ mod tests {
         assert!(ci.method("<init>", "()V").is_some());
     }
 
+    /// A Java constructor parameter written as a same-package Kotlin classifier is that classifier.
+    /// Leaving it unresolved makes a Kotlin call report a type mismatch against the written name.
+    #[test]
+    fn a_same_package_kotlin_classifier_is_the_java_parameter_type() {
+        let mut diagnostics = crate::diag::DiagSink::new();
+        let module = crate::fir::stream_file_stub_inventory(
+            &[crate::frontend::SourceInput::kotlin(
+                "package p\ninterface Item\n",
+            )],
+            &crate::features::LangFeatures::new(),
+            &mut diagnostics,
+            |_, _, _| {},
+        );
+        assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
+        let classifiers = module
+            .source_classifiers()
+            .into_iter()
+            .collect::<HashMap<_, _>>();
+        let classpath = crate::jvm::classpath::Classpath::empty();
+        let world = SourceModuleHeaderWorld {
+            source_classifiers: &classifiers,
+            classpath: &classpath,
+        };
+        let java = [(
+            "Box.java".to_string(),
+            "package p;\nimport missing.Absent;\nimport org.jetbrains.annotations.NotNull;\n\
+             public class Box {\n  public Box(@NotNull Item item) {}\n  \
+             public Item item() { return null; }\n  public Absent gone() { return null; }\n}\n"
+                .to_string(),
+        )];
+        let out = stub_classes(&java, StubMode::Lenient, &world).expect("stubs");
+        let bytes = &out
+            .iter()
+            .find(|(name, _)| name == "p/Box")
+            .expect("Box stub")
+            .1;
+        let ci = parse_class(bytes).expect("parse Box");
+        assert!(
+            ci.method("<init>", "(Lp/Item;)V").is_some(),
+            "constructor parameter must be p.Item, methods: {:?}",
+            ci.methods
+                .iter()
+                .map(|method| format!("{}{}", method.name, method.descriptor))
+                .collect::<Vec<_>>()
+        );
+        assert!(ci.method("item", "()Lp/Item;").is_some());
+    }
+
     #[test]
     fn annotation_element_defaults_survive_source_header_stubs() {
         let out = stubs(

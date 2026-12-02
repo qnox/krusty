@@ -23,6 +23,17 @@ pub(super) fn parse_field_gsig(
     erased_descriptor: &str,
     class_bounds: &crate::fx_hash::HashMap<String, Ty>,
 ) -> Option<(Ty, bool)> {
+    parse_declared_field_gsig(signature, erased_descriptor, class_bounds)
+        .map(|(ty, has_free)| (canonicalize_jvm_collections(ty), has_free))
+}
+
+/// A field's `Signature` exactly as declared: boxed wrapper arguments stay `java.lang.Integer`,
+/// so Java's type-use flexibility can still mark them (`Int!`) before they become Kotlin types.
+pub(super) fn parse_declared_field_gsig(
+    signature: &str,
+    erased_descriptor: &str,
+    class_bounds: &crate::fx_hash::HashMap<String, Ty>,
+) -> Option<(Ty, bool)> {
     parse_field_gsig_with(
         signature,
         erased_descriptor,
@@ -50,7 +61,7 @@ pub(super) fn parse_field_gsig_with(
     {
         return None;
     }
-    Some((canonicalize_jvm_collections(parsed.ty), parsed.has_free))
+    Some((parsed.ty, parsed.has_free))
 }
 
 /// Compute the descriptor erasure of an outermost declaring-class type variable (or an array of it).
@@ -671,7 +682,7 @@ mod class_formal_bound_tests {
         let complete = header.parameters;
         assert!(
             classpath
-                .cached_library_type_name(libraries.api_version, outer)
+                .cached_library_type_name(libraries.class_view(), outer)
                 .is_none(),
             "captured layout must not construct the enclosing classifier/member record"
         );

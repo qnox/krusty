@@ -134,3 +134,26 @@ fn a_file_that_overrides_a_throwable_accessor_declines_the_read() {
          }\n";
     expect_native_decline(source, "OverriddenThrowableMessage", "overrides one");
 }
+
+/// `super.message` and `super.cause` read the base's own fields: the runtime's `Throwable` owns
+/// the storage, so the nonvirtual call is the read of that storage.
+#[test]
+fn a_subclass_reads_the_message_and_cause_of_its_throwable_base_through_super() {
+    every_backend_agrees_with_kotlinc(
+        "SuperThrowableMessageAndCause",
+        include_str!("box_regressions/throwableSuperMessageAndCause.kt"),
+    );
+}
+
+/// An override of `message` or `cause` reaches the base's field through `super`; the program's own
+/// class is read through its own getters, so the file's override is never mistaken for the base's.
+///
+/// PLATFORM-SPECIFIC: the program lives here and not in `tests/box_regressions/` because Wasm
+/// declines a class overriding a runtime exception's property, a capability of its own.
+#[test]
+fn an_overriding_accessor_delegates_to_the_base_field_through_super() {
+    every_backend_agrees_with_kotlinc(
+        "OverridingThrowableAccessors",
+        include_str!("native_throwable_cause/overridingAccessorsSuper.kt"),
+    );
+}

@@ -297,10 +297,8 @@ extern const KType kt_type_comparable;
 extern const KType kt_type_char_sequence;
 /* `kotlin.text.Appendable`, which a `StringBuilder` points at. */
 extern const KType kt_type_appendable;
-/* `kotlin.ranges.ClosedRange`, which each of the runtime's ranges points at, and
-   `ClosedFloatingPointRange`, which the floating-point ones point at too. */
+/* `kotlin.ranges.ClosedRange`, which each of the runtime's ranges points at. */
 extern const KType kt_type_closed_range;
-extern const KType kt_type_closed_floating_point_range;
 /* The four unsigned integers. Each is a value class over a signed primitive and is carried as the
    machine integer it wraps, so a descriptor of its own is the only thing keeping a BOXED one from
    being an `Int`: `1u as? Int` must fail, and printing one must not print the signed number sharing
@@ -344,16 +342,16 @@ void kt_array_copy_range(KRef source, kt_int from, KRef destination, kt_int to, 
 /* Kotlin/Native's `arrayFill`: write `value` to `from until to` of `array`. A range outside the
    array raises `IndexOutOfBoundsException`, and a start past the end `IllegalArgumentException`,
    before anything is written.
-   One function per array kind; `kt_array_fill_range` is the reference array's. */
-void kt_array_fill_range(KRef array, kt_int from, kt_int to, KRef value);
-void kt_boolean_array_fill_range(KRef array, kt_int from, kt_int to, kt_boolean value);
-void kt_byte_array_fill_range(KRef array, kt_int from, kt_int to, kt_byte value);
-void kt_char_array_fill_range(KRef array, kt_int from, kt_int to, kt_char value);
-void kt_short_array_fill_range(KRef array, kt_int from, kt_int to, kt_short value);
-void kt_int_array_fill_range(KRef array, kt_int from, kt_int to, kt_int value);
-void kt_long_array_fill_range(KRef array, kt_int from, kt_int to, kt_long value);
-void kt_float_array_fill_range(KRef array, kt_int from, kt_int to, kt_float value);
-void kt_double_array_fill_range(KRef array, kt_int from, kt_int to, kt_double value);
+   One function per array kind; `Kotlin_Array_fillImpl` is the reference array's. */
+void Kotlin_Array_fillImpl(KRef array, kt_int from, kt_int to, KRef value);
+void Kotlin_BooleanArray_fillImpl(KRef array, kt_int from, kt_int to, kt_boolean value);
+void Kotlin_ByteArray_fillImpl(KRef array, kt_int from, kt_int to, kt_byte value);
+void Kotlin_CharArray_fillImpl(KRef array, kt_int from, kt_int to, kt_char value);
+void Kotlin_ShortArray_fillImpl(KRef array, kt_int from, kt_int to, kt_short value);
+void Kotlin_IntArray_fillImpl(KRef array, kt_int from, kt_int to, kt_int value);
+void Kotlin_LongArray_fillImpl(KRef array, kt_int from, kt_int to, kt_long value);
+void Kotlin_FloatArray_fillImpl(KRef array, kt_int from, kt_int to, kt_float value);
+void Kotlin_DoubleArray_fillImpl(KRef array, kt_int from, kt_int to, kt_double value);
 
 /* An index outside `0 until size`: raises Kotlin's `IndexOutOfBoundsException`, with the JVM's
    wording, and returns; the caller returns too. */
@@ -790,23 +788,6 @@ kt_long kt_range_last(KRef range);
 kt_long kt_range_step_value(KRef range);
 kt_boolean kt_range_is_empty(KRef range);
 
-/* ---- floating-point ranges -------------------------------------------------------------------
-
-   `0.0..2.0`. Not a progression: it has no step and no walk, because there is no next
-   floating-point number for Kotlin to name — it is a pair of bounds and the question `value in it`.
-   A `Float` range is stored at `double`, which is exact and order-preserving, so both widths share
-   one shape and the descriptor remembers which. NaN needs no case of its own: `contains` is
-   `value >= start && value <= end` and `isEmpty` is `!(start <= end)`, which is Kotlin's own
-   `lessThanOrEquals` on these types. */
-extern const KType kt_type_double_range;
-extern const KType kt_type_float_range;
-
-KRef kt_double_range(kt_double start, kt_double end);
-KRef kt_float_range(kt_float start, kt_float end);
-kt_boolean kt_floating_range_contains(KRef range, kt_double value);
-kt_boolean kt_floating_range_is_empty(KRef range);
-kt_double kt_floating_range_start(KRef range);
-kt_double kt_floating_range_end(KRef range);
 
 /* `for (x in range)` over a range the program materialized. The iterator is its own object because
    the loop reads it twice per step; a range iterated straight from a literal never becomes one,
@@ -1050,6 +1031,11 @@ KRef kt_string_builder_append_new_line(KRef self);
    boxed. When a bound is refused, or the value's own `length` or `get` throws, the exception is
    pending and the builder holds what it held. */
 KRef kt_string_builder_append_range(KRef self, KRef value, KRef start_index, KRef end_index);
+
+/* `sb.insert(index, value)`: the value's text placed at the UTF-16 unit `index`, answering the
+   receiver; an index outside `0..length` raises with the builder unchanged. */
+KRef kt_string_builder_insert(KRef self, kt_int index, KRef value);
+KRef kt_string_builder_insert_chars(KRef self, kt_int index, KRef chars);
 
 /* `sb.setLength(n)`, by UTF-16 unit as Kotlin counts: shorter truncates, longer pads with NUL. */
 void kt_string_builder_set_length(KRef self, kt_int length);

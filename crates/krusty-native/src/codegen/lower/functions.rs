@@ -575,6 +575,17 @@ impl<'a> FileLowering<'a> {
                         any(),
                     )?;
                     let mut vtable = self.any_vtable()?;
+                    // A property reference used as a function prints the property it reads, as
+                    // kotlinc-native's does.
+                    if let Some(property) = self.property_function_reference_name(index as u32) {
+                        let to_string = self.declare_local_function(
+                            &format!("{base}_to_string"),
+                            &[any()],
+                            any(),
+                        )?;
+                        vtable[2] = to_string;
+                        self.define_reference_to_string(to_string, &base, &property)?;
+                    }
                     // A callable reference answers `equals`/`hashCode` by WHAT IT REFERS TO, not
                     // by identity — `Foo::bar == Foo::bar` though the two are different objects.
                     // The pair goes in the object's own table so that a comparison reaching it
