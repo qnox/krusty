@@ -4661,16 +4661,14 @@ pub(crate) fn finalized_streamed_signature_index(
         index.publish_interface_delegations(declaration, delegations);
     }
     emit_publication_diagnostics!();
+    // A contract kotlinc rejects is not published. Its failure must not skip the spelling
+    // sidecars of every other declaration: a typealias use would then be rechecked as the
+    // expanded class.
     let resolved_contracts = match resolved_contracts {
         Ok(contracts) => contracts,
         Err(mut declarations) => {
             failed.append(&mut declarations);
-            failed.sort_by_key(|declaration| declaration.raw());
-            failed.dedup();
-            return StreamedSignatureIndex {
-                index,
-                failures: failed,
-            };
+            Vec::new()
         }
     };
     for (declaration, contract) in resolved_contracts {
