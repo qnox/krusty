@@ -1,5 +1,6 @@
 use super::test_support::{
-    checked_function_body, checked_function_body_with_platform, jvm_semantics, root_expression,
+    checked_function_body, checked_function_body_with_platform, jvm_semantics,
+    jvm_stdlib_semantics, root_expression,
 };
 use super::*;
 use crate::fir::{FirBody, FirConstant};
@@ -343,6 +344,101 @@ fn source_equality_mode_follows_the_static_operand_types() {
                 } if *found == mode
             ),
             "{source} selected {kind:?}, expected {mode:?}"
+        );
+    }
+}
+
+fn value_read_type(body: &FirBody, mut expression: FirExprId) -> Ty {
+    loop {
+        match kind(body, expression) {
+            FirExprKind::ImplicitConversion { value, .. } => expression = *value,
+            FirExprKind::ValueRead(_) => return ty(body, expression),
+            other => panic!("expected a parameter read, found {other:?}"),
+        }
+    }
+}
+
+/// `Comparator { a, b -> b - a }` checks both parameters as the platform `Int` the applied Java
+/// method selected. The subtraction consumes that same type as a scalar: the argument is narrowed
+/// from the platform box, and the receiver is smart-cast to the scalar.
+#[test]
+fn a_comparator_lambda_subtracts_its_enhanced_parameters_as_ints() {
+    let (body, _) = checked_function_body_with_platform(
+        "// WITH_STDLIB\n\
+         fun test(list: kotlin.collections.MutableList<Int>) {\n\
+             list.sortWith(Comparator { a, b -> b - a })\n\
+         }\n",
+        "test",
+        jvm_stdlib_semantics(),
+    );
+    let lambda = (0..body.expression_count())
+        .find_map(|raw| {
+            let expression = body.expr(FirExprId::from_raw(raw as u32))?;
+            let FirExprKind::Lambda { body: lambda, .. } = &expression.kind else {
+                return None;
+            };
+            lambda.parameters().len().eq(&2).then_some(lambda.as_ref())
+        })
+        .expect("the comparator lambda");
+    for parameter in lambda.parameters() {
+        let parameter_ty = parameter.ty.get();
+        assert!(
+            parameter_ty.is_platform_nullable()
+                && parameter_ty.platform_lower_bound() == Ty::Int
+                && !parameter_ty.platform_lower_bound().is_ty_param(),
+            "parameter {parameter_ty:?}"
+        );
+    }
+    let (lhs, rhs) = {
+        let operands = (0..lambda.expression_count())
+            .filter_map(|raw| lambda.expr(FirExprId::from_raw(raw as u32)))
+            .filter_map(|expression| match expression.kind {
+                FirExprKind::Binary {
+                    operation: FirBinaryOperation::Subtract,
+                    lhs,
+                    rhs,
+                    ..
+                } => Some((lhs, rhs)),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        let [operands] = operands.as_slice() else {
+            panic!("expected one subtraction, found {operands:?}")
+        };
+        *operands
+    };
+    assert_eq!(ty(lambda, lhs), Ty::Int);
+    assert_eq!(ty(lambda, rhs), Ty::Int);
+    assert!(
+        matches!(
+            kind(lambda, lhs),
+            FirExprKind::ImplicitConversion {
+                conversion: FirConversion { kind: FirConversionKind::SmartCast { to }, .. },
+                ..
+            } if to.get() == Ty::Int
+        ),
+        "receiver {:?}",
+        kind(lambda, lhs)
+    );
+    assert!(
+        matches!(
+            kind(lambda, rhs),
+            FirExprKind::ImplicitConversion {
+                conversion: FirConversion {
+                    kind: FirConversionKind::PlatformNarrowing { to, .. },
+                    ..
+                },
+                ..
+            } if to.get() == Ty::Int
+        ),
+        "argument {:?}",
+        kind(lambda, rhs)
+    );
+    for operand in [lhs, rhs] {
+        let source = value_read_type(lambda, operand);
+        assert!(
+            source.is_platform_nullable() && source.platform_lower_bound() == Ty::Int,
+            "operand read {source:?}"
         );
     }
 }
