@@ -73,6 +73,17 @@ pub fn run_live(
             command
         }
     };
+    // The launcher reads `JAVA_OPTS`: a test-only feature in the arguments is admitted by the same
+    // JVM property the JVM reference server runs under.
+    let properties = krusty::conformance::reference_jvm_properties(args.iter().map(String::as_str));
+    if !properties.is_empty() {
+        let mut options = std::env::var("JAVA_OPTS").unwrap_or_default();
+        for property in &properties {
+            options.push(' ');
+            options.push_str(property);
+        }
+        command.env("JAVA_OPTS", options.trim_start());
+    }
     let output = command
         .args(args)
         .args(paths)
