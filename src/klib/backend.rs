@@ -983,24 +983,26 @@ fn record_class_function_exports(
                     )
                 })?)
             };
+            declarations.record(function, signature.clone(), receiver);
             // The current prepared writer can serialize a non-generic dispatch classifier exactly.
             // A generic owner also needs its class parameters remapped into the synthetic prepared
             // root; do not publish a raw receiver that would erase that declaration contract.
-            if source.type_params.is_empty() && source.captured_type_params.is_empty() {
-                declarations.record(function, signature.clone(), receiver);
-                if declaration.is_inline && !declaration.is_static {
-                    let dispatch = crate::types::Ty::obj_name(source.fq_name_id());
-                    if let Some(prepared) = super::prepared_inline::prepared_signature(
-                        ir,
-                        package,
-                        function,
-                        Some(dispatch),
-                        declaration.vararg,
-                    ) {
-                        let prepared = prepared
-                            .map_err(|error| format!("{name}.{}: {error}", declaration.name))?;
-                        declarations.record_prepared(function, prepared);
-                    }
+            if source.type_params.is_empty()
+                && source.captured_type_params.is_empty()
+                && declaration.is_inline
+                && !declaration.is_static
+            {
+                let dispatch = crate::types::Ty::obj_name(source.fq_name_id());
+                if let Some(prepared) = super::prepared_inline::prepared_signature(
+                    ir,
+                    package,
+                    function,
+                    Some(dispatch),
+                    declaration.vararg,
+                ) {
+                    let prepared = prepared
+                        .map_err(|error| format!("{name}.{}: {error}", declaration.name))?;
+                    declarations.record_prepared(function, prepared);
                 }
             }
             if !declaration.is_static {

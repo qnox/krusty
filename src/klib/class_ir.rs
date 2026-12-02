@@ -14,10 +14,11 @@ use super::body_tree::{
 };
 use super::inline_ir::{
     prepared_function, BodyFacts, Component, DeclarationSignatures, FileWriter, PreparedFunction,
+    PreparedTypeParameter,
 };
 use super::ir_tables::{
     lattice, symbol, ANONYMOUS_INITIALIZER_SYMBOL, CLASS_SYMBOL, CONSTRUCTOR_SYMBOL,
-    RECEIVER_PARAMETER_SYMBOL, VALUE_PARAMETER_SYMBOL,
+    RECEIVER_PARAMETER_SYMBOL, TYPE_PARAMETER_SYMBOL, VALUE_PARAMETER_SYMBOL,
 };
 use super::property_ir::{
     default_property, write_property, ClassInitializerScope, DefaultAccessors, FieldInitializer,
@@ -28,7 +29,7 @@ use crate::ir::{CtorDelegateTarget, IrClass, IrExpr, IrFile, IrLocalPropertyLayo
 use crate::libraries::KlibDeclarationSignature;
 use crate::metadata::id_signature::{KlibAccessorIdSignature, KlibPublicIdSignature};
 use crate::metadata::protobuf::Pb;
-use crate::types::{Ty, Visibility};
+use crate::types::{Ty, TyKind, Visibility};
 
 /// Kotlin IR's flag for a primary constructor, beside the function flags a constructor takes.
 const PRIMARY_CONSTRUCTOR: u64 = 1 << 15;
@@ -39,6 +40,8 @@ pub(super) struct PreparedClass {
     name: String,
     flags: u64,
     self_type: Ty,
+    /// The type parameters the class declares.
+    type_parameters: Vec<PreparedTypeParameter>,
     supertypes: Vec<Ty>,
     members: Vec<PreparedMember>,
 }
@@ -89,8 +92,22 @@ fn prepared_class(
     }
     let class_id = ir.class_id_by_name(class.fq_name)?;
     let signature = facts.exports.classifier(class_id)?.signature.clone();
-    let self_type = Ty::obj_name(class.fq_name);
     let record = ir.class_declarations.get(&class.fq_name_id())?.as_ref()?;
+    let class_parameters = record.declared_type_parameters();
+    if class_parameters.len() != class.type_params.len() {
+        return None;
+    }
+    let self_type = if class_parameters.is_empty() {
+        Ty::obj_name(class.fq_name)
+    } else {
+        Ty::obj_args_name(
+            class.fq_name,
+            &class_parameters
+                .iter()
+                .map(crate::ir::IrTypeParameter::ty)
+                .collect::<Vec<_>>(),
+        )
+    };
 
     // The primary constructor and the properties its parameters declare come first, then the
     // body's members in source order.
@@ -102,7 +119,7 @@ fn prepared_class(
         .collect::<Option<Vec<_>>>()?;
     if !primary_parameters
         .iter()
-        .all(|(_, ty)| supported_type(*ty, &[]))
+        .all(|(_, ty)| supported_type(*ty, class_parameters))
     {
         return None;
     }
@@ -111,7 +128,7 @@ fn prepared_class(
     let slots = std::iter::once(self_type)
         .chain(primary_parameters.iter().map(|(_, ty)| *ty))
         .collect::<Vec<_>>();
-    let scope = body_scope(ir, declarations, facts, &slots);
+    let scope = body_scope(ir, declarations, facts, &slots, class_parameters);
     if class.is_interface {
         if !primary_parameters.is_empty() || !class.secondary_ctors.is_empty() {
             return None;
@@ -133,7 +150,13 @@ fn prepared_class(
             flags: (record.primary_constructor_flags() & VISIBILITY_BITS) | PRIMARY_CONSTRUCTOR,
             parameters: primary_parameters.clone(),
             primary: true,
-            body: constructor_body(&scope, super_target, &class.super_args, Some(class.fq_name))?,
+            body: constructor_body(
+                &scope,
+                super_target,
+                superclass_arguments(class, class_parameters)?,
+                &class.super_args,
+                Some(class.fq_name),
+            )?,
         }));
     }
     let mut body_members = Vec::new();
@@ -165,14 +188,16 @@ fn prepared_class(
         }
         let parameters = constructor.named_params.clone();
         if parameters.len() != constructor.params.len()
-            || !parameters.iter().all(|(_, ty)| supported_type(*ty, &[]))
+            || !parameters
+                .iter()
+                .all(|(_, ty)| supported_type(*ty, class_parameters))
         {
             return None;
         }
         let slots = std::iter::once(self_type)
             .chain(parameters.iter().map(|(_, ty)| *ty))
             .collect::<Vec<_>>();
-        let scope = body_scope(ir, declarations, facts, &slots);
+        let scope = body_scope(ir, declarations, facts, &slots, class_parameters);
         let target = match &constructor.delegate {
             CtorDelegateTarget::This {
                 target,
@@ -201,7 +226,19 @@ fn prepared_class(
             flags,
             parameters,
             primary: false,
-            body: constructor_body(&scope, target, &constructor.delegate_args, initialized)?,
+            body: constructor_body(
+                &scope,
+                target,
+                match constructor.delegate {
+                    CtorDelegateTarget::This { .. } => class_parameters
+                        .iter()
+                        .map(crate::ir::IrTypeParameter::ty)
+                        .collect(),
+                    _ => superclass_arguments(class, class_parameters)?,
+                },
+                &constructor.delegate_args,
+                initialized,
+            )?,
         };
         body_members.push((
             Some(constructor.source_order),
@@ -217,6 +254,7 @@ fn prepared_class(
             facts,
             function,
             ir.inline_fns.contains(&function),
+            class_parameters,
         )?;
         body_members.push((
             Some(*ir.fn_source_order.get(&function)?),
@@ -233,6 +271,10 @@ fn prepared_class(
         name: class_name(class)?,
         flags: crate::metadata::declaration_flags::class_flags(ir, class),
         self_type,
+        type_parameters: class_parameters
+            .iter()
+            .map(PreparedTypeParameter::of)
+            .collect(),
         supertypes: supertypes(ir, class),
         members,
     })
@@ -245,6 +287,7 @@ fn body_scope<'a>(
     declarations: &'a DeclarationSignatures,
     facts: &BodyFacts<'a>,
     parameters: &'a [Ty],
+    type_parameters: &'a [crate::ir::IrTypeParameter],
 ) -> BodyScope<'a> {
     BodyScope {
         ir,
@@ -253,7 +296,7 @@ fn body_scope<'a>(
         builtins: facts.builtins,
         exports: facts.exports,
         parameters,
-        type_parameters: &[],
+        type_parameters,
     }
 }
 
@@ -277,7 +320,6 @@ fn ordinary_class(class: &IrClass) -> bool {
             || class.is_anonymous_object
             || class.is_script
             || class.is_sealed)
-        && class.type_params.is_empty()
         && class.captured_type_params.is_empty()
         && class.companion_class.is_none()
         && class.published_nested_classifiers.is_empty()
@@ -298,7 +340,6 @@ fn ordinary_class(class: &IrClass) -> bool {
                 && !argument.has_default
                 && !argument.is_vararg
                 && argument.capture.is_none()
-                && argument.type_param.is_none()
         })
         && class.fields.len() == class.properties.len()
 }
@@ -368,8 +409,38 @@ fn class_name(class: &IrClass) -> Option<String> {
 
 /// The supertypes Kotlin records, in source order: the interfaces the class names with its
 /// superclass where the source wrote it, or `kotlin.Any` when it names none.
+/// The direct supertype `name` of `class` as the class applies it: `Crate<String>` for a class
+/// extending `Crate<String>`.
+fn applied_supertype(class: &IrClass, name: crate::types::TypeName) -> Ty {
+    class
+        .supertypes
+        .iter()
+        .copied()
+        .find(|supertype| matches!(supertype.kind(), TyKind::Obj(applied, _) if applied == name))
+        .unwrap_or_else(|| Ty::obj_name(name))
+}
+
+/// The class type arguments the superclass constructor call of `class` passes, `None` when one
+/// is a type this writer does not write.
+fn superclass_arguments(
+    class: &IrClass,
+    class_parameters: &[crate::ir::IrTypeParameter],
+) -> Option<Vec<Ty>> {
+    let TyKind::Obj(_, arguments) = applied_supertype(class, class.superclass).kind() else {
+        return None;
+    };
+    arguments
+        .iter()
+        .all(|argument| supported_type(*argument, class_parameters))
+        .then(|| arguments.to_vec())
+}
+
 fn supertypes(ir: &IrFile, class: &IrClass) -> Vec<Ty> {
-    let mut supertypes: Vec<Ty> = class.interfaces.iter().map(Ty::obj_name).collect();
+    let mut supertypes: Vec<Ty> = class
+        .interfaces
+        .iter()
+        .map(|interface| applied_supertype(class, interface))
+        .collect();
     if !class.superclass.matches("kotlin/Any") || supertypes.is_empty() {
         let position = ir
             .class_superclass_positions
@@ -377,7 +448,7 @@ fn supertypes(ir: &IrFile, class: &IrClass) -> Vec<Ty> {
             .map_or(0, |position| *position as usize);
         supertypes.insert(
             position.min(supertypes.len()),
-            Ty::obj_name(class.superclass),
+            applied_supertype(class, class.superclass),
         );
     }
     supertypes
@@ -522,7 +593,7 @@ fn prepared_property(
     };
     let getter_signature = accessor(false)?;
     let ty = property.ty;
-    if !supported_type(ty, &[]) {
+    if !supported_type(ty, scope.type_parameters) {
         return None;
     }
     let (overridden_getters, overridden_setters) =
@@ -540,7 +611,7 @@ fn prepared_property(
     Some(default_property(
         DefaultAccessors {
             file_name,
-            owner: Some(Ty::obj_name(class.fq_name)),
+            owner: Some(scope.parameters.first().copied()?),
             name: &property.name,
             ty,
             visibility: property.visibility,
@@ -658,6 +729,20 @@ impl<'w> ClassWriter<'w> {
     pub(super) fn class(mut self, class: &PreparedClass) -> (u32, Vec<u8>) {
         let tables = &mut self.writer.tables;
         let signature = tables.public_signature(&class.signature);
+        let type_parameters = (0..class.type_parameters.len())
+            .map(|index| {
+                let signature = tables.type_parameter_signature(signature, index);
+                symbol(signature, TYPE_PARAMETER_SYMBOL)
+            })
+            .collect::<Vec<_>>();
+        let scope = class
+            .type_parameters
+            .iter()
+            .zip(&type_parameters)
+            .map(|(parameter, symbol)| (parameter.ty, *symbol))
+            .collect::<Vec<_>>();
+        // The members' types name the class's type parameters beside their own.
+        tables.class_parameters = scope.clone();
         let mut base = Pb::new();
         base.field_varint(1, symbol(signature, CLASS_SYMBOL));
         base.field_varint(2, u64::from(tables.string("DEFINED")));
@@ -671,6 +756,10 @@ impl<'w> ClassWriter<'w> {
         encoded.field_message(1, &base);
         encoded.field_varint(2, u64::from(name));
         encoded.field_message(3, &this_receiver);
+        for (parameter, symbol) in class.type_parameters.iter().zip(&type_parameters) {
+            let declaration = self.writer.type_parameter(parameter, *symbol, &scope);
+            encoded.repeated_message(4, &declaration);
+        }
         let mut primary_parameters = Vec::new();
         for member in &class.members {
             let member = match member {
@@ -704,6 +793,7 @@ impl<'w> ClassWriter<'w> {
             .map(|ty| u64::from(self.writer.tables.ty(*ty, &[])))
             .collect::<Vec<_>>();
         encoded.field_packed_varints(6, &supertypes);
+        self.writer.tables.class_parameters.clear();
         let mut declaration = Pb::new();
         declaration.field_message(2, &encoded);
         (signature, declaration.canonical().into_bytes())
