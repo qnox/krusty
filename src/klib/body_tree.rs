@@ -1160,6 +1160,7 @@ impl Translation<'_, '_> {
     ) -> Option<BodyExprId> {
         let ir = self.scope.ir;
         let mut local = false;
+        let mut type_arguments = Vec::new();
         let (target, ty) = match callee {
             Callee::Local(function) => {
                 local = true;
@@ -1190,11 +1191,12 @@ impl Translation<'_, '_> {
                 substitutions,
                 defaults,
                 ..
-            } if substitutions.is_empty() && defaults.is_empty() => {
+            } if defaults.is_empty() => {
                 let fact = self.scope.callables.callable(*target)?;
-                if params.len() != args.len() || generic(fact) {
+                if params.len() != args.len() {
                     return None;
                 }
+                type_arguments = self.external_type_arguments(*target, fact, substitutions)?;
                 (call_target(fact)?, *ret)
             }
             // Another file's function is linked once the module's files are recorded; a vararg
@@ -1294,7 +1296,55 @@ impl Translation<'_, '_> {
             (true, Some(_)) => self.received_on(target, arguments.first().copied())?,
             _ => target,
         };
-        self.push(ty, call(target, arguments, None))
+        self.push(
+            ty,
+            BodyKind::Call {
+                target,
+                type_arguments,
+                arguments,
+                origin: None,
+            },
+        )
+    }
+
+    /// The type arguments a call of the library function `callable` passes, in the order of the
+    /// function's own type parameters. `None` unless the call's substitutions bind exactly those
+    /// parameters, each to a type this writer can name: a call that leaves a parameter unbound, or
+    /// binds one of an enclosing class or a reified parameter, is not written.
+    fn external_type_arguments(
+        &self,
+        callable: crate::fir::ExternalCallableId,
+        fact: &crate::backend::BackendCallableFact,
+        substitutions: &[crate::ir::IrCheckedSubstitution],
+    ) -> Option<Vec<Ty>> {
+        let formals = fact
+            .generic_sig
+            .as_ref()
+            .map_or(0, |signature| signature.formals.len());
+        if substitutions.len() != formals {
+            return None;
+        }
+        let mut arguments = vec![None; formals];
+        for substitution in substitutions {
+            let crate::fir::FirTypeParameterRef::External {
+                callable: owner,
+                ordinal,
+            } = substitution.parameter
+            else {
+                return None;
+            };
+            let slot = arguments.get_mut(ordinal as usize)?;
+            if owner != callable
+                || substitution.reified
+                || !substitution.additional_bounds.is_empty()
+                || slot.is_some()
+                || !self.supported(substitution.value)
+            {
+                return None;
+            }
+            *slot = Some(substitution.value);
+        }
+        arguments.into_iter().collect()
     }
 
     /// The member `target` of this file's classes as `receiver`'s class names it. A member a

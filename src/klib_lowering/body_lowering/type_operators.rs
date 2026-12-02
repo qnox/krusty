@@ -198,7 +198,10 @@ impl BodyLowering<'_> {
                 IrTypeOp::ImplicitCoercion
             }
         } else if actual.is_reference() && self.narrows(actual, target) {
-            if target.is_reference() && !target.is_nullable() {
+            // A type parameter is no classifier to check: an inline expansion keeps the
+            // declaration's parameter here while the call's substitution types the result, which a
+            // coercion reads the value at and a checked cast to the parameter would leave erased.
+            if target.is_reference() && !target.is_nullable() && !target.is_ty_param() {
                 IrTypeOp::Cast
             } else {
                 IrTypeOp::ImplicitCoercion
