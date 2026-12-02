@@ -248,14 +248,6 @@ quirks! {
         kind: Output,
         platforms: [],
     }
-    /// `-jvm-target` accepts `1.8` and `9` through `26`; `27` and `28` are unknown targets. From
-    /// 2.5 kotlinc also accepts `27` and `28`.
-    JvmTargetsEndAt26 {
-        since: None,
-        fixed_in: Some(KotlinVersion::new(2, 5, 0)),
-        kind: Output,
-        platforms: [],
-    }
     /// kotlinc's Parcelize plugin appends the `CREATOR` field to the parcelized class, after its
     /// other declarations: it follows the class's own fields and initializes after the companion
     /// object. From 2.5 it inserts `CREATOR` before every declaration, so it leads the field table
