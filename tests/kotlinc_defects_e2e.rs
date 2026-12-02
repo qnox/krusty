@@ -469,6 +469,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             wasm: None,
         }),
         Quirk::ParcelizeCreatorIsLastDeclaration
+        | Quirk::CompanionFieldLeadsFieldTable
         | Quirk::NotNullOperatorDropsIntersectionApproximation
         | Quirk::TailrecDotlessCallReportedAtOperator
         | Quirk::TailrecUnitObjectReturnFollowsCall

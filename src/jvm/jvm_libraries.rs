@@ -229,16 +229,13 @@ impl JvmLibraries {
                     .collect::<crate::fx_hash::HashMap<_, _>>();
                 ty_subst_keep_unbound(signature, &bindings)
             }
-            TyKind::Fun(signature) => Ty::fun_with_shape(
+            TyKind::Fun(signature) => signature.with_components(
                 signature
                     .params
                     .iter()
                     .map(|param| self.semanticize_jvm_type(*param))
                     .collect(),
                 self.semanticize_jvm_type(signature.ret),
-                signature.context_count,
-                signature.has_receiver,
-                signature.suspend,
             ),
             TyKind::Nullable(inner) => Ty::nullable(self.semanticize_jvm_type(inner)),
             TyKind::PlatformNullable(inner) => {

@@ -1605,13 +1605,7 @@ impl FunctionInfo {
                         .collect::<Vec<_>>();
                     let ret = merge_method_arguments(function.ret, selected_function.ret, formals);
                     if params.as_slice() != function.params || ret != function.ret {
-                        Ty::fun_with_shape(
-                            params,
-                            ret,
-                            function.context_count,
-                            function.has_receiver,
-                            function.suspend,
-                        )
+                        function.with_components(params, ret)
                     } else {
                         declared
                     }

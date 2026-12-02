@@ -118,3 +118,12 @@ fn nullable_value_class_contexts_reach_function_references_as_their_declarations
     );
     expect_same_as_kotlinc_release(source, "ContextualReferenceNullableValueClassContext");
 }
+
+/// A `@JvmStatic` property of a named object has static accessors, so a reference to it with a
+/// bound receiver and context argument calls them as statics, after evaluating the receiver once.
+#[test]
+fn jvm_static_object_property_references_call_static_accessors() {
+    let source =
+        include_str!("box_regressions/contextParameters/contextualJvmStaticObjectProperty.kt");
+    expect_same_as_kotlinc_release(source, "ContextualJvmStaticObjectProperty");
+}
