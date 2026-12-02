@@ -174,8 +174,8 @@ pub(super) struct TrackedParameter {
     pub(super) ty: Ty,
     /// Whether the body reads it, which is when the function compares it to decide on skipping.
     pub(super) used: bool,
-    /// Its default value, a constant the group assigns when the caller omits the argument.
-    pub(super) default: Option<ExprId>,
+    /// Its default value, which the group assigns when the caller omits the argument.
+    pub(super) default: Option<DefaultArgument>,
     /// The values its `invoke` takes before the composer, the receiver counted, when it is a
     /// composable function type.
     pub(super) lambda: Option<u32>,
@@ -342,7 +342,13 @@ pub(super) fn record(
                 .collect::<Vec<_>>();
         if let Some(what) = unsupported_group_annotation(ir, declaration.function)
             .or_else(|| unsupported_declaration(declaration, &stabilities))
-            .or_else(|| unsupported_defaults(ir, declaration.function))
+            .or_else(|| {
+                unsupported_defaults(
+                    ir,
+                    declaration.function,
+                    declaration.params.len() as u32 + u32::from(declaration.receiver.is_some()),
+                )
+            })
             .or_else(|| {
                 (options.source_information
                     && !declaration.params.is_empty()
@@ -642,7 +648,15 @@ refusal: true,
                 name: name.clone(),
                 ty: *ty,
                 used,
-                default: defaults.get(frame).copied().flatten(),
+                default: defaults
+                    .get(frame)
+                    .copied()
+                    .flatten()
+                    .map(|value| DefaultArgument {
+                        value,
+                        kind: default_kind(ir, value, parameter_count)
+                            .expect("a default the pass applies has a kind"),
+                    }),
                 lambda: lambdas[frame],
                 stability: stabilities[frame].unwrap_or(ParameterStability::Undecided),
             })
@@ -2566,9 +2580,35 @@ fn value_calls(
     }
 }
 
-/// A default argument the pass does not apply yet: one that is not a constant, which kotlinc
-/// evaluates in a defaults group of its own.
-fn unsupported_defaults(ir: &IrFile, function: FunId) -> Option<&'static str> {
+/// What a default argument is to kotlinc's `isStatic`, which decides whether the group evaluates it
+/// in a defaults group of its own.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum DefaultKind {
+    /// A constant or an object: the group assigns it before the body.
+    Static,
+    /// A value computed from a parameter: never static, so the defaults group evaluates it.
+    Computed,
+}
+
+/// A parameter's default value and what kotlinc's `isStatic` makes of it.
+#[derive(Clone, Copy)]
+pub(super) struct DefaultArgument {
+    pub(super) value: ExprId,
+    pub(super) kind: DefaultKind,
+}
+
+/// The kind of the default `expression` of a function whose frame has `frame` values, or `None`
+/// when the pass does not yet know kotlinc's answer for it.
+pub(super) fn default_kind(ir: &IrFile, expression: ExprId, frame: u32) -> Option<DefaultKind> {
+    match ir.exprs[expression as usize] {
+        IrExpr::Const(_) | IrExpr::SingletonValue { .. } => Some(DefaultKind::Static),
+        _ => call_values::reads_parameter(ir, expression, frame).then_some(DefaultKind::Computed),
+    }
+}
+
+/// A default argument the pass does not apply yet: one that is neither static nor computed from a
+/// parameter, which kotlinc evaluates in a defaults group of its own when it is not static.
+fn unsupported_defaults(ir: &IrFile, function: FunId, frame: u32) -> Option<&'static str> {
     let defaults = ir.param_defaults(function)?;
     // One `$default` int holds a bit per parameter.
     if defaults.len() > 31 {
@@ -2578,8 +2618,11 @@ fn unsupported_defaults(ir: &IrFile, function: FunId) -> Option<&'static str> {
         || defaults
             .iter()
             .flatten()
-            .any(|&default| !matches!(ir.exprs[default as usize], IrExpr::Const(_))))
-    .then_some("a composable function with a default argument that is not a constant")
+            .any(|&default| default_kind(ir, default, frame).is_none()))
+    .then_some(
+        "a composable function with a default argument that is neither a constant, an object, nor \
+         computed from a parameter",
+    )
 }
 
 /// Which of the `count` values from `first` — a function's parameters, or the values its lambda is

@@ -152,11 +152,13 @@ pub(super) fn argument_state(
 /// Whether `expression` is an operation over a value parameter. `isStatic` asks every operand of
 /// a call, an operator or a conversion to be static, and a parameter never is, so such an
 /// expression is never static whatever the operation.
-fn reads_parameter(ir: &IrFile, expression: ExprId, parameters: u32) -> bool {
+pub(super) fn reads_parameter(ir: &IrFile, expression: ExprId, parameters: u32) -> bool {
     match &ir.exprs[expression as usize] {
         IrExpr::GetValue(index) => *index < parameters,
         IrExpr::Call { .. }
         | IrExpr::MethodCall { .. }
+        | IrExpr::PropertyRead { .. }
+        | IrExpr::Checked(..)
         | IrExpr::PrimitiveBinOp { .. }
         | IrExpr::PrimitiveNeg { .. }
         | IrExpr::Equality { .. }
