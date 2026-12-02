@@ -18,6 +18,7 @@ const COMPOSABLE_LAMBDA: &str = "androidx/compose/runtime/internal/ComposableLam
 pub(super) const COMPOSER: &str = "androidx/compose/runtime/Composer";
 const SCOPE_UPDATE_SCOPE: &str = "androidx/compose/runtime/ScopeUpdateScope";
 const FUNCTION_KEY_META: &str = "androidx/compose/runtime/internal/FunctionKeyMeta";
+const COMPOSABLE_TARGET: &str = "androidx/compose/runtime/ComposableTarget";
 const COMPOSABLE_INFERRED_TARGET: &str = "androidx/compose/runtime/ComposableInferredTarget";
 
 pub(super) fn composer() -> Ty {
@@ -242,6 +243,22 @@ pub(super) fn call(
         dispatch_receiver: receiver,
         args,
     })
+}
+
+/// `@ComposableTarget(applier)`, the concrete applier a function's own calls need.
+pub(super) fn composable_target(applier: &str) -> RetainedAnnotation {
+    RetainedAnnotation {
+        retention: AnnoRetention::Binary,
+        annotation: AppliedAnnotation {
+            written_order: None,
+            internal: type_name(COMPOSABLE_TARGET),
+            values: vec![(
+                "applier".to_string(),
+                AnnoValue::Const(IrConst::String(applier.into())),
+            )],
+        },
+        facts: Default::default(),
+    }
 }
 
 /// `@ComposableInferredTarget(scheme)`, the applier scheme inferred for a function's lambdas.

@@ -1642,6 +1642,67 @@ fn an_inline_library_composable_lambda_calls_a_composable_of_the_same_file() {
     }
 }
 
+/// A library composable kotlinc compiled with a concrete applier (`Host` calls `Node`, which is
+/// `@ComposableTarget("my.Applier")`, so `@ComposableInferredTarget("[my.Applier[my.Applier]]")`).
+/// A function that calls it takes that applier and kotlinc annotates it `@ComposableTarget`, as it
+/// does a caller of that function; a function calling only an open composable carries none.
+/// Pinned with and without `sourceInformation`.
+#[test]
+fn a_composable_calling_a_library_composable_with_an_applier_takes_it() {
+    let compose = reference_plugin_jar("compose-compiler-plugin.jar");
+    let mut classpath =
+        krusty::toolchain::compose_runtime_jars().expect("the Compose runtime is provisioned");
+    classpath.push(common::stdlib_jar());
+    let partial = PluginDiagnostic::PartialSubstitution {
+        plugin_id: krusty::plugins::cli::COMPOSE_PLUGIN_ID.to_string(),
+    }
+    .message();
+    for (name, options) in [
+        ("plain", Vec::new()),
+        (
+            "source-information",
+            vec![
+                "-P".to_string(),
+                "plugin:androidx.compose.compiler.plugins.kotlin:sourceInformation=true"
+                    .to_string(),
+            ],
+        ),
+    ] {
+        let mut switches = vec![format!("-Xplugin={}", compose.display())];
+        switches.extend(options);
+        let producer = Probe::new(
+            &format!("compose-applier-target-{name}-lib"),
+            "package lib\nimport androidx.compose.runtime.Composable\n\
+             import androidx.compose.runtime.ComposableTarget\n\
+             @Composable @ComposableTarget(\"my.Applier\") fun Node() {}\n\
+             @Composable inline fun Host(content: @Composable () -> Unit) {\nNode()\ncontent()\n}\n",
+        );
+        let mut library_classpath = classpath.clone();
+        producer.kotlinc_classes(&library_classpath, &switches);
+        library_classpath.push(producer.dir.join("kotlinc"));
+        let probe = Probe::new(
+            &format!("compose-applier-target-{name}-caller"),
+            "package probe\nimport androidx.compose.runtime.Composable\nimport lib.Host\n\
+             @Composable fun Leaf(x: Int) {}\n\
+             @Composable fun Screen() {\nHost { Leaf(1) }\n}\n\
+             @Composable fun Plain() {\nLeaf(2)\n}\n\
+             @Composable fun Outer() {\nScreen()\n}\n",
+        );
+        let reference = probe.kotlinc_classes(&library_classpath, &switches);
+        let compiled = probe.krusty(&library_classpath, &switches);
+        assert_eq!(compiled.stderr, format!("info: {partial}\n"), "{name}");
+        assert_eq!(compiled.code, Some(0), "{name}");
+        assert_eq!(compiled.classes, reference, "{name}");
+        for class in &reference {
+            assert_eq!(
+                std::fs::read(probe.dir.join("krusty").join(class)).expect("krusty's class"),
+                std::fs::read(probe.dir.join("kotlinc").join(class)).expect("kotlinc's class"),
+                "{name}: {class} differs from kotlinc's"
+            );
+        }
+    }
+}
+
 /// An inline library composable whose omitted parameter defaults to a lambda: kotlinc splices the
 /// default lambda's body where the callee's body would call it, with the other omitted defaults
 /// stored by the body. Pinned with and without `sourceInformation`.
