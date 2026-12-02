@@ -91,6 +91,8 @@ pub struct KlibIntrinsicFacts {
     /// Native's atomic accesses to one element of an array, which body lowering realizes as that
     /// element access.
     atomic_array_elements: HashMap<KlibDependencyCallable, AtomicOperation>,
+    /// The public identity each file-private intrinsic's metadata declaration is published under.
+    file_private: HashMap<KlibDependencyCallable, KlibDependencyCallable>,
 }
 
 impl KlibIntrinsicFacts {
@@ -138,14 +140,20 @@ impl KlibIntrinsicFacts {
     /// Authenticate compiler-owned operations from the exact target-stdlib IR declaration. An
     /// `internal` declaration can carry a linkable public signature. A private declaration's
     /// file-local identity cannot prove the package that owns the operation, so it is never
-    /// authenticated or published into body lowering here.
+    /// authenticated here; a private top-level function is authenticated under its file-local
+    /// identity by `insert_file_private_ir`.
     pub(super) fn insert_ir(
         &mut self,
         module: &str,
         platform: Option<TargetIntrinsicPlatform>,
+        trees: &crate::metadata::klib_ir::KlibIrModuleTrees,
         arena: &KlibIrArena,
         function: &KlibIrFunction,
     ) {
+        if let KlibIrSignature::FileLocal { file, slot } = &function.base.symbol.signature {
+            self.insert_file_private_ir(module, platform, trees, arena, function, (*file, *slot));
+            return;
+        }
         for (authenticate, accesses) in [
             (
                 authenticate_atomic_field as fn(_, _, _) -> _,
@@ -193,6 +201,70 @@ impl KlibIntrinsicFacts {
         );
     }
 
+    /// A top-level function private to its file that the stdlib spells as one compiler operation.
+    /// Its file-local identity names the declaration in body linking; the package that owns the
+    /// operation is the one its `Composite(File, Public)` signature scopes to the file.
+    fn insert_file_private_ir(
+        &mut self,
+        module: &str,
+        platform: Option<TargetIntrinsicPlatform>,
+        trees: &crate::metadata::klib_ir::KlibIrModuleTrees,
+        arena: &KlibIrArena,
+        function: &KlibIrFunction,
+        (file, slot): (u32, u32),
+    ) {
+        let signature = &function.base.symbol.signature;
+        if trees.file_private_function(signature).is_none() {
+            return;
+        }
+        let Some(KlibDeclarationSignature::Public(public)) = trees.file_private_identity(signature)
+        else {
+            return;
+        };
+        let Some(shape) = authenticate_declared_ir(platform, public, arena, function) else {
+            return;
+        };
+        let identity = KlibDependencyCallable {
+            module: module.to_owned(),
+            declaration: KlibDeclarationSignature::FileLocal { file, slot },
+        };
+        self.file_private.insert(
+            identity.clone(),
+            KlibDependencyCallable {
+                module: module.to_owned(),
+                declaration: KlibDeclarationSignature::Public(public.clone()),
+            },
+        );
+        self.callables.insert(
+            identity.clone(),
+            KlibIntrinsicCallable {
+                identity,
+                operation: shape.operation,
+                kind: shape.kind,
+                receiver: shape.receiver,
+                params: shape.params,
+                ret: shape.ret,
+            },
+        );
+    }
+
+    /// The public identity the metadata publishes for the file-private intrinsic `identity`
+    /// names, which is how a provider reaches its external handle.
+    pub(crate) fn file_private_public_identity(
+        &self,
+        identity: &KlibDependencyCallable,
+    ) -> Option<&KlibDependencyCallable> {
+        self.file_private.get(identity)
+    }
+
+    /// Each file-private intrinsic's file-local identity with the public identity its metadata
+    /// declares it under.
+    pub(super) fn file_private_identities(
+        &self,
+    ) -> impl Iterator<Item = (&KlibDependencyCallable, &KlibDependencyCallable)> {
+        self.file_private.iter()
+    }
+
     pub(crate) fn get(&self, identity: &KlibDependencyCallable) -> Option<&KlibIntrinsicCallable> {
         self.callables.get(identity)
     }
@@ -230,6 +302,11 @@ impl KlibIntrinsicFacts {
         identity: &KlibDependencyCallable,
     ) -> Option<AtomicOperation> {
         self.atomic_fields.get(identity).copied()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn all_callables(&self) -> impl Iterator<Item = &KlibIntrinsicCallable> {
+        self.callables.values()
     }
 
     pub fn len(&self) -> usize {
@@ -379,10 +456,21 @@ fn authenticate_ir(
     // `implementedAsIntrinsic`; the compiler contract is the trusted WasmOp annotation plus the
     // complete semantic shape below, not the absence of serialized IR.
     let KlibIrSignature::Public(signature) = &function.base.symbol.signature else {
-        // A file-local signature carries no package identity, so it cannot authenticate a
-        // compiler operation whose declaring package is part of the contract.
+        // A file-local signature carries no package identity of its own; a top-level function
+        // private to its file is authenticated by `insert_file_private_ir` under the public
+        // identity its composite signature records.
         return None;
     };
+    authenticate_declared_ir(platform, signature, arena, function)
+}
+
+/// [`authenticate_ir`] for a declaration whose package-scoped identity is `signature`.
+fn authenticate_declared_ir(
+    platform: Option<TargetIntrinsicPlatform>,
+    signature: &crate::metadata::id_signature::KlibPublicIdSignature,
+    arena: &KlibIrArena,
+    function: &KlibIrFunction,
+) -> Option<KlibIntrinsicShape> {
     if platform != Some(TargetIntrinsicPlatform::Wasm)
         || !WASM_OPERATION_PACKAGES
             .iter()
@@ -1558,6 +1646,15 @@ fn wasm(
         operands,
         semantic_type(&declaration.ret)?,
     )
+}
+
+/// Whether `declaration` carries the stdlib's Wasm instruction annotation, the evidence a
+/// private top-level function is a compiler operation worth signing for publication.
+pub(super) fn is_wasm_operation(declaration: &KotlinFunction) -> bool {
+    declaration
+        .annotation_applications
+        .iter()
+        .any(|annotation| annotation.identity == type_name("kotlin/wasm/internal/WasmOp"))
 }
 
 fn string_annotation<'a>(

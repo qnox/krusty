@@ -279,6 +279,13 @@ impl SymbolSource for KlibLibraries {
         crate::fir::ExternalCallableId,
         crate::libraries::ExternalCallableRealization,
     )> {
+        // A file-private intrinsic is published under the public identity its metadata declares.
+        let queried = identity;
+        let identity = self
+            .inventory
+            .intrinsic_facts()
+            .file_private_public_identity(identity)
+            .unwrap_or(identity);
         // A serialized identity names one declaration: a function, a property accessor or a
         // constructor.
         let external =
@@ -334,7 +341,7 @@ impl SymbolSource for KlibLibraries {
                     })?
             };
         let realization = self.external_callable(external)?;
-        (realization.dependency_callable.as_ref() == Some(identity))
+        (realization.dependency_callable.as_ref() == Some(queried))
             .then_some((external, realization))
     }
 

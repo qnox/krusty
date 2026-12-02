@@ -69,6 +69,9 @@ pub(super) struct SignedFunction {
     pub(super) internal_friend: bool,
     /// Exact declaring KLIB module identity, when this declaration came from an archive.
     pub(super) module: Option<String>,
+    /// The file-local identity the library's bodies call this top-level function private to its
+    /// file by, once its IR is read.
+    pub(super) file_local: Option<(u32, u32)>,
     /// The constant default of each value parameter, read from the library's IR; empty when the
     /// IR was not read or no default is a constant.
     pub(super) defaults: Vec<Option<crate::libraries::DefaultValue>>,
@@ -212,6 +215,7 @@ pub(super) fn sign_function(
         direct_c_function: None,
         internal_friend,
         module: None,
+        file_local: None,
         defaults: Vec::new(),
     })
 }
