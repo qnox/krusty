@@ -190,6 +190,85 @@ fn extend_static_rung_classifier_names(
     for (simple, (_, internal)) in lexical_nested {
         class_names.insert_name(simple, internal);
     }
+    install_lexical_type_aliases(file, &static_rungs, header_owner, class_names);
+}
+
+/// A typealias declared in a lexical classifier is on that classifier's type rung, beside its
+/// nested classes. Signature collection types member headers from this name inventory, so the
+/// alias has to be expanded here; a later phase must not be the first to see the name.
+fn install_lexical_type_aliases(
+    file: &File,
+    static_rungs: &HashMap<TypeName, usize>,
+    header_owner: Option<TypeName>,
+    class_names: &mut ClassNames,
+) {
+    let declaration_internal = |class: &ClassDecl| {
+        class_names
+            .get(&class.name)
+            .unwrap_or_else(|| type_name(&class_internal(file, &class.name)))
+    };
+    let mut aliases = Vec::new();
+    for &declaration in &file.decls {
+        let Decl::Class(class) = file.decl(declaration) else {
+            continue;
+        };
+        if class.type_aliases.is_empty() {
+            continue;
+        }
+        let owner = declaration_internal(class);
+        let Some(&rank) = static_rungs.get(&owner) else {
+            continue;
+        };
+        if Some(owner) == header_owner {
+            continue;
+        }
+        for alias in &class.type_aliases {
+            aliases.push((rank, owner, alias));
+        }
+    }
+    aliases.sort_by_key(|(rank, _, alias)| (*rank, alias.span.lo));
+    for _ in 0..8 {
+        let mut changed = false;
+        for (_, owner, alias) in &aliases {
+            if class_names.alias_expansion(&alias.name).is_some()
+                || class_names.get(&alias.name).is_some()
+            {
+                continue;
+            }
+            let mut ignored = DiagSink::new();
+            let symbolic = TParams::symbolic_from_decl_with(&alias.type_params, &[], &|_| None);
+            let expansion = ty_of_ref(&alias.target, class_names, &symbolic, &mut ignored);
+            if expansion == Ty::Error || expansion.contains_error() {
+                continue;
+            }
+            let Some(target) = crate::libraries::type_alias_target_classifier(expansion) else {
+                continue;
+            };
+            let identity = crate::types::type_name_child(*owner, &alias.name);
+            class_names.insert_name(alias.name.clone(), target);
+            class_names.insert_source_alias_identity(alias.name.clone(), identity);
+            class_names.insert_alias_expansion(
+                alias.name.clone(),
+                crate::libraries::AliasExpansion {
+                    identity,
+                    declaration_name: Some(std::sync::Arc::new(
+                        crate::types::ClassifierDeclarationName::Nested {
+                            owner: *owner,
+                            name: alias.name.as_str().into(),
+                        },
+                    )),
+                    target,
+                    formals: alias.type_params.clone(),
+                    expansion,
+                    expansion_spelling: crate::spelling::Spelled::default(),
+                },
+            );
+            changed = true;
+        }
+        if !changed {
+            break;
+        }
+    }
 }
 
 /// Bind annotation occurrences written in one class body's lexical classifier scope. Annotation

@@ -855,6 +855,23 @@ impl ProductionSignatureSemantics<'_> {
                     if let Some(selected) = advance(candidate) {
                         return Some((Some(selected), None));
                     }
+                } else if let Some(resolved) =
+                    resolver.declared_nested_alias_path(owner, first, &segments[1..])
+                {
+                    // A typealias in this classifier's namespace is the same rung as its nested
+                    // classes. The alias's expansion is not a `$` classifier, so the class probe
+                    // above cannot see it.
+                    match resolved {
+                        Ok(selected) => return Some((Some(selected), None)),
+                        // The alias already bound the root. A missing suffix is this path's
+                        // diagnostic; a later import must not replace it.
+                        Err(segment) => {
+                            return Some((
+                                None,
+                                Some(crate::symbol_resolver::ClassifierMiss::Unresolved(segment)),
+                            ));
+                        }
+                    }
                 }
             }
             // As in `qualified_scoped_classifier_binding`, every lexical owner's inherited
