@@ -503,10 +503,8 @@ impl Checker<'_> {
                         for (parameter, &declared) in parameters.iter_mut().zip(declared_parameters)
                         {
                             if self.result_is_open_call_variable(scope, *parameter) {
-                                *parameter = crate::symbol_resolver::ty_subst_keep_unbound(
-                                    declared,
-                                    &class_bindings,
-                                );
+                                *parameter =
+                                    crate::symbol_resolver::ty_subst(declared, &class_bindings);
                             }
                         }
                     }
