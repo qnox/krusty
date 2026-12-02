@@ -1860,6 +1860,9 @@ mod escaping_closures;
 #[path = "wasm_default_identity_hash.rs"]
 mod default_identity_hash;
 
+#[path = "wasm_class_statics_program_order.rs"]
+mod class_statics_program_order;
+
 #[path = "wasm_type_of.rs"]
 mod type_of;
 
