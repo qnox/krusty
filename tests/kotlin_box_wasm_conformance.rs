@@ -2150,6 +2150,14 @@ fn wasm_links_a_library_s_nested_classes_from_its_klib() {
 }
 
 #[test]
+fn wasm_reads_the_standard_library_s_kotlin_version_through_its_klib() {
+    expect_wasm_klib_route(
+        include_str!("box_regressions/multimodule/kotlinVersionCurrentRead.kt"),
+        "wasmKotlinVersionCurrentRead",
+    );
+}
+
+#[test]
 fn wasm_links_a_library_s_class_bodies_from_its_klib() {
     expect_wasm_klib_route(
         include_str!("box_regressions/multimodule/libraryClassBodies.kt"),
