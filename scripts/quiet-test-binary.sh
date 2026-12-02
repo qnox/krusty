@@ -29,7 +29,7 @@ test_binary_progress() {
 # The slowest tests of a log written with --report-time, longest first.
 test_binary_slowest() {
   sed -n -E 's/^test (.*) \.\.\. (ok|FAILED) <([0-9.]+)s>$/\3 \1/p' "$1" |
-    sort -rn | head -n "${KRUSTY_TEST_SLOWEST:-20}"
+    sort -rn | awk -v limit="${KRUSTY_TEST_SLOWEST:-20}" 'NR <= limit'
 }
 
 # The log without its passing-test lines.
