@@ -134,12 +134,12 @@ pub(crate) trait ClassifierRenaming {
 }
 
 impl ClassDeclarationRecord {
-    /// The primary constructor's `Constructor.flags`.
     /// The type parameters the class declares, with their bounds and variance.
     pub(crate) fn declared_type_parameters(&self) -> &[crate::ir::IrTypeParameter] {
         &self.type_param_bounds
     }
 
+    /// The primary constructor's `Constructor.flags`.
     pub(crate) fn primary_constructor_flags(&self) -> u64 {
         self.primary_ctor_flags
     }

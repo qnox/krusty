@@ -275,7 +275,7 @@ fn prepared_class(
             .iter()
             .map(PreparedTypeParameter::of)
             .collect(),
-        supertypes: supertypes(ir, class),
+        supertypes: supertypes(ir, class)?,
         members,
     })
 }
@@ -407,17 +407,17 @@ fn class_name(class: &IrClass) -> Option<String> {
     }
 }
 
-/// The supertypes Kotlin records, in source order: the interfaces the class names with its
-/// superclass where the source wrote it, or `kotlin.Any` when it names none.
 /// The direct supertype `name` of `class` as the class applies it: `Crate<String>` for a class
-/// extending `Crate<String>`.
-fn applied_supertype(class: &IrClass, name: crate::types::TypeName) -> Ty {
+/// extending `Crate<String>`. The implicit `kotlin.Any` superclass has no entry and takes no
+/// arguments; any other supertype the class does not record is declined, since writing its bare
+/// name would erase its type arguments.
+fn applied_supertype(class: &IrClass, name: crate::types::TypeName) -> Option<Ty> {
     class
         .supertypes
         .iter()
         .copied()
         .find(|supertype| matches!(supertype.kind(), TyKind::Obj(applied, _) if applied == name))
-        .unwrap_or_else(|| Ty::obj_name(name))
+        .or_else(|| name.matches("kotlin/Any").then(|| Ty::obj_name(name)))
 }
 
 /// The class type arguments the superclass constructor call of `class` passes, `None` when one
@@ -426,7 +426,7 @@ fn superclass_arguments(
     class: &IrClass,
     class_parameters: &[crate::ir::IrTypeParameter],
 ) -> Option<Vec<Ty>> {
-    let TyKind::Obj(_, arguments) = applied_supertype(class, class.superclass).kind() else {
+    let TyKind::Obj(_, arguments) = applied_supertype(class, class.superclass)?.kind() else {
         return None;
     };
     arguments
@@ -435,12 +435,14 @@ fn superclass_arguments(
         .then(|| arguments.to_vec())
 }
 
-fn supertypes(ir: &IrFile, class: &IrClass) -> Vec<Ty> {
+/// The supertypes Kotlin records, in source order: the interfaces the class names with its
+/// superclass where the source wrote it, or `kotlin.Any` when it names none.
+fn supertypes(ir: &IrFile, class: &IrClass) -> Option<Vec<Ty>> {
     let mut supertypes: Vec<Ty> = class
         .interfaces
         .iter()
         .map(|interface| applied_supertype(class, interface))
-        .collect();
+        .collect::<Option<_>>()?;
     if !class.superclass.matches("kotlin/Any") || supertypes.is_empty() {
         let position = ir
             .class_superclass_positions
@@ -448,10 +450,10 @@ fn supertypes(ir: &IrFile, class: &IrClass) -> Vec<Ty> {
             .map_or(0, |position| *position as usize);
         supertypes.insert(
             position.min(supertypes.len()),
-            applied_supertype(class, class.superclass),
+            applied_supertype(class, class.superclass)?,
         );
     }
-    supertypes
+    Some(supertypes)
 }
 
 /// The superclass constructor a constructor of `class` delegates to.
