@@ -7,8 +7,9 @@ fun <T> drain(from: MutableList<T>, between: Unit, to: MutableList<T>) {
 }
 
 fun box(): String {
-    val first: Slot<*> = Slot(mutableListOf(1), mutableListOf(2))
+    val first = Slot(mutableListOf(1), mutableListOf(2))
     var s: Slot<*> = first
-    drain(s.values, run { s = first }, s.sink)
+    val reset = { s = first }
+    drain(s.values, reset(), s.sink)
     return if (first.sink.size == 2) "OK" else "fail"
 }
