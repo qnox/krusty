@@ -486,26 +486,40 @@ impl Checker<'_> {
                     }
                 }
                 // An expected input that is still an open call variable (`T1` of
-                // `single(::Box, Box(1))`) takes the constructor's own parameter at the class
-                // arguments the result fixes (`T := Int`), so the call binds `T1 = Int` from the
-                // reference as kotlinc does.
-                if argument_mapping_is_direct && outer.is_none() && !postponed_outer {
+                // `single(::Box, Box(1))`) is realized from the constructor's own parameter at the
+                // class arguments the result fixes (`T := Int`) by the shared reference-shape
+                // operation, so the call binds `T1 = Int` from the reference as kotlinc does.
+                if argument_mapping_is_direct
+                    && outer.is_none()
+                    && !postponed_outer
+                    && selected_declared_parameters.len() == parameters.len()
+                {
                     let class_bindings = classifier
                         .type_params
                         .iter()
                         .map(crate::types::TyParamName::from)
                         .zip(result.type_args().iter().copied())
                         .collect::<crate::symbol_resolver::GSigBinds>();
-                    let declared_parameters = selected_declared_parameters.as_slice();
-                    if declared_parameters.len() == parameters.len()
-                        && class_bindings.len() == classifier.type_params.len()
-                    {
-                        for (parameter, &declared) in parameters.iter_mut().zip(declared_parameters)
+                    if class_bindings.len() == classifier.type_params.len() {
+                        let natural_parameters = selected_declared_parameters
+                            .iter()
+                            .map(|&declared| {
+                                crate::symbol_resolver::ty_subst(declared, &class_bindings)
+                            })
+                            .collect::<Vec<_>>();
+                        let plan = (0..natural_parameters.len())
+                            .map(AdaptedRefArgument::Value)
+                            .collect::<Vec<_>>();
+                        if let TyKind::Fun(realized) =
+                            callable_reference_selection::realize_expected_shape(
+                                expected,
+                                &natural_parameters,
+                                result,
+                                &plan,
+                            )
+                            .kind()
                         {
-                            if self.result_is_open_call_variable(scope, *parameter) {
-                                *parameter =
-                                    crate::symbol_resolver::ty_subst(declared, &class_bindings);
-                            }
+                            parameters = realized.params.clone();
                         }
                     }
                 }
