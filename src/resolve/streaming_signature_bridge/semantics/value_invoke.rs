@@ -55,8 +55,11 @@ impl ProductionSignatureSemantics<'_> {
                 .retain(|candidate| candidate.flags.operator);
             functions.overloads = self.implicit_context_candidates(scope, functions.overloads);
             let callables = crate::libraries::Callables::from_parts(functions, properties);
-            let (argument_kinds, argument_types) =
-                Self::mapped_call_arguments(callables.functions(), arguments, false)?;
+            let mapped = Self::family_arguments(
+                &callables,
+                arguments,
+                arguments.last().is_some_and(|a| a.trailing_lambda),
+            )?;
             let crate::symbol_resolver::CandidateSelection::Selected((
                 selected,
                 parameters,
@@ -64,7 +67,7 @@ impl ProductionSignatureSemantics<'_> {
             )) = resolver.select_receiver_function_with_params_tracking(
                 callee.get(),
                 "invoke",
-                crate::symbol_resolver::FamilyArguments::Shared(&argument_kinds),
+                mapped.family(&mapped.kinds),
                 &[],
                 &callables,
                 None,
@@ -72,6 +75,7 @@ impl ProductionSignatureSemantics<'_> {
             else {
                 return None;
             };
+            let argument_types = mapped.selected_types(&selected);
             Some((selected, parameters, result, argument_types))
         });
         if let Ok((selected, parameters, result, argument_types)) = selected {
@@ -112,14 +116,7 @@ impl ProductionSignatureSemantics<'_> {
             return Self::selected_invoke(result);
         }
 
-        let argument_names = arguments
-            .iter()
-            .map(|argument| argument.name.map(str::to_owned))
-            .collect::<Vec<_>>();
-        let argument_names = argument_names
-            .iter()
-            .any(Option::is_some)
-            .then_some(argument_names.as_slice());
+        let argument_names = Self::written_argument_names(arguments);
         let argument_kinds = arguments
             .iter()
             .map(Self::call_argument_kind)
@@ -132,7 +129,7 @@ impl ProductionSignatureSemantics<'_> {
                 "invoke",
                 super::super::lookups::SignatureMemberExtensionArguments {
                     arguments: &argument_kinds,
-                    names: argument_names,
+                    names: argument_names.as_deref(),
                     ..Default::default()
                 },
                 super::super::super::CallResultConstraint::None,

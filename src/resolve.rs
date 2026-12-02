@@ -383,6 +383,7 @@ mod receiver_function_values;
 use receiver_function_values::ImplicitReceiverFunctionInvoke;
 pub use receiver_function_values::ReceiverFunctionPropertyCallee;
 mod dsl_markers;
+use dsl_markers::lambda_receiver_annotations;
 mod lambda_exit_checks;
 mod package_qualifier_forms;
 mod package_qualifier_type_arguments;
@@ -3417,6 +3418,9 @@ struct LambdaShape<'a> {
     context_types: &'a [Ty],
     extension_receiver: Option<Ty>,
     value_types: &'a [Ty],
+    /// The function type the lambda is checked against, when the expectation still has one:
+    /// it owns the type-use annotations of the receiver.
+    expected_function: Option<&'static crate::types::FnSig>,
 }
 
 #[derive(Clone, Copy)]
@@ -8836,8 +8840,7 @@ impl<'a> Checker<'a> {
                                                 LambdaShape {
                                                     context_types: contexts,
                                                     extension_receiver: receiver,
-                                                    value_types: values,
-                                                },
+                                                    value_types: values, expected_function: None, },
                                                 call_fn_name.as_deref(),
                                                 LambdaCheckMode {
                                                     suspend: false,
@@ -10960,6 +10963,7 @@ impl<'a> Checker<'a> {
                                             context_types: &[],
                                             extension_receiver: Some(receiver),
                                             value_types: pt.get(1..).unwrap_or_default(),
+                                            expected_function: None,
                                         },
                                         call_fn_name.as_deref(),
                                         LambdaCheckMode {
@@ -11171,8 +11175,7 @@ impl<'a> Checker<'a> {
                                             LambdaShape {
                                                 context_types: contexts,
                                                 extension_receiver: recv_i,
-                                                value_types: values,
-                                            },
+                                                value_types: values, expected_function: None, },
                                             suspend,
                                             call_fn_name.as_deref(),
                                         )
@@ -31081,7 +31084,7 @@ impl<'a> Checker<'a> {
             // A function type is a structural type node, not a classifier named `<fun>`. Resolve
             // its components before entering classifier lookup so an unresolved parameter is
             // recorded at that parameter's own span rather than as a fictitious `<fun>` binding.
-            typeref_leaf(r, &mut |component| self.type_ref_ty(scope, component))
+            self.written_function_type(scope, r)
         } else {
             // Classifier selection carries the exact alias binding from the winning tower rung.
             // Never rediscover alias-ness from the spelling after a classifier has been selected:
@@ -31164,7 +31167,7 @@ impl<'a> Checker<'a> {
         };
         let base = if let Some(t) = scoped {
             t
-        } else if let Some(t) = typeref_leaf(r, &mut |x| self.type_ref_ty(scope, x)) {
+        } else if let Some(t) = self.written_function_type(scope, r) {
             t
         } else if let Some(primitive_alias) = match &self.module {
             CheckerModuleSymbols::Legacy(source) => source
@@ -31451,7 +31454,7 @@ impl<'a> Checker<'a> {
         } else if scope.tparam_contains(&r.name) {
             scope.tparam_bound(&r.name)
         } else if function_type_ref_shape(r).is_some() {
-            typeref_leaf(r, &mut |nested| self.type_ref_ty_silent(scope, nested))
+            self.written_function_type_silent(scope, r)
                 .unwrap_or(Ty::Error)
         } else {
             let (selection, _, selected_alias, _) = self.select_classifier_binding(scope, &r.name);
@@ -31485,9 +31488,7 @@ impl<'a> Checker<'a> {
                         .collect::<Vec<_>>();
                     Ty::obj_args_name(internal, &arguments)
                 }
-            } else if let Some(t) =
-                typeref_leaf(r, &mut |nested| self.type_ref_ty_silent(scope, nested))
-            {
+            } else if let Some(t) = self.written_function_type_silent(scope, r) {
                 t
             } else {
                 Ty::Error
@@ -36653,13 +36654,7 @@ impl<'a> Checker<'a> {
                     && (sam.ret == Ty::Unit
                         || self.receiver_is_assignable(
                             function,
-                            Ty::fun_with_shape(
-                                sam.params.clone(),
-                                sam.ret,
-                                sam.context_count,
-                                sam.has_receiver,
-                                sam.suspend,
-                            ),
+                            Ty::fun_with_shape(sam.params.clone(), sam.ret, sam.context_count, sam.has_receiver, sam.suspend),
                         )));
             if matches!(self.file.expr(argument), Expr::Lambda { .. }) {
                 if self.report_written_lambda_parameter_mismatch(argument, sam_function) {
@@ -36678,13 +36673,7 @@ impl<'a> Checker<'a> {
                         _ => None,
                     };
                 let accepts_shape = matches!(
-                    Ty::fun_with_shape(
-                        sam.params.clone(),
-                        sam.ret,
-                        sam.context_count,
-                        sam.has_receiver,
-                        sam.suspend,
-                    ).kind(),
+                    Ty::fun_with_shape(sam.params.clone(), sam.ret, sam.context_count, sam.has_receiver, sam.suspend).kind(),
                     TyKind::Fun(signature)
                         if self.contextual_lambda_accepts_function_shape(argument, signature)
                 );
@@ -38662,6 +38651,7 @@ impl<'a> Checker<'a> {
                     context_types: &expectation.context_types,
                     extension_receiver: expectation.receiver,
                     value_types: &expectation.value_params,
+                    expected_function: None,
                 },
                 label,
                 LambdaCheckMode {
@@ -38678,6 +38668,7 @@ impl<'a> Checker<'a> {
                     context_types: &[],
                     extension_receiver: None,
                     value_types: &expectation.value_params,
+                    expected_function: None,
                 },
                 label,
                 LambdaCheckMode {
@@ -38958,8 +38949,7 @@ impl<'a> Checker<'a> {
                                 LambdaShape {
                                     context_types: &pt[..context_count],
                                     extension_receiver: lambda_receiver,
-                                    value_types: pt.get(value_start..).unwrap_or_default(),
-                                },
+                                    value_types: pt.get(value_start..).unwrap_or_default(), expected_function: None, },
                                 false,
                                 Some(name),
                             )
@@ -45765,13 +45755,7 @@ impl<'a> Checker<'a> {
                 if let TyKind::Fun(signature) = callable.kind() {
                     self.set(
                         *initializer,
-                        Ty::fun_with_shape(
-                            signature.params.clone(),
-                            elem,
-                            signature.context_count,
-                            signature.has_receiver,
-                            signature.suspend,
-                        ),
+                        signature.with_components(signature.params.clone(), elem),
                     );
                 }
             }
@@ -46399,6 +46383,7 @@ impl<'a> Checker<'a> {
                 context_types: &[],
                 extension_receiver: Some(recv),
                 value_types,
+                expected_function: None,
             },
             false,
             label,
@@ -46531,6 +46516,7 @@ impl<'a> Checker<'a> {
                 context_types,
                 extension_receiver: receiver,
                 value_types,
+                expected_function: Some(signature),
             },
             label,
             LambdaCheckMode {
@@ -46657,7 +46643,12 @@ impl<'a> Checker<'a> {
             context_types,
             extension_receiver,
             value_types,
+            expected_function,
         } = shape;
+        // The expected function type owns the type-use annotations of the receiver this lambda
+        // binds as `this`; `@DslMarker` scope control reads them from the rung.
+        let receiver_annotations =
+            lambda_receiver_annotations(expected_function, extension_receiver);
         if let Expr::Lambda { params, body } = self.file.expr(e).clone() {
             // Publish the default closure decision too. Consumers such as anonymous-constructor
             // argument placement need to distinguish a checked deferred closure from an ordinary
@@ -46777,6 +46768,7 @@ impl<'a> Checker<'a> {
                 let lambda_scope = scope
                     .function_child(current_receiver, current_receiver_name, &outer_receivers)
                     .with_lambda_expression(lambda_expression)
+                    .with_receiver_type_annotations(receiver_annotations)
                     .with_receiver_lambda(receiver_label.map(str::to_string), mode.suspend)
                     .with_current_receiver_context(current_context);
                 let scope = &lambda_scope;
@@ -46915,6 +46907,7 @@ impl<'a> Checker<'a> {
                 context_types: &[],
                 extension_receiver: None,
                 value_types: param_types,
+                expected_function: None,
             },
             label,
             LambdaCheckMode {

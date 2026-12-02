@@ -960,6 +960,7 @@ impl SignatureConstraintExtractor {
                                 name: None,
                                 spread: false,
                                 lambda: false,
+                                trailing_lambda: false,
                             });
                             arguments.extend(self.graph.call_arguments(explicit).iter().copied());
                             let arguments = self.graph.add_call_arguments(arguments);
@@ -1301,6 +1302,7 @@ impl SignatureConstraintExtractor {
                                 name: None,
                                 spread: false,
                                 lambda: false,
+                                trailing_lambda: false,
                             });
                             arguments.extend(self.graph.call_arguments(explicit).iter().copied());
                             let arguments = self.graph.add_call_arguments(arguments);
@@ -2349,6 +2351,7 @@ impl SignatureConstraintExtractor {
                 name: None,
                 spread: false,
                 lambda: false,
+                trailing_lambda: false,
             }));
         self.graph.add_expr(SigExpr::MemberCall {
             receiver,
@@ -2424,6 +2427,8 @@ impl SignatureConstraintExtractor {
                 name,
                 spread: file.is_spread_arg(argument),
                 lambda: matches!(file.expr(argument), Expr::Lambda { .. }),
+                trailing_lambda: index + 1 == arguments.len()
+                    && file.call_has_trailing_lambda.contains(&call.0),
             });
         }
         Ok(self.graph.add_call_arguments(compact))

@@ -36,6 +36,14 @@ pub(crate) enum PropertyAccessorRole {
     AccessBridge,
 }
 
+/// The named object each accessor of a referenced `@JvmStatic` property is a static of; each side
+/// is independent because the annotation may sit on one accessor alone.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct ObjectStaticAccessors {
+    pub getter: Option<TypeName>,
+    pub setter: Option<TypeName>,
+}
+
 /// The JVM's answer for one property reference.
 #[derive(Clone, Debug)]
 pub(crate) struct PropertyReferenceRealization {
@@ -124,6 +132,10 @@ pub(crate) struct PropertyReferenceRealization {
     /// separate because a public getter may be paired with a protected setter.
     pub getter_bridge_owner: Option<TypeName>,
     pub setter_bridge_owner: Option<TypeName>,
+    /// The named object whose static `@JvmStatic` accessor each side of the reference calls. Such
+    /// an accessor takes the contexts and the value but no receiver, so the carrier neither loads
+    /// the receiver it captured for reflection nor dispatches on it.
+    pub object_static: ObjectStaticAccessors,
     /// The selected declaration's getter signature reported to Kotlin reflection when the
     /// physical call is redirected through a bridge.
     ///

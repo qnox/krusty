@@ -1404,9 +1404,9 @@ pub struct ResolvedModuleIndex {
     pub(super) override_relations: super::OverrideRelations,
     /// The dispatch shape of the dependency classes the module's classes extend.
     pub(super) dependency_superclasses: Box<[super::ResolvedDependencySuperclass]>,
-    /// The interface defaults each source classifier inherits without overriding, selected while
-    /// the semantic hierarchy provider is live; target backends realize them without a walk.
-    pub(super) inherited_defaults: HashMap<DeclarationId, Box<[super::ResolvedInheritedDefault]>>,
+    /// The interface defaults and dependency superclass members each source classifier inherits
+    /// without overriding, selected while the hierarchy provider is live; backends read them.
+    pub(super) inherited: super::InheritedMembers,
     /// The function names of each source classifier that hold more than one member slot.
     pub(super) function_slot_families:
         HashMap<DeclarationId, Box<[super::ResolvedFunctionSlotFamily]>>,
@@ -2943,14 +2943,7 @@ impl ResolvedModuleIndex {
                 .sum::<usize>()
             + self.override_relations.storage_bytes()
             + self.function_slot_families_storage_bytes()
-            + self
-                .inherited_defaults
-                .values()
-                .map(|defaults| {
-                    std::mem::size_of::<DeclarationId>()
-                        + defaults.len() * std::mem::size_of::<super::ResolvedInheritedDefault>()
-                })
-                .sum::<usize>()
+            + self.inherited.storage_bytes()
             + self
                 .classifiers
                 .values()

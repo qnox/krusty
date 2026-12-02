@@ -52,6 +52,7 @@ mod floating_equality;
 mod function_references;
 mod function_value_conversions;
 mod generics;
+mod inherited_superclass_members;
 mod initialization;
 mod inline_body;
 #[cfg(test)]
