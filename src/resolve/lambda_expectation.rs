@@ -209,23 +209,12 @@ pub(super) fn module_member_lambda_shape(
             .collect(),
         postponed: None,
     };
-    shape.postponed = generic_member.and_then(|plan| {
-        // Every source argument binds a parameter of the plan's signature; a plan that does not
-        // describe the selected member's parameters has no postponed shape, and its lambdas keep
-        // the ordinary argument path.
-        let argument_parameters = indices
-            .iter()
-            .zip(&packed)
-            .map(|(&parameter, &packed)| {
-                plan.method
-                    .signature
-                    .params
-                    .get(parameter)
-                    .copied()
-                    .map(|declared| packed_vararg_element(declared, packed))
-            })
-            .collect::<Option<Vec<_>>>()?;
-        Some(LambdaCallShape {
+    shape.postponed = generic_member.map(|plan| {
+        // A plan that does not cover a selected parameter is not a plan for this call. Checking
+        // the lambda on the ordinary path would hide that mismatch.
+        let argument_parameters =
+            postponed_argument_parameters(&plan.method.signature.params, &indices, &packed);
+        LambdaCallShape {
             generic_formals: plan
                 .method
                 .signature
@@ -261,9 +250,31 @@ pub(super) fn module_member_lambda_shape(
             ),
             boxes_captures: Some(shape.inlined.iter().map(|inlined| Some(!inlined)).collect()),
             inline: shape.inlined.iter().any(|inlined| *inlined),
-        })
+        }
     });
     Some(shape)
+}
+
+/// Declared parameter types of a generic member plan, in source-argument order.
+///
+/// A missing parameter is an invariant failure. The ordinary lambda path is a different rule, and
+/// it must not run because this plan failed to describe the call that selected it.
+fn postponed_argument_parameters(
+    signature_params: &[Ty],
+    indices: &[usize],
+    packed: &[bool],
+) -> Vec<Ty> {
+    indices
+        .iter()
+        .zip(packed)
+        .map(|(&parameter, &packed)| {
+            let declared = signature_params
+                .get(parameter)
+                .copied()
+                .expect("a generic member plan covers every selected parameter");
+            packed_vararg_element(declared, packed)
+        })
+        .collect()
 }
 
 /// Whether the parameter selected for source argument `argument` inlines a lambda into the
@@ -500,5 +511,19 @@ mod tests {
 
         assert_eq!(expectation(pending, &[]).fixed_result(), None);
         assert_eq!(expectation(error, &[]).fixed_result(), None);
+    }
+
+    #[test]
+    fn a_covering_plan_keeps_each_selected_parameter() {
+        let parameters =
+            postponed_argument_parameters(&[Ty::Int, Ty::String], &[1, 0], &[false, false]);
+
+        assert_eq!(parameters, vec![Ty::String, Ty::Int]);
+    }
+
+    #[test]
+    #[should_panic(expected = "a generic member plan covers every selected parameter")]
+    fn a_plan_that_misses_a_selected_parameter_is_rejected() {
+        postponed_argument_parameters(&[Ty::Int], &[1], &[false]);
     }
 }
