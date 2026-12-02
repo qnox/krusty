@@ -1104,7 +1104,6 @@ compiler/testData/diagnostics/tests/unsignedTypes/allowedVarargsOfUnsignedTypes.
 compiler/testData/diagnostics/tests/unsignedTypes/lateinitUnsignedType.kt
 compiler/testData/diagnostics/tests/unsignedTypes/overloadsWithUnsigned.kt
 compiler/testData/diagnostics/tests/unsignedTypes/wrongLongSuffixForULong.kt
-compiler/testData/diagnostics/tests/valueClasses/basicValueClassDeclaration.kt
 compiler/testData/diagnostics/tests/valueClasses/delegatedPropertyInValueClass.kt
 compiler/testData/diagnostics/tests/valueClasses/jvmInlineApplicability.kt
 compiler/testData/diagnostics/tests/valueClasses/lateinitValueClasses.kt
