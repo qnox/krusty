@@ -2346,7 +2346,6 @@ compiler/testData/diagnostics/tests/generics/projectionsScope/multipleArgumentPr
 compiler/testData/diagnostics/tests/generics/projectionsScope/platformSuperClass.kt
 compiler/testData/diagnostics/tests/generics/projectionsScope/projectedOutConventions.kt
 compiler/testData/diagnostics/tests/generics/projectionsScope/projectedOutSmartCast.kt
-compiler/testData/diagnostics/tests/generics/projectionsScope/recursiveUpperBoundStar.kt
 compiler/testData/diagnostics/tests/generics/projectionsScope/starNullabilityRecursive.kt
 compiler/testData/diagnostics/tests/generics/projectionsScope/superClass.kt
 compiler/testData/diagnostics/tests/generics/projectionsScope/typeMismatchConventions.kt
