@@ -16,6 +16,12 @@ fn release() -> String {
         .to_string()
 }
 
+/// The program as the JVM runner compiles it: the portable `OPTIONAL_JVM_INLINE_ANNOTATION`
+/// placeholder expanded, since both compilers here are handed the source directly.
+fn jvm_program(source: &str) -> String {
+    krusty::conformance::prepare_test_source(source, krusty::conformance::TestTarget::Jvm)
+}
+
 fn release_stdlib() -> std::path::PathBuf {
     let release = release();
     common::kotlinc_server::kotlinc_lib_for_release(&release)
@@ -49,6 +55,7 @@ fn kotlinc_release_box_result(source: &str) -> String {
 }
 
 fn expect_same_as_kotlinc_release(source: &str, stem: &str) {
+    let source = &jvm_program(source);
     let reference = kotlinc_release_box_result(source);
     assert_eq!(
         reference,
@@ -86,8 +93,9 @@ fn inline_getters_of_contextual_properties_read_their_bound_contexts() {
 /// and extension properties, read-only and mutable, give kotlinc's own result.
 #[test]
 fn value_class_context_arguments_reach_their_accessors_as_carriers() {
-    let source =
-        include_str!("box_regressions/contextParameters/valueClassContextPropertyReferences.kt");
+    let source = &jvm_program(include_str!(
+        "box_regressions/contextParameters/valueClassContextPropertyReferences.kt"
+    ));
     let reference = kotlinc_release_box_result(source);
     assert_eq!(
         reference,
@@ -110,9 +118,9 @@ fn value_class_context_arguments_reach_their_accessors_as_carriers() {
 /// result, a member of that type, and extension properties on a value class, read and written.
 #[test]
 fn value_class_context_property_results_and_receivers_follow_their_declarations() {
-    let source = include_str!(
+    let source = &jvm_program(include_str!(
         "box_regressions/contextParameters/valueClassContextPropertyReferenceResults.kt"
-    );
+    ));
     let reference = kotlinc_release_box_result(source);
     assert_eq!(
         reference,

@@ -21,6 +21,9 @@ pub struct ParcelizeFileFacts {
 /// A class the transform completes.
 pub(super) struct ParcelizedClass {
     pub(super) class: ClassId,
+    /// An `object`, which has no properties to parcel: it is written as the `Int` 1 and read back
+    /// as its single instance.
+    pub(super) is_object: bool,
     pub(super) describe_contents: FunId,
     pub(super) write_to_parcel: FunId,
     /// The primary-constructor properties, in parameter order.
@@ -86,11 +89,15 @@ pub(super) fn record(
     if classes.is_empty() || !rejections.is_empty() {
         return;
     }
-    let used = classes
+    let mut used = classes
         .iter()
         .flat_map(|class| &class.properties)
         .map(|property| property.serializer.value)
         .collect::<Vec<_>>();
+    if classes.iter().any(|class| class.is_object) {
+        // An object is written and read as an `Int` marker.
+        used.push(ParcelValue::Int);
+    }
     let runtime = match ParcelRuntime::bind(runtime, &used) {
         Ok(runtime) => runtime,
         Err(missing) => {
@@ -169,13 +176,8 @@ fn parcelized_class(
     inherited: &dyn Fn(TypeName, &str) -> bool,
 ) -> Result<ParcelizedClass, &'static str> {
     let class = &ir.classes[index as usize];
-    if class.is_object
-        || class.is_enum
-        || class.is_interface
-        || class.is_annotation
-        || class.is_value
-    {
-        return Err("a parcelized object, enum, interface or value class");
+    if class.is_enum || class.is_interface || class.is_annotation || class.is_value {
+        return Err("a parcelized enum, interface or value class");
     }
     if class.is_abstract || class.is_sealed || class.is_open {
         return Err("a parcelized class that is not final");
@@ -221,7 +223,7 @@ fn parcelized_class(
     else {
         return Err("a parcelized class that declares describeContents or writeToParcel");
     };
-    if class.ctor_args.is_empty() {
+    if class.ctor_args.is_empty() && !class.is_object {
         return Err("a parcelized class without primary-constructor properties");
     }
     let mut properties = Vec::with_capacity(class.ctor_args.len());
@@ -264,6 +266,7 @@ fn parcelized_class(
     }
     Ok(ParcelizedClass {
         class: index,
+        is_object: class.is_object,
         describe_contents,
         write_to_parcel,
         properties,

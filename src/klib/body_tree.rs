@@ -681,6 +681,7 @@ impl Translation<'_, '_> {
                 update,
                 post_test,
                 label,
+                ..
             } => self.while_loop(*cond, *body, *update, *post_test, label.as_deref()),
             IrExpr::Break { label } => self.jump(JumpKind::Break, label.as_deref()),
             IrExpr::Continue { label } => self.jump(JumpKind::Continue, label.as_deref()),

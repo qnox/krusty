@@ -1121,6 +1121,7 @@ fn fn_info(
             inherited_by_delegation: false,
             signature_polymorphic: false,
             return_value_status: None,
+            realizes_kotlin_property: false,
         },
         visibility: sig.visibility,
         ..FunctionInfo::plain(kind, receiver, callable)

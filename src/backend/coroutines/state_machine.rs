@@ -106,7 +106,8 @@ pub(super) fn realize(
         let machine = &mut ir.classes[class as usize];
         machine.is_compiler_generated = true;
         machine.is_local_class = true;
-        machine.is_source_declared = ir.source_debug.current().is_some();
+        // A serialized body's machine is declared by that body, as its object literals are.
+        machine.is_source_declared = true;
         machine.declaration_context = Some(crate::ir::IrClassDeclarationContext::Executable);
         machine.enclosure = Some(IrEnclosure::Function(function));
         machine.superclass = wk::any();
@@ -282,21 +283,29 @@ pub(super) fn realize(
         value: None,
     });
     ir.functions[function as usize].body = Some(wrapper);
-    // A source function's machine is a local class of its file; a serialized body's has no source
-    // naming provenance.
-    if let Some(source) = ir.source_debug.current() {
-        let package = type_name(&ir.package.as_deref().unwrap_or("").replace('.', "/"));
-        ir.local_class_name_provenance.insert(
-            class,
-            IrLocalClassNameProvenance {
-                source: crate::ir::IrLocalClassNameRoot::Source(IrModuleSource { source, package }),
-                lexical_owner: None,
-                segments: vec![format!("Continuation${}${function}", source.raw())].into(),
-                ordinal: None,
-                parents: Box::default(),
-            },
-        );
-    }
+    // A source function's machine is a local class of its file; a serialized body's is one of its
+    // dependency file's package, named like the class `machine_name` declares.
+    let package = type_name(&ir.package.as_deref().unwrap_or("").replace('.', "/"));
+    let (source, segment) = match ir.source_debug.current() {
+        Some(source) => (
+            crate::ir::IrLocalClassNameRoot::Source(IrModuleSource { source, package }),
+            format!("Continuation${}${function}", source.raw()),
+        ),
+        None => (
+            crate::ir::IrLocalClassNameRoot::Dependency { package },
+            format!("Continuation${function}"),
+        ),
+    };
+    ir.local_class_name_provenance.insert(
+        class,
+        IrLocalClassNameProvenance {
+            source,
+            lexical_owner: None,
+            segments: vec![segment].into(),
+            ordinal: None,
+            parents: Box::default(),
+        },
+    );
     Ok(())
 }
 

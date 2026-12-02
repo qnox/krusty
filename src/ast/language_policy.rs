@@ -79,6 +79,8 @@ pub struct FileLanguagePolicy {
     /// `+FullValueClasses` (boxed value classes with structural members) is enabled when this
     /// is `None`; otherwise it is the `UNSUPPORTED_FEATURE` such a declaration reports.
     pub unsupported_full_value_classes: Option<crate::diag::NamedMessage>,
+    /// `+ExplicitInlineValueClassesSyntax`: `inline value class` declares an inline class.
+    pub explicit_inline_value_classes: bool,
     /// `+AllowSmartCastsOnValueClassUnderlyingProperties`: a value class's component declared in
     /// another module is a stable smart-cast subject.
     pub smart_cast_value_class_components: bool,
@@ -142,6 +144,12 @@ pub struct FileLanguagePolicy {
     pub type_arguments_not_allowed_warning: Option<String>,
     /// Exact warning text when the same transition applies to a standalone singleton value.
     pub explicit_type_arguments_in_property_access_warning: Option<String>,
+    /// `+ForbidJavaClassPropertyReferences`: a reference to the stdlib `javaClass` extension
+    /// property is an error rather than a deprecation warning.
+    pub forbid_java_class_property_references: bool,
+    /// Exact warning text for that reference before the transition; `None` for a release that
+    /// predates the diagnostic, which reports nothing.
+    pub java_class_property_reference_warning: Option<String>,
     /// `+ErrorAboutDataClassCopyVisibilityChange`: a `data class` whose generated `copy()` exposes its
     /// non-public primary constructor, and a use of that `copy()`, are errors rather than warnings.
     pub error_about_data_class_copy_visibility_change: bool,
@@ -157,6 +165,8 @@ pub struct FileLanguagePolicy {
     /// `+JvmSupportRecursiveTypeOf`: permit reflective descriptions of non-reified type
     /// parameters whose declared upper bounds contain a cycle.
     pub recursive_type_of: bool,
+    /// `-api-version`: a declaration whose `@SinceKotlin` is newer is reported at each use.
+    pub api_version: crate::language_version::LanguageVersion,
     /// Opt-in markers accepted module-wide (`-opt-in`), as dotted fully qualified names.
     pub opted_in_markers: Vec<String>,
 }

@@ -430,6 +430,7 @@ impl JvmLibraries {
                                 inherited_by_delegation: m.inherited_by_delegation(),
                                 signature_polymorphic: m.is_signature_polymorphic(),
                                 return_value_status: m.return_value_status,
+                                realizes_kotlin_property: false,
                             },
                             ..FunctionInfo::plain(FnKind::Member, Some(receiver), callable)
                         });

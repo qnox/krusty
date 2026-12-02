@@ -117,6 +117,13 @@ fn declared_overloads(
         .collect()
 }
 
+/// Whether two declarations name the same type; type-use annotations do not distinguish types.
+fn same_declared_type(declared: Ty, required: Ty) -> bool {
+    declared == required
+        || crate::types::ty_without_type_use_annotations(declared)
+            == crate::types::ty_without_type_use_annotations(required)
+}
+
 /// The one overload with the requirement's exact signature.
 fn select(
     overloads: &[Declared],
@@ -134,8 +141,13 @@ fn select(
     };
     let mut candidates = overloads.iter().filter(|overload| {
         !overload.deprecated_hidden
-            && overload.params == requirement.params
-            && overload.ret == requirement.ret
+            && overload.params.len() == requirement.params.len()
+            && overload
+                .params
+                .iter()
+                .zip(&requirement.params)
+                .all(|(declared, required)| same_declared_type(*declared, *required))
+            && same_declared_type(overload.ret, requirement.ret)
     });
     let (Some(candidate), None) = (candidates.next(), candidates.next()) else {
         return Err(format!(

@@ -335,6 +335,62 @@ fn a_class_parcelable_through_a_supertype_matches_kotlinc_and_round_trips() {
     assert_same_classes_and_box(&reference, &krusty, &runtime);
 }
 
+const OBJECTS: &str = r#"package demo
+
+import android.os.Parcel
+import android.os.Parcelable
+import kotlinx.parcelize.Parcelize
+
+sealed interface Target : Parcelable
+
+@Parcelize
+object Single : Parcelable
+
+@Parcelize
+data object Root : Target
+
+@Parcelize
+data object Settings : Target
+
+class Host {
+    @Parcelize
+    companion object : Parcelable
+}
+
+fun box(): String {
+    val parcel = Parcel.obtain()
+    Single.writeToParcel(parcel, 0)
+    Root.writeToParcel(parcel, 0)
+    Host.Companion.writeToParcel(parcel, 0)
+    parcel.setDataPosition(0)
+    @Suppress("UNCHECKED_CAST")
+    val single = Single::class.java.getField("CREATOR").get(null) as Parcelable.Creator<Single>
+    @Suppress("UNCHECKED_CAST")
+    val root = Root::class.java.getField("CREATOR").get(null) as Parcelable.Creator<Root>
+    if (single.createFromParcel(parcel) !== Single) return "single"
+    if (root.createFromParcel(parcel) !== Root) return "root"
+    @Suppress("UNCHECKED_CAST")
+    val companion = Host.Companion::class.java.getField("CREATOR").get(null) as Parcelable.Creator<Host.Companion>
+    if (companion.createFromParcel(parcel) !== Host.Companion) return "companion"
+    return "OK"
+}
+"#;
+
+/// A parcelized `object` or `data object` writes the marker `1` and reads back its one instance;
+/// the members, `CREATOR` and `Creator` match kotlinc's.
+#[test]
+fn parcelized_objects_match_kotlinc_and_round_trip() {
+    let fixture = PluginFixture::new("parcelize-objects");
+    let sources = [("Objects.kt", OBJECTS)];
+    let switches = parcelize_switches();
+    let classpath = android_classpath();
+    let reference = fixture.kotlinc("main", &sources, &classpath, &switches);
+    let krusty = fixture.krusty("main", &sources, &classpath, &switches);
+    let mut runtime = classpath;
+    runtime.push(common::stdlib_jar());
+    assert_same_classes_and_box(&reference, &krusty, &runtime);
+}
+
 const UNSUPPORTED: &str = r#"package demo
 
 import android.os.Parcelable
@@ -344,7 +400,7 @@ import kotlinx.parcelize.Parcelize
 class Tags(val tags: List<String>) : Parcelable
 
 @Parcelize
-object Single : Parcelable
+enum class Level : Parcelable { Low }
 "#;
 
 /// A class the port does not cover yet is refused with a diagnostic naming it, never compiled
@@ -365,9 +421,9 @@ fn unsupported_parcelized_classes_are_refused() {
          class Tags(val tags: List<String>) : Parcelable\n\
          ^\n\
          <fixture>/main/src/Tags.kt:10:1: error: krusty's Parcelize compiler plugin does not \
-         support a parcelized object, enum, interface or value class yet; compile this module \
+         support a parcelized enum, interface or value class yet; compile this module \
          with kotlinc\n\
-         object Single : Parcelable\n\
+         enum class Level : Parcelable { Low }\n\
          ^\n"
     );
 }
