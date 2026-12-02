@@ -26,8 +26,9 @@ pub(crate) use receiver_constraints::unify_receiver_from_symbols;
 use bound_relations::complete_dependent_bound_bindings;
 pub(crate) use bound_relations::{
     complete_dependency_instantiated_bound_bindings,
-    complete_return_only_captured_receiver_bindings, generic_binding_bound_violation,
-    generic_bindings_admit_expected_return_intersection, generic_bindings_satisfy_bounds,
+    complete_return_only_captured_receiver_bindings, enclosing_bound_is_satisfiable,
+    generic_binding_bound_violation, generic_bindings_admit_expected_return_intersection,
+    generic_bindings_satisfy_bounds, generic_bound_failures_wait_on,
     resolve_bound_violating_bindings, unsolved_formal_bound,
 };
 pub(crate) use call_constraints::{

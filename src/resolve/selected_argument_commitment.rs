@@ -22,6 +22,9 @@ pub struct SelectedArgumentCommitment {
     /// one slot are distinct vararg elements; `vararg_element` distinguishes those elements from a
     /// named/spread whole-array argument.
     pub argument_bindings: Vec<SelectedArgumentBinding>,
+    /// Solutions of a frame this commitment reopened for its lambda and then closed. Every caller
+    /// of the shared path reads them from here; the frame itself is gone before the call returns.
+    pub(super) reopened_solutions: crate::symbol_resolver::GSigBinds,
 }
 
 #[derive(Clone, Debug)]
@@ -245,6 +248,7 @@ impl Checker<'_> {
                 slots,
                 declares_default,
                 argument_bindings: argument_bindings.to_vec(),
+                reopened_solutions: crate::symbol_resolver::GSigBinds::default(),
             },
         );
     }
@@ -392,17 +396,40 @@ impl Checker<'_> {
                     declared,
                 })
                 .unwrap_or(expected);
-            let actual = self.selected_argument_type(
-                scope,
-                argument,
-                probed_actual,
-                expected,
-                SelectedFormal {
-                    signature: call_sig,
-                    index: parameter,
-                },
-                implicit_lambda_label.as_deref(),
-            );
+            // A lambda whose call-site type still names this call's variables is rechecked inside
+            // that call's frame. The declared parameter (`MutableSet<E>`) is the same type with
+            // the variable erased back to the formal, and checking the body against it reports a
+            // mismatch the frame would have kept as a constraint.
+            let reopened = matches!(self.file.expr(argument), Expr::Lambda { .. })
+                .then(|| self.reopen_call_lambda(call, argument, call_site_params, parameter))
+                .flatten();
+            let expected = reopened.unwrap_or(expected);
+            let actual = if reopened.is_some() {
+                let has_receiver = call_sig
+                    .lambda_receiver_params
+                    .get(parameter)
+                    .copied()
+                    .unwrap_or(false);
+                self.check_expected_operand(
+                    scope,
+                    argument,
+                    expected,
+                    has_receiver,
+                    implicit_lambda_label.as_deref(),
+                )
+            } else {
+                self.selected_argument_type(
+                    scope,
+                    argument,
+                    probed_actual,
+                    expected,
+                    SelectedFormal {
+                        signature: call_sig,
+                        index: parameter,
+                    },
+                    implicit_lambda_label.as_deref(),
+                )
+            };
             self.record_committed_lambda_argument(call, argument, declared);
             if whole_array {
                 self.expect_whole_array_vararg_arg(
@@ -470,13 +497,48 @@ impl Checker<'_> {
                 },
             ));
         }
+        // `reopen_call_lambda` pushes this call's frame from the shared path. Close it before
+        // returning so a nested extension cannot leave it above the enclosing lambda: that
+        // lambda's probe pops one frame, and it must be its own.
+        let reopened_solutions = self.absorb_reopened_call_frame(call);
         if !self.commit_selected_argument_slots(call, slots, &call_sig.param_defaults) {
             return false;
         }
-        self.resolved_call_arg_slots
+        let commitment = self
+            .resolved_call_arg_slots
             .get_mut(&call)
-            .expect("the selected argument commitment was just inserted")
-            .argument_bindings = argument_bindings;
+            .expect("the selected argument commitment was just inserted");
+        commitment.argument_bindings = argument_bindings;
+        commitment.reopened_solutions = reopened_solutions;
+        true
+    }
+
+    /// Pop the frame [`Self::reopen_call_lambda`] opened for `call` and keep its concrete solutions.
+    fn absorb_reopened_call_frame(&mut self, call: ExprId) -> crate::symbol_resolver::GSigBinds {
+        let mut solved = crate::symbol_resolver::GSigBinds::default();
+        self.absorb_open_call_frame(call, &mut solved);
+        solved
+    }
+
+    /// Move solutions recorded by [`Self::absorb_reopened_call_frame`] into the selected bindings.
+    pub(super) fn apply_reopened_call_solutions(
+        &mut self,
+        call: ExprId,
+        bindings: &mut crate::symbol_resolver::GSigBinds,
+    ) -> bool {
+        let Some(solved) = self
+            .resolved_call_arg_slots
+            .get(&call)
+            .map(|commitment| commitment.reopened_solutions.clone())
+        else {
+            return false;
+        };
+        if solved.is_empty() {
+            return false;
+        }
+        for (formal, solution) in solved {
+            bindings.insert(formal, solution);
+        }
         true
     }
 
@@ -522,6 +584,7 @@ impl Checker<'_> {
                 slots,
                 declares_default,
                 argument_bindings: Vec::new(),
+                reopened_solutions: crate::symbol_resolver::GSigBinds::default(),
             },
         );
         true

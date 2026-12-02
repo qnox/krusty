@@ -385,6 +385,23 @@ impl Checker<'_> {
         )
     }
 
+    pub(super) fn publish_open_variable_owners(
+        &mut self,
+        owners: &[(&'static str, String)],
+    ) -> TypeParameterOwnerScope {
+        let mut scope = TypeParameterOwnerScope::default();
+        for (identity, owner) in owners {
+            scope.publish(
+                &mut self.type_parameter_owners,
+                &mut self.uninferred_type_parameters,
+                *identity,
+                owner.clone(),
+                Some(false),
+            );
+        }
+        scope
+    }
+
     pub(super) fn publish_formal_identity_owners<'f>(
         &mut self,
         formals: impl IntoIterator<Item = (&'f str, Option<bool>)>,

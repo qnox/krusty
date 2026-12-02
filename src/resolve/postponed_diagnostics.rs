@@ -1,5 +1,14 @@
 use crate::ast::ExprId;
 use crate::diag::{DiagSink, Diagnostic, Severity, Span};
+use crate::types::Ty;
+
+/// An expression typed while a postponed call's variable was still open. A later recheck may
+/// substitute that variable, but a relation the variable cannot satisfy is reported against the
+/// open type (`MutableSet<uninferred E (of fun <E> buildSet)>`).
+pub(super) struct OpenPostponedType {
+    pub(super) ty: Ty,
+    pub(super) owners: Vec<(&'static str, String)>,
+}
 
 /// Diagnostics from an open lambda-input probe that are not authoritative until the enclosing
 /// statement either closes the input and rechecks the expression or finishes without doing so.
@@ -7,11 +16,37 @@ use crate::diag::{DiagSink, Diagnostic, Severity, Span};
 pub(super) struct PostponedDiagnostics {
     entries: Vec<(ExprId, Vec<Diagnostic>)>,
     captured: crate::fx_hash::HashSet<ExprId>,
+    open_types: Vec<(ExprId, OpenPostponedType)>,
 }
 
 impl PostponedDiagnostics {
     pub(super) fn was_captured(&self, key: ExprId) -> bool {
         self.captured.contains(&key)
+    }
+
+    pub(super) fn record_open_type(
+        &mut self,
+        expression: ExprId,
+        ty: Ty,
+        owners: Vec<(&'static str, String)>,
+    ) {
+        if let Some(recorded) = self
+            .open_types
+            .iter_mut()
+            .find(|(candidate, _)| *candidate == expression)
+        {
+            recorded.1 = OpenPostponedType { ty, owners };
+            return;
+        }
+        self.open_types
+            .push((expression, OpenPostponedType { ty, owners }));
+    }
+
+    pub(super) fn open_type(&self, expression: ExprId) -> Option<&OpenPostponedType> {
+        self.open_types
+            .iter()
+            .find(|(candidate, _)| *candidate == expression)
+            .map(|(_, recorded)| recorded)
     }
 
     pub(super) fn capture_since(&mut self, key: ExprId, sink: &mut DiagSink, mark: usize) {

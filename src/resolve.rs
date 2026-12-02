@@ -28199,6 +28199,7 @@ impl<'a> Checker<'a> {
             );
         }
         self.expr_types[e.0 as usize] = t;
+        self.note_open_postponed_type(e, t);
         t
     }
     fn span(&self, e: ExprId) -> Span {
@@ -28549,31 +28550,11 @@ impl<'a> Checker<'a> {
         let declared_params = shape.declared_params(&declared_signature.params);
         // Selection may admit a declaration bound that still contains a variable owned by an
         // enclosing postponed call. Admission only keeps this candidate in the overload set; the
-        // selected-call boundary must now publish the same relation into that owner's frame. For
-        // example, `C = MutableSet<E(call)>` under `C : MutableCollection<in String>` contributes
-        // `String <: E(call)` to the surrounding builder inference problem.
+        // selected-call boundary publishes the relation once the bound no longer names one of
+        // this call's own unsolved formals. `mapNotNullTo`'s `C : MutableCollection<in R>` stays
+        // quiet until the lambda fixes `R`, then contributes `String <: E(call)`.
         if let Some(signature) = selected.generic_sig.as_ref() {
-            for (index, formal) in signature.formals.iter().enumerate() {
-                let Some(actual) = selected_bindings.get(formal.as_str()).copied() else {
-                    continue;
-                };
-                for &bound in signature.formal_bounds.get(index).into_iter().flatten() {
-                    let expected =
-                        crate::symbol_resolver::ty_subst_keep_unbound(bound, &selected_bindings);
-                    if !self.receiver_is_assignable(actual, expected)
-                        && !self.nominal_function_bound_admits(actual, expected)
-                        && (self.postponed_call_mentions(actual)
-                            || self.postponed_call_mentions(expected))
-                    {
-                        self.expect_assignable(
-                            expected,
-                            actual,
-                            self.call_callee_name_span(call),
-                            "type argument",
-                        );
-                    }
-                }
-            }
+            self.publish_postponed_declaration_bounds(call, signature, &selected_bindings);
         }
         // Snapshot postponed producer ownership before selected-argument commitment turns those
         // calls into proper concrete values. Selection has already consumed their declaration
@@ -28609,6 +28590,8 @@ impl<'a> Checker<'a> {
         if !selected_arguments_valid {
             return Ty::Error;
         }
+        let reopened_return = self.apply_reopened_call_solutions(call, &mut selected_bindings);
+        let reopened_bindings = reopened_return.then(|| selected_bindings.clone());
         self.mark_selected_inline_lambdas(call, selected.flags.inline, &shape.call_sig);
         if let Some(signature) = selected.generic_sig.as_ref() {
             let mut actuals = Vec::new();
@@ -28693,27 +28676,39 @@ impl<'a> Checker<'a> {
                 &mut selected_bindings,
                 inferred,
             );
-            if has_postponed_constraints
+            // The lambda arguments above are what fix a formal the declaration bound still
+            // named. Publish that bound only now: an earlier pass would relate the enclosing
+            // builder variable to the still-open formal instead of to the solved type.
+            self.publish_postponed_declaration_bounds(call, signature, &selected_bindings);
+            let postponed_return = has_postponed_constraints
                 && crate::symbol_resolver::generic_bindings_satisfy_bounds(
                     signature,
                     &selected_bindings,
                     |actual, bound| self.generic_bound_admits(actual, bound),
-                )
-            {
-                let inferred_return = crate::symbol_resolver::ty_subst_keep_unbound(
-                    signature.ret,
-                    &selected_bindings,
                 );
-                if inferred_return != signature.ret || !signature.formals.is_empty() {
+            if postponed_return || reopened_return {
+                // Merged postponed bindings replace the commitment's return; otherwise it stands.
+                let return_bindings = reopened_bindings
+                    .as_ref()
+                    .filter(|_| !postponed_return)
+                    .unwrap_or(&selected_bindings);
+                let inferred_return =
+                    crate::symbol_resolver::ty_subst_keep_unbound(signature.ret, return_bindings);
+                if reopened_return
+                    || inferred_return != signature.ret
+                    || !signature.formals.is_empty()
+                {
                     ret = selected
                         .ret
                         .apply(signature.apply_return_policy(self.libraries, inferred_return));
                 }
-                crate::trace_compiler!(
-                    "generic_return",
-                    "selected call={} mapped bindings={selected_bindings:?} return={ret:?}",
-                    selected.callable.name,
-                );
+                if postponed_return {
+                    crate::trace_compiler!(
+                        "generic_return",
+                        "selected call={} mapped bindings={selected_bindings:?} return={ret:?}",
+                        selected.callable.name,
+                    );
+                }
             }
         }
         let omitted_default = self
@@ -37714,15 +37709,12 @@ impl<'a> Checker<'a> {
             })
     }
 
-    /// A bound containing an outer postponed-call variable is a constraint on that variable, not a
-    /// reason to discard the inner candidate. Candidate selection defers it; the authoritative
-    /// commit walk feeds the same `(bound, actual)` pair through `expect_assignable`, which records
-    /// the constraint in the active postponed frame before the outer call is finalized.
+    /// A bound holds, or an enclosing postponed variable can still be instantiated so that it
+    /// holds. Mentioning that variable is not enough: `MutableSet<E> : Number` fails for every `E`.
     fn generic_bound_admits(&self, actual: Ty, bound: Ty) -> bool {
         self.receiver_is_assignable(actual, bound)
             || self.nominal_function_bound_admits(actual, bound)
-            || self.postponed_call_mentions(actual)
-            || self.postponed_call_mentions(bound)
+            || self.postponed_bound_is_satisfiable(actual, bound)
     }
 
     /// Candidate-local bound admission for a flow-intersection witness. Each declared upper bound
@@ -44953,6 +44945,10 @@ impl<'a> Checker<'a> {
             None,
         ) {
             return Some(Ty::Error);
+        }
+        self.apply_reopened_call_solutions(e, &mut selected.bindings);
+        if let Some(signature) = selected.generic_sig.as_ref() {
+            self.publish_postponed_declaration_bounds(e, signature, &selected.bindings);
         }
         if let Some(signature) = selected.generic_sig.clone() {
             let return_info = selected.ret;

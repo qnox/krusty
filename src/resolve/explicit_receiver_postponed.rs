@@ -101,7 +101,7 @@ impl<'a> ExplicitReceiverPostponed<'a> {
         if !PostponedCallConstraints::lambda_collects(
             checker.postponed_call_site(self.call, argument),
             &open_formals,
-            types.expected,
+            &types,
         ) {
             return None;
         }
