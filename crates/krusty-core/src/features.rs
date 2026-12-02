@@ -44,6 +44,16 @@ const SOURCE_DIRECTIVES: [&str; 5] = [
     RETURN_VALUE_CHECKER_MODE_DIRECTIVE,
     OPT_IN_DIRECTIVE,
 ];
+
+/// A file-leading U+FEFF is not part of the first directive line. A mark on a later line stays.
+fn directive_source_line(index: usize, line: &str) -> &str {
+    if index == 0 {
+        line.strip_prefix('\u{feff}').unwrap_or(line)
+    } else {
+        line
+    }
+}
+
 mod deprecation_migrations;
 mod language_versions;
 mod session;
@@ -488,8 +498,8 @@ impl LangFeatures {
     /// The features `src` compiles under: these, with its directives applied. A source without
     /// directives borrows these instead of copying them.
     pub fn for_source(&self, src: &str) -> std::borrow::Cow<'_, LangFeatures> {
-        let has_directive = src.lines().any(|line| {
-            let line = line.trim_start();
+        let has_directive = src.lines().enumerate().any(|(index, line)| {
+            let line = directive_source_line(index, line).trim_start();
             SOURCE_DIRECTIVES
                 .iter()
                 .any(|directive| line.starts_with(directive))
@@ -505,8 +515,8 @@ impl LangFeatures {
     /// Collect every `// LANGUAGE:` directive in a source file. This is how the kotlinc test
     /// infrastructure (and thus our conformance harness) specifies the flags a test compiles under.
     pub fn apply_source_directives(&mut self, src: &str) {
-        for line in src.lines() {
-            let l = line.trim_start();
+        for (index, line) in src.lines().enumerate() {
+            let l = directive_source_line(index, line).trim_start();
             if let Some(rest) = l.strip_prefix(LANGUAGE_DIRECTIVE) {
                 self.apply_directive(rest);
             }
@@ -678,6 +688,18 @@ mod tests {
                 .into_owned();
             assert_eq!(features.return_value_checker_mode(), mode, "{spelling}");
         }
+    }
+
+    #[test]
+    fn a_leading_byte_order_mark_does_not_hide_a_language_directive() {
+        let marked =
+            LangFeatures::from_source("\u{feff}// LANGUAGE: +NameBasedDestructuring\nfun f() {}\n");
+        assert!(marked.has("NameBasedDestructuring"));
+        let program = LangFeatures::from_source("\u{feff}fun box() = \"OK\"\n");
+        assert!(!program.has("NameBasedDestructuring"));
+        let later =
+            LangFeatures::from_source("fun f() {}\n\u{feff}// LANGUAGE: +NameBasedDestructuring\n");
+        assert!(!later.has("NameBasedDestructuring"));
     }
 
     #[test]

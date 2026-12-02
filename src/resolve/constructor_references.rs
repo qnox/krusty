@@ -485,10 +485,13 @@ impl Checker<'_> {
                         *parameter = natural_outer;
                     }
                 }
-                // An expected input that is still an open call variable (`T1` of
-                // `single(::Box, Box(1))`) is realized from the constructor's own parameter at the
-                // class arguments the result fixes (`T := Int`) by the shared reference-shape
-                // operation, so the call binds `T1 = Int` from the reference as kotlinc does.
+                // kotlinc types the reference by the constructor's own parameters at the class
+                // arguments the result fixes; the expected inputs only have to be assignable to
+                // them (`(String) -> Box<Any>` reads `Box<Any>`'s parameter `Any`), so the
+                // reference class is the declaration's `Function1<Any, Box<Any>>`. An expected input
+                // that is still an open call variable (`T1` of `single(::Box, Box(1))`) is realized
+                // from the same parameter by the shared reference-shape operation, so the call
+                // binds `T1 = Int` from the reference.
                 if argument_mapping_is_direct
                     && outer.is_none()
                     && !postponed_outer
@@ -520,6 +523,12 @@ impl Checker<'_> {
                             .kind()
                         {
                             parameters = realized.params.clone();
+                        }
+                        for (parameter, &natural) in parameters.iter_mut().zip(&natural_parameters)
+                        {
+                            if self.receiver_is_assignable(*parameter, natural) {
+                                *parameter = natural;
+                            }
                         }
                     }
                 }
