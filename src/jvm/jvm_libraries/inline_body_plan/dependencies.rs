@@ -95,7 +95,7 @@ impl JvmLibraries {
         // This inline-body dependency now carries the logical, continuation-free call shape. Its
         // cloned provider plan still described the physical CPS descriptor, so republish the exact
         // source-only slots at the boundary where the continuation was removed.
-        super::super::parameter_plans::member(member, false, false);
+        super::super::parameter_plans::member(member, false, false, false);
         member.physical_ret = physical_ret;
         member.set_is_interface(interface);
         Some(member.clone())

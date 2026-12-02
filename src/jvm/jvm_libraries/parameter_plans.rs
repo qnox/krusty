@@ -82,9 +82,24 @@ fn descriptor_from_parts(parameters: &[&str], result: &str) -> String {
 
 /// Publish the explicit ABI roles established by metadata/classfile alignment.
 ///
+/// `declared` says a Kotlin declaration was aligned with the entry. A compiler plugin may append
+/// parameters to such an entry, as Compose gives a `@Composable` member the composer and
+/// `$changed`: they are a synthetic tail, so the physical parameters are the declaration's own,
+/// as for a top-level function.
+///
 /// An inconsistent declaration remains a candidate with no plan. If selected, realization reports
 /// that exact invariant failure instead of resolution pretending the declaration did not exist.
-pub(super) fn member(member: &mut LibraryMember, dispatch: bool, continuation: bool) {
+pub(super) fn member(
+    member: &mut LibraryMember,
+    dispatch: bool,
+    continuation: bool,
+    declared: bool,
+) {
+    if declared {
+        member
+            .physical_params
+            .truncate(usize::from(dispatch) + member.params.len() + usize::from(continuation));
+    }
     match crate::libraries::physical_parameter_plan::parameter_plan(
         member.params.len(),
         member.physical_params.len(),
