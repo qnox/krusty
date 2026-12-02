@@ -5,10 +5,10 @@ import kotlin.jvm.JvmInline
 // A function reference binds a value-class context value at its site. The value travels boxed with
 // the reference and reaches the declaration as the value class it declares.
 
-OPTIONAL_JVM_INLINE_ANNOTATION
+@JvmInline
 value class Z(val value: String)
 
-OPTIONAL_JVM_INLINE_ANNOTATION
+@JvmInline
 value class N(val value: Int)
 
 context(z: Z)

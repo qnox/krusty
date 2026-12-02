@@ -6,10 +6,10 @@ import kotlin.jvm.JvmInline
 // reference, so its copies share one adapter. A non-null value reaches the declaration unboxed and
 // `null` stays `null`; a nullable value class over a scalar stays boxed.
 
-OPTIONAL_JVM_INLINE_ANNOTATION
+@JvmInline
 value class Z(val value: String)
 
-OPTIONAL_JVM_INLINE_ANNOTATION
+@JvmInline
 value class N(val value: Int)
 
 context(z: Z?)
