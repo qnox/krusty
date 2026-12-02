@@ -9,6 +9,7 @@ class Tickets {
     private val next = atomic(0)
     private val name = atomic<String?>(null)
     private val total = atomic(0L)
+    private val boxed = atomic<Int>(1000)
 
     fun take(limit: Int): Int {
         next.loop { current ->
@@ -21,6 +22,9 @@ class Tickets {
     fun bump(): Long = total.getAndUpdate { it + 2 }
     fun grow(): Long = total.updateAndGet { it * 3 }
     fun named(): String? = name.value
+
+    // A primitive in a reference atomic is compared by the identity of the box the field holds.
+    fun advance(): Int = boxed.updateAndGet { it + 1000 }
 }
 
 fun box(): String {
@@ -32,5 +36,7 @@ fun box(): String {
     if (t.named() != "ab") return "rename ${t.named()}"
     if (t.bump() != 0L) return "bump"
     if (t.grow() != 6L) return "grow"
+    if (t.advance() != 2000) return "advance"
+    if (t.advance() != 3000) return "advance again"
     return "OK"
 }

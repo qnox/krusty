@@ -165,7 +165,15 @@ fn generate(ir: &mut IrFile, update: &UpdateCall, updater: &LoweredUpdater) -> F
     let handler_value = read(ir, HANDLER);
     let instance = read(ir, INSTANCE);
     let current = call(ir, &update.get, Some(handler_value), vec![instance]);
-    let current = operation_result(ir, current, &update.get, value);
+    // A reference atomic's current value stays the exact reference its field holds: the action
+    // takes it erased, and `compareAndSet` compares that reference by identity, so narrowing it
+    // to a primitive value would box a different object and never match.
+    let current = if value.is_reference() {
+        ir.call_declared_ret.insert(current, update.get.ret);
+        current
+    } else {
+        operation_result(ir, current, &update.get, value)
+    };
     let current = ir.add_expr(IrExpr::Variable {
         index: CURRENT,
         ty: operand,
