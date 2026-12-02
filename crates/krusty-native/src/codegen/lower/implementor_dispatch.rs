@@ -424,23 +424,17 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             self.continue_in(made);
             self.builder.seal_block(made);
             // A runtime member takes its receiver and every operand as a reference.
-            // A runtime function over machine scalars declares its own frame; every other
-            // crosses its operands and answer as references.
-            let (frame, framed_answer) =
-                super::super::super::intrinsics::scalar_runtime_frame(function)
-                    .unwrap_or_else(|| (vec![any(); operands.len() + 1], any()));
             let mut references = vec![object];
-            for (&(value, source), &param) in operands.iter().zip(&frame[1..]) {
-                let Some(reference) = self.convert(value, source, param)? else {
+            for &(value, source) in operands {
+                let Some(reference) = self.convert(value, source, any())? else {
                     return Ok(None);
                 };
                 references.push(reference);
             }
-            let produced = self.runtime_call(function, &frame, framed_answer, &references)?;
+            let produced =
+                self.runtime_call(function, &vec![any(); references.len()], any(), &references)?;
             let produced = match produced {
-                Some(value) if !self.terminated => {
-                    self.convert(value, Some(framed_answer), answer)?
-                }
+                Some(value) if !self.terminated => self.convert(value, Some(any()), answer)?,
                 _ => None,
             };
             self.jump_to_merge(merge, carried, produced);
@@ -473,14 +467,6 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             }
             let function =
                 super::super::super::intrinsics::runtime_implementation(class, signature)
-                    .or_else(|| {
-                        super::super::super::intrinsics::scalar_member(
-                            super::super::super::intrinsics::DeclarationOwner::classifier(class),
-                            signature.name,
-                            signature.params,
-                        )
-                        .map(|(symbol, _, _)| symbol)
-                    })
                     .ok_or_else(|| {
                         declined!(
                             "the member `{}.{}` of the runtime's `{}`",
@@ -497,8 +483,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
     /// Whether `internal`'s member stays with the runtime, rather than a direct implementor call.
     ///
     /// A closed range is worn by objects the runtime builds, and nothing in this file is one of
-    /// them, unless `receiver` holds one over an element the runtime builds no range of (a
-    /// floating-point range is the library's class). A collection is worn by both, so its member is dispatched below: each class of this
+    /// them. A collection is worn by both, so its member is dispatched below: each class of this
     /// file, then the runtime function that realizes the member on a runtime collection. A special
     /// bridge whose answer is `Boolean` or `Int` (`contains`, `remove`, `indexOf`) is dispatched
     /// the same way, and an argument that is not the override's element answers the bridge's
@@ -508,13 +493,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         &self,
         internal: krusty::types::TypeName,
         signature: super::super::super::intrinsics::FunctionSignature<'_>,
-        receiver: u32,
     ) -> bool {
-        if super::classifier_shapes::is_closed_range(internal) {
-            return !self
-                .checked_type(receiver)
-                .is_some_and(super::ranges::is_library_scalar_range);
-        }
         let ty = Ty::obj_name(internal);
         let bridge = self
             .file
@@ -563,7 +542,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         call: InterfaceMemberCall<'_>,
         stub: Option<(Vec<u8>, &[Ty])>,
     ) -> Option<Result<Option<Value>, Unsupported>> {
-        if self.runtime_owns_member(internal, signature, call.receiver) {
+        if self.runtime_owns_member(internal, signature) {
             return None;
         }
         let declared = self.file.implementors_of(internal);

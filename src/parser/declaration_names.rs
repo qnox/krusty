@@ -20,7 +20,7 @@ impl Parser<'_> {
             n
         } else {
             self.diags
-                .error(self.tok().span, format!("expected {what}"));
+                .syntax_error(self.tok().span, format!("expected {what}"));
             "<error>".to_string()
         }
     }

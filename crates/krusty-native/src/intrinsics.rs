@@ -2048,17 +2048,6 @@ pub(super) fn runtime_implementation(
     })
 }
 
-/// The calling frame of a runtime function whose operands or answer are machine scalars rather
-/// than references, as [`scalar_member`] declares it, found by the function's own symbol. A
-/// function absent here crosses every operand and its answer as a reference.
-pub(super) fn scalar_runtime_frame(symbol: &str) -> Option<(Vec<Ty>, Ty)> {
-    let reference = Ty::nullable(Ty::obj("kotlin/Any"));
-    match symbol {
-        "kt_string_get" => Some((vec![reference, Ty::Int], Ty::Char)),
-        _ => None,
-    }
-}
-
 /// The runtime function realizing a selected dependency MEMBER, called with the receiver as its
 /// first argument. Receiver and arguments are passed as references, so a scalar receiver boxes —
 /// which is what `4.toString()` means anyway.

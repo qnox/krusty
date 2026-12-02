@@ -154,7 +154,7 @@ impl Parser<'_> {
                     });
                 }
                 _ => {
-                    self.diags.error(
+                    self.diags.syntax_error(
                         self.tok().span,
                         "expected a companion-block member declaration",
                     );
