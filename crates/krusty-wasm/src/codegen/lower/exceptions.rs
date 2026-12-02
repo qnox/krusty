@@ -524,6 +524,27 @@ impl Body<'_> {
             })
     }
 
+    /// The failure of an exhaustive `when` no branch of which matched: a thrown
+    /// `NoWhenBranchMatchedException`, or a trap when no library declares it.
+    pub(super) fn no_when_branch_matched(&mut self) -> Result<(), Unsupported> {
+        let identity = krusty::libraries::RuntimeExceptionKind::NoWhenBranchMatched.classifier();
+        if self.classifiers.classifier(identity).is_none() {
+            self.code.unreachable();
+            return Ok(());
+        }
+        let structure = self
+            .runtime
+            .exception_class(self.module, self.classifiers, identity)?;
+        self.runtime.exceptions.construct_class(
+            &mut self.code,
+            structure,
+            None,
+            self.runtime.string,
+        )?;
+        self.code.throw(self.runtime.exceptions.tag);
+        Ok(())
+    }
+
     pub(super) fn throw_value(&mut self, operand: u32) -> Result<(), Unsupported> {
         self.value(operand, Ty::obj("kotlin/Throwable"))?;
         self.code
