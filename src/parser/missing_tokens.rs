@@ -12,7 +12,7 @@ impl Parser<'_> {
     pub(super) fn report_missing_token(&mut self, what: &str) {
         let at = self.missing_token_span();
         self.diags
-            .error(at, format!("syntax error: Expecting {what}."));
+            .syntax_error(at, format!("syntax error: Expecting {what}."));
     }
 
     /// The span a failed expectation is reported at.

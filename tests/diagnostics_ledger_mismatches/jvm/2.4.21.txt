@@ -91,7 +91,6 @@ compiler/testData/diagnostics/tests/StringPrefixAndSuffix.kt
 compiler/testData/diagnostics/tests/StringTemplates.kt
 compiler/testData/diagnostics/tests/SupertypeListChecks.kt
 compiler/testData/diagnostics/tests/SyntaxErrorInTestHighlighting.kt
-compiler/testData/diagnostics/tests/SyntaxErrorInTestHighlightingEof.kt
 compiler/testData/diagnostics/tests/TraitOverrideObjectMethods.kt
 compiler/testData/diagnostics/tests/TraitWithConstructor.kt
 compiler/testData/diagnostics/tests/TypeInference.kt
@@ -2438,7 +2437,6 @@ compiler/testData/diagnostics/tests/imports/kt13112.kt
 compiler/testData/diagnostics/tests/imports/twoImportLists.kt
 compiler/testData/diagnostics/tests/inapplicableTargetPropertyImmutableInPrimaryConstructor.kt
 compiler/testData/diagnostics/tests/incompleteCode/SupertypeOfErrorType.kt
-compiler/testData/diagnostics/tests/incompleteCode/arrayBracketsRange.kt
 compiler/testData/diagnostics/tests/incompleteCode/checkNothingIsSubtype.kt
 compiler/testData/diagnostics/tests/incompleteCode/classesAndPropertiesAsExpressions.kt
 compiler/testData/diagnostics/tests/incompleteCode/controlStructuresErrors.kt
@@ -2474,7 +2472,6 @@ compiler/testData/diagnostics/tests/incompleteCode/incompleteAssignment.kt
 compiler/testData/diagnostics/tests/incompleteCode/incompleteConstructorCall.kt
 compiler/testData/diagnostics/tests/incompleteCode/incompleteEquals.kt
 compiler/testData/diagnostics/tests/incompleteCode/incompleteTryCatchBlock.kt
-compiler/testData/diagnostics/tests/incompleteCode/kt1955.kt
 compiler/testData/diagnostics/tests/incompleteCode/kt2014.kt
 compiler/testData/diagnostics/tests/incompleteCode/kt4866UnresolvedArrayAccess.kt
 compiler/testData/diagnostics/tests/incompleteCode/kt59041.kt
