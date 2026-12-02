@@ -745,12 +745,19 @@ struct SourceAliasModule<'a> {
     selected: &'a [HashMap<String, TypeName>],
 }
 
-enum SourceAliasSeed {
+pub(in crate::resolve) enum SourceAliasSeed {
     Ready(crate::libraries::AliasExpansion),
     /// The target names another alias that is not seeded yet.
     Wait,
     /// The target cannot form a semantic alias expansion.
     Skip,
+}
+
+/// The identity a selected alias publishes. Top-level and nested aliases share one expansion; only
+/// the declaring container differs.
+pub(in crate::resolve) struct SourceAliasDeclaration {
+    pub(in crate::resolve) identity: TypeName,
+    pub(in crate::resolve) declaration_name: crate::types::ClassifierDeclarationName,
 }
 
 /// One source alias occurrence, before per-file visibility and identity selection.
@@ -835,12 +842,18 @@ fn seed_source_alias_expansions(
                 let (alias, formals, target) = &file_type_aliases[file_index][alias_index];
                 let waits =
                     module.target_waits_for_alias(file_index, &target.name, &seeded, &skipped);
+                let package = source_package_ids[file_index];
                 match source_alias_expansion(
                     &names,
-                    alias,
                     formals,
                     target,
-                    source_package_ids[file_index],
+                    SourceAliasDeclaration {
+                        identity: crate::types::type_name_child(package, alias),
+                        declaration_name: crate::types::ClassifierDeclarationName::TopLevel {
+                            package,
+                            name: alias.as_str().into(),
+                        },
+                    },
                     waits,
                 ) {
                     SourceAliasSeed::Ready(expansion) => {
@@ -914,12 +927,11 @@ impl SourceAliasModule<'_> {
     }
 }
 
-fn source_alias_expansion(
+pub(in crate::resolve) fn source_alias_expansion(
     names: &ClassNames,
-    alias: &str,
     formals: &[String],
     target: &TypeRef,
-    package: TypeName,
+    declaration: SourceAliasDeclaration,
     target_may_be_pending_alias: bool,
 ) -> SourceAliasSeed {
     let function_syntax = target.name == "<fun>" || !target.fun_params.is_empty();
@@ -946,13 +958,8 @@ fn source_alias_expansion(
         return SourceAliasSeed::Skip;
     };
     SourceAliasSeed::Ready(crate::libraries::AliasExpansion {
-        identity: crate::types::type_name_child(package, alias),
-        declaration_name: Some(std::sync::Arc::new(
-            crate::types::ClassifierDeclarationName::TopLevel {
-                package,
-                name: alias.into(),
-            },
-        )),
+        identity: declaration.identity,
+        declaration_name: Some(std::sync::Arc::new(declaration.declaration_name)),
         target: target_classifier,
         formals: formals.to_vec(),
         expansion,
@@ -962,9 +969,9 @@ fn source_alias_expansion(
 
 #[cfg(test)]
 mod tests {
-    use super::{bootstrap_enclosing_names, BootstrapSymbolSource};
+    use super::{BootstrapSymbolSource, bootstrap_enclosing_names};
     use crate::symbol_source::SymbolSource;
-    use crate::types::{type_name, TypeName};
+    use crate::types::{TypeName, type_name};
 
     #[test]
     fn a_bootstrap_package_exists_exactly_when_it_encloses_a_source_declaration_or_alias() {

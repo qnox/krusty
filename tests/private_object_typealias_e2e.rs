@@ -5,14 +5,7 @@
 
 use super::common;
 
-const SOURCE: &str = "\
-object Proxy {
-    private typealias Endpoint = Pair<String, ByteArray?>
-    private val endpoint: Endpoint by lazy { \"a\" to null }
-    fun resolve(): Endpoint = endpoint
-    fun post(endpoint: Endpoint) = endpoint
-}
-";
+const SOURCE: &str = include_str!("box_regressions/privateObjectTypealias.kt");
 
 fn render(diagnostics: &[common::CompilerError]) -> Vec<String> {
     diagnostics
@@ -33,7 +26,7 @@ fn private_typealias_in_object_is_visible_to_same_object_uses() {
         krusty::kotlin_version::KotlinVersion::V2_4_21
     );
     let result = common::compiler_diagnostics_with_shared_args(
-        &[("ITNProxy.kt", SOURCE)],
+        &[("privateObjectTypealias.kt", SOURCE)],
         &[common::stdlib_jar()],
         &[],
     );
@@ -65,4 +58,9 @@ fn private_typealias_in_object_is_visible_to_same_object_uses() {
     );
     assert_eq!(result.reference_code, 0, "{}", result.reference_stderr);
     assert_eq!(result.krusty_code, 0, "{krusty_output}");
+}
+
+#[test]
+fn private_typealias_in_object_runs() {
+    common::expect_box_ok_with_stdlib(SOURCE, "privateObjectTypealias");
 }
