@@ -140,6 +140,8 @@ struct Run {
     /// Labels the constant-condition pass retained while deleting unreachable instructions.
     constant_condition_labels: BTreeSet<LabelId>,
     removed_locals: Vec<bool>,
+    /// The labels the method named when it arrived: kotlinc's list keeps their nodes.
+    arrival_labels: BTreeSet<LabelId>,
     changed: bool,
 }
 
@@ -187,7 +189,7 @@ impl Run {
             Pass::DeadCode => dead_code::eliminate(method),
             Pass::RedundantGoto => redundant_gotos::remove(method, &self.pinned),
             Pass::RedundantNops => redundant_nops::remove(method),
-            Pass::NegatedJumps => negated_jumps::negate(method, &self.pinned),
+            Pass::NegatedJumps => negated_jumps::negate(method, &self.pinned, &self.arrival_labels),
             Pass::RedundantCheckcastsBeforeAastore => checkcasts_before_aastore::remove(method),
             Pass::FinalDeadCode => match dead_code::eliminate_for_emitting(method) {
                 Some(dead) => {
@@ -211,6 +213,7 @@ impl Run {
 pub(crate) fn optimize(method: &mut MethodNode, context: &PassContext<'_>) -> Outcome {
     let mut run = Run {
         removed_locals: vec![false; method.local_variables.len()],
+        arrival_labels: method.referenced_labels(),
         ..Run::default()
     };
     let optimizable = !context.kept_for_inlining && fits_optimization(method);

@@ -2218,6 +2218,7 @@ mod tests {
             source_order: 0,
             property_delegate: false,
             deferred: false,
+            phase: krusty::ir::IrStaticPhases::default(),
         });
         ir.local_property_layouts.insert(
             property_id,

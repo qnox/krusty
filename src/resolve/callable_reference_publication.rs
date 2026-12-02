@@ -253,6 +253,7 @@ impl Checker<'_> {
             property.is_const,
             name_span,
         );
+        self.report_java_class_property_reference(expression, &property);
         if !self.property_reference_exposes_setter(&property, receiver) {
             property.setter = None;
         }

@@ -1749,11 +1749,14 @@ fn generic_reference_result_infers_through_expected_supertype() {
     else {
         panic!("the generic function must become checked callable-reference FIR")
     };
+    // The expected `Map<String, String>` infers `K` and `V`, but the reference keeps its declared
+    // `MutableMap` result, as kotlinc's `MutableList` result under an expected `List` shows in the
+    // carrier's `Function1<Integer, List<Integer>>` header (javaStaticReferenceFixedByResult.kt).
     assert_eq!(
         function_type.get(),
         Ty::fun(
             Vec::new(),
-            Ty::obj_args("kotlin/collections/Map", &[Ty::String, Ty::String]),
+            Ty::obj_args("kotlin/collections/MutableMap", &[Ty::String, Ty::String]),
         )
     );
 }

@@ -11,8 +11,13 @@ use super::*;
 /// The line facts of the parsed expression at `span`, keyed the way checked FIR carries it.
 fn expression_lines(file: &crate::ast::File, span: Span) -> Option<FirExpressionDebugLines> {
     let raw = file.expression_at_span(span)? as usize;
-    // A qualified call is the selector's call in kotlinc: its own syntax starts at the name.
+    // A qualified call, or a qualified property read, is the selector's call in kotlinc: its own
+    // syntax starts at the name.
     let selector_offset = match file.expr(crate::ast::ExprId(raw as u32)) {
+        crate::ast::Expr::Member { name, .. } => Some(
+            file.member_name_span(crate::ast::ExprId(raw as u32), name)
+                .lo,
+        ),
         crate::ast::Expr::Call { callee, .. } => match file.expr(*callee) {
             crate::ast::Expr::Member { name, .. } => Some(file.member_name_span(*callee, name).lo),
             _ => None,
@@ -82,6 +87,9 @@ pub(super) struct FirBodyDebugLines {
     statements: Vec<FirStatementDebugLines>,
     /// 1-based line of a block body's closing `}` (0 = unknown).
     close_line: u32,
+    /// 1-based line of the declaration's header, where kotlinc maps code it generates for the
+    /// declaration itself ahead of the body (0 = unknown).
+    header_line: u32,
 }
 
 impl FirBodyDebugLines {
@@ -134,6 +142,16 @@ impl FirBody {
     /// falling off its end gets; 0 when there is none.
     pub const fn close_line(&self) -> u32 {
         self.debug_lines.close_line
+    }
+
+    /// The line of the declaration's header, where kotlinc maps the code it generates for the
+    /// declaration ahead of its body; 0 when there is none.
+    pub const fn header_line(&self) -> u32 {
+        self.debug_lines.header_line
+    }
+
+    pub(crate) fn set_header_line(&mut self, line: u32) {
+        self.debug_lines.header_line = line;
     }
 
     pub(crate) fn set_close_line(&mut self, line: u32) {

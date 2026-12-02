@@ -131,7 +131,8 @@ pub(super) fn argument_state(
         argument = arg;
     }
     match ir.exprs[argument as usize] {
-        IrExpr::Const(_) => Some(ArgumentState::Static),
+        // An object is one value for the whole run, which no recomposition changes.
+        IrExpr::Const(_) | IrExpr::SingletonValue { .. } => Some(ArgumentState::Static),
         // A captured value is not a parameter: its callee compares it itself.
         IrExpr::GetValue(index)
             if matches!(values, CallValues::Captures(kinds, _)

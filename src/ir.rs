@@ -90,7 +90,7 @@ mod coroutine_runtime;
 mod inline_copies;
 mod range_runtime;
 pub use coroutine_runtime::IrCoroutineRuntime;
-pub use range_runtime::IrRangeRuntime;
+pub use range_runtime::{IrRangeRuntime, IrRuntimeProperty};
 mod suspension_points;
 pub use suspension_points::{IrIntrinsicSuspensionPoint, IrValueClassSuspendResult};
 mod intrinsic;
@@ -231,7 +231,9 @@ pub use sam_target::{
     IrSamMethod, IrSamMethodFrame, IrSamPlacement, IrSamTarget, IrSamTypeParameter,
 };
 pub use site_class_names::{IrSiteClassContainer, IrSiteClassName};
-pub use static_properties::{IrStatic, IrStaticAccessor, IrStaticAccessors};
+pub use static_properties::{
+    IrStatic, IrStaticAccessor, IrStaticAccessors, IrStaticPhase, IrStaticPhases,
+};
 pub use type_check_role::TypeCheckRole;
 pub use type_reflection::IrGenericTopLevelProperty;
 use type_reflection::TypeReflectionFacts;
@@ -319,6 +321,20 @@ impl IrCheckedSubstitution {
         }
         self
     }
+}
+
+/// How a call passes the omission mask of an inline declaration that fills its own defaults: the
+/// mask is the call operand at `mask`, an integer constant whose set bits name the omitted
+/// parameters, and the declaration's body tests it. `parameters` gives the operand each source
+/// parameter's ordinal names, so a target that inlines the body resolves the tests with the call's
+/// own mask and enters each omitted parameter without a value.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IrInlineDefaultMask {
+    pub mask: u32,
+    pub parameters: Vec<u32>,
+    /// The value-parameter ordinals that declare a default and receive an argument: the body
+    /// stores the default into them, so a lambda passed for one is a function value, not inlined.
+    pub value_parameters: Vec<u32>,
 }
 
 /// One source constructor after checked FIR has been consumed. The stable declaration ordinal
@@ -2629,6 +2645,9 @@ pub struct IrFile {
     /// Realized static call `ExprId` → the operand index its extension receiver was placed at. A
     /// JVM inliner reads an extension receiver differently from the parameters after it.
     pub static_extension_receivers: crate::fx_hash::HashMap<u32, u32>,
+    /// Call `ExprId` → how the inline declaration it calls takes the mask of the defaults the call
+    /// omits: as an ordinary parameter its own body tests, with no `$default` bridge.
+    pub inline_default_masks: crate::fx_hash::HashMap<ExprId, IrInlineDefaultMask>,
     /// Realized inline-call `ExprId` → each call operand's parameter `crossinline`/`noinline`
     /// modifier, published after the physical receiver operands are inserted.
     pub call_inline_modifiers:
@@ -2964,7 +2983,7 @@ pub(crate) use clone::make_expression_children_unique;
 pub use clone::make_expression_children_unique_tracked;
 pub(crate) use clone::{
     clone_body_into_declaration, clone_class_method, clone_expression_with_own_lambdas,
-    clone_function_implementation, clone_with_operands, relocate_with_operands,
+    clone_function_implementation, relocate_with_operands,
 };
 pub use clone::{clone_expression_dag, clone_expression_dags};
 mod semantic_validation;

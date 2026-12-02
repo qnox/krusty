@@ -555,6 +555,12 @@ impl Backend for KlibBackend {
         false
     }
 
+    // kotlinc serializes a call to a same-module inline function as a call too: the IR before its
+    // inliner runs. The calls whose shape cannot stay one are expanded for a named reason.
+    fn same_module_inlining(&self) -> crate::ir::SameModuleInlining {
+        crate::ir::SameModuleInlining::CompiledBodies
+    }
+
     fn lower_ir_file(
         &self,
         file: CheckedIrFile<'_>,

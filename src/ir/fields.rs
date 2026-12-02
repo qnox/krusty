@@ -14,6 +14,10 @@ pub struct IrField {
     /// debug role is recorded on the resolved field coordinate so a backend never has to recover
     /// the property from its emitted field name.
     pub constructor_store_line: u32,
+    /// The source position of the property this field backs (its `IrCheckedProperty::source_order`),
+    /// or `None` for storage the compiler adds. A backend that lays fields out in program order
+    /// interleaves them with the class's other declarations by this key.
+    pub source_order: Option<u32>,
     /// The source type-parameter NAME the field was declared with (`val x: T` → `Some("T")`), else
     /// `None`. Platform-neutral; lets the value-class pass pick the CORRECT bound for a generic
     /// underlying (vs guessing), independent of erasure dropping the name.
@@ -42,6 +46,7 @@ impl IrField {
             name,
             ty,
             constructor_store_line: 0,
+            source_order: None,
             type_param: None,
             default: None,
             flags: IrfFlags::default().with_is_private(true),

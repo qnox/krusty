@@ -14,7 +14,7 @@ impl IrFile {
             .has(Quirk::NativeAtomicAddAndGetEvaluatesDeltaTwice)
     }
 
-    /// Whether a lambda literal's run initializes its file, as Kotlin/Wasm before 2.5 does
+    /// Whether a lambda literal's run initializes its file, as Kotlin/Wasm does
     /// ([`Quirk::WasmLambdaRunInitializesItsFile`]).
     pub fn reproduces_wasm_lambda_run_file_initialization(&self) -> bool {
         self.reference.has(Quirk::WasmLambdaRunInitializesItsFile)

@@ -75,7 +75,6 @@ mod properties;
 #[cfg(test)]
 mod property_dispatch_tests;
 mod property_references;
-mod ranges;
 mod safe_call_equality;
 mod sam_conversions;
 #[cfg(test)]
@@ -1098,7 +1097,11 @@ pub(super) fn implicit_return_end(ir: &IrFile, value: ExprId) -> Option<u32> {
     let mut end = ir.end_line(value);
     // The outermost inline expansion owns the call's end line. A region nested inside it, and the
     // value that region returns, keep their own ends for SMAP and do not replace the call.
-    let mut inline_call_end = ir.inline_regions.contains(&value);
+    // `suspendCoroutineUninterceptedOrReturn` is an inline call too, whose block is its body.
+    let is_inline_call = |expression| {
+        ir.inline_regions.contains(&expression) || ir.is_unintercepted_suspension(expression)
+    };
+    let mut inline_call_end = is_inline_call(value);
     let mut returned = value;
     while let crate::ir::IrExpr::Block {
         value: Some(inner), ..
@@ -1106,7 +1109,7 @@ pub(super) fn implicit_return_end(ir: &IrFile, value: ExprId) -> Option<u32> {
     {
         returned = *inner;
         let inner_end = ir.end_line(returned);
-        if ir.inline_regions.contains(&returned) {
+        if is_inline_call(returned) {
             if !inline_call_end {
                 inline_call_end = true;
                 end = inner_end.or(end);

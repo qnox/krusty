@@ -82,7 +82,13 @@ pub(super) fn route(
     let declared_params = super::physical_parameters(ir, fid, &function.params);
     let unit_return = route.context.orig_rets[fid as usize] == Ty::Unit;
 
-    let fake_continuations = fake_continuation_reads(ir, body, true);
+    let reads = located_continuation_reads(ir, body, true);
+    let fake_continuations: Vec<ExprId> = reads.iter().map(|&(read, _)| read).collect();
+    let block_continuations: Vec<ExprId> = reads
+        .iter()
+        .filter(|&&(_, inside)| inside)
+        .map(|&(read, _)| read)
+        .collect();
     let completion = adopt_cps_signature(ir, fid);
     shift_locals(ir, body, completion);
     // `coroutineContext` is the context of the continuation kotlinc's transformer puts in place
@@ -140,6 +146,7 @@ pub(super) fn route(
         suspensions,
         lambda: None,
         fake_continuations: fake_continuations.clone(),
+        block_continuations: block_continuations.clone(),
     };
     // A function only ever inlined is never called: no continuation class re-enters it.
     if crate::suspend_inline_functions::keeps_marked_body(ir, fid) {
@@ -421,23 +428,32 @@ fn reads_continuation_outside_fake_reads(ir: &IrFile, expression: ExprId, blocks
 /// `suspendCoroutineUninterceptedOrReturn` blocks (`blocks`) and its inline suspend lambdas'
 /// continuation operands.
 pub(super) fn fake_continuation_reads(ir: &IrFile, body: ExprId, blocks: bool) -> Vec<ExprId> {
+    located_continuation_reads(ir, body, blocks)
+        .into_iter()
+        .map(|(read, _)| read)
+        .collect()
+}
+
+/// [`fake_continuation_reads`], each paired with whether a `suspendCoroutineUninterceptedOrReturn`
+/// block holds it.
+fn located_continuation_reads(ir: &IrFile, body: ExprId, blocks: bool) -> Vec<(ExprId, bool)> {
     fn collect(
         ir: &IrFile,
         expression: ExprId,
         inside: bool,
         blocks: bool,
-        reads: &mut Vec<ExprId>,
+        reads: &mut Vec<(ExprId, bool)>,
     ) {
         let inside = inside || blocks && ir.is_unintercepted_suspension(expression);
         if inside && matches!(ir.exprs[expression as usize], IrExpr::CurrentContinuation) {
-            reads.push(expression);
+            reads.push((expression, inside));
         }
         if binds_inline_continuation_operand(ir, expression) {
             if let IrExpr::Variable {
                 init: Some(init), ..
             } = ir.exprs[expression as usize]
             {
-                reads.push(init);
+                reads.push((init, inside));
             }
             return;
         }

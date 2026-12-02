@@ -252,7 +252,12 @@ pub(super) fn transform(ir: &mut IrFile) {
         lambda_group(ir, &facts.runtime, lambda);
         annotate_lambda(ir, lambda);
     }
-    super::singleton_lambdas::memoize(ir, &facts.runtime, &facts.lambdas, facts.singletons);
+    super::singleton_lambdas::memoize(
+        ir,
+        &facts.runtime,
+        &facts.lambdas,
+        (facts.singletons, facts.singleton_creation),
+    );
     for lambda in &facts.lambdas {
         if matches!(lambda.memoization, Memoization::Instance { .. }) {
             instantiate(ir, &facts.runtime, lambda);
@@ -412,9 +417,18 @@ fn place_lambda(
     }
     let identities = &mut ir.fn_params.entry(function).or_default().identities;
     if dirty.is_some() {
+        // The caller's `$dirty` is a value the lambda captures, as a captured local is named.
         identities.insert(
             captures as usize,
-            IrParameterIdentity::producer_value("$dirty"),
+            IrParameterIdentity::captured_value(
+                Some("$dirty".to_string()),
+                captures,
+                crate::ir::IrValueCapture {
+                    declaration: crate::ir::IrCapturedDeclaration::Parameter,
+                    capturer: crate::ir::IrCapturingCallable::Lambda,
+                    crossinline_parameter: None,
+                },
+            ),
         );
     }
     identities.extend([
@@ -431,8 +445,28 @@ fn place_lambda(
     };
     *arity = composer_arity(lambda.parameters.len());
     captured.extend(dirty_capture);
-    // The standalone function is never emitted, and its library calls lack the composer.
+    // The standalone function is not emitted unless the callee receives the lambda as a value, and
+    // its composable calls lack the composer: retire its library calls, and empty its statements and
+    // result, which hold the calls of the caller's own file. An emitted one takes the body below.
     retire_library_calls(ir, body);
+    let standalone = lambda_body(ir, function)
+        .expect("a composable lambda has a block body")
+        .block;
+    ir.exprs[standalone as usize] = IrExpr::Block {
+        stmts: Vec::new(),
+        value: None,
+    };
+    // The lambda's last expression is returned from the function body, outside that block.
+    if let IrExpr::Block { stmts, .. } = &ir.exprs[body as usize] {
+        if let Some(&IrExpr::Return(Some(result))) =
+            stmts.last().map(|&end| &ir.exprs[end as usize])
+        {
+            ir.exprs[result as usize] = IrExpr::Block {
+                stmts: Vec::new(),
+                value: None,
+            };
+        }
+    }
     for site in &lambda.calls {
         pass_composer(ir, slots, callees, site);
     }
@@ -476,6 +510,22 @@ fn place_lambda(
         stmts: statements,
         value,
     };
+    if let Some(emitted) = lambda.emitted {
+        // The function holds the body the call would place, as kotlinc emits it, and the lambda
+        // keeps no template.
+        let IrExpr::Block { stmts, .. } = ir.exprs[template as usize].clone() else {
+            unreachable!("a placed lambda's template is a block");
+        };
+        ir.exprs[standalone as usize] = IrExpr::Block { stmts, value: None };
+        if let IrExpr::Lambda { inline_body, .. } = &mut ir.exprs[lambda.lambda as usize] {
+            *inline_body = None;
+        }
+        let annotations = ir.function_annotations.entry(function).or_default();
+        annotations.push(runtime::composable());
+        if lambda.key_meta {
+            annotations.push(runtime::function_key_meta(emitted.key, emitted.offsets));
+        }
+    }
 }
 
 /// Give the function a composable lambda is lowered to the `$composer` and `$changed` its value
@@ -893,6 +943,8 @@ fn pass_composer(
         call,
         ref arguments,
         library_mask,
+        inline_callee,
+        ref value_parameters,
         receiver,
         ref stability,
         marker: _,
@@ -948,6 +1000,8 @@ fn pass_composer(
         }
         physical.push(composer);
         physical.extend(changed);
+        // The extension receiver, which realization puts first, is no operand of `physical` yet.
+        let mask_operand = physical.len() as u32 + u32::from(receiver);
         if library_mask {
             let mask = ir.add_expr(IrExpr::Const(IrConst::Int(omitted)));
             ir.mark_positionless(mask);
@@ -961,6 +1015,20 @@ fn pass_composer(
             defaults.clear();
         }
         *args = physical;
+        // An inline callee's body tests the mask itself: the inliner resolves those tests with
+        // this call's constant, as it does a `$default` bridge's.
+        if library_mask && inline_callee {
+            let first = u32::from(receiver);
+            let parameters = (first..first + declared.len() as u32).collect();
+            ir.inline_default_masks.insert(
+                call,
+                crate::ir::IrInlineDefaultMask {
+                    mask: mask_operand,
+                    parameters,
+                    value_parameters: value_parameters.clone(),
+                },
+            );
+        }
         return;
     }
     // Another file's composable takes them too, once that file's own pass gives it them: the call
