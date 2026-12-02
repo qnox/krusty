@@ -201,7 +201,10 @@ pub(super) fn lower_file(
             signatures.push(Some(super::classes::method_type(module, ir, id as FunId)?));
             continue;
         }
-        if function.body.is_none() && !ir.host_imports.contains_key(&(id as FunId)) {
+        if function.body.is_none()
+            && !ir.host_imports.contains_key(&(id as FunId))
+            && !ir.target_operations.contains_key(&(id as FunId))
+        {
             return Err(format!("the bodiless function `{}`", function.name));
         }
         let params = function
@@ -316,6 +319,9 @@ pub(super) fn lower_file(
             }
             continue;
         };
+        if ir.target_operations.contains_key(&(id as FunId)) {
+            continue;
+        }
         if let Some(import) = ir.host_imports.get(&(id as FunId)) {
             host_imports::host_import(module, ir, id as FunId, index, signature, import)?;
             continue;
@@ -1372,6 +1378,19 @@ impl<'a> Body<'a> {
                     self.runtime
                         .string_constant(self.module, &mut self.code, &[]);
                 }
+            }
+            // A function the target stdlib authenticated as one scalar operation keeps its
+            // ordinary call through lowering; only this emitter replaces it.
+            IrExpr::Call {
+                callee: ref call_callee,
+                dispatch_receiver: None,
+                args,
+            } if let Callee::Local(function) = &**call_callee
+                && let Some(operation) = self.ir.target_operations.get(function).copied() =>
+            {
+                let declared = &self.ir.functions[*function as usize];
+                let (params, ret) = (declared.params.clone(), declared.ret);
+                self.scalar_operation(operation, &params, ret, &args)?;
             }
             // A static function a class owns (a local function lifted out of a member, its
             // receiver captured as a parameter) is called as one the file owns: a wasm function

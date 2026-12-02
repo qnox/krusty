@@ -2536,7 +2536,9 @@ impl<'s> Linker<'_, 's> {
         function: &'s KlibIrFunction,
         types: super::klib_types::KlibTypeParameters,
     ) -> Result<FunId, KlibBodyDeclineReason> {
-        host_imports::require_body(arena, function)?;
+        if self.sources.intrinsics.get(identity).is_none() {
+            host_imports::require_body(arena, function)?;
+        }
         let header = super::function_lowering::raw_function_header_with_class(
             selected,
             HeaderPurpose::Body(None),
@@ -2612,6 +2614,19 @@ impl<'s> Linker<'_, 's> {
             value_member,
         }: BodyHeader<'s>,
     ) -> Result<FunId, KlibBodyDeclineReason> {
+        // A function the target authenticated as one scalar operation has no body to queue; the
+        // target emitter replaces each call of it.
+        if let Some(intrinsic) = self.sources.intrinsics.get(identity) {
+            let operation = intrinsic.target_operation().ok_or_else(|| {
+                KlibBodyDeclineReason::SignatureMismatch(format!(
+                    "a target intrinsic realizes {:?}, not one scalar operation",
+                    intrinsic.operation()
+                ))
+            })?;
+            let declared = host_imports::declare_target_operation(ir, operation, &header);
+            self.functions.insert(identity.clone(), declared);
+            return Ok(declared);
+        }
         // A host function has no body to queue; the target imports it.
         if let Some(declared) = host_imports::declare(ir, arena, function, &header) {
             self.functions.insert(identity.clone(), declared);

@@ -464,6 +464,12 @@ pub(super) fn wasm_intrinsic_tree(callable: &KlibDependencyCallable) -> KlibIrMo
     let KlibDeclarationSignature::Public(signature) = &callable.declaration else {
         panic!("a fixture function has a public identity")
     };
+    wasm_intrinsic_tree_under(KlibIrSignature::Public(signature.clone()))
+}
+
+/// One `@WasmOp(I32_REINTERPRET_F32)` function declared under `signature`, the only top-level
+/// declaration of serialized file 0.
+fn wasm_intrinsic_tree_under(signature: KlibIrSignature) -> KlibIrModuleTrees {
     let mut constructor = function("<init>", None, vec![class("kotlin/String", false)]);
     constructor.ret = class("kotlin/wasm/internal/WasmOp", false);
     let constructor = identity(
@@ -517,7 +523,7 @@ pub(super) fn wasm_intrinsic_tree(callable: &KlibDependencyCallable) -> KlibIrMo
         base: KlibIrDeclarationBase {
             symbol: KlibIrSymbol {
                 kind: KlibIrSymbolKind::Function,
-                signature: KlibIrSignature::Public(signature.clone()),
+                signature,
             },
             origin: "DEFINED".to_owned(),
             flags: 0,
@@ -1227,6 +1233,40 @@ fn every_callable_placement_has_one_exact_inventory_fact() {
             ),
         ])
     );
+}
+
+/// A function private to its file names its package through the file alone: the Wasm stdlib's
+/// file-private `@WasmOp` declaration (2.5's `uintRemainderIntrinsic`) is an operation of the
+/// stdlib's operation package, and the same declaration in any other package is not.
+#[test]
+fn a_file_private_operation_is_authenticated_by_its_files_package() {
+    let signature = KlibIrSignature::FileLocal { file: 0, slot: 7 };
+    let identity = |module: &str| KlibDependencyCallable {
+        module: module.to_owned(),
+        declaration: KlibDeclarationSignature::FileLocal { file: 0, slot: 7 },
+    };
+    let mut inventory = inventory(Vec::new());
+    for (module, package) in [("stdlib", &["kotlin"][..]), ("fixture", &["fixture"][..])] {
+        let trees = wasm_intrinsic_tree_under(signature.clone()).with_file_package(package);
+        inventory.attach_ir_intrinsics(module, Some(TargetIntrinsicPlatform::Wasm), &trees);
+    }
+    let authenticated = inventory
+        .intrinsic_facts()
+        .get(&identity("stdlib"))
+        .expect("a file-private stdlib operation is authenticated");
+    assert_eq!(
+        (
+            authenticated.operation(),
+            authenticated.params(),
+            authenticated.ret()
+        ),
+        (
+            crate::libraries::CompilerIntrinsic::ReinterpretBits,
+            &[Ty::Float][..],
+            Ty::Int
+        )
+    );
+    assert_eq!(inventory.intrinsic_facts().get(&identity("fixture")), None);
 }
 
 #[test]
