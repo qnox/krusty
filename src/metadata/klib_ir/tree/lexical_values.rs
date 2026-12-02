@@ -28,9 +28,30 @@ impl KlibIrArena {
 
     fn lexical_values_from(
         &self,
+        pending: Vec<KlibIrExprId>,
+        functions: HashSet<KlibIrSymbol>,
+    ) -> Vec<&KlibIrSymbol> {
+        self.lexical_reads_from(pending, functions).0
+    }
+
+    /// The constructors a body calls, including those of the lambdas and nested bodies it holds.
+    pub(crate) fn lexical_constructor_symbols<'a>(
+        &'a self,
+        function: &'a KlibIrFunction,
+    ) -> Vec<&'a KlibIrSymbol> {
+        let mut pending = Vec::new();
+        let mut functions = HashSet::default();
+        self.push_lexical_body(function, &mut functions, &mut pending);
+        self.lexical_reads_from(pending, functions).1
+    }
+
+    /// The value symbols a body reads and the constructor symbols it calls.
+    fn lexical_reads_from(
+        &self,
         mut pending: Vec<KlibIrExprId>,
         mut functions: HashSet<KlibIrSymbol>,
-    ) -> Vec<&KlibIrSymbol> {
+    ) -> (Vec<&KlibIrSymbol>, Vec<&KlibIrSymbol>) {
+        let mut constructors = Vec::new();
         let mut expressions = HashSet::default();
         let mut values = Vec::new();
         while let Some(id) = pending.pop() {
@@ -44,6 +65,7 @@ impl KlibIrArena {
             match &expression.kind {
                 KlibIrExprKind::GetValue { symbol, .. }
                 | KlibIrExprKind::SetValue { symbol, .. } => values.push(symbol),
+                KlibIrExprKind::ConstructorCall { access, .. } => constructors.push(&access.symbol),
                 KlibIrExprKind::FunctionExpression { function, .. }
                 | KlibIrExprKind::RichFunctionReference {
                     invoke: function, ..
@@ -53,7 +75,7 @@ impl KlibIrArena {
                 _ => {}
             }
         }
-        values
+        (values, constructors)
     }
 
     fn push_lexical_body(

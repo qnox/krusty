@@ -51,7 +51,6 @@ callableReference/function/kt32462.kt
 callableReference/function/local/enumExtendsTrait.kt
 callableReference/function/sortListOfStrings.kt
 callableReference/kt52270.kt
-callableReference/property/accessorForPropertyWithPrivateSetter.kt
 casts/kt65197.kt
 casts/kt80795.kt
 casts/kt89267.kt
@@ -67,7 +66,6 @@ classDelegation/multipleModules.kt
 classes/kt2566_2.kt
 classes/kt3001.kt
 classes/typedDelegation.kt
-collectionLiterals/stdlibSequence.kt
 collections/clashWithInternalMapMethod.kt
 collections/inheritFromAbstractMutableListInt.kt
 companionBlocksAndExtensions/initializersBlocksAndEnum.kt

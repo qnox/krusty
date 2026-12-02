@@ -263,7 +263,7 @@ fn assert_refusals_and_reuse(
             "unitAdaptedReference",
             "a bound or reflective rich function reference",
         ),
-        ("referenceThenLocalClass", "a local class"),
+        ("referenceThenLocalFunction", "a local function"),
     ] {
         let (_, declaration) = selected(libraries, name);
         let callable = declaration.klib_body_callable().unwrap();
