@@ -1896,6 +1896,11 @@ fn emit_class(
     let superclass = c.superclass();
     let signature_formatter = JvmSignatureFormatter::new(ir, env);
     let mut cw = new_classifier_writer(ir, c, &superclass, env, opts);
+    // A value class's synthesized members get their `LocalVariableTable` after emission, but
+    // kotlinc interns its names before the frame classes of the method that owns them.
+    for (name, descriptor, locals) in synth_debug_tables::value_class_member_debug(c) {
+        cw.expect_method_locals(&name, &descriptor, locals);
+    }
     // A LOCAL or ANONYMOUS class carries kotlinc's `EnclosingMethod` attribute: without it
     // reflection reads the class as top-level and `simpleName` reports the whole `owner$Local` name.
     // Lowering records the exact semantic scope; the backend realizes its owner and descriptor.

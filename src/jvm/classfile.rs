@@ -477,6 +477,9 @@ impl MetadataStamp {
 
 pub struct ClassWriter {
     cp: ConstPool,
+    /// Local-variable rows of methods whose table is attached after the method is added, by name
+    /// and descriptor (see [`ClassWriter::expect_method_locals`]).
+    expected_method_locals: HashMap<(String, String), Vec<(String, String, u16)>>,
     /// Every internal class name mentioned in class-type position by a field/method descriptor, a
     /// pool descriptor, or a generic signature, with the sizes it was computed from.
     ///
@@ -578,6 +581,7 @@ impl ClassWriter {
         let super_class = cp.class(super_internal);
         ClassWriter {
             cp,
+            expected_method_locals: HashMap::default(),
             mentioned_names: std::cell::RefCell::new(None),
             members: member_mapping::MappedMembers::default(),
             computed_bodies: stack_maps::ComputedBodies::default(),
@@ -1170,6 +1174,12 @@ impl ClassWriter {
         let d = self.cp.utf8(desc);
         let sig = signature.map(|s| self.cp.utf8(s));
         self.intern_local_table(code);
+        if let Some(locals) = self
+            .expected_method_locals
+            .remove(&(name.to_string(), desc.to_string()))
+        {
+            self.reserve_method_lvt(&locals);
+        }
         // The table the instructions imply: its classes intern now, where kotlinc's writer interns
         // them, and `finish` writes it computed over the final body. A non-empty emitted body must
         // be understood by the one authoritative frame computation.

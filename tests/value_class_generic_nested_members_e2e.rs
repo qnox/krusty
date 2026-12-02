@@ -37,3 +37,26 @@ fn synthesized_members_box_a_type_parameter_carrier() {
         );
     }
 }
+
+/// The synthesized `equals-impl` of this class is the first method whose frame names `String`, so
+/// the constant-pool order of its `LocalVariableTable` names against that frame class shows: kotlinc
+/// interns a local's name and descriptor before the frame classes of its method.
+#[test]
+fn the_class_is_byte_identical_to_kotlincs() {
+    let classes =
+        common::classes_against_kotlinc_module(&[("GenericNestedMembers.kt", &jvm_program())]);
+    assert_eq!(
+        classes.krusty.keys().collect::<Vec<_>>(),
+        classes.reference.keys().collect::<Vec<_>>(),
+        "the complete emitted class inventory must match"
+    );
+    let differences = classes
+        .reference
+        .iter()
+        .filter_map(|(name, reference)| {
+            let ours = &classes.krusty[name];
+            (reference != ours).then(|| common::exact_class_difference(name, reference, ours))
+        })
+        .collect::<Vec<_>>();
+    assert!(differences.is_empty(), "{}", differences.join("\n\n"));
+}
