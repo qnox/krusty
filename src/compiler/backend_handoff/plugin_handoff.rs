@@ -80,6 +80,7 @@ impl CheckedSourceFacts for HandoffSourceFacts<'_> {
             default_parameters: fact.default_parameters,
             synthetic_parameters: synthetic_parameters(&fact.descriptor, fact.params.len()),
             composable_parameters: fact.composable_parameters,
+            target_scheme: fact.target_scheme.clone(),
             inline_modifiers: fact.inline_modifiers.clone(),
             declared_parameters: fact.declared_params.clone(),
         })

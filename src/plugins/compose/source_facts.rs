@@ -67,6 +67,8 @@ pub(super) struct RestartableFunction {
     /// The applier scheme inferred for its composable lambda parameters, which
     /// `@ComposableInferredTarget` records.
     pub(super) inferred_target: Option<String>,
+    /// The concrete applier the function's own calls need, which `@ComposableTarget` records.
+    pub(super) applier_target: Option<String>,
     /// The 1-based line of the body's opening brace, where the group starts.
     pub(super) opening_line: u32,
     /// The 1-based line of the `fun` keyword, where the group is skipped.
@@ -599,12 +601,10 @@ refusal: true,
             &package,
             &lambdas[usize::from(declaration.receiver.is_some())..],
         );
-        if lambdas.iter().any(Option::is_some) {
-            targets.insert(
-                declaration.function,
-                target_constraints(ir, &lambdas, &sites),
-            );
-        }
+        targets.insert(
+            declaration.function,
+            target_constraints(ir, source, &lambdas, &sites),
+        );
         // A function without a group decides nothing on its parameters.
         let used = if plain {
             vec![false; parameter_count as usize]
@@ -688,6 +688,7 @@ refusal: true,
             }),
             key_meta: options.function_key_meta,
             inferred_target: None,
+            applier_target: None,
             opening_line: positions.line(body_span.lo) + 1,
             declaration_line: positions.line(span.lo) + 1,
             closing_line: positions.line(body_span.hi.saturating_sub(1)) + 1,
@@ -798,6 +799,7 @@ refusal: true,
                         .collect(),
                     invoked: Vec::new(),
                     calls: forwards,
+                    appliers: Vec::new(),
                 },
             );
             lambda_takers.push(LambdaTaker {
@@ -922,9 +924,11 @@ refusal: true,
     match applier_targets::infer(&targets) {
         Ok(schemes) => {
             for function in &mut functions {
-                function.inferred_target = schemes
-                    .get(&function.function)
-                    .and_then(applier_targets::Scheme::inferred);
+                let scheme = schemes.get(&function.function);
+                function.inferred_target = scheme.and_then(applier_targets::Scheme::inferred);
+                function.applier_target = scheme
+                    .and_then(applier_targets::Scheme::applier)
+                    .map(str::to_string);
             }
             for taker in &mut lambda_takers {
                 taker.inferred_target = schemes
@@ -932,19 +936,30 @@ refusal: true,
                     .and_then(applier_targets::Scheme::inferred);
             }
         }
-        Err(recursive) => rejections.push(PluginRejection {
-            refusal: true,
-            span: ir
-                .package_functions
-                .iter()
-                .find(|declaration| declaration.function == recursive)
-                .map_or(crate::diag::Span::new(0, 0), |declaration| {
-                    declaration.signature_span
-                }),
-            message: unsupported(
-                "a recursive composable function whose lambda parameters' applier kotlinc infers",
-            ),
-        }),
+        Err(error) => {
+            let (function, what) = match error {
+                applier_targets::Unsupported::Recursion(function) => (
+                    function,
+                    "a recursive composable function whose lambda parameters' applier kotlinc infers",
+                ),
+                applier_targets::Unsupported::ConcreteWithLambdas(function) => (
+                    function,
+                    "a composable function with composable lambda parameters that calls a library \
+                     composable with a fixed applier",
+                ),
+            };
+            rejections.push(PluginRejection {
+                refusal: true,
+                span: ir
+                    .package_functions
+                    .iter()
+                    .find(|declaration| declaration.function == function)
+                    .map_or(crate::diag::Span::new(0, 0), |declaration| {
+                        declaration.signature_span
+                    }),
+                message: unsupported(what),
+            });
+        }
     }
     for (&function, _) in ir
         .function_annotations
@@ -1166,11 +1181,13 @@ const SOURCE_INFORMATION: &str = "androidx/compose/runtime/tooling/SourceInforma
 /// is inferred from.
 fn target_constraints(
     ir: &IrFile,
+    source: &PluginSourceView<'_>,
     lambdas: &[Option<u32>],
     sites: &[ComposableCallSite],
 ) -> TargetConstraints {
     let mut invoked = Vec::new();
     let mut calls = Vec::new();
+    let mut appliers = Vec::new();
     for site in sites {
         match &ir.exprs[site.call as usize] {
             IrExpr::InvokeFunction { .. } => {
@@ -1190,13 +1207,9 @@ fn target_constraints(
                         _ => None,
                     })
                     .collect::<Vec<_>>();
-                if !arguments.is_empty() {
-                    calls.push(LambdaCall {
-                        callee: callee
-                            .source_function()
-                            .expect("a composable call in the file calls one of its functions"),
-                        arguments,
-                    });
+                match callee.source_function() {
+                    Some(callee) => calls.push(LambdaCall { callee, arguments }),
+                    None => appliers.extend(library_applier(source, callee)),
                 }
             }
             _ => {}
@@ -1210,7 +1223,21 @@ fn target_constraints(
             .collect(),
         invoked,
         calls,
+        appliers,
     }
+}
+
+/// The concrete applier a library composable's compiled scheme binds its own calls to:
+/// `[androidx.compose.ui.UiComposable[androidx.compose.ui.UiComposable]]` names
+/// `androidx.compose.ui.UiComposable`. An open or shared applier (`_`, a number) names none.
+fn library_applier(source: &PluginSourceView<'_>, callee: &Callee) -> Option<String> {
+    let Callee::External { target, .. } = callee else {
+        return None;
+    };
+    let shape = source.checked.dependency_shape(*target)?;
+    let scheme = shape.target_scheme?;
+    let first = scheme.strip_prefix('[')?.split('[').next()?;
+    (!first.is_empty() && first != "_" && first.parse::<u32>().is_err()).then(|| first.to_string())
 }
 
 /// `sourceInformation`'s location of a composable call: its line, offset and length.
