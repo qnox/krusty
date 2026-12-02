@@ -32,17 +32,14 @@ impl BodyLowering<'_, '_, '_> {
             let Callee::External { params, ret, .. } = &callee else {
                 unreachable!("a frozen dependency accessor is an external call")
             };
-            // Until an accessor bridge carries distinct declaration and applied shapes, preserve
-            // the exact declared frame. The accessor adapter also rejects unchecked generic
-            // substitutions, rather than treating an erased reference as a scalar result.
+            // The stub takes the declaration's own frame whatever types the access applies: an
+            // applied primitive or value class crosses into the declared (erased) operand and
+            // the declared result back into the applied one, as it does for a member function.
             let declared_params = realization
                 .declared_params
                 .as_deref()
                 .unwrap_or(&realization.params);
             let declared_ret = realization.declared_ret.unwrap_or(realization.ret);
-            if params.as_slice() != declared_params || *ret != declared_ret {
-                return Err("a dependency interface property requiring an accessor bridge".into());
-            }
             if access.arguments.len() != params.len() {
                 return Err("an interface property with an invalid accessor operand count".into());
             }
@@ -62,8 +59,8 @@ impl BodyLowering<'_, '_, '_> {
                     realization.declaration_owner,
                 ),
                 &realization.name,
-                &realization.params,
-                realization.ret,
+                declared_params,
+                declared_ret,
             );
             self.dependency_interface_stub(
                 member,

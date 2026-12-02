@@ -494,11 +494,6 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         internal: krusty::types::TypeName,
         signature: super::super::super::intrinsics::FunctionSignature<'_>,
     ) -> bool {
-        if super::classifier_shapes::is_closed_range(internal)
-            || super::classifier_shapes::is_closed_floating_range(internal)
-        {
-            return true;
-        }
         let ty = Ty::obj_name(internal);
         let bridge = self
             .file
