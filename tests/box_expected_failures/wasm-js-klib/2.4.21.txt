@@ -144,7 +144,6 @@ coroutines/castWithSuspend.kt
 coroutines/controlFlow/breakFinally.kt
 coroutines/controlFlow/breakStatement.kt
 coroutines/controlFlow/doWhileStatement.kt
-coroutines/controlFlow/doWhileWithInline.kt
 coroutines/controlFlow/forContinue.kt
 coroutines/controlFlow/forStatement.kt
 coroutines/controlFlow/forWithStep.kt
@@ -169,9 +168,6 @@ coroutines/controlFlow_tryCatch3.kt
 coroutines/controlFlow_tryCatch4.kt
 coroutines/controlFlow_tryCatch5.kt
 coroutines/controlFlow_while1.kt
-coroutines/coroutineContext1.kt
-coroutines/coroutineContext2.kt
-coroutines/coroutineContextInInlinedLambda.kt
 coroutines/defaultParameterLambdaInSuspend.kt
 coroutines/deserializedSuspendFunctionProperty.kt
 coroutines/doubleColonExpressionsGenerationInBuilderInference.kt
@@ -225,13 +221,9 @@ coroutines/inlineClasses/resumeWithException/genericOverrideSuspendFun_NullableI
 coroutines/inlineClasses/resumeWithException/returnResult.kt
 coroutines/inlineFunInGenericClass.kt
 coroutines/inlineGenericFunCalledFromSubclass.kt
-coroutines/inlineSuspendLambdaNonLocalReturn.kt
-coroutines/inlineSuspendTypealias.kt
 coroutines/inlinedTryCatchFinally.kt
 coroutines/intLikeVarSpilling/listThrowablePairInOneSlot.kt
 coroutines/intLikeVarSpilling/unusedCatchVar.kt
-coroutines/intrinsicSemantics/coroutineContext.kt
-coroutines/intrinsicSemantics/coroutineContextReceiver.kt
 coroutines/intrinsicSemantics/intercepted.kt
 coroutines/intrinsicSemantics/releaseIntercepted.kt
 coroutines/intrinsicSemantics/startCoroutineUninterceptedOrReturnInterception.kt

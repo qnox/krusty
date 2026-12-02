@@ -24,6 +24,7 @@ mod bottom_completion;
 mod class_storage;
 mod continuation_parameters;
 mod control_flow;
+mod coroutine_context;
 mod hoisting;
 mod label_reentry;
 mod machine_normalization;

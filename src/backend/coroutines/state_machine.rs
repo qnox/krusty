@@ -335,11 +335,12 @@ fn build_context_getter(
             source_receiver: Some(runtime.context_receiver_ty),
         },
     )));
+    let returned = ir.add_expr(IrExpr::Return(Some(context)));
     let function = ir.add_fun(IrFunction {
         name: "getContext".to_string(),
         params: Vec::new(),
         ret: runtime.context_ty,
-        body: Some(context),
+        body: Some(returned),
         is_static: false,
         dispatch_receiver: Some(owner),
         param_checks: Vec::new(),
