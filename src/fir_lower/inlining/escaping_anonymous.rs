@@ -303,12 +303,19 @@ fn retarget_caller_property_use(
 
 /// Concrete arguments may replace a copied member's declared type parameters. An argument that is
 /// still a type parameter is the enclosing inline function's, and the copy's metadata cannot name
-/// a type parameter its declaration table does not contain.
+/// a type parameter its declaration table does not contain. A primitive replaces the variable as
+/// its wrapper class: the copy keeps the template's erased member, whose generic signature names
+/// `Integer` where `T` stood.
 fn signature_bindings(bindings: &HashMap<String, Ty>) -> HashMap<String, Ty> {
     bindings
         .iter()
         .filter(|(_, replacement)| !replacement.mentions_ty_param())
-        .map(|(name, replacement)| (name.clone(), *replacement))
+        .map(|(name, replacement)| {
+            (
+                name.clone(),
+                replacement.jvm_boxed_ref().unwrap_or(*replacement),
+            )
+        })
         .collect()
 }
 
