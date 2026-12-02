@@ -969,9 +969,9 @@ pub(in crate::resolve) fn source_alias_expansion(
 
 #[cfg(test)]
 mod tests {
-    use super::{BootstrapSymbolSource, bootstrap_enclosing_names};
+    use super::{bootstrap_enclosing_names, BootstrapSymbolSource};
     use crate::symbol_source::SymbolSource;
-    use crate::types::{TypeName, type_name};
+    use crate::types::{type_name, TypeName};
 
     #[test]
     fn a_bootstrap_package_exists_exactly_when_it_encloses_a_source_declaration_or_alias() {
