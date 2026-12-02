@@ -1635,6 +1635,32 @@ impl Ty {
         }
     }
 
+    /// The type kotlinc's `RangeContainsLowering` compares a membership in (`computeComparisonClass`):
+    /// the widest numeric type of the bounds and the value (`leastCommonPrimitiveNumericType`).
+    pub fn range_comparison_type(start: Ty, end: Ty, value: Ty) -> Option<Ty> {
+        let widest = |left: Ty, right: Ty| {
+            let either = |types: &[Ty]| types.contains(&left) || types.contains(&right);
+            Some(if either(&[Ty::Double]) {
+                Ty::Double
+            } else if either(&[Ty::Float]) {
+                Ty::Float
+            } else if either(&[Ty::ULong]) {
+                Ty::ULong
+            } else if either(&[Ty::UInt, Ty::UShort, Ty::UByte]) {
+                Ty::UInt
+            } else if either(&[Ty::Long]) {
+                Ty::Long
+            } else if either(&[Ty::Int, Ty::Short, Ty::Byte]) {
+                Ty::Int
+            } else if either(&[Ty::Char]) {
+                Ty::Char
+            } else {
+                return None;
+            })
+        };
+        widest(widest(start, end)?, value)
+    }
+
     /// Loop counter type for a same-typed Kotlin range bound, if krusty can lower it as counted.
     pub fn range_counter_type(self) -> Option<Ty> {
         let operand = self.range_operand_bound();

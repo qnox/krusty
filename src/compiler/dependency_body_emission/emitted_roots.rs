@@ -808,8 +808,11 @@ fn walk_declared_instances(
     if !walk.objects.insert(class.classifier) {
         return Ok(());
     }
-    let Some(initialization) = declared_instances_initialization(platform, bodies, facts, &class)?
-    else {
+    // The class is admitted against its superclass's constructor declaration, which the walk's own
+    // facts do not select; every fact read of the admitted class below shares that admission.
+    let superclasses = object_superclasses(platform, bodies, &class);
+    let facts = &with_realized_declarations(facts.clone(), &superclasses);
+    let Some(initialization) = admitted_initialization(bodies, facts, &class)? else {
         return Ok(());
     };
     walk.pending.extend(
@@ -864,10 +867,9 @@ pub(super) fn ordinary_root_objects(
         .into_iter()
         .flat_map(|root| crate::ir::value_namespace_expressions(&source.ir, root))
     {
-        let IrExpr::SingletonValue { classifier } = source.ir.expr(expression) else {
+        let Some(classifier) = crate::ir::instances_read(&source.ir, expression) else {
             continue;
         };
-        let classifier = *classifier;
         if source.ir.class_id_by_name(classifier).is_some()
             || target_represents_classifier(classifier)
             || objects.iter().any(|object| object.classifier == classifier)
@@ -1135,15 +1137,41 @@ fn declared_instances_initialization(
     callees: &crate::klib_lowering::KlibCalleeFacts<'_>,
     class: &crate::libraries::KlibBodyClassContract,
 ) -> Result<Option<DeclaredInstancesInitialization>, String> {
-    let Some(primary) = class.primary_constructor.clone() else {
-        return Ok(None);
-    };
-    let identity = KlibDependencyCallable {
-        module: class.module.clone(),
-        declaration: crate::libraries::KlibDeclarationSignature::Public(primary),
-    };
-    let superclasses = superclass_realizations(platform, bodies, &identity);
+    let superclasses = object_superclasses(platform, bodies, class);
     let facts = with_realized_declarations(callees.clone(), &superclasses);
+    admitted_initialization(bodies, &facts, class)
+}
+
+/// The declarations of the superclass constructors the object `class` delegates to, which its
+/// admission needs selected. Empty for a class without a primary constructor.
+fn object_superclasses(
+    platform: &dyn SemanticPlatform,
+    bodies: &KlibDeclarationBodies,
+    class: &crate::libraries::KlibBodyClassContract,
+) -> Vec<crate::libraries::ExternalCallableRealization> {
+    let Some(primary) = class.primary_constructor.clone() else {
+        return Vec::new();
+    };
+    superclass_realizations(
+        platform,
+        bodies,
+        &KlibDependencyCallable {
+            module: class.module.clone(),
+            declaration: crate::libraries::KlibDeclarationSignature::Public(primary),
+        },
+    )
+}
+
+/// [`declared_instances_initialization`] over facts that already select the superclass
+/// declarations of `class`.
+fn admitted_initialization(
+    bodies: &KlibDeclarationBodies,
+    facts: &crate::klib_lowering::KlibCalleeFacts<'_>,
+    class: &crate::libraries::KlibBodyClassContract,
+) -> Result<Option<DeclaredInstancesInitialization>, String> {
+    if class.primary_constructor.is_none() {
+        return Ok(None);
+    }
     let Some(callees) = facts
         .declared_instances_callees(class, bodies)
         .map_err(|reason| format!("an invalid object initialization: {reason:?}"))?
@@ -1403,6 +1431,28 @@ fn member_edge(
         })
 }
 
+/// Whether `identity` is a final member with a body of a class the target lays out, which a unit
+/// emits from that body as a function of its receiver instead of leaving it to the target.
+pub(super) fn is_emitted_represented_member(
+    platform: &dyn SemanticPlatform,
+    bodies: &KlibDeclarationBodies,
+    identity: &KlibDependencyCallable,
+) -> bool {
+    platform
+        .external_callable_by_dependency(identity)
+        .is_some_and(|(_, realization)| {
+            realization.klib_body_callable().is_some_and(|selected| {
+                selected.kind() == ExternalCallableKind::Member
+                    && selected.class_contract().is_some_and(|class| {
+                        crate::klib_lowering::emits_represented_final_member(
+                            selected, class, bodies,
+                        )
+                    })
+            })
+        })
+        && bodies.function_has_body(identity) == Some(true)
+}
+
 /// Whether `identity` is a member of a class no support unit materializes. Support bodies call it
 /// through its declaration, or decline the call, so its body is never walked.
 pub(super) fn is_external_member(
@@ -1492,7 +1542,7 @@ mod tests {
                     substitutions: Vec::new(),
                     defaults: Vec::new(),
                     extension_receiver_parameter: None,
-                    relational_operator: false,
+                    operator: None,
                 }),
                 dispatch_receiver: None,
                 args: Vec::new(),

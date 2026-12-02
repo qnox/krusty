@@ -133,6 +133,8 @@ pub struct Regeneration<'a> {
     pub classes: &'a dyn ClassRoles,
     /// The caller's value classes, which the copy's code boxes like the caller's.
     pub value_classes: &'a Rc<ValueClassDescriptors>,
+    /// The caller's optimizer quirks, which the copy's code is optimized under like the caller's.
+    pub optimizer_quirks: crate::kotlin_version::ReferenceProfile,
     /// The state machine whose continuation this copy is, when it is the continuation of a copied
     /// suspend method (`isContinuation`).
     pub continuation: Option<&'a ContinuationMachine>,
@@ -255,6 +257,7 @@ pub fn regenerate(
         cw.set_signature(signature);
     }
     cw.set_value_classes(Rc::clone(regeneration.value_classes));
+    cw.set_optimizer_quirks(Some(regeneration.optimizer_quirks));
     cw.set_access(original.access);
     if original.deprecated {
         cw.set_deprecated();
@@ -374,6 +377,8 @@ pub fn regenerate(
     // there and the objects it constructs are regenerated.
     let mut nested = Vec::new();
     let mut sam_wrappers = Vec::new();
+    // The originals of the SAM wrappers and nested objects the copy's methods regenerated.
+    let mut regenerated_originals = Vec::<String>::new();
     let regenerates_objects = lambda_inlining::reads_lambda(&plan.body, &lambdas)
         || plan.body.instructions().any(|insn| {
             references_other_regenerated_class(insn, regeneration.classes, old, &continuations)
@@ -388,6 +393,7 @@ pub fn regenerate(
             method: "<init>",
             descriptor: &plan.desc,
             renamed: Vec::new(),
+            singletons: Vec::new(),
             classes: Vec::new(),
             sam_wrappers: Vec::new(),
             reified_parameters_remain: false,
@@ -403,6 +409,7 @@ pub fn regenerate(
         )?;
         nested.extend(objects.classes);
         sam_wrappers.extend(objects.sam_wrappers);
+        regenerated_originals.extend(objects.singletons);
         reified_parameters_remain |= objects.reified_parameters_remain;
         body
     } else {
@@ -490,6 +497,7 @@ pub fn regenerate(
                         .unwrap_or(&method.name),
                     descriptor: &method.desc,
                     renamed: Vec::new(),
+                    singletons: Vec::new(),
                     classes: Vec::new(),
                     sam_wrappers: Vec::new(),
                     reified_parameters_remain: false,
@@ -505,6 +513,7 @@ pub fn regenerate(
                 )?;
                 nested.extend(objects.classes);
                 sam_wrappers.extend(objects.sam_wrappers);
+                regenerated_originals.extend(objects.singletons);
                 reified_parameters_remain |= objects.reified_parameters_remain;
                 code
             } else {
@@ -621,26 +630,35 @@ pub fn regenerate(
         if dropped_continuations.contains(&inner.name) {
             continue;
         }
-        // The copy's code names a SAM wrapper's copy, but kotlinc rewrites only the `new` for it,
-        // so the class's own `InnerClasses` row still names the original wrapper.
-        let copied_wrapper = sam_wrappers
-            .iter()
-            .any(|wrapper: &SamWrapperCopy| wrapper.original == inner.name);
+        // The copy's code names a nested singleton's or a SAM wrapper's copy, but kotlinc visits
+        // the class's `InnerClasses` rows before it transforms the methods, so a row still names
+        // the original. A nested object built with `new` and captures is renamed in its row.
+        let regenerated_in_turn = regenerated_originals.contains(&inner.name)
+            || sam_wrappers
+                .iter()
+                .any(|wrapper| wrapper.original == inner.name);
         let spec = InnerClassSpec {
-            inner: if copied_wrapper {
+            inner: if regenerated_in_turn {
                 inner.name.clone()
             } else {
                 remapper.map_type(&inner.name)?
             },
-            outer: inner
-                .outer_name
-                .as_deref()
-                .map(|outer| remapper.map_type(outer))
-                .transpose()?,
-            name: inner
-                .inner_name
-                .as_deref()
-                .map(|simple| remapper.map_inner_class_name(&inner.name, simple)),
+            outer: if regenerated_in_turn {
+                inner.outer_name.clone()
+            } else {
+                inner
+                    .outer_name
+                    .as_deref()
+                    .map(|outer| remapper.map_type(outer))
+                    .transpose()?
+            },
+            name: inner.inner_name.as_deref().map(|simple| {
+                if regenerated_in_turn {
+                    simple.to_string()
+                } else {
+                    remapper.map_inner_class_name(&inner.name, simple)
+                }
+            }),
             access: inner.access,
         };
         // `ClassWriter.visitInnerClass` interns the row as it is visited.

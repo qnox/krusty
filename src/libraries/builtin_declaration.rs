@@ -115,16 +115,6 @@ pub(crate) fn semantic_call_role(
             _ => None,
         };
     }
-    if declaration.owner == crate::types::wk::comparable()
-        && declaration.name == "compareTo"
-        && matches!(declaration.params, [parameter] if parameter.is_ty_param())
-        && declaration.ret == Ty::Int
-        && declaration.is_operator
-        && !declaration.is_infix
-    {
-        return Some(SemanticCallRole::KotlinComparableCompareTo);
-    }
-
     let property_arity = [
         ("kotlin/reflect/KProperty0", 0),
         ("kotlin/reflect/KProperty1", 1),
@@ -257,17 +247,8 @@ mod tests {
         comparable.is_operator = true;
         assert_eq!(
             semantic_call_role(comparable),
-            Some(SemanticCallRole::KotlinComparableCompareTo)
-        );
-        assert_eq!(
-            semantic_call_role(declaration(
-                crate::types::wk::comparable(),
-                "compareTo",
-                &[Ty::String],
-                Ty::Int,
-            )),
             None,
-            "the Comparable owner and spelling do not replace its generic declaration signature"
+            "Comparable's operation is known by its declaration, not by a role"
         );
 
         let mut callable_name = declaration(

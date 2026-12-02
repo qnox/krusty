@@ -508,6 +508,9 @@ impl Emitter<'_> {
         if !ir_ty_to_jvm(&slot).is_reference() {
             return None;
         }
+        if let Some(boxed) = self.emit_boxed_scalar_read(expression, code) {
+            return Some(boxed);
+        }
         let (call, erased) = self.erased_scalar_result(expression)?;
         self.emit_value(call, code);
         Some(erased)

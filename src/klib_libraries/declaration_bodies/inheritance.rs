@@ -138,6 +138,7 @@ impl KlibDeclarationBodies {
             let Some((arena, class, member)) = self.member_class(body_module, &declaration)? else {
                 continue;
             };
+            let application = application.rooted_at(class);
             for &supertype in &class.supertypes {
                 let KlibIrType::Simple { classifier, .. } = arena.ty(supertype) else {
                     continue;

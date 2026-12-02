@@ -823,10 +823,11 @@ pub(super) fn emit_dependencies<B: Backend>(
                 PublishedDependency::ConstructorInitializer(class_identity.clone()),
             ));
         }
+        let classifiers = crate::backend::CheckedBackendClassifiers::new(module_facts, platform);
         let mut callables = match CheckedBackendCallables::freeze_with_class_declarations(
             unit.ir(),
             platform,
-            module_facts.classes(),
+            &classifiers,
         ) {
             Ok(callables) => callables,
             Err(error) => {
@@ -934,6 +935,7 @@ pub(super) fn emit_dependencies<B: Backend>(
             .materialized_statics
             .extend(statics.iter().cloned());
 
+        support.ir.range_runtime = symbols.range_runtime().clone();
         if let Some(preparation) = backend.common_ir_preparation() {
             if let Err(error) = super::backend_handoff::prepare_common_ir(
                 &mut support,
@@ -1348,6 +1350,12 @@ fn prepare_bodyless_externals(
                     );
                     return false;
                 }
+            }
+            // A final member of a class the target lays out is emitted from its body, as the
+            // closure froze it, so a body calls the function the unit lowers.
+            if emitted_roots::is_emitted_represented_member(platform, bodies, &callee) {
+                pending.push_back(callee);
+                continue;
             }
             match capabilities
                 .callees

@@ -111,7 +111,6 @@ bridges/methodWithDefaultParameter.kt
 bridges/multipleModules1.kt
 bridges/returnTypeSignature.kt
 bridges/special.kt
-bridges/substitutionInSuperClass/boundedTypeArguments.kt
 bridges/substitutionInSuperClass/delegation.kt
 bridges/test6.kt
 builtinStubMethods/extendJavaClasses/overrideAbstractSetMethod.kt
@@ -228,8 +227,6 @@ casts/functions/reifiedSafeAsFunKSmall.kt
 casts/isNullablePrimitive.kt
 casts/kt48927_privateMethodOnDerivedCastToBase.kt
 casts/kt53677.kt
-casts/kt54802.kt
-casts/kt82732.kt
 casts/mutableCollections/asWithMutable.kt
 casts/mutableCollections/isWithMutable.kt
 casts/mutableCollections/reifiedAsWithMutable.kt
@@ -307,11 +304,8 @@ collections/addCollectionStubWithCovariantOverride.kt
 collections/clashWithInternalMapMethod.kt
 collections/inheritFromAbstractMutableListInt.kt
 collections/internalRemove.kt
-companion/genericLambdaOnStringCompanion.kt
 companionBlocksAndExtensions/callableReferences_block.kt
 companionBlocksAndExtensions/callableReferences_extensions.kt
-companionBlocksAndExtensions/companionExtensionsWithContext.kt
-companionBlocksAndExtensions/companionExtensionsWithSeveralContextParameters.kt
 companionBlocksAndExtensions/constProperties.kt
 companionBlocksAndExtensions/inline_block.kt
 companionBlocksAndExtensions/innerClasses.kt
@@ -333,10 +327,7 @@ compileKotlinAgainstKotlin/jvm8/defaults/interop/noCompatibilityAgainstEnable.kt
 compileKotlinAgainstKotlin/unsignedTypesInAnnotations.kt
 constants/divisionByZero.kt
 contextParameters/arrayAccessCompositveOperators.kt
-contextParameters/arrayAccessOperators.kt
 contextParameters/classCastException.kt
-contextParameters/classMemberAndTopLevelExtensionWithContext.kt
-contextParameters/contextOnInvokeResolve.kt
 contextParameters/contextualAnonymousFunAsAnExpression.kt
 contextParameters/explicitPassing.kt
 contextParameters/functionalType.kt
@@ -394,8 +385,6 @@ controlStructures/forInIterableWithIndex/forInListWithIndexWithExplicitlyTypedIn
 controlStructures/forInSequenceWithIndex/forInSequenceWithIndexWithExplicitlyTypedIndexVariable.kt
 controlStructures/forNullableCharInString.kt
 controlStructures/inRangeConditionsInWhen.kt
-controlStructures/kt1742.kt
-controlStructures/kt2291.kt
 controlStructures/kt2416.kt
 controlStructures/kt2597.kt
 controlStructures/kt3203_2.kt
@@ -1404,7 +1393,6 @@ inlineEvaluationOrder/lambdaPropertyExtracted.kt
 inlineEvaluationOrder/logicalAnd.kt
 inlineEvaluationOrder/logicalAndOrMultipleInlineCalls.kt
 inlineEvaluationOrder/logicalOr.kt
-inlineEvaluationOrder/methodDecomposedWithBind.kt
 inlineEvaluationOrder/propertiesInitializationOrder.kt
 inlineSizeReduction/propertyReassignment.kt
 innerClass/inCallableReferenceLHSclassReference.kt
@@ -1433,7 +1421,6 @@ ir/serializationRegressions/innerClassInEnumEntryClass.kt
 ir/serializationRegressions/useImportedMember.kt
 javaInterop/objectMethods/cloneableClassWithoutClone.kt
 jdk/kt1397.kt
-jsAstOptimizations/inlineEmptyFunction.kt
 kclass/kclass1.kt
 ktype/ktype1_basics1.kt
 ktype/nonReified_class.kt
@@ -1632,8 +1619,6 @@ primitiveTypes/kt46864_double.kt
 primitiveTypes/kt46864_long.kt
 primitiveTypes/kt756.kt
 primitiveTypes/reassignDestructured.kt
-private/arrayConvention.kt
-private/kt9855.kt
 properties/accessToPrivateProperty.kt
 properties/augmentedAssignmentsAndIncrements.kt
 properties/backingField/anyPropertyWithValueClassExplicitBackingField.kt
@@ -1689,7 +1674,6 @@ ranges/evaluationOrder/stepped/forInRangeLiteral/forInRangeLiteralStepStep.kt
 ranges/expression/openRangeUntil.kt
 ranges/expression/overflowZeroToMinValue.kt
 ranges/forInCharSequenceWithCustomIterator.kt
-ranges/forInCustomCharSequence.kt
 ranges/forInDoubleRangeWithCustomIterator.kt
 ranges/forInDownTo/forNullableIntInDownTo.kt
 ranges/forInFloatRangeWithCustomIterator.kt
@@ -2273,7 +2257,6 @@ vararg/boxingArgumentsForVararg.kt
 vararg/doNotCopyImmediatelyCreatedArrays.kt
 vararg/evaluationOrder.kt
 vararg/referenceToContainsFromVarargParameter.kt
-vararg/spreadCopiesArray.kt
 vararg/varargInTailrec.kt
 wasmStringSwitch/typeOperatorSafeCast.kt
 when/emptyWhen.kt

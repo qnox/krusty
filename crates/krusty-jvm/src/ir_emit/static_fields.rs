@@ -595,17 +595,22 @@ fn emit_default_static_setter(
 /// `public static final` + `ConstantValue`; source lines and declaration order restore the ordering
 /// that common lowering's separate shape passes cannot retain. This ordering is deliberately not
 /// reused for `<clinit>`: kotlinc gives block initialization its own precedence.
-pub(super) fn declare(
-    ir: &IrFile,
-    run: &EmitRun,
+/// Where a class with a companion object declares its `Companion` field and its statics.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum CompanionStatics {
+    /// The `Companion` field leads the field table and the statics follow the instance fields.
+    AfterInstanceFields,
+    /// Every field stands in program order ([`super::field_table`]); the class's static fields
+    /// are already declared when [`declare`] runs.
+    InProgramOrder,
+}
+
+/// The statics `c` owns, in field-table order.
+pub(super) fn owner_statics<'ir>(
+    ir: &'ir IrFile,
     c: &IrClass,
     fq_name: &str,
-    signature_formatter: &JvmSignatureFormatter<'_>,
-    cw: &mut ClassWriter,
-) {
-    let mut object_fields = object_static_initialization::declared_fields(ir, c)
-        .into_iter()
-        .peekable();
+) -> Vec<(u32, &'ir krusty::ir::IrStatic)> {
     let mut owner_statics: Vec<(u32, &krusty::ir::IrStatic)> = ir
         .statics
         .iter()
@@ -615,8 +620,28 @@ pub(super) fn declare(
         // order. The interface keeps a separate copy of each public or internal const.
         .filter(|(_, property)| !(property.is_const && companion_of_interface(ir, c)))
         .map(|(index, property)| (index as u32, property))
+        .filter(|&(index, _)| !ir.static_leads_owner_declarations(index))
         .collect();
     owner_statics.sort_by_key(|(index, property)| (property.line, property.source_order, *index));
+    owner_statics
+}
+
+pub(super) fn declare(
+    ir: &IrFile,
+    run: &EmitRun,
+    c: &IrClass,
+    fq_name: &str,
+    companion_statics: CompanionStatics,
+    signature_formatter: &JvmSignatureFormatter<'_>,
+    cw: &mut ClassWriter,
+) {
+    let mut object_fields = object_static_initialization::declared_fields(ir, c)
+        .into_iter()
+        .peekable();
+    let owner_statics = match companion_statics {
+        CompanionStatics::AfterInstanceFields => owner_statics(ir, c, fq_name),
+        CompanionStatics::InProgramOrder => Vec::new(),
+    };
     // On a named object, generated storage (a `$cachedSerializer$delegate`) follows every declared
     // field.
     let (generated, declared): (Vec<_>, Vec<_>) =
@@ -655,8 +680,26 @@ pub(super) fn declare(
     }
 }
 
+/// Declare the statics generated as the first declarations of class `c`: their fields lead the
+/// field table, ahead of the companion's and the instance fields, in the order they were made.
+pub(super) fn declare_leading(
+    ir: &IrFile,
+    c: &IrClass,
+    fq_name: &str,
+    signature_formatter: &JvmSignatureFormatter<'_>,
+    cw: &mut ClassWriter,
+) {
+    for (index, s) in ir.statics.iter().enumerate() {
+        let index = index as u32;
+        if s.owner_matches(fq_name) && ir.static_leads_owner_declarations(index) {
+            declare_static(ir, c, signature_formatter, cw, index, s);
+            cw.lead_last_late_field();
+        }
+    }
+}
+
 /// Declare one class-owned static for the field-table visit.
-fn declare_static(
+pub(super) fn declare_static(
     ir: &IrFile,
     c: &IrClass,
     signature_formatter: &JvmSignatureFormatter<'_>,
@@ -902,6 +945,39 @@ fn hoisted_companion_field(
         .is_some()
 }
 
+/// The line facts the stores of a class initializer accumulate.
+struct ClinitStores<'a> {
+    fq_name: &'a str,
+    lines: &'a mut Vec<(u16, u32)>,
+    closing_line: &'a mut Option<u32>,
+}
+
+impl<'a> Emitter<'a> {
+    /// Store each static's initializer in `<clinit>`, opening each store on its initializer's line.
+    fn emit_clinit_static_stores(
+        &mut self,
+        statics: &[(u32, &krusty::ir::IrStatic, krusty::ir::ExprId)],
+        clinit: &mut CodeBuilder,
+        stores: &mut ClinitStores<'_>,
+    ) {
+        for &(static_index, s, _) in statics {
+            let Some(init) = stored_clinit_initializer(self.ir, s) else {
+                continue;
+            };
+            let first = clinit.line_marks().len();
+            self.emit_clinit_static_store(stores.fq_name, static_index, init, clinit);
+            let marks = clinit.line_marks()[first..]
+                .iter()
+                .map(|&(pc, line)| (pc, u32::from(line)));
+            stores.lines.extend(marks);
+            stores.lines.dedup();
+            *stores.closing_line = (s.source_order == u32::MAX)
+                .then_some(s.accessor_lines.declaration_end)
+                .filter(|&end| end != 0);
+        }
+    }
+}
+
 /// A class with a `companion object` gets its `<clinit>` LAST among the methods (kotlinc's
 /// order): the `Companion` instance store, then each non-const owner static's initializer (a
 /// hoisted companion property, or a companion `const val` whose initializer isn't a compile-time
@@ -926,7 +1002,13 @@ pub(super) fn emit_class_static_initializer(
     // Generated statics (no source position) initialize after the declared ones, whatever order
     // the passes created them in.
     clinit_statics.sort_by_key(|&(_, s, _)| s.source_order == u32::MAX);
+    // A static generated as the class's first declaration initializes before the companion object
+    // is constructed.
+    let (leading_statics, clinit_statics): (Vec<_>, Vec<_>) = clinit_statics
+        .into_iter()
+        .partition(|&(index, _, _)| ir.static_leads_owner_declarations(index));
     if c.companion_class.is_some()
+        || !leading_statics.is_empty()
         || !clinit_statics.is_empty()
         || delegated_property_array::exists(env, c.fq_name)
     {
@@ -945,8 +1027,9 @@ pub(super) fn emit_class_static_initializer(
                 facade,
             },
             Ty::Unit,
-            clinit_statics
+            leading_statics
                 .iter()
+                .chain(&clinit_statics)
                 .map(|&(_, _, init)| init)
                 .chain(companion_initializer),
         );
@@ -977,26 +1060,18 @@ pub(super) fn emit_class_static_initializer(
         } else {
             Vec::new()
         };
-        emit_companion_init(e.cw, &mut clinit, fq_name, c);
         // The `Companion` construction itself has no entry. Each store opens on its initializer's
         // line and keeps the lines its value marks inside itself, as a file facade's do.
         // A generated static that ends the initializer returns on its declaration's last line.
         let mut closing_line = None;
-        for &(static_index, s, _) in &clinit_statics {
-            let Some(init) = stored_clinit_initializer(ir, s) else {
-                continue;
-            };
-            let first = clinit.line_marks().len();
-            e.emit_clinit_static_store(fq_name, static_index, init, &mut clinit);
-            let marks = clinit.line_marks()[first..]
-                .iter()
-                .map(|&(pc, line)| (pc, u32::from(line)));
-            clinit_lines.extend(marks);
-            clinit_lines.dedup();
-            closing_line = (s.source_order == u32::MAX)
-                .then_some(s.accessor_lines.declaration_end)
-                .filter(|&end| end != 0);
-        }
+        let mut stores = ClinitStores {
+            fq_name,
+            lines: &mut clinit_lines,
+            closing_line: &mut closing_line,
+        };
+        e.emit_clinit_static_stores(&leading_statics, &mut clinit, &mut stores);
+        emit_companion_init(e.cw, &mut clinit, fq_name, c);
+        e.emit_clinit_static_stores(&clinit_statics, &mut clinit, &mut stores);
         if let Some(body) = companion_initializer {
             e.emit_companion_clinit_body(c, fq_name, body, &mut clinit, &mut clinit_lines);
             closing_line = None;
