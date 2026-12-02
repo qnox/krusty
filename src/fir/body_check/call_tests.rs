@@ -4111,7 +4111,7 @@ fn java_sam_platform_number_is_explicitly_narrowed_before_primitive_operator() {
             Some((lambda.expr(value)?.ty.get(), to.get()))
         })
         .expect("the selected primitive plus must own its platform-value conversion");
-    assert_eq!(source, Ty::platform_nullable(Ty::Int));
+    assert!(source.is_platform_nullable() && source.platform_lower_bound() == Ty::Int);
     assert_eq!(target, Ty::Int);
 }
 

@@ -454,6 +454,10 @@ impl Ty {
 
     /// Java's flexible platform-nullability form `T!`.
     pub fn platform_nullable(inner: Ty) -> Ty {
+        // Re-wrapping the enhanced spelling must not turn its diagnostic text back into `T!`.
+        if inner.spells_enhanced_flexible() {
+            return inner;
+        }
         match inner.kind() {
             TyKind::Nullable(inner) => Ty::platform_nullable(inner),
             TyKind::PlatformNullable(inner) | TyKind::MutabilityFlexible(inner) => {
@@ -1189,6 +1193,9 @@ impl Ty {
                 Ty::intern(TyKind::DefinitelyNotNull(inner.canonical_semantic()))
             }
             TyKind::Nullable(inner) => Ty::nullable(inner.canonical_semantic()),
+            TyKind::PlatformNullable(inner) if self.spells_enhanced_flexible() => {
+                Ty::enhanced_flexible(inner.canonical_semantic())
+            }
             TyKind::PlatformNullable(inner) => Ty::platform_nullable(inner.canonical_semantic()),
             TyKind::MutabilityFlexible(inner) => {
                 Ty::mutability_flexible(inner.canonical_semantic())
@@ -1405,6 +1412,8 @@ impl Ty {
                     type_parameter,
                 )
             }
+            // The enhancement is what the diagnostic names. Checking still uses the platform type.
+            TyKind::PlatformNullable(inner) if self.spells_enhanced_flexible() => render(inner),
             TyKind::Nullable(inner) if inner.is_raw_application() => {
                 diagnostic_rendering::nullable_raw_type(inner, render, platform_upper_bound)
             }
@@ -2660,6 +2669,14 @@ mod tests {
     fn platform_nullability_has_flexible_source_shape_and_erased_identity() {
         let platform = Ty::platform_nullable(Ty::String);
         assert_eq!(platform.source_name(), "String!");
+        let enhanced = Ty::enhanced_flexible(Ty::String);
+        assert!(enhanced.is_platform_nullable());
+        assert_eq!(enhanced.platform_lower_bound(), Ty::String);
+        assert_eq!(enhanced.source_name(), "String");
+        assert_eq!(
+            Ty::fun(vec![enhanced], Ty::Unit).source_name(),
+            "(String) -> Unit"
+        );
         assert!(!platform.is_nullable());
         assert_eq!(platform.platform_lower_bound(), Ty::String);
         assert_eq!(
