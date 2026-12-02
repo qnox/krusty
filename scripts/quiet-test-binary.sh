@@ -10,6 +10,11 @@
 #
 #   run_test_binary <phase name> <timeout seconds> <binary> [libtest arguments...]
 #
+# With KRUSTY_TEST_REPORT_TIME=1 the binary also reports each test's duration (`test x ... ok <1.2s>`,
+# libtest's unstable --report-time, which RUSTC_BOOTSTRAP=1 enables for the run), and the phase
+# prints its KRUSTY_TEST_SLOWEST (default 20) slowest tests. A timeout's replay names the tests
+# still running through libtest's own `has been running for over 60 seconds` lines.
+#
 # It returns the binary's status (124 on timeout) and never exits the calling shell.
 
 # The log's announced test count and finished result lines, as `done/total`.
@@ -21,18 +26,29 @@ test_binary_progress() {
   ' "$1"
 }
 
+# The slowest tests of a log written with --report-time, longest first.
+test_binary_slowest() {
+  sed -n -E 's/^test (.*) \.\.\. (ok|FAILED) <([0-9.]+)s>$/\3 \1/p' "$1" |
+    sort -rn | head -n "${KRUSTY_TEST_SLOWEST:-20}"
+}
+
 # The log without its passing-test lines.
 test_binary_replay() {
-  grep -v -E '^test .* \.\.\. ok$' "$1" || true
+  grep -v -E '^test .* \.\.\. ok( <[0-9.]+s>)?$' "$1" || true
 }
 
 run_test_binary() {
   local name="$1" seconds="$2" log pid status=0
   local interval="${KRUSTY_TEST_PROGRESS_SECONDS:-60}" started=$SECONDS next
   shift 2
+  local -a timing=() bootstrap=()
+  if [ "${KRUSTY_TEST_REPORT_TIME:-0}" = 1 ]; then
+    timing=(-Z unstable-options --report-time)
+    bootstrap=(env RUSTC_BOOTSTRAP=1)
+  fi
   log="$(mktemp)"
   phase_begin "$name"
-  run_with_deadline "$seconds" "$@" >"$log" 2>&1 &
+  run_with_deadline "$seconds" ${bootstrap[@]+"${bootstrap[@]}"} "$@" ${timing[@]+"${timing[@]}"} >"$log" 2>&1 &
   pid=$!
   next=$((started + interval))
   while kill -0 "$pid" 2>/dev/null; do
@@ -45,6 +61,10 @@ run_test_binary() {
   wait "$pid" || status=$?
   echo "${phase_log_prefix}: ${name} $(test_binary_progress "$log") tests" >&2
   phase_end "$name"
+  if [ "${#timing[@]}" -gt 0 ]; then
+    echo "${phase_log_prefix}: ${name} slowest tests (seconds):" >&2
+    test_binary_slowest "$log" | sed "s/^/${phase_log_prefix}:   /" >&2
+  fi
   if [ "$status" -ne 0 ]; then
     [ "$status" -ne 124 ] || echo "${phase_log_prefix}: TIMEOUT after ${seconds}s" >>"$log"
     echo "${phase_log_prefix}: $1 exited with status $status" >&2
