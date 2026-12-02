@@ -13,7 +13,14 @@
 
 use super::*;
 
-/// What using one declaration requires (kotlinc's `Experimentality`).
+/// What using one declaration requires: an opt-in (kotlinc's `Experimentality`) or a newer API
+/// version than this compilation selected (`@SinceKotlin`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum UsageRequirement {
+    OptIn(OptInRequirement),
+    SinceKotlin(crate::language_version::LanguageVersion),
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct OptInRequirement {
     marker: TypeName,
@@ -30,6 +37,7 @@ impl Checker<'_> {
         }
         if let Some((qualifier, classifier)) = self.classifier_qualifier(expression) {
             let mut requirements = Vec::new();
+            self.add_reference_availability(classifier, &mut requirements);
             self.add_classifier_requirements(classifier, &mut requirements);
             self.report_opt_in_requirements(self.span(qualifier), &requirements);
         }
@@ -65,6 +73,9 @@ impl Checker<'_> {
             return;
         }
         let mut requirements = Vec::new();
+        if let Some(classifier) = resolved.non_null().kotlin_class_internal() {
+            self.add_reference_availability(classifier, &mut requirements);
+        }
         self.add_type_requirements(resolved, &mut requirements);
         // A `vararg` parameter's type is the array of the element written here (`UByteArray`).
         if reference.is_vararg_element() {
@@ -128,7 +139,7 @@ impl Checker<'_> {
     }
 
     /// The requirements of a classifier type and of its type arguments.
-    fn add_type_requirements(&self, ty: Ty, requirements: &mut Vec<OptInRequirement>) {
+    fn add_type_requirements(&self, ty: Ty, requirements: &mut Vec<UsageRequirement>) {
         let ty = ty.non_null();
         let Some(classifier) = ty.kotlin_class_internal() else {
             return;
@@ -144,12 +155,13 @@ impl Checker<'_> {
     fn expression_opt_in_requirements(
         &self,
         expression: ExprId,
-    ) -> Option<(Span, Vec<OptInRequirement>)> {
+    ) -> Option<(Span, Vec<UsageRequirement>)> {
         let mut requirements = Vec::new();
         let span = match self.file.expr(expression) {
             Expr::Call { callee, .. } => {
                 let span = self.callee_name_span(*callee);
                 if let Some(constructor) = self.resolved_constructors.get(&expression) {
+                    self.add_reference_availability(constructor.owner(), &mut requirements);
                     self.add_classifier_requirements(constructor.owner(), &mut requirements);
                     match constructor {
                         ResolvedConstructor::Source {
@@ -217,7 +229,7 @@ impl Checker<'_> {
     fn add_call_type_argument_requirements(
         &self,
         call: ExprId,
-        requirements: &mut Vec<OptInRequirement>,
+        requirements: &mut Vec<UsageRequirement>,
     ) {
         for &argument in self
             .selected_call_type_arguments(call)
@@ -236,7 +248,7 @@ impl Checker<'_> {
         }
     }
 
-    fn add_call_requirements(&self, call: &ResolvedCall, requirements: &mut Vec<OptInRequirement>) {
+    fn add_call_requirements(&self, call: &ResolvedCall, requirements: &mut Vec<UsageRequirement>) {
         match call {
             ResolvedCall::Member(selected) => self.add_member_requirements(
                 &selected.member,
@@ -279,7 +291,7 @@ impl Checker<'_> {
     fn add_read_requirements(
         &self,
         lowering: &ExprLowering,
-        requirements: &mut Vec<OptInRequirement>,
+        requirements: &mut Vec<UsageRequirement>,
     ) {
         match lowering {
             ExprLowering::MemberPropertyRead {
@@ -315,7 +327,7 @@ impl Checker<'_> {
     fn add_reference_requirements(
         &self,
         lowering: &ExprLowering,
-        requirements: &mut Vec<OptInRequirement>,
+        requirements: &mut Vec<UsageRequirement>,
     ) {
         match lowering {
             ExprLowering::ConstructorRef {
@@ -384,7 +396,7 @@ impl Checker<'_> {
         &self,
         callable: &crate::libraries::LibraryCallable,
         stable_declaration: Option<crate::fir::DeclarationId>,
-        requirements: &mut Vec<OptInRequirement>,
+        requirements: &mut Vec<UsageRequirement>,
     ) {
         if self.add_source_or_provider_requirements(
             stable_declaration,
@@ -410,7 +422,7 @@ impl Checker<'_> {
         &self,
         member: &crate::libraries::LibraryMember,
         dispatch: Option<Ty>,
-        requirements: &mut Vec<OptInRequirement>,
+        requirements: &mut Vec<UsageRequirement>,
     ) {
         if self.add_source_or_provider_requirements(
             member.stable_declaration,
@@ -442,7 +454,7 @@ impl Checker<'_> {
         &self,
         stable_declaration: Option<crate::fir::DeclarationId>,
         provider_annotations: &[TypeName],
-        requirements: &mut Vec<OptInRequirement>,
+        requirements: &mut Vec<UsageRequirement>,
     ) {
         self.add_source_or_provider_requirements(
             stable_declaration,
@@ -455,7 +467,7 @@ impl Checker<'_> {
         &self,
         stable_declaration: Option<crate::fir::DeclarationId>,
         provider_annotations: &[TypeName],
-        requirements: &mut Vec<OptInRequirement>,
+        requirements: &mut Vec<UsageRequirement>,
     ) -> bool {
         match stable_declaration.zip(self.resolved_index) {
             Some((declaration, index)) => {
@@ -484,7 +496,7 @@ impl Checker<'_> {
     fn add_classifier_requirements(
         &self,
         classifier: TypeName,
-        requirements: &mut Vec<OptInRequirement>,
+        requirements: &mut Vec<UsageRequirement>,
     ) {
         let mut current = Some(classifier);
         while let Some(classifier) = current {
@@ -498,13 +510,48 @@ impl Checker<'_> {
         }
     }
 
+    /// What naming `classifier` at a reference requires of the API version (kotlinc's API-version
+    /// check). It applies to the written reference itself, never to the types of a declaration's
+    /// signature or to a type argument, which is a reference of its own.
+    ///
+    /// A `@WasExperimental` classifier was usable before its `@SinceKotlin` level under its
+    /// markers, so an older API reaches it through those opt-ins instead.
+    fn add_reference_availability(
+        &self,
+        classifier: TypeName,
+        requirements: &mut Vec<UsageRequirement>,
+    ) {
+        let api_version = self.file.language.api_version;
+        let mut current = Some(classifier);
+        while let Some(classifier) = current {
+            self.with_classifier_applied_annotations(classifier, |annotations| {
+                let Some(since) = since_kotlin_version(annotations)
+                    .filter(|&since| api_version.withholds_declaration(false, None, Some(since)))
+                else {
+                    return;
+                };
+                let markers = was_experimental_markers(annotations);
+                if markers.is_empty() {
+                    let requirement = UsageRequirement::SinceKotlin(since);
+                    if !requirements.contains(&requirement) {
+                        requirements.push(requirement);
+                    }
+                } else {
+                    self.add_annotation_requirements(markers, requirements);
+                }
+            });
+            current = classifier.nested_owner();
+        }
+    }
+
     fn add_annotation_requirements(
         &self,
         annotations: impl IntoIterator<Item = TypeName>,
-        requirements: &mut Vec<OptInRequirement>,
+        requirements: &mut Vec<UsageRequirement>,
     ) {
         for annotation in annotations {
             if let Some(requirement) = self.opt_in_requirement(annotation) {
+                let requirement = UsageRequirement::OptIn(requirement);
                 if !requirements.contains(&requirement) {
                     requirements.push(requirement);
                 }
@@ -613,14 +660,38 @@ impl Checker<'_> {
         self.add_declaration_requirements(constructor, &[], &mut requirements);
         if !explicit_call && !self.file.language.check_opt_in_on_pure_enum_entries {
             for requirement in &mut requirements {
-                requirement.warning = true;
+                if let UsageRequirement::OptIn(requirement) = requirement {
+                    requirement.warning = true;
+                }
             }
         }
         self.report_opt_in_requirements(name, &requirements);
     }
 
-    fn report_opt_in_requirements(&mut self, span: Span, requirements: &[OptInRequirement]) {
+    /// Report `requirements` at `span`: kotlinc's API-version check runs before its opt-in check,
+    /// so every unavailable declaration is reported ahead of the opt-in requirements.
+    fn report_opt_in_requirements(&mut self, span: Span, requirements: &[UsageRequirement]) {
+        let api_version = self.file.language.api_version;
         for requirement in requirements {
+            if let UsageRequirement::SinceKotlin(since) = requirement {
+                if *since > api_version
+                    && !self.suppresses_diagnostic(crate::diag::names::API_NOT_AVAILABLE.as_str())
+                {
+                    self.diags.error_named(
+                        span,
+                        crate::diag::names::API_NOT_AVAILABLE,
+                        format!(
+                            "this declaration is only available in Kotlin {since} and newer versions and \
+                             cannot be used with the specified API version {api_version}."
+                        ),
+                    );
+                }
+            }
+        }
+        for requirement in requirements {
+            let UsageRequirement::OptIn(requirement) = requirement else {
+                continue;
+            };
             // kotlinc's factories: `OPT_IN_USAGE` warns and `OPT_IN_USAGE_ERROR` rejects.
             let name = if requirement.warning {
                 crate::diag::names::OPT_IN_USAGE
@@ -655,4 +726,40 @@ impl Checker<'_> {
             }
         }
     }
+}
+
+/// The level an `@SinceKotlin("<major>.<minor>")` among `annotations` admits its declaration from.
+fn since_kotlin_version(
+    annotations: &[crate::types::ResolvedAnnotation],
+) -> Option<crate::language_version::LanguageVersion> {
+    let since_kotlin = type_name("kotlin/SinceKotlin");
+    annotations
+        .iter()
+        .filter(|annotation| annotation.annotation == since_kotlin)
+        .flat_map(|annotation| &annotation.arguments)
+        .find_map(|(name, value)| match (name.as_str(), value) {
+            ("version", crate::types::AnnotationValue::String(version)) => {
+                crate::language_version::LanguageVersion::from_major_minor_text(&version.to_lossy())
+            }
+            _ => None,
+        })
+}
+
+/// The marker classes of an `@WasExperimental(markerClass = [...])` among `annotations`.
+fn was_experimental_markers(annotations: &[crate::types::ResolvedAnnotation]) -> Vec<TypeName> {
+    let was_experimental = type_name("kotlin/WasExperimental");
+    annotations
+        .iter()
+        .filter(|annotation| annotation.annotation == was_experimental)
+        .flat_map(|annotation| &annotation.arguments)
+        .filter(|(name, _)| name == "markerClass")
+        .flat_map(|(_, value)| match value {
+            crate::types::AnnotationValue::Array(values) => values.as_slice(),
+            single => std::slice::from_ref(single),
+        })
+        .filter_map(|value| match value {
+            crate::types::AnnotationValue::Class(ty) => ty.kotlin_class_internal(),
+            _ => None,
+        })
+        .collect()
 }

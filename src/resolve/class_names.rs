@@ -26,6 +26,9 @@ pub struct ClassNames {
     /// Zero-based written segment where this file's completed binding first entered a classifier
     /// namespace. Recorded by the name-universe walk; type construction must not reconstruct it.
     classifier_segments: HashMap<String, u32>,
+    /// Resolved type-use annotation classifiers by the start offset of the annotated type
+    /// occurrence in this file, in source order.
+    type_use_annotations: HashMap<u32, Vec<TypeName>>,
 }
 
 pub(super) enum ClassifierBindingError<'a> {
@@ -34,6 +37,24 @@ pub(super) enum ClassifierBindingError<'a> {
 }
 
 impl ClassNames {
+    /// Record this file's bound type-use annotations; occurrences without one are not kept.
+    pub(super) fn record_type_use_annotations(
+        &mut self,
+        occurrences: impl IntoIterator<Item = (u32, Vec<TypeName>)>,
+    ) {
+        self.type_use_annotations = occurrences
+            .into_iter()
+            .filter(|(_, annotations)| !annotations.is_empty())
+            .collect();
+    }
+
+    /// The type-use annotations written on the type occurrence starting at `occurrence`.
+    pub(super) fn type_use_annotations(&self, occurrence: u32) -> &[TypeName] {
+        self.type_use_annotations
+            .get(&occurrence)
+            .map_or(&[], Vec::as_slice)
+    }
+
     pub fn new(base: std::rc::Rc<HashMap<String, TypeName>>) -> ClassNames {
         ClassNames {
             base,
@@ -44,6 +65,7 @@ impl ClassNames {
             source_alias_identities: HashMap::default(),
             unresolved_segments: HashMap::default(),
             classifier_segments: HashMap::default(),
+            type_use_annotations: HashMap::default(),
         }
     }
 
@@ -167,6 +189,7 @@ impl ClassNames {
             source_alias_identities,
             unresolved_segments,
             classifier_segments,
+            type_use_annotations,
         } = self;
         let merged = if base.is_empty() {
             user
@@ -184,6 +207,7 @@ impl ClassNames {
             source_alias_identities,
             unresolved_segments,
             classifier_segments,
+            type_use_annotations,
         }
     }
 

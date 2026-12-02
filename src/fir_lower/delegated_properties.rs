@@ -895,6 +895,7 @@ fn push_delegate_static(
         source_order,
         property_delegate: true,
         deferred: false,
+        phase: crate::ir::IrStaticPhases::default(),
     });
     Ok(index)
 }

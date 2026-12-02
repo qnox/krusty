@@ -290,32 +290,10 @@ impl Default for Options {
     }
 }
 
-/// The newest `-jvm-target` kotlinc accepts; every release this build supports agrees on it.
-const NEWEST_JVM_TARGET: u16 = 26;
-
-/// Map a kotlinc `-jvm-target` value to the class-file major version it produces, or to kotlinc's
-/// own error for a value it refuses: `1.6` is named as no longer supported, and anything else
-/// outside `1.8` and `9..=26` (including the bare `6`, `7` and `8`) is an unknown target.
-pub fn jvm_target_to_major(v: &str) -> Result<u16, String> {
-    match v {
-        "1.8" => Ok(52),
-        "1.6" => Err(
-            "JVM target 1.6 is no longer supported. Please migrate to JVM target 1.8 or above"
-                .to_string(),
-        ),
-        _ => v
-            .parse::<u16>()
-            .ok()
-            .filter(|&n| (9..=NEWEST_JVM_TARGET).contains(&n) && n.to_string() == v)
-            .map(|n| n + 44)
-            .ok_or_else(|| {
-                let supported = (9..=NEWEST_JVM_TARGET)
-                    .map(|n| n.to_string())
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                format!("unknown JVM target version: {v}\nSupported versions: 1.8, {supported}")
-            }),
-    }
+/// Map a kotlinc `-jvm-target` value to the class-file major version it produces under the
+/// reference `release`, or to kotlinc's own error for a value it refuses.
+pub fn jvm_target_to_major(v: &str, release: KotlinVersion) -> Result<u16, String> {
+    krusty_jvm::jvm_target::class_major(v, release)
 }
 
 /// Parse argv (already skipping the program name) the way kotlinc does: `@file` argfiles expand
@@ -552,7 +530,7 @@ fn read(
         })
         .collect();
     finish_warning_policy(&mut opts, &parsed);
-    finish_jvm_target(&mut opts, &parsed);
+    finish_jvm_target(&mut opts, &parsed, reference_version);
     finish_language_settings(
         &mut opts,
         parsed,
@@ -2304,10 +2282,30 @@ mod tests {
 
     #[test]
     fn jvm_target_sets_class_major_version() {
-        assert_eq!(jvm_target_to_major("1.8"), Ok(52));
-        assert_eq!(jvm_target_to_major("9"), Ok(53));
-        assert_eq!(jvm_target_to_major("21"), Ok(65));
-        assert_eq!(jvm_target_to_major("26"), Ok(70));
+        let stable = KotlinVersion::new(2, 4, 21);
+        assert_eq!(jvm_target_to_major("1.8", stable), Ok(52));
+        assert_eq!(jvm_target_to_major("9", stable), Ok(53));
+        assert_eq!(jvm_target_to_major("21", stable), Ok(65));
+        assert_eq!(jvm_target_to_major("26", stable), Ok(70));
+        assert_eq!(
+            jvm_target_to_major("27", stable),
+            Err(
+                "unknown JVM target version: 27\nSupported versions: 1.8, 9, 10, 11, 12, 13, \
+                 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26"
+                    .to_string()
+            )
+        );
+        // kotlinc 2.5 accepts targets 27 and 28, and lists them among the supported versions.
+        let next = KotlinVersion::new(2, 5, 0);
+        assert_eq!(jvm_target_to_major("28", next), Ok(72));
+        assert_eq!(
+            jvm_target_to_major("29", next),
+            Err(
+                "unknown JVM target version: 29\nSupported versions: 1.8, 9, 10, 11, 12, 13, \
+                 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28"
+                    .to_string()
+            )
+        );
 
         // The parsed option carries the mapped major.
         let o = parse_args(&["-jvm-target", "25", "f.kt"]);

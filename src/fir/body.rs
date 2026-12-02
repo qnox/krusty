@@ -413,6 +413,10 @@ pub enum FirCallTarget {
         /// callable of its own and leaves this unset; `kind` names its property. A target realizes
         /// a dependency holder's physical entry from the external case.
         declaration: Option<super::ResolvedFunctionOverrideTarget>,
+        /// Exact identities of the declarations the selected declaration overrides, as the member
+        /// hierarchy proved them. Lowering freezes them with a dependency declaration's identity,
+        /// as it does for an ordinary dependency call.
+        overridden_declarations: Box<[crate::types::OverriddenDeclaration]>,
         source_member: Option<crate::libraries::SourceMember>,
         /// The selected declaration is a `suspend` function: the call is a suspension point, and
         /// a target passes it a continuation.
@@ -677,6 +681,11 @@ pub struct FirAnonymousObject {
     pub capture_order: Box<[u32]>,
     pub delegate_arguments: Box<[FirInterfaceDelegateArgument]>,
     pub super_arguments: Box<[FirAnonymousSuperArgument]>,
+    /// The declaration's source lines. An object a foreign inline template declares is lowered
+    /// after its own file's syntax is gone, so they travel with the checked expression.
+    pub decl_line: u32,
+    pub decl_start_line: u32,
+    pub decl_end_line: u32,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
