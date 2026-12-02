@@ -1643,20 +1643,70 @@ fn an_inline_library_composable_splices_the_default_lambda_a_call_omits() {
 }
 
 /// kotlinc does not splice a lambda passed for a parameter that declares a default, since the
-/// inlined body stores the default into it; it builds the lambda as an object, which the pass does
-/// not yet, so the call is declined rather than expanded differently.
+/// inlined body stores the default into it: the lambda is built where it is written, as an
+/// unmemoized function the body invokes, with `@FunctionKeyMeta` and its captured `$dirty`. Pinned
+/// with and without `sourceInformation`.
 #[test]
-fn an_inline_library_composable_declines_a_lambda_passed_for_a_defaulted_parameter() {
-    assert_inline_library_call_rejects(
-        "compose-inline-library-defaulted-lambda",
-        "@Composable fun Leaf(x: Int) {}\n\
-         @Composable inline fun Dflt(n: Int = 3, content: @Composable () -> Unit = { Leaf(9) }) {\n\
-         Leaf(n)\ncontent()\n}\n",
-        "import lib.Dflt\nimport lib.Leaf\n@Composable fun Screen() {\nDflt { Leaf(5) }\n}\n",
-        "6:1: error: krusty's Compose compiler plugin does not support a call to an inline \
-         library composable function that passes a lambda to a parameter declaring a default yet",
-        16,
-    );
+fn an_inline_library_composable_receives_a_lambda_passed_for_a_defaulted_parameter() {
+    let compose = reference_plugin_jar("compose-compiler-plugin.jar");
+    let mut classpath =
+        krusty::toolchain::compose_runtime_jars().expect("the Compose runtime is provisioned");
+    classpath.push(common::stdlib_jar());
+    let partial = PluginDiagnostic::PartialSubstitution {
+        plugin_id: krusty::plugins::cli::COMPOSE_PLUGIN_ID.to_string(),
+    }
+    .message();
+    for (name, options) in [
+        ("plain", Vec::new()),
+        (
+            "source-information",
+            vec![
+                "-P".to_string(),
+                "plugin:androidx.compose.compiler.plugins.kotlin:sourceInformation=true"
+                    .to_string(),
+            ],
+        ),
+    ] {
+        let mut switches = vec![format!("-Xplugin={}", compose.display())];
+        switches.extend(options);
+        let producer = Probe::new(
+            &format!("compose-inline-defaulted-lambda-{name}-lib"),
+            "package lib\nimport androidx.compose.runtime.Composable\n\
+             @Composable fun Leaf(x: Int) {}\n\
+             @Composable inline fun Dflt(n: Int = 3, content: @Composable () -> Unit = { Leaf(9) }) {\n\
+             Leaf(n)\ncontent()\n}\n\
+             @Composable inline fun OnlyLam(content: @Composable () -> Unit = { Leaf(9) }) {\ncontent()\n}\n\
+             @Composable inline fun Mixed(a: @Composable () -> Unit, b: @Composable () -> Unit = { Leaf(8) }) {\n\
+             a()\nb()\n}\n",
+        );
+        let mut library_classpath = classpath.clone();
+        producer.kotlinc_classes(&library_classpath, &switches);
+        library_classpath.push(producer.dir.join("kotlinc"));
+        let probe = Probe::new(
+            &format!("compose-inline-defaulted-lambda-{name}-caller"),
+            "package probe\nimport androidx.compose.runtime.Composable\n\
+             import lib.Dflt\nimport lib.Leaf\nimport lib.Mixed\nimport lib.OnlyLam\n\
+             @Composable fun Screen(k: Int) {\n\
+             Dflt(4) { Leaf(5) }\n\
+             OnlyLam { Leaf(6); Leaf(7) }\n\
+             Dflt { Leaf(k) }\n\
+             Mixed({ Leaf(1) }) { Leaf(2) }\n\
+             Mixed({ Leaf(1) })\n\
+             Dflt(k) { Leaf(k + 1) }\n}\n",
+        );
+        let reference = probe.kotlinc_classes(&library_classpath, &switches);
+        let compiled = probe.krusty(&library_classpath, &switches);
+        assert_eq!(compiled.stderr, format!("info: {partial}\n"), "{name}");
+        assert_eq!(compiled.code, Some(0), "{name}");
+        assert_eq!(compiled.classes, reference, "{name}");
+        for class in &reference {
+            assert_eq!(
+                std::fs::read(probe.dir.join("krusty").join(class)).expect("krusty's class"),
+                std::fs::read(probe.dir.join("kotlinc").join(class)).expect("kotlinc's class"),
+                "{name}: {class} differs from kotlinc's"
+            );
+        }
+    }
 }
 
 /// A call of an inline library composable with a result is expanded in place only for the

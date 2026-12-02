@@ -412,9 +412,18 @@ fn place_lambda(
     }
     let identities = &mut ir.fn_params.entry(function).or_default().identities;
     if dirty.is_some() {
+        // The caller's `$dirty` is a value the lambda captures, as a captured local is named.
         identities.insert(
             captures as usize,
-            IrParameterIdentity::producer_value("$dirty"),
+            IrParameterIdentity::captured_value(
+                Some("$dirty".to_string()),
+                captures,
+                crate::ir::IrValueCapture {
+                    declaration: crate::ir::IrCapturedDeclaration::Parameter,
+                    capturer: crate::ir::IrCapturingCallable::Lambda,
+                    crossinline_parameter: None,
+                },
+            ),
         );
     }
     identities.extend([
@@ -431,7 +440,8 @@ fn place_lambda(
     };
     *arity = composer_arity(lambda.parameters.len());
     captured.extend(dirty_capture);
-    // The standalone function is never emitted, and its library calls lack the composer.
+    // The standalone function is not emitted unless the callee receives the lambda as a value,
+    // and its library calls lack the composer.
     retire_library_calls(ir, body);
     for site in &lambda.calls {
         pass_composer(ir, slots, callees, site);
@@ -476,6 +486,25 @@ fn place_lambda(
         stmts: statements,
         value,
     };
+    if let Some(emitted) = lambda.emitted {
+        // The function holds the body the call would place, as kotlinc emits it, and the lambda
+        // keeps no template.
+        let block = lambda_body(ir, function)
+            .expect("a composable lambda has a block body")
+            .block;
+        let IrExpr::Block { stmts, .. } = ir.exprs[template as usize].clone() else {
+            unreachable!("a placed lambda's template is a block");
+        };
+        ir.exprs[block as usize] = IrExpr::Block { stmts, value: None };
+        if let IrExpr::Lambda { inline_body, .. } = &mut ir.exprs[lambda.lambda as usize] {
+            *inline_body = None;
+        }
+        let annotations = ir.function_annotations.entry(function).or_default();
+        annotations.push(runtime::composable());
+        if lambda.key_meta {
+            annotations.push(runtime::function_key_meta(emitted.key, emitted.offsets));
+        }
+    }
 }
 
 /// Give the function a composable lambda is lowered to the `$composer` and `$changed` its value
@@ -894,6 +923,7 @@ fn pass_composer(
         ref arguments,
         library_mask,
         inline_callee,
+        ref value_parameters,
         receiver,
         ref stability,
         marker: _,
@@ -974,6 +1004,7 @@ fn pass_composer(
                 crate::ir::IrInlineDefaultMask {
                     mask: mask_operand,
                     parameters,
+                    value_parameters: value_parameters.clone(),
                 },
             );
         }

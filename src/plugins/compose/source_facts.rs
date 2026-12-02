@@ -116,6 +116,18 @@ pub(super) struct ComposableLambda {
     /// The form of the body an inline call places, for an [`Memoization::Inline`] lambda; its calls
     /// are `calls`.
     pub(super) inline_template: Option<ExprId>,
+    /// For an [`Memoization::Inline`] lambda the callee receives as a function value instead of
+    /// placing: its function is emitted, with the body the call would place, and keyed like any
+    /// composable lambda's.
+    pub(super) emitted: Option<EmittedLambda>,
+}
+
+/// The key `@FunctionKeyMeta` records for an emitted function of a lambda an inline call places
+/// ([`ComposableLambda::emitted`]), with the lambda's start and end offsets.
+#[derive(Clone, Copy)]
+pub(super) struct EmittedLambda {
+    pub(super) key: i32,
+    pub(super) offsets: (i32, i32),
 }
 
 impl ComposableLambda {
@@ -174,6 +186,9 @@ pub(super) struct ComposableCallSite {
     /// The library callee is inline: its body is inlined into the caller, and tests the `$default`
     /// mask the call passes.
     pub(super) inline_callee: bool,
+    /// For an inline library callee, the value-parameter ordinals that declare a default and
+    /// receive an argument ([`inline_library_calls::value_parameters`]).
+    pub(super) value_parameters: Vec<u32>,
     /// The first of `arguments` is the receiver of an extension function. It takes the first
     /// `$changed` slot but no `$default` bit, and is the call's dispatch receiver, not an argument.
     pub(super) receiver: bool,
@@ -524,6 +539,7 @@ refusal: true,
                     arguments,
                     library_mask: false,
                     inline_callee: false,
+                    value_parameters: Vec::new(),
                     receiver: false,
                     stability: Vec::new(),
                     marker: None,
@@ -2075,6 +2091,24 @@ impl BodyScope<'_> {
                 .is_some_and(|shape| shape.inline),
             _ => false,
         };
+        let first = usize::from(receiver.is_some() || file_receiver);
+        let value_parameters = match found.origin {
+            CalleeOrigin::Library(target) => self
+                .source
+                .checked
+                .dependency_shape(target)
+                .map(|shape| {
+                    inline_library_calls::value_parameters(
+                        &shape,
+                        (0u32..)
+                            .zip(&arguments[first..])
+                            .filter(|(_, argument)| **argument != ArgumentState::Omitted)
+                            .map(|(ordinal, _)| ordinal),
+                    )
+                })
+                .unwrap_or_default(),
+            _ => Vec::new(),
+        };
         let library_mask = match found.origin {
             CalleeOrigin::Library(target) => self
                 .source
@@ -2091,6 +2125,7 @@ impl BodyScope<'_> {
                 arguments,
                 library_mask,
                 inline_callee,
+                value_parameters,
                 receiver: receiver.is_some() || file_receiver,
                 stability: Vec::new(),
                 marker,
@@ -2358,6 +2393,7 @@ impl BodyScope<'_> {
             opening_line: positions.line(span.lo) + 1,
             calls,
             inline_template: None,
+            emitted: None,
         })
     }
 }
