@@ -467,6 +467,16 @@ fn descriptor_parameters(descriptor: &str) -> &str {
     }
 }
 
+/// Whether `physical_owner` is the JVM type a Kotlin property's realizing method is declared on.
+/// `java.util.Collection` owns `size`; `java.util.List` does not, even though the JDK interface
+/// also declares `size()`. That method realizes `Collection.size`.
+pub(super) fn owns_property_realization(physical_owner: TypeName) -> bool {
+    special_realizations().iter().any(|realization| {
+        realization.kind == MappedBuiltinMemberKind::Property
+            && realization.physical_owner == physical_owner
+    })
+}
+
 /// Physical spelling for an already-resolved mapped-builtin call. The owner may be either the
 /// Kotlin declaration identity or its exact JVM realization; the descriptor disambiguates overloads.
 pub(super) fn physical_name_for_call(

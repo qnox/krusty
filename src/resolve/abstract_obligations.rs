@@ -403,9 +403,15 @@ impl Checker<'_> {
 
         // Interface delegation is a concrete source declaration even though it has no handwritten
         // member AST. Pass 1 has already selected every forwarded declaration and published its
-        // exact semantic signature; consume those stable plans while checking subclasses.
+        // exact semantic signature; consume those stable plans while checking subclasses. A member
+        // whose signature mentions an error type has no forwarder (`ResolvedTy` rejects it) but is
+        // still implemented: the unresolved type is its own diagnostic. Its stable declaration,
+        // not a signature key, is the identity, because a failed signature is re-projected with
+        // error types in every position and would not match the declaration's real parameters.
         let mut delegated_functions = crate::fx_hash::HashSet::<FunctionKey>::default();
         let mut delegated_properties = crate::fx_hash::HashSet::<PropertyKey>::default();
+        let mut error_signature_delegations =
+            crate::fx_hash::HashSet::<crate::fir::DeclarationId>::default();
         if let Some(index) = self.resolved_index {
             for (classifier, _, _) in &hierarchy {
                 let Some(declaration) = index.classifier_declaration(*classifier) else {
@@ -415,6 +421,8 @@ impl Checker<'_> {
                     continue;
                 };
                 for delegation in &header.interface_delegations {
+                    error_signature_delegations
+                        .extend(delegation.error_signature_declarations.iter().copied());
                     for member in &delegation.members {
                         match member {
                             crate::fir::ResolvedDelegatedMember::Function(function) => {
@@ -503,6 +511,9 @@ impl Checker<'_> {
                 }
                 let key = function_key(function);
                 if delegated_functions.contains(&key)
+                    || function.stable_declaration.is_some_and(|declaration| {
+                        error_signature_delegations.contains(&declaration)
+                    })
                     || unresolved_functions.iter().any(|(existing, existing_key)| {
                         existing_key == &key
                             || (existing.callable.name == function.callable.name
@@ -609,6 +620,11 @@ impl Checker<'_> {
                         .or_else(|| most_specific.first().copied())
                 };
                 if let Some(obligation) = obligation {
+                    if obligation.stable_declaration.is_some_and(|declaration| {
+                        error_signature_delegations.contains(&declaration)
+                    }) {
+                        continue;
+                    }
                     unresolved.push(declared_property(
                         &classifiers,
                         &normalized_functions,

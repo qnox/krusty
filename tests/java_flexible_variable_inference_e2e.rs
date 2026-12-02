@@ -103,6 +103,91 @@ fn named_argument_preserves_a_nested_flexible_array_element_like_kotlinc() {
 }
 
 #[test]
+fn null_argument_of_a_java_type_variable_uses_the_expected_type() {
+    let source = "import java.util.concurrent.CompletableFuture\n\
+                  import java.util.concurrent.Future\n\
+                  \n\
+                  fun nullable(): Future<String?> = CompletableFuture.completedFuture(null)\n\
+                  fun present(): Future<String> = CompletableFuture.completedFuture(null)\n\
+                  fun same(): CompletableFuture<String?> = CompletableFuture.completedFuture(null)\n";
+    let result = common::compiler_diagnostics(
+        &[("NullJavaTypeArgument.kt", source)],
+        &[common::stdlib_jar()],
+    );
+    assert_eq!(
+        result.reference_code, 0,
+        "kotlinc accepts the fixture: {}",
+        result.reference_stderr
+    );
+    assert_eq!(
+        result.krusty_code, 0,
+        "krusty accepts the fixture: {}{}",
+        result.krusty_stderr, result.krusty_stdout
+    );
+    let mut krusty = errors(&result.krusty_stderr);
+    krusty.extend(errors(&result.krusty_stdout));
+    let reference = errors(&result.reference_stderr);
+    assert_eq!(krusty.len(), 0, "no diagnostics, got {krusty:?}");
+    assert_eq!(
+        reference.len(),
+        0,
+        "kotlinc emits no diagnostics: {reference:?}"
+    );
+    assert_eq!(krusty, reference);
+}
+
+#[test]
+fn a_typed_argument_of_a_java_type_variable_still_reports_the_expected_mismatch() {
+    let source = "import java.util.Collections\n\
+                  import java.util.concurrent.CompletableFuture\n\
+                  import java.util.concurrent.Future\n\
+                  \n\
+                  fun bad(): Future<Int> = CompletableFuture.completedFuture(\"no\")\n\
+                  fun typed(x: String?): List<String> = Collections.singletonList(x)\n";
+    let result = common::compiler_diagnostics(
+        &[("NullJavaTypeArgumentMismatch.kt", source)],
+        &[common::stdlib_jar()],
+    );
+    assert_ne!(result.reference_code, 0, "kotlinc must reject the fixture");
+    assert_ne!(result.krusty_code, 0, "krusty must reject the fixture");
+    let mut krusty = errors(&result.krusty_stderr);
+    krusty.extend(errors(&result.krusty_stdout));
+    let reference = errors(&result.reference_stderr);
+    assert_eq!(krusty.len(), 2, "two diagnostics, got {krusty:?}");
+    assert_eq!(
+        reference.len(),
+        2,
+        "kotlinc emits two diagnostics: {reference:?}"
+    );
+    assert_eq!(krusty, reference);
+    assert_eq!(
+        krusty
+            .iter()
+            .map(|error| (
+                error.file.as_str(),
+                error.line,
+                error.column,
+                error.message.as_str()
+            ))
+            .collect::<Vec<_>>(),
+        [
+            (
+                "NullJavaTypeArgumentMismatch.kt",
+                5,
+                26,
+                "return type mismatch: expected 'Future<Int>', actual 'CompletableFuture<String!>!'."
+            ),
+            (
+                "NullJavaTypeArgumentMismatch.kt",
+                6,
+                39,
+                "return type mismatch: expected 'List<String>', actual '(Mutable)List<String?>!'."
+            ),
+        ]
+    );
+}
+
+#[test]
 fn explicit_primitive_type_argument_of_a_java_method_stays_flexible() {
     let dependency = common::javac_compile(
         &[(

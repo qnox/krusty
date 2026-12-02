@@ -1396,6 +1396,42 @@ fn materialize_member_property(
         ir.classes[class_id as usize].methods.push(function);
         function
     });
+    // A virtual read is typed as the property. An explicit backing field may be narrower
+    // (`override val x: Int? field = 0` stores an `Int`), and a field getter that answers with
+    // that carrier returns the zero a fresh object already holds where a reference is required.
+    let storage_differs = property
+        .storage_ty
+        .is_some_and(|storage| storage != property.ty);
+    let dispatches =
+        member_property_modifiers(property.flags, class_flags.has(DeclarationFlags::INTERFACE))
+            .dispatches(ir.classes[class_id as usize].is_value, property.visibility);
+    if let Some(field) = backing_field.filter(|_| getter.is_none() && storage_differs && dispatches)
+    {
+        let receiver = ir.add_expr(IrExpr::GetValue(0));
+        let read = ir.add_expr(IrExpr::GetField {
+            receiver,
+            class: class_id,
+            index: field,
+        });
+        let value = ir.add_expr(IrExpr::type_op(
+            crate::ir::IrTypeOp::ImplicitCoercion,
+            read,
+            property.ty,
+        ));
+        let function = add_accessor_function(
+            ir,
+            AccessorFunctionInput::getter(
+                crate::names::property_getter_name(&property.name),
+                context_parameters.clone(),
+                property.ty,
+                value,
+                AccessorResult::AsDeclared,
+            )
+            .with_dispatch_receiver(owner),
+        );
+        ir.classes[class_id as usize].methods.push(function);
+        getter = Some(function);
+    }
     // An abstract property has no FIR body and no backing field, but its accessor declarations are
     // still part of the class ABI. Publish those methods explicitly in common IR so every backend
     // sees the same checked declaration shape; a backend must not infer them from a property name.
