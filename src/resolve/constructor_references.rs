@@ -469,6 +469,13 @@ impl Checker<'_> {
         } else {
             result
         };
+        let argument_mapping_is_direct = argument_mapping.is_none();
+        let selected_declared_parameters = selected
+            .generic_sig
+            .as_ref()
+            .map_or(selected.params.clone(), |signature| {
+                signature.params.clone()
+            });
         let signature = match expected_function {
             Some(expected) => {
                 let mut parameters = expected.params.clone();
@@ -476,6 +483,32 @@ impl Checker<'_> {
                     if let (Some(parameter), Some(natural_outer)) = (parameters.first_mut(), outer)
                     {
                         *parameter = natural_outer;
+                    }
+                }
+                // An expected input that is still an open call variable (`T1` of
+                // `single(::Box, Box(1))`) takes the constructor's own parameter at the class
+                // arguments the result fixes (`T := Int`), so the call binds `T1 = Int` from the
+                // reference as kotlinc does.
+                if argument_mapping_is_direct && outer.is_none() && !postponed_outer {
+                    let class_bindings = classifier
+                        .type_params
+                        .iter()
+                        .map(crate::types::TyParamName::from)
+                        .zip(result.type_args().iter().copied())
+                        .collect::<crate::symbol_resolver::GSigBinds>();
+                    let declared_parameters = selected_declared_parameters.as_slice();
+                    if declared_parameters.len() == parameters.len()
+                        && class_bindings.len() == classifier.type_params.len()
+                    {
+                        for (parameter, &declared) in parameters.iter_mut().zip(declared_parameters)
+                        {
+                            if self.result_is_open_call_variable(scope, *parameter) {
+                                *parameter = crate::symbol_resolver::ty_subst_keep_unbound(
+                                    declared,
+                                    &class_bindings,
+                                );
+                            }
+                        }
                     }
                 }
                 Ty::fun_with_shape(

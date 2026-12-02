@@ -1600,6 +1600,16 @@ pub(crate) fn merge_inferred_lower_bounds_from_symbols(
         .iter()
         .map(|bound| inference_actual(*bound))
         .collect::<Vec<_>>();
+    // Evidence that still mentions an unfixed call variable (`R :> Box<T1>` from `::Box` before
+    // `T1` is known) is not a proper constraint: like kotlinc, the variable is fixed from the
+    // proper evidence alone and the rest is checked against that solution. Joining them would
+    // erase the open variable to its bound (`Box<out Any?>`).
+    let proper = bounds
+        .iter()
+        .copied()
+        .filter(|bound| !bound.mentions_open_ty_param(&|_| true))
+        .collect::<Vec<_>>();
+    let bounds = if proper.is_empty() { bounds } else { proper };
     let Some((&first, rest)) = bounds.split_first() else {
         return Ty::Error;
     };
