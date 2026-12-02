@@ -1431,44 +1431,6 @@ fn assigns(exprs: &[IrExpr], root: ExprId, slot: u32) -> bool {
     false
 }
 
-#[cfg(test)]
-mod requirement_tests {
-    use super::*;
-
-    #[test]
-    fn the_requirements_are_every_updater_function_the_lowering_binds() {
-        let required = requirements();
-        // Per value type, its `newUpdater` plus, for each of the three handlers an atomic
-        // extension's copy takes (field updater, boxed atomic, atomic array), the ten distinct
-        // functions the surface operations name for a numeric value, and `get`, `set`,
-        // `compareAndSet` and `getAndSet` for a reference.
-        assert_eq!(
-            required.len(),
-            2 * (1 + EXTENSION_HANDLERS.len() * 10) + (1 + EXTENSION_HANDLERS.len() * 4)
-        );
-        let reference = AtomicValue::Reference(Ty::String);
-        for value in [AtomicValue::Int, AtomicValue::Long, reference] {
-            assert!(required.contains(&new_updater_function(value).requirement()));
-            for handler in EXTENSION_HANDLERS {
-                for (name, arguments) in SURFACE_OPERATIONS {
-                    let Some(function) = handler_function(handler, value, name, arguments) else {
-                        assert!(
-                            !value.is_numeric(),
-                            "{name}/{arguments} has no updater function"
-                        );
-                        continue;
-                    };
-                    assert!(
-                        required.contains(&function.requirement()),
-                        "undeclared: {}",
-                        function.described()
-                    );
-                }
-            }
-        }
-    }
-}
-
 /// Whether each expression is part of code the file declares: a function's body, a static's
 /// initializer, a constructor's delegation and initialization, or a default argument. An inline
 /// expansion leaves the nodes it replaced in the arena; no code reaches them, so no operation in
@@ -1507,4 +1469,42 @@ fn live_expressions(ir: &IrFile) -> Vec<bool> {
         for_each_child(&ir.exprs, expression, &mut |child| pending.push(child));
     }
     live
+}
+
+#[cfg(test)]
+mod requirement_tests {
+    use super::*;
+
+    #[test]
+    fn the_requirements_are_every_updater_function_the_lowering_binds() {
+        let required = requirements();
+        // Per value type, its `newUpdater` plus, for each of the three handlers an atomic
+        // extension's copy takes (field updater, boxed atomic, atomic array), the ten distinct
+        // functions the surface operations name for a numeric value, and `get`, `set`,
+        // `compareAndSet` and `getAndSet` for a reference.
+        assert_eq!(
+            required.len(),
+            2 * (1 + EXTENSION_HANDLERS.len() * 10) + (1 + EXTENSION_HANDLERS.len() * 4)
+        );
+        let reference = AtomicValue::Reference(Ty::String);
+        for value in [AtomicValue::Int, AtomicValue::Long, reference] {
+            assert!(required.contains(&new_updater_function(value).requirement()));
+            for handler in EXTENSION_HANDLERS {
+                for (name, arguments) in SURFACE_OPERATIONS {
+                    let Some(function) = handler_function(handler, value, name, arguments) else {
+                        assert!(
+                            !value.is_numeric(),
+                            "{name}/{arguments} has no updater function"
+                        );
+                        continue;
+                    };
+                    assert!(
+                        required.contains(&function.requirement()),
+                        "undeclared: {}",
+                        function.described()
+                    );
+                }
+            }
+        }
+    }
 }

@@ -1058,9 +1058,9 @@ fn the_atomicfu_pass_rejects_what_it_does_not_cover() {
     );
     assert_atomicfu_rejects(
         "atomicfu-update",
-        "class Counter {\nprivate val hits = atomic(0)\nfun next() = hits.updateAndGet { it + 1 }\n}\n",
-        "5:14: error: krusty's atomicfu compiler plugin does not support the atomic operation \
-         `updateAndGet` yet",
+        "class Counter {\nprivate val hits = atomic(0)\ninner class Probe { fun next() = hits.updateAndGet { it + 1 } }\n}\n",
+        "5:34: error: krusty's atomicfu compiler plugin does not support an atomic update function \
+         outside a member function of the atomic's class yet",
         28,
     );
     assert_atomicfu_rejects(
