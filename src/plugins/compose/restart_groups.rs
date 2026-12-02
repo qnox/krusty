@@ -440,9 +440,15 @@ fn place_lambda(
     };
     *arity = composer_arity(lambda.parameters.len());
     captured.extend(dirty_capture);
-    // The standalone function is not emitted unless the callee receives the lambda as a value,
-    // and its library calls lack the composer.
-    retire_library_calls(ir, body);
+    // The standalone function is not emitted unless the callee receives the lambda as a value, and
+    // its composable calls lack the composer: empty it, and let an emitted one take the body below.
+    let standalone = lambda_body(ir, function)
+        .expect("a composable lambda has a block body")
+        .block;
+    ir.exprs[standalone as usize] = IrExpr::Block {
+        stmts: Vec::new(),
+        value: None,
+    };
     for site in &lambda.calls {
         pass_composer(ir, slots, callees, site);
     }
@@ -489,13 +495,10 @@ fn place_lambda(
     if let Some(emitted) = lambda.emitted {
         // The function holds the body the call would place, as kotlinc emits it, and the lambda
         // keeps no template.
-        let block = lambda_body(ir, function)
-            .expect("a composable lambda has a block body")
-            .block;
         let IrExpr::Block { stmts, .. } = ir.exprs[template as usize].clone() else {
             unreachable!("a placed lambda's template is a block");
         };
-        ir.exprs[block as usize] = IrExpr::Block { stmts, value: None };
+        ir.exprs[standalone as usize] = IrExpr::Block { stmts, value: None };
         if let IrExpr::Lambda { inline_body, .. } = &mut ir.exprs[lambda.lambda as usize] {
             *inline_body = None;
         }
