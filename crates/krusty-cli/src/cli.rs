@@ -300,14 +300,31 @@ pub fn jvm_target_to_major(v: &str, release: KotlinVersion) -> Result<u16, Strin
 /// inline, the reference release's argument table decides what each token is, and krusty then
 /// applies the arguments it implements.
 pub fn parse(argv: impl IntoIterator<Item = String>) -> Options {
-    read(argv, Reading::Compilation, CompilationTarget::Jvm)
+    read(argv, Reading::Compilation, CompilationTarget::Jvm, None)
 }
 
 /// [`parse`] for a Kotlin/Native compilation: the libraries a common fragment names are KLIBs the
 /// native compiler reads, not a JVM classpath, so they are kept in
 /// [`Options::separate_fragment_libraries`] instead of being loaded as one.
 pub fn parse_native(argv: impl IntoIterator<Item = String>) -> Options {
-    read(argv, Reading::NativeCompilation, CompilationTarget::Native)
+    read(
+        argv,
+        Reading::NativeCompilation,
+        CompilationTarget::Native,
+        None,
+    )
+}
+
+pub(crate) fn parse_native_for_release(
+    argv: impl IntoIterator<Item = String>,
+    release: KotlinVersion,
+) -> Options {
+    read(
+        argv,
+        Reading::NativeCompilation,
+        CompilationTarget::Native,
+        Some(release),
+    )
 }
 
 /// The language settings a kotlinc command line selects, and the errors that make them unusable.
@@ -323,7 +340,7 @@ pub struct LanguageArguments {
 /// no source discovery and no plugin resolution. Arguments that do not concern the language are
 /// read and otherwise ignored.
 pub fn language_settings(argv: impl IntoIterator<Item = String>) -> LanguageArguments {
-    let opts = read(argv, Reading::LanguageOnly, CompilationTarget::Jvm);
+    let opts = read(argv, Reading::LanguageOnly, CompilationTarget::Jvm, None);
     let mut errors = opts.errors;
     errors.extend(
         opts.language_feature_problems
@@ -407,6 +424,7 @@ fn read(
     argv: impl IntoIterator<Item = String>,
     reading: Reading,
     target: CompilationTarget,
+    driver_release: Option<KotlinVersion>,
 ) -> Options {
     let mut opts = Options {
         compilation_target: target,
@@ -420,6 +438,7 @@ fn read(
     // chooses the compilation's release (`main`); the arguments are still read in a release's table.
     let reference_version = opts
         .kotlin_reference_version
+        .or(driver_release)
         .unwrap_or_else(|| configured_reference().unwrap_or_else(|_| KotlinVersion::newest()));
     let catalog = Catalog::for_version(reference_version)
         .expect("every supported reference release has an argument table");

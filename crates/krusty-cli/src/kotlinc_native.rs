@@ -165,7 +165,7 @@ fn parse_for_release(release: KotlinVersion, arguments: &[String]) -> Result<Inv
     if !has_sources {
         return Err("no source files".to_string());
     }
-    let read = crate::cli::parse_native(shared);
+    let read = crate::cli::parse_native_for_release(shared, release);
     let problems = read
         .argument_errors
         .iter()
