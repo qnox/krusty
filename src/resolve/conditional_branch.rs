@@ -653,6 +653,27 @@ impl Checker<'_> {
         checked
     }
 
+    /// Whether the expectation `call` is checked against comes from a declaration: its own, or one
+    /// inherited unchanged through the arguments of the generic calls enclosing it.
+    pub(super) fn result_expectation_is_declared(&self, call: ExprId) -> bool {
+        let mut frames = self
+            .expectation_frames
+            .iter()
+            .rev()
+            .skip_while(|frame| frame.expression() != call);
+        frames
+            .find_map(|frame| {
+                if frame.is_declared() {
+                    Some(true)
+                } else if matches!(self.file.expr(frame.expression()), Expr::Call { .. }) {
+                    None
+                } else {
+                    Some(false)
+                }
+            })
+            .unwrap_or(false)
+    }
+
     /// Whether a block being checked against a declared expectation forwards it to its result
     /// expression: a lambda body's `run { decode() ?: fallback }` elvis keeps the declared type.
     /// A conditional's branch is not declared itself, so a block there forwards nothing.
@@ -728,6 +749,10 @@ pub(super) struct ExpectationFrame {
 impl ExpectationFrame {
     pub(super) fn expression(&self) -> ExprId {
         self.expression
+    }
+
+    pub(super) fn is_declared(&self) -> bool {
+        self.declared
     }
 
     pub(super) fn new(expression: ExprId, declared: bool) -> Self {

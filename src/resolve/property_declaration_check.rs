@@ -451,7 +451,11 @@ impl Checker<'_> {
                 }
             });
             let declared_type = p.declared_ty().is_some();
-            self.report_initializer_open_formals(scope, init, declared_type);
+            self.report_initializer_open_formals(
+                scope,
+                init,
+                declared.filter(|_| declared_type).map(|d| (it, d)),
+            );
             if !declared_type {
                 if let Some(declaration) = stable_property {
                     self.record_inferred_property_publication(
