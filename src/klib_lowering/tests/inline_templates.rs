@@ -188,10 +188,26 @@ fn selected_suspend_inline_template_keeps_its_unintercepted_suspension_block() {
 
     assert!(ir.inline_only_fns.contains(&template.function));
     assert!(!ir.intrinsic_suspension_points.is_empty());
-    assert!(ir.intrinsic_suspension_points.keys().all(
-        |expression| matches!(ir.expr(*expression), IrExpr::InvokeFunction { func, .. }
-            if matches!(ir.expr(*func), IrExpr::Lambda { inline_body: Some(_), .. }))
-    ));
+    for &expression in ir.intrinsic_suspension_points.keys() {
+        match ir.expr(expression) {
+            IrExpr::InvokeFunction { func, .. } => {
+                assert!(matches!(
+                    ir.expr(*func),
+                    IrExpr::Lambda {
+                        inline_body: Some(_),
+                        ..
+                    }
+                ));
+            }
+            // A producer that already expanded the inline lambda serializes the block with a
+            // local initialized from getContinuation and passes its result to suspendOrReturn.
+            IrExpr::Block { value: Some(_), .. } => {}
+            other => panic!("the suspension point retains its block: {other:?}"),
+        }
+        assert!(crate::ir::value_namespace_expressions(&ir, expression)
+            .into_iter()
+            .any(|child| matches!(ir.expr(child), IrExpr::CurrentContinuation)));
+    }
 }
 
 #[test]

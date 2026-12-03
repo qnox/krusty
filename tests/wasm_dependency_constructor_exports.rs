@@ -433,10 +433,12 @@ fn wasm_official_dependency_suspend_inline_calls_expand_without_a_prepared_copy(
 /// `throwOnFailure` the same unit emits.
 #[test]
 fn wasm_official_dependency_suspend_functions_suspend_and_resume() {
-    run_against_official_producer(
-        include_str!("box_regressions/multimodule/dependencySuspendInlineWithoutPreparedCopy.kt"),
-        "SuspendInlineWithPreparedCopy",
-    );
+    let source =
+        include_str!("box_regressions/multimodule/dependencySuspendInlineWithoutPreparedCopy.kt");
+    let name = "SuspendInlineWithPreparedCopy";
+    super::super::box_reference_classes::checked_box(source, name)
+        .expect("the pinned kotlinc must run the shared program");
+    run_against_official_producer(source, name);
 }
 
 /// An official producer that declares no package writes the root package as one empty segment;
