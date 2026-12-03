@@ -156,6 +156,28 @@ pub(super) fn runtime_member_classes() -> [(TypeName, &'static str); 1] {
     )]
 }
 
+/// The descriptor the runtime's integral range over `element` carries, which tells one from an
+/// object a class of this file made behind the same `ClosedRange` interface.
+pub(super) fn runtime_integral_range_descriptor(element: Ty) -> Option<&'static str> {
+    Some(match element {
+        Ty::Int => "kt_type_int_range",
+        Ty::Long => "kt_type_long_range",
+        Ty::Char => "kt_type_char_range",
+        Ty::UInt => "kt_type_uint_range",
+        Ty::ULong => "kt_type_ulong_range",
+        _ => return None,
+    })
+}
+
+/// The descriptor the runtime's floating-point range over `element` carries.
+pub(super) fn runtime_floating_range_descriptor(element: Ty) -> Option<&'static str> {
+    Some(match element {
+        Ty::Double => "kt_type_double_range",
+        Ty::Float => "kt_type_float_range",
+        _ => return None,
+    })
+}
+
 /// Whether the runtime, not a library class body, lays out `internal`: the root class, `Unit`, the
 /// companions of the built-in types, the bases a source class's layout extends (`Number` and the
 /// throwables), the shared empty set, text, the arrays, the unsigned integers (carried as the value

@@ -94,9 +94,9 @@ fn range_to_owner(owner: super::super::super::intrinsics::DeclarationOwner) -> b
 /// there is no walk and no step, only a pair of bounds and the question `value in it`.
 ///
 /// Both names are INTERFACES, which [`range_element`] deliberately leaves out because a user class
-/// may implement one. It is safe here for the reason the member chain already relies on: a file
-/// that declares such an implementation is declined at every member asked of a type it implements
-/// itself, before this is reached.
+/// may implement one. A call through the interface therefore reaches the runtime's range only after
+/// the object itself is tested for it: an object of a class of this file is that class's, and the
+/// runtime's function is the arm for an instance of the runtime's range type.
 fn floating_range(ty: Ty) -> Option<(&'static str, Ty)> {
     let TyKind::Obj(internal, arguments) = ty.non_null().kind() else {
         return None;
@@ -169,14 +169,10 @@ pub(super) fn runtime_range_member(
     receiver: Ty,
     signature: super::super::super::intrinsics::FunctionSignature<'_>,
 ) -> Option<RuntimeRangeMember> {
-    if let Some((kind, element)) = floating_range(receiver) {
+    if let Some((_, element)) = floating_range(receiver) {
         let (symbol, answer) = floating_range_symbol(signature)?;
         return Some(RuntimeRangeMember::Floating {
-            descriptor: if kind == "double" {
-                "kt_type_double_range"
-            } else {
-                "kt_type_float_range"
-            },
+            descriptor: super::classifier_shapes::runtime_floating_range_descriptor(element)?,
             symbol,
             answer,
             element,
@@ -184,14 +180,7 @@ pub(super) fn runtime_range_member(
     }
     let element = closed_range_element(receiver)?;
     let (symbol, carried) = range_symbol(signature)?;
-    let descriptor = match element {
-        Ty::Int => "kt_type_int_range",
-        Ty::Long => "kt_type_long_range",
-        Ty::Char => "kt_type_char_range",
-        Ty::UInt => "kt_type_uint_range",
-        Ty::ULong => "kt_type_ulong_range",
-        _ => return None,
-    };
+    let descriptor = super::classifier_shapes::runtime_integral_range_descriptor(element)?;
     Some(RuntimeRangeMember::Integral {
         descriptor,
         symbol,
@@ -203,10 +192,9 @@ pub(super) fn runtime_range_member(
 /// An INTEGRAL range held under the interface `ClosedRange<T>`, as its element.
 ///
 /// `fun f(range: ClosedRange<Int>) = x in range` names the interface rather than `IntRange`, and
-/// `range_element` deliberately leaves the interface out because a user class may implement it. It
-/// is safe to read here for the reason [`floating_range`] is: a file that declares such an
-/// implementation is declined at every member asked of a type it implements itself, before this is
-/// reached — and nothing else in this runtime wears the interface over a machine element.
+/// `range_element` deliberately leaves the interface out because a user class may implement it. A
+/// call through the interface reads the element here for the runtime's arm, which is reached only
+/// for an object that is an instance of the runtime's range type, as [`floating_range`]'s is.
 fn closed_range_element(ty: Ty) -> Option<Ty> {
     let TyKind::Obj(internal, arguments) = ty.non_null().kind() else {
         return None;
