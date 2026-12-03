@@ -580,7 +580,6 @@ compiler/testData/diagnostics/tests/j+k/kjkimplicitTypesCrash.kt
 compiler/testData/diagnostics/tests/j+k/manyImplNotImplementedComplexHierarchy.kt
 compiler/testData/diagnostics/tests/j+k/manyImplNotImplementedComplexHierarchy2.kt
 compiler/testData/diagnostics/tests/j+k/missingTypeOfParameterInFakeOverride_2.kt
-compiler/testData/diagnostics/tests/j+k/nullForOptionalOf.kt
 compiler/testData/diagnostics/tests/j+k/primitiveOverrides/triangleWithFlexibleTypeAndSubstitution4.kt
 compiler/testData/diagnostics/tests/j+k/primitiveVsBoxedOverloads.kt
 compiler/testData/diagnostics/tests/j+k/privateNestedClassStaticMember.kt
@@ -596,8 +595,6 @@ compiler/testData/diagnostics/tests/j+k/throwableInference/kotlinDeclarationNotA
 compiler/testData/diagnostics/tests/j+k/throwableInference/multipleThrowableTypeParams.kt
 compiler/testData/diagnostics/tests/j+k/throwableInference/throwableTypeParamUsedInValueParam.kt
 compiler/testData/diagnostics/tests/j+k/throwableInference/throwableTypeVariableOnlyInThrows.kt
-compiler/testData/diagnostics/tests/j+k/types/newListMethodsNullabilityLinkedList21.kt
-compiler/testData/diagnostics/tests/j+k/types/newListMethodsNullabilityLinkedListLatest.kt
 compiler/testData/diagnostics/tests/j+k/types/newListMethodsNullabilityOverridesLinkedList21.kt
 compiler/testData/diagnostics/tests/j+k/types/newListMethodsNullabilityOverridesLinkedListLatest.kt
 compiler/testData/diagnostics/tests/java8Overrides/abstractBaseClassMemberNotImplemented.kt
@@ -967,7 +964,6 @@ compiler/testData/diagnostics/tests/resolve/overloadConflicts/kt31758.kt
 compiler/testData/diagnostics/tests/restrictsSuspensionDifference.kt
 compiler/testData/diagnostics/tests/returnFromDelegatedConstuctor.kt
 compiler/testData/diagnostics/tests/samConstructors/genericSam.kt
-compiler/testData/diagnostics/tests/samConversions/samConversionWithJavaFlexibleType.kt
 compiler/testData/diagnostics/tests/scopes/classHeader/companionObjectSuperConstructorArguments.kt
 compiler/testData/diagnostics/tests/scopes/classHeader/delegation.kt
 compiler/testData/diagnostics/tests/scopes/classHeader/objectSuperConstructorArguments.kt

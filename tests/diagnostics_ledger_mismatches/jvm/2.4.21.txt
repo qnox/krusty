@@ -3230,7 +3230,6 @@ compiler/testData/diagnostics/tests/j+k/exceptionMessage.kt
 compiler/testData/diagnostics/tests/j+k/fieldOverridesField.kt
 compiler/testData/diagnostics/tests/j+k/fieldOverridesNothing.kt
 compiler/testData/diagnostics/tests/j+k/finalCollectionSize.kt
-compiler/testData/diagnostics/tests/j+k/flexibleTypeVariablePositionPreciseLowerConstraints.kt
 compiler/testData/diagnostics/tests/j+k/genericConstructor/classTypeParameterInferredFromArgument.kt
 compiler/testData/diagnostics/tests/j+k/genericConstructor/innerClass.kt
 compiler/testData/diagnostics/tests/j+k/genericConstructor/recursive.kt
@@ -3266,7 +3265,6 @@ compiler/testData/diagnostics/tests/j+k/manyImplNotImplementedComplexHierarchy.k
 compiler/testData/diagnostics/tests/j+k/manyImplNotImplementedComplexHierarchy2.kt
 compiler/testData/diagnostics/tests/j+k/missingTypeOfParameterInFakeOverride_2.kt
 compiler/testData/diagnostics/tests/j+k/mutableIterator.kt
-compiler/testData/diagnostics/tests/j+k/nullForOptionalOf.kt
 compiler/testData/diagnostics/tests/j+k/nullForOptionalOrElse.kt
 compiler/testData/diagnostics/tests/j+k/nullableRawTypeWithFlexibleArguments.kt
 compiler/testData/diagnostics/tests/j+k/orderOfSupertypesAndFakeOverrides_1.kt
@@ -3337,8 +3335,6 @@ compiler/testData/diagnostics/tests/j+k/typeFromJavaGenericFunWithoutWrtHack.kt
 compiler/testData/diagnostics/tests/j+k/typeFromJavaGenericWithoutWrtHack.kt
 compiler/testData/diagnostics/tests/j+k/types/arrayList.kt
 compiler/testData/diagnostics/tests/j+k/types/newListMethodsNullabilityLinkedList20.kt
-compiler/testData/diagnostics/tests/j+k/types/newListMethodsNullabilityLinkedList21.kt
-compiler/testData/diagnostics/tests/j+k/types/newListMethodsNullabilityLinkedListLatest.kt
 compiler/testData/diagnostics/tests/j+k/types/newListMethodsNullabilityOverridesLinkedList20.kt
 compiler/testData/diagnostics/tests/j+k/types/newListMethodsNullabilityOverridesLinkedList21.kt
 compiler/testData/diagnostics/tests/j+k/types/newListMethodsNullabilityOverridesLinkedListLatest.kt
@@ -4324,7 +4320,6 @@ compiler/testData/diagnostics/tests/platformTypes/nullabilityWarnings/uselessElv
 compiler/testData/diagnostics/tests/platformTypes/override.kt
 compiler/testData/diagnostics/tests/platformTypes/preciseSimplificationToFlexible.kt
 compiler/testData/diagnostics/tests/platformTypes/preciseSimplificationToFlexibleLowerConstraintDisabled.kt
-compiler/testData/diagnostics/tests/platformTypes/preciseSimplificationToFlexibleLowerConstraintEnabled2.kt
 compiler/testData/diagnostics/tests/platformTypes/rawOverrides.kt
 compiler/testData/diagnostics/tests/platformTypes/rawSamOverrides.kt
 compiler/testData/diagnostics/tests/platformTypes/rawTypes/errorType.kt
@@ -6216,7 +6211,6 @@ compiler/testData/diagnostics/testsWithStdLib/inference/ifElvisReturn.kt
 compiler/testData/diagnostics/testsWithStdLib/inference/inapplicableWhen.kt
 compiler/testData/diagnostics/testsWithStdLib/inference/intersectDfiTypesBeforeCapturing.kt
 compiler/testData/diagnostics/testsWithStdLib/inference/kt11266.kt
-compiler/testData/diagnostics/testsWithStdLib/inference/kt12008.kt
 compiler/testData/diagnostics/testsWithStdLib/inference/kt1558.kt
 compiler/testData/diagnostics/testsWithStdLib/inference/kt36951.kt
 compiler/testData/diagnostics/testsWithStdLib/inference/kt37627.kt

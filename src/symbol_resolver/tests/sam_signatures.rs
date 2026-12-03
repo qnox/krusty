@@ -481,3 +481,88 @@ fn direct_object_method_requirement_uses_the_existing_checked_sam_rule() {
             .requires_object_dispatch
     );
 }
+
+#[test]
+fn enhanced_java_sam_parameter_spells_its_non_null_argument() {
+    let bound = Ty::platform_nullable(Ty::obj("kotlin/Any"));
+    let consumer = sam_classifier(
+        &["T", "U"],
+        Vec::new(),
+        vec![abstract_generic_member(
+            "accept",
+            vec![Ty::ty_param("T", bound), Ty::ty_param("U", bound)],
+            Ty::Unit,
+        )],
+    );
+    let source = SamHierarchySource {
+        classifiers: [(
+            crate::types::type_name("test/Bi"),
+            std::sync::Arc::new(consumer),
+        )]
+        .into_iter()
+        .collect(),
+    };
+    let signature =
+        semantic_sam_signature(&source, Ty::obj_args("test/Bi", &[Ty::String, Ty::Int]))
+            .expect("applied Java SAM");
+    assert!(signature.params.iter().all(|parameter| {
+        parameter.is_platform_nullable() && parameter.spells_enhanced_flexible()
+    }));
+    assert_eq!(
+        Ty::fun(signature.params, Ty::Unit).source_name(),
+        "(String, Int) -> Unit"
+    );
+}
+
+#[test]
+fn flexible_java_sam_parameter_spells_a_rigid_argument() {
+    let bound = Ty::nullable(Ty::obj("kotlin/Any"));
+    let consumer = sam_classifier(
+        &["T", "U"],
+        Vec::new(),
+        vec![abstract_generic_member(
+            "accept",
+            vec![
+                Ty::platform_nullable(Ty::ty_param("T", bound)),
+                Ty::platform_nullable(Ty::ty_param("U", bound)),
+            ],
+            Ty::Unit,
+        )],
+    );
+    let source = SamHierarchySource {
+        classifiers: [(
+            crate::types::type_name("test/FlexibleBi"),
+            std::sync::Arc::new(consumer),
+        )]
+        .into_iter()
+        .collect(),
+    };
+    let signature = semantic_sam_signature(
+        &source,
+        Ty::obj_args("test/FlexibleBi", &[Ty::String, Ty::Int]),
+    )
+    .expect("applied Java SAM");
+    assert_eq!(
+        Ty::fun(signature.params.clone(), Ty::Unit).source_name(),
+        "(String, Int) -> Unit"
+    );
+    assert!(signature
+        .params
+        .iter()
+        .all(|parameter| parameter.is_platform_nullable()));
+    let flexible = semantic_sam_signature(
+        &source,
+        Ty::obj_args(
+            "test/FlexibleBi",
+            &[
+                Ty::platform_nullable(Ty::String),
+                Ty::platform_nullable(Ty::Int),
+            ],
+        ),
+    )
+    .expect("an already flexible argument stays flexible");
+    assert_eq!(
+        Ty::fun(flexible.params, Ty::Unit).source_name(),
+        "(String!, Int!) -> Unit"
+    );
+}

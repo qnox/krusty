@@ -231,6 +231,85 @@ fn explicit_primitive_type_argument_of_a_java_method_stays_flexible() {
     );
 }
 
+fn java_box_classpath() -> std::path::PathBuf {
+    common::javac_compile(
+        &[(
+            "JavaBox.java".to_string(),
+            "public class JavaBox<T> {\n\
+             \x20 public JavaBox(T b) { a = b; }\n\
+             \x20 public T a;\n\
+             }\n"
+            .to_string(),
+        )],
+        &[],
+    )
+    .expect("javac compiles JavaBox")
+    .0
+}
+
+const NULL_JAVA_BOX_SUPPLIER: &str = "\
+import java.util.function.Supplier
+
+fun test() {
+    Supplier<String> {
+        JavaBox(null).a
+    }
+    val sam: Supplier<String> = Supplier {
+        JavaBox(null).a
+    }
+    val sam2 = object : Supplier<String> {
+        override fun get() = JavaBox(null).a
+    }
+}
+";
+
+#[test]
+fn null_java_box_supplier_is_rejected_without_precise_simplification() {
+    let result = common::compiler_diagnostics(
+        &[("Off.kt", NULL_JAVA_BOX_SUPPLIER)],
+        &[java_box_classpath(), common::stdlib_jar()],
+    );
+    assert_ne!(
+        result.reference_code, 0,
+        "kotlinc rejects the fixture without the precise simplification"
+    );
+    assert_ne!(
+        result.krusty_code, 0,
+        "krusty rejects the fixture without the precise simplification\n{}",
+        result.krusty_stderr
+    );
+    let mut krusty = errors(&result.krusty_stderr);
+    krusty.extend(errors(&result.krusty_stdout));
+    assert!(
+        !krusty.is_empty(),
+        "the feature-off fixture is not a false accept: {}",
+        result.krusty_stderr
+    );
+}
+
+#[test]
+fn null_java_box_supplier_is_accepted_with_precise_simplification() {
+    let source = format!(
+        "// LANGUAGE: +PreciseSimplificationToFlexibleLowerConstraint\n{NULL_JAVA_BOX_SUPPLIER}"
+    );
+    let result = common::compiler_diagnostics_with_reference_args(
+        &[("On.kt", &source)],
+        &[java_box_classpath(), common::stdlib_jar()],
+        &["-XXLanguage:+PreciseSimplificationToFlexibleLowerConstraint".to_string()],
+    );
+    let mut krusty = errors(&result.krusty_stderr);
+    krusty.extend(errors(&result.krusty_stdout));
+    let reference = errors(&result.reference_stderr);
+    assert_eq!(
+        result.reference_code, 0,
+        "kotlinc accepts the precise fixture: {reference:?}\n{}",
+        result.reference_stderr
+    );
+    assert_eq!(result.krusty_code, 0, "{}", result.krusty_stderr);
+    assert_eq!(krusty, reference, "{}", result.krusty_stderr);
+    assert!(krusty.is_empty(), "{krusty:?}");
+}
+
 #[test]
 fn nullable_argument_result_publishes_a_rigid_nullable_element_like_kotlinc() {
     common::assert_classes_identical_to_kotlinc_jdk(
