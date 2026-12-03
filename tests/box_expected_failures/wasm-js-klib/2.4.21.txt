@@ -122,17 +122,10 @@ companionBlocksAndExtensions/initializersTriggeredByObject.kt
 constants/kt9532.kt
 contextParameters/contextualCallableReference.kt
 contextParameters/explicitPassing.kt
-contextParameters/suspendContextParemetersWithExtension.kt
 contracts/kt39374.kt
 contracts/referenceToGenericInDeserializedContract.kt
 controlStructures/breakContinueInExpressions/breakInLoopConditions.kt
-controlStructures/forInArrayWithIndex/forInArrayWithIndexNameBasedDestructuringShortForm.kt
 controlStructures/forInCharSequenceWithIndex/forInCharSeqWithIndexStops.kt
-controlStructures/forInCharSequenceWithIndex/forInCharSequenceWithIndexNameBasedDestructuringShortForm.kt
-controlStructures/forInCharSequenceWithIndex/forInStringWithIndexNameBasedDestructuringFullForm.kt
-controlStructures/forInCharSequenceWithIndex/forInStringWithIndexNameBasedDestructuringShortForm.kt
-controlStructures/forInIterableWithIndex/forInListWithIndexNameBasedDestructuringShortForm.kt
-controlStructures/forInSequenceWithIndex/forInSequenceWithIndexNameBasedDestructuringShortForm.kt
 controlStructures/kt416.kt
 controlflow/for_loops_coroutines.kt
 coroutines/asyncIteratorNullMerge_1_3.kt
@@ -278,7 +271,6 @@ coroutines/unsafeTransform.kt
 coroutines/varSpilling/fakeInlinerVariables.kt
 coroutines/varSpilling/kt75926.kt
 dataClasses/unitComponent.kt
-defaultArguments/useThisInLambda.kt
 delegatedProperty/callableReferenceAsSecondArgumentOfDelegate.kt
 delegatedProperty/delegateToConstVal.kt
 delegatedProperty/delegatedOverride.kt
@@ -314,7 +306,6 @@ fir/kt68806.kt
 fir/multipleDefaultsFalsePositiveDelegation.kt
 fullValueClasses/construction.kt
 fullValueClasses/inapplicableTypes.kt
-funInterface/equality/localFunctionReferences.kt
 funInterface/funInterfaceWithSuspendMethod.kt
 funInterface/kt77685-sam.kt
 funInterface/kt77685.kt
@@ -345,8 +336,6 @@ inline/typeParameterSymbolIsUnbound.kt
 inlineArgsInPlace/arrayDequeRemoveAll.kt
 inlineArgsInPlace/kt49370.kt
 inlineClasses/UIntArraySortExampleGeneric.kt
-inlineClasses/anySuperCall.kt
-inlineClasses/anySuperCallGeneric.kt
 inlineClasses/boxImplDoesNotExecuteInSecondaryConstructorGeneric.kt
 inlineClasses/boxResultInlineClassOfConstructorCallGeneric.kt
 inlineClasses/boxReturnValueOnOverride/kt35234.kt
@@ -355,8 +344,6 @@ inlineClasses/boxReturnValueOnOverride/kt35234a.kt
 inlineClasses/bridgesWhenInlineClassImplementsGenericInterfaceGeneric.kt
 inlineClasses/callableReferences/inlineClassPrivatePrimaryVal.kt
 inlineClasses/callableReferences/inlineClassPrivatePrimaryValGeneric.kt
-inlineClasses/contextsAndAccessors/kt27513.kt
-inlineClasses/contextsAndAccessors/kt27513Generic.kt
 inlineClasses/defaultParameterValues/defaultValueOfInlineClassTypeInInlineFunInInlineClassGeneric.kt
 inlineClasses/defaultParameterValues/inlineClassPrimaryConstructorGeneric.kt
 inlineClasses/defaultParameterValues/inlineClassSecondaryConstructorGeneric.kt
@@ -502,7 +489,6 @@ regressions/kt2017.kt
 regressions/kt2060.kt
 regressions/kt5056.kt
 regressions/kt6434.kt
-regressions/multimodule/inlineBuiltString.kt
 regressions/multimodule/multimoduleDirectCollectionIterator.kt
 reified/callableReferenceInlinedFun.kt
 reified/callableReferenceInlinedFunFromOtherModule.kt
@@ -544,7 +530,6 @@ strings/kt86478_stringBuilderSetLength.kt
 super/innerClassLabeledSuperProperty2.kt
 super/innerClassQualifiedFunctionCall.kt
 super/innerClassQualifiedPropertyAccess.kt
-super/interfaceHashCode.kt
 super/kt14243_prop.kt
 super/kt3492ClassProperty.kt
 super/kt3492TraitProperty.kt
@@ -573,7 +558,6 @@ underscoredTypeArguments/backTicked.kt
 underscoredTypeArguments/simple.kt
 unit/kt3634.kt
 unsignedTypes/generic.kt
-vararg/varargInTailrec.kt
 wasm-new-exception-handling/returnsDifferentTypes.kt
 wasm-new-exception-handling/tryCatchFinallyWithHandleResult.kt
 wasm-new-exception-handling/tryCatchWithHandleResult.kt

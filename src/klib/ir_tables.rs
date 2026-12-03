@@ -35,6 +35,9 @@ pub(super) struct IrTables {
     /// The type parameters a prepared inline copy erases, each with the type it writes instead.
     /// Empty outside such a copy.
     pub(super) erasures: Vec<(String, Ty)>,
+    /// The type parameters of the class whose members are being written, each with its symbol.
+    /// A member's types name them beside the member's own type parameters.
+    pub(super) class_parameters: Vec<(Ty, u64)>,
 }
 
 impl IrTables {
@@ -62,8 +65,9 @@ impl IrTables {
             TyKind::TyParam(name, _) => {
                 let (_, symbol) = parameters
                     .iter()
+                    .chain(&self.class_parameters)
                     .find(|(parameter, _)| parameter.ty_param_name() == Some(name.as_str()))
-                    .expect("supported type parameter is declared by the function");
+                    .expect("supported type parameter is declared by the function or its class");
                 (*symbol, &[][..])
             }
             _ => unreachable!("unsupported types are filtered before serialization"),

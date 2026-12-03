@@ -48,7 +48,7 @@ impl Parser<'_> {
                 self.bump();
             } else {
                 self.diags
-                    .error(self.tok().span, "expected 'val' or 'var'".to_string());
+                    .syntax_error(self.tok().span, "expected 'val' or 'var'".to_string());
             }
             let ignored = self.at(TokenKind::Ident) && self.text() == "_" && !self.escaped_ident();
             let name = self.ident_or_error("variable name");

@@ -227,6 +227,7 @@ mod declaration_rules;
 mod declaration_usage;
 mod dependency_platform;
 mod deprecation_phase;
+mod java_class_property_reference;
 use deprecation_phase::DeprecationNames;
 mod classifier_access_diagnostics;
 mod critical_section_suspension;
@@ -4643,7 +4644,7 @@ impl<'a> Checker<'a> {
                             diagnostic_span,
                         );
                     }
-                    return Ty::Error;
+                    return self.type_of_rejected_property_read(&selection, report_diagnostics);
                 }
                 return self.record_property_read(scope, mexpr, selection);
             }
@@ -27608,7 +27609,7 @@ impl<'a> Checker<'a> {
                 .resolve_symbol(SymRecv::Value(recv), name, &[], &[])
             {
                 Some(Symbol::Member(facets)) => CallableRefCandidates {
-                    property: self.typed_body_local_property_ref(recv, facets.property_ref.clone()),
+                    property: self.visible_property_ref(recv, name, facets.property_ref.clone()),
                     method: facets.method_ref.clone(),
                     overloads: facets.overloads.clone(),
                     inaccessible_extensions: facets.inaccessible_extensions.clone(),
@@ -28071,7 +28072,7 @@ impl<'a> Checker<'a> {
     /// provider-backed inheritance can make the declaration owner differ from the receiver's concrete
     /// type.
     fn mark_implicit_receiver_selection(&mut self, expression: ExprId, receiver: ImplicitReceiver) {
-        if receiver.current && receiver.ty != receiver.declared_ty {
+        if receiver.ty != receiver.declared_ty {
             if let Some(owner) = receiver.ty.non_null().obj_internal() {
                 self.narrowed_this_member.insert(expression, owner);
             }
@@ -31634,7 +31635,7 @@ impl<'a> Checker<'a> {
         operand: ExprId,
     ) -> Option<(NarrowPath, Ty)> {
         let receiver_ty = *self.expr_types.get(receiver.0 as usize)?;
-        let bound = self.equality_bound_for_receiver(receiver_ty)?;
+        let bound = self.equality_bound_type(self.equality_bound_for_receiver(receiver_ty)?);
         let path = self.expr_access_path(operand)?;
         let declared = self.stable_path_ty(scope, &path, self.span(operand))?;
         self.receiver_is_assignable(bound, declared)
@@ -31689,14 +31690,10 @@ impl<'a> Checker<'a> {
                     if never_null(lhs) {
                         self.null_check_narrowings(scope, rhs, &mut out, declined);
                     }
-                    // When equality is known to hold, the compiler-known bound on either selected
-                    // `equals` receiver proves the opposite stable operand has that classifier.
-                    // Keep both directions: `typed == erased` and `erased == typed` select the
-                    // receiver differently but establish the same data-flow fact.
+                    // When equality is known to hold, the compiler-known bound of the `equals`
+                    // selected for the left operand proves the right operand has that classifier.
+                    // The right operand's own `equals` is never selected, so it narrows nothing.
                     if let Some(narrowing) = self.equality_bound_narrowing(scope, lhs, rhs) {
-                        out.push(narrowing);
-                    }
-                    if let Some(narrowing) = self.equality_bound_narrowing(scope, rhs, lhs) {
                         out.push(narrowing);
                     }
                 }
