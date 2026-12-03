@@ -72,6 +72,7 @@ use bound_local_alias_templates::BoundLocalAliasTemplates;
 use implicit_context_candidates::SignatureImplicitReceiver;
 use value_selection::{SelectedEnumEntry, SelectedValue};
 
+use super::declined_header_receiver::decline_header;
 pub(super) use declaration_aliases::publish_compact_nested_aliases;
 pub(crate) use declaration_conflicts::finalize_streamed_top_level_conflicts;
 use declaration_spellings::finalized_compact_declared_spellings;
@@ -3140,8 +3141,7 @@ pub(crate) fn finalized_streamed_signature_index(
                 deferred_local_headers.insert(stub.id);
                 continue;
             }
-            failed.push(stub.id);
-            continue;
+            decline_header!(table, resolved_receivers, failed, stub, receiver);
         }
         if may_defer_unpublishable_signature
             && parameters
@@ -3316,14 +3316,12 @@ pub(crate) fn finalized_streamed_signature_index(
                 }
             }
             if header_resolution_failed {
-                failed.push(stub.id);
-                continue;
+                decline_header!(table, resolved_receivers, failed, stub, receiver);
             }
             if let Some(storage) = resolved_backing_field_type {
                 let storage = semantic_type_with_classifier_captures(table, storage);
                 let Ok(storage) = crate::fir::ResolvedTy::new(storage) else {
-                    failed.push(stub.id);
-                    continue;
+                    decline_header!(table, resolved_receivers, failed, stub, receiver);
                 };
                 explicit_backing_field_types.insert(stub.id, storage);
             }
@@ -3346,8 +3344,7 @@ pub(crate) fn finalized_streamed_signature_index(
             }
         }
         if invalid_vararg_shape {
-            failed.push(stub.id);
-            continue;
+            decline_header!(table, resolved_receivers, failed, stub, receiver);
         }
         if let Some(syntax) = result_type.and_then(|syntax| {
             headers
@@ -3360,8 +3357,7 @@ pub(crate) fn finalized_streamed_signature_index(
                 result,
                 constructor_property_vararg,
             ) else {
-                failed.push(stub.id);
-                continue;
+                decline_header!(table, resolved_receivers, failed, stub, receiver);
             };
             result = resolved;
         }
@@ -3374,8 +3370,7 @@ pub(crate) fn finalized_streamed_signature_index(
             .zip(receiver)
         {
             let Some(resolved) = compact_header_star_bounds(table, &syntax, resolved) else {
-                failed.push(stub.id);
-                continue;
+                decline_header!(table, resolved_receivers, failed, stub, receiver);
             };
             receiver = Some(resolved);
         }
@@ -3400,8 +3395,7 @@ pub(crate) fn finalized_streamed_signature_index(
                     "signature finalization declined {:?}: compact explicit parameters do not align with the semantic shape",
                     stub.id,
                 );
-                failed.push(stub.id);
-                continue;
+                decline_header!(table, resolved_receivers, failed, stub, receiver);
             }
             let mut replacement_failed = false;
             for ((parameter, expression), (_, is_vararg)) in parameters
@@ -3419,15 +3413,13 @@ pub(crate) fn finalized_streamed_signature_index(
                 *parameter = super::semantic_value_parameter_ty(resolved, *is_vararg);
             }
             if replacement_failed {
-                failed.push(stub.id);
-                continue;
+                decline_header!(table, resolved_receivers, failed, stub, receiver);
             }
             if let Some(expression) = compact.result {
                 let Some(resolved) =
                     explicit_type_semantics.resolve_compact_graph_type(&graph, expression)
                 else {
-                    failed.push(stub.id);
-                    continue;
+                    decline_header!(table, resolved_receivers, failed, stub, receiver);
                 };
                 result = super::semantic_value_parameter_ty(resolved, constructor_property_vararg);
             }
@@ -3435,8 +3427,7 @@ pub(crate) fn finalized_streamed_signature_index(
                 let Some(resolved) =
                     explicit_type_semantics.resolve_compact_graph_type(&graph, expression)
                 else {
-                    failed.push(stub.id);
-                    continue;
+                    decline_header!(table, resolved_receivers, failed, stub, receiver);
                 };
                 let resolved =
                     super::semantic_value_parameter_ty(resolved, constructor_property_vararg);
@@ -3465,8 +3456,7 @@ pub(crate) fn finalized_streamed_signature_index(
                 let Some(resolved) =
                     explicit_type_semantics.resolve_compact_graph_type(&graph, expression)
                 else {
-                    failed.push(stub.id);
-                    continue;
+                    decline_header!(table, resolved_receivers, failed, stub, receiver);
                 };
                 receiver = Some(resolved);
             }
@@ -3474,13 +3464,11 @@ pub(crate) fn finalized_streamed_signature_index(
                 let Some(resolved) =
                     explicit_type_semantics.resolve_compact_graph_type(&graph, expression)
                 else {
-                    failed.push(stub.id);
-                    continue;
+                    decline_header!(table, resolved_receivers, failed, stub, receiver);
                 };
                 let resolved = semantic_type_with_classifier_captures(table, resolved);
                 let Ok(resolved) = crate::fir::ResolvedTy::new(resolved) else {
-                    failed.push(stub.id);
-                    continue;
+                    decline_header!(table, resolved_receivers, failed, stub, receiver);
                 };
                 explicit_backing_field_types.insert(stub.id, resolved);
             }
