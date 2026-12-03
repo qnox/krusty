@@ -195,6 +195,11 @@ impl Classpath {
                         ),
                         context_count: 0,
                         annotations: m.annotations.clone(),
+                        annotation_applications: m
+                            .annotation_applications
+                            .iter()
+                            .map(|application| application.to_resolved())
+                            .collect(),
                         contract: None,
                         equality_bound: None,
                         return_value_status: Some(m.return_value_status),
