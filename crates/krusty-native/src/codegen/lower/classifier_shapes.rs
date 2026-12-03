@@ -503,24 +503,16 @@ pub(super) fn class_runtime_interface_descriptors(
 }
 
 /// Whether the runtime represents `internal` itself, as a function type or one of Kotlin's mapped
-/// collection interfaces, so no nominal descriptor may stand for it: its markers and its tables
-/// are the runtime's own, and a library class or interface identified by its declaration alone
-/// is every other classifier.
+/// collection interfaces, so no nominal descriptor may stand for it: the runtime owns a marker for
+/// it, and a library class or interface identified by its declaration alone is every other
+/// classifier. The answer is the runtime's own marker tables, not a property of the fact.
 pub(super) fn has_runtime_representation(
     classifiers: &dyn BackendClassifierSource,
     internal: TypeName,
 ) -> bool {
-    let role = classifiers.classifier(internal).and_then(|fact| fact.role);
-    // Every published role is one of these representations. A role added later is a new
-    // representation, and this match makes the decision for it explicit.
-    match role {
-        Some(
-            ClassifierRole::MappedCollection(_)
-            | ClassifierRole::FunctionOfArity(_)
-            | ClassifierRole::SuspendFunctionOfArity(_),
-        ) => true,
-        None => false,
-    }
+    internal != krusty::types::wk::function_root()
+        && (function_type_descriptor(classifiers, internal).is_some()
+            || collection_check_descriptor(classifiers, internal, false).is_some())
 }
 
 /// The physical FunctionN marker for a published function classifier. A suspend function's
