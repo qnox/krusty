@@ -235,7 +235,7 @@ impl LanguageFeature {
 
     /// kotlinc's `forcesPreReleaseBinariesIfEnabled`: enabling a feature that no stable language
     /// version has released marks the output as pre-release, unless the feature declares the
-    /// language version after which it no longer does.
+    /// language version from which it no longer does (`languageVersion < before`).
     pub fn forces_pre_release_binaries_if_enabled(
         &self,
         versions: &LanguageVersionPolicy,
@@ -248,7 +248,7 @@ impl LanguageFeature {
             && self.forces_pre_release_binaries
             && self
                 .forces_pre_release_binaries_before
-                .is_none_or(|before| language_version <= before)
+                .is_none_or(|before| language_version < before)
     }
 }
 
@@ -550,13 +550,9 @@ mod tests {
             "CompanionBlocksAndExtensions",
             LanguageVersion::V2_4
         ));
-        assert!(forces(
-            "CompanionBlocksAndExtensions",
-            LanguageVersion::V2_5
-        ));
         assert!(!forces(
             "CompanionBlocksAndExtensions",
-            LanguageVersion::V2_6
+            LanguageVersion::V2_5
         ));
         assert!(!forces("NameBasedDestructuring", LanguageVersion::V2_4));
         assert!(!forces("NestedTypeAliases", LanguageVersion::V2_4));
@@ -564,5 +560,24 @@ mod tests {
             "AllowReturnsResultOfContract",
             LanguageVersion::V2_4
         ));
+    }
+
+    /// `forcesPreReleaseBinariesBefore` is exclusive (kotlinc 2.5.0 compares
+    /// `languageVersion < before`): `CompanionBlocks` marks 2.4 output only, and
+    /// `CompanionExtensions` marks 2.4 and 2.5.
+    #[test]
+    fn pre_release_marker_ends_at_its_before_language_version() {
+        let table = FeatureTable::for_version(KotlinVersion::V2_5_0).unwrap();
+        let versions = LanguageVersionPolicy::for_release(KotlinVersion::V2_5_0).unwrap();
+        let forces = |name: &str, language_version| {
+            table
+                .get(name)
+                .unwrap()
+                .forces_pre_release_binaries_if_enabled(versions, language_version)
+        };
+        assert!(forces("CompanionBlocks", LanguageVersion::V2_4));
+        assert!(!forces("CompanionBlocks", LanguageVersion::V2_5));
+        assert!(forces("CompanionExtensions", LanguageVersion::V2_5));
+        assert!(!forces("CompanionExtensions", LanguageVersion::V2_6));
     }
 }
