@@ -940,7 +940,7 @@ mod tests {
             (
                 KotlinVersion::V2_5_0,
                 LanguageVersion::V2_6,
-                "CompanionBlocks",
+                "CompanionExtensions",
             ),
         ] {
             assert!(
