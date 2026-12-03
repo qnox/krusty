@@ -562,10 +562,8 @@ pub(super) fn publish_source_declarations(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::diag::DiagSink;
-    use crate::features::Session;
-    use crate::libraries::EmptySymbolSource;
-    use crate::source::SourceInput;
+    use crate::{diag::DiagSink, features::Session, libraries::EmptySymbolSource};
+    use crate::{source::SourceInput, types::TyKind};
 
     #[test]
     fn recursive_declaration_bound_star_uses_the_classifier_formal_bound() {

@@ -289,6 +289,36 @@ pub fn type_parameter_source_name(name: &str) -> &str {
         .unwrap_or(name)
 }
 
+/// Whether `ty` names a type parameter that is not one of `own_formals`.
+pub fn ty_mentions_formal_outside(ty: super::Ty, own_formals: &[super::TyParamName]) -> bool {
+    match ty.kind() {
+        // The occurrence identity is the declaration relation. Its inline bound is descriptive
+        // metadata and may recursively mention other formals without adding a source edge here.
+        super::TyKind::TyParam(name, _) | super::TyKind::Var(name, _) => {
+            !own_formals.contains(&name)
+        }
+        super::TyKind::Fun(shape) => {
+            shape
+                .params
+                .iter()
+                .copied()
+                .any(|parameter| ty_mentions_formal_outside(parameter, own_formals))
+                || ty_mentions_formal_outside(shape.ret, own_formals)
+        }
+        super::TyKind::Nullable(inner)
+        | super::TyKind::PlatformNullable(inner)
+        | super::TyKind::MutabilityFlexible(inner)
+        | super::TyKind::InProjection(inner)
+        | super::TyKind::OutProjection(inner)
+        | super::TyKind::StarProjection(inner) => ty_mentions_formal_outside(inner, own_formals),
+        super::TyKind::Obj(_, arguments) => arguments
+            .iter()
+            .copied()
+            .any(|argument| ty_mentions_formal_outside(argument, own_formals)),
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -359,35 +389,5 @@ mod tests {
             Some(vec![inner_block])
         );
         assert_eq!(origin(declared), None);
-    }
-}
-
-/// Whether `ty` names a type parameter that is not one of `own_formals`.
-pub fn ty_mentions_formal_outside(ty: super::Ty, own_formals: &[super::TyParamName]) -> bool {
-    match ty.kind() {
-        // The occurrence identity is the declaration relation. Its inline bound is descriptive
-        // metadata and may recursively mention other formals without adding a source edge here.
-        super::TyKind::TyParam(name, _) | super::TyKind::Var(name, _) => {
-            !own_formals.contains(&name)
-        }
-        super::TyKind::Fun(shape) => {
-            shape
-                .params
-                .iter()
-                .copied()
-                .any(|parameter| ty_mentions_formal_outside(parameter, own_formals))
-                || ty_mentions_formal_outside(shape.ret, own_formals)
-        }
-        super::TyKind::Nullable(inner)
-        | super::TyKind::PlatformNullable(inner)
-        | super::TyKind::MutabilityFlexible(inner)
-        | super::TyKind::InProjection(inner)
-        | super::TyKind::OutProjection(inner)
-        | super::TyKind::StarProjection(inner) => ty_mentions_formal_outside(inner, own_formals),
-        super::TyKind::Obj(_, arguments) => arguments
-            .iter()
-            .copied()
-            .any(|argument| ty_mentions_formal_outside(argument, own_formals)),
-        _ => false,
     }
 }
