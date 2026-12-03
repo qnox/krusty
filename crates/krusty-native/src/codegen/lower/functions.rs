@@ -948,10 +948,16 @@ impl<'a> FileLowering<'a> {
         }
         // A default of a dependency's interface the object inherits is implemented by the body its
         // module exported, as it is for a class that inherits it.
-        if target
-            .default_methods
-            .iter()
-            .any(|frame| matches!(frame.method, Some(krusty::ir::IrSamMethod::Module(_))))
+        let inherited =
+            krusty::backend::class_tables::lambda_object::inherited_dependency_defaults(
+                self.callables,
+                target,
+            )?;
+        if (!implemented.is_empty() || !inherited.is_empty())
+            && target
+                .default_methods
+                .iter()
+                .any(|frame| matches!(frame.method, Some(krusty::ir::IrSamMethod::Module(_))))
         {
             return Err(
                 "a functional interface default of this module beside a dependency's converted \
@@ -959,10 +965,7 @@ impl<'a> FileLowering<'a> {
                     .into(),
             );
         }
-        for default in krusty::backend::class_tables::lambda_object::inherited_dependency_defaults(
-            self.callables,
-            target,
-        )? {
+        for default in inherited {
             let (fact, identity) = (default.fact, default.identity);
             if implemented.iter().any(|(known, _)| *known == identity) {
                 continue;
