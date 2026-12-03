@@ -12,8 +12,8 @@
 //! dependency function is the same external call a source call of that function is, through the
 //! identity the calling compilation's provider gives the exact serialized callee, a member's with
 //! its dispatch receiver, which the target dispatches as it dispatches that source call. A call of
-//! another inline function declines, as does every form body lowering declines. A declined
-//! template leaves the file as it was.
+//! another inline function declines unless the provider has authenticated it as a primitive
+//! operator the backend emits directly. A declined template leaves the file as it was.
 
 use super::body_lowering::{
     publish_parameter_defaults, BodyLowering, CallLinker, LinkedAccessorCall,
@@ -993,9 +993,31 @@ impl CallLinker for TemplateCalls<'_> {
             )));
         };
         if realization.callable.inline.can_inline() {
-            return Err(KlibBodyDeclineReason::UnsupportedOperation(
-                "a call of an inline dependency function from an inline template",
-            ));
+            // A primitive operator can have an inline stdlib body, for example when it adapts
+            // its source operands to the machine instruction. Keep the authenticated member
+            // call so the backend emits the primitive using its declared operand contract.
+            if !realization
+                .callable
+                .compiler_intrinsic
+                .is_some_and(|intrinsic| {
+                    crate::ir::IrBinOp::of_primitive_operator(intrinsic).is_some()
+                })
+            {
+                return Err(KlibBodyDeclineReason::UnsupportedOperation(
+                    "a call of an inline dependency function from an inline template",
+                ));
+            }
+            let selected = realization
+                .klib_body_callable()
+                .ok_or_else(|| callee_declined(KlibBodyDeclineReason::Unjoined))?;
+            selected_function_header(
+                selected,
+                HeaderPurpose::External,
+                arena,
+                declaration,
+                Some(self.callees.declarations),
+            )
+            .map_err(callee_declined)?;
         }
         if let Some(receiver) = &declaration.dispatch_receiver {
             let KlibDeclarationSignature::Public(canonical) = &identity.declaration else {
