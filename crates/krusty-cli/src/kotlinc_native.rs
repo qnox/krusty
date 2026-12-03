@@ -404,12 +404,18 @@ mod tests {
     fn progressive_refusal_comes_through_the_native_parser() {
         let feature = "ForbidCompanionInLocalInnerClass";
         assert_eq!(
-            parse(&arguments("-progressive -language-version 2.2 a.kt")).err(),
+            parse(&arguments(
+                "-Xkotlin-reference-version=2.4.21 -progressive -language-version 2.2 a.kt"
+            ))
+            .err(),
             Some(format!(
                 "krusty does not implement the language feature '{feature}' selected by \
                  '-progressive'"
             ))
         );
-        assert!(parse(&arguments("-progressive -language-version 2.4 a.kt")).is_ok());
+        assert!(parse(&arguments(
+            "-Xkotlin-reference-version=2.4.21 -progressive -language-version 2.4 a.kt"
+        ))
+        .is_ok());
     }
 }

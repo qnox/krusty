@@ -1011,6 +1011,8 @@ mod tests {
             "//platform/util:util",
             "--kotlin_module_name",
             "intellij.platform.util",
+            "--kotlinc-arg",
+            "-Xkotlin-reference-version=2.4.21",
             "--jvm_target",
             "25",
             "--api_version",
