@@ -97,6 +97,7 @@ pub use range_runtime::{IrRangeRuntime, IrRuntimeProperty};
 pub use specialized_copies::{IrInlineCallee, IrSpecializedAnonymousClass, IrSpecializedFunction};
 mod suspension_points;
 pub use suspension_points::{IrIntrinsicSuspensionPoint, IrValueClassSuspendResult};
+mod floating_point_text;
 mod intrinsic;
 mod klib_checks;
 pub use klib_checks::{IrKlibChecks, IrTypeCheck};
@@ -1469,11 +1470,10 @@ pub struct IrFile {
     /// never from a process setting.
     pub reference: crate::kotlin_version::ReferenceProfile,
     /// Whether common lowering leaves the text of a `Float` or `Double` constant to the run time
-    /// instead of folding it, as this file's compilation target's kotlinc does outside a
-    /// `const val` initializer
-    /// ([`crate::compilation_target::CompilationTarget::folds_floating_point_text`]). The
-    /// compiler sets it before any body is lowered; a file built without the compiler folds it
-    /// as the JVM does.
+    /// instead of folding it outside a `const val` initializer, as kotlinc-wasm does while the
+    /// profile has [`crate::kotlin_version::Quirk::WasmFloatingPointTextIsNotConstantFolded`].
+    /// [`IrFile::record_floating_point_text`] decides it before any body is lowered; a file built
+    /// without the compiler folds it as the JVM does.
     pub floating_point_text_at_run_time: bool,
     /// Where a call on a `null` receiver checks nothing, as kotlinc-native and kotlinc-wasm do
     /// ([`crate::kotlin_version::Quirk::NullReceiverIsNotChecked`]), instead of throwing the JVM's

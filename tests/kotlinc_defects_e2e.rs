@@ -249,6 +249,10 @@ fun box(): String {
 }
 "#;
 
+/// `WasmFloatingPointTextIsNotConstantFolded`: a body template over `1e-5`.
+const FLOATING_POINT_TEMPLATE_TEXT: &str =
+    include_str!("kotlinc_defects/floatingPointTemplateText.kt");
+
 const INTEGER_DIVISION_BY_ZERO_MESSAGE: &str =
     include_str!("kotlinc_defects/integerDivisionByZeroMessage.kt");
 
@@ -280,6 +284,15 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             separate_fragments: false,
             with_defect: Outcome::Answer("Division by zero".to_string()),
             fixed: Outcome::Answer("/ by zero".to_string()),
+            wasm: None,
+        }),
+        Quirk::WasmFloatingPointTextIsNotConstantFolded => Some(Defect {
+            fixed_on: &[KotlincPlatform::Jvm, KotlincPlatform::Native],
+            source: FLOATING_POINT_TEMPLATE_TEXT,
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Answer("0.00001".to_string()),
+            fixed: Outcome::Answer("1.0E-5".to_string()),
             wasm: None,
         }),
         Quirk::InvokeCallTakesFirstOfAmbiguousExtensionProperties => Some(Defect {

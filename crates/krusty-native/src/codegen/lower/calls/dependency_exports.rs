@@ -111,6 +111,21 @@ impl BodyLowering<'_, '_, '_> {
                 return Some(result);
             }
         }
+        // A read through a library interface some class of this file implements may reach that
+        // class's getter, so it is not the interface's own default getter called directly: the
+        // member arms that follow answer it, as they do a call of a member function.
+        if access.dispatches()
+            && !access.writes()
+            && realization.owner_is_interface
+            && access
+                .receiver
+                .and_then(|receiver| self.checked_type(receiver))
+                .map(Ty::non_null)
+                .and_then(|ty| ty.obj_internal())
+                .is_some_and(|internal| self.file.implements_dependency(internal))
+        {
+            return None;
+        }
         let identity = realization.dependency_callable.as_ref()?;
         let export = self.file.dependency_symbols.get(identity)?;
         Some((|| {
