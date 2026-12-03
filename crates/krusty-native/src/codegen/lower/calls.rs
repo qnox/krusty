@@ -608,7 +608,9 @@ impl BodyLowering<'_, '_, '_> {
                         // The selected Comparable member can dispatch to any linked implementor.
                         // Its runtime boxes and other units' classes share this declared frame.
                         let comparable_identity = (realization.owner_is_interface
-                            && super::super::super::intrinsics::is_comparable_compare_to(signature))
+                            && super::super::super::intrinsics::is_comparable_compare_to(
+                                signature,
+                            ))
                         .then(|| realization.member_slot_identity())
                         .flatten();
                         if let Some(identity) = comparable_identity {
