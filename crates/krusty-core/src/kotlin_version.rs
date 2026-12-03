@@ -522,12 +522,11 @@ mod tests {
     fn the_manifest_is_the_supported_set() {
         let supported = KotlinVersion::supported();
         assert!(supported.contains(&KotlinVersion::V2_4_21));
-        // 2.5.0 is modeled (its tables and gated behaviour are in the tree) but not yet claimed.
-        assert!(!supported.contains(&KotlinVersion::V2_5_0));
-        assert!(KotlinVersion::modeled().contains(&KotlinVersion::V2_5_0));
+        assert!(supported.contains(&KotlinVersion::V2_5_0));
+        assert!(!supported.contains(&KotlinVersion::parse("2.5.0-RC2").unwrap()));
         assert!(!supported.contains(&KotlinVersion::parse("2.5.0-Beta2").unwrap()));
-        assert_eq!(supported.last().copied(), Some(KotlinVersion::V2_4_21));
-        assert_eq!(KotlinVersion::newest(), KotlinVersion::V2_4_21);
+        assert_eq!(supported.last().copied(), Some(KotlinVersion::V2_5_0));
+        assert_eq!(KotlinVersion::newest(), KotlinVersion::V2_5_0);
         assert_eq!(
             manifest_versions("# c\n2.4.0 a\n\n2.4.10 b # note\n"),
             [KotlinVersion::new(2, 4, 0), KotlinVersion::new(2, 4, 10)]
@@ -569,9 +568,10 @@ mod tests {
             target_from(Some("2.4.21".into())),
             Ok(KotlinVersion::V2_4_21)
         );
-        assert_eq!(target_from(None), Ok(KotlinVersion::V2_4_21));
+        assert_eq!(target_from(None), Ok(KotlinVersion::V2_5_0));
         assert_eq!(target_from(None), Ok(KotlinVersion::newest()));
-        assert!(target_from(Some("2.5.0".into())).is_err());
+        assert_eq!(target_from(Some("2.5.0".into())), Ok(KotlinVersion::V2_5_0));
+        assert!(target_from(Some("2.5.0-RC2".into())).is_err());
         assert!(target_from(Some(String::new())).is_err());
         assert!(target_from(Some("2.4.20".into())).is_err());
         assert!(target_from(Some("2.4.99".into())).is_err());

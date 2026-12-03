@@ -1313,7 +1313,13 @@ pub fn run_analysis_worker<R: BufRead, W: Write>(
             &inputs,
             &language.features,
         );
-        let platform = JvmLibraries::new(classpath.clone());
+        let platform = JvmLibraries::new(classpath.clone()).map(|libraries| {
+            libraries
+                .with_api_version(language.api_version)
+                .with_concurrent_map_purely_implemented(
+                    language.features.has("ConcurrentMapPurelyImplemented"),
+                )
+        });
         let source_set = compiler_analysis::analyze_source_inputs_prefix_with_features(
             &inputs,
             request.result_count,
@@ -1518,7 +1524,13 @@ fn render_dump_request(
         &inputs,
         &language.features,
     );
-    let platform = JvmLibraries::new(classpath.clone());
+    let platform = JvmLibraries::new(classpath.clone()).map(|libraries| {
+        libraries
+            .with_api_version(language.api_version)
+            .with_concurrent_map_purely_implemented(
+                language.features.has("ConcurrentMapPurelyImplemented"),
+            )
+    });
     let analysis = compiler_analysis::analyze_source_inputs_prefix_with_features(
         &inputs,
         result_count,
