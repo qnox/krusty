@@ -541,6 +541,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         | Quirk::TailrecDotlessCallReportedAtOperator
         | Quirk::TailrecUnitObjectReturnFollowsCall
         | Quirk::SuspendLambdaChecksResultInEveryState
+        | Quirk::CharCodeOfConstantIsFolded
         | Quirk::BoundReferenceConstructorReceiverIsNumbered
         | Quirk::LambdaContextParameterIsAnUnnamedLocal
         | Quirk::TailrecElvisLeftOperandIsTail

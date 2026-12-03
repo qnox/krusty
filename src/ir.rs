@@ -98,6 +98,7 @@ pub use specialized_copies::{IrInlineCallee, IrSpecializedAnonymousClass, IrSpec
 mod suspension_points;
 pub use suspension_points::{IrIntrinsicSuspensionPoint, IrValueClassSuspendResult};
 mod floating_point_text;
+mod inlined_conversion_folding;
 mod intrinsic;
 mod klib_checks;
 pub use klib_checks::{IrKlibChecks, IrTypeCheck};

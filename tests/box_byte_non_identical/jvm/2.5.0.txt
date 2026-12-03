@@ -2182,12 +2182,6 @@ primitiveTypes/kt46864_double.kt
 primitiveTypes/kt46864_long.kt
 primitiveTypes/kt756.kt
 primitiveTypes/kt882.kt
-primitiveTypes/numberToChar/abstractMethodInSuperinterface.kt
-primitiveTypes/numberToChar/fakeOverride.kt
-primitiveTypes/numberToChar/simple.kt
-primitiveTypes/numberToChar/superCallToClass.kt
-primitiveTypes/numberToChar/superCallToInterface.kt
-primitiveTypes/numberToChar/superCallToNumber.kt
 primitiveTypes/reassignDestructured.kt
 private/arrayConvention.kt
 private/kt9855.kt
@@ -2706,7 +2700,6 @@ regressions/multimodule/companionBlockAndValueClassLibrary.kt
 regressions/multimodule/crossinlineObjectInitializer.kt
 regressions/multimodule/dependencyArrayView.kt
 regressions/multimodule/dependencyContextLambdaArguments.kt
-regressions/multimodule/dependencyCountedLoops.kt
 regressions/multimodule/dependencyInheritedAbstractMembers.kt
 regressions/multimodule/dependencyInnerClasses.kt
 regressions/multimodule/dependencyInterfaceAppliedAbi.kt
