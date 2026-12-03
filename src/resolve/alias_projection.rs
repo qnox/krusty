@@ -121,16 +121,13 @@ fn alias_target_star_bounds(
             }
             Ty::obj_args_name(owner, &resolved)
         }
-        TyKind::Fun(signature) => Ty::fun_with_shape(
+        TyKind::Fun(signature) => signature.with_components(
             signature
                 .params
                 .iter()
                 .map(|parameter| alias_target_star_bounds(*parameter, classifier))
                 .collect::<Vec<_>>(),
             alias_target_star_bounds(signature.ret, classifier),
-            signature.context_count,
-            signature.has_receiver,
-            signature.suspend,
         ),
         TyKind::Intersection(parts) => Ty::intersection(
             &parts
@@ -603,6 +600,7 @@ fn note_template_conflicts(
                 note_template_conflicts(*part, bindings, conflicting);
             }
         }
+        TyKind::Captured(_, bounds) => note_template_conflicts(bounds.upper, bindings, conflicting),
         TyKind::TyParam(_, bound) | TyKind::Var(_, bound) => {
             note_template_conflicts(bound, bindings, conflicting)
         }

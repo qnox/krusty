@@ -187,6 +187,27 @@ fn context_and_value_parameter_inline_modifiers_are_retained_exactly() {
 }
 
 #[test]
+fn a_value_parameter_equality_bound_reaches_the_function_declaration() {
+    let (strings, qnames) = kotlin_types(&["Boolean", "Any", "String"]);
+    let boolean = class_type(1);
+    let mut any = class_type(2);
+    int_field(&mut any, 3, 1);
+    let mut parameter = value_parameter(1, &any, 0);
+    bytes_field(&mut parameter, 9, &class_type(3));
+    let mut function = function_with_return(Some(&boolean), None);
+    bytes_field(&mut function, 6, &parameter);
+    let bytes = fragment(&strings, &qnames, &package_with_function(&function, None));
+
+    let package = parse_package_fragment_checked(&bytes).expect("valid equality bound");
+    let [function] = package.functions.as_slice() else {
+        panic!("one function is decoded")
+    };
+    let bound = function.equality_bound.as_ref().expect("the bound is kept");
+    assert_eq!(bound.internal(), Some("kotlin/String"));
+    assert!(!bound.nullable());
+}
+
+#[test]
 fn type_alias_expansion_retains_definitely_non_null_argument_path() {
     let strings = ["Alias", "T", "kotlin", "Array"];
     let qnames = [qname(2, None, 1), qname(3, Some(0), 0)];
@@ -478,6 +499,66 @@ fn function_annotations_keep_string_arguments_on_both_declaration_views() {
     assert_eq!(
         class.functions[0].annotations,
         [crate::types::type_name("kotlin/wasm/internal/WasmOp")]
+    );
+}
+
+#[test]
+fn function_annotations_keep_every_primitive_argument_typed() {
+    let strings = [
+        "f", "p", "kotlin", "Unit", "wasm", "internal", "WasmOp", "count", "flag", "Holder",
+    ];
+    let qnames = [
+        qname(2, None, 1),
+        qname(3, Some(0), 0),
+        qname(4, Some(0), 1),
+        qname(5, Some(2), 1),
+        qname(6, Some(3), 0),
+        qname(9, Some(0), 0),
+    ];
+    // `count = 7` is an INT (kind 3, zigzag 14); `flag = true` is a BOOLEAN (kind 7, zigzag 2).
+    let argument = |name: u64, kind: u64, zigzag: u64| {
+        let mut value = Vec::new();
+        int_field(&mut value, 1, kind);
+        int_field(&mut value, 2, zigzag);
+        let mut argument = Vec::new();
+        int_field(&mut argument, 1, name);
+        bytes_field(&mut argument, 2, &value);
+        argument
+    };
+    let mut annotation = Vec::new();
+    int_field(&mut annotation, 1, 4);
+    bytes_field(&mut annotation, 2, &argument(7, 3, 14));
+    bytes_field(&mut annotation, 2, &argument(8, 7, 2));
+    let mut function = function_with_return(Some(&class_type(1)), None);
+    bytes_field(&mut function, 170, &annotation);
+
+    let mut class = Vec::new();
+    int_field(&mut class, 3, 5);
+    bytes_field(&mut class, 9, &function);
+    let package =
+        parse_package_fragment_checked(&fragment_with_classes(&strings, &qnames, &[class]))
+            .expect("valid primitive-valued declaration annotation");
+    let application = &package.classes["kotlin/Holder"].functions[0].annotation_applications[0];
+    assert_eq!(
+        application.identity,
+        crate::types::type_name("kotlin/wasm/internal/WasmOp")
+    );
+    assert_eq!(
+        application.arguments,
+        vec![
+            (
+                "count".to_owned(),
+                crate::metadata::semantic::AnnotationArgument::Value(
+                    crate::types::AnnotationValue::Int(7)
+                ),
+            ),
+            (
+                "flag".to_owned(),
+                crate::metadata::semantic::AnnotationArgument::Value(
+                    crate::types::AnnotationValue::Boolean(true)
+                ),
+            ),
+        ]
     );
 }
 

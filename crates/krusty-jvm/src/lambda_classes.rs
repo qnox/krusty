@@ -697,6 +697,27 @@ struct Capture {
     shared_holder: Option<TypeName>,
 }
 
+/// Give each class a fused fun interface conversion realized the reference it reflects as its
+/// `FunctionAdapter` delegate, found by the implementation that class's method is.
+pub(super) fn attach_function_delegates(
+    ir: &mut IrFile,
+    delegates: super::function_references::FunInterfaceDelegates,
+) {
+    for (implementation, identity) in delegates {
+        let class = ir
+            .classes
+            .iter_mut()
+            .find_map(|class| {
+                class
+                    .lambda
+                    .as_mut()
+                    .filter(|lambda| lambda.invoke == implementation)
+            })
+            .expect("a fused fun interface conversion is realized as a lambda class");
+        class.function_delegate = Some(Box::new(identity));
+    }
+}
+
 /// Realize every lambda whose function type needs a class, including `FunctionN`'s packed bridge
 /// and shapes `LambdaMetafactory` cannot adapt.
 /// A lambda of a shape this step does not realize is recorded instead, so emitting it as an
@@ -709,6 +730,7 @@ pub(super) fn realize(
     delegates: &super::local_delegate_closures::Requirements,
     current_source: krusty::ir::IrModuleSource,
     modes: crate::ir_emit::LambdaModes,
+    fun_interface_delegates: super::function_references::FunInterfaceDelegates,
 ) -> Result<LambdaMethods, ()> {
     // Under `indy` a lambda is a class only where the runtime factory cannot build it; under
     // `class` every Kotlin function lambda is one, extending `kotlin.jvm.internal.Lambda`.
@@ -721,7 +743,8 @@ pub(super) fn realize(
         .iter()
         .filter_map(|expression| match expression {
             IrExpr::Lambda { impl_fn, sam, .. }
-                if sam.as_deref().is_none_or(factory_adaptation::sam_candidate) =>
+                if sam.as_deref().is_none_or(factory_adaptation::sam_candidate)
+                    || fun_interface_delegates.contains_key(impl_fn) =>
             {
                 Some(*impl_fn)
             }
@@ -759,8 +782,12 @@ pub(super) fn realize(
         // lambda origin: widening their root inventory would reclassify their already-selected ABI.
         // Runtime-reified copies keep the wide inventory too even if a preceding transform moved
         // their origin record.
-        let every_emitted_root =
-            ir.lambda_origins.contains_key(&fid) || runtime_reified || inline_anonymous;
+        // A fused fun interface conversion is new class realization of its own, which every
+        // initializer's reference reaches.
+        let every_emitted_root = ir.lambda_origins.contains_key(&fid)
+            || runtime_reified
+            || inline_anonymous
+            || fun_interface_delegates.contains_key(&fid);
         let values = reachable.reachable(ir, fid, every_emitted_root);
         let sam = values
             .first()
@@ -781,22 +808,27 @@ pub(super) fn realize(
                         .get_or_insert_with(|| crate::reified_operations::ReifiedBodies::new(ir))
                         .executes_in(ir, body)
                 });
-            let sam_reference = modes.sam_conversions == crate::ir_emit::LambdaMode::Class
-                && !target.function_adapter
+            let sam_reference = (modes.sam_conversions == crate::ir_emit::LambdaMode::Class
+                || fun_interface_delegates.contains_key(&fid))
+                && (!target.function_adapter || fun_interface_delegates.contains_key(&fid))
                 && !target.wraps_function_value
                 && ir.lambda_class_provenance(fid)
                     == Some(krusty::ir::type_reflection::LambdaClassProvenance::SynthesizedAdapter);
             // A SAM conversion is a class exactly where `LambdaMetafactory` cannot adapt the
             // lambda to the interface method. Lambdas an inline function or a delegate owns keep
             // their own realization.
+            // A fused conversion in an inline function is that function's class, which its
+            // inlined copies share.
+            let fused_in_inline = inline_scoped && fun_interface_delegates.contains_key(&fid);
             if !reified_class
                 && (delegate_source.is_some()
                     || inline_default.is_some()
-                    || inline_scoped
+                    || (inline_scoped && !fused_in_inline)
                     || runtime_reified
                     || inline_anonymous
                     || (!ir.lambda_origins.contains_key(&fid) && !sam_reference)
                     || (modes.sam_conversions == crate::ir_emit::LambdaMode::Indy
+                        && !fun_interface_delegates.contains_key(&fid)
                         && !factory_adaptation::sam_conflict(ir, classifiers, &target)))
             {
                 continue;
@@ -808,6 +840,7 @@ pub(super) fn realize(
                 context_count: target.context_count as usize,
                 has_receiver: target.has_receiver,
                 suspend: false,
+                annotations: Vec::new(),
             };
             let lambda_origin = if modes.sam_conversions == crate::ir_emit::LambdaMode::Class {
                 ir.lambda_origins.get(&fid).cloned()
@@ -819,7 +852,7 @@ pub(super) fn realize(
                 fid,
                 every_emitted_root,
                 inline_scope
-                    .filter(|_| reified_class)
+                    .filter(|_| reified_class || fused_in_inline)
                     .map(|scope| scope.node),
                 reified_class,
                 None,
@@ -837,7 +870,7 @@ pub(super) fn realize(
                         lambda_origin,
                         sam_reference,
                         sam: Some(target),
-                        scope: inline_scope.filter(|_| reified_class),
+                        scope: inline_scope.filter(|_| reified_class || fused_in_inline),
                         ..ClassRole::default()
                     },
                 ),
@@ -1020,6 +1053,7 @@ pub(super) fn realize(
         }
     }
     enclose_in_lambda_classes(ir, &kotlin_lambda_sites);
+    attach_function_delegates(ir, fun_interface_delegates);
     Ok(methods)
 }
 
@@ -1467,12 +1501,18 @@ fn declare_class(
     });
     // The value is built by the inline function's `$default` stub, so that stub is the
     // enclosing method. A lambda nested in another lambda of an inline function is enclosed by that
-    // lambda's `invoke`. A lambda the source names directly keeps its recorded scope.
+    // lambda's `invoke`. A lambda the source names directly keeps its recorded scope; a copy an
+    // expansion wrote directly into an inline function is enclosed by that function.
     class.enclosure = inline_default
         .and_then(|context| context.direct_owner.or(context.parent_lambda))
         .or(inline_scope.and_then(|scope| scope.parent_lambda))
         .map(krusty::ir::IrEnclosure::Function)
-        .or_else(|| ir.callable_reference_enclosures.get(&site.node).copied());
+        .or_else(|| ir.callable_reference_enclosures.get(&site.node).copied())
+        .or_else(|| {
+            inline_scope
+                .filter(|scope| scope.direct)
+                .map(|scope| krusty::ir::IrEnclosure::Function(scope.owner))
+        });
     match &sam {
         Some(target) => class.interfaces.push_name(target.classifier),
         None => class
@@ -1584,6 +1624,7 @@ fn declare_class(
         lambda_origin,
         sam,
         sam_reference,
+        function_delegate: None,
     });
     ir.add_generated_class(class)
 }
@@ -1764,6 +1805,7 @@ mod method_domain_tests {
             lambda_origin: None,
             sam: None,
             sam_reference: false,
+            function_delegate: None,
         });
         closure.methods = vec![3, 4];
         ir.classes.push(closure);

@@ -313,6 +313,15 @@ pub fn validate_release(version: KotlinVersion) -> Result<KotlinVersion, String>
     }
 }
 
+/// The output shape of the compiler plugins a Kotlin release bundles, where releases differ. These
+/// are the releases' own behaviour, not kotlinc defects, so they are not quirks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BundledPlugins {
+    /// The Compose plugin creates each composable singleton in its property's getter on the first
+    /// read (from the 2.5 family); before, in the `ComposableSingletons` class initializer.
+    pub compose_singletons_in_getter: bool,
+}
+
 /// What one compilation reproduces of kotlinc: its reference release and the quirks of it the
 /// compilation fixes. The quirk profile is derived once, so consumers test one bit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -365,10 +374,19 @@ impl ReferenceProfile {
         }
     }
 
-    /// Whether the release is `version` or newer. A behavior difference is a [`Quirk`] instead;
-    /// this answers the wording table and tests.
+    /// Whether the release is `version` or newer. A behavior difference is a [`Quirk`] or a
+    /// [`BundledPlugins`] fact instead; this answers the wording table and tests.
     pub fn at_least(&self, version: KotlinVersion) -> bool {
         self.release >= version
+    }
+
+    /// What the compiler plugins bundled with this release generate, where it differs between
+    /// releases. A kotlinc defect is a [`Quirk`]; this is the shape of the release's own plugin
+    /// output.
+    pub fn bundled_plugins(&self) -> BundledPlugins {
+        BundledPlugins {
+            compose_singletons_in_getter: self.release >= KotlinVersion::V2_5_0_RC2,
+        }
     }
 
     /// This profile's release, fixing `fixes` instead.
@@ -561,5 +579,16 @@ mod tests {
         assert!(target_from(Some("2.4.20".into())).is_err());
         assert!(target_from(Some("2.4.99".into())).is_err());
         assert!(target_from(Some("2.5.0-Beta2".into())).is_err());
+    }
+
+    #[test]
+    fn the_compose_plugin_creates_singletons_in_the_getter_from_the_2_5_family() {
+        let in_getter = |release| {
+            ReferenceProfile::of_release(release)
+                .bundled_plugins()
+                .compose_singletons_in_getter
+        };
+        assert!(!in_getter(KotlinVersion::V2_4_21));
+        assert!(in_getter(KotlinVersion::V2_5_0_RC2));
     }
 }

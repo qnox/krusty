@@ -543,7 +543,7 @@ impl BodyLowering<'_> {
                 let operand = if operand_ty == Ty::Unit
                     && !matches!(operation, FirTypeOperation::SafeCast(_))
                 {
-                    self.unit_value_after_effect(operand)
+                    self.unit_value_after_effect(operand, true)
                 } else {
                     operand
                 };
@@ -1777,7 +1777,7 @@ impl BodyLowering<'_> {
             FirConversionKind::NullabilityWidening { .. }
                 if source_type == crate::types::Ty::Unit =>
             {
-                self.unit_value_after_effect(expression)
+                self.unit_value_after_effect(expression, false)
             }
             FirConversionKind::NullabilityWidening { to } => self.ir.add_expr(IrExpr::type_op(
                 IrTypeOp::ImplicitCoercion,
@@ -1941,7 +1941,7 @@ impl BodyLowering<'_> {
                 }
             }
             FirConversionKind::FunctionValue { .. } => unreachable!("converted above"),
-            FirConversionKind::CoerceToUnit => self.unit_value_after_effect(expression),
+            FirConversionKind::CoerceToUnit => self.unit_value_after_effect(expression, true),
         };
         Ok((converted, None))
     }
@@ -2032,8 +2032,19 @@ impl BodyLowering<'_> {
     /// Realize a checked boundary at which semantic `Unit` becomes a first-class value. Common IR
     /// retains the source effect and names the language-level singleton; target backends decide how
     /// that singleton and a statement-like Unit result are represented physically.
-    fn unit_value_after_effect(&mut self, effect: ExprId) -> ExprId {
+    ///
+    /// `positioned` is whether the `Unit` is an explicit coercion to `Unit`, which kotlinc builds at
+    /// the expression's offsets. The `Unit` a widening to a supertype materializes has no source
+    /// position, so it marks no line.
+    fn unit_value_after_effect(&mut self, effect: ExprId, positioned: bool) -> ExprId {
         let unit = self.ir.add_expr(IrExpr::UnitInstance);
+        if !positioned {
+            let unit_index = unit as usize;
+            self.ir.settle_positions(
+                unit_index..unit_index + 1,
+                crate::ir::IrNodePosition::default(),
+            );
+        }
         let block = self.ir.add_expr(IrExpr::Block {
             stmts: vec![effect],
             value: Some(unit),

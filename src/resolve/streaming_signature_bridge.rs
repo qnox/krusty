@@ -346,14 +346,8 @@ impl ProductionSignatureSemantics<'_> {
         } else {
             expected.ret
         };
-        let TyKind::Fun(contextual) = Ty::fun_with_shape(
-            parameters.clone(),
-            result,
-            expected.context_count,
-            expected.has_receiver,
-            expected.suspend,
-        )
-        .kind() else {
+        let TyKind::Fun(contextual) = expected.with_components(parameters.clone(), result).kind()
+        else {
             unreachable!("a contextual callable-reference shape is a function type")
         };
         if !super::callable_reference_selection::is_compatible(
@@ -366,15 +360,9 @@ impl ProductionSignatureSemantics<'_> {
         ) {
             return Err(Self::failure());
         };
-        crate::fir::ResolvedTy::new(Ty::fun_with_shape(
-            parameters,
-            result,
-            expected.context_count,
-            expected.has_receiver,
-            expected.suspend,
-        ))
-        .map(Some)
-        .map_err(|_| Self::failure())
+        crate::fir::ResolvedTy::new(expected.with_components(parameters, result))
+            .map(Some)
+            .map_err(|_| Self::failure())
     }
 
     fn declaration_extension_receiver(&self, declaration: crate::fir::DeclarationId) -> Option<Ty> {
@@ -1676,29 +1664,17 @@ impl ProductionSignatureSemantics<'_> {
         generic_signature: Option<&crate::libraries::GenericSig>,
         result: Ty,
     ) -> Ty {
-        let Some((_, applied, _)) = self
-            .table
-            .applied_type_hierarchy(receiver.non_null())
-            .into_iter()
-            .find(|(candidate, _, _)| *candidate == owner)
-        else {
-            return result;
-        };
-        let Some(class) = self.table.class_by_type_name(owner) else {
-            return result;
-        };
-        let mut bindings = class.type_parameter_bindings(applied);
-        if let Some(signature) = generic_signature {
-            for formal in &signature.formals {
-                bindings.remove(formal.as_str());
-            }
-        }
-        let specialized = crate::symbol_resolver::ty_subst_keep_unbound(result, &bindings);
-        crate::trace_compiler!(
-            "signature",
-            "apply dispatch receiver={receiver:?} owner={owner:?} applied={applied:?} result={result:?} bindings={bindings:?} specialized={specialized:?}",
-        );
-        specialized
+        let module = crate::module_symbols::ModuleSymbols::new(self.table);
+        super::dispatch_owner_result::apply(
+            self.table,
+            &self.source_over(&module),
+            super::dispatch_owner_result::Dispatch {
+                receiver,
+                owner,
+                generic_signature,
+            },
+            result,
+        )
     }
 
     fn apply_demanded_source_property(
@@ -4687,11 +4663,6 @@ pub(crate) fn finalized_streamed_signature_index(
     };
     for (declaration, contract) in resolved_contracts {
         index.publish_contract(declaration, contract);
-    }
-    for (&classifier, &retention) in &table.annotation_retentions {
-        if index.classifier_declaration(classifier).is_some() {
-            index.publish_annotation_policy(classifier, retention);
-        }
     }
     deferred_local_headers::publish_pass_one_owner_completions(headers, &mut index);
     // Every spelling fact below was selected by explicit compact resolution or by the solver.

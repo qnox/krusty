@@ -124,6 +124,18 @@ fun box(): String {
 }
 "#;
 
+/// A class's `companion { … }` block properties and its `companion object` initialize in program
+/// order from 2.5; before, every block property is stored before the companion's initializer body.
+const CLASS_STATICS_AROUND_COMPANION: &str = "// LANGUAGE: +CompanionBlocksAndExtensions\n\
+    var log = \"\"\n\
+    fun l(s: String): String { log += s; return s }\n\
+    class A {\n\
+    \x20   companion { val b1 = l(\"b1\") }\n\
+    \x20   companion object { val o1 = l(\"o1\") }\n\
+    \x20   companion { val b2 = l(\"b2\") }\n\
+    }\n\
+    fun box(): String { A.b1; return log }\n";
+
 /// `NativeClassInitializesAlone` and `WasmClassInitializesInItsConstructor`: a subclass is
 /// constructed from an argument; `box()` reports the order its superclass's statics, its own and
 /// the argument ran in.
@@ -133,6 +145,16 @@ const CLASS_INITIALIZATION_ORDER: &str =
 /// `ArrayListAddAllGrowsBeforeReadingItsArgument`: a list appends, and inserts at an index, a
 /// range of itself.
 const LIST_ADD_ALL_OF_ITS_RANGE: &str = include_str!("kotlinc_defects/listAddAllOfItsRange.kt");
+
+/// `InlineObjectFieldKeepsOriginalNestedType`: the object the call regenerates stores a nested
+/// object of its own type, which its field does not name.
+const INLINE_OBJECT_NESTED_FIELD: &str = r#"inline fun <reified T> untyped(): Any = object {
+    val type = T::class
+    val nested = object {}
+}
+
+fun box(): String = if (untyped<Int>() is Any) "OK" else "untyped"
+"#;
 
 /// `NativeAtomicAddAndGetEvaluatesDeltaTwice`: `addAndGet` on an `Int` and a `Long` atomic, each
 /// delta recording its evaluation.
@@ -223,6 +245,10 @@ fun box(): String {
 }
 "#;
 
+/// `WasmFloatingPointTextIsNotConstantFolded`: a body template over `1e-5`.
+const FLOATING_POINT_TEMPLATE_TEXT: &str =
+    include_str!("kotlinc_defects/floatingPointTemplateText.kt");
+
 const INTEGER_DIVISION_BY_ZERO_MESSAGE: &str =
     include_str!("kotlinc_defects/integerDivisionByZeroMessage.kt");
 
@@ -254,6 +280,24 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             separate_fragments: false,
             with_defect: Outcome::Answer("Division by zero".to_string()),
             fixed: Outcome::Answer("/ by zero".to_string()),
+            wasm: None,
+        }),
+        Quirk::WasmFloatingPointTextIsNotConstantFolded => Some(Defect {
+            fixed_on: &[KotlincPlatform::Jvm, KotlincPlatform::Native],
+            source: FLOATING_POINT_TEMPLATE_TEXT,
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Answer("0.00001".to_string()),
+            fixed: Outcome::Answer("1.0E-5".to_string()),
+            wasm: None,
+        }),
+        Quirk::InvokeCallTakesFirstOfAmbiguousExtensionProperties => Some(Defect {
+            fixed_on: &[],
+            source: include_str!("box_regressions/invokeCallOnEqualExtensionProperties.kt"),
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Answer("OK".to_string()),
+            fixed: Outcome::Rejected,
             wasm: None,
         }),
         Quirk::VarargReferenceTakesTypeVariableInputAsElement => Some(Defect {
@@ -292,6 +336,19 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             fixed: Outcome::Answer("rcv".to_string()),
             wasm: None,
         }),
+        Quirk::InlineObjectFieldKeepsOriginalNestedType => Some(Defect {
+            fixed_on: &[],
+            source: INLINE_OBJECT_NESTED_FIELD,
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Answer(
+                "ERROR:NoSuchFieldError:Class MainKt$box$$inlined$untyped$1 does not have member \
+                 field 'MainKt$box$$inlined$untyped$1$1 nested'"
+                    .to_string(),
+            ),
+            fixed: Outcome::Answer("OK".to_string()),
+            wasm: None,
+        }),
         Quirk::ArrayListAddAllGrowsBeforeReadingItsArgument => Some(Defect {
             fixed_on: &[KotlincPlatform::Jvm],
             source: LIST_ADD_ALL_OF_ITS_RANGE,
@@ -319,6 +376,15 @@ fn defect(quirk: Quirk) -> Option<Defect> {
                 with_defect: Outcome::Trap,
                 through: Quirk::NullTypeParameterFunctionValueIsDereferenced,
             }),
+        }),
+        Quirk::ClassStaticsInitializeBeforeCompanionBody => Some(Defect {
+            fixed_on: &[KotlincPlatform::WasmJs, KotlincPlatform::WasmWasi],
+            source: CLASS_STATICS_AROUND_COMPANION,
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Answer("b1b2o1".to_string()),
+            fixed: Outcome::Answer("b1o1b2".to_string()),
+            wasm: None,
         }),
         Quirk::NativeClassInitializesAlone => Some(Defect {
             fixed_on: &[KotlincPlatform::Jvm],
@@ -469,7 +535,9 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             wasm: None,
         }),
         Quirk::ParcelizeCreatorIsLastDeclaration
+        | Quirk::CompanionFieldLeadsFieldTable
         | Quirk::NotNullOperatorDropsIntersectionApproximation
+        | Quirk::JvmTargetsEndAt26
         | Quirk::TailrecDotlessCallReportedAtOperator
         | Quirk::TailrecUnitObjectReturnFollowsCall
         | Quirk::SuspendLambdaChecksResultInEveryState
@@ -802,6 +870,42 @@ fn krusty_jvm_outcome(defect: &Defect, arguments: &[&str]) -> Outcome {
     let mut classpath = vec![common::stdlib_jar()];
     classpath.extend(java);
     Outcome::Answer(common::run_box(&classes, &box_class, &classpath).expect("box() answers"))
+}
+
+/// Under `-Xfix-kotlinc-defects`, the two reads of the equal extension properties are ambiguous,
+/// and so is each invoke call the defect lets kotlinc bind (with and without a lambda): the complete
+/// diagnostics, in order.
+#[test]
+fn invoke_call_on_equal_extension_properties_reports_every_ambiguity_under_the_fix() {
+    let source = include_str!("box_regressions/invokeCallOnEqualExtensionProperties.kt");
+    let work = common::scratch_dir().expect("allocate the CLI fixture");
+    let path = work.join("Main.kt");
+    std::fs::write(&path, source).expect("write the CLI fixture");
+    let result = std::process::Command::new(common::krusty_binary())
+        .args(["-d", &path_text(&work.join("out")), "-no-reflect"])
+        .arg("-Xfix-kotlinc-defects")
+        .arg(&path)
+        .output()
+        .expect("run the krusty CLI");
+    let _ = std::fs::remove_dir_all(&work);
+    assert!(!result.status.success());
+    let diagnostics = String::from_utf8(result.stderr).expect("UTF-8 diagnostics");
+    let headers = diagnostics
+        .lines()
+        .filter_map(|line| line.find("Main.kt:").map(|at| &line[at..]))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        headers,
+        [
+            "Main.kt:13:16: error: cannot infer type for type parameter 'R'. Specify it explicitly.",
+            "Main.kt:13:26: error: overload resolution ambiguity for extension property 'edge'",
+            "Main.kt:13:33: error: unresolved reference 'it'.",
+            "Main.kt:14:23: error: overload resolution ambiguity for member 'edge'",
+            "Main.kt:15:17: error: cannot infer type for type parameter 'R'. Specify it explicitly.",
+            "Main.kt:15:27: error: overload resolution ambiguity for extension property 'edge'",
+        ],
+        "{diagnostics}"
+    );
 }
 
 #[test]

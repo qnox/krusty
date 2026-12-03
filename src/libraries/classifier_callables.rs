@@ -255,6 +255,7 @@ impl FunctionInfo {
         candidate.flags.return_value_status = member.return_value_status;
         candidate.classifier_static = member.is_classifier_static();
         candidate.callable.annotations = member.annotations.clone();
+        candidate.callable.annotation_applications = member.annotation_applications.clone();
         candidate.callable.deprecation = member.deprecation.clone();
         candidate.default_values = member.default_values.clone();
         candidate.stable_declaration = member.stable_declaration;

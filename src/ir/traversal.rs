@@ -522,16 +522,28 @@ pub fn value_namespace_expressions(ir: &IrFile, body: ExprId) -> Vec<ExprId> {
     expressions
 }
 
-/// The classifier whose instances the expression `e` reads: an object's value, or a read of an
-/// enum's constants (one constant, `values()`, `valueOf` or `entries`). A library classifier read
-/// this way is initialized by its own module's code, so a unit materializes it.
+/// The classifier whose instances the expression `e` reads: an object's value, a read of an
+/// enum's constants (one constant, `values()`, `valueOf` or `entries`), or a value of an unsigned
+/// array type, which is an instance of its library class. A library classifier read this way is
+/// initialized by its own module's code, so a unit materializes it.
 pub fn instances_read(ir: &IrFile, e: ExprId) -> Option<TypeName> {
     match ir.expr(e) {
         IrExpr::SingletonValue { classifier } | IrExpr::EnumEntry { classifier, .. } => {
             Some(*classifier)
         }
-        node => crate::backend::enums::StaticMember::of(node).map(|(classifier, _)| classifier),
+        node => crate::backend::enums::StaticMember::of(node)
+            .map(|(classifier, _)| classifier)
+            .or_else(|| ir.checked_type(e).and_then(unsigned_array_class)),
     }
+}
+
+/// The library class an unsigned array value of type `ty` is an instance of (`kotlin.UIntArray`).
+pub fn unsigned_array_class(ty: crate::types::Ty) -> Option<TypeName> {
+    let array = ty.non_null();
+    let element = array
+        .array_elem()
+        .filter(|element| array.is_array() && element.is_unsigned())?;
+    crate::types::prim_array_name(element).map(crate::types::type_name)
 }
 
 /// Shift every value index (`GetValue`/`SetValue`/`Variable`) `>= threshold` by `by`, throughout the

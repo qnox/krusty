@@ -132,6 +132,7 @@ impl Classpath {
             klib_body_vararg_index: None,
             klib_body_parameter_defaults: None,
             declares_parameter_defaults: false,
+            default_parameters: Default::default(),
             composable_parameters: Default::default(),
         });
         self.external_callable_ids
@@ -304,12 +305,14 @@ impl Classpath {
     pub(crate) fn publish_external_callable_parameter_defaults(
         &self,
         identity: crate::fir::ExternalCallableId,
+        defaults: crate::libraries::ParamFlags,
     ) {
-        self.external_callables
-            .borrow_mut()
+        let mut callables = self.external_callables.borrow_mut();
+        let callable = callables
             .get_mut(identity.raw() as usize)
-            .expect("parameter defaults name an interned external callable")
-            .declares_parameter_defaults = true;
+            .expect("parameter defaults name an interned external callable");
+        callable.declares_parameter_defaults = true;
+        callable.default_parameters = defaults;
     }
 
     /// Record which logical parameters of the interned callable `identity` are `@Composable`

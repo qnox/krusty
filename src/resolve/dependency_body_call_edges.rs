@@ -64,7 +64,7 @@ pub(crate) fn for_checked_klib_bodies_reading<'a>(
         read_objects.iter().copied(),
         &mut inherited_defaults,
         None,
-    ));
+    )?);
     // The objects every body reads, read again once the walk has a class hierarchy: an object's
     // superclass constructor is admitted against the bounds of its type arguments, which the
     // classes the walk has named so far answer.
@@ -120,7 +120,7 @@ pub(crate) fn for_checked_klib_bodies_reading<'a>(
                 objects,
                 &mut inherited_defaults,
                 None,
-            ));
+            )?);
 
             // A reached constructor's initialization is serialized on its owning class. These are
             // declaration facts only: common class initialization still selects executable roots.
@@ -190,14 +190,15 @@ pub(crate) fn for_checked_klib_bodies_reading<'a>(
                 constructors.push(identity.clone());
             }
             // A boxed value class's instances dispatch to its overrides, which emission walks with
-            // a construction or a member of the class.
+            // a construction or a member of the class. An unsigned array's are frozen for every
+            // target: only a target that dispatches its boxes to them walks them.
             if matches!(
                 realization.kind,
                 crate::libraries::ExternalCallableKind::Constructor
                     | crate::libraries::ExternalCallableKind::Member
             ) && selected
                 .class_contract()
-                .is_some_and(crate::libraries::KlibBodyClassContract::has_unit_box)
+                .is_some_and(|class| class.has_unit_box() || class.is_array_value_class())
             {
                 // A class whose overrides do not authenticate is declined by emission with its
                 // own reason; there are no override edges to freeze for it.
@@ -267,7 +268,7 @@ pub(crate) fn for_checked_klib_bodies_reading<'a>(
             objects,
             &mut inherited_defaults,
             Some(&hierarchy),
-        );
+        )?;
         if reached.iter().any(|callee| !visited.contains(callee)) {
             expansions += 1;
             pending.extend(reached);
@@ -379,7 +380,7 @@ fn read_object_callees(
     objects: impl IntoIterator<Item = TypeName>,
     defaults: &mut Vec<crate::klib_lowering::InheritedDefault>,
     oracle: Option<&dyn crate::assignable::TypeOracle>,
-) -> Vec<crate::libraries::KlibDependencyCallable> {
+) -> Result<Vec<crate::libraries::KlibDependencyCallable>, ExternalCallableId> {
     let mut callees = Vec::new();
     let mut pending = objects.into_iter().collect::<Vec<_>>();
     let mut seen = crate::fx_hash::HashSet::default();
@@ -387,10 +388,17 @@ fn read_object_callees(
         let Some(class) = Some(object)
             .filter(|classifier| seen.insert(*classifier))
             .and_then(|classifier| source.klib_body_class_contract(classifier))
-            .filter(|class| class.declares_instances() && class.emits_members())
         else {
             continue;
         };
+        if class.is_array_value_class() {
+            // An unsigned array the source holds dispatches to its class's overrides.
+            callees.extend(array_class_override_callees(source, bodies, &class)?);
+            continue;
+        }
+        if !(class.declares_instances() && class.emits_members()) {
+            continue;
+        }
         callees.extend(synthetic_entries_edge(bodies, &class, entries_factory));
         let Some(primary) = class.primary_constructor.clone() else {
             continue;
@@ -427,7 +435,29 @@ fn read_object_callees(
                 .filter_map(crate::klib_lowering::object_classifier),
         );
     }
-    callees
+    Ok(callees)
+}
+
+/// The overrides of the unsigned array class `class` its instances dispatch to, selected through
+/// its primary constructor: the class has no construction or member of the source's own to
+/// select them by.
+fn array_class_override_callees(
+    source: &dyn SymbolSource,
+    bodies: &crate::klib_libraries::KlibDeclarationBodies,
+    class: &crate::libraries::KlibBodyClassContract,
+) -> Result<Vec<crate::libraries::KlibDependencyCallable>, ExternalCallableId> {
+    let Some(constructor) = class.primary_constructor_dependency() else {
+        return Ok(Vec::new());
+    };
+    let Some((external, realization)) = source.external_callable_by_dependency(&constructor) else {
+        return Ok(Vec::new());
+    };
+    let Some(selected) = realization.klib_body_callable() else {
+        return Ok(Vec::new());
+    };
+    crate::klib_lowering::value_class_overrides(selected, bodies)
+        .map(|overrides| overrides.into_iter().map(|value| value.identity).collect())
+        .map_err(|_| external)
 }
 
 /// The selected `enumEntries` factory as the checked edge of `class`'s synthetic `entries` body,

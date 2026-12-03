@@ -171,16 +171,13 @@ fn ty(value: Ty, names: &IdentityRemap<'_>) -> Ty {
                 .map(|argument| ty(*argument, names))
                 .collect::<Vec<_>>(),
         ),
-        TyKind::Fun(signature) => Ty::fun_with_shape(
+        TyKind::Fun(signature) => signature.with_components(
             signature
                 .params
                 .iter()
                 .map(|parameter| ty(*parameter, names))
                 .collect(),
             ty(signature.ret, names),
-            signature.context_count,
-            signature.has_receiver,
-            signature.suspend,
         ),
         TyKind::Nullable(inner) => Ty::nullable(ty(inner, names)),
         TyKind::PlatformNullable(inner) => Ty::platform_nullable(ty(inner, names)),
@@ -204,6 +201,7 @@ fn ty(value: Ty, names: &IdentityRemap<'_>) -> Ty {
                 .map(|part| ty(*part, names))
                 .collect::<Vec<_>>(),
         ),
+        TyKind::Captured(..) => value,
         TyKind::Unit
         | TyKind::Null
         | TyKind::Nothing

@@ -92,7 +92,7 @@ object Registry {
 /// fragment decoded in the archive's order. `None` when this build has no stdlib to analyze against.
 fn written_packages(sources: &[(&str, &str)]) -> Option<(Vec<String>, Vec<KotlinPackage>)> {
     let mut diags = DiagSink::new();
-    let (analysis, stems) = common::native_analysis(sources, "lib", &mut diags)?;
+    let (analysis, stems) = common::native_analysis(sources, None, "lib", &mut diags)?;
     let (messages, fragments) = written_fragments(analysis, &stems, diags);
     let packages = fragments
         .iter()
@@ -185,9 +185,9 @@ fn written_fragments(
 /// private annotated IR copy an `@InlineOnly` public metadata declaration requires.
 #[test]
 fn kotlinc_native_consumes_a_krusty_reified_inline_body() {
-    let Some(native_root) = kotlin_native_root() else {
+    if kotlin_native_root().is_none() {
         return;
-    };
+    }
     let library_source = "package fixture\n@Suppress(\"INVISIBLE_REFERENCE\", \"INVISIBLE_MEMBER\")\n@kotlin.internal.InlineOnly\ninline fun <reified T> probe(value: Any? = null): Boolean = value is T\n";
     let stdlib = krusty::toolchain::kotlin_stdlib_klib(
         krusty::compilation_target::CompilationTarget::Native,
@@ -254,37 +254,11 @@ fn kotlinc_native_consumes_a_krusty_reified_inline_body() {
             .expect("create KLIB entry directory");
         std::fs::write(path, bytes).expect("write KLIB entry");
     }
-    let consumer = work.join("Consumer.kt");
-    std::fs::write(
-        &consumer,
+    let stdout = common::kotlinc_native_program_against(
+        &[&library],
         "import fixture.probe\nfun box() = if (probe<String>(\"OK\") && !probe<String>()) \"OK\" else \"fail\"\nfun main() { print(box()) }\n",
-    )
-    .expect("write official consumer source");
-    let output = std::process::Command::new(native_root.join("bin/kotlinc-native"))
-        .arg(&consumer)
-        .arg("-library")
-        .arg(&library)
-        .args(["-produce", "program", "-output"])
-        .arg(work.join("consumer"))
-        .output()
-        .expect("launch the pinned kotlinc-native consumer");
-    assert!(
-        output.status.success(),
-        "kotlinc-native rejected Krusty's prepared inline KLIB (status {}):\n{}",
-        output.status,
-        String::from_utf8_lossy(&output.stderr)
     );
-    let run = std::process::Command::new(work.join("consumer.kexe"))
-        .output()
-        .expect("run the official consumer");
-    assert!(
-        run.status.success(),
-        "official consumer exited {}:\nstdout:\n{}\nstderr:\n{}",
-        run.status,
-        String::from_utf8_lossy(&run.stdout),
-        String::from_utf8_lossy(&run.stderr)
-    );
-    assert_eq!(run.stdout, b"OK");
+    assert_eq!(stdout, "OK");
     std::fs::remove_dir_all(work).expect("remove the official consumer directory");
 }
 
@@ -956,7 +930,8 @@ fn written_ordinary_ir_constants() -> Option<Vec<String>> {
 
     let source = "package bodies\nfun answer(): Int { return 42 }\nfun keep(value: String): String { return value }\n";
     let mut diags = DiagSink::new();
-    let (analysis, stems) = common::native_analysis(&[("Bodies", source)], "lib", &mut diags)?;
+    let (analysis, stems) =
+        common::native_analysis(&[("Bodies", source)], None, "lib", &mut diags)?;
     let backend = KlibBackend::new(
         KlibPlatform::Native,
         common::lane_klib_stamp(krusty::language_version::LanguageVersion::V2_4),

@@ -1368,7 +1368,8 @@ impl Parser<'_> {
                 reference
             }
             _ => {
-                self.diags.error(span, "expected an expression");
+                self.diags
+                    .syntax_error(span, "Syntax error: Expecting an expression.");
                 self.bump();
                 self.file.add_expr(Expr::Name("<error>".to_string()), span)
             }
@@ -1548,7 +1549,7 @@ impl Parser<'_> {
         }
         if catches.is_empty() && finally.is_none() {
             self.diags
-                .error(start, "expected 'catch' or 'finally' after try body");
+                .syntax_error(start, "expected 'catch' or 'finally' after try body");
         }
         let end = self.t[self.i.saturating_sub(1)].span;
         self.file.add_expr(

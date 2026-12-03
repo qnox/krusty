@@ -34,6 +34,13 @@ pub struct FileLanguagePolicy {
     /// property of a superclass's companion is a static field of the superclass, which a subclass
     /// may use. Without it only a `@JvmStatic` member is exposed.
     pub protected_super_companion_fields_exposed: bool,
+    /// `+EnforceMissingNamedArgumentsOnJavaAnnotation`: a positional argument of a Java annotation
+    /// written as a constructor call (a nested annotation argument) is an error, as it already is
+    /// on a top-level annotation use.
+    pub enforce_missing_named_arguments_on_java_annotation: bool,
+    /// The warning text kotlinc reports for that argument while the feature is off; `None` when the
+    /// release predates it and accepts the argument silently.
+    pub positional_java_annotation_call_argument_warning: Option<String>,
     /// `+BareArrayClassLiteral`: permit builtin `Array` without explicit type arguments on the
     /// left of `::class`; semantic resolution supplies its star projection.
     pub bare_array_class_literal: bool,
@@ -61,6 +68,10 @@ pub struct FileLanguagePolicy {
     /// `+UnitConversionsOnArbitraryExpressions`: a call argument whose function value returns
     /// non-`Unit` may be converted to a function type returning `Unit`.
     pub unit_conversions_on_arbitrary_expressions: bool,
+    /// `-ImprovedCapturedTypeApproximationInInference`: the capture a supertype walk introduces
+    /// (a capture read through its bound at another class) is approximated to its projections
+    /// before it is related, so it is no longer the capture the rest of the call mentions.
+    pub legacy_captured_type_approximation: bool,
     /// `+EagerLambdaAnalysis`: a lambda that does not discriminate applicable candidates by its
     /// shape is analyzed before the most specific candidate is chosen.
     pub eager_lambda_analysis: bool,
@@ -79,6 +90,8 @@ pub struct FileLanguagePolicy {
     /// `+FullValueClasses` (boxed value classes with structural members) is enabled when this
     /// is `None`; otherwise it is the `UNSUPPORTED_FEATURE` such a declaration reports.
     pub unsupported_full_value_classes: Option<crate::diag::NamedMessage>,
+    /// `+ExplicitInlineValueClassesSyntax`: `inline value class` declares an inline class.
+    pub explicit_inline_value_classes: bool,
     /// `+AllowSmartCastsOnValueClassUnderlyingProperties`: a value class's component declared in
     /// another module is a stable smart-cast subject.
     pub smart_cast_value_class_components: bool,
@@ -111,6 +124,10 @@ pub struct FileLanguagePolicy {
     /// `+ReturnValueCheckerIsStable`: the ignorability annotations are accepted whatever the
     /// checker mode, as the checker is no longer experimental.
     pub return_value_checker_is_stable: bool,
+    /// `+StrictEquals` on a release with strict equality for structural classes: the generated
+    /// `equals` of a data or value class is bound to its own class, so an equality that holds
+    /// proves the other operand has that class.
+    pub structural_equality_bound: bool,
     /// `+CustomEqualsInValueClasses`: permit the typed `equals(Self)` convention in a value class
     /// whose selected representation is inline rather than full/boxed.
     pub custom_equals_in_value_classes: bool,
@@ -137,6 +154,12 @@ pub struct FileLanguagePolicy {
     pub type_arguments_not_allowed_warning: Option<String>,
     /// Exact warning text when the same transition applies to a standalone singleton value.
     pub explicit_type_arguments_in_property_access_warning: Option<String>,
+    /// `+ForbidJavaClassPropertyReferences`: a reference to the stdlib `javaClass` extension
+    /// property is an error rather than a deprecation warning.
+    pub forbid_java_class_property_references: bool,
+    /// Exact warning text for that reference before the transition; `None` for a release that
+    /// predates the diagnostic, which reports nothing.
+    pub java_class_property_reference_warning: Option<String>,
     /// `+ErrorAboutDataClassCopyVisibilityChange`: a `data class` whose generated `copy()` exposes its
     /// non-public primary constructor, and a use of that `copy()`, are errors rather than warnings.
     pub error_about_data_class_copy_visibility_change: bool,
@@ -152,6 +175,8 @@ pub struct FileLanguagePolicy {
     /// `+JvmSupportRecursiveTypeOf`: permit reflective descriptions of non-reified type
     /// parameters whose declared upper bounds contain a cycle.
     pub recursive_type_of: bool,
+    /// `-api-version`: a declaration whose `@SinceKotlin` is newer is reported at each use.
+    pub api_version: crate::language_version::LanguageVersion,
     /// Opt-in markers accepted module-wide (`-opt-in`), as dotted fully qualified names.
     pub opted_in_markers: Vec<String>,
 }

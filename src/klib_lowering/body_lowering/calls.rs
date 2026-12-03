@@ -949,10 +949,11 @@ impl BodyLowering<'_> {
                 .ir
                 .overridable_method(*function)
                 .map(|slot| (slot, receiver)),
-            (Callee::LocalWithDefaults { function, .. }, Some(receiver)) => self
-                .ir
-                .overridable_method(*function)
-                .map(|slot| (slot, receiver)),
+            // A member call leaving arguments to their defaults is a method call whatever the
+            // member's modality, as a source call of one is: its entry decides how it dispatches.
+            (Callee::LocalWithDefaults { function, .. }, Some(receiver)) => {
+                self.ir.method_slot(*function).map(|slot| (slot, receiver))
+            }
             _ => None,
         };
         let call = match overridable {
