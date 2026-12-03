@@ -1652,6 +1652,7 @@ where
         target,
         diags,
     );
+    symbols.record_type_parameter_annotations(&files[..inferred_end]);
     symbols.source_fragments.publish_expect_sources(
         actual_expect_sources,
         aliased_expects,
@@ -1703,7 +1704,6 @@ where
         &mut symbols,
         signature_constraints,
         source_contracts,
-        &files,
         diags,
     );
     let mut recovery_streamed = None;

@@ -93,7 +93,6 @@ pub(crate) use source_contracts::{extract_source_contract_candidates, SourceCont
 use type_resolution::SelectedTypeSite;
 
 struct ProductionSignatureSemantics<'a> {
-    files: &'a [crate::ast::File],
     headers: &'a crate::fir::StreamedHeaderModule,
     table: &'a SymbolTable,
     classifier_types: &'a HashMap<crate::fir::DeclarationId, crate::types::TypeName>,
@@ -2652,7 +2651,6 @@ pub(crate) fn finalized_streamed_signature_index(
     table: &mut SymbolTable,
     extracted: crate::fir::SignatureConstraintExtractor,
     source_contracts: Vec<SourceContractCandidate>,
-    files: &[crate::ast::File],
     diags: &mut crate::diag::DiagSink,
 ) -> StreamedSignatureIndex {
     use crate::fir::DeclarationKind;
@@ -2926,7 +2924,6 @@ pub(crate) fn finalized_streamed_signature_index(
     let selected_types = selected_type_facts::SelectedTypeFacts::default();
     let bound_local_alias_templates = BoundLocalAliasTemplates::for_graph(&graph);
     let explicit_type_semantics = ProductionSignatureSemantics {
-        files,
         headers,
         table,
         classifier_types: &classifier_types,
@@ -3706,7 +3703,6 @@ pub(crate) fn finalized_streamed_signature_index(
         })
         .collect();
     let semantics = ProductionSignatureSemantics {
-        files,
         headers,
         table,
         classifier_types: &classifier_types,

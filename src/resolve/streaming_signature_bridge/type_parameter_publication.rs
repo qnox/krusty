@@ -488,8 +488,7 @@ pub(super) fn publish_source_declarations(
             );
             continue 'declarations;
         };
-        let only_input_types = crate::resolve::only_input_types::type_parameter_flags(
-            semantics.files,
+        let only_input_types = semantics.table.only_input_type_flags(
             stub,
             &declaration.kind,
             declaration_start,

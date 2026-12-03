@@ -5,7 +5,6 @@ use crate::source::SourceInput;
 use crate::types::{Ty, TyKind};
 
 mod local_classifier_identity;
-mod only_input_types;
 mod postponed_builder_captures;
 mod qualified_signatures;
 mod source_contracts;
@@ -21,7 +20,6 @@ pub(super) fn assert_finalized_carry_spellings(
         symbols,
         constraints,
         Vec::new(),
-        &[],
         diagnostics,
     );
     assert!(streamed.failures.is_empty(), "{:?}", streamed.failures);
