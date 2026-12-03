@@ -2166,8 +2166,6 @@ regressions/rangeEqualityThroughProgression.kt
 regressions/receiverParameterMemberKeepsDefinitelyNonNull.kt
 regressions/recursiveDnnTypeInLambda.kt
 regressions/referenceArrayStoreEvaluatesValueBeforeBoundsCheck.kt
-regressions/reifiedLambdaBesideObject.kt
-regressions/reifiedTypeTestInEscapingLambda.kt
 regressions/reifiedTypeTestInObject.kt
 regressions/rigid.kt
 regressions/safeCallLambdaImplicitLabel.kt
