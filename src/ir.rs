@@ -1468,6 +1468,13 @@ pub struct IrFile {
     /// What this file's compilation reproduces of kotlinc. Backends read their quirks from here,
     /// never from a process setting.
     pub reference: crate::kotlin_version::ReferenceProfile,
+    /// Whether common lowering leaves the text of a `Float` or `Double` constant to the run time
+    /// instead of folding it, as this file's compilation target's kotlinc does outside a
+    /// `const val` initializer
+    /// ([`crate::compilation_target::CompilationTarget::folds_floating_point_text`]). The
+    /// compiler sets it before any body is lowered; a file built without the compiler folds it
+    /// as the JVM does.
+    pub floating_point_text_at_run_time: bool,
     /// Where a call on a `null` receiver checks nothing, as kotlinc-native and kotlinc-wasm do
     /// ([`crate::kotlin_version::Quirk::NullReceiverIsNotChecked`]), instead of throwing the JVM's
     /// `NullPointerException`. [`IrFile::record_klib_checks`] decides it for the file's

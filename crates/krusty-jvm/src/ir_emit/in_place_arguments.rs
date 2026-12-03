@@ -16,6 +16,8 @@ pub(super) trait EmittedShape {
     fn plain_invoke(&self, call: u32) -> bool;
     /// A source `==`/`!=` keeps both operands on the stack: its realization stores neither.
     fn plain_equality(&self, equality: u32) -> bool;
+    /// A type operation is written as its operand and its check or cast, with no temporary.
+    fn plain_type_operation(&self, operation: u32) -> bool;
 }
 
 impl EmittedShape for Emitter<'_> {
@@ -27,6 +29,21 @@ impl EmittedShape for Emitter<'_> {
 
     fn plain_equality(&self, equality: u32) -> bool {
         !self.equality_stores_operand(equality)
+    }
+
+    /// A non-null cast of anything but a stable local checks it through kotlinc's temporary.
+    fn plain_type_operation(&self, operation: u32) -> bool {
+        match self.ir.expr(operation) {
+            IrExpr::TypeOp {
+                op: IrTypeOp::CastNonNull,
+                arg,
+                ..
+            } => {
+                self.non_null_cast_check(*arg, self.value_ty(*arg))
+                    != super::type_operation_emission::NonNullCastCheck::Temporary
+            }
+            _ => true,
+        }
     }
 
     fn plain_invoke(&self, call: u32) -> bool {
@@ -173,11 +190,15 @@ fn evaluates_without_local_writes(ir: &IrFile, expression: u32, shape: &dyn Emit
         IrExpr::PropertyRead { receiver, .. } => {
             receiver.is_none_or(|receiver| evaluates_without_local_writes(ir, receiver, shape))
         }
-        IrExpr::TypeOp {
-            op: IrTypeOp::Cast | IrTypeOp::ImplicitCoercion,
-            arg,
-            ..
-        } => evaluates_without_local_writes(ir, *arg, shape),
+        // A type operation is its operand and a `checkcast`, an `instanceof` or a `TypeIntrinsics`
+        // invoke, and an `is T?` branches only within the argument: kotlinc's
+        // `sb.appendLine(x as Any)` and `sb.appendLine(x is CharSequence)` stay in place. A
+        // non-null cast that checks a value other than a stable local stores it first. An `as?`
+        // reaches common IR as its expansion: a `when` over the check, inside a `Block` that
+        // declares a temporary for an operand it cannot read twice.
+        IrExpr::TypeOp { arg, .. } if shape.plain_type_operation(expression) => {
+            evaluates_without_local_writes(ir, *arg, shape)
+        }
         // An empty vararg is `iconst_0; anewarray` (or `newarray`). Nothing is stored, so an
         // `@InlineOnly` body that loads the parameter twice can duplicate the array on the stack.
         // An element makes the builder store the array, and that call keeps its parameter slots.
@@ -203,6 +224,9 @@ mod tests {
             true
         }
         fn plain_equality(&self, _: u32) -> bool {
+            true
+        }
+        fn plain_type_operation(&self, _: u32) -> bool {
             true
         }
     }

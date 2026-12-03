@@ -466,8 +466,8 @@ impl<'a> FileLowering<'a> {
             // `FunctionAdapter.equals` compares it. `simpleLambdas.kt` is the first case; the
             // repository's SAM-wrapper execution test pins the second.
             let sam_identity = {
-                sam.as_ref().zip(captures.first()).and_then(|(target, _)| {
-                    (target.function_adapter || target.wraps_function_value).then(|| {
+                sam.as_ref().and_then(|target| {
+                    target.compares_wrapped_value(captures.len()).then(|| {
                         ReferenceIdentity::Local(format!(
                             "kt_refid_sam_{}",
                             super::super::super::symbols::c_identifier(&target.classifier.render())
