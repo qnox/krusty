@@ -89,6 +89,25 @@ impl<'s> super::Linker<'_, 's> {
     }
 }
 
+impl super::super::body_lowering::termination::InlineCompletion for super::Linker<'_, '_> {
+    /// Whether `callee` is an inline function the unit expands whose serialized body never
+    /// reaches its end, so that no expansion of it does.
+    fn inline_never_completes(&self, callee: &crate::metadata::klib_ir::KlibIrSymbol) -> bool {
+        let crate::metadata::klib_ir::KlibIrSignature::Public(signature) = &callee.signature else {
+            return false;
+        };
+        let Ok(identity) = self.callee_identity(signature) else {
+            return false;
+        };
+        let Some((arena, function)) = self.sources.bodies.function(&identity) else {
+            return false;
+        };
+        !function.constructor
+            && declares_inline(function)
+            && super::super::body_lowering::termination::never_completes(arena, function, self)
+    }
+}
+
 /// A function the unit lowered from its serialized body, with the selected declaration it was
 /// lowered for, that is declared as an inline callee when it is inline.
 pub(super) struct Candidate<'a, 's> {

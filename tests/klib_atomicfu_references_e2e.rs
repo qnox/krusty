@@ -11,20 +11,25 @@
 //! reads reach the atomic's declared type without a cast, and a producer without rich callable
 //! references in KLIBs references each field by a plain property reference.
 //!
-//! The program is the shared `multimodule/atomicfuDependencyFields.kt` regression, which every
-//! lane runs from krusty's own library. This leaf builds the library with kotlinc-native instead,
-//! under each producer configuration, and runs the consumer against the bodies it serialized; the
-//! JVM oracle runs the program against the atomicfu runtime first.
+//! A producer that does not inline before it serializes also leaves a call of atomicfu's `loop`,
+//! which never completes, at the end of a valued function's body that has no `return` there.
+//!
+//! The programs are the shared `multimodule/atomicfuDependencyFields.kt` and
+//! `multimodule/atomicfuDependencyLoop.kt` regressions, which every lane runs from krusty's own
+//! library. This leaf builds each library with kotlinc-native instead, under each producer
+//! configuration, and runs the consumer against the bodies it serialized; the JVM oracle runs the
+//! program against the atomicfu runtime first.
 
 use crate::common;
 use krusty::diag::DiagSink;
 use krusty::klib_libraries::{KlibLibraries, KlibLibraryInput, KlibStdlibSemantics};
 
-const PROGRAM: &str = include_str!("box_regressions/multimodule/atomicfuDependencyFields.kt");
+const FIELDS: &str = include_str!("box_regressions/multimodule/atomicfuDependencyFields.kt");
+const LOOP: &str = include_str!("box_regressions/multimodule/atomicfuDependencyLoop.kt");
 
 /// The program's library and consumer sources, by file stem.
-fn modules() -> [(String, String); 2] {
-    let modules = krusty::conformance::split_modules(PROGRAM).expect("a two-module program");
+fn modules(program: &str) -> [(String, String); 2] {
+    let modules = krusty::conformance::split_modules(program).expect("a two-module program");
     let [library, consumer] = modules.as_slice() else {
         panic!("the program declares a library and its consumer");
     };
@@ -39,12 +44,12 @@ fn modules() -> [(String, String); 2] {
 
 #[test]
 fn dependency_atomicfu_helpers_update_the_field_their_inlined_lambda_references() {
-    atomicfu_consumer_runs(&[]);
+    atomicfu_consumer_runs(FIELDS, &[]);
 }
 
 #[test]
 fn dependency_atomicfu_helper_calls_update_the_field_their_lambda_references() {
-    atomicfu_consumer_runs(&["-Xklib-ir-inliner=disabled"]);
+    atomicfu_consumer_runs(FIELDS, &["-Xklib-ir-inliner=disabled"]);
 }
 
 /// A producer that neither inlines before it serializes nor writes rich callable references, as
@@ -52,15 +57,30 @@ fn dependency_atomicfu_helper_calls_update_the_field_their_lambda_references() {
 /// reference as a plain property reference.
 #[test]
 fn dependency_atomicfu_plain_property_references_update_their_field() {
-    atomicfu_consumer_runs(&[
-        "-Xklib-ir-inliner=disabled",
-        "-XXLanguage:-IrRichCallableReferencesInKlibs",
-    ]);
+    atomicfu_consumer_runs(
+        FIELDS,
+        &[
+            "-Xklib-ir-inliner=disabled",
+            "-XXLanguage:-IrRichCallableReferencesInKlibs",
+        ],
+    );
 }
 
-/// Produce the atomicfu library with `producer_arguments`, then compile and run the consumer
-/// against its serialized bodies on Native.
-fn atomicfu_consumer_runs(producer_arguments: &[&str]) {
+#[test]
+fn a_dependency_body_ending_in_an_inlined_loop_runs() {
+    atomicfu_consumer_runs(LOOP, &[]);
+}
+
+/// The serialized body of a valued function ends in the call of `loop`, whose expansion never
+/// reaches the body's end.
+#[test]
+fn a_dependency_body_ending_in_a_call_of_loop_runs() {
+    atomicfu_consumer_runs(LOOP, &["-Xklib-ir-inliner=disabled"]);
+}
+
+/// Produce `program`'s atomicfu library with `producer_arguments`, then compile and run its
+/// consumer against the library's serialized bodies on Native.
+fn atomicfu_consumer_runs(program: &str, producer_arguments: &[&str]) {
     let Some(root) = std::env::var_os("KRUSTY_KOTLIN_NATIVE").map(std::path::PathBuf::from) else {
         assert!(
             std::env::var_os("KRUSTY_REQUIRE_KLIB").is_none(),
@@ -68,7 +88,7 @@ fn atomicfu_consumer_runs(producer_arguments: &[&str]) {
         );
         return;
     };
-    let [(library_stem, library), (consumer_stem, consumer)] = modules();
+    let [(library_stem, library), (consumer_stem, consumer)] = modules(program);
     let (library_file, consumer_file) =
         (format!("{library_stem}.kt"), format!("{consumer_stem}.kt"));
     let runtime =

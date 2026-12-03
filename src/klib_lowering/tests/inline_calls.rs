@@ -1,11 +1,11 @@
 //! A call of an inline function in a dependency body is expanded from the function's lowered
 //! body, as kotlinc expands it when it links a library compiled before Kotlin 2.4.20.
 
-use super::demo_package::{demo_inlining, demo_suspend_inlining, operator, Body, T};
+use super::demo_package::{demo_inlining, demo_suspend_inlining, operator, Body, Demo, T};
 use super::{base, local_symbol, validated, DependencyBodyUnit};
 use crate::ir::{Callee, FunId, IrConst, IrExpr, IrFile};
 use crate::metadata::klib_ir::tree::{
-    KlibIrBody, KlibIrExprId, KlibIrExprKind, KlibIrFunction, KlibIrStatement,
+    KlibIrBody, KlibIrExprId, KlibIrExprKind, KlibIrFileEntry, KlibIrFunction, KlibIrStatement,
 };
 use crate::metadata::klib_ir::{KlibIrSymbol, KlibIrSymbolKind};
 
@@ -667,4 +667,213 @@ fn a_declined_generic_inline_expansion_leaves_no_signature_on_a_reused_function_
         vec![plain],
         "the ordinary callable is still emitted"
     );
+}
+
+/// `caller(a: Int): Int`, whose body is only a call of `forever(a: Int): Unit` (declared inline
+/// when `inline`), whose body is a `while (true)` loop that leaves when `breaks`. A compiler
+/// plugin that ran after the checker (atomicfu) serializes such a valued body.
+fn ending_in_a_call_of_a_loop(inline: bool, breaks: bool) -> Demo {
+    demo_inlining(
+        &[
+            ("forever", &[T::Int], T::Unit),
+            ("caller", &[T::Int], T::Int),
+        ],
+        if inline { &["forever"] } else { &[] },
+        move |name, body| match name {
+            "forever" => {
+                let statements = if breaks {
+                    let leave = body.break_(1);
+                    vec![KlibIrStatement::Expression(leave)]
+                } else {
+                    Vec::new()
+                };
+                let loop_body = body.block(statements, T::Unit);
+                let condition = body.boolean(true);
+                Some(vec![body.loop_(1, condition, loop_body, false)])
+            }
+            _ => {
+                let argument = body.param(0);
+                let call = body.call("forever", vec![argument], T::Unit);
+                Some(vec![KlibIrStatement::Expression(call)])
+            }
+        },
+    )
+}
+
+#[test]
+fn a_valued_body_ending_in_a_call_of_an_inline_function_that_never_completes_lowers() {
+    let demo = ending_in_a_call_of_a_loop(true, false);
+    let mut unit = DependencyBodyUnit::default();
+    demo.lower(&mut unit, "caller", &["caller", "forever"])
+        .expect("the expansion never reaches the body's end");
+    let ir = unit.ir();
+    validated(ir);
+    let forever = function_named(ir, "forever");
+    let caller = function_named(ir, "caller");
+    assert!(ir.inline_only_fns.contains(&forever));
+    assert_eq!(callers(ir, forever), Vec::<FunId>::new());
+    assert!(!ir.inline_only_fns.contains(&caller));
+}
+
+#[test]
+fn a_valued_body_ending_in_a_call_that_can_return_declines() {
+    // A loop the inline function's body breaks ends, and a call of a function that is not
+    // inline returns when its callee does: either way the caller's body can reach its end.
+    for (inline, breaks) in [(true, true), (false, false)] {
+        assert_eq!(
+            ending_in_a_call_of_a_loop(inline, breaks).declined("caller", &["caller", "forever"]),
+            "the KLIB body of `demo.caller` (it ends without a `return`)",
+            "inline {inline}, breaks {breaks}"
+        );
+    }
+}
+
+/// `caller(a: Int): Int`, whose body is only a call of `finish(a: Int): Unit`, declared inline,
+/// whose body is a `while (true)` loop that returns from `finish` itself. That `return` ends the
+/// expansion and continues the caller, which then reaches the end of its valued body.
+#[test]
+fn a_valued_body_ending_in_a_call_of_an_inline_loop_that_returns_declines() {
+    let demo = demo_inlining(
+        &[
+            ("finish", &[T::Int], T::Unit),
+            ("caller", &[T::Int], T::Int),
+        ],
+        &["finish"],
+        move |name, body| match name {
+            "finish" => {
+                let argument = body.param(0);
+                let unit = body.coerced(argument);
+                let leave = body.return_(unit);
+                let loop_body = body.block(vec![KlibIrStatement::Expression(leave)], T::Unit);
+                let condition = body.boolean(true);
+                Some(vec![body.loop_(1, condition, loop_body, false)])
+            }
+            _ => {
+                let argument = body.param(0);
+                let call = body.call("finish", vec![argument], T::Unit);
+                Some(vec![KlibIrStatement::Expression(call)])
+            }
+        },
+    );
+    assert_eq!(
+        demo.declined("caller", &["caller", "finish"]),
+        "the KLIB body of `demo.caller` (it ends without a `return`)"
+    );
+}
+
+/// `caller(a: Int): Int`, whose body is only the expansion a producer that inlines before it
+/// serializes leaves of a call of an inline function whose body is a `while (true)` loop: the
+/// container of the call's arguments holding the returnable block of the inlined body. The loop
+/// leaves the block when `leaves_block`, through a `return` naming it.
+fn ending_in_an_inlined_loop(leaves_block: bool) -> Demo {
+    demo_inlining(&[("caller", &[T::Int], T::Int)], &[], move |_, body| {
+        let frame = local_symbol(KlibIrSymbolKind::ReturnableBlock, 500);
+        let statements = if leaves_block {
+            let value = body.param(0);
+            let leave = body.expr(
+                T::Nothing,
+                KlibIrExprKind::Return {
+                    target: frame.clone(),
+                    value,
+                },
+            );
+            vec![KlibIrStatement::Expression(leave)]
+        } else {
+            Vec::new()
+        };
+        let loop_body = body.block(statements, T::Unit);
+        let condition = body.boolean(true);
+        let forever = body.loop_(1, condition, loop_body, false);
+        let ty = if leaves_block { T::Int } else { T::Unit };
+        let inlined = body.expr(
+            ty,
+            KlibIrExprKind::ReturnableBlock {
+                symbol: frame,
+                statements: vec![forever],
+                origin: None,
+            },
+        );
+        let arguments = body.expr(
+            ty,
+            KlibIrExprKind::Block {
+                statements: vec![KlibIrStatement::Expression(inlined)],
+                origin: Some("INLINE_ARGS_CONTAINER".to_owned()),
+            },
+        );
+        Some(vec![KlibIrStatement::Expression(arguments)])
+    })
+}
+
+#[test]
+fn a_valued_body_ending_in_an_inlined_body_that_never_completes_lowers() {
+    let demo = ending_in_an_inlined_loop(false);
+    let mut unit = DependencyBodyUnit::default();
+    demo.lower(&mut unit, "caller", &["caller"])
+        .expect("the inlined loop never reaches the body's end");
+    validated(unit.ir());
+}
+
+#[test]
+fn a_valued_body_ending_in_an_inlined_body_its_block_returns_from_declines() {
+    assert_eq!(
+        ending_in_an_inlined_loop(true).declined("caller", &["caller"]),
+        "the KLIB body of `demo.caller` (it ends without a `return`)"
+    );
+}
+
+/// `caller(a: Int): Int`, whose body is only the expansion a producer that inlines before it
+/// serializes leaves of a call of an inline function whose body is a `while (true)` loop. As
+/// kotlinc writes it, the inlined body ends after the loop with a `return` naming its block,
+/// which the loop never reaches.
+fn ending_in_an_inlined_loop_then_an_unreachable_return() -> Demo {
+    demo_inlining(&[("caller", &[T::Int], T::Int)], &[], move |_, body| {
+        let frame = local_symbol(KlibIrSymbolKind::ReturnableBlock, 500);
+        let loop_body = body.block(Vec::new(), T::Unit);
+        let condition = body.boolean(true);
+        let forever = body.loop_(1, condition, loop_body, false);
+        let value = body.param(0);
+        let unreachable = body.expr(
+            T::Nothing,
+            KlibIrExprKind::Return {
+                target: frame.clone(),
+                value,
+            },
+        );
+        let expansion = body.expr(
+            T::Int,
+            KlibIrExprKind::InlinedFunctionBlock {
+                inlined_function: None,
+                file: KlibIrFileEntry::Id(0),
+                start_offset: -1,
+                end_offset: -1,
+                statements: vec![forever, KlibIrStatement::Expression(unreachable)],
+                origin: None,
+            },
+        );
+        let inlined = body.expr(
+            T::Int,
+            KlibIrExprKind::ReturnableBlock {
+                symbol: frame,
+                statements: vec![KlibIrStatement::Expression(expansion)],
+                origin: None,
+            },
+        );
+        let arguments = body.expr(
+            T::Int,
+            KlibIrExprKind::Block {
+                statements: vec![KlibIrStatement::Expression(inlined)],
+                origin: Some("INLINE_ARGS_CONTAINER".to_owned()),
+            },
+        );
+        Some(vec![KlibIrStatement::Expression(arguments)])
+    })
+}
+
+#[test]
+fn a_valued_body_ending_in_an_inlined_loop_before_its_blocks_return_lowers() {
+    let demo = ending_in_an_inlined_loop_then_an_unreachable_return();
+    let mut unit = DependencyBodyUnit::default();
+    demo.lower(&mut unit, "caller", &["caller"])
+        .expect("the return after the inlined loop is never reached");
+    validated(unit.ir());
 }
