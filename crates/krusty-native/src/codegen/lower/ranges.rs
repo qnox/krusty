@@ -9,8 +9,8 @@
 //!
 //! Three closed integral ranges are realized: `IntRange`, `LongRange` and `CharRange`, in the
 //! `..` and `..<` forms. `downTo` never arrives as a construction — it is an ordinary extension
-//! call — and the unsigned and floating-point ranges are declined by name, so a program using one
-//! is skipped rather than answered wrongly.
+//! call. A floating-point range is the stdlib's own class (`ClosedDoubleRange`,
+//! `ClosedFloatRange`), built and answered by its library bodies like any other dependency class.
 
 use super::classifier_shapes::IntegralRangeElement;
 use super::*;
@@ -86,55 +86,6 @@ fn range_to_owner(owner: super::super::super::intrinsics::DeclarationOwner) -> b
         })
 }
 
-/// A FLOATING-POINT range, as (runtime suffix, element).
-///
-/// `0.0..2.0` answers a `ClosedFloatingPointRange<Double>`, and a variable may hold one under the
-/// plainer `ClosedRange<Double>` too — so both names are read, and the TYPE ARGUMENT says which
-/// width. Neither is a progression: there is no next floating-point number for Kotlin to name, so
-/// there is no walk and no step, only a pair of bounds and the question `value in it`.
-///
-/// Both names are INTERFACES, which [`range_element`] deliberately leaves out because a user class
-/// may implement one. A call through the interface therefore reaches the runtime's range only after
-/// the object itself is tested for it: an object of a class of this file is that class's, and the
-/// runtime's function is the arm for an instance of the runtime's range type.
-fn floating_range(ty: Ty) -> Option<(&'static str, Ty)> {
-    let TyKind::Obj(internal, arguments) = ty.non_null().kind() else {
-        return None;
-    };
-    if !super::classifier_shapes::is_closed_floating_range(internal)
-        && !super::classifier_shapes::is_closed_range(internal)
-    {
-        return None;
-    }
-    match arguments.first().map(|argument| argument.non_null()) {
-        Some(Ty::Double) => Some(("double", Ty::Double)),
-        Some(Ty::Float) => Some(("float", Ty::Float)),
-        _ => None,
-    }
-}
-
-/// The runtime function answering one member of a floating-point range, and what it answers with.
-///
-/// Both bounds are kept at `Double` whatever the range's width: widening a `Float` is exact and
-/// order-preserving, so the comparison answers what float comparison would, and a `Float` range's
-/// `start` narrows back to the very float it was built from.
-fn floating_range_symbol(
-    signature: super::super::super::intrinsics::FunctionSignature<'_>,
-) -> Option<(&'static str, Ty)> {
-    let classifier = signature.owner.semantic_classifier();
-    if !classifier.is_some_and(super::classifier_shapes::is_closed_floating_range)
-        && !classifier.is_some_and(super::classifier_shapes::is_closed_range)
-        && !super::super::super::intrinsics::is_ranges_facade(signature.owner)
-    {
-        return None;
-    }
-    Some(match (signature.name, signature.params, signature.ret) {
-        ("contains", [_], Ty::Boolean) => ("kt_floating_range_contains", Ty::Boolean),
-        ("isEmpty", [], Ty::Boolean) => ("kt_floating_range_is_empty", Ty::Boolean),
-        _ => return None,
-    })
-}
-
 /// The runtime function and operand representation of a member of a range.
 pub(super) enum RuntimeRangeMember {
     Comparable {
@@ -147,12 +98,6 @@ pub(super) enum RuntimeRangeMember {
         carried: Ty,
         element: Ty,
     },
-    Floating {
-        descriptor: &'static str,
-        symbol: &'static str,
-        answer: Ty,
-        element: Ty,
-    },
 }
 
 impl RuntimeRangeMember {
@@ -161,7 +106,7 @@ impl RuntimeRangeMember {
     pub(super) fn descriptor(&self) -> &'static str {
         match self {
             Self::Comparable { .. } => super::classifier_shapes::RUNTIME_COMPARABLE_RANGE,
-            Self::Integral { descriptor, .. } | Self::Floating { descriptor, .. } => descriptor,
+            Self::Integral { descriptor, .. } => descriptor,
         }
     }
 }
@@ -173,9 +118,7 @@ pub(super) fn runtime_range_members(
     signature: super::super::super::intrinsics::FunctionSignature<'_>,
     property: Option<&str>,
 ) -> Vec<RuntimeRangeMember> {
-    use super::classifier_shapes::{
-        is_closed_floating_range, is_closed_range, RUNTIME_FLOATING_RANGES, RUNTIME_INTEGRAL_RANGES,
-    };
+    use super::classifier_shapes::{is_closed_range, RUNTIME_INTEGRAL_RANGES};
 
     let TyKind::Obj(internal, arguments) = receiver.non_null().kind() else {
         return Vec::new();
@@ -197,22 +140,6 @@ pub(super) fn runtime_range_members(
             && matches!(*name, "start" | "endInclusive")
     });
     let mut members = Vec::new();
-    if let Some((symbol, answer)) = floating_range_symbol(signature)
-        .or_else(|| getter.and_then(floating_range_property_symbol))
-        .filter(|_| closed || is_closed_floating_range(internal))
-    {
-        members.extend(
-            RUNTIME_FLOATING_RANGES
-                .into_iter()
-                .filter(|&(runtime_element, _)| erased || runtime_element == element)
-                .map(|(element, descriptor)| RuntimeRangeMember::Floating {
-                    descriptor,
-                    symbol,
-                    answer,
-                    element,
-                }),
-        );
-    }
     if closed {
         if let Some((symbol, carried)) =
             range_symbol(signature).or_else(|| getter.and_then(integral_range_property_symbol))
@@ -244,7 +171,7 @@ pub(super) fn runtime_range_members(
 /// `fun f(range: ClosedRange<Int>) = x in range` names the interface rather than `IntRange`, and
 /// `range_element` deliberately leaves the interface out because a user class may implement it. A
 /// call through the interface reads the element here for the runtime's arm, which is reached only
-/// for an object that is an instance of the runtime's range type, as [`floating_range`]'s is.
+/// for an object that is an instance of the runtime's range type.
 fn closed_range_element(ty: Ty) -> Option<Ty> {
     let TyKind::Obj(internal, arguments) = ty.non_null().kind() else {
         return None;
@@ -335,14 +262,6 @@ fn integral_range_property_symbol(name: &str) -> Option<(&'static str, Ty)> {
         "first" | "start" => ("kt_range_first", Ty::Long),
         "last" | "endInclusive" => ("kt_range_last", Ty::Long),
         "step" => ("kt_range_step_value", Ty::Long),
-        _ => return None,
-    })
-}
-
-fn floating_range_property_symbol(name: &str) -> Option<(&'static str, Ty)> {
-    Some(match name {
-        "start" => ("kt_floating_range_start", Ty::Double),
-        "endInclusive" => ("kt_floating_range_end", Ty::Double),
         _ => return None,
     })
 }
@@ -510,29 +429,6 @@ impl BodyLowering<'_, '_, '_> {
         })())
     }
 
-    /// `a..b` on `Float`/`Double`: the library declares `rangeTo` with a body that builds its own
-    /// range class, but the runtime owns the floating-point range object (the member calls on it
-    /// read the runtime's layout), so the object is built here and the library body never enters.
-    /// The operands are the receiver and `that` for a member, or both arguments for an extension.
-    pub(super) fn floating_range_construction(
-        &mut self,
-        signature: super::super::super::intrinsics::FunctionSignature<'_>,
-        receiver: Option<u32>,
-        args: &[u32],
-        ret: Ty,
-    ) -> Option<Result<Option<Value>, Unsupported>> {
-        if signature.name != "rangeTo" || !range_to_owner(signature.owner) {
-            return None;
-        }
-        let (start, end) = match (receiver, args) {
-            (Some(start), [end]) => (start, *end),
-            (None, [start, end]) => (*start, *end),
-            _ => return None,
-        };
-        let (kind, element) = floating_range(ret)?;
-        Some(self.floating_range_of(kind, element, start, end, ret))
-    }
-
     /// A member of a range object, or an ordinary progression adapter on its declaring facade.
     ///
     /// Returns `None` when this is neither, so the caller falls through to the ordinary
@@ -549,22 +445,17 @@ impl BodyLowering<'_, '_, '_> {
     ) -> Option<Result<Option<Value>, Unsupported>> {
         let owner = signature.owner;
         let name = signature.name;
-        // `0.0..2.0` as a VALUE. A floating-point `rangeTo` reaches this backend as an ordinary
-        // member call rather than as a range CONSTRUCTION, because there is no walk for common
-        // lowering to turn into a counted loop — so the object is built here, and the type the
-        // call RETURNS is what says which of the two widths it is.
+        // `"a".."c"` as a VALUE. A `rangeTo` declared on `Comparable<T>` reaches this backend as an
+        // ordinary member call rather than as a range CONSTRUCTION, because there is no walk for
+        // common lowering to turn into a counted loop.
         if name == "rangeTo"
             && matches!(signature.params, [_])
             && signature.ret.is_reference()
             && args.len() == 1
             && range_to_owner(signature.owner)
         {
-            if let Some((kind, element)) = floating_range(ret) {
-                return Some(self.floating_range_of(kind, element, receiver, args[0], ret));
-            }
-            // `"a".."c"`: the same shape one level up, with the bounds kept as OBJECTS. Kotlin
-            // declares this `rangeTo` on `Comparable<T>`, so the receiver is whatever the program
-            // is ordering and the type it RETURNS is what says the element is a reference.
+            // The bounds are kept as OBJECTS: the receiver is whatever the program is ordering
+            // and the type the call RETURNS is what says the element is a reference.
             if let Some(element) = comparable_range_element(ret) {
                 return Some(self.comparable_range_of(element, receiver, args[0], ret));
             }
@@ -572,11 +463,6 @@ impl BodyLowering<'_, '_, '_> {
         // A member of one. The RECEIVER is what says so, never the owner: `contains` is declared
         // on the facade as well as on the interface, and `start` on the interface a user class may
         // implement.
-        if floating_range(self.checked_type(receiver)?).is_some() {
-            let (_, element) = floating_range(self.checked_type(receiver)?)?;
-            let (symbol, answer) = floating_range_symbol(signature)?;
-            return Some(self.floating_range_call(symbol, answer, element, receiver, args, ret));
-        }
         // A member of a COMPARABLE range, keyed on the receiver for the same reason. The range
         // carries its own order, so any element the construction accepted can be asked about.
         if comparable_range_element(self.checked_type(receiver)?).is_some() {
@@ -669,10 +555,6 @@ impl BodyLowering<'_, '_, '_> {
         ret: Ty,
     ) -> Option<Result<Option<Value>, Unsupported>> {
         let receiver_ty = self.checked_type(receiver)?;
-        if let Some((_, element)) = floating_range(receiver_ty) {
-            let (symbol, answer) = floating_range_property_symbol(name)?;
-            return Some(self.floating_range_call(symbol, answer, element, receiver, &[], ret));
-        }
         if comparable_range_element(receiver_ty).is_some() {
             let (symbol, answer) = comparable_range_property_symbol(name)?;
             return Some(self.comparable_range_call(symbol, answer, receiver, &[], ret));
@@ -866,24 +748,6 @@ impl BodyLowering<'_, '_, '_> {
                 }
                 self.comparable_range_call_values(symbol, answer, object, &arguments, ret)
             }
-            RuntimeRangeMember::Floating {
-                symbol,
-                answer,
-                element,
-                ..
-            } => {
-                let mut arguments = Vec::with_capacity(operands.len());
-                for &(value, physical) in operands {
-                    let Some(value) = self.convert(value, physical, element)? else {
-                        return Ok(None);
-                    };
-                    let Some(value) = self.convert(value, Some(element), Ty::Double)? else {
-                        return Ok(None);
-                    };
-                    arguments.push(value);
-                }
-                self.floating_range_call_values(symbol, answer, element, object, &arguments, ret)
-            }
             RuntimeRangeMember::Integral {
                 symbol,
                 carried,
@@ -911,89 +775,20 @@ impl BodyLowering<'_, '_, '_> {
         }
     }
 
-    /// `a..b` on a floating-point receiver: the range object, built at the width the result names.
-    fn floating_range_of(
-        &mut self,
-        kind: &str,
-        element: Ty,
-        start: u32,
-        end: u32,
-        ret: Ty,
-    ) -> Result<Option<Value>, Unsupported> {
-        let Some(first) = self.coerce(start, element)? else {
-            return Ok(None);
+    /// Whether the value `receiver` is one of the runtime's integral range objects: a concrete
+    /// integral range or progression, or one held under `ClosedRange<T>` with an integral `T` in
+    /// a file that puts no class of its own behind that interface (see [`closed_range_element`]).
+    /// Every other range is a library or program class, answered by its own declarations.
+    pub(super) fn is_runtime_range(&self, receiver: u32) -> bool {
+        let Some(receiver_ty) = self.checked_type(receiver).map(Ty::non_null) else {
+            return false;
         };
-        let Some(last) = self.coerce(end, element)? else {
-            return Ok(None);
+        let Some(internal) = receiver_ty.obj_internal() else {
+            return false;
         };
-        if self.terminated {
-            return Ok(None);
-        }
-        self.runtime_call(
-            &format!("kt_{kind}_range"),
-            &[element, element],
-            ret,
-            &[first, last],
-        )
-    }
-
-    /// One member of a floating-point range. Every operand crosses at `Double`, which is exact for
-    /// a `Float` and is the width the bounds are stored at.
-    fn floating_range_call(
-        &mut self,
-        symbol: &str,
-        answer: Ty,
-        element: Ty,
-        receiver: u32,
-        args: &[u32],
-        ret: Ty,
-    ) -> Result<Option<Value>, Unsupported> {
-        let object = self.reference(receiver)?;
-        let mut operands = Vec::with_capacity(args.len());
-        for argument in args {
-            let Some(value) = self.coerce(*argument, Ty::Double)? else {
-                return Ok(None);
-            };
-            operands.push(value);
-        }
-        self.floating_range_call_values(symbol, answer, element, object, &operands, ret)
-    }
-
-    /// [`Self::floating_range_call`] on operands already evaluated, each at `Double`.
-    fn floating_range_call_values(
-        &mut self,
-        symbol: &str,
-        answer: Ty,
-        element: Ty,
-        object: Value,
-        arguments: &[Value],
-        ret: Ty,
-    ) -> Result<Option<Value>, Unsupported> {
-        let mut params = vec![any()];
-        let mut operands = vec![object];
-        for value in arguments {
-            params.push(Ty::Double);
-            operands.push(*value);
-        }
-        if self.terminated {
-            return Ok(None);
-        }
-        let Some(produced) = self.runtime_call(symbol, &params, answer, &operands)? else {
-            return Ok(None);
-        };
-        // A bound is answered at `Double` whatever the range's width, and the ELEMENT is what the
-        // site expects. Going through it rather than straight to `ret` is what makes a `Float`
-        // range's `start` right: `ClosedRange`'s own declaration types it as the erased `T`, so the
-        // value is BOXED there, and a `Float` left in a `Double` box reads back as another number.
-        let answered = if answer == Ty::Double {
-            element
-        } else {
-            answer
-        };
-        let Some(narrowed) = self.convert(produced, Some(answer), answered)? else {
-            return Ok(None);
-        };
-        self.convert(narrowed, Some(answered), ret)
+        range_element(internal).is_some()
+            || (closed_range_element(receiver_ty).is_some()
+                && !self.file.implements_dependency(internal))
     }
 
     /// `x in range` reached through the ranges facade, where `x` is not the range's element type.
@@ -1008,16 +803,7 @@ impl BodyLowering<'_, '_, '_> {
         let Some(receiver_ty) = self.checked_type(receiver).map(Ty::non_null) else {
             return Err("`contains` on a receiver with no known type".into());
         };
-        let Some(internal) = receiver_ty.obj_internal() else {
-            return Err(declined!("`contains` on a `{receiver_ty:?}`"));
-        };
-        // A range held under its stdlib interface is the runtime's too, as long as this file
-        // puts no class of its own behind that interface; see [`closed_range_element`].
-        let floating_element = floating_range(receiver_ty).map(|(_, element)| element);
-        let held_under_interface = (closed_range_element(receiver_ty).is_some()
-            || floating_element.is_some())
-            && !self.file.implements_dependency(internal);
-        if range_element(internal).is_none() && !held_under_interface {
+        if !self.is_runtime_range(receiver) {
             return Err(declined!("`contains` on a `{receiver_ty:?}`"));
         }
         let Some(argument_ty) = self.checked_type(argument) else {
@@ -1035,16 +821,6 @@ impl BodyLowering<'_, '_, '_> {
         // through the guard.
         if !argument_ty.is_jvm_scalar() {
             return Err(declined!("`contains` of a `{argument_ty:?}`"));
-        }
-        if let Some(element) = floating_element {
-            return self.floating_range_call(
-                "kt_floating_range_contains",
-                Ty::Boolean,
-                element,
-                receiver,
-                &[argument],
-                Ty::Boolean,
-            );
         }
         let object = self.reference(receiver)?;
         let Some(value) = self.coerce(argument, argument_ty)? else {
@@ -1255,9 +1031,7 @@ impl BodyLowering<'_, '_, '_> {
             integral_range_property_symbol(&property.name)?;
         } else {
             let ty = self.checked_type(receiver)?;
-            if floating_range(ty).is_some() {
-                floating_range_property_symbol(&property.name)?;
-            } else if comparable_range_element(ty).is_some() {
+            if comparable_range_element(ty).is_some() {
                 comparable_range_property_symbol(&property.name)?;
             } else if closed_range_element(ty).is_some() {
                 integral_range_property_symbol(&property.name)?;

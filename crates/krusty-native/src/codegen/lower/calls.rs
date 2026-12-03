@@ -500,11 +500,6 @@ impl BodyLowering<'_, '_, '_> {
                         return realized;
                     }
                 }
-                if let Some(realized) =
-                    self.floating_range_construction(signature, dispatch_receiver, args, *ret)
-                {
-                    return realized;
-                }
                 let symbols = self.file.dependency_symbols;
                 // A bodyless member, an abstract interface function, has no export; a call
                 // leaving its arguments out goes through the default entry its module published.

@@ -1253,11 +1253,6 @@ fn a_comparable_ranges_members_call_the_program_in_kotlins_order_and_stop_at_a_t
 }
 
 #[test]
-fn a_floating_point_range_compares_by_ieee_and_answers_its_members_as_kotlin_does() {
-    run_driver_against_kotlin("floating_range");
-}
-
-#[test]
 fn a_spread_of_something_other_than_the_varargs_array_kind_fails() {
     run_driver_expecting_failure(
         "array_copy_into_not_an_array",

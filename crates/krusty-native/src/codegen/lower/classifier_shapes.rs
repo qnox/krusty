@@ -80,10 +80,6 @@ pub(super) fn is_closed_range(internal: TypeName) -> bool {
     is_identity(internal, &["kotlin/ranges/ClosedRange"])
 }
 
-pub(super) fn is_closed_floating_range(internal: TypeName) -> bool {
-    is_identity(internal, &["kotlin/ranges/ClosedFloatingPointRange"])
-}
-
 pub(super) fn integral_range_element(internal: TypeName) -> Option<IntegralRangeElement> {
     Some(
         if is_identity(
@@ -163,12 +159,6 @@ pub(super) const RUNTIME_INTEGRAL_RANGES: [(Ty, &str); 5] = [
     (Ty::Char, "kt_type_char_range"),
     (Ty::UInt, "kt_type_uint_range"),
     (Ty::ULong, "kt_type_ulong_range"),
-];
-
-/// The descriptor and element representation of each floating-point range the runtime builds.
-pub(super) const RUNTIME_FLOATING_RANGES: [(Ty, &str); 2] = [
-    (Ty::Double, "kt_type_double_range"),
-    (Ty::Float, "kt_type_float_range"),
 ];
 
 pub(super) const RUNTIME_COMPARABLE_RANGE: &str = "kt_type_comparable_range";
