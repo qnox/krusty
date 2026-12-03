@@ -679,7 +679,7 @@ impl Options {
             .with_java_parameters(self.java_parameters)
             .with_lambda_modes(self.lambda_modes)
             .with_string_concat(self.string_concat)
-            .with_inline_scopes_numbers(self.inline_scopes_numbers)
+            .with_inline_scopes_numbers(self.jvm_inline_scopes_numbers_enabled())
             .with_param_assertions(!self.no_param_assertions)
             .with_call_assertions(!self.no_call_assertions)
             .with_receiver_assertions(!self.no_receiver_assertions)
@@ -688,6 +688,14 @@ impl Options {
             )
             .with_pre_release_metadata(self.language_settings.features.is_pre_release())
             .with_metadata_version(Some(metadata_version))
+    }
+
+    fn jvm_inline_scopes_numbers_enabled(&self) -> bool {
+        self.inline_scopes_numbers
+            || self
+                .language_settings
+                .features
+                .has("JvmInlineScopesNumbers")
     }
 
     /// Replace the source/API level after ordinary command-line parsing while preserving every
@@ -1021,10 +1029,14 @@ mod tests {
 
     #[test]
     fn inline_scopes_numbers_is_read_not_refused() {
-        let parsed = parse_args(&["-Xuse-inline-scopes-numbers", "x.kt"]);
-        assert!(parsed.inline_scopes_numbers);
-        assert_eq!(parsed.ignored, Vec::<String>::new());
-        assert!(!parse_args(&["x.kt"]).inline_scopes_numbers);
+        for release in KotlinVersion::supported() {
+            let reference = format!("-Xkotlin-reference-version={release}");
+            let parsed = parse_args(&[&reference, "-Xuse-inline-scopes-numbers", "x.kt"]);
+            assert!(parsed.errors.is_empty(), "{release}: {:?}", parsed.errors);
+            assert!(parsed.ignored.is_empty(), "{release}: {:?}", parsed.ignored);
+            assert!(parsed.jvm_inline_scopes_numbers_enabled(), "{release}");
+            assert!(!parse_args(&[&reference, "x.kt"]).jvm_inline_scopes_numbers_enabled());
+        }
     }
 
     /// Every assertion flag must reach `Options`, not fall through to `ignored`: a missing match arm
@@ -1509,12 +1521,12 @@ mod tests {
         let o = parse_args(&[
             "-include-runtime",
             "-api-version",
-            "2.0",
+            "2.2",
             "-Xsomething",
             "f.kt",
         ]);
         assert_eq!(o.sources, vec!["f.kt".to_string()]);
-        assert_eq!(o.language_settings.api_version, LanguageVersion::V2_0);
+        assert_eq!(o.language_settings.api_version, LanguageVersion::V2_2);
         assert_eq!(o.ignored, Vec::<String>::new());
         assert_eq!(
             o.errors,
@@ -1648,7 +1660,12 @@ mod tests {
         assert!(stamp.ignored.is_empty(), "{:?}", stamp.ignored);
 
         for experimental in [LanguageVersion::V2_5, LanguageVersion::V2_6] {
-            let parsed = parse_args(&["-language-version", &experimental.to_string(), "f.kt"]);
+            let parsed = parse_args(&[
+                "-Xkotlin-reference-version=2.4.21",
+                "-language-version",
+                &experimental.to_string(),
+                "f.kt",
+            ]);
             assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
             assert_eq!(parsed.language_settings.language_version, experimental);
             assert_eq!(parsed.language_settings.api_version, experimental);
@@ -1659,7 +1676,12 @@ mod tests {
         for bad in [
             "banana", "2", "2.4.0", "2.x", "-2.2", "+2.2", "0.0", "2.7", "999.1", "",
         ] {
-            let language = parse_args(&["-language-version", bad, "f.kt"]);
+            let language = parse_args(&[
+                "-Xkotlin-reference-version=2.4.21",
+                "-language-version",
+                bad,
+                "f.kt",
+            ]);
             assert_eq!(
                 language.errors,
                 [format!(
@@ -1811,7 +1833,8 @@ mod tests {
     #[test]
     fn version_status_warnings_match_kotlinc() {
         assert_eq!(
-            parse_args(&["-language-version", "2.0", "f.kt"]).warnings,
+            parse_args(&["-Xkotlin-reference-version=2.4.21", "-language-version", "2.0", "f.kt"])
+                .warnings,
             [CliWarning {
                 name: Some(krusty::diag::names::DEPRECATED_LANGUAGE_VERSION),
                 leveled: true,
@@ -1820,6 +1843,7 @@ mod tests {
         );
         assert_eq!(
             parse_args(&[
+                "-Xkotlin-reference-version=2.4.21",
                 "-language-version",
                 "2.5",
                 "-api-version",
@@ -1845,6 +1869,7 @@ mod tests {
     #[test]
     fn suppress_version_warnings_drops_only_version_status_warnings() {
         let suppressed = parse_args(&[
+            "-Xkotlin-reference-version=2.4.21",
             "-language-version",
             "2.0",
             "-api-version",
@@ -1870,6 +1895,7 @@ mod tests {
         );
 
         let redundant = parse_args(&[
+            "-Xkotlin-reference-version=2.4.21",
             "-language-version",
             "2.4",
             "-Xsuppress-version-warnings",
@@ -1900,8 +1926,14 @@ mod tests {
             let parsed = parse_args(&[&flag, "f.kt"]);
             assert_eq!(parsed.errors, Vec::<String>::new(), "{flag}");
         }
-        let progressive =
-            parse_args(&["-progressive", "-language-version", "2.3", "f.kt"]).warnings;
+        let progressive = parse_args(&[
+            "-Xkotlin-reference-version=2.4.21",
+            "-progressive",
+            "-language-version",
+            "2.3",
+            "f.kt",
+        ])
+        .warnings;
         assert_eq!(
             progressive,
             [CliWarning {
@@ -1919,8 +1951,12 @@ mod tests {
             progressive[0].level_name(),
             Some(krusty::diag::names::COMPILER_ARGUMENTS_WARNING)
         );
-        let pre_release =
-            parse_args(&["-XXLanguage:+CompanionBlocksAndExtensions", "f.kt"]).warnings;
+        let pre_release = parse_args(&[
+            "-Xkotlin-reference-version=2.4.21",
+            "-XXLanguage:+CompanionBlocksAndExtensions",
+            "f.kt",
+        ])
+        .warnings;
         assert_eq!(
             pre_release,
             [CliWarning {
