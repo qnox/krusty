@@ -613,6 +613,9 @@ fn collect_type_reified_parameters(
         | TyKind::Error
         | TyKind::Pending
         | TyKind::Var(..) => {}
+        TyKind::Captured(_, bounds) => {
+            collect_type_reified_parameters(bounds.upper, parameters, found)
+        }
     }
 }
 

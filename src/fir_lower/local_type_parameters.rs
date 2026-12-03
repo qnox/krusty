@@ -147,6 +147,7 @@ impl Closure<'_> {
             | TyKind::OutProjection(inner)
             | TyKind::RawProjection(inner) => self.see(inner),
             TyKind::Intersection(parts) => parts.iter().for_each(|&part| self.see(part)),
+            TyKind::Captured(_, bounds) => self.see(bounds.upper),
             TyKind::StarProjection(_)
             | TyKind::Unit
             | TyKind::Null

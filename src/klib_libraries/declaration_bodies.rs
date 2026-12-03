@@ -46,6 +46,9 @@ pub struct KlibDeclarationBodies {
     /// The module every reference to each of these signatures links to, whatever module it was
     /// bound to: set only under a link other than [`KlibSignatureLink::DeclaringModule`].
     signature_links: HashMap<KlibIrSignature, String>,
+    /// Whether `signature_links` leaves an inline declaration with the module that declares it, so
+    /// a reference bound to that declaration is not redirected to another provider's body.
+    inline_keeps_declaration: bool,
 }
 
 /// A public classifier search over one producer dependency closure.
@@ -470,6 +473,7 @@ impl KlibDeclarationBodies {
             input_order,
             library_order,
             signature_links: HashMap::default(),
+            inline_keeps_declaration: false,
             owners,
             dependencies: dependencies
                 .into_iter()
@@ -483,29 +487,53 @@ impl KlibDeclarationBodies {
         let (order, winner) = match link {
             KlibSignatureLink::DeclaringModule => {
                 self.signature_links = HashMap::default();
+                self.inline_keeps_declaration = false;
                 return self;
             }
             KlibSignatureLink::LastLibrary => (&self.library_order, signature_links::Winner::Last),
             KlibSignatureLink::FirstLibrary => (&self.input_order, signature_links::Winner::First),
+            KlibSignatureLink::FirstLibraryExceptInline => {
+                (&self.library_order, signature_links::Winner::First)
+            }
         };
+        let except_inline = link == KlibSignatureLink::FirstLibraryExceptInline;
+        self.inline_keeps_declaration = except_inline;
         self.signature_links = signature_links::signature_links(
             order,
             winner,
             self.owners
-                .keys()
-                .map(|(module, signature)| (module.as_str(), signature)),
+                .iter()
+                .filter(|&((_, signature), &library)| {
+                    !except_inline || !self.is_inline_function(library, signature)
+                })
+                .map(|((module, signature), _)| (module.as_str(), signature)),
         );
         self
+    }
+
+    /// Whether `library` serializes `signature` as an inline function.
+    fn is_inline_function(&self, library: usize, signature: &KlibIrSignature) -> bool {
+        self.libraries[library]
+            .function(signature)
+            .is_some_and(|(_, function)| {
+                function.base.flags & crate::metadata::function_flags::IS_INLINE != 0
+            })
     }
 
     /// The declaration a reference bound to `identity` links to: `identity` itself, or under a link
     /// other than [`KlibSignatureLink::DeclaringModule`] the same signature in the module that wins
     /// it.
     pub(crate) fn linked(&self, identity: KlibDependencyCallable) -> KlibDependencyCallable {
-        match self
-            .signature_links
-            .get(&ir_signature(&identity.declaration))
+        let signature = ir_signature(&identity.declaration);
+        if self.inline_keeps_declaration
+            && self
+                .modules
+                .get(&identity.module)
+                .is_some_and(|&library| self.is_inline_function(library, &signature))
         {
+            return identity;
+        }
+        match self.signature_links.get(&signature) {
             Some(module) => KlibDependencyCallable {
                 module: module.clone(),
                 declaration: identity.declaration,

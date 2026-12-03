@@ -49,6 +49,8 @@ pub(super) fn apply_file_features(file: &mut File, features: &LangFeatures) {
         };
     file.language.unit_conversions_on_arbitrary_expressions =
         features.has("UnitConversionsOnArbitraryExpressions");
+    file.language.legacy_captured_type_approximation =
+        !features.has("ImprovedCapturedTypeApproximationInInference");
     file.language.eager_lambda_analysis = features.has("EagerLambdaAnalysis");
     file.language.allow_eager_supertype_accessibility_checks =
         features.has("AllowEagerSupertypeAccessibilityChecks");
@@ -86,6 +88,13 @@ pub(super) fn apply_file_features(file: &mut File, features: &LangFeatures) {
     file.language.intrinsic_const_evaluation = features.has("IntrinsicConstEvaluation");
     file.language.return_value_checker = features.return_value_checker_mode();
     file.language.return_value_checker_is_stable = features.has("ReturnValueCheckerIsStable");
+    // kotlinc binds the generated structural `equals` under `StrictEquals` from the release that
+    // introduced strict equality for structural classes; 2.4 leaves it unbound.
+    file.language.structural_equality_bound = features.has("StrictEquals")
+        && features
+            .table()
+            .get("StrictEqualsForStructuralClasses")
+            .is_some();
     file.language
         .forbid_upper_bounds_violation_on_type_operator_and_parameter_bounds =
         features.has("ForbidUpperBoundsViolationOnTypeOperatorAndParameterBounds");
@@ -149,6 +158,22 @@ mod tests {
     use super::*;
     use crate::kotlin_version::KotlinVersion;
     use crate::language_version::LanguageVersion;
+
+    #[test]
+    fn the_legacy_captured_type_approximation_is_the_improved_features_absence() {
+        let mut features = LangFeatures::for_release(
+            KotlinVersion::V2_4_21,
+            LanguageVersion::V2_4,
+            LanguageVersion::V2_4,
+        );
+        let mut file = File::default();
+        apply_file_features(&mut file, &features);
+        assert!(!file.language.legacy_captured_type_approximation);
+
+        features.apply_directive("-ImprovedCapturedTypeApproximationInInference");
+        apply_file_features(&mut file, &features);
+        assert!(file.language.legacy_captured_type_approximation);
+    }
 
     #[test]
     fn deprecation_policies_come_from_each_compilations_release() {

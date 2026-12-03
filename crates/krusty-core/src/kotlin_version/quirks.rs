@@ -179,6 +179,16 @@ quirks! {
         kind: PlatformBehavior,
         platforms: [WasmJs, WasmWasi],
     }
+    /// Kotlin/Wasm leaves the text of a `Float` or `Double` constant in a body's string template,
+    /// `String.plus` or `toString()` to its run-time `toString`, which prints `1e-5` as `0.00001`
+    /// where the JVM's folded text is `1.0E-5`. A `const val` initializer is folded on every
+    /// platform.
+    WasmFloatingPointTextIsNotConstantFolded {
+        since: None,
+        fixed_in: None,
+        kind: PlatformBehavior,
+        platforms: [WasmJs, WasmWasi],
+    }
     /// The JVM optimizer's constant-condition elimination leaves a `goto` that carries a known
     /// `int` to an `if<cond>` jumping there, instead of sending it straight to the branch that
     /// constant takes: a materialized Boolean is tested again (`iconst_1; goto L; …; L: ifne`).
@@ -461,9 +471,23 @@ quirks! {
     /// the signature there. A library calling its dependency's `shared.answer()` reaches an
     /// unrelated library's `shared.answer()` instead, as does a call of a friend's internal
     /// function when another library declares an equal internal one. No KT issue tracks it yet.
-    /// A link quirk, which only a Native program's link tests.
+    /// A link quirk, which only a Native program's link tests. Kotlin 2.5 replaces it with
+    /// [`Quirk::NativeLinkBindsANonInlineSignatureToTheFirstLibraryDeclaringIt`].
     LinkBindsASignatureToTheLastLibraryDeclaringIt {
         since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Defect,
+        platforms: [Native],
+    }
+    /// From Kotlin 2.5 a Kotlin/Native program keeps one declaration of each non-inline signature
+    /// that several of its libraries serialize, the one of the first library in its library order
+    /// (each `-library` in order, after those of its dependencies not already listed), and links
+    /// every reference to the signature there. A call of an inline function still reaches the
+    /// declaration it was bound to. A library calling its dependency's `shared.answer()` reaches an
+    /// unrelated library's `shared.answer()` listed before it. A link quirk, which only a Native
+    /// program's link tests.
+    NativeLinkBindsANonInlineSignatureToTheFirstLibraryDeclaringIt {
+        since: Some(KotlinVersion::V2_5_0),
         fixed_in: None,
         kind: Defect,
         platforms: [Native],
