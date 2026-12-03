@@ -18,8 +18,12 @@ pub(super) struct InterfaceMemberCall<'a> {
 
 /// How the runtime realizes an interface member on an instance of a class it makes.
 enum RuntimeCall {
-    /// A runtime function taking the receiver and every operand as a reference.
-    Function { symbol: &'static str, result: Ty },
+    /// A runtime function with the receiver and each operand in its own physical frame.
+    Function {
+        symbol: &'static str,
+        parameters: Vec<Ty>,
+        result: Ty,
+    },
     /// A runtime function of a range, taking the range's own element carrier.
     Range(super::ranges::RuntimeRangeMember),
 }
@@ -468,27 +472,24 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             self.continue_in(made);
             self.builder.seal_block(made);
             let produced = match &implementation.call {
-                RuntimeCall::Function { symbol, result } => {
-                    // A runtime member takes its receiver and every operand as a reference.
-                    let mut references = vec![object];
-                    for &(value, source) in operands {
-                        let Some(reference) = self.convert(value, source, any())? else {
-                            return Ok(None);
-                        };
-                        references.push(reference);
+                RuntimeCall::Function {
+                    symbol,
+                    parameters,
+                    result,
+                } => {
+                    if parameters.len() != operands.len() + 1 {
+                        return Err("a runtime member with an invalid operand count".into());
                     }
-                    let produced = self.runtime_call(
-                        symbol,
-                        &vec![any(); references.len()],
-                        *result,
-                        &references,
-                    )?;
-                    match produced {
-                        Some(value) if !self.terminated => {
-                            self.convert(value, Some(*result), answer)?
-                        }
-                        _ => None,
-                    }
+                    self.runtime_entry_call(
+                        RuntimeEntry {
+                            symbol,
+                            carried: parameters,
+                            answer: *result,
+                        },
+                        object,
+                        operands,
+                        answer,
+                    )?
                 }
                 RuntimeCall::Range(member) => {
                     self.runtime_range_call(member, object, operands, answer)?
@@ -517,12 +518,36 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         receiver: Option<Ty>,
         property: Option<&str>,
     ) -> Result<Vec<RuntimeImplementation>, Unsupported> {
+        // The text index entry also accepts objects with an installed walk thunk. Other objects
+        // still reach the linked declaration, including types whose thunk is unavailable here.
+        let indexed_text = super::super::super::intrinsics::scalar_member(
+            signature.owner,
+            signature.name,
+            signature.params,
+        )
+        .filter(|(symbol, _, result)| {
+            *symbol == "kt_string_get"
+                && *result == signature.ret
+                && signature.receiver.is_none()
+                && signature.context_count == 0
+        });
+        if let Some((symbol, parameters, result)) = indexed_text {
+            return Ok(vec![RuntimeImplementation {
+                receiver: RuntimeReceiver::Predicate("kt_has_text_index"),
+                call: RuntimeCall::Function {
+                    symbol,
+                    parameters,
+                    result,
+                },
+            }]);
+        }
         let mut implementations = Vec::new();
         if super::super::super::intrinsics::is_comparable_compare_to(signature) {
             implementations.push(RuntimeImplementation {
                 receiver: RuntimeReceiver::Predicate("kt_has_builtin_order"),
                 call: RuntimeCall::Function {
                     symbol: "kt_compare_any",
+                    parameters: vec![any(), any()],
                     result: Ty::Int,
                 },
             });
@@ -534,7 +559,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             if !self.file.is_subclassifier(class, interface) {
                 continue;
             }
-            let function =
+            let (symbol, parameters, result) =
                 super::super::super::intrinsics::runtime_implementation(class, signature)
                     .ok_or_else(|| {
                         declined!(
@@ -547,8 +572,9 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             implementations.push(RuntimeImplementation {
                 receiver: RuntimeReceiver::Descriptor(descriptor),
                 call: RuntimeCall::Function {
-                    symbol: function,
-                    result: any(),
+                    symbol,
+                    parameters,
+                    result,
                 },
             });
         }
@@ -753,7 +779,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                             &runtime_operands,
                             call.ret,
                         ),
-                        None => body.collection_runtime_call(
+                        None => body.runtime_entry_call(
                             runtime,
                             object,
                             &runtime_operands,
@@ -786,9 +812,9 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         )
     }
 
-    /// Call the runtime function that realizes a collection member, converting each operand to the
+    /// Call the runtime function that realizes a member, converting each operand to the
     /// carrier that function takes and the result to the type the call site asked for.
-    fn collection_runtime_call(
+    fn runtime_entry_call(
         &mut self,
         runtime: RuntimeEntry<'_>,
         object: Value,
@@ -844,7 +870,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
 
         self.continue_in(by_runtime);
         self.builder.seal_block(by_runtime);
-        let produced = self.collection_runtime_call(runtime, object, operands, ret)?;
+        let produced = self.runtime_entry_call(runtime, object, operands, ret)?;
         self.jump_to_merge(merge, carried, produced);
 
         self.continue_in(by_interface);

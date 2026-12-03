@@ -394,6 +394,16 @@ kt_int kt_string_length(KRef self) {
     return units;
 }
 
+/* A string or builder has built-in text storage. An emitted class may install a thunk. */
+kt_boolean kt_has_text_index(KRef object) {
+    if (object == NULL) {
+        return false;
+    }
+    const KType *type = object->header.type;
+    return type == &kt_type_string || type == &kt_type_string_builder
+           || type->walk_char_at != NULL;
+}
+
 /* `s[index]` — the UTF-16 code unit at `index`.
 
    The text is stored as UTF-8, and Kotlin indexes by UTF-16 unit, so this walks the bytes the same
