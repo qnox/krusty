@@ -433,6 +433,7 @@ impl LangFeatures {
     /// The reference profile this compilation reproduces.
     pub fn reference(&self) -> ReferenceProfile {
         self.reference
+            .with_native_companion_blocks(self.has("CompanionBlocks"))
     }
 
     /// These features fixing `fixes` of the reference release's quirks.
@@ -531,10 +532,12 @@ impl LangFeatures {
     /// by kotlinc's rules in the command line's `language_settings`, never here.
     pub fn apply_directive(&mut self, payload: &str) {
         for tok in payload.split([' ', ',', '\t']).filter(|s| !s.is_empty()) {
-            if let Some(name) = tok.strip_prefix('+') {
-                self.enable(name);
-            } else if let Some(name) = tok.strip_prefix('-') {
-                self.disable(name);
+            let (sign, name) = match tok.as_bytes().first() {
+                Some(b'+' | b'-') => tok.split_at(1),
+                _ => continue,
+            };
+            for name in self.table().spellings_in_release(name) {
+                self.set(name, sign == "+");
             }
         }
     }
@@ -717,6 +720,42 @@ impl LangFeatures {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_hierarchy_initialization_follows_companion_block_settings() {
+        use crate::kotlin_version::Quirk::{
+            NativeClassInitializesAfterArguments, NativeClassInitializesAlone,
+        };
+
+        let mut current = LangFeatures::for_release_default(KotlinVersion::V2_5_0);
+        current.apply_directive("+CompanionExtensions");
+        assert!(current.reference().has(NativeClassInitializesAlone));
+        assert!(!current
+            .reference()
+            .has(NativeClassInitializesAfterArguments));
+
+        current.apply_directive("+CompanionBlocksAndExtensions");
+        assert!(!current.reference().has(NativeClassInitializesAlone));
+        assert!(current
+            .reference()
+            .has(NativeClassInitializesAfterArguments));
+
+        current.apply_directive("-CompanionBlocks");
+        let fixes = QuirkFixes::from_test_directives(
+            "// JVM_PLATFORM_BEHAVIOR: NativeClassInitializesAlone",
+        )
+        .unwrap();
+        assert!(current.reference().has(NativeClassInitializesAlone));
+        assert!(!current
+            .with_fixes(fixes)
+            .reference()
+            .has(NativeClassInitializesAlone));
+
+        let mut older = LangFeatures::for_release_default(KotlinVersion::V2_4_21);
+        older.apply_directive("+CompanionBlocks");
+        assert!(older.reference().has(NativeClassInitializesAlone));
+        assert!(!older.reference().has(NativeClassInitializesAfterArguments));
+    }
 
     #[test]
     fn a_release_default_uses_that_releases_latest_stable_language_level() {

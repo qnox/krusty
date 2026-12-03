@@ -433,8 +433,8 @@ quirks! {
         kind: PlatformBehavior,
         platforms: [Native],
     }
-    /// Kotlin/Native initializes the class with its supertypes in the JVM order, but on entry
-    /// to the class's constructor, after evaluation of the constructor's arguments.
+    /// With companion blocks enabled, Kotlin/Native initializes the class with its supertypes
+    /// in the JVM order, but on constructor entry, after its arguments have been evaluated.
     NativeClassInitializesAfterArguments {
         since: Some(KotlinVersion::V2_5_0),
         fixed_in: None,

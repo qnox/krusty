@@ -359,6 +359,21 @@ impl ReferenceProfile {
         self.has(quirk) && quirk.platforms().contains(&platform)
     }
 
+    /// Native uses the hierarchy initialization order when companion blocks are enabled.
+    /// With them disabled, it still uses the per-class order even in releases that offer both.
+    pub(crate) fn with_native_companion_blocks(self, enabled: bool) -> Self {
+        use Quirk::{NativeClassInitializesAfterArguments, NativeClassInitializesAlone};
+
+        if enabled || !Quirks::of_release(self.release).has(NativeClassInitializesAfterArguments) {
+            return self;
+        }
+        self.with_quirk(NativeClassInitializesAfterArguments, false)
+            .with_quirk(
+                NativeClassInitializesAlone,
+                !self.fixes.fixes(NativeClassInitializesAlone),
+            )
+    }
+
     /// This profile with `quirk` on or off, so a test of a rule can compare the quirk's behavior
     /// with the fixed one under an otherwise unchanged profile.
     pub const fn with_quirk(self, quirk: Quirk, present: bool) -> Self {
