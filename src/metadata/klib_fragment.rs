@@ -23,7 +23,7 @@
 
 use super::builder::{
     write_package_members, ContractTypeTable, FnMeta, MemberTables, PackageMember, PackageMembers,
-    PropMeta, TypeAliasMeta,
+    PackageMetadataFormat, PropMeta, TypeAliasMeta,
 };
 use super::class_builder::{class_message, ClassDeclaration, KlibCarrier};
 use super::protobuf::Pb;
@@ -101,7 +101,10 @@ pub(crate) fn package_fragment_with_classifier_applications(
             contract_types: &mut contract_types,
         },
         // A KLIB records no JVM parameter-assertion requirement.
-        (false, annotations_in_metadata, reference),
+        (
+            false,
+            PackageMetadataFormat::new(annotations_in_metadata, reference),
+        ),
         &mut |st, member, record| match member {
             PackageMember::Function(_) => {
                 let file_name = st.local(&file.file_name);

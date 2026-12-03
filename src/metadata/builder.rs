@@ -1315,6 +1315,23 @@ pub(crate) struct MemberTables<'a> {
     pub(crate) contract_types: &'a mut ContractTypeTable,
 }
 
+/// The Kotlin declaration schema selected for a package's metadata.
+#[derive(Clone, Copy)]
+pub struct PackageMetadataFormat {
+    annotations_in_metadata: bool,
+    legacy_companion_extension: bool,
+}
+
+impl PackageMetadataFormat {
+    pub fn new(annotations_in_metadata: bool, reference: ReferenceProfile) -> Self {
+        Self {
+            annotations_in_metadata,
+            legacy_companion_extension: reference
+                .has(Quirk::CompanionExtensionMetadataUsesStaticFlag),
+        }
+    }
+}
+
 /// Write `members` into `package` (`function` = 3, `property` = 4, `type_alias` = 5).
 ///
 /// STRINGS INTERN IN SOURCE DECLARATION ORDER across kinds (a `const val` before a `fun` interns
@@ -1326,11 +1343,14 @@ pub(crate) fn write_package_members(
     st: &mut StringTable<'_>,
     members: PackageMembers<'_>,
     tables: &mut MemberTables<'_>,
-    (param_assertions, annotations_in_metadata, reference): (bool, bool, ReferenceProfile),
+    (param_assertions, format): (bool, PackageMetadataFormat),
     extensions: &mut dyn FnMut(&mut StringTable<'_>, PackageMember, &mut Pb),
     finish: &mut dyn FnMut(&mut StringTable<'_>, PackageMember, &mut Pb),
 ) {
-    let legacy_companion_extension = reference.has(Quirk::CompanionExtensionMetadataUsesStaticFlag);
+    let PackageMetadataFormat {
+        annotations_in_metadata,
+        legacy_companion_extension,
+    } = format;
     let mut build_order: Vec<(usize, PackageMember)> = members
         .functions
         .iter()
@@ -1417,7 +1437,7 @@ pub fn build_package(
         (module_name, locals),
         param_assertions,
         MetadataTypeLookups::default(),
-        (true, ReferenceProfile::default()),
+        PackageMetadataFormat::new(true, ReferenceProfile::default()),
     )
 }
 
@@ -1428,10 +1448,7 @@ pub fn build_package_with_intersection_approximation(
     (module_name, locals): (Option<&str>, &[LocalPropertyMeta]),
     param_assertions: bool,
     lookups: MetadataTypeLookups<'_>,
-    // kotlinc's `LanguageFeature.AnnotationsInMetadata` (since 2.4): `false` keeps every
-    // `HAS_ANNOTATIONS` flag bit but writes no annotation records. Selected from the finalized
-    // source-language feature set.
-    (annotations_in_metadata, reference): (bool, ReferenceProfile),
+    format: PackageMetadataFormat,
 ) -> (Vec<u8>, Vec<String>) {
     let mut st = StringTable::with_local_classifiers(
         &lookups.local_classifiers,
@@ -1455,7 +1472,7 @@ pub fn build_package_with_intersection_approximation(
             requirements: &mut requirements,
             contract_types: &mut contract_types,
         },
-        (param_assertions, annotations_in_metadata, reference),
+        (param_assertions, format),
         &mut |_, _, _| {},
         &mut |_, _, _| {},
     );
