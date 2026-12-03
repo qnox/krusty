@@ -760,14 +760,20 @@ impl Emitter<'_> {
             return;
         }
         // The lambda body's block, and a coercion of it to the lambda's return type, carry the
-        // lambda's `}`; the return is its trailing expression's. An inlined call is that
-        // expression itself, not a body to look into.
+        // lambda's `}`; the return is its trailing expression's. A nested inline call keeps its
+        // own expression boundary, and a spliced lambda has already restored its caller's line.
         let mut returned = value;
         loop {
             returned = match *self.ir.expr(returned) {
                 IrExpr::Block {
-                    value: Some(inner), ..
-                } if !crate::line_numbers::realizes_inlined_call(self.ir, returned) => inner,
+                    ref stmts,
+                    value: Some(inner),
+                } if !crate::line_numbers::realizes_inlined_call(self.ir, returned) => {
+                    if self.opens_spliced_lambda_frame(stmts) {
+                        return;
+                    }
+                    inner
+                }
                 IrExpr::TypeOp {
                     op: krusty::ir::IrTypeOp::ImplicitCoercion,
                     arg,
