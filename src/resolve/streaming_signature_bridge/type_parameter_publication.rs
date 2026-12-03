@@ -281,7 +281,8 @@ pub(super) fn bounds(
                         .copied()
                         .zip(&local)
                         .map(|(stable, &local)| {
-                            if crate::types::ty_mentions_formal_outside(stable, &generic.formals) {
+                            if crate::types::ty_mentions_undeclared_param(stable, &generic.formals)
+                            {
                                 stable
                             } else {
                                 local
