@@ -57,23 +57,37 @@ pub(super) enum ThrowableOperands {
 }
 
 impl ThrowableOperands {
-    /// The operands of `declaration`, when it is an authenticated runtime exception constructor.
+    /// The operands of `declaration`, when it is a constructor of a runtime exception class.
     pub(super) fn of(declaration: &krusty::backend::BackendCallableFact) -> Option<Self> {
-        if !matches!(
-            declaration.compiler_operation(),
-            Some(CompilerIntrinsic::ThrowableConstructor { .. })
-        ) {
+        Self::of_constructor(declaration).map(|(_, operands)| operands)
+    }
+
+    /// The runtime exception class `declaration` constructs and the operands it takes. The
+    /// declaration is recognized by its exact signature: a constructor declared by one of the
+    /// classes the runtime lays out itself, with one of the four parameter lists the stdlib
+    /// declares for it.
+    pub(super) fn of_constructor(
+        declaration: &krusty::backend::BackendCallableFact,
+    ) -> Option<(RuntimeExceptionKind, Self)> {
+        if declaration.kind != krusty::libraries::ExternalCallableKind::Constructor {
             return None;
         }
+        let Some(krusty::types::SemanticCallableOwner::Classifier(owner)) =
+            declaration.declaration_owner
+        else {
+            return None;
+        };
+        let kind = RuntimeExceptionKind::of(owner)?;
         let message = Ty::nullable(Ty::String);
         let cause = Ty::nullable(Ty::obj("kotlin/Throwable"));
-        Some(match declaration.params.as_slice() {
+        let operands = match declaration.params.as_slice() {
             [] => Self::Nothing,
             [only] if *only == message => Self::Message,
             [only] if *only == cause => Self::Cause,
             [first, second] if *first == message && *second == cause => Self::MessageAndCause,
             _ => return None,
-        })
+        };
+        Some((kind, operands))
     }
 }
 
@@ -354,10 +368,7 @@ impl Body<'_> {
         }
         let Some((declaration, kind)) = external
             .and_then(|target| self.callables.callable(target))
-            .and_then(|fact| match fact.compiler_operation() {
-                Some(CompilerIntrinsic::ThrowableConstructor { kind }) => Some((fact, kind)),
-                _ => None,
-            })
+            .and_then(|fact| ThrowableOperands::of_constructor(fact).map(|(kind, _)| (fact, kind)))
         else {
             if let Some(constructed) = external
                 .and_then(|target| self.root_any_construction(target, internal, args, params))

@@ -83,12 +83,21 @@ fn exception_constructor_frames_preserve_the_selected_owner_and_field_ordinals()
     }
 }
 
-/// A constructor the provider did not authenticate supplies no operands, whatever its parameters.
+/// A declaration that is not a runtime exception class's constructor supplies no operands, whatever
+/// its parameters.
 #[test]
-fn an_unauthenticated_constructor_supplies_no_throwable_operands() {
-    let mut fact = declaration();
-    fact.member_realization = MemberRealization::Dispatch;
-    assert_eq!(ThrowableOperands::of(&fact), None);
+fn an_unrecognized_declaration_supplies_no_throwable_operands() {
+    let mut other_owner = declaration();
+    other_owner.declaration_owner = Some(SemanticCallableOwner::Classifier(
+        krusty::types::type_name("app/Failure"),
+    ));
+    assert_eq!(ThrowableOperands::of(&other_owner), None);
+    let mut method = declaration();
+    method.kind = ExternalCallableKind::Member;
+    assert_eq!(ThrowableOperands::of(&method), None);
+    let mut ownerless = declaration();
+    ownerless.declaration_owner = None;
+    assert_eq!(ThrowableOperands::of(&ownerless), None);
     let mut reordered = declaration();
     reordered.params = vec![
         Ty::nullable(Ty::obj("kotlin/Throwable")),
