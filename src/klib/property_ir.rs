@@ -157,7 +157,7 @@ pub(super) fn default_property(
             vec![PreparedParameter {
                 name: "<set-?>".to_owned(),
                 ty,
-                default_null: false,
+                default: None,
                 vararg_element: None,
             }],
             Ty::Unit,
