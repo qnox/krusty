@@ -1555,7 +1555,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             // does instead of rejecting an otherwise ordinary inline expansion.
             IrExpr::InlineFrameMarker => {}
             IrExpr::When { branches, .. } => {
-                self.when(&branches, None)?;
+                self.when(id, &branches, None)?;
             }
             IrExpr::While {
                 cond,
@@ -1768,6 +1768,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
     /// values are discarded. An arm that leaves (a `return`, a `break`) simply contributes no edge.
     fn when(
         &mut self,
+        id: u32,
         branches: &[(Option<u32>, u32)],
         result: Option<Ty>,
     ) -> Result<Option<Value>, Unsupported> {
@@ -1808,29 +1809,15 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             }
         }
         if !has_else && !self.terminated {
-            match result {
-                // An exhaustive `when` over an enum or a sealed hierarchy has no `else`: the
-                // frontend proved one is unreachable. The proof is not repeated here — this
-                // generator does not know the hierarchy — so the fall-through is the runtime's
-                // loud failure, which is what Kotlin puts there too (`NoWhenBranchMatched`). It
-                // costs a few unreachable instructions and never a wrong answer.
-                Some(ty) => {
-                    self.runtime_call("kt_no_when_branch_matched", &[], Ty::Unit, &[])?;
-                    let clif = self.carrier(ty).clif().expect("non-void carrier");
-                    let unreachable = match clif {
-                        types::F32 => self.builder.ins().f32const(0.0),
-                        types::F64 => self.builder.ins().f64const(0.0),
-                        integer => self.builder.ins().iconst(integer, 0),
-                    };
-                    self.builder
-                        .ins()
-                        .jump(merge, &[BlockArg::Value(unreachable)]);
-                }
-                None => {
-                    self.builder.ins().jump(merge, &[]);
-                }
+            if result.is_some() || self.file.ir.whens.exhaustive.contains_key(&id) {
+                // A sealed subclass or enum entry may be added after this body was compiled.
+                self.runtime_call("kt_no_when_branch_matched", &[], Ty::Unit, &[])?;
+                self.builder.ins().trap(TrapCode::unwrap_user(1));
+                self.terminate();
+            } else {
+                self.builder.ins().jump(merge, &[]);
+                reaches_merge = true;
             }
-            reaches_merge = true;
         }
 
         if !reaches_merge {
@@ -1971,7 +1958,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             }
             IrExpr::When { branches, .. } => {
                 let result = self.checked_type(id);
-                self.when(&branches, result)
+                self.when(id, &branches, result)
             }
             IrExpr::Call {
                 callee,

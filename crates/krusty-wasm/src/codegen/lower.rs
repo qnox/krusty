@@ -2337,10 +2337,12 @@ impl<'a> Body<'a> {
                 }
             }
         }
-        if !exhaustive && carried.is_some() {
-            // A `when` used as a value covers every case; the frontend proved the last condition
-            // holds whenever the earlier ones do not.
-            self.code.unreachable();
+        if !exhaustive {
+            if self.ir.whens.exhaustive.contains_key(&id) {
+                self.throw_no_when_branch_matched()?;
+            } else if carried.is_some() {
+                self.code.unreachable();
+            }
         }
         for _ in 0..open {
             self.close();

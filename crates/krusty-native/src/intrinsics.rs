@@ -248,6 +248,10 @@ pub(super) fn throwable_descriptor(owner: krusty::types::TypeName) -> Option<&'s
         ),
         ("kotlin/ArithmeticException", "kt_type_arithmetic_exception"),
         (
+            "kotlin/NoWhenBranchMatchedException",
+            "kt_type_no_when_branch_matched_exception",
+        ),
+        (
             "kotlin/UnsupportedOperationException",
             "kt_type_unsupported_operation_exception",
         ),

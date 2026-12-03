@@ -524,6 +524,24 @@ impl Body<'_> {
             })
     }
 
+    /// An exhaustive `when` may run against a library with a new enum entry or sealed subclass.
+    pub(super) fn throw_no_when_branch_matched(&mut self) -> Result<(), Unsupported> {
+        let identity = RuntimeExceptionKind::NoWhenBranchMatched.classifier();
+        if self.classifiers.classifier(identity).is_none() {
+            self.code.unreachable();
+            return Ok(());
+        }
+        let structure = self.exception_structure(identity)?;
+        self.runtime.exceptions.construct_class(
+            &mut self.code,
+            structure,
+            None,
+            self.runtime.string,
+        )?;
+        self.code.throw(self.runtime.exceptions.tag);
+        Ok(())
+    }
+
     pub(super) fn throw_value(&mut self, operand: u32) -> Result<(), Unsupported> {
         self.value(operand, Ty::obj("kotlin/Throwable"))?;
         self.code
