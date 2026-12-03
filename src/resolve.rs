@@ -38366,47 +38366,6 @@ impl<'a> Checker<'a> {
         })
     }
 
-    /// Whether a selected generic producer still needs an enclosing expectation to complete a
-    /// type variable carried by a lambda input/receiver.
-    ///
-    /// For `build { set(Target()) }: Buildee<P>`, the lambda establishes only the lower constraint
-    /// `Target <: P`. If the call is itself the invariant argument of `Box<T : Any>(Buildee<T>)`,
-    /// freezing the provisional `P = Target` before the enclosing constructor runs loses the valid
-    /// completion `T = P = Any`. The selected signature and selected lambda slot are the semantic
-    /// evidence; declaration names and constructor spellings do not participate.
-    fn call_result_has_postponed_input_formal(&self, expression: ExprId) -> bool {
-        let Some(signature) = self.selected_generic_call_signature(expression) else {
-            return false;
-        };
-        let result_formals = signature
-            .formals
-            .iter()
-            .filter(|formal| ty_mentions_param(signature.ret, std::slice::from_ref(*formal)))
-            .collect::<Vec<_>>();
-        if result_formals.is_empty() {
-            return false;
-        }
-        let Expr::Call { args, .. } = self.file.expr(expression) else {
-            return false;
-        };
-        if !args
-            .iter()
-            .any(|argument| matches!(self.file.expr(*argument), Expr::Lambda { .. }))
-        {
-            return false;
-        }
-        signature.params.iter().any(|parameter| {
-            let TyKind::Fun(function) = parameter.non_null().kind() else {
-                return false;
-            };
-            function.params.iter().any(|input| {
-                result_formals
-                    .iter()
-                    .any(|formal| ty_mentions_param(*input, std::slice::from_ref(*formal)))
-            })
-        })
-    }
-
     /// The member family `receiver.name(...)` selects from: the receiver's member overloads, joined
     /// by the inner-classifier constructors a member level offers beside them.
     fn value_member_family(&self, receiver: Ty, name: &str) -> ProviderMemberFamily {

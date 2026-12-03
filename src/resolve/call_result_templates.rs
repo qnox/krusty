@@ -702,6 +702,54 @@ impl Checker<'_> {
             .then_some(signature)
     }
 
+    /// Whether a selected generic producer still needs an enclosing expectation to complete a
+    /// type variable carried by a lambda input/receiver.
+    ///
+    /// For `build { set(Target()) }: Buildee<P>`, the lambda establishes only the lower constraint
+    /// `Target <: P`. If the call is itself the invariant argument of `Box<T : Any>(Buildee<T>)`,
+    /// freezing the provisional `P = Target` before the enclosing constructor runs loses the valid
+    /// completion `T = P = Any`. The selected signature and selected lambda slot are the semantic
+    /// evidence; declaration names and constructor spellings do not participate.
+    pub(super) fn call_result_has_postponed_input_formal(&self, expression: ExprId) -> bool {
+        let Some(signature) = self.selected_generic_call_signature(expression) else {
+            return false;
+        };
+        // A formal the receiver type applies (`Iterable<T>.filter { }`) is bound by the receiver
+        // before any lambda runs, so no enclosing expectation is needed to complete it.
+        let result_formals = signature
+            .formals
+            .iter()
+            .filter(|formal| ty_mentions_param(signature.ret, std::slice::from_ref(*formal)))
+            .filter(|formal| {
+                !signature.receiver.is_some_and(|receiver| {
+                    ty_mentions_param(receiver, std::slice::from_ref(*formal))
+                })
+            })
+            .collect::<Vec<_>>();
+        if result_formals.is_empty() {
+            return false;
+        }
+        let Expr::Call { args, .. } = self.file.expr(expression) else {
+            return false;
+        };
+        if !args
+            .iter()
+            .any(|argument| matches!(self.file.expr(*argument), Expr::Lambda { .. }))
+        {
+            return false;
+        }
+        signature.params.iter().any(|parameter| {
+            let TyKind::Fun(function) = parameter.non_null().kind() else {
+                return false;
+            };
+            function.params.iter().any(|input| {
+                result_formals
+                    .iter()
+                    .any(|formal| ty_mentions_param(*input, std::slice::from_ref(*formal)))
+            })
+        })
+    }
+
     /// A selected generic producer whose provisional result is only its declaration fallback.
     ///
     /// Ordinary calls retain their selected [`GenericSig`] directly. Constructors retain a stable
