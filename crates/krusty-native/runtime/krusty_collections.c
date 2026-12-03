@@ -381,7 +381,7 @@ kt_int kt_collection_size(KRef collection) {
 
 kt_boolean kt_is_runtime_collection(KRef value) {
     return kt_is_runtime_list(value) || kt_is_list_iterator(value) ||
-           kt_map_collection_size(value) >= 0;
+           kt_is_unsigned_array(value) || kt_map_collection_size(value) >= 0;
 }
 
 kt_int kt_collection_size_or_default(KRef iterable, kt_int fallback) {

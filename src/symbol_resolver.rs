@@ -157,7 +157,9 @@ pub use resolved_symbol::{
     AmbiguousExtensionProperty, EqualCandidates, MemberFacets, ResolvedPropertySetter, SymRecv,
     Symbol,
 };
-pub(crate) use sam::{semantic_sam_signature, SamMethodDeclaration, SamMethodFrame, SamSignature};
+pub(crate) use sam::{
+    function_shape, semantic_sam_signature, SamMethodDeclaration, SamMethodFrame, SamSignature,
+};
 use scope_level_callables::{
     callables_from_symbols, fn_in_scope, level_functions, level_properties, owning_scope_level,
     symbols_in_function_scope, tagged_symbol_levels_in_function_scope, FunctionScopeRef,

@@ -1664,29 +1664,17 @@ impl ProductionSignatureSemantics<'_> {
         generic_signature: Option<&crate::libraries::GenericSig>,
         result: Ty,
     ) -> Ty {
-        let Some((_, applied, _)) = self
-            .table
-            .applied_type_hierarchy(receiver.non_null())
-            .into_iter()
-            .find(|(candidate, _, _)| *candidate == owner)
-        else {
-            return result;
-        };
-        let Some(class) = self.table.class_by_type_name(owner) else {
-            return result;
-        };
-        let mut bindings = class.type_parameter_bindings(applied);
-        if let Some(signature) = generic_signature {
-            for formal in &signature.formals {
-                bindings.remove(formal.as_str());
-            }
-        }
-        let specialized = crate::symbol_resolver::ty_subst_keep_unbound(result, &bindings);
-        crate::trace_compiler!(
-            "signature",
-            "apply dispatch receiver={receiver:?} owner={owner:?} applied={applied:?} result={result:?} bindings={bindings:?} specialized={specialized:?}",
-        );
-        specialized
+        let module = crate::module_symbols::ModuleSymbols::new(self.table);
+        super::dispatch_owner_result::apply(
+            self.table,
+            &self.source_over(&module),
+            super::dispatch_owner_result::Dispatch {
+                receiver,
+                owner,
+                generic_signature,
+            },
+            result,
+        )
     }
 
     fn apply_demanded_source_property(

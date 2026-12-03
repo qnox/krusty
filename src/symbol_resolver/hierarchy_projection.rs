@@ -191,6 +191,16 @@ pub(crate) fn apply_subtype_arguments_from_supertype(
     subtype: Ty,
     supertype: Ty,
 ) -> Ty {
+    // An intersection supplies the arguments through whichever of its components is a supertype
+    // of `subtype`'s classifier; the first component that applies them decides.
+    if let TyKind::Intersection(parts) = supertype.non_null().kind() {
+        return parts
+            .iter()
+            .copied()
+            .map(|part| apply_subtype_arguments_from_supertype(source, subtype, part))
+            .find(|applied| *applied != subtype)
+            .unwrap_or(subtype);
+    }
     // `type_args` does not look through `Nullable`, so a subject `Base<T>?` would otherwise
     // contribute no arguments and leave the nested class's own parameters in place.
     let supertype = supertype.non_null();

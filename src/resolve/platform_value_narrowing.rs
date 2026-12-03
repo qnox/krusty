@@ -276,6 +276,10 @@ pub(super) fn expected_type_rejects_null(expected: Ty) -> bool {
                 current = bound
             }
             TyKind::TyParam(..) | TyKind::Var(..) => return false,
+            // A value is written through a capture as its lower bound, which is what must accept
+            // `null`; a capture without one commits the value to no type, as a projection does.
+            TyKind::Captured(_, bounds) if bounds.lower != Ty::Nothing => current = bounds.lower,
+            TyKind::Captured(..) => return false,
             _ => return !current.admits_null(),
         }
     }
