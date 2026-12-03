@@ -469,6 +469,13 @@ impl Checker<'_> {
         } else {
             result
         };
+        let argument_mapping_is_direct = argument_mapping.is_none();
+        let selected_declared_parameters = selected
+            .generic_sig
+            .as_ref()
+            .map_or(selected.params.clone(), |signature| {
+                signature.params.clone()
+            });
         let signature = match expected_function {
             Some(expected) => {
                 let mut parameters = expected.params.clone();
@@ -481,27 +488,44 @@ impl Checker<'_> {
                 // kotlinc types the reference by the constructor's own parameters at the class
                 // arguments the result fixes; the expected inputs only have to be assignable to
                 // them (`(String) -> Box<Any>` reads `Box<Any>`'s parameter `Any`), so the
-                // reference class is the declaration's `Function1<Any, Box<Any>>`.
-                if argument_mapping.is_none() && outer.is_none() && !postponed_outer {
+                // reference class is the declaration's `Function1<Any, Box<Any>>`. An expected input
+                // that is still an open call variable (`T1` of `single(::Box, Box(1))`) is realized
+                // from the same parameter by the shared reference-shape operation, so the call
+                // binds `T1 = Int` from the reference.
+                if argument_mapping_is_direct
+                    && outer.is_none()
+                    && !postponed_outer
+                    && selected_declared_parameters.len() == parameters.len()
+                {
                     let class_bindings = classifier
                         .type_params
                         .iter()
                         .map(crate::types::TyParamName::from)
                         .zip(result.type_args().iter().copied())
                         .collect::<crate::symbol_resolver::GSigBinds>();
-                    let declared_parameters = selected
-                        .generic_sig
-                        .as_ref()
-                        .map_or(selected.params.as_slice(), |signature| {
-                            signature.params.as_slice()
-                        });
-                    if class_bindings.len() == classifier.type_params.len()
-                        && declared_parameters.len() == parameters.len()
-                    {
-                        for (parameter, &declared) in parameters.iter_mut().zip(declared_parameters)
+                    if class_bindings.len() == classifier.type_params.len() {
+                        let natural_parameters = selected_declared_parameters
+                            .iter()
+                            .map(|&declared| {
+                                crate::symbol_resolver::ty_subst(declared, &class_bindings)
+                            })
+                            .collect::<Vec<_>>();
+                        let plan = (0..natural_parameters.len())
+                            .map(AdaptedRefArgument::Value)
+                            .collect::<Vec<_>>();
+                        if let TyKind::Fun(realized) =
+                            callable_reference_selection::realize_expected_shape(
+                                expected,
+                                &natural_parameters,
+                                result,
+                                &plan,
+                            )
+                            .kind()
                         {
-                            let natural =
-                                crate::symbol_resolver::ty_subst(declared, &class_bindings);
+                            parameters = realized.params.clone();
+                        }
+                        for (parameter, &natural) in parameters.iter_mut().zip(&natural_parameters)
+                        {
                             if self.receiver_is_assignable(*parameter, natural) {
                                 *parameter = natural;
                             }

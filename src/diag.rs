@@ -320,6 +320,12 @@ impl DiagSink {
         self.error_kind(span, DiagnosticKind::Compiler, msg);
     }
 
+    /// Report a grammar error under kotlinc's `SYNTAX`, the name every parser and lexer error of
+    /// its PSI carries. `msg` is the parser's description of what was expected.
+    pub fn syntax_error(&mut self, span: Span, msg: impl Into<String>) {
+        self.error_named(span, names::SYNTAX, msg);
+    }
+
     /// Report a diagnostic that does not fail the compilation.
     pub fn warning(&mut self, span: Span, msg: impl Into<String>) {
         self.push_warning(span, None, msg.into());
