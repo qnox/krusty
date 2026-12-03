@@ -86,50 +86,86 @@ fn range_to_owner(owner: super::super::super::intrinsics::DeclarationOwner) -> b
         })
 }
 
-/// How the runtime answers one member of an integral range whose static type names
-/// `ClosedRange<T>`: the descriptor its instances carry, the runtime function, the width it carries
-/// operands at and the element it is read at.
-pub(super) struct RuntimeRangeMember {
-    /// The descriptor the runtime's instances of this range carry, which tells one from an object
-    /// a class of this file made behind the same interface.
-    pub(super) descriptor: &'static str,
-    symbol: &'static str,
-    carried: Ty,
-    element: Ty,
+/// The runtime function and operand representation of a member of a range.
+pub(super) enum RuntimeRangeMember {
+    Comparable {
+        symbol: &'static str,
+        answer: Ty,
+    },
+    Integral {
+        descriptor: &'static str,
+        symbol: &'static str,
+        carried: Ty,
+        element: Ty,
+    },
 }
 
-/// The runtime's answer to `signature` on a receiver of static type `receiver`, when that type is
-/// a range the runtime makes. A class of this file may implement the same interface, which the
-/// caller tells apart by the object itself before this is reached.
-pub(super) fn runtime_range_member(
+impl RuntimeRangeMember {
+    /// The descriptor the runtime's instances of this range carry, which tells one from an object
+    /// a class of this file made behind the same interface.
+    pub(super) fn descriptor(&self) -> &'static str {
+        match self {
+            Self::Comparable { .. } => super::classifier_shapes::RUNTIME_COMPARABLE_RANGE,
+            Self::Integral { descriptor, .. } => descriptor,
+        }
+    }
+}
+
+/// Runtime representations that can stand behind the checked receiver. Dispatch identifies the
+/// actual range by its descriptor, then adapts the operands to that representation's element.
+pub(super) fn runtime_range_members(
     receiver: Ty,
     signature: super::super::super::intrinsics::FunctionSignature<'_>,
-) -> Option<RuntimeRangeMember> {
-    let element = closed_range_element(receiver)?;
-    let (symbol, carried) = range_symbol(signature)?;
-    let descriptor = match element {
-        Ty::Int => "kt_type_int_range",
-        Ty::Long => "kt_type_long_range",
-        Ty::Char => "kt_type_char_range",
-        Ty::UInt => "kt_type_uint_range",
-        Ty::ULong => "kt_type_ulong_range",
-        _ => return None,
+    property: Option<&str>,
+) -> Vec<RuntimeRangeMember> {
+    use super::classifier_shapes::{RUNTIME_INTEGRAL_RANGES, is_closed_range};
+
+    let TyKind::Obj(internal, arguments) = receiver.non_null().kind() else {
+        return Vec::new();
     };
-    Some(RuntimeRangeMember {
-        descriptor,
-        symbol,
-        carried,
-        element,
-    })
+    let Some(element) = arguments.first().map(|argument| argument.non_null()) else {
+        return Vec::new();
+    };
+    let erased = matches!(element.kind(), TyKind::TyParam(..) | TyKind::StarProjection(_));
+    let closed = is_closed_range(internal);
+    let getter = property.filter(|name| {
+        signature.owner.semantic_classifier().is_some_and(is_closed_range)
+            && signature.params.is_empty()
+            && matches!(*name, "start" | "endInclusive")
+    });
+    let mut members = Vec::new();
+    if closed {
+        if let Some((symbol, carried)) =
+            range_symbol(signature).or_else(|| getter.and_then(integral_range_property_symbol))
+        {
+            members.extend(
+                RUNTIME_INTEGRAL_RANGES
+                    .into_iter()
+                    .filter(|&(runtime_element, _)| erased || runtime_element == element)
+                    .map(|(element, descriptor)| RuntimeRangeMember::Integral {
+                        descriptor,
+                        symbol,
+                        carried,
+                        element,
+                    }),
+            );
+        }
+        if let Some((symbol, answer)) = comparable_range_symbol(signature)
+            .or_else(|| getter.and_then(comparable_range_property_symbol))
+            .filter(|_| erased || comparable_range_element(receiver).is_some())
+        {
+            members.push(RuntimeRangeMember::Comparable { symbol, answer });
+        }
+    }
+    members
 }
 
 /// An INTEGRAL range held under the interface `ClosedRange<T>`, as its element.
 ///
 /// `fun f(range: ClosedRange<Int>) = x in range` names the interface rather than `IntRange`, and
-/// `range_element` deliberately leaves the interface out because a user class may implement it. It
-/// is safe to read here because a file that declares such an implementation is declined at every
-/// member asked of a type it implements itself, before this is reached — and nothing else in this
-/// runtime wears the interface over an integral machine element.
+/// `range_element` deliberately leaves the interface out because a user class may implement it. A
+/// call through the interface reads the element here for the runtime's arm, which is reached only
+/// for an object that is an instance of the runtime's range type.
 fn closed_range_element(ty: Ty) -> Option<Ty> {
     let TyKind::Obj(internal, arguments) = ty.non_null().kind() else {
         return None;
@@ -630,19 +666,31 @@ impl BodyLowering<'_, '_, '_> {
         ret: Ty,
     ) -> Result<Option<Value>, Unsupported> {
         let object = self.reference(receiver)?;
-        let mut params = vec![any()];
-        let mut operands = vec![object];
+        let mut arguments = Vec::with_capacity(args.len());
         for argument in args {
-            let value = self.reference(*argument)?;
+            arguments.push(self.reference(*argument)?);
             if self.terminated {
                 return Ok(None);
             }
-            params.push(any());
-            operands.push(value);
         }
+        self.comparable_range_call_values(symbol, answer, object, &arguments, ret)
+    }
+
+    fn comparable_range_call_values(
+        &mut self,
+        symbol: &str,
+        answer: Ty,
+        object: Value,
+        arguments: &[Value],
+        ret: Ty,
+    ) -> Result<Option<Value>, Unsupported> {
         if self.terminated {
             return Ok(None);
         }
+        let mut operands = Vec::with_capacity(arguments.len() + 1);
+        operands.push(object);
+        operands.extend_from_slice(arguments);
+        let params = vec![any(); operands.len()];
         let Some(produced) = self.runtime_call(symbol, &params, answer, &operands)? else {
             return Ok(None);
         };
@@ -683,28 +731,42 @@ impl BodyLowering<'_, '_, '_> {
         operands: &[(Value, Option<Ty>)],
         ret: Ty,
     ) -> Result<Option<Value>, Unsupported> {
-        let RuntimeRangeMember {
-            symbol,
-            carried,
-            element,
-            ..
-        } = *member;
-        let mut arguments = Vec::with_capacity(operands.len());
-        for &(value, physical) in operands {
-            let Some(value) = self.convert(value, physical, element)? else {
-                return Ok(None);
-            };
-            arguments.push(value);
+        match *member {
+            RuntimeRangeMember::Comparable { symbol, answer } => {
+                let mut arguments = Vec::with_capacity(operands.len());
+                for &(value, physical) in operands {
+                    let Some(value) = self.convert(value, physical, any())? else {
+                        return Ok(None);
+                    };
+                    arguments.push(value);
+                }
+                self.comparable_range_call_values(symbol, answer, object, &arguments, ret)
+            }
+            RuntimeRangeMember::Integral {
+                symbol,
+                carried,
+                element,
+                ..
+            } => {
+                let mut arguments = Vec::with_capacity(operands.len());
+                for &(value, physical) in operands {
+                    let Some(value) = self.convert(value, physical, element)? else {
+                        return Ok(None);
+                    };
+                    arguments.push(value);
+                }
+                if carried != Ty::Long {
+                    return self
+                        .range_call_values(symbol, carried, element, object, &arguments, ret);
+                }
+                let Some(produced) =
+                    self.range_call_values(symbol, carried, element, object, &arguments, element)?
+                else {
+                    return Ok(None);
+                };
+                self.convert(produced, Some(element), ret)
+            }
         }
-        if carried != Ty::Long {
-            return self.range_call_values(symbol, carried, element, object, &arguments, ret);
-        }
-        let Some(produced) =
-            self.range_call_values(symbol, carried, element, object, &arguments, element)?
-        else {
-            return Ok(None);
-        };
-        self.convert(produced, Some(element), ret)
     }
 
     /// Whether the value `receiver` is one of the runtime's integral range objects: a concrete
