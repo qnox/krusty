@@ -300,6 +300,15 @@ fn specialize_member_type_with_unbound(
                     *input_projection = Some(InputProjection::Star);
                     Ty::Nothing
                 }
+                // A capture of such a projection admits no value either: the input stays the
+                // capture, so a call may still relate it, and records why nothing fits it.
+                (TypePosition::In, TyKind::Captured(_, bounds)) if bounds.lower == Ty::Nothing => {
+                    *input_projection = Some(match bounds.projection.kind() {
+                        TyKind::StarProjection(_) => InputProjection::Star,
+                        _ => InputProjection::Out,
+                    });
+                    binding
+                }
                 (TypePosition::Out, TyKind::InProjection(_)) => bound,
                 (TypePosition::In, TyKind::InProjection(inner)) => adjusted(inner),
                 // A classifier argument keeps the projection. An occurrence that excludes null
@@ -662,7 +671,7 @@ fn instantiate_declared_slot(
     });
     if !bindings
         .values()
-        .any(|binding| binding.projection_inner().is_some())
+        .any(|binding| binding.projection_inner().is_some() || binding.is_captured())
         && !contains_flexible_variable(ty)
     {
         return match unbound {
