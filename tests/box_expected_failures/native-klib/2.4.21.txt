@@ -68,7 +68,6 @@ companionBlocksAndExtensions/initializersBlocksAndEnum.kt
 companionBlocksAndExtensions/initializersBlocksAndEnumTriggeredByBlock.kt
 companionBlocksAndExtensions/initializersEnumImplementingInterface.kt
 compileKotlinAgainstKotlin/delegatedDefault.kt
-compileKotlinAgainstKotlin/inlineClasses/funInterface.kt
 compileKotlinAgainstKotlin/inlineClasses/suspendFunWithDefaultMangling.kt
 compileKotlinAgainstKotlin/interfaceDelegationAndBridgesProcessing.kt
 compileKotlinAgainstKotlin/jvm8/defaults/enable/superPropAccess.kt
@@ -83,7 +82,6 @@ compileKotlinAgainstKotlin/privateSuperType2.kt
 compileKotlinAgainstKotlin/privateSuperTypeDefaults.kt
 compileKotlinAgainstKotlin/privateSuperTypeDefaults2.kt
 compileKotlinAgainstKotlin/secondaryConstructors.kt
-compileKotlinAgainstKotlin/useDeserializedFunInterface.kt
 contextParameters/explicitPassing.kt
 contracts/kt39374.kt
 contracts/referenceToGenericInDeserializedContract.kt
@@ -255,7 +253,6 @@ fullValueClasses/construction.kt
 funInterface/funInterfaceWithSuspendMethod.kt
 funInterface/kt77685-sam.kt
 funInterface/kt77685.kt
-funInterface/multimodule.kt
 funInterface/suspendFunInterfaceConversionCodegen.kt
 funInterface/suspendFunctionAndFunInterfaceSharedClassSplit.kt
 functions/bigArity/instanceOfCallableReference.kt
@@ -294,11 +291,7 @@ inlineClasses/inlineClassCollection/inlineMutableCollectionBulkAdd.kt
 inlineClasses/interfaceDelegation/kt38337.kt
 inlineClasses/interfaceDelegation/kt38337Generic.kt
 inlineClasses/kt27113.kt
-inlineClasses/privateConstructorFunInterfaceMultiModule.kt
-inlineClasses/privateConstructorFunInterfaceMultiModuleGeneric.kt
 inlineClasses/removeInInlineCollectionOfInlineClassAsInt.kt
-inlineClasses/samWrapperDifferentModule.kt
-inlineClasses/samWrapperDifferentModuleGeneric.kt
 inlineClasses/unboxParameterOfSuspendLambdaBeforeInvoke.kt
 inlineClasses/unboxParameterOfSuspendLambdaBeforeInvokeGeneric.kt
 inlineClasses/unboxResultParameterWhenCapturingToCrossinlineLambda.kt
@@ -419,8 +412,6 @@ sam/constructors/sameWrapperClass2.kt
 sam/constructors/suspendSamConstructorAdaptation.kt
 sam/funInterfaceExtendsSuspendFunction.kt
 sam/funInterfaceExtendsSuspendFunction2.kt
-sam/kt59858.kt
-sam/kt64116.kt
 secondaryConstructors/enums.kt
 secondaryConstructors/innerClassesInheritance.kt
 secondaryConstructors/localClasses.kt
