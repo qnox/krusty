@@ -1103,6 +1103,61 @@ fn array_copy(
     })
 }
 
+/// Native's unchecked element access of a primitive array: `kotlin.internal.dtoa`'s
+/// `<element>ArrayGetUnsafe(array, index)` and `<element>ArraySetUnsafe(array, index, value)`,
+/// top-level `@GCUnsafeCall` externals over the array of `element`.
+fn array_unchecked_access(
+    placement: crate::libraries::CallablePlacement,
+    declaration: &KotlinFunction,
+    element: Ty,
+    declared: KotlinType,
+    store: bool,
+) -> Option<KlibIntrinsicShape> {
+    let array = Ty::array(element);
+    if declared.internal().map(type_name) != array.obj_internal() {
+        return None;
+    }
+    let is_array = |ty: &KotlinType| *ty == declared;
+    let shape = |operation, params: Vec<Ty>, ret| KlibIntrinsicShape {
+        operation,
+        kind: ExternalCallableKind::TopLevel,
+        receiver: None,
+        params,
+        ret,
+    };
+    let in_dtoa = placement
+        == crate::libraries::CallablePlacement::Package(type_name("kotlin/internal/dtoa"))
+        && declaration.receiver.is_none();
+    match (store, declaration.params.as_slice()) {
+        (false, [source, index])
+            if in_dtoa
+                && is_array(source)
+                && semantic_type(index) == Some(Ty::Int)
+                && semantic_type(&declaration.ret) == Some(element) =>
+        {
+            Some(shape(
+                CompilerIntrinsic::UncheckedArrayGet { array },
+                vec![array, Ty::Int],
+                element,
+            ))
+        }
+        (true, [destination, index, value])
+            if in_dtoa
+                && is_array(destination)
+                && semantic_type(index) == Some(Ty::Int)
+                && semantic_type(value) == Some(element)
+                && exact_type(&declaration.ret, "kotlin/Unit") =>
+        {
+            Some(shape(
+                CompilerIntrinsic::UncheckedArraySet { array },
+                vec![array, Ty::Int, element],
+                Ty::Unit,
+            ))
+        }
+        _ => None,
+    }
+}
+
 /// Native's `Char.isHighSurrogate()`/`isLowSurrogate()`: an external `kotlin.text` extension on
 /// `Char` with no parameters and a `Boolean` result.
 fn char_is_surrogate(
@@ -1336,6 +1391,60 @@ fn native(
                     declaration,
                     Ty::Double,
                     KotlinType::class("kotlin/DoubleArray"),
+                )
+            }
+            "Kotlin_IntArray_get_without_BoundCheck" => {
+                return array_unchecked_access(
+                    placement,
+                    declaration,
+                    Ty::Int,
+                    KotlinType::class("kotlin/IntArray"),
+                    false,
+                )
+            }
+            "Kotlin_IntArray_set_without_BoundCheck" => {
+                return array_unchecked_access(
+                    placement,
+                    declaration,
+                    Ty::Int,
+                    KotlinType::class("kotlin/IntArray"),
+                    true,
+                )
+            }
+            "Kotlin_LongArray_get_without_BoundCheck" => {
+                return array_unchecked_access(
+                    placement,
+                    declaration,
+                    Ty::Long,
+                    KotlinType::class("kotlin/LongArray"),
+                    false,
+                )
+            }
+            "Kotlin_LongArray_set_without_BoundCheck" => {
+                return array_unchecked_access(
+                    placement,
+                    declaration,
+                    Ty::Long,
+                    KotlinType::class("kotlin/LongArray"),
+                    true,
+                )
+            }
+            "Kotlin_DoubleArray_get_without_BoundCheck" => {
+                return array_unchecked_access(
+                    placement,
+                    declaration,
+                    Ty::Double,
+                    KotlinType::class("kotlin/DoubleArray"),
+                    false,
+                )
+            }
+            "Kotlin_DoubleArray_set_without_BoundCheck" => {
+                return array_unchecked_access(
+                    placement,
+                    declaration,
+                    Ty::Double,
+                    KotlinType::class("kotlin/DoubleArray"),
+                    true,
                 )
             }
             "Kotlin_Int_toStringRadix" => return radix_to_string(placement, declaration, Ty::Int),

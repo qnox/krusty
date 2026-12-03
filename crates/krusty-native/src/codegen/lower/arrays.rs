@@ -21,6 +21,14 @@ pub(super) const ELEMENTS: i64 = 16;
 /// Where the length sits inside that header.
 const LENGTH: i32 = 8;
 
+/// Whether an element access is checked against the array's length. An access is unchecked only
+/// where the library declaration says its caller guarantees the index.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum ElementBounds {
+    Checked,
+    Unchecked,
+}
+
 /// The runtime type and element stride for an array type, or the decline naming it.
 pub(super) fn array_type(array: Ty) -> Result<(&'static str, u32), Unsupported> {
     if array.non_null().is_reference_array() {
@@ -109,6 +117,32 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         index: Value,
         stride: u32,
     ) -> Result<Value, Unsupported> {
+        self.element_address_with(array, index, stride, ElementBounds::Checked)
+    }
+
+    /// The address of element `index`, which is checked against the array's length unless the
+    /// caller guarantees it in range.
+    fn element_address_with(
+        &mut self,
+        array: Value,
+        index: Value,
+        stride: u32,
+        bounds: ElementBounds,
+    ) -> Result<Value, Unsupported> {
+        if bounds == ElementBounds::Checked {
+            self.check_element_bounds(array, index)?;
+        }
+        let stride = self.builder.ins().iconst(types::I32, i64::from(stride));
+        let offset = self.builder.ins().imul(index, stride);
+        // Checked, the index is inside the array and so non-negative; an unchecked one is the
+        // caller's guarantee. Either way widening it unsigned is exact.
+        let offset = self.builder.ins().uextend(types::I64, offset);
+        let start = self.builder.ins().iconst(types::I64, ELEMENTS);
+        let base = self.builder.ins().iadd(array, start);
+        Ok(self.builder.ins().iadd(base, offset))
+    }
+
+    fn check_element_bounds(&mut self, array: Value, index: Value) -> Result<(), Unsupported> {
         let length = self
             .builder
             .ins()
@@ -132,13 +166,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         self.builder.ins().trap(TrapCode::unwrap_user(3));
 
         self.continue_in(proceed);
-        let stride = self.builder.ins().iconst(types::I32, i64::from(stride));
-        let offset = self.builder.ins().imul(index, stride);
-        // The index is inside the array, so it is non-negative: widening it unsigned is exact.
-        let offset = self.builder.ins().uextend(types::I64, offset);
-        let start = self.builder.ins().iconst(types::I64, ELEMENTS);
-        let base = self.builder.ins().iadd(array, start);
-        Ok(self.builder.ins().iadd(base, offset))
+        Ok(())
     }
 
     /// `arrayOfNulls<T>(n)` and the sized `Array<T>(n)` constructor before its initializer runs.
@@ -299,6 +327,16 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         index: u32,
         ret: Ty,
     ) -> Result<Option<Value>, Unsupported> {
+        self.array_get_with(receiver, index, ret, ElementBounds::Checked)
+    }
+
+    pub(super) fn array_get_with(
+        &mut self,
+        receiver: u32,
+        index: u32,
+        ret: Ty,
+        bounds: ElementBounds,
+    ) -> Result<Option<Value>, Unsupported> {
         let (array, shape) = self.array_of(receiver)?;
         let index = self.coerce(index, Ty::Int)?;
         if self.terminated {
@@ -307,7 +345,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         let Some(index) = index else {
             return Err("an array index of no value".into());
         };
-        let address = self.element_address(array, index, shape.stride)?;
+        let address = self.element_address_with(array, index, shape.stride, bounds)?;
         let clif = self
             .carrier(shape.stored)
             .clif()
@@ -322,6 +360,16 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         index: u32,
         value: u32,
     ) -> Result<Option<Value>, Unsupported> {
+        self.array_set_with(receiver, index, value, ElementBounds::Checked)
+    }
+
+    pub(super) fn array_set_with(
+        &mut self,
+        receiver: u32,
+        index: u32,
+        value: u32,
+        bounds: ElementBounds,
+    ) -> Result<Option<Value>, Unsupported> {
         let (array, shape) = self.array_of(receiver)?;
         let index = self.coerce(index, Ty::Int)?;
         let value = self.coerce(value, shape.stored)?;
@@ -331,7 +379,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         let (Some(index), Some(value)) = (index, value) else {
             return Err("an array store of no value".into());
         };
-        let address = self.element_address(array, index, shape.stride)?;
+        let address = self.element_address_with(array, index, shape.stride, bounds)?;
         self.builder.ins().store(trusted(), value, address, 0);
         Ok(None)
     }

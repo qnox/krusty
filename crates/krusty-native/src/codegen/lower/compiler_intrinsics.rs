@@ -5,6 +5,7 @@
 //! as an external call instead, retaining the provider's exact compiler-intrinsic fact. This
 //! boundary consumes that identity; it never reconstructs one from an owner or callable spelling.
 
+use super::arrays::ElementBounds;
 use super::*;
 
 impl<'a> BodyLowering<'a, '_, '_> {
@@ -524,6 +525,20 @@ impl<'a> BodyLowering<'a, '_, '_> {
                     }
                     self.runtime_call("kt_array_copy_range", &params, ret, &arguments)
                 })());
+            }
+            Some(krusty::backend::BackendCompilerIntrinsic::UncheckedArrayGet { .. }) => {
+                let (None, [array, index]) = (receiver, args) else {
+                    return Some(Err("an unchecked array read with malformed operands".into()));
+                };
+                return Some(self.array_get_with(*array, *index, ret, ElementBounds::Unchecked));
+            }
+            Some(krusty::backend::BackendCompilerIntrinsic::UncheckedArraySet { .. }) => {
+                let (None, [array, index, value]) = (receiver, args) else {
+                    return Some(Err(
+                        "an unchecked array store with malformed operands".into()
+                    ));
+                };
+                return Some(self.array_set_with(*array, *index, *value, ElementBounds::Unchecked));
             }
             Some(krusty::backend::BackendCompilerIntrinsic::FloatingIsNaN { operand }) => {
                 let Some(value) = scalar_extension_operand(operand) else {

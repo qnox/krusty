@@ -418,6 +418,17 @@ pub enum CompilerIntrinsic {
     ArrayCopy {
         array: crate::types::Ty,
     },
+    /// Native's runtime read of one element of a specialized primitive array whose index the
+    /// caller guarantees in range (`kotlin.internal.dtoa.intArrayGetUnsafe` and its `Long` and
+    /// `Double` siblings, `@GCUnsafeCall` externals). Unlike [`Self::ArrayGet`] it performs no
+    /// bounds check, and the array is its first operand rather than a receiver.
+    UncheckedArrayGet {
+        array: crate::types::Ty,
+    },
+    /// The corresponding unchecked element store (`intArraySetUnsafe` and its siblings).
+    UncheckedArraySet {
+        array: crate::types::Ty,
+    },
     /// A fully normalized `Result` helper reached from an expanded library inline body.
     ResultFailure(ResultFailureIntrinsic),
     /// The `exception` property getter on the compiler-builtin `Result.Failure` carrier. The
