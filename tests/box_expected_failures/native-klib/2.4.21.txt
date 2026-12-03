@@ -382,7 +382,6 @@ properties/eagerInitializationGlobal2.kt
 properties/eagerInitializationGlobal4.kt
 properties/genericPropertyMultiModule.kt
 ranges/contains/evaluationOrderForComparableRange.kt
-ranges/contains/inComparableRange.kt
 ranges/contains/inCustomObjectRange.kt
 ranges/contains/inDoubleRangeLiteralVsComparableRangeLiteral.kt
 ranges/contains/inExtensionRange.kt
