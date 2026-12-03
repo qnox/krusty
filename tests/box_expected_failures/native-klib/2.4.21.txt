@@ -59,11 +59,8 @@ casts/mutableCollections/reifiedIsWithMutable.kt
 casts/mutableCollections/reifiedSafeAsWithMutable.kt
 casts/mutableCollections/safeAsWithMutable.kt
 casts/mutableCollections/weirdMutableCasts.kt
-classDelegation/delegationToStarProjectedType.kt
 classDelegation/multipleModules.kt
 classes/kt2566_2.kt
-classes/kt3001.kt
-classes/typedDelegation.kt
 collectionLiterals/stdlibSequence.kt
 collections/clashWithInternalMapMethod.kt
 collections/inheritFromAbstractMutableListInt.kt
@@ -263,8 +260,6 @@ funInterface/suspendFunInterfaceConversionCodegen.kt
 funInterface/suspendFunctionAndFunInterfaceSharedClassSplit.kt
 functions/bigArity/instanceOfCallableReference.kt
 functions/bigArity/subclass.kt
-functions/delegatedPropertyWithMultipleOverriddens_generics.kt
-functions/delegatedPropertyWithMultipleOverriddens_noGenerics.kt
 inference/overrideDefaultProperty.kt
 inference/overrideGenericDefaultMethod.kt
 inference/pcla/callableReferencesProperCompletion.kt
@@ -373,7 +368,6 @@ properties/complexPropertyInitializer.kt
 properties/eagerInitializationGlobal2.kt
 properties/eagerInitializationGlobal4.kt
 properties/genericPropertyMultiModule.kt
-properties/kt2786.kt
 ranges/contains/inComparableRange.kt
 ranges/contains/inCustomObjectRange.kt
 ranges/forInCharSequenceWithCustomIterator.kt

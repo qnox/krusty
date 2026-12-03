@@ -66,6 +66,63 @@ fn progression_step_type(element: Ty) -> Ty {
     }
 }
 
+fn range_to_owner(owner: super::super::super::intrinsics::DeclarationOwner) -> bool {
+    super::super::super::intrinsics::is_ranges_facade(owner)
+        || owner.semantic_classifier().is_some_and(|owner| {
+            [
+                "kotlin/Int",
+                "kotlin/Long",
+                "kotlin/Char",
+                "kotlin/UInt",
+                "kotlin/ULong",
+                "kotlin/Float",
+                "kotlin/Double",
+                "kotlin/Comparable",
+            ]
+            .into_iter()
+            .any(|classifier| {
+                super::super::super::intrinsics::classifier_matches(owner, classifier)
+            })
+        })
+}
+
+/// How the runtime answers one member of an integral range whose static type names
+/// `ClosedRange<T>`: the descriptor its instances carry, the runtime function, the width it carries
+/// operands at and the element it is read at.
+pub(super) struct RuntimeRangeMember {
+    /// The descriptor the runtime's instances of this range carry, which tells one from an object
+    /// a class of this file made behind the same interface.
+    pub(super) descriptor: &'static str,
+    symbol: &'static str,
+    carried: Ty,
+    element: Ty,
+}
+
+/// The runtime's answer to `signature` on a receiver of static type `receiver`, when that type is
+/// a range the runtime makes. A class of this file may implement the same interface, which the
+/// caller tells apart by the object itself before this is reached.
+pub(super) fn runtime_range_member(
+    receiver: Ty,
+    signature: super::super::super::intrinsics::FunctionSignature<'_>,
+) -> Option<RuntimeRangeMember> {
+    let element = closed_range_element(receiver)?;
+    let (symbol, carried) = range_symbol(signature)?;
+    let descriptor = match element {
+        Ty::Int => "kt_type_int_range",
+        Ty::Long => "kt_type_long_range",
+        Ty::Char => "kt_type_char_range",
+        Ty::UInt => "kt_type_uint_range",
+        Ty::ULong => "kt_type_ulong_range",
+        _ => return None,
+    };
+    Some(RuntimeRangeMember {
+        descriptor,
+        symbol,
+        carried,
+        element,
+    })
+}
+
 /// An INTEGRAL range held under the interface `ClosedRange<T>`, as its element.
 ///
 /// `fun f(range: ClosedRange<Int>) = x in range` names the interface rather than `IntRange`, and
@@ -414,6 +471,41 @@ impl BodyLowering<'_, '_, '_> {
         self.convert(produced, Some(element), ret)
     }
 
+    /// One member of a range the runtime makes, answered for a receiver already evaluated: the
+    /// runtime's arm of a call through `ClosedRange<T>` that a class of this file may also
+    /// implement. Each operand is a value with its physical type, converted here to the range's
+    /// element, as the call on an unevaluated range would have.
+    pub(super) fn runtime_range_call(
+        &mut self,
+        member: &RuntimeRangeMember,
+        object: Value,
+        operands: &[(Value, Option<Ty>)],
+        ret: Ty,
+    ) -> Result<Option<Value>, Unsupported> {
+        let RuntimeRangeMember {
+            symbol,
+            carried,
+            element,
+            ..
+        } = *member;
+        let mut arguments = Vec::with_capacity(operands.len());
+        for &(value, physical) in operands {
+            let Some(value) = self.convert(value, physical, element)? else {
+                return Ok(None);
+            };
+            arguments.push(value);
+        }
+        if carried != Ty::Long {
+            return self.range_call_values(symbol, carried, element, object, &arguments, ret);
+        }
+        let Some(produced) =
+            self.range_call_values(symbol, carried, element, object, &arguments, element)?
+        else {
+            return Ok(None);
+        };
+        self.convert(produced, Some(element), ret)
+    }
+
     /// Whether the value `receiver` is one of the runtime's integral range objects: a concrete
     /// integral range or progression, or one held under `ClosedRange<T>` with an integral `T` in
     /// a file that puts no class of its own behind that interface (see [`closed_range_element`]).
@@ -716,30 +808,47 @@ impl BodyLowering<'_, '_, '_> {
         ret: Ty,
     ) -> Result<Option<Value>, Unsupported> {
         let object = self.reference(receiver)?;
-        let mut params = vec![any()];
-        let mut arguments = vec![object];
+        let mut operands = Vec::with_capacity(args.len());
         for argument in args {
-            // `coerce` to the element type, then widen to the runtime's 64 bits with the
-            // element's OWN signedness — which is what the runtime reads the bounds back with.
-            // `Char` and the unsigned types zero-extend; getting that wrong makes `4294967295u`
-            // arrive as `-1` and sit outside every range it belongs to.
             let Some(value) = self.coerce(*argument, element)? else {
                 return Ok(None);
             };
+            operands.push(value);
+        }
+        self.range_call_values(symbol, carried, element, object, &operands, ret)
+    }
+
+    /// [`Self::range_call`] on operands already evaluated, each at the element type.
+    fn range_call_values(
+        &mut self,
+        symbol: &str,
+        carried: Ty,
+        element: Ty,
+        object: Value,
+        arguments: &[Value],
+        ret: Ty,
+    ) -> Result<Option<Value>, Unsupported> {
+        let mut params = vec![any()];
+        let mut operands = vec![object];
+        for value in arguments {
+            // Widen to the runtime's 64 bits with the element's OWN signedness — which is what the
+            // runtime reads the bounds back with. `Char` and the unsigned types zero-extend;
+            // getting that wrong makes `4294967295u` arrive as `-1` and sit outside every range it
+            // belongs to.
             let signed = element != Ty::Char && !element.is_unsigned();
             let widened = self.resize(
-                value,
-                self.builder.func.dfg.value_type(value),
+                *value,
+                self.builder.func.dfg.value_type(*value),
                 signed,
                 types::I64,
             );
             params.push(Ty::Long);
-            arguments.push(widened);
+            operands.push(widened);
         }
         if self.terminated {
             return Ok(None);
         }
-        let Some(answer) = self.runtime_call(symbol, &params, carried, &arguments)? else {
+        let Some(answer) = self.runtime_call(symbol, &params, carried, &operands)? else {
             return Ok(None);
         };
         if carried != Ty::Long {
@@ -783,44 +892,54 @@ mod tests {
 
     #[test]
     fn range_runtime_members_require_complete_signatures() {
-        assert!(range_symbol(signature(
-            "kotlin/ranges/IntRange",
-            "contains",
-            &[Ty::Int],
-            Ty::Boolean,
-        ))
-        .is_some());
-        assert!(range_symbol(signature(
-            "sample/IntRange",
-            "contains",
-            &[Ty::Int],
-            Ty::Boolean,
-        ))
-        .is_none());
-        assert!(range_symbol(signature(
-            "kotlin/ranges/IntRange",
-            "contains",
-            &[Ty::Int],
-            Ty::Int,
-        ))
-        .is_none());
+        assert!(
+            range_symbol(signature(
+                "kotlin/ranges/IntRange",
+                "contains",
+                &[Ty::Int],
+                Ty::Boolean,
+            ))
+            .is_some()
+        );
+        assert!(
+            range_symbol(signature(
+                "sample/IntRange",
+                "contains",
+                &[Ty::Int],
+                Ty::Boolean,
+            ))
+            .is_none()
+        );
+        assert!(
+            range_symbol(signature(
+                "kotlin/ranges/IntRange",
+                "contains",
+                &[Ty::Int],
+                Ty::Int,
+            ))
+            .is_none()
+        );
     }
 
     #[test]
     fn range_iterator_members_require_exact_results() {
-        assert!(range_iterator_symbol(signature(
-            "kotlin/collections/IntIterator",
-            "nextInt",
-            &[],
-            Ty::Int,
-        ))
-        .is_some());
-        assert!(range_iterator_symbol(signature(
-            "kotlin/collections/IntIterator",
-            "nextInt",
-            &[],
-            Ty::Long,
-        ))
-        .is_none());
+        assert!(
+            range_iterator_symbol(signature(
+                "kotlin/collections/IntIterator",
+                "nextInt",
+                &[],
+                Ty::Int,
+            ))
+            .is_some()
+        );
+        assert!(
+            range_iterator_symbol(signature(
+                "kotlin/collections/IntIterator",
+                "nextInt",
+                &[],
+                Ty::Long,
+            ))
+            .is_none()
+        );
     }
 }
