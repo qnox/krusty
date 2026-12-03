@@ -68,12 +68,23 @@ fn build_both(
     std::fs::create_dir_all(&reference_dir).expect("reference output directory");
     let source = dir.join(format!("{stem}.kt"));
     std::fs::write(&source, src).expect("write fixture");
-    let (code, stderr) = common::kotlinc_compile(&[
+    let mut arguments = vec![
         "-d".to_string(),
         reference_dir.to_string_lossy().into_owned(),
-        source.to_string_lossy().into_owned(),
-    ])
-    .expect("reference kotlinc is provisioned");
+    ];
+    if !classpath.is_empty() {
+        arguments.push("-classpath".to_string());
+        arguments.push(
+            classpath
+                .iter()
+                .map(|entry| entry.to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+                .join(":"),
+        );
+    }
+    arguments.push(source.to_string_lossy().into_owned());
+    let (code, stderr) =
+        common::kotlinc_compile(&arguments).expect("reference kotlinc is provisioned");
     assert_eq!(code, 0, "kotlinc failed: {stderr}");
     let krusty =
         common::compile_in_process_metadata_cp_module_target(src, stem, classpath, "main", None)
@@ -906,5 +917,82 @@ fn a_mutable_list_iterator_delegation_joins_the_java_class_by_signature() {
         r#"class Walker(source: MutableListIterator<String>) : MutableListIterator<String> by source
 "#,
         &["Walker"],
+    );
+}
+
+/// kotlinc copies the annotations of the overridden declaration onto a delegation forwarder: the
+/// builtin `@IgnorableReturnValue` of `MutableCollection.add` and a source annotation alike.
+#[test]
+fn a_delegation_forwarder_carries_the_overridden_declarations_annotations() {
+    assert_identical_with_stdlib(
+        "DelegatedAnnotations",
+        r#"class Bag(source: MutableCollection<String>) : MutableCollection<String> by source
+"#,
+        &["Bag"],
+    );
+}
+
+/// The annotations of an interface member declared in the same module reach the forwarder too.
+#[test]
+fn a_delegation_forwarder_carries_a_source_interface_members_annotations() {
+    assert_identical(
+        "SourceDelegatedAnnotations",
+        r#"@Target(AnnotationTarget.FUNCTION)
+@Retention(AnnotationRetention.RUNTIME)
+annotation class Marker
+interface Greeter {
+    @Marker fun greet(name: String): String
+    fun plain(): Int
+}
+class Delegating(greeter: Greeter) : Greeter by greeter
+"#,
+        &["Delegating"],
+    );
+}
+
+/// The annotations of a member of an interface read from a compiled Kotlin library reach the
+/// forwarder too.
+#[test]
+fn a_delegation_forwarder_carries_a_library_interface_members_annotations() {
+    let library = common::compile_libs(
+        "DelegatedLibraryAnnotations",
+        &[(
+            "Greeter.kt",
+            r#"package lib
+@Target(AnnotationTarget.FUNCTION)
+@Retention(AnnotationRetention.RUNTIME)
+annotation class Marker(val note: String)
+interface Greeter {
+    @Marker("kept") fun greet(name: String): String
+    fun plain(): Int
+}
+"#,
+        )],
+    )
+    .expect("the library compiles");
+    assert_identical_against(
+        "LibraryDelegatedAnnotations",
+        r#"import lib.Greeter
+class Delegating(greeter: Greeter) : Greeter by greeter
+"#,
+        &["Delegating"],
+        &[common::stdlib_jar(), library],
+    );
+}
+
+/// kotlinc writes the annotations of a declaration on the bridge that forwards to it as well.
+#[test]
+fn a_bridge_carries_its_target_declarations_annotations() {
+    assert_identical_with_stdlib(
+        "BridgedAnnotation",
+        r#"@Target(AnnotationTarget.FUNCTION)
+@Retention(AnnotationRetention.RUNTIME)
+annotation class Marker
+interface Source<T> { fun take(value: T): T }
+class Holder : Source<String> {
+    @Marker override fun take(value: String): String = value
+}
+"#,
+        &["Holder"],
     );
 }
