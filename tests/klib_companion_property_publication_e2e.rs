@@ -127,36 +127,26 @@ fn companion_accessors(package: &KotlinPackage) -> Vec<KlibDependencyCallable> {
 
 #[test]
 fn ordinary_and_value_companion_properties_publish_the_official_accessor_identities() {
-    let Some(root) = std::env::var_os("KRUSTY_KOTLIN_NATIVE").map(std::path::PathBuf::from) else {
+    if std::env::var_os("KRUSTY_KOTLIN_NATIVE").is_none() {
         assert!(
             std::env::var_os("KRUSTY_REQUIRE_KLIB").is_none(),
             "Native distribution required"
         );
         return;
-    };
+    }
     let work = crate::common::scratch_dir().expect("KLIB property publication directory");
     let source = work.join("Properties.kt");
     std::fs::write(&source, SOURCE).unwrap();
     let official = work.join("official/companion_properties");
     std::fs::create_dir_all(official.parent().unwrap()).unwrap();
-    let output = std::process::Command::new(root.join("bin/kotlinc-native"))
-        .args([
-            "-p",
-            "library",
-            "-nopack",
+    common::kotlinc_native_library(
+        &[&source],
+        &[
             "-language-version",
             "2.4",
             "-XXLanguage:+CompanionBlocksAndExtensions",
-            "-o",
-        ])
-        .arg(&official)
-        .arg(&source)
-        .output()
-        .expect("run the exact official Native producer");
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
+        ],
+        &official,
     );
     let expected = companion_accessors(&package(&official));
     let stdlib = krusty::toolchain::kotlin_stdlib_klib(CompilationTarget::Native).unwrap();

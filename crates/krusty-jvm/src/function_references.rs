@@ -1041,6 +1041,20 @@ fn realize_own_invoke(
                 IrExpr::GetValue(value) => *value >= 1,
                 IrExpr::GetField { .. } => captured_reads.contains(&current),
                 IrExpr::New { .. } => true,
+                // A call with no parameter among its operands has no read to enter the line at:
+                // kotlinc marks it where the call itself starts, after its bound receiver.
+                IrExpr::Call {
+                    callee,
+                    dispatch_receiver,
+                    args,
+                } if matches!(**callee, krusty::ir::Callee::External { .. })
+                    && !dispatch_receiver
+                        .iter()
+                        .chain(args)
+                        .any(|&operand| reads_adapter_parameter(ir, operand)) =>
+                {
+                    true
+                }
                 // An array factory's adapter builds the array itself: its first instruction.
                 IrExpr::Vararg { .. } => true,
                 // The array constructor's loop starts at its zero index, the first instruction.
@@ -1479,6 +1493,15 @@ fn fuse_conversion(
     };
     // The reference is now part of the class, not a value of its own.
     ir.exprs[reference] = IrExpr::UnitInstance;
+}
+
+/// Whether `operand`, through its representation coercions, reads one of the adapter's parameters.
+fn reads_adapter_parameter(ir: &IrFile, operand: ExprId) -> bool {
+    match &ir.exprs[operand as usize] {
+        IrExpr::GetValue(value) => *value >= 1,
+        IrExpr::TypeOp { arg, .. } => reads_adapter_parameter(ir, *arg),
+        _ => false,
+    }
 }
 
 #[cfg(test)]

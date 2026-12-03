@@ -466,7 +466,19 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                     }
                     _ => None,
                 };
-                accessor.ok_or_else(unknown)?
+                match accessor {
+                    Some(accessor) => accessor,
+                    None => {
+                        return self.field_accessor_call(
+                            class,
+                            krusty::fir::ResolvedPropertyOverrideTarget::Module(property),
+                            setter,
+                            receiver,
+                            args,
+                            unknown,
+                        );
+                    }
+                }
             }
             _ => {
                 let declared = params.map(|(params, _)| params.as_slice());
@@ -498,6 +510,51 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         // still crosses as what the slot expects.
         let carried = super::super::super::captures::carried_parameters(ir, fid);
         let ret = function.ret;
+        let Some(object) = self.receiver(receiver)? else {
+            return Ok(None);
+        };
+        let arguments = self.arguments(args, &carried)?;
+        if self.terminated {
+            return Ok(None);
+        }
+        self.dispatch_through(object, slot, &carried, ret, &arguments)
+    }
+
+    /// A virtual call of a member property's default accessor, which has no function of its own: it
+    /// dispatches through the accessor slot the class table gives that property, as a read or
+    /// write of the property through the receiver's class does.
+    fn field_accessor_call(
+        &mut self,
+        class: ClassId,
+        target: krusty::fir::ResolvedPropertyOverrideTarget,
+        setter: bool,
+        receiver: u32,
+        args: &[u32],
+        unknown: impl Fn() -> String,
+    ) -> Result<Option<Value>, Unsupported> {
+        let Some(krusty::ir::IrLocalPropertyLayout::Member { ty, .. }) = (match target {
+            krusty::fir::ResolvedPropertyOverrideTarget::Module(property) => {
+                self.file.ir.local_property_layouts.get(&property)
+            }
+            krusty::fir::ResolvedPropertyOverrideTarget::External(_) => None,
+        }) else {
+            return Err(unknown().into());
+        };
+        let role = if setter {
+            model::AccessorRole::Setter
+        } else {
+            model::AccessorRole::Getter
+        };
+        let Some(slot) = self.file.dispatch_of(class, &role.key(target)) else {
+            return Err(declined!(
+                "a virtual call of a property accessor with no dispatch slot"
+            ));
+        };
+        let (carried, ret) = if setter {
+            (vec![*ty], Ty::Unit)
+        } else {
+            (Vec::new(), *ty)
+        };
         let Some(object) = self.receiver(receiver)? else {
             return Ok(None);
         };
