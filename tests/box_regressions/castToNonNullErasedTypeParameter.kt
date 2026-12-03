@@ -1,10 +1,11 @@
-// TARGET_BACKEND: JVM_IR
-// PLATFORM-SPECIFIC: an unchecked cast of null to a type parameter bounded by `Any` throws on the
-// JVM and on Native; kotlinc-wasm accepts it (`NullCastToNonNullTypeParameterIsUnchecked`).
-fun <T : Any> nonNullErased(value: Any?): T = value as T
+// FIX_KOTLINC_DEFECTS: NullCastToNonNullTypeParameterIsUnchecked
+fun <T : Any> nonNullErased(value: Any?): String {
+    val kept: T = value as T
+    return "erased non-null"
+}
 
 fun box(): String {
-    try { nonNullErased<Any>(null); return "erased non-null" }
+    try { return nonNullErased<Any>(null) }
     catch (expected: NullPointerException) {}
     return "OK"
 }

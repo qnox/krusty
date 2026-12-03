@@ -66,6 +66,14 @@ impl Checker<'_> {
     /// only classifiers whose declaration says they represent a function type are normalized.
     /// A nullable classifier (`FunctionN<P..., R>?`) projects onto the nullable function type.
     pub(super) fn declared_function_semantic_type(&self, ty: Ty) -> Ty {
+        // A function or SAM value is written through a capture by what its lower bound admits
+        // (`Container<in Element>.add({})` takes an `Element`).
+        if let TyKind::Captured(_, bounds) = ty.non_null().kind() {
+            let written = bounds.lower;
+            if written.non_null().is_fun() || self.semantic_sam_signature(written).is_some() {
+                return self.declared_function_semantic_type(ty.rewrap_nullability(written));
+            }
+        }
         let nominal = ty.non_null();
         if matches!(nominal.kind(), TyKind::Fun(_)) {
             // A provider that decoded `Function1<*, *>` (a classfile or klib signature, or a
