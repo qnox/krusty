@@ -330,11 +330,30 @@ class ResultContinuation : Continuation<Any?> {
 /// needs `@JvmInline`. The JVM runner inserts it only while `FullValueClasses` is disabled; Native
 /// and Wasm always expand it to nothing because their `value class` needs no JVM annotation.
 pub fn prepare_test_source(src: &str, target: TestTarget) -> String {
-    let full_value_classes =
-        crate::features::LangFeatures::from_source_in_environment(src).has("FullValueClasses");
+    prepare_test_source_with(
+        src,
+        target,
+        &crate::features::LangFeatures::from_source_in_environment(src),
+    )
+}
+
+/// [`prepare_test_source`] for a program compiled under `features`, whose release selects the
+/// spelling of the runner's backend name.
+pub fn prepare_test_source_with(
+    src: &str,
+    target: TestTarget,
+    features: &crate::features::LangFeatures,
+) -> String {
+    let full_value_classes = features.has("FullValueClasses");
+    // Kotlin's test runner spells its JVM backend `JVM_IR` before 2.5 and `JVM` from 2.5.
+    let jvm_backend = if features.release() >= crate::kotlin_version::KotlinVersion::V2_5_0 {
+        "\"JVM\""
+    } else {
+        "\"JVM_IR\""
+    };
     let (value_class_annotation, backend) = match target {
-        TestTarget::Jvm if !full_value_classes => ("@JvmInline", "\"JVM_IR\""),
-        TestTarget::Jvm => ("", "\"JVM_IR\""),
+        TestTarget::Jvm if !full_value_classes => ("@JvmInline", jvm_backend),
+        TestTarget::Jvm => ("", jvm_backend),
         TestTarget::Native => ("", "\"NATIVE\""),
         TestTarget::WasmJs => ("", "\"WASM_JS\""),
         TestTarget::WasmWasi => ("", "\"WASM_WASI\""),
@@ -1447,10 +1466,40 @@ mod tests {
     }
 
     #[test]
+    fn the_jvm_backend_is_spelled_as_each_release_runner_spells_it() {
+        use crate::kotlin_version::KotlinVersion;
+        let source = "val jvm = BACKEND_UNDER_TEST";
+        for (release, spelling) in [
+            (KotlinVersion::V2_4_21, "JVM_IR"),
+            (KotlinVersion::V2_5_0, "JVM"),
+        ] {
+            let features = crate::features::LangFeatures::for_release(
+                release,
+                crate::language_version::LanguageVersion::default(),
+                crate::language_version::LanguageVersion::default(),
+            );
+            assert_eq!(
+                prepare_test_source_with(source, TestTarget::Jvm, &features),
+                format!("val jvm = \"{spelling}\""),
+                "{release}"
+            );
+            assert_eq!(
+                prepare_test_source_with(source, TestTarget::Native, &features),
+                "val jvm = \"NATIVE\"",
+                "{release}"
+            );
+        }
+    }
+
+    #[test]
     fn backend_under_test_is_preprocessed_like_the_kotlin_runner() {
-        let prepared = prepare_test_source(
+        let features = crate::features::LangFeatures::for_release_default(
+            crate::kotlin_version::KotlinVersion::V2_4_21,
+        );
+        let prepared = prepare_test_source_with(
             "val jvm = BACKEND_UNDER_TEST == \"JVM_IR\"\nval android = BACKEND_UNDER_TEST == \"ANDROID\"",
             TestTarget::Jvm,
+            &features,
         );
         assert_eq!(
             prepared,
@@ -1472,8 +1521,11 @@ mod tests {
             prepare_test_source(source, TestTarget::Native),
             "\nvalue class V(val x: Int)\nval here = \"NATIVE\""
         );
+        let features = crate::features::LangFeatures::for_release_default(
+            crate::kotlin_version::KotlinVersion::V2_4_21,
+        );
         assert_eq!(
-            prepare_test_source(source, TestTarget::Jvm),
+            prepare_test_source_with(source, TestTarget::Jvm, &features),
             "@JvmInline\nvalue class V(val x: Int)\nval here = \"JVM_IR\""
         );
     }
