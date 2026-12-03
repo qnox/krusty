@@ -1703,6 +1703,7 @@ where
         &mut symbols,
         signature_constraints,
         source_contracts,
+        &files,
         diags,
     );
     let mut recovery_streamed = None;

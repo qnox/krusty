@@ -353,6 +353,7 @@ mod declaration_publication;
 mod declaring_receivers;
 mod enhanced_values;
 use declaration_publication::inferred_declaration_ty;
+mod only_input_types;
 mod overload_diagnostics;
 mod override_plans;
 mod override_results;

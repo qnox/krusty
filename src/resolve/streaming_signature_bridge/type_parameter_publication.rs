@@ -488,6 +488,14 @@ pub(super) fn publish_source_declarations(
             );
             continue 'declarations;
         };
+        let only_input_types = crate::resolve::only_input_types::type_parameter_flags(
+            semantics.files,
+            stub,
+            &declaration.kind,
+            declaration_start,
+            &declared_names,
+            &|scope, spelling| semantics.qualified_classifier(scope, spelling),
+        );
         let stable_generic = matches!(
             declaration.kind,
             crate::fir::HeaderDeclarationKind::Callable { .. }
@@ -546,6 +554,8 @@ pub(super) fn publish_source_declarations(
                 deferred_headers,
                 failed,
             );
+        } else {
+            index.mark_only_input_type_parameters(stub.id, &only_input_types);
         }
     }
 }
