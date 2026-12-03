@@ -64,15 +64,22 @@ impl BodyLowering<'_> {
             // Checked FIR lowering first gives a `Unit` operand a value of its own.
             return unsupported("a type operator on a `Unit` value");
         }
-        let lowered = self
-            .ir
-            .add_expr(IrExpr::type_op(op, arg, target).with_erased(
-                if op != IrTypeOp::InstanceOf && op != IrTypeOp::NotInstanceOf {
-                    self.cast_erasure(target, false)?
-                } else {
-                    None
-                },
-            ));
+        let lowered = self.ir.add_expr(
+            IrExpr::type_op(op, arg, target)
+                .with_erased(
+                    if op != IrTypeOp::InstanceOf && op != IrTypeOp::NotInstanceOf {
+                        self.cast_erasure(target, false)?
+                    } else {
+                        None
+                    },
+                )
+                .with_same_erased_upper_bound(
+                    operator == KlibIrTypeOperator::Cast
+                        && self
+                            .linker
+                            .same_erased_upper_bound(self.lowered_type(arg), target),
+                ),
+        );
         if operator == KlibIrTypeOperator::Cast {
             self.ir.written_casts.insert(lowered);
         }
@@ -208,7 +215,11 @@ impl BodyLowering<'_> {
                 .retyped_supertype_arguments(arg, actual, target)
                 .ok_or(KlibBodyDeclineReason::ImplicitConversion);
         };
-        let cast = self.ir.add_expr(IrExpr::type_op(op, arg, target));
+        let cast = self.ir.add_expr(
+            IrExpr::type_op(op, arg, target).with_same_erased_upper_bound(
+                op == IrTypeOp::Cast && self.linker.same_erased_upper_bound(actual, target),
+            ),
+        );
         Ok(self.typed(cast, ty))
     }
 }

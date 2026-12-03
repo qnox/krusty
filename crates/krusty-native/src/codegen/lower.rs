@@ -61,6 +61,7 @@ mod scope;
 mod statics;
 mod strings;
 mod type_checks;
+use type_checks::CastFacts;
 mod type_of;
 mod unsigned;
 
@@ -2017,6 +2018,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 arg,
                 type_operand,
                 erased,
+                same_erased_upper_bound,
                 klib,
             } => {
                 if matches!(
@@ -2038,7 +2040,10 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                         op,
                         arg,
                         type_operand,
-                        erased,
+                        CastFacts {
+                            erased,
+                            same_erased_upper_bound,
+                        },
                         self.file.ir.declaration_result_coercions.contains(&id),
                         klib.native.function_interface,
                     )

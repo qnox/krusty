@@ -511,6 +511,14 @@ pub(super) trait CallLinker {
         let _ = name;
         unsupported("an object literal supertype")
     }
+
+    /// Whether a cast's operand type and target erase to one classifier, by the rule the checker
+    /// plans a source cast with ([`crate::erased_upper_bound::same_erased_upper_bound`]). A linker with no
+    /// declaration source plans no such cast.
+    fn same_erased_upper_bound(&self, operand: Ty, target: Ty) -> bool {
+        let _ = (operand, target);
+        false
+    }
 }
 
 /// What a constructor call does with the constructor it names.

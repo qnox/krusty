@@ -1527,6 +1527,14 @@ impl<'s> CallLinker for Linker<'_, 's> {
         inline_functions::is_interface(self, name)
     }
 
+    fn same_erased_upper_bound(&self, operand: Ty, target: Ty) -> bool {
+        crate::erased_upper_bound::same_erased_upper_bound(
+            self.sources.declarations,
+            operand,
+            target,
+        )
+    }
+
     fn link_accessor(
         &mut self,
         ir: &mut IrFile,
