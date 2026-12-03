@@ -593,10 +593,13 @@ mod tests {
             .any(|(span, ty)| span.lo == call_start && ty == Ty::String));
 
         let kotlin = analyze_standalone_source_inputs(&[SourceInput::kotlin(source)]);
-        assert!(kotlin.files[0]
-            .diagnostics
-            .iter()
-            .any(|diagnostic| diagnostic.msg == "expected a top-level declaration"));
+        assert!(
+            kotlin.files[0]
+                .diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.msg
+                    == "Syntax error: Expecting a top level declaration.")
+        );
     }
 
     #[test]

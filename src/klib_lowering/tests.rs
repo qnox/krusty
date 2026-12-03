@@ -534,6 +534,7 @@ fn render_node(ir: &IrFile, expression: ExprId) -> String {
             update,
             post_test,
             label,
+            inline_return_frame: _,
         } => format!(
             "{}{}({}) {}{}",
             if *post_test { "do-while" } else { "while" },
@@ -718,6 +719,7 @@ fn coerce_declaration() -> KotlinFunction {
         annotation_applications: Vec::new(),
         return_value_status: Default::default(),
         contract: None,
+        equality_bound: None,
     }
 }
 

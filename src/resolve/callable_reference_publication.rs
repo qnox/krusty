@@ -204,6 +204,39 @@ pub(super) fn lacks_reference_realization(selected: &crate::libraries::FunctionI
 }
 
 impl Checker<'_> {
+    /// Only a property the use site can see is referenced: a private field is not a candidate
+    /// beside the accessor-backed property of the same name.
+    pub(super) fn visible_member_property_ref(
+        &self,
+        receiver: Ty,
+        name: &str,
+        selected: Option<crate::symbol_resolver::ResolvedPropertyRef>,
+    ) -> Option<crate::symbol_resolver::ResolvedPropertyRef> {
+        self.resolver()
+            .member_property_reference_where(receiver, name, selected?, |property| {
+                self.receiver_property_accessible(
+                    property.visibility,
+                    property.owner,
+                    receiver,
+                    property.getter.external_identity,
+                )
+            })
+    }
+
+    /// The visible member property, typed from a body-local declaration when that declaration is
+    /// the one the reference names.
+    pub(super) fn visible_property_ref(
+        &self,
+        receiver: Ty,
+        name: &str,
+        selected: Option<crate::symbol_resolver::ResolvedPropertyRef>,
+    ) -> Option<crate::symbol_resolver::ResolvedPropertyRef> {
+        self.typed_body_local_property_ref(
+            receiver,
+            self.visible_member_property_ref(receiver, name, selected),
+        )
+    }
+
     pub(super) fn record_callable_property_ref(
         &mut self,
         expression: ExprId,
@@ -223,6 +256,25 @@ impl Checker<'_> {
             property.getter_visibility,
             property.setter_visibility,
         );
+        if property.extension_facade.is_none() {
+            let shadowing = self
+                .resolver()
+                .select_member_property_applicable_where(receiver, &property.name, |candidate| {
+                    (candidate.context_count == 0).then(|| {
+                        (
+                            self.receiver_property_visible(
+                                candidate.visibility,
+                                candidate.owner,
+                                receiver,
+                                candidate.getter.external_identity,
+                            ),
+                            0,
+                        )
+                    })
+                })
+                .and_then(|selected| selected.shadowing_kotlin_property);
+            self.report_shadowed_member(shadowing, &property.name, expression);
+        }
         if property.context_count > 0 && !self.file.language.callable_references_to_contextual {
             return Some(
                 self.report_context_property_reference(
@@ -253,6 +305,7 @@ impl Checker<'_> {
             property.is_const,
             name_span,
         );
+        self.report_java_class_property_reference(expression, &property);
         if !self.property_reference_exposes_setter(&property, receiver) {
             property.setter = None;
         }

@@ -204,18 +204,31 @@ impl LanguageFeature {
         }
     }
 
+    /// [`Self::deprecation_warning_format`] for a diagnostic whose message names the issue as
+    /// `See: <url>` with no closing period, as kotlinc words `JAVA_CLASS_PROPERTY_REFERENCE`.
+    pub(super) fn labelled_deprecation_warning_format(&self) -> DeprecationWarningFormat {
+        DeprecationWarningFormat {
+            suffix: self
+                .deprecation_warning_suffix_with(" See: https://youtrack.jetbrains.com/issue/"),
+        }
+    }
+
     /// The release-selected suffix of kotlinc's `toDeprecationWarningMessage`. Keeping this
     /// separate lets a later checker attach the policy to a message containing resolved types
     /// without looking the language feature up again.
     pub fn deprecation_warning_suffix(&self) -> String {
+        self.deprecation_warning_suffix_with(" See https://youtrack.jetbrains.com/issue/")
+            + if self.issue.is_some() { "." } else { "" }
+    }
+
+    fn deprecation_warning_suffix_with(&self, hint: &str) -> String {
         let mut suffix = match self.since_version {
             Some(since) => format!("This will become an error in language version {since}."),
             None => "This will become an error in a future release.".to_string(),
         };
         if let Some(issue) = &self.issue {
-            suffix.push_str(&format!(
-                " See https://youtrack.jetbrains.com/issue/{issue}."
-            ));
+            suffix.push_str(hint);
+            suffix.push_str(issue);
         }
         suffix
     }
@@ -289,28 +302,46 @@ impl FeatureTable {
         self.by_name.get(name).map(|&index| &self.features[index])
     }
 
-    /// The name this release knows `name` by: `name` itself, or the older feature a later release
-    /// split it from ([`RENAMED_FEATURES`]) when this release's table lacks it.
-    pub fn spelling_in_release<'a>(&self, name: &'a str) -> &'a str {
+    /// The names this release knows `name` by: `name` itself; the older feature a later release
+    /// split it from ([`RENAMED_FEATURES`]) when this release's table lacks it; or, for an older
+    /// feature this release has split, every feature it was split into.
+    pub fn spellings_in_release<'a>(&self, name: &'a str) -> Vec<&'a str> {
         if self.get(name).is_some() {
-            return name;
+            return vec![name];
         }
-        RENAMED_FEATURES
-            .lines()
-            .filter(|line| !line.is_empty() && !line.starts_with('#'))
-            .filter_map(|line| line.split_once('\t'))
-            .find(|&(current, older)| current == name && self.get(older).is_some())
-            .map_or(name, |(_, older)| older)
+        let renamed = || {
+            RENAMED_FEATURES
+                .lines()
+                .filter(|line| !line.is_empty() && !line.starts_with('#'))
+                .filter_map(|line| line.split_once('\t'))
+        };
+        if let Some((_, older)) =
+            renamed().find(|&(current, older)| current == name && self.get(older).is_some())
+        {
+            return vec![older];
+        }
+        let split: Vec<&str> = renamed()
+            .filter(|&(current, older)| older == name && self.get(current).is_some())
+            .map(|(current, _)| current)
+            .collect();
+        if split.is_empty() {
+            vec![name]
+        } else {
+            split
+        }
     }
 
-    /// The `-XXLanguage:` argument for one `// LANGUAGE:` token (`+Name` or `-Name`) under this
+    /// The `-XXLanguage:` arguments for one `// LANGUAGE:` token (`+Name` or `-Name`) under this
     /// release.
-    pub fn language_argument(&self, token: &str) -> String {
+    pub fn language_arguments(&self, token: &str) -> Vec<String> {
         let (sign, name) = match token.as_bytes().first() {
             Some(b'+' | b'-') => token.split_at(1),
             _ => ("", token),
         };
-        format!("-XXLanguage:{sign}{}", self.spelling_in_release(name))
+        self.spellings_in_release(name)
+            .into_iter()
+            .map(|spelling| format!("-XXLanguage:{sign}{spelling}"))
+            .collect()
     }
 
     /// The features `-progressive` enables, in declaration order.
@@ -421,6 +452,20 @@ mod tests {
         assert!(ConsumerPlatform::Common.consults_for(CompilationTarget::Native));
     }
 
+    /// A diagnostic worded `See: <url>` names the issue without a closing period.
+    #[test]
+    fn a_labelled_deprecation_warning_names_the_issue_without_a_period() {
+        let table = FeatureTable::for_version(KotlinVersion::V2_5_0_RC2).unwrap();
+        let feature = table.get("ForbidJavaClassPropertyReferences").unwrap();
+        assert_eq!(
+            feature
+                .labelled_deprecation_warning_format()
+                .message("message."),
+            "message. This will become an error in language version 2.6. \
+             See: https://youtrack.jetbrains.com/issue/KTLC-375"
+        );
+    }
+
     /// `EnumEntries` is a language 1.9 feature that also needs API 1.8.
     #[test]
     fn a_default_needs_both_the_language_and_the_api_version() {
@@ -449,20 +494,43 @@ mod tests {
     fn a_feature_a_later_release_split_keeps_its_older_spelling_here() {
         let table = FeatureTable::for_version(KotlinVersion::V2_4_21).unwrap();
         assert_eq!(
-            table.language_argument("+CompanionBlocks"),
-            "-XXLanguage:+CompanionBlocksAndExtensions"
+            table.language_arguments("+CompanionBlocks"),
+            ["-XXLanguage:+CompanionBlocksAndExtensions"]
         );
         assert_eq!(
-            table.language_argument("-CompanionExtensions"),
-            "-XXLanguage:-CompanionBlocksAndExtensions"
+            table.language_arguments("-CompanionExtensions"),
+            ["-XXLanguage:-CompanionBlocksAndExtensions"]
         );
         assert_eq!(
-            table.language_argument("+ContextParameters"),
-            "-XXLanguage:+ContextParameters"
+            table.language_arguments("+ContextParameters"),
+            ["-XXLanguage:+ContextParameters"]
         );
         assert_eq!(
-            table.language_argument("+NoSuchFeature"),
-            "-XXLanguage:+NoSuchFeature"
+            table.language_arguments("+NoSuchFeature"),
+            ["-XXLanguage:+NoSuchFeature"]
+        );
+    }
+
+    #[test]
+    fn an_older_feature_a_release_split_names_every_part() {
+        let table = FeatureTable::for_version(KotlinVersion::V2_5_0_RC2).unwrap();
+        assert_eq!(
+            table.language_arguments("+CompanionBlocksAndExtensions"),
+            [
+                "-XXLanguage:+CompanionBlocks",
+                "-XXLanguage:+CompanionExtensions"
+            ]
+        );
+        assert_eq!(
+            table.language_arguments("-CompanionBlocksAndExtensions"),
+            [
+                "-XXLanguage:-CompanionBlocks",
+                "-XXLanguage:-CompanionExtensions"
+            ]
+        );
+        assert_eq!(
+            table.language_arguments("+CompanionBlocks"),
+            ["-XXLanguage:+CompanionBlocks"]
         );
     }
 
