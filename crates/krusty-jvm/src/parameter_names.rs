@@ -241,12 +241,16 @@ pub(super) fn property_annotation_marker_locals(
 
 /// kotlinc names an anonymous context parameter by its generated label in the IR itself, so the
 /// label is also its local-variable name. A lambda literal's own context-function parameter
-/// stays unnamed in the method's `LocalVariableTable` at every version: the label is only the
-/// null-check message.
+/// stays unnamed in the method's `LocalVariableTable` before 2.5: the label is only the
+/// null-check message
+/// ([`krusty::kotlin_version::Quirk::LambdaContextParameterIsAnUnnamedLocal`]).
 fn anonymous_context_locals(ir: &IrFile, function: u32) -> bool {
-    ir.lambda_origins
-        .get(&function)
-        .is_none_or(|origin| origin.form != IrLambdaForm::Literal)
+    !ir.reference
+        .has(krusty::kotlin_version::Quirk::LambdaContextParameterIsAnUnnamedLocal)
+        || ir
+            .lambda_origins
+            .get(&function)
+            .is_none_or(|origin| origin.form != IrLambdaForm::Literal)
 }
 
 /// kotlinc's spelling of the extension receiver of a value class's interface entry. The entry is a

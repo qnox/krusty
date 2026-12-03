@@ -495,9 +495,6 @@ contextParameters/callableReferences/contextual/throughInline.kt
 contextParameters/callableReferences/contextual/valueClassContextArg.kt
 contextParameters/classCastException.kt
 contextParameters/classMemberAndTopLevelExtensionWithContext.kt
-contextParameters/classMemberAndTopLevelWithContext.kt
-contextParameters/companionObjectInContext.kt
-contextParameters/contextFunInSam.kt
 contextParameters/contextOnInvokeResolve.kt
 contextParameters/contextualAnonymousFunAsAnExpression.kt
 contextParameters/contextualAnonymousFunction.kt
@@ -508,8 +505,6 @@ contextParameters/inlineAnonymousParameter.kt
 contextParameters/inlineContextParameter.kt
 contextParameters/inlineContextualReceiverLambda.kt
 contextParameters/invokeMultipleContextParametersOfSameType.kt
-contextParameters/invokeOnTypeWithContext.kt
-contextParameters/kt51284.kt
 contextParameters/kt51290.kt
 contextParameters/kt51475.kt
 contextParameters/kt52213.kt
@@ -523,12 +518,10 @@ contextParameters/kt66368.kt
 contextParameters/kt74998.kt
 contextParameters/propertyCompoundAssignment.kt
 contextParameters/sameArgForContextAndExtension.kt
-contextParameters/sameExtensionContextAndDispatchReceiver.kt
 contextParameters/sameNameWithOuterContext.kt
 contextParameters/specificity.kt
 contextParameters/suspendContextParemetersWithExtension.kt
 contextParameters/suspendContextualWithExtension.kt
-contextParameters/typealiasOnTypeWithContext.kt
 contextParameters/unaryOperators.kt
 contextParameters/useFromAnotherModuleSuspending.kt
 contracts/contractOnContextParameter.kt
@@ -2530,9 +2523,7 @@ reflection/types/innerGenericArguments.kt
 reflection/types/typeArguments.kt
 reflection/types/useSiteVariance.kt
 regressions/ArrayOfNullsAnyElement.kt
-regressions/CapturedContextDelegate.kt
 regressions/FunctionArgumentParameterVariance.kt
-regressions/FunctionValueContextInvocationForms.kt
 regressions/FunctionValueInapplicableTypesYieldsToReceiverMember.kt
 regressions/FunctionValueWrongArityYieldsToReceiverMember.kt
 regressions/InlineObjectInSuspendLambda.kt

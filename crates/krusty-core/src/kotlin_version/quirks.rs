@@ -260,6 +260,15 @@ quirks! {
         kind: Output,
         platforms: [],
     }
+    /// A lambda literal's own context parameter is unnamed in its implementation method's
+    /// `LocalVariableTable`: kotlinc uses the `$context-<Type>` label only for the null check.
+    /// From 2.5 the label is also the parameter's local-variable name.
+    LambdaContextParameterIsAnUnnamedLocal {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [],
+    }
     /// A copy of an inline function's anonymous object declares its fields before the objects its
     /// constructor and methods create are regenerated, so a field whose type is such an object
     /// keeps the original class's type while the code stores the regenerated copy: reading the
