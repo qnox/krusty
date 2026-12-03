@@ -297,6 +297,14 @@ quirks! {
         kind: Output,
         platforms: [],
     }
+    /// Written companion extensions use the ordinary receiver fields plus the static flag.
+    /// From 2.5 their associated classifier uses dedicated receiver fields.
+    CompanionExtensionMetadataUsesStaticFlag {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [],
+    }
     /// Keep a Kotlin 1.7 version requirement beside definitely non-null types in metadata.
     /// Kotlin 2.5 keeps the types' flags and omits the requirement record.
     DefinitelyNonNullTypeHasVersionRequirement {

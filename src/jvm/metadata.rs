@@ -405,6 +405,7 @@ fn parse_function(body: &[u8]) -> MetadataResult<ParsedFunction> {
     let mut name_id = 0u64;
     let mut jvm_sig = None;
     let mut has_receiver = false;
+    let mut has_companion_receiver = false;
     let mut value_params: Vec<ParsedValueParam> = Vec::new();
     let mut type_params: Vec<ParsedTypeParam> = Vec::new();
     let mut return_body: Option<Vec<u8>> = None;
@@ -471,17 +472,24 @@ fn parse_function(body: &[u8]) -> MetadataResult<ParsedFunction> {
                 let tbody = pb.bytes(n).ok_or(MetadataDecodeError::MalformedWire)?;
                 return_body = Some(tbody.to_vec());
             }
-            (5, 2) => {
-                // receiver_type (inline Type message) — PRESENCE marks an extension, even when the
-                // receiver is a type parameter (`fun <T> T.takeIf`) whose `class_name` is absent.
+            (field @ (5 | 14), 2) => {
+                // Field 14 names the associated classifier, with no physical value parameter.
+                if has_receiver && has_companion_receiver != (field == 14) {
+                    return Err(MetadataDecodeError::MalformedWire);
+                }
                 has_receiver = true;
+                has_companion_receiver = field == 14;
                 let n = pb.varint().ok_or(MetadataDecodeError::MalformedWire)? as usize;
                 let tbody = pb.bytes(n).ok_or(MetadataDecodeError::MalformedWire)?;
                 receiver_body = Some(tbody.to_vec());
             }
             (7, 0) => return_type_id = Some(pb.varint().ok_or(MetadataDecodeError::MalformedWire)?),
-            (8, 0) => {
+            (field @ (8 | 15), 0) => {
+                if has_receiver && has_companion_receiver != (field == 15) {
+                    return Err(MetadataDecodeError::MalformedWire);
+                }
                 has_receiver = true;
+                has_companion_receiver = field == 15;
                 receiver_type_id = Some(pb.varint().ok_or(MetadataDecodeError::MalformedWire)?);
             }
             (10, 2) => {
@@ -547,9 +555,9 @@ fn parse_function(body: &[u8]) -> MetadataResult<ParsedFunction> {
         is_operator: flags & IS_OPERATOR_BIT != 0,
         is_infix: flags & IS_INFIX_BIT != 0,
         return_value_status,
-        // The static bit exists only in the modern flag layout.
-        is_companion: modern_flags
-            .is_some_and(|flags| flags & crate::metadata::function_flags::IS_STATIC != 0),
+        is_companion: has_companion_receiver
+            || modern_flags
+                .is_some_and(|flags| flags & crate::metadata::function_flags::IS_STATIC != 0),
         visibility: crate::types::Visibility::from_metadata(flags_visibility(flags)),
         name_id,
         jvm_sig,
