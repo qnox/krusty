@@ -2631,8 +2631,6 @@ pub enum ExprLowering {
     /// checks when `T` is a type parameter.
     RuntimeCast {
         erased: Option<Ty>,
-        /// The operand's type and the target erase to one classifier (the same rule `is` plans
-        /// with), so the cast can only change type arguments or nullability.
         same_erased_upper_bound: bool,
     },
     /// `receiver.(callable)` after the callable has been proven to have an extension-function type.
@@ -40193,19 +40191,7 @@ impl<'a> Checker<'a> {
             // A safe cast `x as? T` has type `T?` — `null` on a runtime mismatch. For a primitive `T`
             // (`as? Int`) that nullable form is the boxed wrapper (`Int?`). A plain `x as T` keeps `T`.
             let tt = self.cast_target_with_operand_arguments(operand_ty, tt);
-            let erased = self.runtime_cast_erasure(scope, tt, nullable);
-            let same_erased_upper_bound = crate::erased_upper_bound::same_erased_upper_bound(
-                &self.fed_source(),
-                operand_ty,
-                tt,
-            );
-            self.expr_lowers.insert(
-                e,
-                ExprLowering::RuntimeCast {
-                    erased,
-                    same_erased_upper_bound,
-                },
-            );
+            self.plan_runtime_cast(scope, e, operand_ty, tt, nullable);
             if nullable {
                 Ty::nullable(tt)
             } else {
