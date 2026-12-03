@@ -513,6 +513,9 @@ pub enum IrExpr {
         /// What a cast checks at run time when `type_operand` is a type parameter: its erasure,
         /// recorded by the checker. `None` for every other operation.
         erased: Option<Ty>,
+        /// A cast whose operand type and target erase to one classifier, as the checker planned:
+        /// it changes only type arguments or nullability. `false` for every other operation.
+        same_erased_upper_bound: bool,
         /// What the operation checks on each KLIB platform, recorded by
         /// [`IrFile::record_klib_checks`].
         klib: IrKlibChecks<IrTypeCheck>,
