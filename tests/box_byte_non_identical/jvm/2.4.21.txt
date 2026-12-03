@@ -85,7 +85,6 @@ boxingOptimization/checkcastAndInstanceOf.kt
 boxingOptimization/checkcastAndInstanceOf2.kt
 boxingOptimization/fold.kt
 boxingOptimization/kt46859.kt
-boxingOptimization/kt5493.kt
 boxingOptimization/kt5844.kt
 boxingOptimization/safeCallWithElvis.kt
 boxingOptimization/safeCallWithElvisMultipleFiles.kt
@@ -357,7 +356,6 @@ controlStructures/breakContinueInExpressions/kt17384.kt
 controlStructures/breakContinueInExpressions/kt45704_elvisInInlineFun.kt
 controlStructures/breakContinueInExpressions/popSizes.kt
 controlStructures/breakContinueInExpressions/tryFinally1.kt
-controlStructures/breakInFinally.kt
 controlStructures/continueInExpr.kt
 controlStructures/forArrayList.kt
 controlStructures/forArrayListMultiDecl.kt
@@ -379,7 +377,6 @@ controlStructures/kt2597.kt
 controlStructures/kt3203_2.kt
 controlStructures/kt42455.kt
 controlStructures/slowDsl/slowHtmlLikeDsl.kt
-controlStructures/tryCatchFinallyChain.kt
 controlStructures/tryCatchInExpressions/catch.kt
 controlStructures/tryCatchInExpressions/complexChain.kt
 controlStructures/tryCatchInExpressions/differentTypes.kt
@@ -403,7 +400,6 @@ controlStructures/tryCatchInExpressions/tryAndContinue.kt
 controlStructures/tryCatchInExpressions/tryCatchAfterWhileTrue.kt
 controlStructures/tryCatchInExpressions/tryInsideCatch.kt
 controlStructures/tryCatchInExpressions/tryInsideTry.kt
-controlflow/break.kt
 controlflow/for_loops_array_nullable.kt
 controlflow/for_loops_call_order.kt
 controlflow/for_loops_coroutines.kt
@@ -634,7 +630,6 @@ coroutines/unitTypeReturn/unitSafeCall.kt
 coroutines/unsafeTransform.kt
 coroutines/varSpilling/fakeInlinerVariables.kt
 coroutines/varSpilling/kt38925.kt
-coroutines/varSpilling/kt79276.kt
 coroutines/varSpilling/kt83372.kt
 coroutines/varSpilling/kt85203_2.kt
 coroutines/varSpilling/nullSpilling.kt
@@ -838,7 +833,6 @@ extensionProperties/kt9897_topLevel.kt
 fakeOverride/kt40180_3.kt
 fakeOverride/privateFakeOverrides0.kt
 fakeOverride/privateFakeOverrides1.kt
-finally/decrementInFinally.kt
 finally/kt3867.kt
 finally/kt3894.kt
 finally/loopAndFinally.kt
@@ -983,8 +977,6 @@ inference/pcla/oneParameter/oneTypeVariable/oneTypeInfoOrigin/sourceSinkFeedCont
 inference/pcla/oneParameter/oneTypeVariable/oneTypeInfoOrigin/targetTypes/EnclosingEnumerationEntryType.kt
 inference/pcla/oneParameter/oneTypeVariable/oneTypeInfoOrigin/targetTypes/GenericLocalClassWithLeakingTypeParameter.kt
 inference/pcla/oneParameter/oneTypeVariable/oneTypeInfoOrigin/targetTypes/NullableNothing.kt
-inference/pcla/pclaRootIsTrySyntheticCall.kt
-inference/pcla/pclaRootIsTrySyntheticCallWithDelegate.kt
 inference/pcla/specialCallsWithLambdas.kt
 inference/pcla/substituteStubTypeIntoCR.kt
 inference/pcla/substituteStubTypeIntolambdaParameterDescriptor.kt

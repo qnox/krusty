@@ -63,6 +63,7 @@ impl CodeBuilder {
                 || self.switch_fixups.iter().any(|&(_, _, target)| target == l);
             if branched_here {
                 self.dead = false;
+                self.revive_dead_line();
             } else {
                 self.dead_bound[index] = true;
             }
@@ -94,7 +95,10 @@ impl CodeBuilder {
         let index = self.label_index(l);
         self.labels[index] = self.bytes.len();
         self.record_bind(index);
-        self.dead = false;
+        if self.dead {
+            self.dead = false;
+            self.revive_dead_line();
+        }
         self.dead_bound[index] = false;
     }
 
@@ -109,7 +113,10 @@ impl CodeBuilder {
             s_off != usize::MAX && s_off < e_off && !self.is_dead_bound(s.index)
         });
         if guards_live_code {
-            self.dead = false;
+            if self.dead {
+                self.dead = false;
+                self.revive_dead_line();
+            }
         } else if self.dead {
             self.dead_bound[index] = true;
         }

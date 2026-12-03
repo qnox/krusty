@@ -63,12 +63,13 @@ impl ClassWriter {
                 })
             })
             .collect::<Option<_>>()?;
+        let (lines, dead_lines) = split_dead_lines(&method.lnt);
         let code = CodeAttribute {
             max_stack: method.max_stack,
             max_locals: method.max_locals,
             code: bytes,
             handlers: &handlers,
-            lines: &method.lnt,
+            lines: &lines,
             locals: &locals,
         };
         let mut node =
@@ -130,6 +131,7 @@ impl ClassWriter {
         }
         nodes.extend(extra(index, true));
         node.nodes = nodes;
+        place_dead_lines(&mut node, &dead_lines);
         Some(FinishedNode {
             node,
             implicit_return: implicit_return.map(|(_, label)| label),
@@ -197,6 +199,46 @@ fn open_regions_after_their_lines(
             label
         });
         node.try_catch_blocks[position].start = start;
+    }
+}
+
+/// A line of removed dead code: how many other entries of the table precede it, and the line.
+type DeadLineEntry = (usize, u16);
+
+/// `lnt` without its entries for lines of removed dead code, and those entries. The builder
+/// writes its table in offset order; such an entry stands at offset 0 after an entry at a later
+/// offset (see `line_numbers::DeadLine`).
+fn split_dead_lines(lnt: &[(u16, u16)]) -> (Vec<(u16, u16)>, Vec<DeadLineEntry>) {
+    let mut lines = Vec::with_capacity(lnt.len());
+    let mut dead = Vec::new();
+    for &(pc, line) in lnt {
+        if pc == 0 && lines.last().is_some_and(|&(last, _)| last > 0) {
+            dead.push((lines.len(), line));
+        } else {
+            lines.push((pc, line));
+        }
+    }
+    (lines, dead)
+}
+
+/// Put each line of removed dead code back after the line numbers that precede it, starting at a
+/// label no instruction stands at, as kotlinc's line number keeps the label its dead-code pass
+/// removed. It is written at offset 0 in this place.
+fn place_dead_lines(node: &mut MethodNode, dead: &[DeadLineEntry]) {
+    for &(before, line) in dead.iter().rev() {
+        let mut seen = 0;
+        let at = node
+            .nodes
+            .iter()
+            .position(|entry| {
+                if matches!(entry, Node::Line { .. }) {
+                    seen += 1;
+                }
+                seen == before
+            })
+            .map_or(0, |at| at + 1);
+        let start = node.new_label();
+        node.nodes.insert(at, Node::Line { line, start });
     }
 }
 
