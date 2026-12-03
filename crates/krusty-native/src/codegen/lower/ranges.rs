@@ -135,6 +135,71 @@ fn floating_range_symbol(
     })
 }
 
+/// How the runtime answers one member of a range whose static type names `ClosedRange<T>` over a
+/// machine element: the runtime function and the element it is read at.
+pub(super) enum RuntimeRangeMember {
+    Integral {
+        descriptor: &'static str,
+        symbol: &'static str,
+        carried: Ty,
+        element: Ty,
+    },
+    Floating {
+        descriptor: &'static str,
+        symbol: &'static str,
+        answer: Ty,
+        element: Ty,
+    },
+}
+
+impl RuntimeRangeMember {
+    /// The descriptor the runtime's instances of this range carry, which tells one from an object
+    /// a class of this file made behind the same interface.
+    pub(super) fn descriptor(&self) -> &'static str {
+        match self {
+            Self::Integral { descriptor, .. } | Self::Floating { descriptor, .. } => descriptor,
+        }
+    }
+}
+
+/// The runtime's answer to `signature` on a receiver of static type `receiver`, when that type is
+/// a range the runtime makes. A class of this file may implement the same interface, which the
+/// caller tells apart by the object itself before this is reached.
+pub(super) fn runtime_range_member(
+    receiver: Ty,
+    signature: super::super::super::intrinsics::FunctionSignature<'_>,
+) -> Option<RuntimeRangeMember> {
+    if let Some((kind, element)) = floating_range(receiver) {
+        let (symbol, answer) = floating_range_symbol(signature)?;
+        return Some(RuntimeRangeMember::Floating {
+            descriptor: if kind == "double" {
+                "kt_type_double_range"
+            } else {
+                "kt_type_float_range"
+            },
+            symbol,
+            answer,
+            element,
+        });
+    }
+    let element = closed_range_element(receiver)?;
+    let (symbol, carried) = range_symbol(signature)?;
+    let descriptor = match element {
+        Ty::Int => "kt_type_int_range",
+        Ty::Long => "kt_type_long_range",
+        Ty::Char => "kt_type_char_range",
+        Ty::UInt => "kt_type_uint_range",
+        Ty::ULong => "kt_type_ulong_range",
+        _ => return None,
+    };
+    Some(RuntimeRangeMember::Integral {
+        descriptor,
+        symbol,
+        carried,
+        element,
+    })
+}
+
 /// An INTEGRAL range held under the interface `ClosedRange<T>`, as its element.
 ///
 /// `fun f(range: ClosedRange<Int>) = x in range` names the interface rather than `IntRange`, and
@@ -729,6 +794,60 @@ impl BodyLowering<'_, '_, '_> {
         self.convert(produced, Some(element), ret)
     }
 
+    /// One member of a range the runtime makes, answered for a receiver already evaluated: the
+    /// runtime's arm of a call through `ClosedRange<T>` that a class of this file may also
+    /// implement. Each operand is a value with its physical type, converted here to the range's
+    /// element, as the call on an unevaluated range would have.
+    pub(super) fn runtime_range_call(
+        &mut self,
+        member: &RuntimeRangeMember,
+        object: Value,
+        operands: &[(Value, Option<Ty>)],
+        ret: Ty,
+    ) -> Result<Option<Value>, Unsupported> {
+        match *member {
+            RuntimeRangeMember::Floating {
+                symbol,
+                answer,
+                element,
+                ..
+            } => {
+                let mut arguments = Vec::with_capacity(operands.len());
+                for &(value, physical) in operands {
+                    let Some(value) = self.convert(value, physical, Ty::Double)? else {
+                        return Ok(None);
+                    };
+                    arguments.push(value);
+                }
+                self.floating_range_call_values(symbol, answer, element, object, &arguments, ret)
+            }
+            RuntimeRangeMember::Integral {
+                symbol,
+                carried,
+                element,
+                ..
+            } => {
+                let mut arguments = Vec::with_capacity(operands.len());
+                for &(value, physical) in operands {
+                    let Some(value) = self.convert(value, physical, element)? else {
+                        return Ok(None);
+                    };
+                    arguments.push(value);
+                }
+                if carried != Ty::Long {
+                    return self
+                        .range_call_values(symbol, carried, element, object, &arguments, ret);
+                }
+                let Some(produced) =
+                    self.range_call_values(symbol, carried, element, object, &arguments, element)?
+                else {
+                    return Ok(None);
+                };
+                self.convert(produced, Some(element), ret)
+            }
+        }
+    }
+
     /// `a..b` on a floating-point receiver: the range object, built at the width the result names.
     fn floating_range_of(
         &mut self,
@@ -767,14 +886,31 @@ impl BodyLowering<'_, '_, '_> {
         ret: Ty,
     ) -> Result<Option<Value>, Unsupported> {
         let object = self.reference(receiver)?;
-        let mut params = vec![any()];
-        let mut operands = vec![object];
+        let mut operands = Vec::with_capacity(args.len());
         for argument in args {
             let Some(value) = self.coerce(*argument, Ty::Double)? else {
                 return Ok(None);
             };
-            params.push(Ty::Double);
             operands.push(value);
+        }
+        self.floating_range_call_values(symbol, answer, element, object, &operands, ret)
+    }
+
+    /// [`Self::floating_range_call`] on operands already evaluated, each at `Double`.
+    fn floating_range_call_values(
+        &mut self,
+        symbol: &str,
+        answer: Ty,
+        element: Ty,
+        object: Value,
+        arguments: &[Value],
+        ret: Ty,
+    ) -> Result<Option<Value>, Unsupported> {
+        let mut params = vec![any()];
+        let mut operands = vec![object];
+        for value in arguments {
+            params.push(Ty::Double);
+            operands.push(*value);
         }
         if self.terminated {
             return Ok(None);
@@ -1106,30 +1242,47 @@ impl BodyLowering<'_, '_, '_> {
         ret: Ty,
     ) -> Result<Option<Value>, Unsupported> {
         let object = self.reference(receiver)?;
-        let mut params = vec![any()];
-        let mut arguments = vec![object];
+        let mut operands = Vec::with_capacity(args.len());
         for argument in args {
-            // `coerce` to the element type, then widen to the runtime's 64 bits with the
-            // element's OWN signedness — which is what the runtime reads the bounds back with.
-            // `Char` and the unsigned types zero-extend; getting that wrong makes `4294967295u`
-            // arrive as `-1` and sit outside every range it belongs to.
             let Some(value) = self.coerce(*argument, element)? else {
                 return Ok(None);
             };
+            operands.push(value);
+        }
+        self.range_call_values(symbol, carried, element, object, &operands, ret)
+    }
+
+    /// [`Self::range_call`] on operands already evaluated, each at the element type.
+    fn range_call_values(
+        &mut self,
+        symbol: &str,
+        carried: Ty,
+        element: Ty,
+        object: Value,
+        arguments: &[Value],
+        ret: Ty,
+    ) -> Result<Option<Value>, Unsupported> {
+        let mut params = vec![any()];
+        let mut operands = vec![object];
+        for value in arguments {
+            // Widen to the runtime's 64 bits with the element's OWN signedness — which is what the
+            // runtime reads the bounds back with. `Char` and the unsigned types zero-extend;
+            // getting that wrong makes `4294967295u` arrive as `-1` and sit outside every range it
+            // belongs to.
             let signed = element != Ty::Char && !element.is_unsigned();
             let widened = self.resize(
-                value,
-                self.builder.func.dfg.value_type(value),
+                *value,
+                self.builder.func.dfg.value_type(*value),
                 signed,
                 types::I64,
             );
             params.push(Ty::Long);
-            arguments.push(widened);
+            operands.push(widened);
         }
         if self.terminated {
             return Ok(None);
         }
-        let Some(answer) = self.runtime_call(symbol, &params, carried, &arguments)? else {
+        let Some(answer) = self.runtime_call(symbol, &params, carried, &operands)? else {
             return Ok(None);
         };
         if carried != Ty::Long {

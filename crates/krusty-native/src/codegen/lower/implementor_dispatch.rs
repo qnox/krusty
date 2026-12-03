@@ -16,6 +16,15 @@ pub(super) struct InterfaceMemberCall<'a> {
     pub(super) physical: &'a [Ty],
 }
 
+/// What the runtime answers a dependency interface member with on an object none of this file's
+/// classes is.
+enum RuntimeArm {
+    /// The runtime function of a collection member, its carried parameters and its answer.
+    Collection((&'static str, Vec<Ty>, Ty)),
+    /// The runtime function of a member of a range the runtime makes.
+    Range(super::ranges::RuntimeRangeMember),
+}
+
 /// The link stub of one dependency interface member: its number, and the parameters and result
 /// the member declares, which the stub takes and answers.
 struct InterfaceStub<'a> {
@@ -449,6 +458,51 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         Ok(carried.clif().map(|_| self.builder.block_params(merge)[0]))
     }
 
+    /// Hand `object` to the runtime function answering `member` when it is an instance of the range
+    /// the runtime makes, and to `otherwise` when it is anything else.
+    fn dispatch_runtime_range(
+        &mut self,
+        member: &super::ranges::RuntimeRangeMember,
+        object: Value,
+        operands: &[(Value, Option<Ty>)],
+        answer: Ty,
+        otherwise: impl FnOnce(&mut Self) -> Result<Option<Value>, Unsupported>,
+    ) -> Result<Option<Value>, Unsupported> {
+        self.null_check(object)?;
+        let merge = self.builder.create_block();
+        let carried = self.carrier(answer);
+        if let Some(clif) = carried.clif() {
+            self.builder.append_block_param(merge, clif);
+        }
+        let descriptor = self.file.import_data(member.descriptor())?;
+        let type_address = self.data_address(descriptor);
+        let matches = self
+            .runtime_call(
+                "kt_is_instance",
+                &[any(), any()],
+                Ty::Boolean,
+                &[object, type_address],
+            )?
+            .expect("`kt_is_instance` returns a Boolean");
+        let made = self.builder.create_block();
+        let rest = self.builder.create_block();
+        self.builder.ins().brif(matches, made, &[], rest, &[]);
+
+        self.continue_in(made);
+        self.builder.seal_block(made);
+        let produced = self.runtime_range_call(member, object, operands, answer)?;
+        self.jump_to_merge(merge, carried, produced);
+        self.continue_in(rest);
+        self.builder.seal_block(rest);
+
+        let produced = otherwise(self)?;
+        self.jump_to_merge(merge, carried, produced);
+
+        self.builder.switch_to_block(merge);
+        self.builder.seal_block(merge);
+        Ok(carried.clif().map(|_| self.builder.block_params(merge)[0]))
+    }
+
     /// Each class the runtime makes that implements the interface declaring `signature`, as the
     /// descriptor its instances carry and the runtime function realizing the member on one. A
     /// class implementing it with no such function declines: a call through the interface could
@@ -577,17 +631,26 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             .mapped_collection(Ty::obj_name(internal))
             .is_some_and(|collection| collection.has_special_bridge(signature.name));
         // A runtime collection is not one of the classes above. The member's own runtime function
-        // is the remaining arm; an abstract-method trap would be a call the program did make.
+        // is the remaining arm; an abstract-method trap would be a call the program did make. A
+        // range the runtime makes is no class of this file either, and its member's runtime
+        // function is that arm.
         let collection = self.checked_type(call.receiver).and_then(|ty| {
             super::lists::collection_runtime_member(self.file, ty, signature, call.physical)
                 .filter(|(_, carried, _)| carried.len() == call.args.len() + 1)
         });
+        let runtime_arm = match collection {
+            Some(collection) => Some(RuntimeArm::Collection(collection)),
+            None => self
+                .checked_type(call.receiver)
+                .and_then(|ty| super::ranges::runtime_range_member(ty, signature))
+                .map(RuntimeArm::Range),
+        };
         Some(self.dependency_interface_dispatch(
             &implementors,
             &runtime,
             call,
             bridge,
-            collection,
+            runtime_arm,
             stub.map(|(number, params)| (number, params, signature.ret)),
         ))
     }
@@ -623,7 +686,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         runtime: &[(&'static str, &'static str)],
         call: InterfaceMemberCall<'_>,
         bridge: bool,
-        collection: Option<(&'static str, Vec<Ty>, Ty)>,
+        runtime_arm: Option<RuntimeArm>,
         stub: Option<(u32, Vec<Ty>, Ty)>,
     ) -> Result<Option<Value>, Unsupported> {
         let object = self.reference(call.receiver)?;
@@ -648,10 +711,13 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             call.ret,
             bridge,
             |body, object| {
-                if let Some((symbol, carried, runtime_answer)) = collection {
+                if let Some(RuntimeArm::Collection((symbol, carried, runtime_answer))) =
+                    &runtime_arm
+                {
+                    let (symbol, runtime_answer) = (*symbol, *runtime_answer);
                     let runtime = RuntimeEntry {
                         symbol,
-                        carried: &carried,
+                        carried,
                         answer: runtime_answer,
                     };
                     return match stub {
@@ -680,19 +746,31 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                     &runtime_operands,
                     call.ret,
                     |body| {
-                        let Some((number, params, declared_ret)) = stub else {
-                            // No source class and no runtime function realizes this member.
-                            body.runtime_call("kt_abstract_method_called", &[], Ty::Unit, &[])?;
-                            return Ok(None);
+                        let through_stub = |body: &mut Self| {
+                            let Some((number, params, declared_ret)) = stub.as_ref() else {
+                                // No source class and no runtime function realizes this member.
+                                body.runtime_call("kt_abstract_method_called", &[], Ty::Unit, &[])?;
+                                return Ok(None);
+                            };
+                            body.dispatch_through_stub(
+                                object,
+                                *number,
+                                &runtime_operands,
+                                params,
+                                *declared_ret,
+                                call.ret,
+                            )
                         };
-                        body.dispatch_through_stub(
-                            object,
-                            number,
-                            &runtime_operands,
-                            &params,
-                            declared_ret,
-                            call.ret,
-                        )
+                        match &runtime_arm {
+                            Some(RuntimeArm::Range(member)) => body.dispatch_runtime_range(
+                                member,
+                                object,
+                                &runtime_operands,
+                                call.ret,
+                                through_stub,
+                            ),
+                            _ => through_stub(body),
+                        }
                     },
                 )
             },
