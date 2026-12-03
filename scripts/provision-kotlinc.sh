@@ -73,9 +73,9 @@ echo "downloading kotlin-compiler ${ver}…" >&2
 staging="$dest/.staging-$$"
 trap 'rm -rf "$staging"' EXIT
 mkdir -p "$staging"
-# GitHub's release CDN answers 504 for minutes at a time. curl doubles its wait from one second,
-# so eight retries span about four minutes; a connection that never opens fails within 30s.
-curl -fsSL --connect-timeout 30 --retry 8 --retry-max-time 300 "$url" -o "$staging/kotlinc.zip" \
+# Retry both CDN errors and interrupted transfers within the same retry budget.
+curl -fsSL --connect-timeout 30 --retry 8 --retry-all-errors --retry-max-time 300 \
+  "$url" -o "$staging/kotlinc.zip" \
   || { echo "failed to download $url" >&2; exit 1; }
 mkdir "$staging/tree"
 if command -v unzip >/dev/null 2>&1; then
