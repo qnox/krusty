@@ -608,8 +608,8 @@ pub struct JvmBackend {
     /// Whether to emit that guard on a platform value that reaches an extension receiver
     /// (`-Xno-receiver-assertions` clears this).
     receiver_assertions: bool,
-    /// `-language-version X.Y`: the `@kotlin.Metadata` `mv` and `.kotlin_module` header version to
-    /// stamp; `None` keeps the default ([`crate::ir_emit::DEFAULT_METADATA_VERSION`]).
+    /// An explicit `@kotlin.Metadata` and `.kotlin_module` version. Otherwise the checked source
+    /// language sets the version.
     metadata_version: Option<[i32; 3]>,
     /// Whether the source-language configuration enables kotlinc's
     /// `LanguageFeature.AnnotationsInMetadata`. This is deliberately independent of the physical
@@ -655,10 +655,11 @@ impl JvmBackend {
     }
 
     /// The version and pre-release flag of every `@kotlin.Metadata` this backend writes.
-    fn metadata_stamp(&self) -> krusty::jvm::classfile::MetadataStamp {
+    fn metadata_stamp(&self, state: &JvmState) -> krusty::jvm::classfile::MetadataStamp {
         krusty::jvm::classfile::MetadataStamp {
             version: self
                 .metadata_version
+                .or(state.source_metadata_version)
                 .unwrap_or(crate::ir_emit::DEFAULT_METADATA_VERSION),
             pre_release: self.pre_release_metadata,
         }
@@ -974,6 +975,8 @@ pub fn classpath_inner_class_resolver(
 #[derive(Default)]
 pub struct JvmState {
     module_packages: std::collections::BTreeMap<String, Vec<krusty::metadata::module::PackagePart>>,
+    /// Metadata version derived from the module that supplied the current checked source.
+    source_metadata_version: Option<[i32; 3]>,
     /// One compilation emits many files against one frozen module. The inner-class attribute map
     /// depends only on that module, so building it again on every file is quadratic.
     inner_class_resolver: Option<krusty::jvm::classfile::InnerClassResolver>,
@@ -1100,7 +1103,7 @@ impl JvmBackend {
             (module_name, facade_locals),
             self.param_assertions,
             &classifiers,
-            self.metadata_stamp(),
+            self.metadata_stamp(state),
             self.annotations_in_metadata,
         );
         // A multifile part's record is kotlinc's `MULTIFILE_CLASS_PART`.
@@ -1201,7 +1204,7 @@ impl JvmBackend {
         .with_string_concat(self.string_concat)
         .with_inline_scopes_numbers(self.inline_scopes_numbers)
         .with_param_assertions(self.param_assertions)
-        .with_metadata_version(self.metadata_version)
+        .with_metadata_version(Some(self.metadata_stamp(state).version))
         .with_annotations_in_metadata(self.annotations_in_metadata)
         .with_pre_release_metadata(self.pre_release_metadata)
         .with_java_parameters(self.java_parameters);
@@ -1435,6 +1438,7 @@ impl Backend for JvmBackend {
         state: &mut JvmState,
         diags: &mut DiagSink,
     ) -> Vec<Artifact> {
+        state.source_metadata_version = Some(file.ir.source_language.metadata_version());
         let file_classes = state.file_classes(file.stems, file.classifiers.module());
         let facades = file_classes.containers.clone();
         let facade = facades[file.source.raw() as usize].internal_name(file.ir.package.as_deref());
@@ -1617,7 +1621,7 @@ impl Backend for JvmBackend {
             }
             return;
         }
-        if let Err(error) = state.multifile_parts.write(self.metadata_stamp()) {
+        if let Err(error) = state.multifile_parts.write(self.metadata_stamp(state)) {
             diags.error(
                 krusty::diag::Span::new(0, 0),
                 format!("internal error: {error}"),
@@ -1626,6 +1630,7 @@ impl Backend for JvmBackend {
     }
 
     fn finalize(&self, state: JvmState, module_name: &str) -> Vec<Artifact> {
+        let stamp = self.metadata_stamp(&state);
         // META-INF/<module>.kotlin_module — maps packages to their file-facade classes so Kotlin
         // consumers can resolve top-level declarations from the compiled module.
         // kotlinc writes the module file even for a CLASS-ONLY module (empty parts list), so emit
@@ -1633,12 +1638,8 @@ impl Backend for JvmBackend {
         // compiler.
         let packages: Vec<(String, Vec<krusty::metadata::module::PackagePart>)> =
             state.module_packages.into_iter().collect();
-        let module_bytes = krusty::metadata::module::build_kotlin_module(
-            &packages,
-            self.metadata_version
-                .unwrap_or(crate::ir_emit::DEFAULT_METADATA_VERSION),
-        );
-        let mut artifacts = match state.multifile_parts.write(self.metadata_stamp()) {
+        let module_bytes = krusty::metadata::module::build_kotlin_module(&packages, stamp.version);
+        let mut artifacts = match state.multifile_parts.write(stamp) {
             Ok(facades) => facades
                 .into_iter()
                 .map(|(internal, bytes)| (format!("{internal}.class"), bytes))

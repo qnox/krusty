@@ -1,8 +1,8 @@
 //! `-Xmetadata-version X.Y` independently overrides every emitted `@kotlin.Metadata` `mv` and the
 //! `META-INF/<module>.kotlin_module` version header with `[X, Y, 0]`. The standard public
 //! `-language-version` selects that same default stamp through the CLI; these tests isolate the
-//! backend-only override. The reference kotlinc's no-flag stamp is `[2, 4, 0]`, and its
-//! `-language-version 2.2` stamp is the value the internal override is compared against.
+//! backend-only override. The reference kotlinc's no-flag stamp follows the selected release's
+//! default language level, and the override is compared against `-language-version 2.2`.
 
 use super::common;
 
@@ -100,7 +100,9 @@ fn assert_stamped(metadata_version: Option<[i32; 3]>, expected: [i32; 3]) {
 
 #[test]
 fn no_flag_keeps_the_default_language_version_stamp() {
-    assert_stamped(None, [2, 4, 0]);
+    let release = krusty::kotlin_version::environment_release();
+    let expected = krusty::language_version::LanguageVersion::default_for(release);
+    assert_stamped(None, expected.metadata_version());
 }
 
 #[test]

@@ -1469,6 +1469,8 @@ pub struct IrFile {
     /// What this file's compilation reproduces of kotlinc. Backends read their quirks from here,
     /// never from a process setting.
     pub reference: crate::kotlin_version::ReferenceProfile,
+    /// The compilation's source language level, used when writing its metadata.
+    pub source_language: crate::language_version::LanguageVersion,
     /// Whether common lowering leaves the text of a `Float` or `Double` constant to the run time
     /// instead of folding it outside a `const val` initializer, as kotlinc-wasm does while the
     /// profile has [`crate::kotlin_version::Quirk::WasmFloatingPointTextIsNotConstantFolded`].
