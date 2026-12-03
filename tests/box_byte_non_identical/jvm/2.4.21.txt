@@ -338,7 +338,6 @@ contextParameters/unaryOperators.kt
 contextParameters/useFromAnotherModuleSuspending.kt
 contracts/contractOnContextParameter.kt
 contracts/kt45236.kt
-contracts/kt47300.kt
 contracts/listAppend.kt
 contracts/nonNullSmartCast.kt
 controlStructures/breakContinueInExpressions/breakFromOuter.kt
@@ -1350,7 +1349,6 @@ multiDecl/forRange/long/MultiDeclForComponentExtensions.kt
 multiDecl/forRange/long/MultiDeclForComponentExtensionsValCaptured.kt
 multiDecl/forRange/long/MultiDeclForComponentMemberExtensions.kt
 multiDecl/forRange/long/MultiDeclForComponentMemberExtensionsInExtensionFunction.kt
-multiDecl/kt9828_hashMap.kt
 multiDecl/nameBasedDestructuringFullForm.kt
 multiDecl/nameBasedDestructuringShortForm.kt
 multiDecl/nameBasedDestructuringUnderscoreWithRenaming.kt
@@ -1927,7 +1925,6 @@ reified/callableReferenceInlinedFun.kt
 reified/callableReferenceInlinedFunFromOtherModule.kt
 reified/capture.kt
 reified/catchParameter/tryCatchReifiedType.kt
-reified/checkcast.kt
 reified/copyToArray.kt
 reified/kt16445.kt
 reified/kt36237.kt

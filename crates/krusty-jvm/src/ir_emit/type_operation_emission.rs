@@ -258,7 +258,15 @@ impl Emitter<'_> {
                     self.emit_intrinsic_cast(internal, intrinsic, code);
                     return;
                 }
-                let redundant = if physical_arg.is_jvm_scalar() {
+                // A type-parameter value widened to `java/lang/Object` keeps its `checkcast` for the
+                // redundant-checkcast pass: an inlining caller's frames can hold a narrower value in
+                // that erased slot (a box), where kotlinc's inlined cast stays.
+                let redundant = if internal == "java/lang/Object"
+                    && semantic_arg.non_null().is_ty_param()
+                    && matches!(self.ir.expr(self.slot_operand(arg)), IrExpr::GetValue(_))
+                {
+                    false
+                } else if physical_arg.is_jvm_scalar() {
                     semantic_arg.non_null().boxed_ref().is_some_and(|source| {
                         krusty::jvm::names::instanceof_internal_name(source) == internal
                     })
