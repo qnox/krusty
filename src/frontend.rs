@@ -1669,6 +1669,7 @@ where
         crate::resolve::PassOneHeaders {
             headers: &pass1_headers,
             local_contexts: &local_class_contexts[..inferred_end],
+            replaced_expects: &replaced_expects,
         },
         platform,
         native_plugins,
@@ -1677,11 +1678,9 @@ where
         diags,
     );
     symbols.record_type_parameter_annotations(&files[..inferred_end]);
-    symbols.source_fragments.publish_expect_sources(
-        actual_expect_sources,
-        aliased_expects,
-        replaced_expects,
-    );
+    symbols
+        .source_fragments
+        .publish_expect_sources(actual_expect_sources, aliased_expects);
     if multiplatform {
         report_unmatched_expect_roots(
             UnmatchedExpectRoots {

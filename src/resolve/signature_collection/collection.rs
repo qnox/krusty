@@ -35,10 +35,12 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
     libraries: Box<dyn SemanticPlatform>,
     frontend_plugins: &crate::plugins::PluginHost,
     diags: &mut DiagSink,
-    compact_headers: Option<&crate::fir::StreamedHeaderModule>,
-    compact_local_contexts: Option<&[PassOneLocalClassContext]>,
+    pass_one: Option<PassOneHeaders<'_>>,
     target: crate::compilation_target::CompilationTarget,
 ) -> SymbolTable {
+    let compact_headers = pass_one.map(|pass_one| pass_one.headers);
+    let compact_local_contexts = pass_one.map(|pass_one| pass_one.local_contexts);
+    let replaced_expects = pass_one.map_or(&[][..], |pass_one| pass_one.replaced_expects);
     let stubs_by_source = compact_headers.map(stub_positions_by_source);
     let (universe, mut generated_classifiers) = plugin_source_type_universe(
         files,
@@ -87,6 +89,9 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
         ),
         ..SymbolTable::default()
     };
+    table
+        .source_fragments
+        .publish_replaced_expects(replaced_expects.iter().copied());
     table
         .source_fragments
         .publish_alias_sources(file_type_aliases.iter().enumerate().flat_map(
@@ -3777,6 +3782,14 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                                     && !(existing.visibility.is_private()
                                         && signature.visibility.is_private()
                                         && existing.source.0 != i as u32)
+                                    // An `expect` and the `actual` replacing it are one
+                                    // declaration, not two overloads.
+                                    && ![&existing.stable_declaration, &signature.stable_declaration]
+                                        .into_iter()
+                                        .flatten()
+                                        .any(|declaration| {
+                                            table.source_fragments.is_replaced_expect(*declaration)
+                                        })
                             }) {
                                 diags.error(property_span, format!("krusty: conflicting extension property '{}' (same erased receiver)", property_name));
                             } else {

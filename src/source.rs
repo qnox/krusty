@@ -126,6 +126,7 @@ impl crate::libraries::SemanticPlatform for EmptyFragmentLibraries {}
 
 /// A top-level `expect` function or property that a common source binds by its own signature, and
 /// the source of the `actual` that replaces it everywhere that `actual` is seen.
+#[derive(Clone, Copy)]
 pub(crate) struct ReplacedExpect {
     pub(crate) expect: crate::fir::DeclarationId,
     pub(crate) actual: crate::fir::DeclarationId,
@@ -186,16 +187,13 @@ impl SourceFragments {
         }
     }
 
-    /// Record the source of the `expect` each `actual` declaration actualizes. An
-    /// `actual typealias` stands for no `expect`: a common source types the `expect` classifier
-    /// as its own, and only the platform fragments see the alias.
-    pub(crate) fn publish_expect_sources(
+    /// Record the top-level `expect` functions and properties a common source binds by its own
+    /// signature. Published before signature collection, which tells an `expect` and the `actual`
+    /// replacing it from two conflicting declarations.
+    pub(crate) fn publish_replaced_expects(
         &mut self,
-        expect_sources: impl IntoIterator<Item = ExpectStandIn>,
-        aliased_expects: impl IntoIterator<Item = crate::types::TypeName>,
         replaced_expects: impl IntoIterator<Item = ReplacedExpect>,
     ) {
-        self.aliased_expects.extend(aliased_expects);
         self.replaced_expects
             .extend(replaced_expects.into_iter().map(
                 |ReplacedExpect {
@@ -204,6 +202,17 @@ impl SourceFragments {
                      actual_source,
                  }| (expect, (actual, actual_source)),
             ));
+    }
+
+    /// Record the source of the `expect` each `actual` declaration actualizes. An
+    /// `actual typealias` stands for no `expect`: a common source types the `expect` classifier
+    /// as its own, and only the platform fragments see the alias.
+    pub(crate) fn publish_expect_sources(
+        &mut self,
+        expect_sources: impl IntoIterator<Item = ExpectStandIn>,
+        aliased_expects: impl IntoIterator<Item = crate::types::TypeName>,
+    ) {
+        self.aliased_expects.extend(aliased_expects);
         if self.fragments.iter().any(Option::is_some) {
             self.expect_sources.extend(expect_sources.into_iter().map(
                 |ExpectStandIn {
