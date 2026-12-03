@@ -205,8 +205,10 @@ fn stdlib_platform(
     target: krusty::compilation_target::CompilationTarget,
     dependencies: &[PathBuf],
     friend_dependencies: &[PathBuf],
-    profile: krusty::kotlin_version::ReferenceProfile,
+    features: &krusty::features::LangFeatures,
 ) -> PlatformLibraries {
+    let profile = features.reference();
+    let api_version = features.api_version();
     STDLIB_KLIBS.with(|opened| {
         if !dependencies.is_empty() {
             let dependencies = dependencies
@@ -225,7 +227,7 @@ fn stdlib_platform(
                         panic!("opening the {target:?} dependency KLIBs: {error}")
                     });
             return PlatformLibraries {
-                semantics: Box::new(libraries),
+                semantics: Box::new(libraries.with_api_version(api_version)),
                 native_imports,
             };
         }
@@ -234,7 +236,7 @@ fn stdlib_platform(
             opened.iter().find(|(opened, _, _)| *opened == target)
         {
             return PlatformLibraries {
-                semantics: Box::new(libraries.for_compilation()),
+                semantics: Box::new(libraries.for_compilation().with_api_version(api_version)),
                 native_imports: native_imports.clone(),
             };
         }
@@ -242,7 +244,7 @@ fn stdlib_platform(
             open_klib_inputs(target, platform_inputs(target), Vec::new(), profile)
                 .unwrap_or_else(|error| panic!("opening the {target:?} stdlib KLIB: {error}"));
         let compilation = PlatformLibraries {
-            semantics: Box::new(libraries.for_compilation()),
+            semantics: Box::new(libraries.for_compilation().with_api_version(api_version)),
             native_imports: native_imports.clone(),
         };
         opened.push((target, libraries, native_imports));
@@ -432,7 +434,7 @@ pub fn compile<B: Backend>(
     module_name: &str,
     decline_prefix: &str,
 ) -> Result<CompiledProgram, Outcome> {
-    let features = krusty::features::LangFeatures::from_source_in_environment(directive_source);
+    let features = module_features(directive_source, target, 0)?;
     compile_with_features(
         sources,
         directive_source,
@@ -471,7 +473,7 @@ pub fn compile_with_features<B: Backend>(
     let PlatformLibraries {
         semantics,
         native_imports,
-    } = stdlib_platform(compilation_target, &dependencies, &[], features.reference());
+    } = stdlib_platform(compilation_target, &dependencies, &[], features);
     let platform = krusty::frontend::PlatformProvider::new(compilation_target, semantics)
         .with_native_plugins(directive_plugins(directive_source, compilation_target));
     let mut diags = DiagSink::new();
@@ -532,13 +534,26 @@ pub(crate) struct ModuleDependencies<'a> {
 /// unit; those sources remain common rather than being flattened into platform sources.
 fn module_features(
     directive_source: &str,
+    target: TestTarget,
     common_file_count: usize,
-) -> krusty::features::LangFeatures {
-    let mut features = krusty::features::LangFeatures::from_source_in_environment(directive_source);
+) -> Result<krusty::features::LangFeatures, Outcome> {
+    use krusty::features::LangFeatures;
+    use krusty::kotlin_version::{environment_release, QuirkFixes};
+    use krusty::language_version::LanguageVersion;
+
+    let release = environment_release();
+    let config = krusty::conformance::platform_compiler_configuration(directive_source, target)
+        .map_err(Outcome::Harness)?;
+    let stable = LanguageVersion::default_for(release);
+    let language = config.language_version.unwrap_or(stable);
+    let api = config.api_version.unwrap_or(language.min(stable));
+    let fixes = QuirkFixes::from_test_directives(directive_source).map_err(Outcome::Harness)?;
+    let mut features = LangFeatures::for_release(release, language, api).with_fixes(fixes);
+    features.apply_source_directives(directive_source);
     if common_file_count != 0 {
         features.enable("MultiPlatformProjects");
     }
-    features
+    Ok(features)
 }
 
 pub fn analyze_module(
@@ -585,7 +600,7 @@ pub fn analyze_module(
         directive_source,
         backend_target,
     ));
-    let features = module_features(directive_source, unit.common_file_count);
+    let features = module_features(directive_source, target, unit.common_file_count)?;
     let PlatformLibraries {
         semantics,
         native_imports,
@@ -593,7 +608,7 @@ pub fn analyze_module(
         backend_target,
         &dependencies,
         module_dependencies.friends,
-        features.reference(),
+        &features,
     );
     let platform = krusty::frontend::PlatformProvider::new(backend_target, semantics)
         .with_native_plugins(directive_plugins(directive_source, backend_target));
@@ -1913,8 +1928,12 @@ fn source_sets_split_files_and_receive_runner_helpers() {
 
 #[test]
 fn a_depends_on_source_set_enables_the_multiplatform_project_feature() {
-    assert!(!module_features("", 0).has("MultiPlatformProjects"));
-    assert!(module_features("", 1).has("MultiPlatformProjects"));
+    assert!(!module_features("", TestTarget::Native, 0)
+        .unwrap()
+        .has("MultiPlatformProjects"));
+    assert!(module_features("", TestTarget::Native, 1)
+        .unwrap()
+        .has("MultiPlatformProjects"));
 }
 
 #[test]
