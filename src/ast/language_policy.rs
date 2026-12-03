@@ -75,6 +75,9 @@ pub struct FileLanguagePolicy {
     /// `+EagerLambdaAnalysis`: a lambda that does not discriminate applicable candidates by its
     /// shape is analyzed before the most specific candidate is chosen.
     pub eager_lambda_analysis: bool,
+    /// `+PreciseSimplificationToFlexibleLowerConstraint`: `Foo? <: T!` contributes the flexible
+    /// non-null face `(Foo .. Foo?)` rather than the rigid nullable `Foo?`.
+    pub precise_simplification_to_flexible_lower_constraint: bool,
     /// `+AllowEagerSupertypeAccessibilityChecks`: a missing supertype found at a constructor call
     /// (or behind a dispatch receiver already reported) is an error rather than a warning.
     pub allow_eager_supertype_accessibility_checks: bool,

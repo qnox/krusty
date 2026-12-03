@@ -83,9 +83,7 @@ use generic_signatures::{
 pub use generic_signatures::{parse_class_gsig, parse_method_gsig};
 use inline_capability::{metadata_inline, property_accessor_inline, property_getter_inline};
 use java_field_types::parse_declared_concrete_field_gsig;
-use java_nullability::{
-    java_result_enhancement, java_type_nullability, supertype_template_nullability,
-};
+use java_nullability::{java_type_nullability, supertype_template_nullability};
 use mapped_builtin_member_status::{
     mapped_builtin_member_status, retain_joined_mapped_members, MappedBuiltinMemberStatus,
 };
@@ -247,6 +245,7 @@ impl JvmLibraries {
             TyKind::OutProjection(inner) => Ty::out_projection(self.semanticize_jvm_type(inner)),
             TyKind::StarProjection(inner) => Ty::star_projection(self.semanticize_jvm_type(inner)),
             TyKind::TyParam(name, bound) => Ty::ty_param(&name, self.semanticize_jvm_type(bound)),
+            TyKind::DefinitelyNotNull(inner) => self.semanticize_definitely_not_null(inner),
             _ => ty,
         }
     }
@@ -1298,18 +1297,12 @@ impl JvmLibraries {
                 // dedicated constructor metadata below; the enum entries accessor is retained only as
                 // an explicit classifier capability and is not published as a member.
                 let platform_nullable_params = uses_java_type_semantics.then(|| {
-                    params
-                        .iter()
-                        .enumerate()
-                        .map(|(index, parameter)| {
-                            parameter.is_reference()
-                                && m.parameter_nullability
-                                    .get(index + constructor_enclosing_prefix)
-                                    .copied()
-                                    .flatten()
-                                    != Some(JavaNullability::NotNull)
-                        })
-                        .collect::<Vec<_>>()
+                    java_nullability::java_platform_nullable_parameters(
+                        &params,
+                        m,
+                        constructor_enclosing_prefix,
+                        ci.this_class,
+                    )
                 });
                 let mut member =
                     LibraryMember::new(m.name.clone(), params, ret, m.descriptor.clone());
@@ -1590,17 +1583,16 @@ impl JvmLibraries {
                     } else {
                         Visibility::PackagePrivate
                     };
-                    // `<init>` is the classfile constructor. Its signature returns void and omits
-                    // the class type parameters; publication turns those into the result.
                     member.generic_sig = self.publish_java_member_generic_signature(
                         m.signature.as_deref(),
                         &class_bounds,
                         m.parameter_nullability_after(constructor_enclosing_prefix),
                         m.return_nullability,
                         &m.type_argument_nullability_after(constructor_enclosing_prefix),
-                        (uses_java_type_semantics && m.name == "<init>").then_some((
+                        uses_java_type_semantics.then_some((
                             ci.signature.as_deref(),
-                            internal_name,
+                            ci.this_class,
+                            m.name.as_str(),
                             m.descriptor.as_str(),
                         )),
                     );
@@ -1668,9 +1660,7 @@ impl JvmLibraries {
                     );
                 }
                 if let Some(java_nullable) = platform_nullable_params {
-                    member.call_sig.platform_nullable_params = java_nullable.into();
-                    member.call_sig.result_enhancement =
-                        java_result_enhancement(internal_name, m.return_nullability);
+                    java_nullability::publish_call(&mut member, java_nullable, internal_name, m);
                 }
                 let is_constructor = constructor_declaration.is_some()
                     || (!has_kotlin_metadata && m.name == "<init>");
@@ -2161,7 +2151,7 @@ impl JvmLibraries {
                         vec![crate::types::TypeVariance::Invariant; type_params.len()]
                     })
             };
-            if is_mapped_builtin && !has_kotlin_metadata {
+            if !has_kotlin_metadata {
                 let physical_type_params = ci
                     .signature
                     .as_deref()

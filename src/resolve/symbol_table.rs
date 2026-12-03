@@ -328,6 +328,9 @@ pub struct SymbolTable {
     /// Signature finalization projects declaration-owned facts to stable declaration ids, then
     /// production releases this coordinate map before Pass 2.
     pub(super) resolved_annotations: BoundAnnotations,
+    /// Annotations written on declaration type parameters, by file and declaration signature start.
+    pub(super) type_parameter_annotations:
+        HashMap<(u32, u32), Vec<crate::ast::AnnotatedTypeParameter>>,
     /// Visibility diagnostics explicitly suppressed on a stable declaration. This is compact
     /// resolved annotation state, not retained annotation syntax or a parser-id side table.
     pub(super) declaration_visibility_suppressions:
@@ -531,6 +534,7 @@ impl Default for SymbolTable {
             ext_props: HashMap::default(),
             class_names: ClassNames::default(),
             resolved_annotations: HashMap::default(),
+            type_parameter_annotations: HashMap::default(),
             declaration_visibility_suppressions: HashMap::default(),
             annotation_retentions: HashMap::default(),
             annotation_targets: crate::types::DeclaredTargetPolicies::default(),
@@ -654,6 +658,10 @@ impl SymbolTable {
         self.resolved_annotations = std::mem::take(&mut self.resolved_annotations)
             .into_iter()
             .map(|((file, lo, hi), internal)| ((file + offset, lo, hi), internal))
+            .collect();
+        self.type_parameter_annotations = std::mem::take(&mut self.type_parameter_annotations)
+            .into_iter()
+            .map(|((file, start), parameters)| ((file + offset, start), parameters))
             .collect();
         self.conflicting_top_level_key_by_source =
             std::mem::take(&mut self.conflicting_top_level_key_by_source)

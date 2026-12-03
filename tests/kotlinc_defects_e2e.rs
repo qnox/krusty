@@ -60,6 +60,10 @@ struct Defect {
     fixed: Outcome,
     /// The program that shows the quirk on Kotlin/Wasm, where `source` does not.
     wasm: Option<WasmShowing>,
+    /// Quirks that give `source` another outcome in a release without this one: the defect this
+    /// one succeeds or is succeeded by. kotlinc gives the outcome of the first of them the release
+    /// has.
+    otherwise: &'static [(Quirk, &'static str)],
 }
 
 /// A program that shows a quirk on Kotlin/Wasm only while the release also has another quirk,
@@ -259,7 +263,9 @@ const INTEGER_DIVISION_BY_ZERO_MESSAGE: &str =
 /// `LinkBindsASignatureToTheLastLibraryDeclaringIt`: two libraries each declare `shared.answer`,
 /// under different parameter names, and each of two others calls its own dependency's by name.
 /// kotlinc-native orders the final module's libraries `first, viaFirst, second, viaSecond`, so
-/// both calls reach `second`'s. `LinkBindsASignatureToTheFirstLibraryDeclaringIt`: kotlinc-wasm's
+/// both calls reach `second`'s. From 2.5 it keeps the first library's non-inline declaration
+/// (`NativeLinkBindsANonInlineSignatureToTheFirstLibraryDeclaringIt`) and expands an inline one
+/// from its own library. `LinkBindsASignatureToTheFirstLibraryDeclaringIt`: kotlinc-wasm's
 /// program lists `first` first, so both reach `first`'s.
 const EQUAL_SIGNATURES_OF_TWO_LIBRARIES: &str =
     include_str!("kotlinc_defects/equalSignaturesOfTwoLibraries.kt");
@@ -276,6 +282,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             with_defect: Outcome::Answer("<null>".to_string()),
             fixed: Outcome::Answer("/ by zero".to_string()),
             wasm: None,
+            otherwise: &[],
         }),
         Quirk::WasmIntegerDivisionByZeroHasPlatformMessage => Some(Defect {
             fixed_on: &[KotlincPlatform::Jvm],
@@ -285,6 +292,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             with_defect: Outcome::Answer("Division by zero".to_string()),
             fixed: Outcome::Answer("/ by zero".to_string()),
             wasm: None,
+            otherwise: &[],
         }),
         Quirk::WasmFloatingPointTextIsNotConstantFolded => Some(Defect {
             fixed_on: &[KotlincPlatform::Jvm, KotlincPlatform::Native],
@@ -294,6 +302,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             with_defect: Outcome::Answer("0.00001".to_string()),
             fixed: Outcome::Answer("1.0E-5".to_string()),
             wasm: None,
+            otherwise: &[],
         }),
         Quirk::InvokeCallTakesFirstOfAmbiguousExtensionProperties => Some(Defect {
             fixed_on: &[],
@@ -303,6 +312,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             with_defect: Outcome::Answer("OK".to_string()),
             fixed: Outcome::Rejected,
             wasm: None,
+            otherwise: &[],
         }),
         Quirk::VarargReferenceTakesTypeVariableInputAsElement => Some(Defect {
             fixed_on: &[],
@@ -312,6 +322,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             with_defect: Outcome::Answer("1".to_string()),
             fixed: Outcome::Answer("2".to_string()),
             wasm: None,
+            otherwise: &[],
         }),
         Quirk::NullFunctionValueConvertsToAdapter => Some(Defect {
             fixed_on: &[],
@@ -321,6 +332,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             with_defect: Outcome::Answer("adapter:null".to_string()),
             fixed: Outcome::Answer("null".to_string()),
             wasm: None,
+            otherwise: &[],
         }),
         Quirk::NullTypeParameterFunctionValueIsDereferenced => Some(Defect {
             fixed_on: &[],
@@ -330,6 +342,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             with_defect: Outcome::Answer("NPE".to_string()),
             fixed: Outcome::Answer("null".to_string()),
             wasm: None,
+            otherwise: &[],
         }),
         Quirk::ContextArgumentEvaluatedBeforeExtensionReceiver => Some(Defect {
             fixed_on: &[],
@@ -339,6 +352,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             with_defect: Outcome::Answer("crv".to_string()),
             fixed: Outcome::Answer("rcv".to_string()),
             wasm: None,
+            otherwise: &[],
         }),
         Quirk::InlineObjectFieldKeepsOriginalNestedType => Some(Defect {
             fixed_on: &[],
@@ -352,6 +366,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             ),
             fixed: Outcome::Answer("OK".to_string()),
             wasm: None,
+            otherwise: &[],
         }),
         Quirk::ArrayListAddAllGrowsBeforeReadingItsArgument => Some(Defect {
             fixed_on: &[KotlincPlatform::Jvm],
@@ -365,6 +380,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
                 "inserted [1, 2, 3, 1, 2]; inserted [1, 1, 2, 2, 3]".to_string(),
             ),
             wasm: None,
+            otherwise: &[],
         }),
         Quirk::NullReceiverIsNotChecked => Some(Defect {
             fixed_on: &[KotlincPlatform::Jvm],
@@ -380,6 +396,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
                 with_defect: Outcome::Trap,
                 through: Quirk::NullTypeParameterFunctionValueIsDereferenced,
             }),
+            otherwise: &[],
         }),
         Quirk::ClassStaticsInitializeBeforeCompanionBody => Some(Defect {
             fixed_on: &[KotlincPlatform::WasmJs, KotlincPlatform::WasmWasi],
@@ -389,6 +406,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             with_defect: Outcome::Answer("b1b2o1".to_string()),
             fixed: Outcome::Answer("b1o1b2".to_string()),
             wasm: None,
+            otherwise: &[],
         }),
         Quirk::NativeClassInitializesAlone => Some(Defect {
             fixed_on: &[KotlincPlatform::Jvm],
@@ -398,6 +416,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             with_defect: Outcome::Answer("aDB".to_string()),
             fixed: Outcome::Answer("BDa".to_string()),
             wasm: None,
+            otherwise: &[],
         }),
         Quirk::WasmClassInitializesInItsConstructor => Some(Defect {
             fixed_on: &[KotlincPlatform::Jvm],
@@ -407,6 +426,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             with_defect: Outcome::Answer("aBD".to_string()),
             fixed: Outcome::Answer("BDa".to_string()),
             wasm: None,
+            otherwise: &[],
         }),
         Quirk::JavaRenamedBuiltinEntryOverridesJavaMember => Some(Defect {
             fixed_on: &[],
@@ -416,6 +436,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             with_defect: Outcome::Answer("ccc".to_string()),
             fixed: Outcome::Answer("ggc".to_string()),
             wasm: None,
+            otherwise: &[],
         }),
         Quirk::InlineLambdaClassNamedLikeSamWrapperIsNotRegenerated => Some(Defect {
             fixed_on: &[],
@@ -425,6 +446,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             with_defect: Outcome::Answer("unspecialized aString".to_string()),
             fixed: Outcome::Answer("aString aString".to_string()),
             wasm: None,
+            otherwise: &[],
         }),
         Quirk::LinkBindsASignatureToTheLastLibraryDeclaringIt => Some(Defect {
             fixed_on: &[],
@@ -434,6 +456,23 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             with_defect: Outcome::Answer("second/second second/second".to_string()),
             fixed: Outcome::Answer("first/first second/second".to_string()),
             wasm: None,
+            otherwise: &[(
+                Quirk::NativeLinkBindsANonInlineSignatureToTheFirstLibraryDeclaringIt,
+                "first/first first/second",
+            )],
+        }),
+        Quirk::NativeLinkBindsANonInlineSignatureToTheFirstLibraryDeclaringIt => Some(Defect {
+            fixed_on: &[],
+            source: EQUAL_SIGNATURES_OF_TWO_LIBRARIES,
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Answer("first/first first/second".to_string()),
+            fixed: Outcome::Answer("first/first second/second".to_string()),
+            wasm: None,
+            otherwise: &[(
+                Quirk::LinkBindsASignatureToTheLastLibraryDeclaringIt,
+                "second/second second/second",
+            )],
         }),
         Quirk::SeparateKmpCompilationCannotActualizeAFragmentLibraryClass => Some(Defect {
             fixed_on: &[],
@@ -443,6 +482,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             with_defect: Outcome::Rejected,
             fixed: Outcome::Answer("OK".to_string()),
             wasm: None,
+            otherwise: &[],
         }),
         Quirk::LinkBindsASignatureToTheFirstLibraryDeclaringIt => Some(Defect {
             fixed_on: &[],
@@ -452,6 +492,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             with_defect: Outcome::Answer("first/first first/first".to_string()),
             fixed: Outcome::Answer("first/first second/second".to_string()),
             wasm: None,
+            otherwise: &[],
         }),
         Quirk::NativeAtomicAddAndGetEvaluatesDeltaTwice => Some(Defect {
             fixed_on: &[],
@@ -461,6 +502,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             with_defect: Outcome::Answer("aabb 3 3 3 3".to_string()),
             fixed: Outcome::Answer("ab 3 3 3 3".to_string()),
             wasm: None,
+            otherwise: &[],
         }),
         Quirk::WasmLambdaRunInitializesItsFile => Some(Defect {
             fixed_on: &[],
@@ -470,6 +512,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             with_defect: Outcome::Answer("S;built;initialized;lambda;called;".to_string()),
             fixed: Outcome::Answer("S;built;lambda;called;".to_string()),
             wasm: None,
+            otherwise: &[],
         }),
         Quirk::ArrayLiteralReadsSpreadsWhenFilled => Some(Defect {
             fixed_on: &[KotlincPlatform::Jvm],
@@ -479,6 +522,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             with_defect: Outcome::Answer("after, tail".to_string()),
             fixed: Outcome::Answer("before, tail".to_string()),
             wasm: None,
+            otherwise: &[],
         }),
         Quirk::StringCompareToAnswersOnlyTheSign => Some(Defect {
             fixed_on: &[KotlincPlatform::Jvm, KotlincPlatform::WasmWasi],
@@ -488,6 +532,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             with_defect: Outcome::Answer("-1 1".to_string()),
             fixed: Outcome::Answer("-2 3".to_string()),
             wasm: None,
+            otherwise: &[],
         }),
         Quirk::StringBuilderReversedRangeIsIllegalArgument => Some(Defect {
             fixed_on: &[KotlincPlatform::Jvm],
@@ -497,6 +542,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             with_defect: Outcome::Answer("illegal argument".to_string()),
             fixed: Outcome::Answer("out of bounds".to_string()),
             wasm: None,
+            otherwise: &[],
         }),
         Quirk::SuspendFunctionCastChecksSuspendInterface => Some(Defect {
             fixed_on: &[KotlincPlatform::Jvm],
@@ -506,6 +552,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             with_defect: Outcome::Answer("rejected".to_string()),
             fixed: Outcome::Answer("cast".to_string()),
             wasm: None,
+            otherwise: &[],
         }),
         Quirk::NullCastToNonNullTypeIsClassCast => Some(Defect {
             fixed_on: &[KotlincPlatform::Jvm, KotlincPlatform::Native],
@@ -515,6 +562,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             with_defect: Outcome::Answer("class cast, class cast, class cast".to_string()),
             fixed: Outcome::Answer("null pointer, read null, accepted".to_string()),
             wasm: None,
+            otherwise: &[],
         }),
         Quirk::NullCastToNonNullTypeParameterIsUnchecked => Some(Defect {
             fixed_on: &[KotlincPlatform::Jvm, KotlincPlatform::Native],
@@ -524,6 +572,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             with_defect: Outcome::Answer("accepted".to_string()),
             fixed: Outcome::Answer("null pointer".to_string()),
             wasm: None,
+            otherwise: &[],
         }),
         Quirk::ReadOnlyCollectionIsNoMutableCollection => Some(Defect {
             fixed_on: &[KotlincPlatform::Jvm],
@@ -533,6 +582,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             with_defect: Outcome::Answer("read-only".to_string()),
             fixed: Outcome::Answer("mutable".to_string()),
             wasm: None,
+            otherwise: &[],
         }),
         Quirk::FunctionReferenceEqualityAsksItsReceiver => Some(Defect {
             fixed_on: &[
@@ -546,6 +596,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             with_defect: Outcome::Answer("unequal".to_string()),
             fixed: Outcome::Answer("equal".to_string()),
             wasm: None,
+            otherwise: &[],
         }),
         Quirk::ParcelizeCreatorIsLastDeclaration
         | Quirk::CompanionFieldLeadsFieldTable
@@ -571,6 +622,12 @@ fn defects() -> Vec<(Quirk, Defect, Outcome)> {
             let defect = defect(quirk)?;
             let reference = if release.has(quirk) {
                 defect.with_defect.clone()
+            } else if let Some(&(_, answer)) = defect
+                .otherwise
+                .iter()
+                .find(|&&(other, _)| release.has(other))
+            {
+                Outcome::Answer(answer.to_string())
             } else {
                 defect.fixed.clone()
             };
@@ -638,6 +695,7 @@ fn krusty_reproduces_each_defect_by_default() {
 /// The flag of the quirk's kind fixes it, alone or naming it; the other kind's flag does not.
 #[test]
 fn the_flag_of_each_quirks_kind_fixes_it() {
+    let release = ReferenceProfile::of_release(krusty::kotlin_version::environment_release());
     for (quirk, defect, reference) in defects() {
         let flag = quirk
             .kind()
@@ -651,11 +709,15 @@ fn the_flag_of_each_quirks_kind_fixes_it() {
         let named = format!("{flag}={}", quirk.name());
         for &platform in quirk.platforms() {
             for arguments in [flag, named.as_str()] {
+                // Naming a quirk the release lacks fixes nothing, so what another quirk of the
+                // release gives stays.
+                let expected = if arguments == named && !release.has(quirk) {
+                    &reference
+                } else {
+                    &defect.fixed
+                };
                 if let Some(outcome) = krusty_outcome(platform, &defect, &[arguments]) {
-                    assert_eq!(
-                        outcome, defect.fixed,
-                        "{quirk:?} on {platform:?} {arguments}"
-                    );
+                    assert_eq!(&outcome, expected, "{quirk:?} on {platform:?} {arguments}");
                 }
             }
             if let Some(outcome) = krusty_outcome(platform, &defect, &[other]) {
@@ -694,6 +756,7 @@ fn a_null_unsigned_array_carrier_follows_the_platform_oracle() {
         with_defect: Outcome::Answer("null carrier".to_string()),
         fixed: Outcome::Answer("NullPointerException".to_string()),
         wasm: None,
+        otherwise: &[],
     };
     assert_eq!(
         kotlinc_outcome(KotlincPlatform::Jvm, &defect),
