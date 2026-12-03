@@ -506,21 +506,14 @@ impl Backend for CraneliftBackend {
                 },
             );
         }
-        // A bodyless member, such as an abstract interface function with defaults, exports no
-        // code, but a later module's call leaving an argument out needs its default entry.
-        for function in 0..file.ir.functions.len() {
-            let callable = u32::try_from(function).expect("too many functions");
-            if dependency_exports.contains_key(&callable) {
-                continue;
-            }
-            let Some(identity) = file.dependency_exports.member_declaration(callable) else {
-                continue;
-            };
-            if file.ir.functions[function].body.is_some()
-                || krusty::backend::default_arguments::published_entry(&file.ir, callable).is_none()
-            {
-                continue;
-            }
+        // A bodyless member exports no code, but a later module's call leaving an argument out
+        // needs its default entry: the entry-only fact the klib backend recorded names it.
+        let mut entry_only = file
+            .dependency_exports
+            .entry_only_callables()
+            .collect::<Vec<_>>();
+        entry_only.sort_unstable_by_key(|(callable, _)| *callable);
+        for (callable, identity) in entry_only {
             let signature = match krusty::backend::DependencyFunctionSignature::from_ir(
                 &file.ir,
                 callable,

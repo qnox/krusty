@@ -41,6 +41,8 @@ pub(super) struct CallableRegistry {
     dependencies: HashMap<KlibDependencyCallable, u32>,
     /// The default entry of each published declaration that declares a default.
     dependency_defaults: HashMap<KlibDependencyCallable, u32>,
+    /// The published declarations with no body, whose default entry is all a module defines.
+    dependency_entry_only: HashSet<KlibDependencyCallable>,
     /// The dispatching entry of each published overridable member.
     dependency_dispatches: HashMap<KlibDependencyCallable, u32>,
     signatures: HashMap<KlibDependencyCallable, DependencyFunctionSignature>,
@@ -583,7 +585,7 @@ impl CallableRegistry {
                     }
                     // A bodyless member has no code to name: the call goes through its entry.
                     let bodyless_entry = default_entry.filter(|_| {
-                        !self.dependencies.contains_key(identity)
+                        self.dependency_entry_only.contains(identity)
                             && provider_identity == Some(identity)
                     });
                     let index = self.dependencies.get(identity).copied().or(bodyless_entry).ok_or_else(|| {
@@ -759,20 +761,9 @@ impl CallableRegistry {
         exports: &DependencyExportSignatures,
         functions: &[Option<u32>],
     ) -> Result<(), Unsupported> {
-        let exported = exports
-            .callables()
-            .map(|(function, _)| function)
-            .collect::<HashSet<_>>();
-        for (function, declared) in ir.functions.iter().enumerate() {
-            let function = krusty::ir::FunId::try_from(function).expect("too many functions");
-            if declared.body.is_some() || exported.contains(&function) {
-                continue;
-            }
-            let (Some(identity), Some(&entry)) = (
-                exports.member_declaration(function),
-                ir.default_entries.get(&function),
-            ) else {
-                continue;
+        for (function, identity) in exports.entry_only_callables() {
+            let Some(&entry) = ir.default_entries.get(&function) else {
+                return Err("a bodyless member without its default-argument entry".to_string());
             };
             let entry = functions
                 .get(entry as usize)
@@ -786,6 +777,7 @@ impl CallableRegistry {
             )
             .map_err(str::to_owned)?;
             self.dependency_defaults.insert(identity.clone(), entry);
+            self.dependency_entry_only.insert(identity.clone());
             self.signatures.insert(identity.clone(), signature);
             if let Some(receiver) = exports.member_receiver(function) {
                 self.member_receivers.insert(identity.clone(), receiver);

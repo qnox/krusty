@@ -280,7 +280,10 @@ pub(super) fn prepare_common_ir(
     crate::backend::default_arguments::realize(
         &mut file.ir,
         &mut file.callables,
-        |function| file.dependency_exports.callable(function).is_some(),
+        |function| {
+            file.dependency_exports.callable(function).is_some()
+                || file.dependency_exports.is_entry_only(function)
+        },
         |constructor| {
             classifiers.declares_instance(
                 &crate::backend::instance_links::InstanceEntry::Constructor {
