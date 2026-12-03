@@ -45,6 +45,16 @@ impl Checker<'_> {
         let owner = callee_spelled_contract(self.file, call)
             .then(|| first_statement_owner(self.file, statement))
             .flatten();
+        if matches!(owner, Some(BodyOwner::Accessor | BodyOwner::Function(_))) {
+            // Selection has confirmed that this is a declaration description. The return-value
+            // checker sees the calls while the lambda is typed, before the intrinsic is selected.
+            self.diags.diags.retain(|diagnostic| {
+                diagnostic.name != Some(crate::diag::names::RETURN_VALUE_NOT_USED)
+                    || diagnostic.file != self.file_index
+                    || diagnostic.span.lo < span.lo
+                    || diagnostic.span.hi > span.hi
+            });
+        }
         match owner {
             None => self.diags.error(span, NOT_FIRST),
             Some(BodyOwner::Local) => self

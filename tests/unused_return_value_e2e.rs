@@ -123,6 +123,25 @@ fn a_marked_declaration_or_scope_makes_a_discarded_result_a_warning() {
 }
 
 #[test]
+fn a_contract_description_does_not_discard_its_effects() {
+    let source = r#"
+import kotlin.contracts.*
+
+@OptIn(ExperimentalContracts::class)
+fun ordinary(builder: ContractBuilder, block: () -> Unit) {
+    builder.callsInPlace(block, InvocationKind.EXACTLY_ONCE)
+}
+
+@OptIn(ExperimentalContracts::class)
+fun once(block: () -> Unit) {
+    contract { callsInPlace(block, InvocationKind.EXACTLY_ONCE) }
+    block()
+}
+"#;
+    assert_like_kotlinc(source, &["-Xreturn-value-checker=full"]);
+}
+
+#[test]
 fn the_check_mode_is_the_default_of_the_stable_release() {
     assert_like_kotlinc(SCOPES, &["-Xreturn-value-checker=check"]);
     // A release that has not made the checker stable refuses `default`, which
