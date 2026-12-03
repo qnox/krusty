@@ -581,7 +581,14 @@ impl CallableRegistry {
                             callable.name
                         )));
                     }
-                    let index = self.dependencies.get(identity).copied().ok_or_else(|| {
+                    // A declaration with no body is reached only through its default entry.
+                    let entry_only = !defaults.is_empty()
+                        && default_entry.is_some()
+                        && !self.dependencies.contains_key(identity);
+                    let index = if entry_only {
+                        None
+                    } else {
+                        Some(self.dependencies.get(identity).copied().ok_or_else(|| {
                         krusty::trace_compiler!(
                             "lower",
                             "wasm dependency target not emitted: expression={expression} target={target:?} identity={identity:?} dispatch={dispatch_receiver:?} checked_receiver={:?} receiver_node={:?} selected_source_receiver={:?} operation={:?} semantic_role={:?} call_edge_semantic_role={:?} declaration_owner={:?} kind={:?} declaration_receiver={:?} params={:?} ret={:?} call_params={params:?} overridden={:?}",
@@ -610,8 +617,11 @@ impl CallableRegistry {
                             callable.declared_ret,
                             callable.compiler_operation(),
                         )
-                    })?;
-                    targets.external.insert(*target, index);
+                    })?)
+                    };
+                    if let Some(index) = index {
+                        targets.external.insert(*target, index);
+                    }
                     if let Some(entry) = default_entry {
                         targets.external_defaults.insert(*target, entry);
                         let signature = provider_identity
@@ -662,6 +672,26 @@ impl CallableRegistry {
         exports: &DependencyExportSignatures,
         functions: &[Option<u32>],
     ) -> Result<(), Unsupported> {
+        for (function, identity) in exports.entry_only_callables() {
+            // No body exists to call: the entry that evaluates the omitted defaults is all that
+            // the declaration's module defines, and it is the only way another module reaches it.
+            let entry = ir
+                .default_entries
+                .get(&function)
+                .and_then(|&entry| functions.get(entry as usize).copied().flatten())
+                .ok_or_else(|| "a default-argument entry without its function".to_string())?;
+            self.dependency_defaults.insert(identity.clone(), entry);
+            let signature = DependencyFunctionSignature::from_ir(
+                ir,
+                function,
+                exports.member_receiver(function),
+            )
+            .map_err(str::to_owned)?;
+            self.signatures.insert(identity.clone(), signature);
+            if let Some(receiver) = exports.member_receiver(function) {
+                self.member_receivers.insert(identity.clone(), receiver);
+            }
+        }
         for (function, identity) in exports.callables() {
             let emitted = functions
                 .get(function as usize)

@@ -506,11 +506,16 @@ impl BodyLowering<'_, '_, '_> {
                     return realized;
                 }
                 let symbols = self.file.dependency_symbols;
+                let entries = self.file.dependency_default_entries;
+                // The export a call may run the body of, or else the entry of a declaration with
+                // no body, which evaluates omitted arguments and nothing else.
                 let export_of = |realization: &krusty::backend::BackendCallableFact| {
                     realization
                         .dependency_callable
                         .as_ref()
-                        .and_then(|identity| symbols.get(identity))
+                        .and_then(|identity| {
+                            symbols.get(identity).or_else(|| entries.get(identity))
+                        })
                 };
                 // A call through a dependency interface's member is virtual: the receiver's class
                 // may override it. The exported default body is what a class that inherits the
@@ -520,10 +525,20 @@ impl BodyLowering<'_, '_, '_> {
                     && realization.is_member_function()
                     && realization.member_realization
                         == krusty::libraries::MemberRealization::Dispatch;
-                let export = if virtual_interface_member {
+                // An omission is evaluated by the default entry, which does that dispatch itself.
+                let selected_export = match defaults.is_empty() {
+                    true => realization
+                        .dependency_callable
+                        .as_ref()
+                        .and_then(|identity| symbols.get(identity)),
+                    false => export_of(realization),
+                };
+                let default_bridge = !defaults.is_empty()
+                    && selected_export.is_some_and(|export| export.default_entry.is_some());
+                let export = if virtual_interface_member && !default_bridge {
                     None
                 } else {
-                    export_of(realization)
+                    selected_export
                 };
                 let provider = match default_provider {
                     Some(provider) if !defaults.is_empty() => self

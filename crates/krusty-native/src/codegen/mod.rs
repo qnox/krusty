@@ -62,6 +62,8 @@ struct DependencyExportDefinition {
     member_receiver: Option<krusty::backend::DependencyMemberReceiver>,
     default_entry: Option<String>,
     dispatch_entry: Option<String>,
+    /// Whether the declaration has no body, so only its default entry is defined.
+    entry_only: bool,
     /// Further symbols the same body is exported under: the instance link of an entry that is
     /// also a KLIB-published callable (a constructor's entry serves both).
     aliases: Vec<String>,
@@ -161,6 +163,10 @@ pub struct CodegenModule {
     /// Entries survive source-module boundaries for one emission session; the module component
     /// distinguishes legal same-signature internals in unrelated dependencies.
     dependency_symbols:
+        krusty::fx_hash::HashMap<krusty::backend::KlibDependencyCallable, DependencyExport>,
+    /// The same join for a bodyless declaration, whose export names only its default-argument
+    /// entry. Kept apart so nothing mistakes it for a body to call or inherit.
+    dependency_default_entries:
         krusty::fx_hash::HashMap<krusty::backend::KlibDependencyCallable, DependencyExport>,
     /// Stable imported-interface member numbers, shared by every file in each source module.
     dependency_interface_numbers: krusty::fx_hash::HashMap<String, lower::ModuleInterfaceNumbers>,
@@ -433,11 +439,20 @@ impl Backend for CraneliftBackend {
         );
         let mut dependency_exports: krusty::fx_hash::HashMap<_, DependencyExportDefinition> =
             krusty::fx_hash::HashMap::default();
-        let mut exports = file.dependency_exports.callables().collect::<Vec<_>>();
+        let mut exports = file
+            .dependency_exports
+            .callables()
+            .map(|(callable, identity)| (callable, identity, false))
+            .chain(
+                file.dependency_exports
+                    .entry_only_callables()
+                    .map(|(callable, identity)| (callable, identity, true)),
+            )
+            .collect::<Vec<_>>();
         // `DependencyExportSignatures` is a lookup map; target symbol allocation must not inherit
         // its randomized iteration order or identical inputs would produce different objects.
-        exports.sort_unstable_by_key(|(callable, _)| *callable);
-        for (callable, identity) in exports {
+        exports.sort_unstable_by_key(|(callable, _, _)| *callable);
+        for (callable, identity, entry_only) in exports {
             let signature = match krusty::backend::DependencyFunctionSignature::from_ir(
                 &file.ir,
                 callable,
@@ -499,11 +514,12 @@ impl Backend for CraneliftBackend {
                 default_entry: default_entry.clone(),
                 dispatch_entry: dispatch_entry.clone(),
             };
-            if state
-                .dependency_symbols
-                .insert(identity.clone(), export)
-                .is_some()
-            {
+            let published = if entry_only {
+                &mut state.dependency_default_entries
+            } else {
+                &mut state.dependency_symbols
+            };
+            if published.insert(identity.clone(), export).is_some() {
                 diags.error(
                     krusty::diag::Span::new(0, 0),
                     "internal error: two source declarations export one module-qualified KLIB identity",
@@ -518,6 +534,7 @@ impl Backend for CraneliftBackend {
                     member_receiver: file.dependency_exports.member_receiver(callable),
                     default_entry,
                     dispatch_entry,
+                    entry_only,
                     aliases: Vec::new(),
                     initializes_file: !file.dependency_exports.is_class_member(callable),
                 },
@@ -567,6 +584,7 @@ impl Backend for CraneliftBackend {
                         member_receiver: None,
                         default_entry: None,
                         dispatch_entry: None,
+                        entry_only: false,
                         aliases: Vec::new(),
                         initializes_file: false,
                     });
@@ -618,6 +636,7 @@ impl Backend for CraneliftBackend {
                 dependency_exports: &dependency_exports,
                 dependency_signatures: &file.dependency_exports,
                 dependency_symbols: &state.dependency_symbols,
+                dependency_default_entries: &state.dependency_default_entries,
                 dependency_instances: &instance_reads,
                 dependency_interface_numbers: &mut dependency_interface_numbers,
                 unimplementable_interface_members: &mut state.unimplementable_interface_members,

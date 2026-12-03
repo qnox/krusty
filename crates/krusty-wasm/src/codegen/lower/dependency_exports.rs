@@ -19,8 +19,12 @@ impl Body<'_> {
                 callee,
                 dispatch_receiver,
                 args,
-            } if let Callee::External { target, .. } = &**callee
-                && self.calls.external(*target).is_some() =>
+            } if let Callee::External {
+                target, defaults, ..
+            } = &**callee
+                && (self.calls.external(*target).is_some()
+                    // A declaration with no body is called only through its default entry.
+                    || (!defaults.is_empty() && self.calls.external_default(*target).is_some())) =>
             {
                 Some(self.emitted_dependency_call(site, callee, *dispatch_receiver, args))
             }
@@ -110,10 +114,12 @@ impl Body<'_> {
                 "a dependency call whose operands disagree with its checked parameters".into(),
             );
         }
-        let function = self
-            .calls
-            .external(*target)
-            .ok_or_else(|| "an unregistered dependency callable identity".to_owned())?;
+        // A declaration with no body is reached only through its default entry.
+        let function = match (self.calls.external(*target), default_entry) {
+            (Some(function), _) => Some(function),
+            (None, Some(_)) => None,
+            (None, None) => return Err("an unregistered dependency callable identity".to_owned()),
+        };
         // A call leaving arguments out goes through the default provider's entry, so its operands
         // and result take that declaration's own ABI: an override's can differ from the inherited
         // declaration's when the class it inherits from is generic.
@@ -336,6 +342,9 @@ impl Body<'_> {
                     }
                     _ => None,
                 };
+                let function = function.ok_or_else(|| {
+                    Unsupported::from("a dependency callable without code or default entry")
+                })?;
                 self.code.call(dispatch.unwrap_or(function));
             }
         }
