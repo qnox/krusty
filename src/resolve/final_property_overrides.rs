@@ -47,8 +47,9 @@ impl Checker<'_> {
             let Some(owner) = declarations.first().map(|candidate| candidate.owner) else {
                 continue;
             };
-            self.diags.error(
+            self.diags.error_named(
                 override_span,
+                crate::diag::names::OVERRIDING_FINAL_MEMBER,
                 format!(
                     "'{}' in '{}' is final and cannot be overridden.",
                     property.name,

@@ -9,6 +9,8 @@ mod callable_availability;
 mod catalog_presence;
 mod class_application_headers;
 mod classfile_member_facts;
+mod collection_barrier_role;
+use collection_barrier_role::collection_barrier_role;
 mod classifier_facts;
 pub(crate) use classfile_member_facts::inherited_by_delegation;
 mod classpath_annotation_classes;
@@ -1311,6 +1313,12 @@ impl JvmLibraries {
                 });
                 let mut member =
                     LibraryMember::new(m.name.clone(), params, ret, m.descriptor.clone());
+                // The class file's own applications; a Kotlin declaration's recorded ones replace them.
+                member.annotation_applications = m
+                    .annotation_applications
+                    .iter()
+                    .map(|(_, application)| application.clone())
+                    .collect();
                 if uses_java_type_semantics {
                     // `params` is the semantic flexible type (`MutableCollection<E>!`). Java
                     // override checking erases to the classfile parameter (`Collection`), which
@@ -1388,6 +1396,10 @@ impl JvmLibraries {
                     );
                     member.reified = declaration.has_reified_type_params();
                     member.annotations = declaration.annotations.clone();
+                    if !declaration.annotation_applications().is_empty() {
+                        member.annotation_applications =
+                            declaration.annotation_applications().to_vec();
+                    }
                     member.contract = declaration.contract.clone();
                     member.equality_bound = declaration.equality_bound();
                     member.return_value_status = Some(declaration.return_value_status);
@@ -3587,35 +3599,6 @@ impl JvmLibraries {
                 })
             })
     }
-}
-
-/// JVM collection ABI role of one exact decoded Kotlin builtin declaration. This normalization is
-/// deliberately at the provider boundary: consumers carry the typed role attached to the selected
-/// declaration and never compare a call, override, bridge, or emitted method spelling.
-fn collection_barrier_role(
-    classpath: &Classpath,
-    owner: TypeName,
-    source_name: &str,
-    descriptor: &str,
-) -> Option<crate::libraries::CollectionBarrier> {
-    use super::mapped_builtin_declarations::CollectionBridgeFailure as Failure;
-    use crate::libraries::CollectionBarrierOutcome as Outcome;
-    let policy = classpath.collection_bridge_policy_name(
-        owner,
-        source_name,
-        descriptor,
-        super::mapped_builtin_declarations::MappedBuiltinMemberKind::Function,
-    )?;
-    let outcome = match policy.failure {
-        Failure::False => Outcome::False,
-        Failure::Null => Outcome::Null,
-        Failure::NotFound => Outcome::NotFound,
-        Failure::Argument(_) => return None,
-    };
-    Some(crate::libraries::CollectionBarrier {
-        checked_parameters: policy.checked_parameters,
-        outcome,
-    })
 }
 
 impl crate::libraries::SemanticPlatform for JvmLibraries {

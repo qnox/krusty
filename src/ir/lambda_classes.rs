@@ -79,6 +79,10 @@ pub struct IrLambdaClass {
     /// A synthesized callable-reference implementation, rather than a source SAM lambda.
     /// Its class is synthetic and captures enclosing formals without redeclaring SAM formals.
     pub sam_reference: bool,
+    /// The callable reference a Kotlin fun interface was converted from, when this class is that
+    /// conversion: it implements `FunctionAdapter`, whose delegate is a runtime reference built
+    /// from this identity, and its interface method is the reference's own adapter.
+    pub function_delegate: Option<Box<FuncRef>>,
 }
 
 /// One captured value a lambda class stores in a field.
