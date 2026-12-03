@@ -430,6 +430,23 @@ impl BodyLowering<'_, '_, '_> {
                 {
                     return self.type_of(*target, substitutions);
                 }
+                // A call whose selected declaration is the Kotlin function invocation role is the
+                // invocation of a function value, whatever type wears it: an object of a `fun
+                // interface` extending a function type is called through the same protocol a
+                // lambda is.
+                if let Some(receiver) = dispatch_receiver.filter(|_| {
+                    defaults.is_empty()
+                        && self
+                            .file
+                            .ir
+                            .semantic_call_roles
+                            .get(&site)
+                            .copied()
+                            .or(realization.semantic_role)
+                            == Some(krusty::backend::BackendSemanticCallRole::KotlinFunctionInvoke)
+                }) {
+                    return self.invoke_function(receiver, args, params, *ret);
+                }
                 if let Some(result) =
                     self.published_dependency_member_call(dispatch::PublishedDependencyCall {
                         target: *target,

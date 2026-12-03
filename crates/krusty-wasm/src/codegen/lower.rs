@@ -32,7 +32,7 @@ pub(in crate::codegen) use class_statics::FileInitialization;
 mod dependency_exports;
 mod enums;
 mod exceptions;
-mod function_values;
+pub(super) mod function_values;
 mod generated_members;
 mod host_imports;
 mod intrinsic_operations;
@@ -1713,6 +1713,15 @@ impl<'a> Body<'a> {
                     *extension_receiver_parameter,
                 )?;
                 self.intrinsic(operation, dispatch_receiver, &args)?;
+            }
+            IrExpr::Call {
+                callee: ref call_callee,
+                dispatch_receiver: Some(receiver),
+                args,
+            } if function_values::is_function_value_invocation(self.ir, self.callables, id)
+                && let Callee::External { params, ret, .. } = &**call_callee =>
+            {
+                self.invoke_function(receiver, &args, params, *ret)?;
             }
             IrExpr::Call {
                 dispatch_receiver: Some(receiver),

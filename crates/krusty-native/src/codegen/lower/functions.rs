@@ -851,6 +851,30 @@ impl<'a> FileLowering<'a> {
                 }
             }
         }
+        // `KType.interfaces` is flat, so an object that is itself a function value names the
+        // markers an `is` against its function type asks about, as a plain lambda does: the
+        // physical `FunctionN`, bare `Function`, and a suspend function's source arity.
+        if object.function_invoke {
+            let physical = parameters.len();
+            if physical <= 22 {
+                for marker in [
+                    format!("kt_type_function{physical}"),
+                    "kt_type_function".into(),
+                ] {
+                    let marker = self.import_data(&marker)?;
+                    if !interfaces.contains(&marker) {
+                        interfaces.push(marker);
+                    }
+                }
+                if target.suspend && physical > 0 {
+                    let marker =
+                        self.import_data(&format!("kt_type_suspend_function{}", physical - 1))?;
+                    if !interfaces.contains(&marker) {
+                        interfaces.push(marker);
+                    }
+                }
+            }
+        }
         Ok(SamTables {
             vtable,
             itable,
