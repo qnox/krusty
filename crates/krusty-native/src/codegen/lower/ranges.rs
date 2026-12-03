@@ -66,26 +66,6 @@ fn progression_step_type(element: Ty) -> Ty {
     }
 }
 
-fn range_to_owner(owner: super::super::super::intrinsics::DeclarationOwner) -> bool {
-    super::super::super::intrinsics::is_ranges_facade(owner)
-        || owner.semantic_classifier().is_some_and(|owner| {
-            [
-                "kotlin/Int",
-                "kotlin/Long",
-                "kotlin/Char",
-                "kotlin/UInt",
-                "kotlin/ULong",
-                "kotlin/Float",
-                "kotlin/Double",
-                "kotlin/Comparable",
-            ]
-            .into_iter()
-            .any(|classifier| {
-                super::super::super::intrinsics::classifier_matches(owner, classifier)
-            })
-        })
-}
-
 /// How the runtime answers one member of an integral range whose static type names
 /// `ClosedRange<T>`: the descriptor its instances carry, the runtime function, the width it carries
 /// operands at and the element it is read at.
