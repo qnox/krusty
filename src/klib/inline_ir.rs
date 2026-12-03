@@ -140,7 +140,8 @@ pub(super) struct PreparedCopy {
 pub(super) struct PreparedParameter {
     pub(super) name: String,
     pub(super) ty: Ty,
-    pub(super) default_null: bool,
+    /// The value a call that omits the argument passes.
+    pub(super) default: Option<ParameterDefault>,
     /// The element type of a `vararg` parameter, whose own type is its array type.
     pub(super) vararg_element: Option<Ty>,
 }
@@ -160,6 +161,26 @@ impl PreparedTypeParameter {
             variance: parameter.variance,
             reified: parameter.reified,
         }
+    }
+}
+
+/// A parameter's default value, evaluated with the parameters before it in scope.
+#[derive(Clone)]
+pub(super) enum ParameterDefault {
+    /// `null`, which kotlinc writes as a constant of `Nothing?` whatever the parameter's type.
+    Null,
+    Expression(FunctionBody, super::body_tree::BodyExprId),
+}
+
+impl ParameterDefault {
+    /// The default `default` of a declaration whose body translates in `scope`, or `None` when
+    /// a node is not translated yet.
+    pub(super) fn of(scope: &BodyScope<'_>, default: crate::ir::ExprId) -> Option<Self> {
+        if is_null_default(scope.ir, default) {
+            return Some(Self::Null);
+        }
+        let (body, value) = super::body_tree::expression_body(scope, default)?;
+        Some(Self::Expression(body, value))
     }
 }
 
@@ -318,20 +339,18 @@ pub(super) fn prepared_function(
         .copied()
         .chain(declared.iter().copied())
         .collect::<Vec<_>>();
+    let scope = BodyScope {
+        ir,
+        declarations,
+        callables: facts.callables,
+        builtins: facts.builtins,
+        exports: facts.exports,
+        parameters: &slots,
+        type_parameters: &scope_parameters,
+    };
     // A member without a body is abstract; any other function writes its body.
     let body = match declaration.body {
-        Some(body) => Some(super::body_tree::function_body(
-            &BodyScope {
-                ir,
-                declarations,
-                callables: facts.callables,
-                builtins: facts.builtins,
-                exports: facts.exports,
-                parameters: &slots,
-                type_parameters: &scope_parameters,
-            },
-            body,
-        )?),
+        Some(body) => Some(super::body_tree::function_body(&scope, body)?),
         None if dispatch_receiver.is_some() && !inline => None,
         None => return None,
     };
@@ -345,15 +364,14 @@ pub(super) fn prepared_function(
                 (None, IrParameterRole::ExtensionReceiver) => "<this>".to_owned(),
                 _ => return None,
             };
-            let default_null = match ir
+            let default = match ir
                 .declared_param_defaults(function)
                 .and_then(|defaults| defaults.get(index))
                 .copied()
                 .flatten()
             {
-                None => false,
-                Some(default) if is_null_default(ir, default) => true,
-                Some(_) => return None,
+                None => None,
+                Some(default) => Some(ParameterDefault::of(&scope, default)?),
             };
             let vararg_element = vararg
                 .filter(|(at, _)| *at == index)
@@ -361,7 +379,7 @@ pub(super) fn prepared_function(
             super::body_tree::supported_type(ty, &scope_parameters).then_some(PreparedParameter {
                 name,
                 ty,
-                default_null,
+                default,
                 vararg_element,
             })
         })
@@ -929,7 +947,7 @@ impl FileWriter {
                 "<this>",
                 dispatch,
                 parameter_symbols[physical],
-                false,
+                None,
                 &type_parameters,
             );
             if copy.is_some() {
@@ -940,11 +958,19 @@ impl FileWriter {
             physical += 1;
         }
         for (index, parameter) in function.parameters.iter().enumerate() {
+            let default = parameter.default.as_ref().map(|default| {
+                self.parameter_default(
+                    default,
+                    declaration_symbol,
+                    &parameter_symbols,
+                    &type_parameters,
+                )
+            });
             let mut encoded = self.parameter(
                 &parameter.name,
                 parameter.ty,
                 parameter_symbols[physical],
-                parameter.default_null,
+                default,
                 &type_parameters,
             );
             if let Some(element) = parameter.vararg_element {
@@ -996,7 +1022,7 @@ impl FileWriter {
         name: &str,
         ty: Ty,
         symbol: u64,
-        default_null: bool,
+        default: Option<u32>,
         parameters: &[(usize, &PreparedTypeParameter, u64)],
     ) -> Pb {
         let mut base = Pb::new();
@@ -1007,8 +1033,7 @@ impl FileWriter {
         let mut parameter = Pb::new();
         parameter.field_message(1, &base);
         parameter.field_varint(2, lattice(name, ty));
-        if default_null {
-            let default = self.null_expression(parameters);
+        if let Some(default) = default {
             parameter.field_varint(4, u64::from(default));
         }
         parameter
@@ -1021,6 +1046,33 @@ impl FileWriter {
 
     /// One exact `null` default. Its expression type is Kotlin's `Nothing?`, not the receiving
     /// parameter type; the checked declaration already owns the implicit conversion.
+    /// The expression `default` of a parameter of the declaration `declaration_symbol`, whose
+    /// parameters `parameter_symbols` name, written as its `EXPRESSION_BODY`.
+    pub(super) fn parameter_default(
+        &mut self,
+        default: &ParameterDefault,
+        declaration_symbol: u64,
+        parameter_symbols: &[u64],
+        type_parameters: &[(usize, &PreparedTypeParameter, u64)],
+    ) -> u32 {
+        match default {
+            ParameterDefault::Null => self.null_expression(type_parameters),
+            ParameterDefault::Expression(body, value) => {
+                let scope = type_parameters
+                    .iter()
+                    .map(|(_, parameter, symbol)| (parameter.ty, *symbol))
+                    .collect::<Vec<_>>();
+                BodyEncoder::new(
+                    &mut self.tables,
+                    declaration_symbol,
+                    parameter_symbols,
+                    &scope,
+                )
+                .expression_body(body, *value)
+            }
+        }
+    }
+
     fn null_expression(&mut self, parameters: &[(usize, &PreparedTypeParameter, u64)]) -> u32 {
         let ty = self.ty(Ty::nullable(Ty::Nothing), parameters);
         let mut constant = Pb::new();
@@ -1310,7 +1362,7 @@ mod tests {
                 parameters: vec![PreparedParameter {
                     name: "value".to_owned(),
                     ty: Ty::nullable(Ty::obj("kotlin/Any")),
-                    default_null: true,
+                    default: Some(ParameterDefault::Null),
                     vararg_element: None,
                 }],
                 context_count: 0,
@@ -1779,7 +1831,7 @@ mod tests {
             function.inline_only = false;
             function.type_parameters.clear();
             function.parameters[0].ty = Ty::obj("kotlin/Any");
-            function.parameters[0].default_null = false;
+            function.parameters[0].default = None;
             function.result = Ty::obj("kotlin/Any");
             function.body = Some(body);
             let artifacts = module_artifacts(&[function], &["fixture"]);

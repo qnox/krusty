@@ -8,7 +8,8 @@
 //! `StringBuilderReversedRangeIsIllegalArgument`, `SuspendFunctionCastChecksSuspendInterface`,
 //! `NullCastToNonNullTypeIsClassCast`, `NullReceiverIsNotChecked` (a call on a `null` receiver
 //! traps), classes initializing after their constructor arguments,
-//! the messages of an integer division or remainder by zero, and
+//! the messages of an integer division or remainder by zero,
+//! `WasmFloatingPointTextIsNotConstantFolded` (a body template prints `1e-5` as `0.00001`), and
 //! `LinkBindsASignatureToTheFirstLibraryDeclaringIt` (a program links each signature several of its
 //! libraries serialize to the first of them).
 //! `tests/kotlinc_defects_e2e.rs` pins kotlinc's answer on every platform and krusty's on the JVM
@@ -284,6 +285,66 @@ fn integer_division_by_zero_obeys_the_wasm_message_profile() {
                 lane.run_artifacts(&work, stem, suffix, &program, compiled),
                 Outcome::Pass,
                 "{} {suffix} divide-by-zero message",
+                target.name()
+            );
+        }
+    }
+    std::fs::remove_dir_all(work).unwrap();
+}
+
+#[test]
+fn floating_point_template_text_obeys_the_wasm_profile() {
+    use krusty::features::LangFeatures;
+    use krusty::kotlin_version::{Quirk, QuirkFixes};
+
+    let source = include_str!("kotlinc_defects/floatingPointTemplateText.kt").replacen(
+        "fun box()",
+        "fun observed()",
+        1,
+    );
+    let stem = "wasmFloatingPointTemplateText";
+    let quirk = Quirk::WasmFloatingPointTextIsNotConstantFolded;
+    let named = format!("-Xjvm-platform-behavior={}", quirk.name());
+    let fixes = QuirkFixes::from_argument(&named).unwrap().unwrap();
+    let work = std::env::temp_dir().join(format!("{stem}-{}", std::process::id()));
+    std::fs::create_dir_all(&work).unwrap();
+    for target in [WasmTarget::Js, WasmTarget::Wasi] {
+        let lane = WasmLane { target };
+        assert!(
+            focused_wasm_lane_available(&lane, stem),
+            "{stem} requires its {} lane",
+            target.name()
+        );
+        let backend = lane.backend("").unwrap();
+        let default_features = LangFeatures::from_environment();
+        let default_text = if default_features.reference().has(quirk) {
+            "0.00001"
+        } else {
+            "1.0E-5"
+        };
+        for (suffix, features, expected) in [
+            ("default", default_features.clone(), default_text),
+            ("jvm", default_features.with_fixes(fixes), "1.0E-5"),
+        ] {
+            let program = format!(
+                "{source}\nfun box(): String {{ val seen = observed(); \
+                 return if (seen == {expected:?}) \"OK\" else \"text: \" + seen }}\n"
+            );
+            let inputs = [(stem.to_owned(), program.clone())];
+            let compiled = super::box_lane::compile_with_features(
+                &inputs,
+                &program,
+                lane.test_target(),
+                &backend,
+                "box",
+                super::DECLINE_PREFIX,
+                &features,
+            )
+            .unwrap();
+            assert_eq!(
+                lane.run_artifacts(&work, stem, suffix, &program, compiled),
+                Outcome::Pass,
+                "{} {suffix} floating-point template text",
                 target.name()
             );
         }
