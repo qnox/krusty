@@ -52,6 +52,9 @@ pub(super) struct ImplementationFact {
     pub(super) placement: CallablePlacement,
     pub(super) body: DecodedBodyState,
     pub(super) external: bool,
+    /// The declaration is abstract: a call runs the override the receiver's class supplies, so
+    /// there is no implementation of the declaration itself to cover.
+    pub(super) is_abstract: bool,
     pub(super) has_operation: bool,
 }
 
@@ -125,6 +128,7 @@ fn record_callable(
         placement,
         body,
         external,
+        is_abstract: callable.is_abstract,
         // A runtime entry is bound by name; whether the linked runtime defines it is the
         // backend's to decide, so it is no compiler operation and the backlog keeps it.
         has_operation: realization
@@ -549,6 +553,7 @@ fn fact(
         placement,
         body,
         external,
+        is_abstract: false,
         has_operation,
     }
 }
@@ -581,6 +586,8 @@ pub(super) fn fixture_property(name: &str, mutable: bool) -> KotlinProperty {
         context_kinds: Vec::new(),
         constant: None,
         annotations: Vec::new(),
+        since_kotlin: None,
+        hidden_since: None,
         return_value_status: Default::default(),
         read_stability: Default::default(),
     }

@@ -171,6 +171,7 @@ impl<'t> BodyEncoder<'t> {
                 operation.field_varint(3, u64::from(self.tables.string("EQ")));
                 7
             }
+            BodyKind::Absent => 44,
             BodyKind::Call {
                 target,
                 type_arguments,
@@ -325,12 +326,7 @@ impl<'t> BodyEncoder<'t> {
             BodyKind::Lambda(lambda) => {
                 let overridden = self.tables.public_signature(&lambda.overridden);
                 if let Some(target) = &lambda.reflection_target {
-                    let signature = match target {
-                        CallTarget::Public(signature) => self.tables.public_signature(signature),
-                        CallTarget::Accessor(signature) => {
-                            self.tables.accessor_signature(signature)
-                        }
-                    };
+                    let signature = self.tables.target_signature(target);
                     operation.field_varint(2, symbol(signature, FUNCTION_SYMBOL));
                 }
                 operation.field_varint(3, symbol(overridden, FUNCTION_SYMBOL));
@@ -376,10 +372,7 @@ impl<'t> BodyEncoder<'t> {
     }
 
     fn callee(&mut self, target: &CallTarget, kind: u64) -> u64 {
-        let signature = match target {
-            CallTarget::Public(signature) => self.tables.public_signature(signature),
-            CallTarget::Accessor(signature) => self.tables.accessor_signature(signature),
-        };
+        let signature = self.tables.target_signature(target);
         symbol(signature, kind)
     }
 

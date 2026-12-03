@@ -83,7 +83,7 @@ fn exact_identity(identity: &KlibDependencyCallable) -> String {
 }
 
 fn needs_implementation(fact: ImplementationFact) -> bool {
-    fact.external || fact.body == DecodedBodyState::Bodyless
+    !fact.is_abstract && (fact.external || fact.body == DecodedBodyState::Bodyless)
 }
 
 /// Every exact eligible declaration for which the normalized provider publishes no operation.
@@ -225,6 +225,7 @@ fn implementation_eligibility_is_external_or_decoded_bodyless() {
         placement: CallablePlacement::Package(crate::types::TypeName::ROOT),
         body,
         external,
+        is_abstract: false,
         has_operation: false,
     };
     assert_eq!(
@@ -236,6 +237,25 @@ fn implementation_eligibility_is_external_or_decoded_bodyless() {
             needs_implementation(fact(true, DecodedBodyState::Bodyless)),
         ],
         [false, false, true, true, true]
+    );
+}
+
+#[test]
+fn an_abstract_member_has_no_implementation_to_cover() {
+    let fact = |external, body| ImplementationFact {
+        placement: CallablePlacement::Package(crate::types::TypeName::ROOT),
+        body,
+        external,
+        is_abstract: true,
+        has_operation: false,
+    };
+    assert_eq!(
+        [
+            needs_implementation(fact(false, DecodedBodyState::Bodyless)),
+            needs_implementation(fact(true, DecodedBodyState::Absent)),
+            needs_implementation(fact(true, DecodedBodyState::Bodyless)),
+        ],
+        [false, false, false]
     );
 }
 

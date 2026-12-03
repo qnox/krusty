@@ -25,6 +25,8 @@ mod e2e_support;
 mod inner_class_rows_support;
 #[path = "common/kotlin_native_multimodule.rs"]
 mod kotlin_native_multimodule_support;
+#[path = "common/native_klib_consumer.rs"]
+mod native_klib_consumer_support;
 #[path = "common/reference_box.rs"]
 mod reference_box_support;
 #[path = "common/reference_compiler.rs"]
@@ -48,7 +50,11 @@ mod common {
         assert_same_inner_classes, compile_with_kotlinc, compile_with_kotlinc_for_target,
     };
     pub use super::kotlin_native_multimodule_support::{
-        kotlin_native_module_klibs, kotlin_native_multimodule_outcome, NativeModulesOutcome,
+        kotlin_native_module_klibs, kotlin_native_multimodule_outcome,
+        kotlin_native_multimodule_outcome_with, FragmentCompilation, NativeModulesOutcome,
+    };
+    pub use super::native_klib_consumer_support::{
+        klib_tool_output, kotlinc_native_library, kotlinc_native_program_against,
     };
     pub use super::reference_box_support::*;
     pub use super::reference_compiler_support::*;

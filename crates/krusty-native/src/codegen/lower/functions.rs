@@ -465,8 +465,8 @@ impl<'a> FileLowering<'a> {
             // `FunctionAdapter.equals` compares it. `simpleLambdas.kt` is the first case; the
             // repository's SAM-wrapper execution test pins the second.
             let sam_identity = {
-                sam.as_ref().zip(captures.first()).and_then(|(target, _)| {
-                    (target.function_adapter || target.wraps_function_value).then(|| {
+                sam.as_ref().and_then(|target| {
+                    target.compares_wrapped_value(captures.len()).then(|| {
                         ReferenceIdentity::Local(format!(
                             "kt_refid_sam_{}",
                             super::super::super::symbols::c_identifier(&target.classifier.render())
@@ -571,6 +571,17 @@ impl<'a> FileLowering<'a> {
                         any(),
                     )?;
                     let mut vtable = self.any_vtable()?;
+                    // A property reference used as a function prints the property it reads, as
+                    // kotlinc-native's does.
+                    if let Some(property) = self.property_function_reference_name(index as u32) {
+                        let to_string = self.declare_local_function(
+                            &format!("{base}_to_string"),
+                            &[any()],
+                            any(),
+                        )?;
+                        vtable[2] = to_string;
+                        self.define_reference_to_string(to_string, &base, &property)?;
+                    }
                     // A callable reference answers `equals`/`hashCode` by WHAT IT REFERS TO, not
                     // by identity — `Foo::bar == Foo::bar` though the two are different objects.
                     // The pair goes in the object's own table so that a comparison reaching it

@@ -31,6 +31,7 @@ mod adapter;
 mod artifacts;
 mod download;
 mod environment;
+mod fir;
 mod host;
 mod install;
 mod jdk;
@@ -44,6 +45,7 @@ mod session;
 
 pub use download::{Curl, Fetcher};
 pub use environment::{Environment, Platform};
+pub use fir::{ClassHeader, ClassKind, ClassStatus, FunctionHeader, Modality};
 pub use host::{Host, HostError};
 pub use ksp::{GeneratedKind, KspGenerated, KspHost, KspLoad, KspOutcome, KspOutputs};
 pub use pins::{ArtifactPin, JdkPin, Pins};

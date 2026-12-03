@@ -213,6 +213,10 @@ pub(super) fn lower_file(
     }
     let instance_entries = callable_registry.link_instances(dependency_exports, module)?;
     let indices = callable_registry.declare_file(ir, module, &instance_entries)?;
+    // The file's exports are published before its calls resolve: a call common lowering adds to
+    // a declaration the file itself emits (a suspend body's resume check calling the stdlib's
+    // `throwOnFailure` in the unit that emits it) resolves to that function.
+    callable_registry.publish(ir, dependency_exports, &indices)?;
     let reference_file =
         runtime
             .callable_references
@@ -445,7 +449,6 @@ pub(super) fn lower_file(
             laid_out_classes.insert(name, record);
         }
     }
-    callable_registry.publish(ir, dependency_exports, &indices)?;
     let mut reach = reach.into_inner();
     if let Some(classes) = &classes {
         for class in 0..ir.classes.len() {
@@ -1319,6 +1322,7 @@ impl<'a> Body<'a> {
                 update,
                 post_test,
                 label,
+                inline_return_frame: _,
             } => self.while_(cond, body, update, post_test, label)?,
             IrExpr::Break { label } => {
                 let target = self.find_loop(label.as_deref())?.exit;
@@ -2022,7 +2026,9 @@ impl<'a> Body<'a> {
             IrExpr::Checked(ref checked_op)
                 if let krusty::ir::IrCheckedOperation::ExternalPropertyRead {
                     target,
-                    dispatch: krusty::ir::IrPropertyDispatch::Ordinary,
+                    dispatch:
+                        krusty::ir::IrPropertyDispatch::Ordinary
+                        | krusty::ir::IrPropertyDispatch::Super { .. },
                     receiver,
                     arguments,
                     parameters,
@@ -2033,6 +2039,8 @@ impl<'a> Body<'a> {
                     && parameters.is_empty()
                     && let Some(field) = self.throwable_field_property(*target) =>
             {
+                // The runtime stores both fields directly, so a `super` read of one, which names
+                // the base's own accessor, reads the same storage an ordinary read does.
                 self.throwable_field_read(field, *receiver, arguments, *result)?;
             }
             IrExpr::Checked(ref checked_op)
@@ -2162,13 +2170,11 @@ impl<'a> Body<'a> {
                 sam,
                 ..
             } => {
-                self.function_value(
-                    id,
-                    impl_fn,
-                    &captures,
-                    function_values::FunctionEquality::Identity,
-                    sam.as_deref(),
-                )?;
+                let equality = match sam.as_deref() {
+                    Some(target) => self.sam_conversion_equality(target, captures.len())?,
+                    None => function_values::FunctionEquality::Identity,
+                };
+                self.function_value(id, impl_fn, &captures, equality, sam.as_deref())?;
             }
             IrExpr::CallableReference(reference) => self.callable_reference(id, &reference)?,
             IrExpr::InvokeFunction {
@@ -2474,11 +2480,17 @@ impl<'a> Body<'a> {
             Opcode::Plain(opcode) => {
                 self.code.op(opcode);
             }
-            Opcode::Call(Division::I32) => {
+            Opcode::Call(RuntimeCall::DivideI32) => {
                 self.code.call(self.runtime.i32_div);
             }
-            Opcode::Call(Division::I64) => {
+            Opcode::Call(RuntimeCall::DivideI64) => {
                 self.code.call(self.runtime.i64_div);
+            }
+            Opcode::Call(RuntimeCall::RemainderF32) => {
+                self.code.call(self.runtime.floating_remainder.f32);
+            }
+            Opcode::Call(RuntimeCall::RemainderF64) => {
+                self.code.call(self.runtime.floating_remainder.f64);
             }
         }
         // `Char`, `UByte` and `UShort` arithmetic stays inside the value's own width.
@@ -2597,14 +2609,16 @@ fn is_comparison(op: IrBinOp) -> bool {
     )
 }
 
-enum Division {
-    I32,
-    I64,
+enum RuntimeCall {
+    DivideI32,
+    DivideI64,
+    RemainderF32,
+    RemainderF64,
 }
 
 enum Opcode {
     Plain(u8),
-    Call(Division),
+    Call(RuntimeCall),
 }
 
 /// The instruction realizing `op` over operands carried as `operand`.
@@ -2614,7 +2628,7 @@ fn opcode(op: IrBinOp, operand: ValType, unsigned: bool) -> Option<Opcode> {
         (ValType::I32, Add) => ADD32,
         (ValType::I32, Sub) => SUB32,
         (ValType::I32, Mul) => MUL32,
-        (ValType::I32, Div) => return Some(Opcode::Call(Division::I32)),
+        (ValType::I32, Div) => return Some(Opcode::Call(RuntimeCall::DivideI32)),
         (ValType::I32, Rem) => REM_S32,
         (ValType::I32, Lt) => LT_S32,
         (ValType::I32, Le) => LE_S32,
@@ -2632,7 +2646,7 @@ fn opcode(op: IrBinOp, operand: ValType, unsigned: bool) -> Option<Opcode> {
         (ValType::I64, Add) => ADD64,
         (ValType::I64, Sub) => SUB64,
         (ValType::I64, Mul) => MUL64,
-        (ValType::I64, Div) => return Some(Opcode::Call(Division::I64)),
+        (ValType::I64, Div) => return Some(Opcode::Call(RuntimeCall::DivideI64)),
         (ValType::I64, Rem) => REM_S64,
         (ValType::I64, Lt) => LT_S64,
         (ValType::I64, Le) => LE_S64,
@@ -2651,6 +2665,7 @@ fn opcode(op: IrBinOp, operand: ValType, unsigned: bool) -> Option<Opcode> {
         (ValType::F32, Sub) => 0x93,
         (ValType::F32, Mul) => 0x94,
         (ValType::F32, Div) => 0x95,
+        (ValType::F32, Rem) => return Some(Opcode::Call(RuntimeCall::RemainderF32)),
         (ValType::F32, Eq) => 0x5b,
         (ValType::F32, Ne) => 0x5c,
         (ValType::F32, Lt) => 0x5d,
@@ -2661,6 +2676,7 @@ fn opcode(op: IrBinOp, operand: ValType, unsigned: bool) -> Option<Opcode> {
         (ValType::F64, Sub) => 0xa1,
         (ValType::F64, Mul) => 0xa2,
         (ValType::F64, Div) => 0xa3,
+        (ValType::F64, Rem) => return Some(Opcode::Call(RuntimeCall::RemainderF64)),
         (ValType::F64, Eq) => 0x61,
         (ValType::F64, Ne) => 0x62,
         (ValType::F64, Lt) => 0x63,
@@ -2709,8 +2725,6 @@ fn checked_operation_name(operation: &krusty::ir::IrCheckedOperation) -> &'stati
         IrCheckedOperation::BackingFieldRead { .. } => "BackingFieldRead",
         IrCheckedOperation::BackingFieldWrite { .. } => "BackingFieldWrite",
         IrCheckedOperation::RangeConstruction { .. } => "RangeConstruction",
-        IrCheckedOperation::RangeContains { .. } => "RangeContains",
-        IrCheckedOperation::ComparableRangeContains { .. } => "ComparableRangeContains",
         IrCheckedOperation::AtomicField { .. } => "AtomicField",
         IrCheckedOperation::FieldDesignation { .. } => "FieldDesignation",
         IrCheckedOperation::AtomicFieldThrough { .. } => "AtomicFieldThrough",

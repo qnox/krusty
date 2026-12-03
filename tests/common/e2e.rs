@@ -209,7 +209,7 @@ pub fn native_analysis_with_plugins(
     module_name: &str,
     diags: &mut krusty::diag::DiagSink,
 ) -> Option<(krusty::frontend::StreamingSourceSetAnalysis, Vec<String>)> {
-    common::native_backend::analyze_natively(sources, libraries, true, module_name, diags)
+    common::native_backend::analyze_natively(sources, libraries, true, None, module_name, diags)
 }
 
 /// A positive front-end coverage test upgraded to true e2e: the source must be checker-clean, the
@@ -708,12 +708,26 @@ pub fn krusty_error_blocks_with_args(
     sources: &[(&str, &str)],
     reference_args: &[String],
 ) -> Vec<String> {
+    krusty_error_blocks_with_classpath(sources, reference_args, None)
+}
+
+/// [`krusty_error_blocks_with_args`] reading `library` from the classpath.
+fn krusty_error_blocks_with_classpath(
+    sources: &[(&str, &str)],
+    reference_args: &[String],
+    library: Option<&std::path::Path>,
+) -> Vec<String> {
     let work = common::scratch_dir().expect("cannot allocate compiler-diagnostic fixture");
     let source_paths = write_fixture_sources(&work, sources);
-    let output = Command::new(common::krusty_binary())
+    let mut command = Command::new(common::krusty_binary());
+    command
         .arg("-d")
         .arg(work.join("krusty-out"))
-        .arg("-no-reflect")
+        .arg("-no-reflect");
+    if let Some(library) = library {
+        command.arg("-classpath").arg(library);
+    }
+    let output = command
         .args(standard_version_args(reference_args))
         .args(&source_paths)
         .output()
@@ -735,8 +749,34 @@ pub fn assert_error_blocks_match_kotlinc(sources: &[(&str, &str)], reference_arg
     );
 }
 
+/// Assert krusty's CLI reports exactly kotlinc's errors for `sources` with diagnostic names
+/// rendered (`[NAME] message`), so the name, message and position of every error must match.
+pub fn assert_named_error_blocks_match_kotlinc(sources: &[(&str, &str)]) {
+    assert_error_blocks_match_kotlinc(sources, &[RENDER_DIAGNOSTIC_NAMES.to_string()]);
+}
+
+const RENDER_DIAGNOSTIC_NAMES: &str = "-Xrender-internal-diagnostic-names";
+
+/// [`assert_error_blocks_match_kotlinc`] for sources that consume `library`, a dependency
+/// directory both compilers read from the classpath.
+pub fn assert_error_blocks_match_kotlinc_against(
+    sources: &[(&str, &str)],
+    library: &std::path::Path,
+) {
+    let reference_args = vec!["-cp".to_string(), library.to_string_lossy().into_owned()];
+    let expected = reference_error_blocks(sources, &reference_args);
+    assert!(!expected.is_empty(), "kotlinc reported no error");
+    assert_eq!(
+        krusty_error_blocks_with_classpath(sources, &[], Some(library)),
+        expected,
+        "krusty's complete errors against kotlinc {} with a library dependency",
+        krusty::kotlin_version::environment_release()
+    );
+}
+
 /// Extract the standard version options from a kotlinc argument list. Other reference-only flags
 /// stay out of the Krusty process; source `// LANGUAGE:` directives already supply their equivalent.
+/// The rendering of diagnostic names is not reference-only: both compilers print it.
 fn standard_version_args(arguments: &[String]) -> Vec<String> {
     let mut selected = Vec::new();
     let mut index = 0;
@@ -749,6 +789,10 @@ fn standard_version_args(arguments: &[String]) -> Vec<String> {
                 selected.push(arguments[index].clone());
                 selected.push(value.clone());
                 index += 2;
+            }
+            RENDER_DIAGNOSTIC_NAMES => {
+                selected.push(RENDER_DIAGNOSTIC_NAMES.to_string());
+                index += 1;
             }
             _ => index += 1,
         }

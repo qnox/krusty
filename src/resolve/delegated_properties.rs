@@ -94,6 +94,11 @@ pub(crate) struct DelegateConventionSite {
     pub(crate) written_property_type: Option<crate::ast::TypeRef>,
     /// Kotlinc spelling of `written_property_type` after its leaves have been classified.
     pub(crate) failed_property_display: Option<String>,
+    /// Written extension receiver (`var Missing.name`). An error-typed `thisRef` is rendered from
+    /// this syntax, the same way a failed property type is.
+    pub(crate) written_extension_receiver: Option<crate::ast::TypeRef>,
+    /// Kotlinc spelling of `written_extension_receiver` after its leaves have been classified.
+    pub(crate) failed_extension_display: Option<String>,
 }
 
 #[derive(Clone)]
@@ -188,6 +193,8 @@ impl DelegateConventionSite {
             is_var: property.is_var,
             written_property_type: property.ty.clone(),
             failed_property_display: None,
+            written_extension_receiver: property.receiver.clone(),
+            failed_extension_display: None,
         }
     }
 
@@ -202,6 +209,8 @@ impl DelegateConventionSite {
             is_var,
             written_property_type: None,
             failed_property_display: None,
+            written_extension_receiver: None,
+            failed_extension_display: None,
         }
     }
 
@@ -240,7 +249,7 @@ impl DelegateConventionSite {
             arguments.push(self.property_reference_dispatch_ty(dispatch));
         }
         if let Some(extension) = self.extension_receiver {
-            arguments.push(delegate_diagnostic_ty(extension));
+            arguments.push(self.extension_diagnostic_ty(extension));
         }
         arguments.push(self.diagnostic_type(property));
         let arguments = arguments.join(", ");
@@ -268,10 +277,17 @@ impl DelegateConventionSite {
         delegate_diagnostic_ty(ty)
     }
 
+    fn extension_diagnostic_ty(&self, ty: Ty) -> String {
+        match &self.failed_extension_display {
+            Some(display) if ty.mentions_error() => display.clone(),
+            _ => delegate_diagnostic_ty(ty),
+        }
+    }
+
     fn this_ref_diagnostic_ty(&self, ty: Ty) -> String {
         if let Some(extension) = self.extension_receiver {
             debug_assert_eq!(extension, ty);
-            return delegate_diagnostic_ty(extension);
+            return self.extension_diagnostic_ty(extension);
         }
         if let Some(dispatch) = self.dispatch_receiver {
             debug_assert_eq!(dispatch, ty);
@@ -905,10 +921,18 @@ fn render_delegate_convention_failure(
         value.mentions_pending()
             || (value.mentions_error() && site.failed_property_display.is_none())
     });
-    if delegate_ty.mentions_error()
-        || delegate_ty.mentions_pending()
-        || this_ref.mentions_error()
-        || unresolved_value
+    // Retained candidates are named even when a receiver or type argument has already failed:
+    // kotlinc prints both diagnostics. Silence only a missing convention whose delegate
+    // expression did not resolve, or whose value type is still unknown.
+    let names_candidates = matches!(
+        &failure,
+        DelegateConventionFailure::NoneApplicable(candidates, _) if !candidates.is_empty()
+    ) || matches!(
+        &failure,
+        DelegateConventionFailure::Ambiguous(candidates) if !candidates.is_empty()
+    );
+    if !names_candidates
+        && (delegate_ty == Ty::Error || delegate_ty.mentions_pending() || unresolved_value)
     {
         return None;
     }
@@ -1202,14 +1226,37 @@ impl Checker<'_> {
             return;
         };
         site.failed_property_display = Some(diagnostic_type_syntax(written, |name| {
-            let (selection, _, alias, _) = self.select_classifier_binding(scope, name);
-            delegate_classifier_display(
-                name,
-                scope.tparam_contains(name),
-                selection.found(),
-                alias.is_some() || scope.type_alias(name).is_some(),
-            )
+            self.delegate_leaf_display(scope, name)
         }));
+    }
+
+    fn note_failed_extension_syntax(
+        &self,
+        scope: &CheckerScope<'_>,
+        site: &mut DelegateConventionSite,
+    ) {
+        if site.failed_extension_display.is_some() {
+            return;
+        }
+        if !site.extension_receiver.is_some_and(Ty::mentions_error) {
+            return;
+        }
+        let Some(written) = site.written_extension_receiver.as_ref() else {
+            return;
+        };
+        site.failed_extension_display = Some(diagnostic_type_syntax(written, |name| {
+            self.delegate_leaf_display(scope, name)
+        }));
+    }
+
+    fn delegate_leaf_display(&self, scope: &CheckerScope<'_>, name: &str) -> Option<String> {
+        let (selection, _, alias, _) = self.select_classifier_binding(scope, name);
+        delegate_classifier_display(
+            name,
+            scope.tparam_contains(name),
+            selection.found(),
+            alias.is_some() || scope.type_alias(name).is_some(),
+        )
     }
 
     /// Report the inapplicable candidates. One candidate's result is the property type an
@@ -1244,7 +1291,11 @@ impl Checker<'_> {
                 })
             })
             .expect("a checked delegate convention candidate has a finalized result");
-        let message = delegate_convention_message_with_candidates(
+        let property_type = match candidates.as_slice() {
+            [candidate] => Some(candidate.result),
+            _ => None,
+        };
+        let Some(message) = delegate_convention_message_with_candidates(
             site.clone(),
             delegate_ty,
             name,
@@ -1252,11 +1303,8 @@ impl Checker<'_> {
             property,
             value,
             &candidates,
-        )
-        .expect("retained delegate candidates must produce a diagnostic");
-        let property_type = match candidates.as_slice() {
-            [candidate] => Some(candidate.result),
-            _ => None,
+        ) else {
+            return property_type;
         };
         self.diags.error(site.by_span, message);
         property_type
@@ -1306,6 +1354,7 @@ impl Checker<'_> {
             site,
             expected_property.is_none_or(Ty::mentions_error),
         );
+        self.note_failed_extension_syntax(scope, site);
         let selection = DelegateGetValueSelection {
             provide_ref,
             this_ref,
@@ -1554,7 +1603,16 @@ impl Checker<'_> {
                 "fir",
                 "refine delegate from getValue result delegate={delegate:?} ret={ret:?} expected={expected:?} bindings={bindings:?} receiver={delegate_ty:?} refined={refined:?}",
             );
-            if refined != delegate_ty && receiver_expectation != Some(refined) {
+            // `getValue`'s result only has to be a subtype of the property's type. A read-only
+            // delegate whose result already is one keeps the type its own call fixed (an argument
+            // inferred only as `Nothing` is still open to the expectation): equating its
+            // type arguments with the property type would contradict an invariant argument
+            // (`val p: String? by argument().help("..")` over a `String` delegate).
+            let result_is_subtype = !site.is_var
+                && ret.non_null() != Ty::Nothing
+                && self.receiver_is_assignable(ret, expected);
+            if !result_is_subtype && refined != delegate_ty && receiver_expectation != Some(refined)
+            {
                 return DelegateGetValueAttempt::RetryWithReceiver(refined);
             }
         }
@@ -1824,6 +1882,7 @@ impl Checker<'_> {
                                 rank: (score, std::cmp::Reverse(0), !call_sig.vararg),
                                 sam_signatures: vec![None; slots.args.len()],
                                 lambda_result_fits: true,
+                                unreachable_result: false,
                             })
                         },
                     },

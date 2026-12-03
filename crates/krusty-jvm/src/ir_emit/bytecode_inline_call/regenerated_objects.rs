@@ -309,6 +309,7 @@ pub(super) struct CallObjects<'a> {
     /// The caller's source map as the call's lambdas left it: their lines are lines of it.
     caller_lines: SourceMap,
     value_classes: Rc<ValueClassDescriptors>,
+    optimizer_quirks: krusty::kotlin_version::ReferenceProfile,
     reified: ReifiedArguments,
     /// The calling class's source file name.
     source_file: Option<String>,
@@ -346,6 +347,7 @@ impl<'a> Emitter<'a> {
             callee: callee.to_string(),
             caller_lines,
             value_classes: self.cw.value_classes(),
+            optimizer_quirks: self.cw.optimizer_quirks(),
             reified,
             same_module: self.ir.compiled_inline_call(call_expression).is_some(),
             source_file: self.cw.source_file_name(),
@@ -431,6 +433,7 @@ impl AnonymousObjects for CallObjects<'_> {
             return Ok(RegeneratedObject {
                 name: new_class,
                 constructor_desc: constructor_desc.to_string(),
+                lambda_order: (0..lambdas.len()).collect(),
                 reified_parameters_remain: false,
             });
         }
@@ -453,6 +456,8 @@ impl AnonymousObjects for CallObjects<'_> {
                     source: CallSiteSource {
                         file: self.source_file.as_deref().unwrap_or_default(),
                         line: self.call_line,
+                        lambda_checks_unprotected_result_once:
+                            crate::ir_emit::transformed_suspensions::lambda_checks_unprotected_result_once(self.ir),
                     },
                 },
                 calling_class: &self.owner,
@@ -465,10 +470,12 @@ impl AnonymousObjects for CallObjects<'_> {
                 caller_lines: &self.caller_lines,
                 classes: &self.bodies,
                 value_classes: &self.value_classes,
+                optimizer_quirks: self.optimizer_quirks,
                 reified: &self.reified,
                 enum_entries: &enum_entries,
                 continuation: None,
                 same_module: self.same_module,
+                reference: self.ir.reference,
             },
             object_names,
         )
@@ -490,6 +497,7 @@ impl AnonymousObjects for CallObjects<'_> {
         Ok(RegeneratedObject {
             name: new_class,
             constructor_desc: regenerated.constructor_desc,
+            lambda_order: regenerated.lambda_order,
             reified_parameters_remain: regenerated.reified_parameters_remain,
         })
     }

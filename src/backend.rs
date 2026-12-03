@@ -17,6 +17,7 @@ mod dependency_accessor;
 mod dependency_call_shape;
 mod dependency_facts;
 mod dependency_metadata;
+pub mod fragment_actualization;
 pub(crate) use constructor_initializers::initializer_declarations;
 pub use constructor_initializers::ConstructorInitializerDeclaration;
 mod dependency_signature;
@@ -212,6 +213,14 @@ pub trait Backend {
     /// ([`crate::ir::ClassOwnership::EarlierUnit`]) instead of realizing the class again. A target
     /// that does not keeps the error that one class is never realized twice.
     fn adds_members_to_realized_classes(&self) -> bool {
+        false
+    }
+
+    /// Whether this target's boxed unsigned array (`UIntArray` as a `Collection<UInt>`) dispatches
+    /// to the library class's own overrides, as an ordinary value class's box does, rather than to
+    /// a representation the target provides itself. Emission then walks those overrides with every
+    /// construction or member of the class.
+    fn boxes_array_value_classes_by_overrides(&self) -> bool {
         false
     }
 

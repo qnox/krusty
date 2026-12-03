@@ -13,9 +13,10 @@ mod delegate_calls;
 pub(super) use delegate_calls::delegate_member_calls;
 
 use crate::fir::{
-    ResolvedDelegatedCall, ResolvedDelegatedCallTarget, ResolvedDelegatedContextParameter,
-    ResolvedDelegatedFunction, ResolvedDelegatedFunctionDeclaration, ResolvedDelegatedMember,
-    ResolvedDelegatedModuleTarget, ResolvedDelegatedProperty, ResolvedDelegatedPropertyDeclaration,
+    PlatformMember, ResolvedDelegatedCall, ResolvedDelegatedCallTarget,
+    ResolvedDelegatedContextParameter, ResolvedDelegatedFunction,
+    ResolvedDelegatedFunctionDeclaration, ResolvedDelegatedMember, ResolvedDelegatedModuleTarget,
+    ResolvedDelegatedProperty, ResolvedDelegatedPropertyDeclaration,
     ResolvedDelegatedTypeParameter, ResolvedFunctionOverrideTarget,
     ResolvedInterfaceDelegateSource, ResolvedInterfaceDelegation, ResolvedModuleIndex, ResolvedTy,
 };
@@ -358,6 +359,28 @@ fn function_call(
     })
 }
 
+/// How a provider's declaration is realized on its platform: the recorded target name, or its own
+/// name where the two agree, with the erased signature.
+fn platform_member(callable: &crate::libraries::LibraryCallable) -> PlatformMember {
+    PlatformMember {
+        name: callable
+            .physical_name
+            .as_deref()
+            .unwrap_or(&callable.name)
+            .into(),
+        parameters: callable.physical_params.as_slice().into(),
+        result: callable.physical_ret,
+    }
+}
+
+/// The classifier a provider records as declaring a member; a package-level owner declares none.
+fn classifier_owner(owner: Option<crate::types::SemanticCallableOwner>) -> Option<TypeName> {
+    match owner? {
+        crate::types::SemanticCallableOwner::Classifier(name) => Some(name),
+        crate::types::SemanticCallableOwner::Package(_) => None,
+    }
+}
+
 fn delegated_function_declaration(
     source: &dyn SymbolSource,
     index: &ResolvedModuleIndex,
@@ -461,6 +484,26 @@ fn delegated_function_declaration(
             && function.flags.operator,
         infix: matches!(target, ResolvedFunctionOverrideTarget::External(_))
             && function.flags.infix,
+        declaration_owner: classifier_owner(function.callable.declaration_owner),
+        platform: platform_member(&function.callable),
+        // An annotation whose class or retention a provider cannot report leaves the whole plan
+        // unresolved; signature finalization then fails the class declaration with a diagnostic
+        // rather than emitting a forwarder that quietly lacks the annotation.
+        annotations: match target {
+            ResolvedFunctionOverrideTarget::Module(_) => Box::new([]),
+            ResolvedFunctionOverrideTarget::External(_) => function
+                .callable
+                .annotation_applications
+                .iter()
+                .map(|application| {
+                    let classifier = source.classifier(application.annotation)?;
+                    let retention =
+                        super::annotation_applications::annotation_retention(None, &classifier)?;
+                    Some((application.clone(), retention))
+                })
+                .collect::<Option<Vec<_>>>()?
+                .into(),
+        },
     })
 }
 
@@ -640,6 +683,12 @@ fn delegated_property(
             .setter
             .as_ref()
             .is_some_and(|setter| !setter.is_abstract),
+        declaration_owner: classifier_owner(declaration.getter.declaration_owner),
+        getter_platform: platform_member(&declaration.getter),
+        setter_platform: declaration
+            .setter
+            .as_ref()
+            .map(|setter| platform_member(setter)),
     }];
     let inherited_class = inherited_class_candidates
         .into_iter()
@@ -675,6 +724,12 @@ fn delegated_property(
                     .setter
                     .as_ref()
                     .is_some_and(|setter| !setter.is_abstract),
+                declaration_owner: classifier_owner(inherited.getter.declaration_owner),
+                getter_platform: platform_member(&inherited.getter),
+                setter_platform: inherited
+                    .setter
+                    .as_ref()
+                    .map(|setter| platform_member(setter)),
             });
         }
     }
@@ -784,15 +839,122 @@ fn delegated_type_parameters(
         .map(Vec::into_boxed_slice)
 }
 
+/// A delegated member plan: publishable forwarders, plus declarations whose signatures mention an
+/// error type. Those declarations are still implemented by the delegation, but no forwarder is
+/// published because [`ResolvedTy`] rejects an error type.
+struct DelegationMemberPlan {
+    members: Box<[ResolvedDelegatedMember]>,
+    error_signature_declarations: Box<[crate::fir::DeclarationId]>,
+}
+
+fn function_signature_mentions_error(function: &FunctionInfo) -> bool {
+    function.ret.apply(function.callable.ret).mentions_error()
+        || function
+            .semantic_params()
+            .iter()
+            .copied()
+            .any(Ty::mentions_error)
+        || function.semantic_receiver().is_some_and(Ty::mentions_error)
+        || function.generic_sig.as_ref().is_some_and(|signature| {
+            signature.ret.mentions_error()
+                || signature
+                    .formal_bounds
+                    .iter()
+                    .flatten()
+                    .copied()
+                    .any(Ty::mentions_error)
+        })
+}
+
+fn property_signature_mentions_error(property: &PropertyInfo) -> bool {
+    property.ty.mentions_error()
+        || property.receiver.is_some_and(Ty::mentions_error)
+        || property
+            .getter
+            .params
+            .iter()
+            .copied()
+            .any(Ty::mentions_error)
+        || property
+            .getter
+            .generic_sig
+            .as_ref()
+            .is_some_and(|signature| {
+                signature.ret.mentions_error()
+                    || signature.params.iter().copied().any(Ty::mentions_error)
+                    || signature
+                        .formal_bounds
+                        .iter()
+                        .flatten()
+                        .copied()
+                        .any(Ty::mentions_error)
+            })
+}
+
+/// Record declarations in an override slot that cannot publish a forwarder because every signature
+/// mentions an error type. Returns whether the slot is accounted for, so the caller does not fail
+/// the whole delegation. A slot that mentions an error but has no stable declaration still fails
+/// closed: there is no identity an abstract-obligation check can treat as implemented.
+fn retain_unpublishable_functions(
+    candidates: &[&FunctionInfo],
+    retained: &mut Vec<crate::fir::DeclarationId>,
+) -> bool {
+    if !candidates
+        .iter()
+        .all(|candidate| function_signature_mentions_error(candidate))
+    {
+        return false;
+    }
+    let mut accounted = false;
+    for candidate in candidates {
+        if candidate.flags.inherited_by_delegation {
+            accounted = true;
+            continue;
+        }
+        let Some(declaration) = candidate.stable_declaration else {
+            continue;
+        };
+        if !retained.contains(&declaration) {
+            retained.push(declaration);
+        }
+        accounted = true;
+    }
+    accounted
+}
+
+fn retain_unpublishable_properties(
+    candidates: &[&PropertyInfo],
+    retained: &mut Vec<crate::fir::DeclarationId>,
+) -> bool {
+    if !candidates
+        .iter()
+        .all(|candidate| property_signature_mentions_error(candidate))
+    {
+        return false;
+    }
+    let mut accounted = false;
+    for property in candidates {
+        let Some(declaration) = property.stable_declaration else {
+            continue;
+        };
+        if !retained.contains(&declaration) {
+            retained.push(declaration);
+        }
+        accounted = true;
+    }
+    accounted
+}
+
 fn delegation_members(
     source: &dyn SymbolSource,
     index: &ResolvedModuleIndex,
     delegating_classifier: TypeName,
     interface: Ty,
-) -> Option<Box<[ResolvedDelegatedMember]>> {
+) -> Option<DelegationMemberPlan> {
     let interface_owners = interface_owners(source, interface)?;
     let own = Ty::obj_name(delegating_classifier);
     let mut members = Vec::new();
+    let mut error_signature_declarations = Vec::new();
     for name in hierarchy_names(source, interface)? {
         let delegated = crate::symbol_resolver::members_in_hierarchy(source, interface, &name);
         let own_callables = crate::symbol_resolver::members_in_hierarchy(source, own, &name);
@@ -844,6 +1006,12 @@ fn delegation_members(
                     )
                 })
             }) {
+                continue;
+            }
+            // An unresolved member type is already diagnosed on the declaration. The delegation
+            // still implements it; failing the whole plan here is what makes a concrete subclass
+            // look like it missed the member.
+            if retain_unpublishable_functions(&candidates, &mut error_signature_declarations) {
                 continue;
             }
             let function = effective_function(source, index, interface, candidates)?;
@@ -975,6 +1143,12 @@ fn delegation_members(
             if own_property_slots.contains(&slot) {
                 continue;
             }
+            if retain_unpublishable_properties(
+                &property_candidates,
+                &mut error_signature_declarations,
+            ) {
+                continue;
+            }
             let inherited_class_candidates = own_callables
                 .properties()
                 .iter()
@@ -997,7 +1171,10 @@ fn delegation_members(
             )?));
         }
     }
-    Some(members.into_boxed_slice())
+    Some(DelegationMemberPlan {
+        members: members.into_boxed_slice(),
+        error_signature_declarations: error_signature_declarations.into_boxed_slice(),
+    })
 }
 
 pub(super) fn resolve_interface_delegation(
@@ -1013,11 +1190,12 @@ pub(super) fn resolve_interface_delegation(
         &module as &dyn SymbolSource,
         table.libraries.as_ref() as &dyn SymbolSource,
     ]);
-    let members = delegation_members(&symbols, index, delegating_classifier, interface)?;
+    let plan = delegation_members(&symbols, index, delegating_classifier, interface)?;
     Some(ResolvedInterfaceDelegation {
         interface: ResolvedTy::new(interface).ok()?,
         source,
-        members,
+        members: plan.members,
+        error_signature_declarations: plan.error_signature_declarations,
     })
 }
 
@@ -1034,11 +1212,12 @@ pub(super) fn resolve_streamed_interface_delegation(
         &module as &dyn SymbolSource,
         platform as &dyn SymbolSource,
     ]);
-    let members = delegation_members(&symbols, index, delegating_classifier, interface)?;
+    let plan = delegation_members(&symbols, index, delegating_classifier, interface)?;
     Some(ResolvedInterfaceDelegation {
         interface: ResolvedTy::new(interface).ok()?,
         source,
-        members,
+        members: plan.members,
+        error_signature_declarations: plan.error_signature_declarations,
     })
 }
 

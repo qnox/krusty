@@ -8,7 +8,10 @@
 //! every library body. Kotlin/Native keeps the one of the last library in its library order that
 //! serializes it (kotlinc's `LinkBindsASignatureToTheLastLibraryDeclaringIt` quirk), Kotlin/Wasm
 //! the one of the first library in its input order
-//! (`LinkBindsASignatureToTheFirstLibraryDeclaringIt`). Each backend decides which link its
+//! (`LinkBindsASignatureToTheFirstLibraryDeclaringIt`); from Kotlin 2.5 Kotlin/Native keeps the
+//! first library in its library order, except for inline functions, which it expands from the
+//! declaration they were bound to (`NativeLinkBindsANonInlineSignatureToTheFirstLibraryDeclaringIt`).
+//! Each backend decides which link its
 //! program uses; the provider names no target and no release.
 
 use crate::fx_hash::{HashMap, HashSet};
@@ -26,6 +29,10 @@ pub enum KlibSignatureLink {
     /// The declaration of the first library, in the order the program lists its inputs, that
     /// serializes the signature, whatever module the reference was bound to.
     FirstLibrary,
+    /// The declaration of the first library, in kotlinc's library order, that serializes the
+    /// signature, whatever module the reference was bound to, except an inline function's: a
+    /// reference to one stays with the declaration it was bound to.
+    FirstLibraryExceptInline,
 }
 
 /// Which of the libraries serializing a signature, in a link order, wins it.

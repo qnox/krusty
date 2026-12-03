@@ -2,6 +2,7 @@
 //! shapes. Backend-specific names and descriptors are kept out of this module.
 
 mod annotation_values;
+pub mod any_member;
 pub use annotation_values::AnnotationValue;
 mod builtin_classes;
 pub use annotation_values::ExactFloat;
@@ -48,7 +49,7 @@ pub use substitute::{
     declares_formal, ty_canonicalize_params, ty_map_symbols, ty_rename_params,
     ty_replace_formals_along, ty_subst_alias_expansion, ty_subst_formals, ty_subst_keep_unbound,
     ty_subst_keep_unbound_closed, ty_subst_supertype_template, ty_with_param_bounds,
-    ty_with_transitive_param_bounds, TyParamBindings,
+    ty_with_transitive_param_bounds, ty_without_type_use_annotations, TyParamBindings,
 };
 pub use substitute::{ty_subst, ty_subst_all, ty_subst_applied_arguments, TyParamKey};
 
@@ -75,8 +76,9 @@ pub use crate::{
 pub use primitive_arrays::{prim_array_element, prim_array_name, primitive_array_creator_element};
 use std::fmt;
 use std::sync::OnceLock;
-pub use thin_handles::{IntersectionParts, TyList, TyParamName};
-pub use ty_kind::TyKind;
+pub use thin_handles::{CaptureBoundsRef, IntersectionParts, TyList, TyParamName};
+mod capture;
+pub use ty_kind::{CaptureBounds, CaptureId, TyKind};
 mod type_name_list;
 pub use type_name_list::TypeNameList;
 pub use type_parameter_identity::declaration_type_parameter;
@@ -173,6 +175,28 @@ pub struct FnSig {
     pub has_receiver: bool,
     /// A `suspend` function type (`suspend (A) -> R`).
     pub suspend: bool,
+    /// Type-use annotations written on the function type or on one of its components, as resolved
+    /// classifier identities in source order. Empty for the common unannotated type.
+    pub annotations: Vec<FnAnnotation>,
+}
+
+/// One type-use annotation of a function type: where it was written and the annotation classifier.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub struct FnAnnotation {
+    pub site: FnAnnotationSite,
+    pub annotation: TypeName,
+}
+
+/// The part of a function type a type-use annotation applies to.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub enum FnAnnotationSite {
+    /// The whole function type: `@Ann A.() -> Unit`.
+    Type,
+    /// The parameter at this index in [`FnSig::params`] (context receivers and the extension
+    /// receiver included): `(@Ann A).() -> Unit` annotates parameter 0.
+    Parameter(u32),
+    /// The result type: `() -> @Ann A`.
+    Result,
 }
 
 /// Intern a `FnSig` to a canonical `&'static FnSig` (leaked; the compiler is short-lived).
@@ -235,22 +259,55 @@ pub fn ty_replace_pending(ty: Ty, replacement: Ty) -> Ty {
         // `C::foo` is `(C) -> <not determined>` while `foo`'s own return is being determined. Without
         // this arm such a type passed through untouched and the declaration declined even though the
         // answer had already been obtained.
-        TyKind::Fun(signature) if signature.mentions_pending() => Ty::fun_with_shape(
+        TyKind::Fun(signature) if signature.mentions_pending() => signature.with_components(
             signature
                 .params
                 .iter()
                 .map(|parameter| ty_replace_pending(*parameter, replacement))
                 .collect::<Vec<_>>(),
             ty_replace_pending(signature.ret, replacement),
-            signature.context_count,
-            signature.has_receiver,
-            signature.suspend,
         ),
         _ => ty,
     }
 }
 
 impl FnSig {
+    /// The function type with these components and this signature's shape and annotations.
+    ///
+    /// Annotations are positional, so they are kept only while the parameter count is unchanged;
+    /// a reshaped signature has no defined position for them.
+    pub fn with_components(&self, params: Vec<Ty>, ret: Ty) -> Ty {
+        let annotations = if params.len() == self.params.len() {
+            self.annotations.clone()
+        } else {
+            Vec::new()
+        };
+        Ty::intern(TyKind::Fun(intern_fnsig(FnSig {
+            context_count: self.context_count.min(params.len()),
+            params,
+            ret,
+            has_receiver: self.has_receiver,
+            suspend: self.suspend,
+            annotations,
+        })))
+    }
+
+    /// The annotations applying to the parameter at `index`.
+    pub fn parameter_annotations(&self, index: usize) -> impl Iterator<Item = TypeName> + '_ {
+        self.annotations
+            .iter()
+            .filter(move |written| written.site == FnAnnotationSite::Parameter(index as u32))
+            .map(|written| written.annotation)
+    }
+
+    /// The annotations written on the whole function type.
+    pub fn type_annotations(&self) -> impl Iterator<Item = TypeName> + '_ {
+        self.annotations
+            .iter()
+            .filter(|written| written.site == FnAnnotationSite::Type)
+            .map(|written| written.annotation)
+    }
+
     /// Whether this signature carries the NOT-DETERMINED marker in its return or parameters.
     pub fn mentions_pending(&self) -> bool {
         self.ret.mentions_pending()
@@ -324,6 +381,7 @@ impl Ty {
             | TyKind::Var(_, b)
             | TyKind::PlatformNullable(b)
             | TyKind::MutabilityFlexible(b) => b.type_args(),
+            TyKind::Captured(_, bounds) => bounds.upper.type_args(),
             _ => &[],
         }
     }
@@ -345,16 +403,13 @@ impl Ty {
                     }
                 })
                 .unwrap_or_else(|| bound.non_null()),
-            TyKind::Fun(signature) => Ty::fun_with_shape(
+            TyKind::Fun(signature) => signature.with_components(
                 signature
                     .params
                     .iter()
                     .map(|parameter| parameter.substitute_erased(bindings))
                     .collect(),
                 signature.ret.substitute_erased(bindings),
-                signature.context_count,
-                signature.has_receiver,
-                signature.suspend,
             ),
             TyKind::Nullable(inner) => Ty::nullable(inner.substitute_erased(bindings)),
             TyKind::PlatformNullable(inner) => {
@@ -450,6 +505,43 @@ impl Ty {
         Ty::intern(TyKind::StarProjection(upper_bound))
     }
 
+    /// The capture of the projected type argument `projection` (`*`, `out X` or `in X`) of a
+    /// classifier whose formal is declared with `formal_bound`: kotlinc's captured type. The capture
+    /// is a subtype of the bound its projection reads (`*` and `out X` keep the readable bound they
+    /// carry; `in X` reads the formal's declared bound) and a supertype of `X` for `in X`.
+    pub fn captured(id: CaptureId, projection: Ty, formal_bound: Ty) -> Ty {
+        let (upper, lower) = match projection.kind() {
+            TyKind::StarProjection(_) => {
+                // The projection a capture stands for is the bare star: the declared bound is the
+                // capture's own upper bound, not part of what it is approximated back to.
+                return Ty::intern(TyKind::Captured(
+                    id,
+                    CaptureBoundsRef::new(CaptureBounds {
+                        projection: Ty::star_projection(Ty::nullable(Ty::obj("kotlin/Any"))),
+                        upper: formal_bound,
+                        lower: Ty::Nothing,
+                    }),
+                ));
+            }
+            TyKind::OutProjection(upper) => (upper, Ty::Nothing),
+            TyKind::InProjection(lower) => (formal_bound, lower),
+            _ => return projection,
+        };
+        Ty::intern(TyKind::Captured(
+            id,
+            CaptureBoundsRef::new(CaptureBounds {
+                projection,
+                upper,
+                lower,
+            }),
+        ))
+    }
+
+    /// Whether this is a captured type.
+    pub fn is_captured(self) -> bool {
+        matches!(self.kind(), TyKind::Captured(..))
+    }
+
     /// One argument of a Java raw type occurrence; see [`TyKind::RawProjection`].
     pub fn raw_projection(erased: Ty) -> Ty {
         Ty::intern(TyKind::RawProjection(erased))
@@ -539,6 +631,27 @@ impl Ty {
         }
     }
 
+    /// What this actual argument supplies to a variable the declaration places under `in`: a star or
+    /// `out` projection and a capture without a lower bound close it from above only (the bottom
+    /// type), a capture with one supplies it, and any other argument is its own type.
+    pub fn contributed_to_in_projection(self) -> Ty {
+        match self.kind() {
+            TyKind::OutProjection(_) | TyKind::StarProjection(_) => Ty::Nothing,
+            TyKind::Captured(_, bounds) => bounds.lower,
+            _ => self.projection_inner().unwrap_or(self),
+        }
+    }
+
+    /// What this actual argument supplies to a variable the declaration places under `out`: the
+    /// type it reads, so a capture supplies its upper bound and a later argument can still widen
+    /// the variable (`Array<Cap>` and `Array<Any>` are both `Array<out Any>`).
+    pub fn contributed_to_out_projection(self) -> Ty {
+        match self.kind() {
+            TyKind::Captured(_, bounds) => bounds.upper,
+            _ => self.projection_inner().unwrap_or(self),
+        }
+    }
+
     /// The type a value must have to be written through a use-site projection: a contravariant
     /// projection admits its bound, while a covariant or star projection admits only `Nothing`.
     pub fn projection_write_ty(self) -> Ty {
@@ -560,10 +673,14 @@ impl Ty {
     /// This is distinct from [`Self::is_nullable`], which identifies source `T?` syntax and must not
     /// collapse `T!` to that single bound.
     pub fn admits_null(self) -> bool {
-        matches!(
-            self.kind(),
-            TyKind::Nullable(_) | TyKind::PlatformNullable(_) | TyKind::Null
-        )
+        match self.kind() {
+            // `null` fits a capture only through the lower bound it admits.
+            TyKind::Captured(_, bounds) => bounds.lower.admits_null(),
+            kind => matches!(
+                kind,
+                TyKind::Nullable(_) | TyKind::PlatformNullable(_) | TyKind::Null
+            ),
+        }
     }
 
     /// Whether this type's upper-bound chain admits `null`. This is for substitution and generic
@@ -578,6 +695,7 @@ impl Ty {
                 TyKind::TyParam(name, bound) | TyKind::Var(name, bound) if seen.insert(name) => {
                     current = bound
                 }
+                TyKind::Captured(_, bounds) => current = bounds.upper,
                 _ => return false,
             }
         }
@@ -616,6 +734,9 @@ impl Ty {
             TyKind::DefinitelyNotNull(_) | TyKind::MutabilityFlexible(_) => self,
             TyKind::TyParam(..) | TyKind::Var(..) => {
                 self.with_symbol_bound(self.ty_param_bound().unwrap().definitely_non_null())
+            }
+            TyKind::Captured(_, bounds) if bounds.upper.upper_bound_admits_null() => {
+                Ty::intern(TyKind::DefinitelyNotNull(self))
             }
             // `T?` and a flexible `T!` are not null exactly when `T & Any` is.
             TyKind::Nullable(inner) | TyKind::PlatformNullable(inner) if inner.is_ty_param() => {
@@ -675,6 +796,9 @@ impl Ty {
             {
                 Ty::intern(TyKind::DefinitelyNotNull(actual))
             }
+            TyKind::Captured(_, bounds) if bounds.upper.upper_bound_admits_null() => {
+                Ty::intern(TyKind::DefinitelyNotNull(actual))
+            }
             _ => actual,
         }
     }
@@ -700,6 +824,7 @@ impl Ty {
             | TyKind::PlatformNullable(inner)
             | TyKind::MutabilityFlexible(inner) => inner.kotlin_class_internal(),
             TyKind::TyParam(_, bound) | TyKind::Var(_, bound) => bound.kotlin_class_internal(),
+            TyKind::Captured(_, bounds) => bounds.upper.kotlin_class_internal(),
             _ => None,
         }
     }
@@ -756,6 +881,7 @@ impl Ty {
             TyKind::DefinitelyNotNull(inner)
             | TyKind::TyParam(_, inner)
             | TyKind::Var(_, inner) => inner.erased_recv(),
+            TyKind::Captured(_, bounds) => bounds.upper.erased_recv(),
             // `Array<T>` keeps its array-ness but erases the ELEMENT's own generics (`Array<List<Int>>` →
             // `Array<List>`) — an array receiver keys per element class. Use the identity-form
             // object constructor (NOT `Ty::array`, which collapses a bare-primitive element to an
@@ -787,6 +913,7 @@ impl Ty {
             TyKind::TyParam(_, bound) | TyKind::Var(_, bound) => {
                 Ty::ty_param("\u{0}", bound.extension_recv_key())
             }
+            TyKind::Captured(_, bounds) => bounds.upper.extension_recv_key(),
             TyKind::Obj(n, args) if n == wk::array() => {
                 let element = args
                     .first()
@@ -1037,6 +1164,25 @@ impl Ty {
         Self::fun_with_shape(params, ret, 0, false, false)
     }
 
+    /// A function type carrying type-use annotations.
+    pub fn fun_annotated(
+        params: Vec<Ty>,
+        ret: Ty,
+        context_count: usize,
+        has_receiver: bool,
+        suspend: bool,
+        annotations: Vec<FnAnnotation>,
+    ) -> Ty {
+        Ty::intern(TyKind::Fun(intern_fnsig(FnSig {
+            context_count: context_count.min(params.len()),
+            params,
+            ret,
+            has_receiver,
+            suspend,
+            annotations,
+        })))
+    }
+
     pub fn fun_with_shape(
         params: Vec<Ty>,
         ret: Ty,
@@ -1050,6 +1196,7 @@ impl Ty {
             ret,
             has_receiver,
             suspend,
+            annotations: Vec::new(),
         })))
     }
 
@@ -1135,7 +1282,7 @@ impl Ty {
             TyKind::TyParam(_, bound) | TyKind::Var(_, bound) => {
                 self.with_symbol_bound(bound.canonical_semantic())
             }
-            TyKind::Fun(signature) => Ty::fun_with_shape(
+            TyKind::Fun(signature) => signature.with_components(
                 signature
                     .params
                     .iter()
@@ -1143,9 +1290,6 @@ impl Ty {
                     .map(Ty::canonical_semantic)
                     .collect(),
                 signature.ret.canonical_semantic(),
-                signature.context_count,
-                signature.has_receiver,
-                signature.suspend,
             ),
             _ => self,
         }
@@ -1375,6 +1519,9 @@ impl Ty {
                 .map(|part| render(*part))
                 .collect::<Vec<_>>()
                 .join(" & "),
+            TyKind::Captured(id, bounds) => {
+                format!("CapturedType({})#{}", render(bounds.projection), id.0)
+            }
             // A call's variable is never published; a diagnostic about one is worded by the formal
             // it stands for.
             TyKind::TyParam(n, _) | TyKind::Var(n, _) => type_parameter(n.as_str()),
@@ -1448,6 +1595,9 @@ impl Ty {
                 .map(|part| part.name())
                 .collect::<Vec<_>>()
                 .join(" & "),
+            TyKind::Captured(id, bounds) => {
+                format!("CapturedType({})#{}", bounds.projection.name(), id.0)
+            }
         }
     }
 
@@ -1473,6 +1623,7 @@ impl Ty {
             | TyKind::Var(_, b)
             | TyKind::PlatformNullable(b)
             | TyKind::MutabilityFlexible(b) => b.obj_internal(),
+            TyKind::Captured(_, bounds) => bounds.upper.obj_internal(),
             _ => None,
         }
     }
@@ -1484,6 +1635,7 @@ impl Ty {
             _ if self.scalar_value_repr().is_some() => false,
             TyKind::DefinitelyNotNull(_) | TyKind::Intersection(_) => true,
             TyKind::TyParam(_, b) | TyKind::Var(_, b) => b.is_reference(),
+            TyKind::Captured(_, bounds) => bounds.upper.is_reference(),
             // A flexible Java `T!` can be consumed as its non-null lower bound, but until that
             // commitment it also admits null and is represented by a reference — including a method
             // type variable specialized to a source primitive (`Boolean!`).
@@ -1545,11 +1697,38 @@ impl Ty {
     pub fn range_operand_bound(self) -> Ty {
         match self.kind() {
             TyKind::TyParam(_, bound) | TyKind::Var(_, bound) => bound.range_operand_bound(),
+            TyKind::Captured(_, bounds) => bounds.upper.range_operand_bound(),
             TyKind::PlatformNullable(inner) | TyKind::MutabilityFlexible(inner) => {
                 inner.range_operand_bound()
             }
             _ => self,
         }
+    }
+
+    /// The type kotlinc's `RangeContainsLowering` compares a membership in (`computeComparisonClass`):
+    /// the widest numeric type of the bounds and the value (`leastCommonPrimitiveNumericType`).
+    pub fn range_comparison_type(start: Ty, end: Ty, value: Ty) -> Option<Ty> {
+        let widest = |left: Ty, right: Ty| {
+            let either = |types: &[Ty]| types.contains(&left) || types.contains(&right);
+            Some(if either(&[Ty::Double]) {
+                Ty::Double
+            } else if either(&[Ty::Float]) {
+                Ty::Float
+            } else if either(&[Ty::ULong]) {
+                Ty::ULong
+            } else if either(&[Ty::UInt, Ty::UShort, Ty::UByte]) {
+                Ty::UInt
+            } else if either(&[Ty::Long]) {
+                Ty::Long
+            } else if either(&[Ty::Int, Ty::Short, Ty::Byte]) {
+                Ty::Int
+            } else if either(&[Ty::Char]) {
+                Ty::Char
+            } else {
+                return None;
+            })
+        };
+        widest(widest(start, end)?, value)
     }
 
     /// Loop counter type for a same-typed Kotlin range bound, if krusty can lower it as counted.
@@ -1704,6 +1883,7 @@ impl Ty {
             TyKind::UINT => Ty::Int,
             TyKind::ULONG => Ty::Long,
             TyKind::TyParam(_, bound) | TyKind::Var(_, bound) => return bound.scalar_value_repr(),
+            TyKind::Captured(_, bounds) => return bounds.upper.scalar_value_repr(),
             _ => return None,
         })
     }

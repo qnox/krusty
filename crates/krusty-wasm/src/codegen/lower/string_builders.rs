@@ -43,6 +43,8 @@ enum Appended {
     CharSequence,
     /// An `Any?`, appended as its `toString()`, or as `"null"`.
     Any,
+    /// A `Boolean` or a number, appended as the string a template renders it as.
+    Scalar,
 }
 
 /// One member of `StringBuilder` the runtime realizes.
@@ -54,8 +56,32 @@ enum Member {
     /// `appendRange(value, startIndex, endIndex)` of the declared `value` type: a `CharSequence`
     /// or a `CharArray`.
     AppendRangeOf(Ty),
+    /// `insert(index, value)`: the value at a unit of the builder, rendered as an `append`
+    /// renders it.
+    Insert(Inserted),
     Length,
     Get,
+    /// `toString()` the library's own `StringBuilder` override declares: the units in use, copied.
+    ToString,
+}
+
+/// What an `insert` overload inserts, by the parameter it declares.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Inserted {
+    /// A value rendered through its own `toString`, as `append` renders it.
+    Rendered,
+    /// A `CharArray`, inserted as the characters it holds.
+    Chars,
+}
+
+/// The overload of `insert(Int, value)` whose `value` parameter is `param`. An array other than a
+/// `CharArray` is no overload the runtime realizes: its `toString` is not what is inserted.
+fn inserted(param: Ty) -> Option<Inserted> {
+    match param.array_elem() {
+        Some(Ty::Char) => Some(Inserted::Chars),
+        Some(_) => None,
+        None => Some(Inserted::Rendered),
+    }
 }
 
 /// The parameter type an `append` overload declares, as what it appends.
@@ -65,6 +91,12 @@ fn appended(param: Ty) -> Option<Appended> {
     }
     if param == Ty::Char {
         return Some(Appended::Char);
+    }
+    if matches!(
+        param,
+        Ty::Boolean | Ty::Byte | Ty::Short | Ty::Int | Ty::Long | Ty::Float | Ty::Double
+    ) {
+        return Some(Appended::Scalar);
     }
     match param.kind() {
         TyKind::Nullable(inner) if is_char_sequence(inner) => Some(Appended::CharSequence),
@@ -90,8 +122,12 @@ fn member(fact: &BackendCallableFact) -> Option<Member> {
         ("appendRange", [value, Ty::Int, Ty::Int]) if fact.ret == builder_type() => {
             Some(Member::AppendRangeOf(*value))
         }
+        ("insert", [Ty::Int, value]) if fact.ret == builder_type() => {
+            inserted(*value).map(Member::Insert)
+        }
         ("<get-length>", []) if fact.ret == Ty::Int => Some(Member::Length),
         ("get", [Ty::Int]) if fact.ret == Ty::Char => Some(Member::Get),
+        ("toString", []) if fact.ret == Ty::String => Some(Member::ToString),
         _ => None,
     }
 }
@@ -178,11 +214,13 @@ impl Body<'_> {
         }
         self.value(receiver, builder_type())?;
         let builders = &self.runtime.string_builders;
-        let (append_string, append_char, length, get) = (
+        let (append_string, append_char, length, get, insert_string, to_string) = (
             builders.append_string,
             builders.append_char,
             builders.length,
             builders.get,
+            builders.insert_string,
+            builders.to_string,
         );
         match (member, args) {
             (Member::Append(Appended::String), [value]) => {
@@ -195,6 +233,11 @@ impl Body<'_> {
             }
             (Member::Append(Appended::Any), [value]) => {
                 // `append(value: Any?)` appends `value.toString()`, or `"null"`.
+                self.value(*value, fact.params[0])?;
+                self.stacked_string_of(fact.params[0])?;
+                self.code.call(append_string);
+            }
+            (Member::Append(Appended::Scalar), [value]) => {
                 self.value(*value, fact.params[0])?;
                 self.stacked_string_of(fact.params[0])?;
                 self.code.call(append_string);
@@ -232,8 +275,48 @@ impl Body<'_> {
             (Member::AppendRangeOf(declared), [value, start, end]) => {
                 self.append_range(declared, *value, *start, *end)?;
             }
+            (Member::Insert(kind), [index, value]) => {
+                // Both operands are evaluated, in order, before `insert` checks its index, which
+                // lies within `0..=length` or throws before the value is rendered.
+                let (builder, offset) = (self.local(REFERENCE), self.local(ValType::I32));
+                // The value is rendered where it is evaluated, before the index check, as
+                // `insert(index, Any?)` is `insert(index, value.toString())`.
+                let text = super::carrier(Ty::String)?.ok_or("a string with no carrier")?;
+                let inserted = self.local(text);
+                self.code.local_set(builder);
+                self.value(*index, Ty::Int)?;
+                self.code.local_set(offset);
+                match kind {
+                    Inserted::Chars => {
+                        self.char_array_to_string(
+                            krusty::libraries::CharArrayRange::Whole,
+                            &[*value],
+                        )?;
+                    }
+                    Inserted::Rendered => {
+                        self.value(*value, fact.params[1])?;
+                        self.stacked_string_of(fact.params[1])?;
+                    }
+                }
+                self.code
+                    .local_set(inserted)
+                    .local_get(offset)
+                    .local_get(builder)
+                    .call(length)
+                    .i32_const(1)
+                    .op(ADD32);
+                self.throw_unless_index_below()?;
+                self.code
+                    .local_get(builder)
+                    .local_get(offset)
+                    .local_get(inserted)
+                    .call(insert_string);
+            }
             (Member::Length, []) => {
                 self.code.call(length);
+            }
+            (Member::ToString, []) => {
+                self.code.call(to_string);
             }
             (Member::Get, [index]) => {
                 // `StringBuilder.get` throws for an index outside the units in use.

@@ -29,13 +29,19 @@ pub struct NativeKlibInputs {
 
 /// How a program compiled under `profile` links a signature several of its libraries declare: as
 /// kotlinc-native does, to the last library declaring it
-/// ([`krusty::kotlin_version::Quirk::LinkBindsASignatureToTheLastLibraryDeclaringIt`]), or to the
-/// declaration each call was bound to.
+/// ([`krusty::kotlin_version::Quirk::LinkBindsASignatureToTheLastLibraryDeclaringIt`]), to the
+/// first library declaring it unless the function is inline
+/// ([`krusty::kotlin_version::Quirk::NativeLinkBindsANonInlineSignatureToTheFirstLibraryDeclaringIt`]),
+/// or to the declaration each call was bound to.
 pub fn signature_link(
     profile: krusty::kotlin_version::ReferenceProfile,
 ) -> krusty::klib_libraries::KlibSignatureLink {
     if profile.has(krusty::kotlin_version::Quirk::LinkBindsASignatureToTheLastLibraryDeclaringIt) {
         krusty::klib_libraries::KlibSignatureLink::LastLibrary
+    } else if profile.has(
+        krusty::kotlin_version::Quirk::NativeLinkBindsANonInlineSignatureToTheFirstLibraryDeclaringIt,
+    ) {
+        krusty::klib_libraries::KlibSignatureLink::FirstLibraryExceptInline
     } else {
         krusty::klib_libraries::KlibSignatureLink::DeclaringModule
     }
@@ -71,9 +77,15 @@ impl NativeKlibInputs {
     /// The module name (manifest `unique_name`) of the library opened from `path`, read from the
     /// same archive generation the declarations came from.
     pub fn module_name(&self, path: &Path) -> Option<&str> {
+        let identity = std::fs::canonicalize(path).ok();
         self.modules
             .iter()
-            .find(|(opened, _)| opened == path)
+            .find(|(opened, _)| {
+                opened == path
+                    || identity.as_ref().is_some_and(|identity| {
+                        std::fs::canonicalize(opened).ok().as_ref() == Some(identity)
+                    })
+            })
             .map(|(_, name)| name.as_str())
     }
 
@@ -211,6 +223,28 @@ mod tests {
             .map(KlibLibraryInput::dependency)
             .collect::<Vec<_>>();
         NativeKlibInputs::open(&inputs, target, KlibSignatureLink::default())
+    }
+
+    #[test]
+    fn a_library_is_found_by_any_spelling_of_its_path() {
+        let scratch = Scratch::new("spelling");
+        let library = scratch.klib("spelled", &[("native_targets", "linux_x64")], None);
+        let inputs = open_dependencies(vec![library.clone()], LINUX_X64).expect("assembled");
+        let indirect = library
+            .parent()
+            .expect("a parent directory")
+            .join("..")
+            .join(
+                library
+                    .parent()
+                    .and_then(Path::file_name)
+                    .expect("a directory name"),
+            )
+            .join("spelled.klib");
+        assert_ne!(indirect, library);
+        assert_eq!(inputs.module_name(&library), Some("spelled"));
+        assert_eq!(inputs.module_name(&indirect), Some("spelled"));
+        assert_eq!(inputs.module_name(&scratch.0.join("other.klib")), None);
     }
 
     #[test]

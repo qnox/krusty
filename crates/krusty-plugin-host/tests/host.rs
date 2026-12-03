@@ -4,13 +4,15 @@
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+use krusty_plugin_api::ir::ClassName;
 use krusty_plugin_host::{
-    provision_artifact, ArtifactPin, Curl, Environment, Host, HostError, HostRuntime, LoadedPlugin,
+    provision_artifact, ArtifactPin, ClassHeader, ClassKind, ClassStatus, Curl, Environment,
+    FunctionHeader, Host, HostError, HostRuntime, LoadedPlugin, Modality,
 };
 use sha2::{Digest, Sha256};
 
 mod support;
-use support::{kotlinc, runtime, start};
+use support::{kotlinc, runtime, runtime_running_java, start};
 
 /// The power-assert jar pinned for each Kotlin release the host tests run under: release, SHA-256
 /// and size. A pin names the exact bytes of one release's jar, so it is the one place a release is
@@ -123,6 +125,11 @@ fn power_assert_loads_with_its_options_and_registers_its_extensions() {
                     1
                 ),
             ],
+            fir_extensions: vec![(
+                "org.jetbrains.kotlin.fir.analysis.extensions.FirAdditionalCheckersExtension"
+                    .into(),
+                1
+            )],
         }]
     );
 }
@@ -421,6 +428,7 @@ fn fixture_plugin(registrar: &str, plugin_id: &str, irs: u32) -> LoadedPlugin {
         plugin_id: plugin_id.into(),
         supports_k2: true,
         extensions: ir_extensions(irs),
+        fir_extensions: vec![],
     }
 }
 
@@ -510,4 +518,262 @@ fn stopping_the_host_disposes_what_is_loaded() {
     host.load(&[jar], &[option]).unwrap();
     drop(host);
     assert_eq!(disposed(&marker), "second disposed\nfirst disposed\n");
+}
+
+/// Metro 1.4.5, the third-party plugin the host is built to run: release, SHA-256 and size.
+const METRO: (&str, &str, u64) = (
+    "1.4.5",
+    "e94246f0f3af1f7e8b34d4238f5c95187abf69cb940bf96d239d4a731ebb824e",
+    5_966_028,
+);
+
+/// The Java Metro's class files need: it is compiled for Java 21.
+const METRO_JAVA: u32 = 21;
+
+fn metro() -> String {
+    static JAR: OnceLock<String> = OnceLock::new();
+    JAR.get_or_init(|| {
+        let (_, env) = runtime_running_java(METRO_JAVA);
+        let pin = ArtifactPin {
+            group: "dev.zacsweers.metro".into(),
+            artifact: "compiler".into(),
+            version: METRO.0.into(),
+            sha256: METRO.1.into(),
+            size: METRO.2,
+        };
+        provision_artifact(
+            &pin,
+            "the plugin host test",
+            &env,
+            &Curl,
+            &mut std::io::stderr(),
+        )
+        .unwrap_or_else(|error| panic!("{error}"))
+        .to_string_lossy()
+        .into_owned()
+    })
+    .clone()
+}
+
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable and Metro"]
+fn metro_reports_the_fir_extensions_its_registrar_configures() {
+    let (runtime, env) = runtime_running_java(METRO_JAVA);
+    let mut host = start(&runtime, &env);
+    let plugins = host.load(&[metro()], &[]).unwrap();
+    assert_eq!(plugins.len(), 1);
+    assert_eq!(
+        plugins[0].fir_extensions,
+        [
+            (
+                "org.jetbrains.kotlin.fir.extensions.FirStatusTransformerExtension",
+                1
+            ),
+            (
+                "org.jetbrains.kotlin.fir.extensions.FirDeclarationGenerationExtension",
+                1
+            ),
+            (
+                "org.jetbrains.kotlin.fir.analysis.extensions.FirAdditionalCheckersExtension",
+                1
+            ),
+            (
+                "org.jetbrains.kotlin.fir.extensions.FirSupertypeGenerationExtension",
+                2
+            ),
+            (
+                "org.jetbrains.kotlin.fir.extensions.FirExtensionSessionComponent",
+                1
+            ),
+        ]
+        .map(|(extension, count)| (extension.to_string(), count))
+    );
+}
+
+/// The all-open jar of the harness's release: SHA-256 and size.
+const ALL_OPEN: (&str, &str, u64) = (
+    "2.4.21",
+    "ec34a22a1914f4d102c1795a013729d39efbaa416adf7169da87747c614b9a40",
+    21_625,
+);
+
+fn all_open() -> String {
+    static JAR: OnceLock<String> = OnceLock::new();
+    JAR.get_or_init(|| {
+        let (_, env) = runtime();
+        let pin = ArtifactPin {
+            group: "org.jetbrains.kotlin".into(),
+            artifact: "kotlin-allopen-compiler-plugin-embeddable".into(),
+            version: ALL_OPEN.0.into(),
+            sha256: ALL_OPEN.1.into(),
+            size: ALL_OPEN.2,
+        };
+        provision_artifact(
+            &pin,
+            "the plugin host test",
+            &env,
+            &Curl,
+            &mut std::io::stderr(),
+        )
+        .unwrap_or_else(|error| panic!("{error}"))
+        .to_string_lossy()
+        .into_owned()
+    })
+    .clone()
+}
+
+fn demo(name: &str) -> ClassName {
+    ClassName {
+        package: "demo".into(),
+        classes: vec![name.into()],
+    }
+}
+
+fn header(
+    name: &str,
+    kind: ClassKind,
+    annotations: &[&str],
+    supertypes: &[&str],
+    functions: &[&str],
+) -> ClassHeader {
+    ClassHeader {
+        name: demo(name),
+        kind,
+        modality: None,
+        annotations: annotations.iter().map(|name| demo(name)).collect(),
+        supertypes: supertypes.iter().map(|name| demo(name)).collect(),
+        functions: functions
+            .iter()
+            .map(|name| FunctionHeader {
+                name: (*name).into(),
+                modality: None,
+            })
+            .collect(),
+    }
+}
+
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable and all-open"]
+fn all_open_opens_the_classes_krusty_resolved_through_the_hosted_fir_session() {
+    let (runtime, env) = runtime();
+    let mut host = start(&runtime, &env);
+    host.load(
+        &[all_open()],
+        &["plugin:org.jetbrains.kotlin.allopen:annotation=demo.Open".into()],
+    )
+    .unwrap();
+    let headers = [
+        header("Open", ClassKind::Annotation, &[], &[], &[]),
+        header("Service", ClassKind::Class, &["Open"], &[], &["run"]),
+        header("Child", ClassKind::Class, &[], &["Service"], &[]),
+        header("Plain", ClassKind::Class, &[], &[], &[]),
+        header("OpenInterface", ClassKind::Interface, &["Open"], &[], &[]),
+    ];
+    let open = Some(Modality::Open);
+    let statuses = host.fir_statuses(&headers).unwrap();
+    assert_eq!(
+        statuses,
+        [
+            ClassStatus {
+                modality: None,
+                functions: vec![]
+            },
+            ClassStatus {
+                modality: open,
+                functions: vec![open]
+            },
+            ClassStatus {
+                modality: open,
+                functions: vec![]
+            },
+            ClassStatus {
+                modality: None,
+                functions: vec![]
+            },
+            ClassStatus {
+                modality: None,
+                functions: vec![]
+            },
+        ]
+    );
+}
+
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable and all-open"]
+fn all_open_follows_a_nested_meta_annotation_by_its_resolved_identity() {
+    let (runtime, env) = runtime();
+    let mut host = start(&runtime, &env);
+    host.load(
+        &[all_open()],
+        &["plugin:org.jetbrains.kotlin.allopen:annotation=demo.Open".into()],
+    )
+    .unwrap();
+    let mark = ClassName {
+        package: "demo".into(),
+        classes: vec!["Outer".into(), "Mark".into()],
+    };
+    let mut nested = header("Mark", ClassKind::Annotation, &["Open"], &[], &[]);
+    nested.name = mark.clone();
+    let mut service = header("Service", ClassKind::Class, &[], &[], &[]);
+    service.annotations = vec![mark];
+    let headers = [
+        header("Open", ClassKind::Annotation, &[], &[], &[]),
+        header("Outer", ClassKind::Class, &[], &[], &[]),
+        nested,
+        service,
+    ];
+    let statuses = host.fir_statuses(&headers).unwrap();
+    assert_eq!(statuses[3].modality, Some(Modality::Open));
+}
+
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable and all-open"]
+fn all_open_gets_the_outer_class_of_a_nested_class_as_its_containing_class() {
+    let (runtime, env) = runtime();
+    let mut host = start(&runtime, &env);
+    host.load(
+        &[all_open()],
+        &["plugin:org.jetbrains.kotlin.allopen:annotation=demo.Open".into()],
+    )
+    .unwrap();
+    let mut inner = header("Inner", ClassKind::Class, &["Open"], &[], &["run"]);
+    inner.name = ClassName {
+        package: "demo".into(),
+        classes: vec!["Outer".into(), "Inner".into()],
+    };
+    let headers = [
+        header("Open", ClassKind::Annotation, &[], &[], &[]),
+        header("Outer", ClassKind::Class, &[], &[], &[]),
+        inner,
+    ];
+    let open = Some(Modality::Open);
+    let statuses = host.fir_statuses(&headers).unwrap();
+    assert_eq!(statuses[2].modality, open);
+    assert_eq!(statuses[2].functions, vec![open]);
+}
+
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable and all-open"]
+fn a_nested_class_whose_outer_class_was_not_sent_is_refused_by_name() {
+    let (runtime, env) = runtime();
+    let mut host = start(&runtime, &env);
+    host.load(
+        &[all_open()],
+        &["plugin:org.jetbrains.kotlin.allopen:annotation=demo.Open".into()],
+    )
+    .unwrap();
+    let mut inner = header("Inner", ClassKind::Class, &["Open"], &[], &[]);
+    inner.name = ClassName {
+        package: "demo".into(),
+        classes: vec!["Outer".into(), "Inner".into()],
+    };
+    let headers = [header("Open", ClassKind::Annotation, &[], &[], &[]), inner];
+    assert_eq!(
+        host.fir_statuses(&headers).unwrap_err(),
+        HostError::Plugin {
+            message:
+                "the class demo/Outer.Inner is nested in demo/Outer, which krusty did not send"
+                    .into()
+        }
+    );
 }

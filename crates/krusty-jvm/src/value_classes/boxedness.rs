@@ -131,16 +131,7 @@ impl ReprCtx<'_> {
                 descriptor_returns_class(descriptor, x)
             }
             // A stdlib reference-array element read yields a boxed element.
-            IrExpr::Call {
-                callee: call_callee,
-                ..
-            } if let Callee::Intrinsic {
-                operation: krusty::ir::IrIntrinsic::ArrayGet { .. },
-                ..
-            } = &**call_callee =>
-            {
-                true
-            }
+            expression if is_reference_array_element_read(expression) => true,
             // `e as X` / `e as X?` yields a boxed `X` (e.g. casting an `Any` returned by a value-class method
             // seen through a supertype) — the property access then `unbox-impl`s it. Except when the operand is
             // already an unboxed `X` (a generic value-class receiver erased to its underlying, with a no-op
@@ -189,6 +180,30 @@ impl ReprCtx<'_> {
     }
 }
 
+/// Whether `expression` reads a reference slot whose erased type holds a value class as its box,
+/// whatever its carrier: a generic property (`val boxed: T?`) or a reference-array element.
+pub(super) fn is_erased_reference_slot_read(expression: &IrExpr) -> bool {
+    matches!(
+        expression,
+        IrExpr::PropertyRead { ty, .. } if ty.non_null().is_ty_param()
+    ) || is_reference_array_element_read(expression)
+}
+
+/// Whether `expression` reads an element of a reference array. The slot holds a reference, so a
+/// value class stored in it is its box even when its carrier is a primitive.
+fn is_reference_array_element_read(expression: &IrExpr) -> bool {
+    matches!(
+        expression,
+        IrExpr::Call { callee, .. } if matches!(
+            &**callee,
+            Callee::Intrinsic {
+                operation: krusty::ir::IrIntrinsic::ArrayGet { .. },
+                ..
+            }
+        )
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -206,5 +221,20 @@ mod tests {
             "(Lpkg/Foo$Bar;)Lpkg/Other;",
             class
         ));
+    }
+
+    #[test]
+    fn only_an_array_element_read_is_a_reference_array_element_read() {
+        let element = Ty::nullable(Ty::obj("kotlin/Any"));
+        let read = IrExpr::Call {
+            callee: Box::new(Callee::Intrinsic {
+                operation: krusty::ir::IrIntrinsic::array_get(),
+                ret: element,
+            }),
+            dispatch_receiver: Some(0),
+            args: vec![1],
+        };
+        assert!(is_reference_array_element_read(&read));
+        assert!(!is_reference_array_element_read(&IrExpr::GetValue(0)));
     }
 }
