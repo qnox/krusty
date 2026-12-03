@@ -298,6 +298,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             with_defect: Outcome::Answer("0.00001".to_string()),
             fixed: Outcome::Answer("1.0E-5".to_string()),
             wasm: None,
+            otherwise: &[],
         }),
         Quirk::InvokeCallTakesFirstOfAmbiguousExtensionProperties => Some(Defect {
             fixed_on: &[],
@@ -307,6 +308,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             with_defect: Outcome::Answer("OK".to_string()),
             fixed: Outcome::Rejected,
             wasm: None,
+            otherwise: &[],
         }),
         Quirk::VarargReferenceTakesTypeVariableInputAsElement => Some(Defect {
             fixed_on: &[],
@@ -360,6 +362,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             ),
             fixed: Outcome::Answer("OK".to_string()),
             wasm: None,
+            otherwise: &[],
         }),
         Quirk::ArrayListAddAllGrowsBeforeReadingItsArgument => Some(Defect {
             fixed_on: &[KotlincPlatform::Jvm],
@@ -399,6 +402,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             with_defect: Outcome::Answer("b1b2o1".to_string()),
             fixed: Outcome::Answer("b1o1b2".to_string()),
             wasm: None,
+            otherwise: &[],
         }),
         Quirk::NativeClassInitializesAlone => Some(Defect {
             fixed_on: &[KotlincPlatform::Jvm],
