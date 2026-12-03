@@ -31638,9 +31638,6 @@ impl<'a> Checker<'a> {
         let bound = self.equality_bound_type(self.equality_bound_for_receiver(receiver_ty)?);
         let path = self.expr_access_path(operand)?;
         let declared = self.stable_path_ty(scope, &path, self.span(operand))?;
-        // A null receiver equals a null operand: a nullable receiver proves only the nullable bound.
-        let nullable = receiver_ty.is_nullable() && declared.is_nullable();
-        let bound = if nullable { Ty::nullable(bound) } else { bound };
         self.receiver_is_assignable(bound, declared)
             .then_some((path, bound))
     }
