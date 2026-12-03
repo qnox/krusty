@@ -16,6 +16,7 @@ use super::class_stability::ParameterStability;
 use super::durable_keys::KeyPath;
 use super::restart_groups::SLOTS_PER_INT;
 use super::runtime::ComposeRuntime;
+use super::singleton_lambdas::SingletonCreation;
 use super::{ComposeOptions, COMPOSABLE};
 
 mod call_values;
@@ -36,7 +37,17 @@ pub struct ComposeFileFacts {
     pub(super) lambdas: Vec<ComposableLambda>,
     /// The class holding those that capture nothing: the file's `ComposableSingletons$<File>Kt`.
     pub(super) singletons: TypeName,
+    /// Where the singletons are created.
+    pub(super) singleton_creation: SingletonCreation,
     pub(super) runtime: ComposeRuntime,
+}
+
+/// How the plugin is configured for one compilation: its options and the release facts of the
+/// plugin it reproduces.
+#[derive(Clone, Copy)]
+pub(super) struct Settings<'a> {
+    pub(super) options: &'a ComposeOptions,
+    pub(super) singleton_creation: SingletonCreation,
 }
 
 /// A function that is not composable and takes composable function values: for each such
@@ -163,8 +174,8 @@ pub(super) struct TrackedParameter {
     pub(super) ty: Ty,
     /// Whether the body reads it, which is when the function compares it to decide on skipping.
     pub(super) used: bool,
-    /// Its default value, a constant the group assigns when the caller omits the argument.
-    pub(super) default: Option<ExprId>,
+    /// Its default value, which the group assigns when the caller omits the argument.
+    pub(super) default: Option<DefaultArgument>,
     /// The values its `invoke` takes before the composer, the receiver counted, when it is a
     /// composable function type.
     pub(super) lambda: Option<u32>,
@@ -224,9 +235,13 @@ pub(super) fn record(
     ir: &mut IrFile,
     source: &PluginSourceView<'_>,
     runtime: &mut dyn PluginRuntime,
-    options: &ComposeOptions,
+    settings: Settings<'_>,
     rejections: &mut Vec<PluginRejection>,
 ) {
+    let Settings {
+        options,
+        singleton_creation,
+    } = settings;
     let composable = crate::types::type_name(COMPOSABLE);
     let composable_functions = ir
         .function_annotations
@@ -289,6 +304,7 @@ pub(super) fn record(
         source,
         file_reference: &file_reference,
         singletons: &singletons_name,
+        singleton_creation,
         runtime: &*runtime,
     };
     let mut functions = Vec::new();
@@ -326,7 +342,13 @@ pub(super) fn record(
                 .collect::<Vec<_>>();
         if let Some(what) = unsupported_group_annotation(ir, declaration.function)
             .or_else(|| unsupported_declaration(declaration, &stabilities))
-            .or_else(|| unsupported_defaults(ir, declaration.function))
+            .or_else(|| {
+                unsupported_defaults(
+                    ir,
+                    declaration.function,
+                    declaration.params.len() as u32 + u32::from(declaration.receiver.is_some()),
+                )
+            })
             .or_else(|| {
                 (options.source_information
                     && !declaration.params.is_empty()
@@ -605,16 +627,19 @@ refusal: true,
                 target_constraints(ir, &lambdas, &sites),
             );
         }
-        // A function without a group decides nothing on its parameters.
-        let used = if plain {
-            vec![false; parameter_count as usize]
-        } else {
-            used_parameters(ir, body.block, 0, parameter_count)
-        };
         let defaults = ir
             .param_defaults(declaration.function)
             .cloned()
             .unwrap_or_default();
+        // A function without a group decides nothing on its parameters.
+        let used = if plain {
+            vec![false; parameter_count as usize]
+        } else {
+            // A default argument is evaluated inside the group, so what it reads is read too.
+            let mut roots = vec![body.block];
+            roots.extend(defaults.iter().flatten());
+            used_parameters(ir, &roots, 0, parameter_count)
+        };
         // The recompose lambda names its captured receiver `this_<function>`.
         let receiver = declaration.receiver.map(|ty| (format!("this_{name}"), ty));
         let parameters = receiver
@@ -626,7 +651,15 @@ refusal: true,
                 name: name.clone(),
                 ty: *ty,
                 used,
-                default: defaults.get(frame).copied().flatten(),
+                default: defaults
+                    .get(frame)
+                    .copied()
+                    .flatten()
+                    .map(|value| DefaultArgument {
+                        value,
+                        kind: default_kind(ir, value, parameter_count)
+                            .expect("a default the pass applies has a kind"),
+                    }),
                 lambda: lambdas[frame],
                 stability: stabilities[frame].unwrap_or(ParameterStability::Undecided),
             })
@@ -1064,6 +1097,7 @@ refusal: true,
                 lambda_takers,
                 lambdas: composable_lambdas,
                 singletons,
+                singleton_creation,
                 runtime,
             }));
         }
@@ -1907,6 +1941,8 @@ struct BodyScope<'a> {
     file_reference: &'a str,
     /// The source name of the file's `ComposableSingletons` class.
     singletons: &'a str,
+    /// Where the singletons are created, which names the declaration their lambdas are lifted from.
+    singleton_creation: SingletonCreation,
     /// The runtime, which decides the stability of the types a lambda is called with.
     runtime: &'a dyn PluginRuntime,
 }
@@ -2372,7 +2408,11 @@ impl BodyScope<'_> {
         let positions = self.positions;
         // kotlinc names a singleton after its property, and a remembered lambda after its caller.
         let owner = match memoization {
-            Memoization::Singleton => format!("{}.lambda${key}", self.singletons),
+            Memoization::Singleton => format!(
+                "{}.{}",
+                self.singletons,
+                self.singleton_creation.holder_name(key)
+            ),
             Memoization::Remembered { .. }
             | Memoization::Instance { .. }
             | Memoization::Inline { .. } => qualified_caller.to_string(),
@@ -2543,9 +2583,36 @@ fn value_calls(
     }
 }
 
-/// A default argument the pass does not apply yet: one that is not a constant, which kotlinc
-/// evaluates in a defaults group of its own.
-fn unsupported_defaults(ir: &IrFile, function: FunId) -> Option<&'static str> {
+/// What a default argument is to kotlinc's `isStatic`, which decides whether the group evaluates it
+/// in a defaults group of its own.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum DefaultKind {
+    /// A constant or an object: the group assigns it before the body.
+    Static,
+    /// A value computed from a parameter: never static, so the defaults group evaluates it.
+    Computed,
+}
+
+/// A parameter's default value and what kotlinc's `isStatic` makes of it.
+#[derive(Clone, Copy)]
+pub(super) struct DefaultArgument {
+    pub(super) value: ExprId,
+    pub(super) kind: DefaultKind,
+}
+
+/// The kind of the default `expression` of a function whose frame has `frame` values, or `None`
+/// when the pass does not yet know kotlinc's answer for it.
+pub(super) fn default_kind(ir: &IrFile, expression: ExprId, frame: u32) -> Option<DefaultKind> {
+    if call_values::is_static_value(ir, expression) {
+        Some(DefaultKind::Static)
+    } else {
+        call_values::reads_parameter(ir, expression, frame).then_some(DefaultKind::Computed)
+    }
+}
+
+/// A default argument the pass does not apply yet: one that is neither static nor computed from a
+/// parameter, which kotlinc evaluates in a defaults group of its own when it is not static.
+fn unsupported_defaults(ir: &IrFile, function: FunId, frame: u32) -> Option<&'static str> {
     let defaults = ir.param_defaults(function)?;
     // One `$default` int holds a bit per parameter.
     if defaults.len() > 31 {
@@ -2555,15 +2622,18 @@ fn unsupported_defaults(ir: &IrFile, function: FunId) -> Option<&'static str> {
         || defaults
             .iter()
             .flatten()
-            .any(|&default| !matches!(ir.exprs[default as usize], IrExpr::Const(_))))
-    .then_some("a composable function with a default argument that is not a constant")
+            .any(|&default| default_kind(ir, default, frame).is_none()))
+    .then_some(
+        "a composable function with a default argument that is neither a constant, an object, nor \
+         computed from a parameter",
+    )
 }
 
 /// Which of the `count` values from `first` — a function's parameters, or the values its lambda is
 /// called with — `block` reads.
-fn used_parameters(ir: &IrFile, block: ExprId, first: u32, count: u32) -> Vec<bool> {
+fn used_parameters(ir: &IrFile, roots: &[ExprId], first: u32, count: u32) -> Vec<bool> {
     let mut used = vec![false; count as usize];
-    let mut pending = vec![block];
+    let mut pending = roots.to_vec();
     while let Some(expression) = pending.pop() {
         if let IrExpr::GetValue(index) = ir.exprs[expression as usize] {
             if (first..first + count).contains(&index) {
@@ -2584,7 +2654,7 @@ fn lambda_parameters(
     captures: u32,
 ) -> Result<Vec<TrackedParameter>, &'static str> {
     let declared = &ir.functions[implementation as usize].params[captures as usize..];
-    let used = used_parameters(ir, block, captures, declared.len() as u32);
+    let used = used_parameters(ir, &[block], captures, declared.len() as u32);
     let identities = ir
         .fn_params
         .get(&implementation)

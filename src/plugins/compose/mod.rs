@@ -69,7 +69,13 @@ impl IrPlugin for ComposePlugin {
         runtime: &mut dyn PluginRuntime,
         rejections: &mut Vec<PluginRejection>,
     ) {
-        source_facts::record(ir, source, runtime, &self.options, rejections);
+        let settings = source_facts::Settings {
+            options: &self.options,
+            singleton_creation: singleton_lambdas::SingletonCreation::of_bundled_plugin(
+                ir.reference.bundled_plugins().compose_singletons_in_getter,
+            ),
+        };
+        source_facts::record(ir, source, runtime, settings, rejections);
     }
 
     fn transform_bodies(&self, ir: &mut IrFile, _ctx: &PluginContext) {
