@@ -122,7 +122,6 @@ contextParameters/explicitPassing.kt
 contracts/kt39374.kt
 contracts/referenceToGenericInDeserializedContract.kt
 controlStructures/breakContinueInExpressions/breakInLoopConditions.kt
-controlStructures/forInCharSequenceWithIndex/forInCharSeqWithIndexStops.kt
 controlStructures/kt416.kt
 controlflow/for_loops_coroutines.kt
 coroutines/asyncIteratorNullMerge_1_3.kt
@@ -441,7 +440,6 @@ properties/genericPropertyMultiModule.kt
 properties/kt4383.kt
 properties/lateinit/overrideException.kt
 ranges/contains/smartCastOnBothEndsGeneric.kt
-ranges/forInCharSequenceLengthDecreasedInLoopBody.kt
 ranges/forInCharSequenceWithCustomIterator.kt
 ranges/forInDownTo/forNullableIntInDownTo.kt
 ranges/forInIndices/forNullableIntInArrayIndices.kt
@@ -509,7 +507,6 @@ stringTrim/stringTrim.kt
 strings/charSequenceGet.kt
 strings/charSequenceSubSequence.kt
 strings/kt13213a.kt
-strings/kt86478_stringBuilderSetLength.kt
 super/innerClassLabeledSuperProperty2.kt
 super/innerClassQualifiedFunctionCall.kt
 super/innerClassQualifiedPropertyAccess.kt
