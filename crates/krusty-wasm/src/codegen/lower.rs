@@ -676,11 +676,11 @@ fn expression_type(
                 .get(slot)
                 .ok_or_else(|| format!("a read of value {slot} before its declaration"))?,
         },
-        // A cast to a type parameter the call site does not reify checks no class and leaves the
-        // reference as it was, at that parameter's erasure, whatever type an inlined copy of it
-        // is checked at (`v as T` with `T` an `Int`): a use at that type unboxes it.
+        // A cast or coercion to a type parameter the call site does not reify checks no class and
+        // leaves the reference as it was, at that parameter's erasure, whatever type an inlined
+        // copy of it is checked at (`v as T` with `T` an `Int`): a use at that type unboxes it.
         IrExpr::TypeOp {
-            op: IrTypeOp::Cast | IrTypeOp::CastNonNull,
+            op: IrTypeOp::Cast | IrTypeOp::CastNonNull | IrTypeOp::ImplicitCoercion,
             type_operand,
             erased,
             ..

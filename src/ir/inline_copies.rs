@@ -178,7 +178,8 @@ impl IrFile {
 
     /// The type parameter an inlined declaration keeps when it was declared at a non-reified one.
     /// kotlinc's inliner does not substitute such a parameter, so the local stays erased and holds
-    /// the reference it is given: a boxed `Int` keeps its identity, and each use unboxes it.
+    /// the reference it is given: a boxed `Int` keeps its identity, and each use unboxes it. An
+    /// inlined read of a property at such a parameter answers the same erased reference.
     pub fn erased_inline_declaration_type(&self, declaration: ExprId) -> Option<Ty> {
         self.inline_declared_type(declaration)
             .filter(|declared| declared.non_null().is_ty_param())
