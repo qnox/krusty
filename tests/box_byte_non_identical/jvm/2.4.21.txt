@@ -852,7 +852,6 @@ fir/functionsDifferInTypeParameterBounds3.kt
 fir/kt68806.kt
 fir/localInvokeExtension.kt
 fir/nestedClassTypeParameterDeserialization.kt
-fir/starProjectionLambdaNullReturn.kt
 fp/remainderMixedIntFp.kt
 fp/remainderMixedLongFpLargeRatio.kt
 fp/remainderVsModDouble.kt
@@ -947,7 +946,6 @@ increment/postfixIncrementOnClass.kt
 inference/capturedSelfInsideIntersection.kt
 inference/capturedSelfInsideIntersection2.kt
 inference/capturedSelfInsideIntersection3.kt
-inference/capturedTypeAsLambdaInputType.kt
 inference/capturedTypesSubstitutionIntoAbbreviation.kt
 inference/coercionToUnitWithLastLambdaExpression.kt
 inference/coerctionToUnitForLastExpressionWithStarProjection.kt
