@@ -878,9 +878,6 @@ impl<'a> FileLowering<'a> {
                 "a dependency's functional interface whose method is a `kotlin.Any` member".into(),
             );
         }
-        if !target.default_methods.is_empty() {
-            return Err("a dependency's functional interface with default members".into());
-        }
         if !matches!(target.method_target, krusty::ir::IrSamMethod::External(_))
             || !target
                 .dispatch_methods
@@ -896,7 +893,7 @@ impl<'a> FileLowering<'a> {
             let identity = match frame.method {
                 Some(krusty::ir::IrSamMethod::External(method)) => self
                     .callables
-                    .callable(method)
+                    .sam_declaration(method)
                     .and_then(|fact| fact.member_slot_identity()),
                 _ => None,
             };
@@ -948,6 +945,49 @@ impl<'a> FileLowering<'a> {
             let thunk = self.declare_local_function(&name, &signature, result)?;
             self.define_sam_thunk(thunk, &name, impl_fn, captures, &parameters, result)?;
             implemented.push((identity, thunk));
+        }
+        // A default of a dependency's interface the object inherits is implemented by the body its
+        // module exported, as it is for a class that inherits it.
+        let inherited =
+            krusty::backend::class_tables::lambda_object::inherited_dependency_defaults(
+                self.callables,
+                target,
+            )?;
+        if (!implemented.is_empty() || !inherited.is_empty())
+            && target
+                .default_methods
+                .iter()
+                .any(|frame| matches!(frame.method, Some(krusty::ir::IrSamMethod::Module(_))))
+        {
+            return Err(
+                "a functional interface default of this module beside a dependency's converted \
+                 member"
+                    .into(),
+            );
+        }
+        for default in inherited {
+            let (fact, identity) = (default.fact, default.identity);
+            if implemented.iter().any(|(known, _)| *known == identity) {
+                continue;
+            }
+            let export = fact
+                .dependency_callable
+                .as_ref()
+                .and_then(|member| self.dependency_symbols.get(member))
+                .ok_or_else(|| {
+                    declined!(
+                        "a default a dependency's interface declares without a body to call \
+                         (`{}`)",
+                        target.classifier.render().replace('/', ".")
+                    )
+                })?;
+            let (symbol, parameters, result) = (
+                export.symbol.clone(),
+                export.signature.parameters().to_vec(),
+                export.signature.result(),
+            );
+            let function = self.import(&symbol, &parameters, result)?;
+            implemented.push((identity, function));
         }
         Ok(implemented)
     }
