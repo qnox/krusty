@@ -73,6 +73,15 @@ impl ClassFlags {
     pub const fn with_enum(self, on: bool) -> Self {
         self.with(Self::ENUM, on)
     }
+
+    /// An open member of this classifier cannot be overridden further.
+    ///
+    /// A final class closes its members. An enum class does not: its entries are subclasses and
+    /// can override an open member even though the enum class itself is final.
+    #[inline]
+    pub(super) const fn open_member_is_effectively_final(self) -> bool {
+        self.has(Self::FINAL) && !self.has(Self::ENUM)
+    }
 }
 
 /// The compiler-built array operation a call checks as, and the label of its initializer lambda
@@ -642,9 +651,11 @@ pub(super) fn generic_member_lambda_params(
     source: &dyn SymbolSource,
     plan: &GenericMemberPlan,
     parameter: usize,
+    packed_vararg: bool,
 ) -> Option<Vec<Ty>> {
     let shape = *plan.method.signature.params.get(parameter)?;
     let target = apply_inference_bindings(shape, &plan.call_bindings);
+    let target = packed_vararg_element(target, packed_vararg);
     match target.non_null().kind() {
         TyKind::Fun(signature) => Some(signature.params.clone()),
         _ => crate::symbol_resolver::semantic_sam_signature(source, target).map(|sam| sam.params),
@@ -655,8 +666,10 @@ pub(super) fn module_member_lambda_params(
     source: &dyn SymbolSource,
     member: &crate::libraries::LibraryMember,
     parameter: usize,
+    packed_vararg: bool,
 ) -> Option<Vec<Ty>> {
     let param = *member.params.get(parameter)?;
+    let param = packed_vararg_element(param, packed_vararg);
     match param.kind() {
         TyKind::Fun(function) => Some(
             member

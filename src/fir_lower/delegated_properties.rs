@@ -307,6 +307,7 @@ pub(super) fn materialize_member_delegate(
     .with_is_private(true)
     .with_property_delegate(true);
     storage.constructor_store_line = property.decl_line;
+    storage.source_order = Some(property.source_order);
     ir.classes[class_id as usize].fields.push(storage);
     let flags = property.flags;
     // A script's property has no dispatch receiver: its delegate sees `null` and a reference that
@@ -587,6 +588,7 @@ pub(super) fn materialize_member_extension_delegate(
     .with_is_private(true)
     .with_property_delegate(true);
     storage.constructor_store_line = property.decl_line;
+    storage.source_order = Some(property.source_order);
     ir.classes[class_id as usize].fields.push(storage);
 
     // A member extension property has two semantic receivers. Its declaration reference is the
@@ -893,6 +895,7 @@ fn push_delegate_static(
         source_order,
         property_delegate: true,
         deferred: false,
+        phase: crate::ir::IrStaticPhases::default(),
     });
     Ok(index)
 }

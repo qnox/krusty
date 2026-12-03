@@ -55,17 +55,51 @@ pub(super) enum TemplateRun {
 ///
 /// An expression bound to a runtime temporary is opaque from then on: it has no value and no
 /// structure an operation reading it can fold through.
-#[derive(Default)]
 pub(super) struct ConstantEvaluation {
     values: HashMap<FirExprId, Option<EvaluatedConstant>>,
     temporaries: HashSet<FirExprId>,
     depth: u32,
+    text: ConstantText,
+}
+
+/// Which constants folding renders as text. A constant it does not render stays a value that the
+/// target converts to text at run time, and every operation over that text stays a run-time one.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct ConstantText {
+    /// Whether a `Float` or `Double` constant is rendered (see
+    /// [`crate::ir::IrFile::floating_point_text_at_run_time`]).
+    pub(super) floating_point: bool,
+}
+
+impl ConstantText {
+    /// Append a constant's `toString()` text, or answer `None` for a constant this text leaves to
+    /// the run time.
+    fn push(self, constant: &EvaluatedConstant, text: &mut KtStringBuf) -> Option<()> {
+        if !self.floating_point
+            && matches!(
+                constant.value,
+                FirConstant::Float(_) | FirConstant::Double(_)
+            )
+        {
+            return None;
+        }
+        crate::fir::push_constant_text(&constant.value, constant.ty, text)
+    }
 }
 
 /// How many nested evaluations run between checks that the stack can take more.
 const STACK_CHECK_INTERVAL: u32 = 64;
 
 impl ConstantEvaluation {
+    pub(super) fn new(text: ConstantText) -> Self {
+        Self {
+            values: HashMap::default(),
+            temporaries: HashSet::default(),
+            depth: 0,
+            text,
+        }
+    }
+
     /// The constant `expression` evaluates to, when it is an operation kotlinc folds and every
     /// operand is itself constant. A literal is not an operation and yields `None`.
     pub(super) fn fold(
@@ -157,7 +191,7 @@ impl ConstantEvaluation {
         for &part in parts {
             let text = self.evaluate(body, part.value).and_then(|constant| {
                 let mut text = KtStringBuf::new();
-                push_text(&constant, &mut text)?;
+                self.text.push(&constant, &mut text)?;
                 Some(text.finish())
             });
             match text {
@@ -202,7 +236,8 @@ impl ConstantEvaluation {
     ) -> Option<FirConstant> {
         let mut text = KtStringBuf::new();
         for &expression in expressions {
-            push_text(&self.evaluate(body, expression)?, &mut text)?;
+            let constant = self.evaluate(body, expression)?;
+            self.text.push(&constant, &mut text)?;
         }
         Some(FirConstant::String(text.finish()))
     }
@@ -264,12 +299,13 @@ impl ConstantEvaluation {
             } => {
                 let lhs = self.evaluate(body, *lhs)?;
                 let rhs = self.evaluate(body, *rhs)?;
-                binary(*operation, lhs, rhs, ty)
+                binary(*operation, lhs, rhs, ty, self.text)
             }
             FirExprKind::StringTemplate(parts) => {
                 let mut text = KtStringBuf::new();
                 for part in parts.iter() {
-                    push_text(&self.evaluate(body, *part)?, &mut text)?;
+                    let constant = self.evaluate(body, *part)?;
+                    self.text.push(&constant, &mut text)?;
                 }
                 Some(string(text.finish()))
             }
@@ -315,24 +351,34 @@ impl ConstantEvaluation {
         match &call.target {
             FirCallTarget::Intrinsic { operation, .. } => {
                 let (receiver, arguments) = self.call_operands(body, call)?;
-                intrinsic(operation, receiver, &arguments)
+                intrinsic(operation, receiver, &arguments, self.text)
             }
             // A declaration marked `@IntrinsicConstEvaluation` that is not a compiler
             // intrinsic is an override of one of `Any`'s or `Comparable`'s operations on a
-            // builtin (`String.compareTo`, `Boolean.equals`); its role names the operation.
+            // builtin (`String.compareTo`, `Boolean.equals`). A role names the operation of
+            // `Any`'s and `String`'s; an unsigned `compareTo` is known by overriding the exact
+            // `Comparable.compareTo` declaration.
             FirCallTarget::External {
-                semantic_role: Some(role),
+                semantic_role,
                 intrinsic_const: true,
+                overridden_declarations,
                 result,
                 ..
             } => {
                 let (receiver, arguments) = self.call_operands(body, call)?;
-                declared_operation(
-                    *role,
-                    receiver,
-                    &arguments,
-                    result.get().canonical_semantic().non_null(),
-                )
+                match semantic_role {
+                    Some(role) => declared_operation(
+                        *role,
+                        receiver,
+                        &arguments,
+                        result.get().canonical_semantic().non_null(),
+                        self.text,
+                    ),
+                    None if overridden_declarations.iter().any(is_comparable_compare_to) => {
+                        unsigned_compare(&receiver, &arguments)
+                    }
+                    None => None,
+                }
             }
             _ => None,
         }
@@ -560,13 +606,14 @@ fn binary(
     lhs: EvaluatedConstant,
     rhs: EvaluatedConstant,
     ty: Ty,
+    constant_text: ConstantText,
 ) -> Option<EvaluatedConstant> {
     let ty = ty.non_null();
     match operation {
         FirBinaryOperation::Add if ty == Ty::String => {
             let mut text = KtStringBuf::new();
-            push_text(&lhs, &mut text)?;
-            push_text(&rhs, &mut text)?;
+            constant_text.push(&lhs, &mut text)?;
+            constant_text.push(&rhs, &mut text)?;
             Some(string(text.finish()))
         }
         FirBinaryOperation::Add
@@ -736,6 +783,7 @@ fn intrinsic(
     operation: &FirIntrinsic,
     receiver: EvaluatedConstant,
     arguments: &[EvaluatedConstant],
+    constant_text: ConstantText,
 ) -> Option<EvaluatedConstant> {
     match (operation, receiver, arguments) {
         // `toString()` on a builtin value, `Any?.toString()` on `null`, and an unsigned value's
@@ -746,7 +794,7 @@ fn intrinsic(
             [],
         ) => {
             let mut text = KtStringBuf::new();
-            push_text(&receiver, &mut text)?;
+            constant_text.push(&receiver, &mut text)?;
             Some(string(text.finish()))
         }
         // An index outside the string throws at run time, which kotlinc's interpreter leaves to
@@ -765,8 +813,8 @@ fn intrinsic(
         }
         (FirIntrinsic::StringPlus { .. }, receiver, [other]) => {
             let mut text = KtStringBuf::new();
-            push_text(&receiver, &mut text)?;
-            push_text(other, &mut text)?;
+            constant_text.push(&receiver, &mut text)?;
+            constant_text.push(other, &mut text)?;
             Some(string(text.finish()))
         }
         (FirIntrinsic::PrimitiveCompare { .. }, receiver, [other]) => {
@@ -797,6 +845,7 @@ fn declared_operation(
     receiver: EvaluatedConstant,
     arguments: &[EvaluatedConstant],
     result: Ty,
+    constant_text: ConstantText,
 ) -> Option<EvaluatedConstant> {
     match (role, arguments) {
         (SemanticCallRole::IntrinsicConstNumeric(operation), _) => {
@@ -804,19 +853,11 @@ fn declared_operation(
         }
         (SemanticCallRole::KotlinAnyToString, []) => {
             let mut text = KtStringBuf::new();
-            push_text(&receiver, &mut text)?;
+            constant_text.push(&receiver, &mut text)?;
             Some(string(text.finish()))
         }
         (SemanticCallRole::KotlinAnyEquals, [other]) => {
             Some(boolean(value_equals(&receiver, other)))
-        }
-        // An unsigned `compareTo` orders the two unsigned values, whatever their widths.
-        (SemanticCallRole::KotlinComparableCompareTo, [other]) if unsigned(&receiver).is_some() => {
-            let order = unsigned(&receiver)?.cmp(&unsigned(other)?);
-            Some(EvaluatedConstant {
-                value: FirConstant::Int(order as i64),
-                ty: Ty::Int,
-            })
         }
         // `String.compareTo` is Java's: the first differing UTF-16 unit's difference, else the
         // length difference. A primitive's `compareTo` is the `PrimitiveCompare` intrinsic.
@@ -839,6 +880,31 @@ fn declared_operation(
         }
         _ => None,
     }
+}
+
+/// Whether an overridden declaration is `kotlin.Comparable.compareTo(other: T): Int`, by its
+/// owner, name and declared signature.
+fn is_comparable_compare_to(declaration: &crate::types::OverriddenDeclaration) -> bool {
+    declaration.owner == crate::types::wk::comparable()
+        && &*declaration.name == "compareTo"
+        && declaration.receiver.is_none()
+        && matches!(&*declaration.params, [parameter] if parameter.is_ty_param())
+        && declaration.ret == Ty::Int
+}
+
+/// An unsigned `compareTo` orders the two unsigned values, whatever their widths.
+fn unsigned_compare(
+    receiver: &EvaluatedConstant,
+    arguments: &[EvaluatedConstant],
+) -> Option<EvaluatedConstant> {
+    let [other] = arguments else {
+        return None;
+    };
+    let order = unsigned(receiver)?.cmp(&unsigned(other)?);
+    Some(EvaluatedConstant {
+        value: FirConstant::Int(order as i64),
+        ty: Ty::Int,
+    })
 }
 
 /// An unsigned constant's value, read at its checked type's width.
@@ -907,19 +973,49 @@ impl KotlinTotalOrder for f64 {
     }
 }
 
-/// Append a constant's `toString()` text.
-fn push_text(constant: &EvaluatedConstant, text: &mut KtStringBuf) -> Option<()> {
-    crate::fir::push_constant_text(&constant.value, constant.ty, text)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    const JVM_TEXT: ConstantText = ConstantText {
+        floating_point: true,
+    };
+    const WASM_TEXT: ConstantText = ConstantText {
+        floating_point: false,
+    };
+
+    fn rendered_as(text: ConstantText, value: FirConstant, ty: Ty) -> Option<String> {
+        let mut rendered = KtStringBuf::new();
+        text.push(&EvaluatedConstant { value, ty }, &mut rendered)?;
+        rendered.finish().as_str().map(str::to_owned)
+    }
+
     fn rendered(value: FirConstant, ty: Ty) -> Option<String> {
-        let mut text = KtStringBuf::new();
-        push_text(&EvaluatedConstant { value, ty }, &mut text)?;
-        text.finish().as_str().map(str::to_owned)
+        rendered_as(JVM_TEXT, value, ty)
+    }
+
+    #[test]
+    fn floating_point_text_is_folded_only_where_the_target_renders_it() {
+        assert_eq!(
+            rendered_as(JVM_TEXT, FirConstant::Double(1e-5), Ty::Double),
+            Some("1.0E-5".to_string())
+        );
+        assert_eq!(
+            rendered_as(JVM_TEXT, FirConstant::Float(1e-5), Ty::Float),
+            Some("1.0E-5".to_string())
+        );
+        assert_eq!(
+            rendered_as(WASM_TEXT, FirConstant::Double(1e-5), Ty::Double),
+            None
+        );
+        assert_eq!(
+            rendered_as(WASM_TEXT, FirConstant::Float(1e-5), Ty::Float),
+            None
+        );
+        assert_eq!(
+            rendered_as(WASM_TEXT, FirConstant::Int(7), Ty::Int),
+            Some("7".to_string())
+        );
     }
 
     #[test]
@@ -975,6 +1071,7 @@ mod tests {
                 text(lhs),
                 &[text(rhs)],
                 Ty::Int,
+                JVM_TEXT,
             )
             .map(|order| order.value)
         };

@@ -46,6 +46,9 @@ pub struct KlibDeclarationBodies {
     /// The module every reference to each of these signatures links to, whatever module it was
     /// bound to: set only under a link other than [`KlibSignatureLink::DeclaringModule`].
     signature_links: HashMap<KlibIrSignature, String>,
+    /// Whether `signature_links` leaves an inline declaration with the module that declares it, so
+    /// a reference bound to that declaration is not redirected to another provider's body.
+    inline_keeps_declaration: bool,
 }
 
 /// A public classifier search over one producer dependency closure.
@@ -465,6 +468,7 @@ impl KlibDeclarationBodies {
             input_order,
             library_order,
             signature_links: HashMap::default(),
+            inline_keeps_declaration: false,
             owners,
             dependencies: dependencies
                 .into_iter()
@@ -478,29 +482,53 @@ impl KlibDeclarationBodies {
         let (order, winner) = match link {
             KlibSignatureLink::DeclaringModule => {
                 self.signature_links = HashMap::default();
+                self.inline_keeps_declaration = false;
                 return self;
             }
             KlibSignatureLink::LastLibrary => (&self.library_order, signature_links::Winner::Last),
             KlibSignatureLink::FirstLibrary => (&self.input_order, signature_links::Winner::First),
+            KlibSignatureLink::FirstLibraryExceptInline => {
+                (&self.library_order, signature_links::Winner::First)
+            }
         };
+        let except_inline = link == KlibSignatureLink::FirstLibraryExceptInline;
+        self.inline_keeps_declaration = except_inline;
         self.signature_links = signature_links::signature_links(
             order,
             winner,
             self.owners
-                .keys()
-                .map(|(module, signature)| (module.as_str(), signature)),
+                .iter()
+                .filter(|&((_, signature), &library)| {
+                    !except_inline || !self.is_inline_function(library, signature)
+                })
+                .map(|((module, signature), _)| (module.as_str(), signature)),
         );
         self
+    }
+
+    /// Whether `library` serializes `signature` as an inline function.
+    fn is_inline_function(&self, library: usize, signature: &KlibIrSignature) -> bool {
+        self.libraries[library]
+            .function(signature)
+            .is_some_and(|(_, function)| {
+                function.base.flags & crate::metadata::function_flags::IS_INLINE != 0
+            })
     }
 
     /// The declaration a reference bound to `identity` links to: `identity` itself, or under a link
     /// other than [`KlibSignatureLink::DeclaringModule`] the same signature in the module that wins
     /// it.
     pub(crate) fn linked(&self, identity: KlibDependencyCallable) -> KlibDependencyCallable {
-        match self
-            .signature_links
-            .get(&ir_signature(&identity.declaration))
+        let signature = ir_signature(&identity.declaration);
+        if self.inline_keeps_declaration
+            && self
+                .modules
+                .get(&identity.module)
+                .is_some_and(|&library| self.is_inline_function(library, &signature))
         {
+            return identity;
+        }
+        match self.signature_links.get(&signature) {
             Some(module) => KlibDependencyCallable {
                 module: module.clone(),
                 declaration: identity.declaration,
@@ -583,23 +611,35 @@ impl KlibDeclarationBodies {
         references.into_iter().collect()
     }
 
-    /// The callable references of the constructors that run statements after delegating to another
-    /// constructor of their class, by the module serializing them. A call of such a constructor on
-    /// a class the target lays out expands from that body, so its references are bound ahead of
-    /// lowering as an inline body's are.
-    pub(super) fn constructor_body_references(&self) -> Vec<(String, KlibDeclarationSignature)> {
+    /// The callable references of the declarations a call may expand from, by the module
+    /// serializing them, bound ahead of lowering as a prepared-inline body's are:
+    /// - a constructor that runs statements after delegating to another constructor of its class,
+    ///   which a call on a class the target lays out expands from;
+    /// - an inline function with the closures and local functions nested in it, which a call
+    ///   expands from when its library prepared no copy of it (every producer before Kotlin
+    ///   2.4.20). A serialized tree holds the functions nested in its declaration, so the
+    ///   references of a tree declaring an inline function are bound whole.
+    pub(super) fn expanded_declaration_references(
+        &self,
+    ) -> Vec<(String, KlibDeclarationSignature)> {
         let mut references = HashSet::default();
         for (module, &library) in &self.modules {
-            for (arena, function) in self.libraries[library].all_functions() {
-                let runs_statements = function.constructor
-                    && matches!(&function.body,
-                        Some(KlibIrBody::Block(statements)) if statements.len() > 1);
-                if !runs_statements {
-                    continue;
-                }
-                for symbol in arena.callable_symbols(function) {
-                    if let Some(signature) = declaration_signature(&symbol.signature) {
-                        references.insert((module.clone(), signature));
+            for (arena, functions) in self.libraries[library].functions_by_tree() {
+                let declares_inline = functions.iter().any(|function| {
+                    !function.constructor
+                        && function.base.flags & crate::metadata::function_flags::IS_INLINE != 0
+                });
+                for function in functions {
+                    let runs_statements = function.constructor
+                        && matches!(&function.body,
+                            Some(KlibIrBody::Block(statements)) if statements.len() > 1);
+                    if !runs_statements && !declares_inline {
+                        continue;
+                    }
+                    for symbol in arena.callable_symbols(function) {
+                        if let Some(signature) = declaration_signature(&symbol.signature) {
+                            references.insert((module.clone(), signature));
+                        }
                     }
                 }
             }
@@ -995,6 +1035,17 @@ impl KlibDeclarationBodies {
         };
         self.module_local_function(&identity.module, &signature)
             .is_some()
+            || self.is_private_member(identity)
+    }
+
+    /// Whether `identity` is a member its class declares `private`. A class publishes no private
+    /// member, so no provider declaration exists for one; the bodies of its own library call it.
+    fn is_private_member(&self, identity: &KlibDependencyCallable) -> bool {
+        self.function(identity).is_some_and(|(_, function)| {
+            function.dispatch_receiver.is_some()
+                && crate::metadata::semantic::declaration_visibility(function.base.flags)
+                    == crate::types::Visibility::Private
+        })
     }
 
     /// Whether `identity` is a function its library declares `final`.

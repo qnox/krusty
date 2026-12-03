@@ -53,6 +53,7 @@ fn declaration() -> BackendCallableFact {
         klib_body_vararg_index: None,
         klib_body_parameter_defaults: None,
         declares_parameter_defaults: false,
+        default_parameters: Default::default(),
         composable_parameters: Default::default(),
         annotations: Box::new([]),
         signature_polymorphic: false,

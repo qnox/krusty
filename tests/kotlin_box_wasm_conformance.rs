@@ -1860,6 +1860,9 @@ mod escaping_closures;
 #[path = "wasm_default_identity_hash.rs"]
 mod default_identity_hash;
 
+#[path = "wasm_class_statics_program_order.rs"]
+mod class_statics_program_order;
+
 #[path = "wasm_type_of.rs"]
 mod type_of;
 
@@ -2104,6 +2107,30 @@ fn wasm_library_abstract_members_dispatch_to_their_overrides() {
 }
 
 #[test]
+fn wasm_links_a_library_that_calls_its_own_inline_functions_from_its_klib() {
+    expect_wasm_klib_route(
+        include_str!("box_regressions/multimodule/libraryKeepsItsOwnInlineCalls.kt"),
+        "wasmLibraryKeepsItsOwnInlineCalls",
+    );
+}
+
+#[test]
+fn wasm_links_a_library_s_generic_classes_from_its_klib() {
+    expect_wasm_klib_route(
+        include_str!("box_regressions/multimodule/libraryGenericClasses.kt"),
+        "wasmLibraryGenericClasses",
+    );
+}
+
+#[test]
+fn wasm_links_a_library_s_nested_classes_from_its_klib() {
+    expect_wasm_klib_route(
+        include_str!("box_regressions/multimodule/libraryNestedClasses.kt"),
+        "wasmLibraryNestedClasses",
+    );
+}
+
+#[test]
 fn wasm_links_a_library_s_class_bodies_from_its_klib() {
     expect_wasm_klib_route(
         include_str!("box_regressions/multimodule/libraryClassBodies.kt"),
@@ -2213,6 +2240,14 @@ fn wasm_links_a_library_of_several_files_from_its_klib() {
     expect_wasm_klib_route(
         include_str!("box_regressions/multimodule/libraryMultipleFiles.kt"),
         "wasmLibraryMultipleFiles",
+    );
+}
+
+#[test]
+fn wasm_links_a_library_s_default_arguments_from_its_klib() {
+    expect_wasm_klib_route(
+        include_str!("box_regressions/multimodule/libraryDefaultArguments.kt"),
+        "wasmLibraryDefaultArguments",
     );
 }
 

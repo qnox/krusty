@@ -11,6 +11,7 @@ use krusty_plugin_api::{ModuleIrPlugin, ModuleIrRefusal};
 
 use crate::adapter;
 use crate::environment::Environment;
+use crate::fir::{ClassHeader, ClassStatus};
 use crate::process::{HostProcess, EXIT_GRACE};
 use crate::protocol::{self, LoadedPlugin, Reply, Request, PROTOCOL};
 use crate::provision::HostRuntime;
@@ -238,6 +239,19 @@ impl Host {
         }
     }
 
+    /// Asks the loaded plugins' FIR status transformers, as kotlinc's status phase does, what
+    /// modality each class in `headers` and each of its functions ends with, over a FIR session built
+    /// from those headers alone. The answers are in the order the headers were sent; a declaration no
+    /// transformer wants keeps the modality it was sent with. A predicate the host does not evaluate
+    /// refuses the request by name.
+    pub fn fir_statuses(&mut self, headers: &[ClassHeader]) -> Result<Vec<ClassStatus>, HostError> {
+        match self.exchange(&Request::FirStatus(headers))? {
+            Reply::FirStatuses(statuses) => Ok(statuses),
+            Reply::Failed(message) => Err(HostError::Plugin { message }),
+            _ => Err(unexpected("fir-status")),
+        }
+    }
+
     /// Reads the definition of the script template `template`, a class on `classpath`, from its
     /// compilation configuration, as kotlinc's `-script-templates` does. The template's class loader
     /// is closed once the definition is read.
@@ -282,8 +296,8 @@ mod tests {
 
     /// The release a fixture host greets with: an opaque token, since the handshake only compares it.
     const RELEASE: &str = "1.2.34";
-    /// The host's greeting for protocol 6 and [`RELEASE`], as `printf` octal escapes.
-    const HELLO: &str = r"\000\000\000\017\000\000\000\000\006\000\000\000\0061.2.34";
+    /// The host's greeting for protocol 8 and [`RELEASE`], as `printf` octal escapes.
+    const HELLO: &str = r"\000\000\000\017\000\000\000\000\010\000\000\000\0061.2.34";
     const GRACE: Duration = Duration::from_millis(300);
 
     /// A host that writes its pid to `pid_file`, greets, then runs `then` in the same process.

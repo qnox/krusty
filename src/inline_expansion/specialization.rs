@@ -634,14 +634,12 @@ fn specialize_checked_operation(
             specialize_ty(end_type, bindings);
             specialize_ty(result, bindings);
         }
-        IrCheckedOperation::RangeContains { counter, .. }
-        | IrCheckedOperation::RangeLoop { counter, .. } => specialize_ty(counter, bindings),
+        IrCheckedOperation::RangeLoop { counter, .. } => specialize_ty(counter, bindings),
         IrCheckedOperation::AtomicField { .. }
         // A designated field's storage type is its class's, which no inline binding names.
         | IrCheckedOperation::FieldDesignation { .. }
         | IrCheckedOperation::AtomicFieldThrough { .. }
-        | IrCheckedOperation::AtomicArrayElement { .. }
-        | IrCheckedOperation::ComparableRangeContains { .. } => {}
+        | IrCheckedOperation::AtomicArrayElement { .. } => {}
         IrCheckedOperation::PropertyReference {
             target,
             substitutions,

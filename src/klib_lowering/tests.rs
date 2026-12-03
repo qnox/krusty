@@ -534,6 +534,7 @@ fn render_node(ir: &IrFile, expression: ExprId) -> String {
             update,
             post_test,
             label,
+            inline_return_frame: _,
         } => format!(
             "{}{}({}) {}{}",
             if *post_test { "do-while" } else { "while" },
@@ -632,25 +633,6 @@ fn render_node(ir: &IrFile, expression: ExprId) -> String {
                 type_name_of(*result),
                 source_receiver.map_or("_".to_owned(), type_name_of),
             ),
-            crate::ir::IrCheckedOperation::RangeContains {
-                operation,
-                value,
-                start,
-                end,
-                negated,
-                counter,
-                unsigned_compare,
-            } => format!(
-                "{}{operation:?}<{}{}>({} in {}, {})",
-                if *negated { "!" } else { "" },
-                type_name_of(*counter),
-                unsigned_compare
-                    .as_ref()
-                    .map_or(String::new(), |compare| format!(", {compare:?}")),
-                render(ir, *value),
-                render(ir, *start),
-                render(ir, *end)
-            ),
             other => panic!("a lowered body holds no {other:?}"),
         },
         IrExpr::GetField {
@@ -737,6 +719,7 @@ fn coerce_declaration() -> KotlinFunction {
         annotation_applications: Vec::new(),
         return_value_status: Default::default(),
         contract: None,
+        equality_bound: None,
     }
 }
 
@@ -1585,6 +1568,14 @@ fn two_archives_claiming_one_module_are_rejected_even_when_their_signatures_are_
 
 /// One module's trees, serializing one bodiless function under `declaration` named `name`.
 fn function_named(declaration: &KlibDeclarationSignature, name: &str) -> KlibIrModuleTrees {
+    function_named_with_flags(declaration, name, 0)
+}
+
+fn function_named_with_flags(
+    declaration: &KlibDeclarationSignature,
+    name: &str,
+    flags: u64,
+) -> KlibIrModuleTrees {
     let mut arena = KlibIrArena::default();
     let result = arena.push_type(KlibIrType::Dynamic {
         annotations: Vec::new(),
@@ -1592,8 +1583,10 @@ fn function_named(declaration: &KlibDeclarationSignature, name: &str) -> KlibIrM
     let KlibDeclarationSignature::Public(signature) = declaration else {
         unreachable!("the fixture function is public");
     };
+    let mut function_base = base(public_symbol(KlibIrSymbolKind::Function, signature.clone()));
+    function_base.flags = flags;
     let function = arena.push_function(KlibIrFunction {
-        base: base(public_symbol(KlibIrSymbolKind::Function, signature.clone())),
+        base: function_base,
         name: name.to_owned(),
         constructor: false,
         type_parameters: Vec::new(),
@@ -1638,6 +1631,95 @@ fn equal_internal_body_signatures_from_distinct_modules_remain_distinct() {
             Some(expected_name)
         );
     }
+}
+
+/// From Kotlin 2.5 kotlinc-native links a non-inline signature to the first library declaring it
+/// and leaves an inline function with the declaration its reference was bound to.
+#[test]
+fn equal_signatures_link_to_the_first_library_except_for_inline_functions() {
+    let (fact, _) = coerce_fixture(|parts, arena| parts.stdlib_body(arena));
+    let identity = fact
+        .dependency_callable
+        .clone()
+        .expect("the named fixture has a module-qualified identity");
+    let callable = |module: &str| KlibDependencyCallable {
+        module: module.to_owned(),
+        declaration: identity.declaration.clone(),
+    };
+    let linked = |flags: u64| {
+        KlibDeclarationBodies::from_libraries(vec![
+            (
+                "first".to_owned(),
+                function_named_with_flags(&identity.declaration, "firstBody", flags),
+            ),
+            (
+                "last".to_owned(),
+                function_named_with_flags(&identity.declaration, "lastBody", flags),
+            ),
+        ])
+        .expect("equal signatures in distinct modules are legal")
+        .linked_by(crate::klib_libraries::KlibSignatureLink::FirstLibraryExceptInline)
+    };
+    let plain = linked(0);
+    for module in ["first", "last"] {
+        assert_eq!(
+            plain.linked(callable(module)),
+            callable("first"),
+            "{module}"
+        );
+    }
+    let inline = linked(crate::metadata::function_flags::IS_INLINE);
+    for module in ["first", "last"] {
+        assert_eq!(
+            inline.linked(callable(module)),
+            callable(module),
+            "{module}"
+        );
+    }
+}
+
+/// An inline declaration keeps its own reference when other libraries serialize the same signature
+/// as a non-inline function: the non-inline ones link to the first of them, the inline one expands
+/// where it is declared.
+#[test]
+fn an_inline_declaration_among_non_inline_ones_is_not_redirected() {
+    let (fact, _) = coerce_fixture(|parts, arena| parts.stdlib_body(arena));
+    let identity = fact
+        .dependency_callable
+        .clone()
+        .expect("the named fixture has a module-qualified identity");
+    let callable = |module: &str| KlibDependencyCallable {
+        module: module.to_owned(),
+        declaration: identity.declaration.clone(),
+    };
+    let bodies = KlibDeclarationBodies::from_libraries(vec![
+        (
+            "first".to_owned(),
+            function_named_with_flags(&identity.declaration, "firstBody", 0),
+        ),
+        (
+            "second".to_owned(),
+            function_named_with_flags(&identity.declaration, "secondBody", 0),
+        ),
+        (
+            "inlined".to_owned(),
+            function_named_with_flags(
+                &identity.declaration,
+                "inlinedBody",
+                crate::metadata::function_flags::IS_INLINE,
+            ),
+        ),
+    ])
+    .expect("equal signatures in distinct modules are legal")
+    .linked_by(crate::klib_libraries::KlibSignatureLink::FirstLibraryExceptInline);
+    for module in ["first", "second"] {
+        assert_eq!(
+            bodies.linked(callable(module)),
+            callable("first"),
+            "{module}"
+        );
+    }
+    assert_eq!(bodies.linked(callable("inlined")), callable("inlined"));
 }
 
 /// Linked as kotlinc-native links a program, both modules' identities reach the one declaration of

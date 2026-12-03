@@ -185,20 +185,36 @@ pub(super) fn checked_ir_file<'a>(
     })
 }
 
-/// The classifiers of the objects the emitted source reads as values and does not declare: the
-/// library objects a unit may materialize, whose inherited members dispatch reaches.
-fn source_read_objects(ir: &crate::ir::IrFile) -> Vec<crate::types::TypeName> {
+/// The classifiers of the objects, enums and unsigned arrays the emitted source reads and does not
+/// declare: the library classes a unit may materialize, whose inherited members dispatch reaches.
+/// A value of an unsigned array type is an instance of its library class, so a call through an
+/// interface the class implements reaches the class's overrides, which a target that dispatches a
+/// boxed array to them needs emitted
+/// ([`crate::backend::Backend::boxes_array_value_classes_by_overrides`]).
+pub(super) fn source_read_objects(ir: &crate::ir::IrFile) -> Vec<crate::types::TypeName> {
     let mut objects: Vec<crate::types::TypeName> = Vec::new();
+    let mut note = |classifier: crate::types::TypeName| {
+        if ir.class_id_by_name(classifier).is_none() && !objects.contains(&classifier) {
+            objects.push(classifier);
+        }
+    };
     for expression in crate::ir::emitted_body_roots(ir)
         .into_iter()
         .flat_map(|root| crate::ir::value_namespace_expressions(ir, root))
     {
-        let crate::ir::IrExpr::SingletonValue { classifier } = ir.expr(expression) else {
-            continue;
-        };
-        if ir.class_id_by_name(*classifier).is_none() && !objects.contains(classifier) {
-            objects.push(*classifier);
+        if let Some(classifier) = crate::ir::instances_read(ir, expression) {
+            note(classifier);
         }
+    }
+    // A signature names the class a value of it has, wherever the body only passes it on.
+    for function in &ir.functions {
+        function
+            .params
+            .iter()
+            .copied()
+            .chain([function.ret])
+            .filter_map(crate::ir::unsigned_array_class)
+            .for_each(&mut note);
     }
     objects
 }

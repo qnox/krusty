@@ -2451,6 +2451,66 @@ impl BodyFirChecker<'_> {
         Ok(FirExprKind::Call(call))
     }
 
+    /// The checked call of a member-extension operator convention: the implicit dispatch receiver
+    /// the checker selected, the explicit value as the extension receiver, then the operands.
+    pub(super) fn member_extension_operator_call_on_value(
+        &mut self,
+        expression: ExprId,
+        selected: &ResolvedCall,
+        explicit_receiver: FirExprId,
+        operands: &[ExprId],
+    ) -> Result<FirCall, BodyCheckFailure> {
+        let ResolvedCall::MemberExtension {
+            dispatch_receiver,
+            context_args,
+            ..
+        } = selected
+        else {
+            return Err(self.failure(
+                self.file.expr_span(expression),
+                BodyCheckFailureKind::UnsupportedCallShape,
+            ));
+        };
+        let target = self.member_extension_call_target(expression, selected)?;
+        let cause = self.expression_origin(expression)?;
+        let dispatch_receiver = self
+            .materialize_implicit_receiver(
+                cause,
+                self.file.expr_span(expression),
+                dispatch_receiver,
+            )?
+            .ok_or_else(|| {
+                self.failure(
+                    self.file.expr_span(expression),
+                    BodyCheckFailureKind::UnsupportedCallShape,
+                )
+            })?;
+        let arguments = self.call_arguments_with_context(
+            expression,
+            operands,
+            &target.parameters,
+            context_args.iter().map(Option::as_ref),
+            target.argument_vararg,
+        )?;
+        let parameter_types =
+            self.published_parameter_types(self.file.expr_span(expression), &target.parameters)?;
+        Ok(FirCall {
+            target: target.target,
+            dispatch_receiver: Some(dispatch_receiver),
+            extension_receiver: Some(FirReceiver {
+                value: explicit_receiver,
+                conversion: None,
+            }),
+            parameter_types,
+            arguments: self.member_extension_arguments(
+                expression,
+                arguments,
+                target.extension_parameter,
+            )?,
+            substitutions: target.substitutions,
+        })
+    }
+
     pub(super) fn source_member_operator_call_on_value(
         &mut self,
         expression: ExprId,
@@ -2458,13 +2518,7 @@ impl BodyFirChecker<'_> {
         explicit_receiver: FirExprId,
         operands: &[ExprId],
     ) -> Result<FirCall, BodyCheckFailure> {
-        if let Some(
-            ref selected @ ResolvedCall::MemberExtension {
-                ref dispatch_receiver,
-                ref context_args,
-                ..
-            },
-        ) = self
+        if let Some(selected @ ResolvedCall::MemberExtension { .. }) = self
             .info
             .resolved_operator_call(expression, convention)
             .cloned()
@@ -2474,44 +2528,12 @@ impl BodyFirChecker<'_> {
                     .flatten()
             })
         {
-            let target = self.member_extension_call_target(expression, selected)?;
-            let cause = self.expression_origin(expression)?;
-            let dispatch_receiver = self
-                .materialize_implicit_receiver(
-                    cause,
-                    self.file.expr_span(expression),
-                    dispatch_receiver,
-                )?
-                .ok_or_else(|| {
-                    self.failure(
-                        self.file.expr_span(expression),
-                        BodyCheckFailureKind::UnsupportedCallShape,
-                    )
-                })?;
-            let arguments = self.call_arguments_with_context(
+            return self.member_extension_operator_call_on_value(
                 expression,
+                &selected,
+                explicit_receiver,
                 operands,
-                &target.parameters,
-                context_args.iter().map(Option::as_ref),
-                target.argument_vararg,
-            )?;
-            let parameter_types = self
-                .published_parameter_types(self.file.expr_span(expression), &target.parameters)?;
-            return Ok(FirCall {
-                target: target.target,
-                dispatch_receiver: Some(dispatch_receiver),
-                extension_receiver: Some(FirReceiver {
-                    value: explicit_receiver,
-                    conversion: None,
-                }),
-                parameter_types,
-                arguments: self.member_extension_arguments(
-                    expression,
-                    arguments,
-                    target.extension_parameter,
-                )?,
-                substitutions: target.substitutions,
-            });
+            );
         }
         let ExpressionMemberOperatorTarget {
             target,

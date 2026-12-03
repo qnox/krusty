@@ -177,9 +177,17 @@ fn infer_generic_call_constraints_with_receiver_and_argument_ordinals(
         if invariantly_fixed.contains(formal.as_str()) {
             continue;
         }
-        constraints
-            .nullable_flexible_roots
-            .insert(formal.to_string());
+        // A bare `null` has no type of its own. It still contributes `Nothing?`, but it does not
+        // freeze the variable: `completedFuture(null)` expected as `Future<String>` fixes `U` to
+        // `String`, and the platform parameter accepts the null. A nullable value (`String?`)
+        // does freeze it, so a non-null expectation cannot widen that value back.
+        let null_only = actual == Ty::Null
+            || matches!(actual.kind(), TyKind::Nullable(inner) if inner == Ty::Nothing);
+        if !null_only {
+            constraints
+                .nullable_flexible_roots
+                .insert(formal.to_string());
+        }
         collect_call_inference_constraints(
             source,
             variable,
@@ -515,6 +523,17 @@ impl CallInferenceConstraints {
         {
             return false;
         }
+        // A capture is evidence only as a whole argument; one nested in a type is read through
+        // the projection it was made from, so the value that contributes it and the projection
+        // it was written as are one lower bound.
+        let actual = if matches!(position, ConstraintPosition::Lower)
+            && actual.mentions_capture()
+            && !actual.non_null().is_captured()
+        {
+            actual.approximate_captures()
+        } else {
+            actual
+        };
         match position {
             ConstraintPosition::Lower => {
                 let inputs = self.lower_inputs.entry(name.to_string()).or_default();
@@ -528,10 +547,14 @@ impl CallInferenceConstraints {
                 // applicable, while the VALUE read out of it is approximated where it is recorded.
                 // A second, concrete constraint merges as before, which strips the projection and
                 // widens — an invariant occurrence then rejects the write, exactly as kotlinc does.
-                let merged = merge_inferred_lower_bounds_from_symbols(
-                    source,
-                    &inputs.iter().map(|(actual, _)| *actual).collect::<Vec<_>>(),
-                );
+                // One type contributed twice (by two origins) is one lower bound, not a join.
+                let mut distinct = Vec::with_capacity(inputs.len());
+                for (actual, _) in inputs.iter() {
+                    if !distinct.contains(actual) {
+                        distinct.push(*actual);
+                    }
+                }
+                let merged = merge_inferred_lower_bounds_from_symbols(source, &distinct);
                 self.lower
                     .insert(crate::types::TyParamName::new(name), merged);
             }
@@ -1037,10 +1060,7 @@ fn collect_call_inference_constraints(
         TyKind::InProjection(inner) => collect_call_inference_constraints(
             source,
             inner,
-            match actual.kind() {
-                TyKind::OutProjection(_) | TyKind::StarProjection(_) => Ty::Nothing,
-                _ => actual.projection_inner().unwrap_or(actual),
-            },
+            actual.contributed_to_in_projection(),
             position.through(crate::types::TypeVariance::In),
             origin,
             constraints,
@@ -1048,7 +1068,7 @@ fn collect_call_inference_constraints(
         TyKind::OutProjection(inner) => collect_call_inference_constraints(
             source,
             inner,
-            actual.projection_inner().unwrap_or(actual),
+            actual.contributed_to_out_projection(),
             position,
             origin,
             constraints,

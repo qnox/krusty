@@ -527,7 +527,16 @@ impl Emitter<'_> {
                     let declared_try = matches!(self.ir.expr(initializer), IrExpr::Try { .. })
                         .then_some(initializer);
                     let outer_try = std::mem::replace(&mut self.declared_try, declared_try);
-                    let source = self.emit_consumed_operand(initializer, code);
+                    // kotlinc's `visitVariable` materializes a generic result at the slot after
+                    // it marks the initializer's line, so an inlined call's erased result is
+                    // unboxed on the declaration's line rather than on the inlined body's.
+                    let source = match self.erased_scalar_result(initializer) {
+                        Some((call, slot)) => {
+                            self.emit_deferred_coercion(initializer, call, code);
+                            slot
+                        }
+                        None => self.emit_consumed_operand(initializer, code),
+                    };
                     self.declared_try = outer_try;
                     self.leave_declared_initializer(previous);
                     source
@@ -685,6 +694,35 @@ impl Emitter<'_> {
 }
 
 impl Emitter<'_> {
+    /// Emit `value` for a reference consumer when it ends in a read of a value held boxed: the
+    /// consumer takes the box the slot holds, as kotlinc's inlined body passes the erased
+    /// parameter on. Returns the slot's type, or `None` when `value` reads no boxed value.
+    pub(super) fn emit_boxed_scalar_read(
+        &mut self,
+        value: ExprId,
+        code: &mut CodeBuilder,
+    ) -> Option<Ty> {
+        let read = self.boxed_scalar_value_read(value)?;
+        let inserted = self.boxed_scalar_reads.insert(read);
+        self.emit_value(value, code);
+        let ty = self.value_ty(value);
+        if inserted {
+            self.boxed_scalar_reads.remove(&read);
+        }
+        Some(ty)
+    }
+
+    /// The read that ends `value` when it reads a value held boxed in an erased slot.
+    pub(super) fn boxed_scalar_value_read(&self, value: ExprId) -> Option<ExprId> {
+        let read = self.trailing_value_read(value)?;
+        let IrExpr::GetValue(index) = *self.ir.expr(read) else {
+            return None;
+        };
+        self.boxed_scalar_values
+            .contains_key(&index)
+            .then_some(read)
+    }
+
     /// The primitive a read of a boxed value unboxes to, unless its consumer takes the box.
     pub(super) fn unboxed_scalar_read(&self, read: ExprId, index: u32) -> Option<Ty> {
         if self.boxed_scalar_reads.contains(&read) {

@@ -12,17 +12,21 @@ use crate::fir_lower::{DependencyInlineTemplate, DependencyInlineTemplates};
 use crate::ir::IrFile;
 use crate::klib_lowering::{lower_inline_template, TemplateCallees};
 use crate::libraries::SemanticPlatform;
+use crate::plugins::PluginHost;
 
 /// Templates lowered from the serialized bodies of the platform's KLIB dependencies.
 pub(super) struct KlibInlineTemplates {
     platform: Rc<dyn SemanticPlatform>,
+    /// The compilation's plugins, which replace the calls of the declarations they own before
+    /// any inline call is expanded.
+    plugins: PluginHost,
 }
 
 impl KlibInlineTemplates {
     /// The platform's templates, when it serializes dependency bodies.
-    pub(super) fn of(platform: Rc<dyn SemanticPlatform>) -> Option<Self> {
+    pub(super) fn of(platform: Rc<dyn SemanticPlatform>, plugins: PluginHost) -> Option<Self> {
         platform.klib_dependency_body_facts()?;
-        Some(Self { platform })
+        Some(Self { platform, plugins })
     }
 }
 
@@ -80,7 +84,14 @@ impl DependencyInlineTemplates for KlibInlineTemplates {
     fn compiler_implemented(&self, target: ExternalCallableId) -> bool {
         self.platform
             .external_callable(target)
-            .and_then(|realization| realization.callable.compiler_intrinsic)
-            .is_some_and(crate::libraries::CompilerIntrinsic::replaces_its_body)
+            .is_some_and(|realization| {
+                realization
+                    .callable
+                    .compiler_intrinsic
+                    .is_some_and(crate::libraries::CompilerIntrinsic::replaces_its_body)
+                    || realization
+                        .declaration_owner
+                        .is_some_and(|owner| self.plugins.replaces_dependency_calls_of(owner))
+            })
     }
 }
