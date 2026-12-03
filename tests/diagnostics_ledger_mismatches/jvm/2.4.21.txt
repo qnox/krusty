@@ -3244,7 +3244,6 @@ compiler/testData/diagnostics/tests/j+k/exceptionMessage.kt
 compiler/testData/diagnostics/tests/j+k/fieldOverridesField.kt
 compiler/testData/diagnostics/tests/j+k/fieldOverridesNothing.kt
 compiler/testData/diagnostics/tests/j+k/finalCollectionSize.kt
-compiler/testData/diagnostics/tests/j+k/flexibleTypeVariablePositionPreciseLowerConstraints.kt
 compiler/testData/diagnostics/tests/j+k/genericConstructor/classTypeParameterInferredFromArgument.kt
 compiler/testData/diagnostics/tests/j+k/genericConstructor/innerClass.kt
 compiler/testData/diagnostics/tests/j+k/genericConstructor/recursive.kt
@@ -4339,7 +4338,6 @@ compiler/testData/diagnostics/tests/platformTypes/nullabilityWarnings/uselessElv
 compiler/testData/diagnostics/tests/platformTypes/override.kt
 compiler/testData/diagnostics/tests/platformTypes/preciseSimplificationToFlexible.kt
 compiler/testData/diagnostics/tests/platformTypes/preciseSimplificationToFlexibleLowerConstraintDisabled.kt
-compiler/testData/diagnostics/tests/platformTypes/preciseSimplificationToFlexibleLowerConstraintEnabled2.kt
 compiler/testData/diagnostics/tests/platformTypes/rawOverrides.kt
 compiler/testData/diagnostics/tests/platformTypes/rawSamOverrides.kt
 compiler/testData/diagnostics/tests/platformTypes/rawTypes/errorType.kt
