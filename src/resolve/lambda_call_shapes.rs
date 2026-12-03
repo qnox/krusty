@@ -893,6 +893,27 @@ impl Checker<'_> {
             .collect::<Option<Vec<_>>>()?;
         shape.generic_formals = semantic.formals.clone();
         shape.argument_parameters = argument_parameters.clone();
+        // A lambda written for a functional-interface parameter is shaped by that interface's single
+        // abstract method, exactly as one written for the equivalent function type: its inputs,
+        // its result and, for a method with an extension receiver, the receiver the lambda's body
+        // sees as `this`.
+        let argument_parameters = argument_parameters
+            .into_iter()
+            .enumerate()
+            .map(|(argument, parameter)| {
+                let written_lambda = args
+                    .get(argument)
+                    .is_some_and(|&written| matches!(self.file.expr(written), Expr::Lambda { .. }));
+                if !written_lambda || parameter.non_null().is_fun() {
+                    return parameter;
+                }
+                crate::symbol_resolver::lambda_shape(
+                    &self.fed_source(),
+                    self.declared_function_semantic_type(parameter),
+                )
+                .map_or(parameter, |shape| shape.function_type())
+            })
+            .collect::<Vec<_>>();
         let mut binds = crate::symbol_resolver::seeded_gsig_binds(&semantic, type_args);
         let mut fixed_expectation_formals = semantic
             .formals

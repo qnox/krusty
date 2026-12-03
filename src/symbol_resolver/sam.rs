@@ -514,12 +514,22 @@ fn collect_member(
             occurrence_bounds.remove(formal.as_str());
         }
     }
-    let declared_params = member
-        .generic_sig
-        .as_ref()
-        .map_or(member.params.as_slice(), |signature| {
-            signature.params.as_slice()
-        });
+    // A provider's generic signature lists the value parameters only; the extension receiver of a
+    // member extension is published beside them and takes its slot after the context parameters.
+    let declared_params = member.generic_sig.as_ref().map_or_else(
+        || member.params.clone(),
+        |signature| match signature.receiver {
+            Some(receiver)
+                if member.is_member_extension()
+                    && signature.params.len() + 1 == member.params.len() =>
+            {
+                let mut declared = signature.params.clone();
+                declared.insert(member.context_count.min(declared.len()), receiver);
+                declared
+            }
+            _ => signature.params.clone(),
+        },
+    );
     let declared_ret = declared_result(member);
     let substitute = |bindings: &GSigBinds| {
         declared_params
