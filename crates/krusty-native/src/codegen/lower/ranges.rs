@@ -191,9 +191,9 @@ pub(super) fn runtime_range_members(
             && matches!(*name, "start" | "endInclusive")
     });
     let mut members = Vec::new();
-    if (closed || is_closed_floating_range(internal))
-        && let Some((symbol, answer)) = floating_range_symbol(signature)
-            .or_else(|| getter.and_then(floating_range_property_symbol))
+    if let Some((symbol, answer)) = floating_range_symbol(signature)
+        .or_else(|| getter.and_then(floating_range_property_symbol))
+        .filter(|_| closed || is_closed_floating_range(internal))
     {
         members.extend(
             RUNTIME_FLOATING_RANGES
