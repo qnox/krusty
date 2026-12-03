@@ -1432,18 +1432,6 @@ pub struct IrValueClassTypeOperation {
     pub role: IrValueClassTypeRole,
 }
 
-/// A line of an external inline declaration's own body, attributed at a lowered expression: the
-/// dependency's source file and the path its lines map under, the line there, and the call-site
-/// line the expansion answers to. A target maps it through the class's source map (the JVM
-/// records a JSR-045 range) rather than writing the raw number.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct IrExternalFrameLine {
-    pub file: Box<str>,
-    pub path: Box<str>,
-    pub line: u32,
-    pub call_line: u32,
-}
-
 /// Where an inline callee's body places one of the lambdas a call passes it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InlineLambdaPlacement {
@@ -1974,6 +1962,9 @@ pub struct IrFile {
     /// Each exported overridable member's dispatching entry, by the member's `FunId`: the function
     /// another module's call reaches it through, which dispatches on the receiver.
     pub(crate) dispatch_entries: crate::fx_hash::HashMap<FunId, FunId>,
+    /// Each function a library binds to the Native runtime: a bodyless one to the runtime symbol
+    /// it calls, one with a body to the symbol the runtime calls it back through.
+    pub runtime_bindings: crate::fx_hash::HashMap<FunId, RuntimeBinding>,
     /// Each enum class's initializer, which builds its constants and then its companion, once a
     /// target's shared enum lowering ([`crate::backend::enums`]) has realized it as an ordinary
     /// function of this file. A target whose companion getter runs first calls it before building
@@ -2871,6 +2862,7 @@ pub use class_declaration_facts::IrDeclarationlessVisibility;
 mod class_skeletons;
 mod data_class_members;
 mod debug_lines;
+pub use debug_lines::IrExternalFrameLine;
 mod debug_locals;
 mod external_builtin_implementations;
 mod external_overrides;
@@ -2890,6 +2882,7 @@ mod checked_operation;
 pub use checked_operation::IrCheckedOperation;
 mod construction_entries;
 mod exported_entries;
+pub use exported_entries::RuntimeBinding;
 mod function_parameters;
 mod value_class_constructions;
 pub use function_parameters::*;

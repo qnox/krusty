@@ -220,6 +220,10 @@ pub(crate) struct EmittedBody {
     pub(crate) hierarchy_roots: Vec<TypeName>,
     /// The declarations the body calls with a `super` qualifier, which run without dispatch.
     pub(crate) super_callables: Vec<KlibDependencyCallable>,
+    /// The superclass constructors the local classes the body materializes delegate to. Each
+    /// initializes an instance its subclass allocated, which links the constructor in its
+    /// delegation role rather than as an allocation.
+    pub(crate) superclass_delegations: Vec<KlibDependencyCallable>,
     /// The interface defaults the local classes the body materializes inherit, each with the
     /// interface declarations it implements: dispatch reaches one once a call of those does.
     pub(crate) inherited_defaults: Vec<(KlibDependencyCallable, Vec<KlibDependencyCallable>)>,
@@ -235,6 +239,7 @@ struct EmittedBodyInventory<'a> {
     public_hierarchy_roots: Vec<TypeName>,
     sam_declarations: Vec<&'a KlibIrSymbol>,
     super_callables: Vec<&'a KlibIrSymbol>,
+    superclass_delegations: Vec<&'a KlibIrSymbol>,
     inherited_defaults: Vec<(KlibDependencyCallable, Vec<KlibDependencyCallable>)>,
 }
 
@@ -1436,17 +1441,20 @@ impl KlibDeclarationBodies {
                 },
             )
             .collect();
-        let super_callables = inventory
-            .super_callables
-            .into_iter()
-            .filter_map(|symbol| declaration_signature(&symbol.signature))
-            .filter_map(
-                |declaration| match self.linked_origin(&identity.module, &declaration) {
-                    KlibCalleeOrigin::Exact(callee) => Some(callee),
-                    KlibCalleeOrigin::Missing | KlibCalleeOrigin::Ambiguous => None,
-                },
-            )
-            .collect();
+        let exact = |symbols: Vec<&KlibIrSymbol>| -> Vec<KlibDependencyCallable> {
+            symbols
+                .into_iter()
+                .filter_map(|symbol| declaration_signature(&symbol.signature))
+                .filter_map(|declaration| {
+                    match self.linked_origin(&identity.module, &declaration) {
+                        KlibCalleeOrigin::Exact(callee) => Some(callee),
+                        KlibCalleeOrigin::Missing | KlibCalleeOrigin::Ambiguous => None,
+                    }
+                })
+                .collect()
+        };
+        let super_callables = exact(inventory.super_callables);
+        let superclass_delegations = exact(inventory.superclass_delegations);
         let mut seen = crate::fx_hash::HashSet::default();
         let mut objects: Vec<KlibPublicIdSignature> = inventory
             .objects
@@ -1480,6 +1488,7 @@ impl KlibDeclarationBodies {
             sam_classifiers,
             hierarchy_roots: inventory.public_hierarchy_roots,
             super_callables,
+            superclass_delegations,
             inherited_defaults: inventory.inherited_defaults,
         }
     }
@@ -1581,6 +1590,7 @@ impl KlibDeclarationBodies {
         let mut classes = crate::fx_hash::HashSet::default();
         let mut read_objects = Vec::new();
         let mut inherited_defaults = Vec::new();
+        let mut superclass_delegations = Vec::new();
         let (mut next_symbol, mut next_object) = (0, 0);
         loop {
             let local = if let Some(symbol) = symbols.get(next_symbol).copied() {
@@ -1616,7 +1626,15 @@ impl KlibDeclarationBodies {
                     );
                 }
                 let mut roots = class_arena.class_member_roots(class);
-                roots.extend(class_arena.class_superclass_delegations(class));
+                let delegations = class_arena.class_superclass_delegations(class);
+                delegations.iter().for_each(|delegation| {
+                    if let KlibIrExprKind::DelegatingConstructorCall(access) =
+                        &class_arena.expr(*delegation).kind
+                    {
+                        superclass_delegations.push(&access.symbol);
+                    }
+                });
+                roots.extend(delegations);
                 symbols.extend(class_arena.emitted_callable_symbols_from(roots.clone(), forms));
                 objects.extend(class_arena.emitted_object_symbols_from(roots.clone(), forms));
                 sams.extend(class_arena.emitted_sam_classifiers_from(roots.clone(), forms));
@@ -1631,6 +1649,7 @@ impl KlibDeclarationBodies {
             public_hierarchy_roots: classifiers,
             sam_declarations: sams,
             super_callables: supers,
+            superclass_delegations,
             inherited_defaults,
         }
     }

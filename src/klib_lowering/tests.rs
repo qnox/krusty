@@ -34,6 +34,7 @@ mod sam_conversions;
 mod sam_dispatch;
 mod same_library_class;
 mod super_call_roots;
+mod superclass_delegations;
 mod support;
 mod target_calls;
 mod target_members;
