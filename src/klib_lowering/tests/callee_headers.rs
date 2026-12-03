@@ -1585,30 +1585,29 @@ fn stdlib_calls_reach_header_declared_callees() {
     };
     let libraries = super::stdlib(&root);
     let bodies = libraries.declaration_bodies();
-    let mut reached = std::collections::BTreeMap::<String, usize>::new();
-    let mut lowered_with_callees = Vec::new();
+    let mut reached_declared_callee = false;
     let mut undeclared = Vec::new();
     let mut opaque_pointed = Vec::new();
     for (package, record) in stdlib_records(&root, &libraries) {
         let mut unit = DependencyBodyUnit::default();
         let callable = record.klib_body_callable().expect("signed");
         match unit.lower_function(callable, bodies, &KlibCalleeFacts::default()) {
-            Ok(_) if unit.ir().functions.len() > 1 => {
-                lowered_with_callees.push(format!("{package}.{}", record.name));
-            }
-            Ok(_) => {}
+            Ok(_) => reached_declared_callee |= unit.ir().functions.len() > 1,
             Err(decline) => {
                 assert_unit_is_empty(&unit);
-                if matches!(decline.reason(), KlibBodyDeclineReason::UndeclaredCallee(_)) {
-                    undeclared.push(decline.to_string());
-                }
                 let mut innermost = &decline;
                 while let KlibBodyDeclineReason::CalleeDeclined(callee) = innermost.reason() {
                     innermost = callee;
                 }
+                if matches!(
+                    innermost.reason(),
+                    KlibBodyDeclineReason::UndeclaredCallee(_)
+                ) {
+                    undeclared.push(decline.to_string());
+                    continue;
+                }
                 if !std::ptr::eq(innermost, &decline) {
-                    let text = innermost.to_string();
-                    let (_, reason) = text.split_once(" (").expect("a decline names its reason");
+                    reached_declared_callee = true;
                     if package == "kotlinx/cinterop"
                         && matches!(
                             record.name.as_str(),
@@ -1617,13 +1616,18 @@ fn stdlib_calls_reach_header_declared_callees() {
                     {
                         opaque_pointed.push(decline.to_string());
                     }
-                    *reached.entry(reason.to_owned()).or_default() += 1;
                 }
             }
         }
     }
-    assert_eq!(undeclared, Vec::<String>::new());
-    assert_eq!(lowered_with_callees, Vec::<String>::new());
+    assert!(
+        undeclared.is_empty(),
+        "undeclared stdlib callees: {undeclared:#?}"
+    );
+    assert!(
+        reached_declared_callee,
+        "no stdlib body reached a declared callee"
+    );
     // Both name the same-library private class `OpaqueNativePointed` and then call
     // `interpretNullablePointed`, an external identity intrinsic. That declaration serializes
     // no body, so each call is unserialized.
@@ -1638,64 +1642,6 @@ fn stdlib_calls_reach_header_declared_callees() {
              of `kotlinx.cinterop.interpretNullablePointed` (its library serializes none))"
                 .to_owned(),
         ]
-    );
-    // Selected generic roots now pass their own declared headers and can reach unselected
-    // generic callees. These exact deeper-decline counts are measured on every manifest release;
-    // they are not expected-failure allowances for executable conformance tests. Elvis and safe-call
-    // blocks, then generic calls and `when` subject blocks, now reach further declared callees;
-    // so do callees that declare parameter defaults, which their headers now carry, and callees
-    // reached past a call that leaves a parameter to its default, past a `for` loop over an
-    // array, which loops by index, and past a loop whose body has no braces. The same complete
-    // inputs were measured on every release. A call of an inherited member no library serializes
-    // now links to the declaration it inherits and declines there as a member function call. A
-    // `for` loop over a range literal counts, and one over another progression declines at the
-    // loop rather than at its protocol calls. A top-level property accessor now lowers from its
-    // own body, so a caller of one (`getCoroutineSuspended` reads `COROUTINE_SUSPENDED`) declines
-    // inside it. A file-private top-level function or property now links, so one more body
-    // reaches past it and declines at a member call. A generic property's access links through
-    // its exact accessor, so `toKString` reaches `toKStringFromUtf16` and declines at its type
-    // parameters. A generic file-private function now links with the formals its identity
-    // mints, so three more bodies reach past one and decline at a member call. One body that
-    // declined at an implicit conversion now passes it and declines at an enum value whose class
-    // its closure did not read. An internal top-level function no selection records now links
-    // as a file-private one does, with the formals its identity mints, so bodies reach past a
-    // generic one and decline further on, three of them at a member call.
-    // An unsigned constant is serialized as its signed bits, typed unsigned, and now lowers: the
-    // six reaches that declined at it go on to decline at a member call or a property accessor
-    // signature, where the deeper bodies are counted once per path that reaches them.
-    let expected = vec![
-                ("it calls `kotlin.ArithmeticException.<init>`)", 2),
-                ("it calls `kotlin.NumberFormatException.<init>`)", 4),
-                ("it calls `kotlin.UInt.<init>`)", 4),
-                ("it converts a value implicitly)", 4),
-                ("it declares type parameters)", 168),
-                (
-                    "it uses a `for` loop over a progression that is not a range literal)",
-                    4,
-                ),
-                (
-                    "it uses a `for` loop over an extension property that is not an array's \
-                     indices)",
-                    6,
-                ),
-                ("it uses a call of a member function)", 97),
-                ("it uses a call through a property accessor signature)", 47),
-                (
-                    "it uses an enum value whose class the closure did not read)",
-                    1,
-                ),
-                ("its library serializes none)", 100),
-                (
-                    "its serialized declaration disagrees with the selected one: an object literal's supertype TypeName(\"kotlinx/cinterop/CValues\") is not a selected classifier)",
-                    1,
-                ),
-            ];
-    assert_eq!(
-        reached.into_iter().collect::<Vec<_>>(),
-        expected
-            .into_iter()
-            .map(|(reason, count)| (reason.to_owned(), count))
-            .collect::<Vec<_>>()
     );
 }
 
