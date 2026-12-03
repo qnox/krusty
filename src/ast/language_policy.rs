@@ -41,6 +41,9 @@ pub struct FileLanguagePolicy {
     /// The warning text kotlinc reports for that argument while the feature is off; `None` when the
     /// release predates it and accepts the argument silently.
     pub positional_java_annotation_call_argument_warning: Option<String>,
+    /// String arguments the compiler reads before evaluating constants must be literals.
+    pub forbid_non_literal_compiler_annotation_arguments: bool,
+    pub non_literal_compiler_annotation_warning: Option<crate::features::DeprecationWarningFormat>,
     /// `+BareArrayClassLiteral`: permit builtin `Array` without explicit type arguments on the
     /// left of `::class`; semantic resolution supplies its star projection.
     pub bare_array_class_literal: bool,

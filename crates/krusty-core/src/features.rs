@@ -268,6 +268,7 @@ const MODELED_FEATURES: &[&str] = &[
     "ForbidArrayOfNothingInLhsOfClassLiteral",
     "ForbidExternalEnumEntriesAndPrimaryConstructorProperties",
     "ForbidJavaClassPropertyReferences",
+    "ForbidNonLiteralStringArgumentsForCompilerRequiredAnnotationParameters",
     "ForbidOperatorEqualsInEnumEntriesAndAnonymousObjects",
     "ForbidSamConstructorCallsWithMissingDependencySupertype",
     "ForbidUpperBoundsViolationOnTypeOperatorAndParameterBounds",
@@ -455,10 +456,17 @@ impl LangFeatures {
         feature: &str,
         message: &str,
     ) -> Option<String> {
+        self.labelled_deprecation_warning_format(feature)
+            .map(|format| format.message(message))
+    }
+
+    pub fn labelled_deprecation_warning_format(
+        &self,
+        feature: &str,
+    ) -> Option<DeprecationWarningFormat> {
         self.table()
             .get(feature)
             .map(LanguageFeature::labelled_deprecation_warning_format)
-            .map(|format| format.message(message))
     }
 
     /// The release-owned formatting policy for a deprecation diagnostic whose leading message is

@@ -1,6 +1,47 @@
 use super::common;
 
 #[test]
+fn compiler_required_annotations_use_literals_at_the_selected_language_level() {
+    use krusty::kotlin_version::{environment_release, KotlinVersion};
+
+    if environment_release() < KotlinVersion::V2_5_0 {
+        return;
+    }
+    let source = r#"
+const val LEVEL = "2.4"
+const val JVM_METHOD = "named"
+
+@SinceKotlin(LEVEL)
+fun byVersion() = 0
+
+@JvmName(name = JVM_METHOD)
+fun byJvmName() = 0
+
+@SinceKotlin("2.4")
+@JvmName("namedLiteral")
+fun byLiteral() = 0
+"#;
+    for (level, counts) in [("2.4", (0, 2)), ("2.5", (2, 0))] {
+        let flags = [
+            "-language-version",
+            level,
+            "-Xrender-internal-diagnostic-names",
+        ]
+        .map(str::to_string);
+        let result = common::compiler_diagnostics_with_shared_args(
+            &[("RequiredAnnotations.kt", source)],
+            &[common::stdlib_jar()],
+            &flags,
+        );
+        let errors = common::compiler_errors(&result.reference_stderr);
+        let warnings = common::compiler_warnings(&result.reference_stderr);
+        assert_eq!((errors.len(), warnings.len()), counts);
+        assert_eq!(common::compiler_errors(&result.krusty_stderr), errors);
+        assert_eq!(common::compiler_warnings(&result.krusty_stderr), warnings);
+    }
+}
+
+#[test]
 fn cross_file_jvm_name_is_realized_after_stable_frontend_selection() {
     let sources = [
         (

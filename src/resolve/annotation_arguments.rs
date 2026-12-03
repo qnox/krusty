@@ -163,7 +163,7 @@ impl Checker<'_> {
     pub(super) fn check_annotation_arguments(
         &mut self,
         scope: &CheckerScope<'_>,
-        application_span: Span,
+        (application_span, owner): (Span, TypeName),
         shape: &AnnotationShape,
         arguments: &[ExprId],
         nested_call: Option<ExprId>,
@@ -232,7 +232,7 @@ impl Checker<'_> {
         for ((&argument, index), name) in
             arguments.iter().zip(parameter_indices).zip(&argument_names)
         {
-            let Some((_, declared)) = elements.get(index) else {
+            let Some((parameter, declared)) = elements.get(index) else {
                 self.diags.error(
                     self.span(argument),
                     "annotation parameter metadata does not match its element declarations"
@@ -257,8 +257,73 @@ impl Checker<'_> {
             // entry inside one is never resolved, and an element-typed expectation (a vararg element
             // passed positionally) could accept an array and write the wrong constant tag.
             self.check_annotation_argument_value(scope, argument, expected);
+            if nested_call.is_none() {
+                self.check_compiler_required_annotation_literal(owner, parameter, argument);
+            }
         }
         true
+    }
+
+    /// String slots in the reference compiler's required-annotation parameter descriptions.
+    fn check_compiler_required_annotation_literal(
+        &mut self,
+        owner: TypeName,
+        parameter: &str,
+        argument: ExprId,
+    ) {
+        let forbidden = self
+            .file
+            .language
+            .forbid_non_literal_compiler_annotation_arguments;
+        let warning = self
+            .file
+            .language
+            .non_literal_compiler_annotation_warning
+            .as_ref();
+        if !forbidden && (warning.is_none() || self.fragment.publishes_annotation_metadata()) {
+            return;
+        }
+        let requires_literal = match parameter {
+            "version" => owner.matches("kotlin/SinceKotlin"),
+            "warningSince" | "errorSince" | "hiddenSince" => {
+                owner.matches("kotlin/DeprecatedSinceKotlin")
+            }
+            "name" => owner.matches("kotlin/jvm/JvmName"),
+            _ => false,
+        };
+        if !requires_literal
+            || self.expr_types.get(argument.0 as usize) == Some(&Ty::Error)
+            || matches!(
+                self.file.expr(argument),
+                Expr::StringLit(_)
+                    | Expr::CharLit(_)
+                    | Expr::IntLit(_)
+                    | Expr::LongLit(_)
+                    | Expr::UIntLit(_)
+                    | Expr::ULongLit(_)
+                    | Expr::DoubleLit(_)
+                    | Expr::FloatLit(_)
+                    | Expr::BoolLit(_)
+                    | Expr::NullLit
+            )
+        {
+            return;
+        }
+        let message = format!(
+            "The argument passed for parameter '{parameter}' must be a literal: it can be \
+             requested before constant expressions are evaluated."
+        );
+        let warning = warning.map(|format| format.message(&message));
+        self.report_deprecation_error(
+            self.span(argument),
+            forbidden,
+            warning.as_deref(),
+            DeprecationNames {
+                error: crate::diag::names::COMPILER_REQUIRED_ANNOTATION_ARGUMENT_MUST_BE_LITERAL_ERROR,
+                warning: crate::diag::names::COMPILER_REQUIRED_ANNOTATION_ARGUMENT_MUST_BE_LITERAL_WARNING,
+            },
+            &message,
+        );
     }
 
     /// Check one annotation argument against its declared type. An array literal has no independent
@@ -323,7 +388,7 @@ impl Checker<'_> {
                     if selected == Some(ResolvedQualifier::Classifier(expected_internal)) {
                         if self.check_annotation_arguments(
                             scope,
-                            self.span(expression),
+                            (self.span(expression), expected_internal),
                             &shape,
                             &args,
                             Some(expression),

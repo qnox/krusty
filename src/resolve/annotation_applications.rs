@@ -531,29 +531,34 @@ impl Checker<'_> {
             );
             return Some(FoldedApplication::Rejected(internal));
         };
-        let applied =
-            if self.check_annotation_arguments(scope, annotation.span, &shape, arguments, None) {
-                match self.fold_annotation_application(
-                    owner,
-                    arguments,
-                    annotation.property_site,
-                    written_short_name(&annotation.name),
-                ) {
-                    Some(applied) => Some(applied),
-                    None => {
-                        if !self.report_non_constant_annotation_arguments(arguments) {
-                            self.diags.error(
-                                annotation.span,
-                                "annotation argument is not a supported compile-time constant"
-                                    .to_string(),
-                            );
-                        }
-                        None
+        let applied = if self.check_annotation_arguments(
+            scope,
+            (annotation.span, internal),
+            &shape,
+            arguments,
+            None,
+        ) {
+            match self.fold_annotation_application(
+                owner,
+                arguments,
+                annotation.property_site,
+                written_short_name(&annotation.name),
+            ) {
+                Some(applied) => Some(applied),
+                None => {
+                    if !self.report_non_constant_annotation_arguments(arguments) {
+                        self.diags.error(
+                            annotation.span,
+                            "annotation argument is not a supported compile-time constant"
+                                .to_string(),
+                        );
                     }
+                    None
                 }
-            } else {
-                None
-            };
+            }
+        } else {
+            None
+        };
         Some(FoldedApplication::Arguments(internal, applied))
     }
 
