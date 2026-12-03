@@ -411,10 +411,15 @@ typedef struct KThrowable {
     /* The throwable this one was given as its cause, or NULL. Kotlin's `Throwable.cause` is a
        `val` set once by a constructor, so there is nothing to write after construction. */
     KRef cause;
+    /* The `MutableList<Throwable>` of exceptions recorded through `addSuppressed`, or NULL while
+       none was. It is the stdlib's own `Throwable.suppressedExceptionsList` property, which a
+       library body reads and assigns, so unlike `cause` it is written after construction. */
+    KRef suppressed;
 } KThrowable;
 
 static const uint32_t kt_throwable_offsets[] = {offsetof(KThrowable, message),
-                                                offsetof(KThrowable, cause)};
+                                                offsetof(KThrowable, cause),
+                                                offsetof(KThrowable, suppressed)};
 
 KRef kt_throwable_to_string(KRef self) {
     const KType *type = self->header.type;
@@ -435,7 +440,7 @@ static const kt_fn kt_throwable_vtable[] = {(kt_fn)kt_any_equals, (kt_fn)kt_any_
     const KType identifier = {                                                                     \
         KT_NAMED(package, simple),                                                                 \
         .instance_size = sizeof(KThrowable),                                                       \
-        /* `message` and `cause`, counted from the array rather than written out, so adding a      \
+        /* `message`, `cause` and `suppressed`, counted from the array rather than written out, so adding a      \
            field to `KThrowable` cannot leave one of them untraced. */                             \
         .reference_count =                                                                         \
             (uint32_t)(sizeof(kt_throwable_offsets) / sizeof(kt_throwable_offsets[0])),            \
@@ -489,6 +494,7 @@ KRef kt_throwable_new(const KType *type, KRef message) {
     KThrowable *thrown = (KThrowable *)kt_gc_allocate(type, type->instance_size);
     thrown->message = message;
     thrown->cause = NULL;
+    thrown->suppressed = NULL;
     return (KRef)thrown;
 }
 
@@ -499,6 +505,7 @@ KRef kt_throwable_new_with_cause(const KType *type, KRef message, KRef cause) {
     KThrowable *thrown = (KThrowable *)kt_gc_allocate(type, type->instance_size);
     thrown->message = message;
     thrown->cause = cause;
+    thrown->suppressed = NULL;
     return (KRef)thrown;
 }
 
@@ -529,6 +536,12 @@ KRef kt_throwable_message_of_cause(KRef cause) {
 KRef kt_throwable_message(KRef self) { return ((KThrowable *)self)->message; }
 
 KRef kt_throwable_cause(KRef self) { return ((KThrowable *)self)->cause; }
+
+KRef kt_throwable_suppressed_list(KRef self) { return ((KThrowable *)self)->suppressed; }
+
+void kt_throwable_set_suppressed_list(KRef self, KRef list) {
+    ((KThrowable *)self)->suppressed = list;
+}
 
 /* Reading a `lateinit` property before anything assigned it. Kotlin's exception and Kotlin's
    wording; the guard is at the READ, which is where kotlinc puts it too, because the field being

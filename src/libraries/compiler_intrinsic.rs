@@ -182,6 +182,12 @@ pub enum CompilerIntrinsic {
     ThrowableMessage,
     /// The authenticated `Throwable.cause: Throwable?` getter, not a same-named user property.
     ThrowableCause,
+    /// The authenticated platform-stdlib `Throwable.suppressedExceptionsList: MutableList<Throwable>?`
+    /// getter, the storage `addSuppressed` fills. The target owns it with the rest of the
+    /// throwable's fields; a library body reads it and assigns it.
+    ThrowableSuppressedExceptionsList,
+    /// The setter of [`Self::ThrowableSuppressedExceptionsList`].
+    ThrowableSetSuppressedExceptionsList,
     /// The authenticated platform-stdlib `KClass.simpleName` or `qualifiedName` getter. A
     /// target that builds its own class tokens answers it from the token's reflection names.
     ClassName(ClassNameKind),
