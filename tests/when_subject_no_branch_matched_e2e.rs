@@ -95,7 +95,7 @@ fn mentions(class: &[u8], name: &str) -> bool {
 
 #[test]
 fn an_exhaustive_subject_when_passes_its_subject_to_the_failure_function_from_2_5() {
-    let release = KotlinVersion::V2_5_0_RC2;
+    let release = KotlinVersion::V2_5_0;
     let krusty = krusty_facade(release, Some([2, 5, 0]));
     let kotlinc = kotlinc_facade(release);
     assert!(mentions(&kotlinc, "throwNoWhenBranchMatchedException"));

@@ -489,7 +489,7 @@ mod tests {
         apply_file_features(
             &mut rc,
             &LangFeatures::for_release(
-                KotlinVersion::V2_5_0_RC2,
+                KotlinVersion::V2_5_0,
                 LanguageVersion::V2_5,
                 LanguageVersion::V2_5,
             ),
