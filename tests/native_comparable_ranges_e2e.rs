@@ -84,11 +84,11 @@ fn an_integral_range_answers_through_the_interface() {
     expect_native_box(source, "ClosedRangeThroughInterface", "OK");
 }
 
-/// A file that declares its OWN `ClosedRange` answers `contains` through its own override: the
-/// range is the library's interface and nothing in the runtime builds one the program could be
-/// mistaken for.
+/// A file that declares its OWN `ClosedRange` answers `contains` through its own implementation:
+/// the class this file puts behind a `ClosedRange<Int>` is dispatched to as any implementor is,
+/// as kotlinc's does.
 #[test]
-fn a_file_that_declares_its_own_closed_range_answers_through_its_override() {
+fn a_file_that_declares_its_own_closed_range_answers_through_its_contains() {
     let source =
         "class Odd(override val start: Int, override val endInclusive: Int) : ClosedRange<Int> {\n\
          \x20   override fun contains(value: Int): Boolean = value % 2 == 1\n\

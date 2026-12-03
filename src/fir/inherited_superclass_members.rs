@@ -11,7 +11,7 @@ use super::{ResolvedDelegatedFunction, ResolvedModuleIndex};
 use crate::fir::DeclarationId;
 
 /// One inherited superclass member and the superclass that declares it.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ResolvedInheritedSuperclassMember {
     /// The dependency class declaring the implementation.
     pub superclass: TypeName,

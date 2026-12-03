@@ -795,6 +795,14 @@ pub fn assert_error_blocks_match_kotlinc(sources: &[(&str, &str)], reference_arg
     );
 }
 
+/// Assert krusty's CLI reports exactly kotlinc's errors for `sources` with diagnostic names
+/// rendered (`[NAME] message`), so the name, message and position of every error must match.
+pub fn assert_named_error_blocks_match_kotlinc(sources: &[(&str, &str)]) {
+    assert_error_blocks_match_kotlinc(sources, &[RENDER_DIAGNOSTIC_NAMES.to_string()]);
+}
+
+const RENDER_DIAGNOSTIC_NAMES: &str = "-Xrender-internal-diagnostic-names";
+
 /// [`assert_error_blocks_match_kotlinc`] for sources that consume `library`, a dependency
 /// directory both compilers read from the classpath.
 pub fn assert_error_blocks_match_kotlinc_against(
@@ -814,6 +822,7 @@ pub fn assert_error_blocks_match_kotlinc_against(
 
 /// Extract the standard version options from a kotlinc argument list. Other reference-only flags
 /// stay out of the Krusty process; source `// LANGUAGE:` directives already supply their equivalent.
+/// The rendering of diagnostic names is not reference-only: both compilers print it.
 fn standard_version_args(arguments: &[String]) -> Vec<String> {
     let mut selected = Vec::new();
     let mut index = 0;
@@ -826,6 +835,10 @@ fn standard_version_args(arguments: &[String]) -> Vec<String> {
                 selected.push(arguments[index].clone());
                 selected.push(value.clone());
                 index += 2;
+            }
+            RENDER_DIAGNOSTIC_NAMES => {
+                selected.push(RENDER_DIAGNOSTIC_NAMES.to_string());
+                index += 1;
             }
             _ => index += 1,
         }
