@@ -1,6 +1,4 @@
 // PLATFORM-SPECIFIC: the functions come from the Kotlin/Native stdlib.
-// MODULE: main
-// FILE: UncheckedArrays.kt
 @file:Suppress("INVISIBLE_REFERENCE", "INVISIBLE_MEMBER")
 
 import kotlin.internal.dtoa.doubleArrayGetUnsafe

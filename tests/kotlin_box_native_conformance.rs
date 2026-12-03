@@ -861,8 +861,24 @@ fn native_dtoa_array_accessors_preserve_the_element_and_checked_array_operations
         return;
     }
     let source = include_str!("platform_regressions/nativeUncheckedDtoaArrays.kt");
+    let stem = "nativeUncheckedDtoaArrays";
+    let target = TestTarget::Native;
     assert_eq!(
-        run_native_abi_case(source, "nativeUncheckedDtoaArrays"),
+        super::box_klib_bytes::reference_answer(
+            target,
+            Path::new("platform_regressions/nativeUncheckedDtoaArrays.kt"),
+            source,
+        ),
+        Ok(super::box_klib_bytes::ReferenceAnswer::Returned(
+            "OK".into()
+        ))
+    );
+    let sources = box_lane::prepare_sources(source, stem, target).expect("valid Kotlin source");
+    let lane = NativeLane {
+        target: Some(host().expect("Native KLIB/runtime is required for this test")),
+    };
+    assert_eq!(
+        lane.compile_and_run(&std::env::temp_dir(), stem, &sources, source),
         Outcome::Pass,
         "Native's unchecked loads and stores agree with kotlinc"
     );
