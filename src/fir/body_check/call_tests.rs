@@ -4075,7 +4075,6 @@ fn java_sam_platform_number_is_explicitly_narrowed_before_primitive_operator() {
         "test",
         jvm_stdlib_semantics(),
     );
-
     let lambda = (0..body.expression_count())
         .find_map(|raw| {
             let expression = body.expr(FirExprId::from_raw(raw as u32))?;
@@ -4111,7 +4110,8 @@ fn java_sam_platform_number_is_explicitly_narrowed_before_primitive_operator() {
             Some((lambda.expr(value)?.ty.get(), to.get()))
         })
         .expect("the selected primitive plus must own its platform-value conversion");
-    assert_eq!(source, Ty::platform_nullable(Ty::Int));
+    assert_eq!(source, Ty::enhanced_flexible(Ty::Int));
+    assert!(source.spells_enhanced_flexible());
     assert_eq!(target, Ty::Int);
 }
 
