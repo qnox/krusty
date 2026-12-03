@@ -22,6 +22,9 @@ pub(super) fn apply_file_features(file: &mut File, features: &LangFeatures) {
     file.language.protected_super_companion_fields_exposed =
         features.has("AllowAccessToProtectedFieldFromSuperCompanion");
     file.language
+        .report_generic_super_companion_protected_access =
+        features.has("ReportSubclassCantCallCompanionProtectedNonStaticWithGenerics");
+    file.language
         .enforce_missing_named_arguments_on_java_annotation =
         features.has("EnforceMissingNamedArgumentsOnJavaAnnotation");
     file.language

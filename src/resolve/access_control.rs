@@ -521,10 +521,9 @@ impl<'a> Checker<'a> {
 
     /// kotlinc's `SUBCLASS_CANT_CALL_COMPANION_PROTECTED_NON_STATIC`: a class extending another
     /// class uses a protected member of that superclass's companion object, which the platform
-    /// compiles only when the member is also a static member of the superclass. A use through a
-    /// generic superclass is not reported: kotlinc reports it only from the 2.5 language feature
-    /// `ReportSubclassCantCallCompanionProtectedNonStaticWithGenerics`. Returns whether the use
-    /// was reported.
+    /// compiles only when the member is also a static member of the superclass. The feature
+    /// `ReportSubclassCantCallCompanionProtectedNonStaticWithGenerics` extends the diagnostic to
+    /// generic superclasses. Returns whether the use was reported.
     pub(super) fn report_companion_protected_subclass_use(
         &mut self,
         visibility: Visibility,
@@ -571,7 +570,12 @@ impl<'a> Checker<'a> {
             .resolver()
             .classifier(outer)
             .is_some_and(|class| !class.type_params.is_empty());
-        if generic {
+        if generic
+            && !self
+                .file
+                .language
+                .report_generic_super_companion_protected_access
+        {
             return false;
         }
         if self.suppresses_diagnostic("SUBCLASS_CANT_CALL_COMPANION_PROTECTED_NON_STATIC") {

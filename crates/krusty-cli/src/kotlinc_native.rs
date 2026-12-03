@@ -14,7 +14,7 @@
 
 use std::path::PathBuf;
 
-use krusty::kotlin_version::QuirkFixes;
+use krusty::kotlin_version::{KotlinVersion, QuirkFixes};
 use krusty_native::{NativeCompileOptions, NativeProduct, NativeSource, NativeTarget};
 
 use crate::cli::LanguageArgument;
@@ -71,7 +71,10 @@ pub enum Invocation {
 /// Read the arguments that follow `krusty kotlinc-native`.
 pub fn parse(arguments: &[String]) -> Result<Invocation, String> {
     // The driver chooses the reproduced release once; its argument table reads every option.
-    let release = crate::cli::configured_reference()?;
+    parse_for_release(crate::cli::configured_reference()?, arguments)
+}
+
+fn parse_for_release(release: KotlinVersion, arguments: &[String]) -> Result<Invocation, String> {
     // The shared compiler arguments and the sources, in command-line order, for kotlinc's reader.
     let mut shared = Vec::new();
     let mut has_sources = false;
@@ -404,18 +407,20 @@ mod tests {
     fn progressive_refusal_comes_through_the_native_parser() {
         let feature = "ForbidCompanionInLocalInnerClass";
         assert_eq!(
-            parse(&arguments(
-                "-Xkotlin-reference-version=2.4.21 -progressive -language-version 2.2 a.kt"
-            ))
+            parse_for_release(
+                KotlinVersion::V2_4_21,
+                &arguments("-progressive -language-version 2.2 a.kt"),
+            )
             .err(),
             Some(format!(
                 "krusty does not implement the language feature '{feature}' selected by \
                  '-progressive'"
             ))
         );
-        assert!(parse(&arguments(
-            "-Xkotlin-reference-version=2.4.21 -progressive -language-version 2.4 a.kt"
-        ))
+        assert!(parse_for_release(
+            KotlinVersion::V2_4_21,
+            &arguments("-progressive -language-version 2.4 a.kt"),
+        )
         .is_ok());
     }
 }

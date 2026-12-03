@@ -34,6 +34,8 @@ pub struct FileLanguagePolicy {
     /// property of a superclass's companion is a static field of the superclass, which a subclass
     /// may use. Without it only a `@JvmStatic` member is exposed.
     pub protected_super_companion_fields_exposed: bool,
+    /// Also reject a subclass's non-static protected companion access through a generic superclass.
+    pub report_generic_super_companion_protected_access: bool,
     /// `+EnforceMissingNamedArgumentsOnJavaAnnotation`: a positional argument of a Java annotation
     /// written as a constructor call (a nested annotation argument) is an error, as it already is
     /// on a top-level annotation use.

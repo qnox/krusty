@@ -114,13 +114,22 @@ class GenericSub : GenericBase<String>() {
 }
 ";
 
-/// A generic superclass is not reported: kotlinc reports it only from the 2.5 language feature
-/// `ReportSubclassCantCallCompanionProtectedNonStaticWithGenerics`.
 #[test]
-fn a_generic_superclass_is_not_reported() {
+fn a_generic_superclass_is_reported_when_progressive_enables_the_diagnostic() {
     let (krusty, kotlinc) = reports(GENERIC, &["-no-reflect"]);
     assert_eq!(krusty, kotlinc);
     assert!(kotlinc.is_empty());
+
+    let features = krusty::features::LangFeatures::from_environment();
+    if features
+        .table()
+        .get("ReportSubclassCantCallCompanionProtectedNonStaticWithGenerics")
+        .is_some()
+    {
+        let (krusty, kotlinc) = reports(GENERIC, &["-no-reflect", "-progressive"]);
+        assert_eq!(krusty, kotlinc);
+        assert_eq!(kotlinc.len(), 1);
+    }
 }
 
 const QUALIFIED_AND_CONSTANT: &str = "open class Base {
