@@ -156,27 +156,20 @@ pub(super) fn runtime_member_classes() -> [(TypeName, &'static str); 1] {
     )]
 }
 
-/// The descriptor the runtime's integral range over `element` carries, which tells one from an
-/// object a class of this file made behind the same `ClosedRange` interface.
-pub(super) fn runtime_integral_range_descriptor(element: Ty) -> Option<&'static str> {
-    Some(match element {
-        Ty::Int => "kt_type_int_range",
-        Ty::Long => "kt_type_long_range",
-        Ty::Char => "kt_type_char_range",
-        Ty::UInt => "kt_type_uint_range",
-        Ty::ULong => "kt_type_ulong_range",
-        _ => return None,
-    })
-}
+/// The descriptor and element representation of each integral range the runtime builds.
+pub(super) const RUNTIME_INTEGRAL_RANGES: [(Ty, &str); 5] = [
+    (Ty::Int, "kt_type_int_range"),
+    (Ty::Long, "kt_type_long_range"),
+    (Ty::Char, "kt_type_char_range"),
+    (Ty::UInt, "kt_type_uint_range"),
+    (Ty::ULong, "kt_type_ulong_range"),
+];
 
-/// The descriptor the runtime's floating-point range over `element` carries.
-pub(super) fn runtime_floating_range_descriptor(element: Ty) -> Option<&'static str> {
-    Some(match element {
-        Ty::Double => "kt_type_double_range",
-        Ty::Float => "kt_type_float_range",
-        _ => return None,
-    })
-}
+/// The descriptor and element representation of each floating-point range the runtime builds.
+pub(super) const RUNTIME_FLOATING_RANGES: [(Ty, &str); 2] =
+    [(Ty::Double, "kt_type_double_range"), (Ty::Float, "kt_type_float_range")];
+
+pub(super) const RUNTIME_COMPARABLE_RANGE: &str = "kt_type_comparable_range";
 
 /// Whether the runtime, not a library class body, lays out `internal`: the root class, `Unit`, the
 /// companions of the built-in types, the bases a source class's layout extends (`Number` and the

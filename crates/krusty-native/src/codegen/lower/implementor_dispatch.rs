@@ -31,6 +31,12 @@ struct RuntimeImplementation {
     call: RuntimeCall,
 }
 
+/// The signature of a checked function or property getter selected for an interface stub.
+pub(super) enum DependencyInterfaceMember<'a> {
+    Function(super::super::super::intrinsics::FunctionSignature<'a>),
+    Getter(super::super::super::intrinsics::FunctionSignature<'a>),
+}
+
 /// The link stub of one dependency interface member: its number, and the parameters and result
 /// the member declares, which the stub takes and answers.
 struct InterfaceStub<'a> {
@@ -212,16 +218,20 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
     pub(super) fn dependency_interface_stub(
         &mut self,
         identity: Vec<u8>,
-        signature: super::super::super::intrinsics::FunctionSignature<'_>,
+        member: DependencyInterfaceMember<'_>,
         receiver: u32,
         args: &[u32],
         params: &[Ty],
         ret: Ty,
     ) -> Result<Option<Value>, Unsupported> {
+        let (signature, property) = match member {
+            DependencyInterfaceMember::Function(signature) => (signature, None),
+            DependencyInterfaceMember::Getter(signature) => (signature, Some(signature.name)),
+        };
         let (number, declared_member_params) =
             self.interface_stub_number(identity, &signature, params)?;
         let receiver_type = self.checked_type(receiver);
-        let runtime = self.runtime_implementations(signature, receiver_type)?;
+        let runtime = self.runtime_implementations(signature, receiver_type, property)?;
         let Some(object) = self.receiver(receiver)? else {
             return Ok(None);
         };
@@ -399,7 +409,14 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             declared_ret,
         )
         .with_overridden(&realization.overridden_declarations);
-        Some(self.dependency_interface_stub(identity, signature, receiver, &[], &[], *result))
+        Some(self.dependency_interface_stub(
+            identity,
+            DependencyInterfaceMember::Getter(signature),
+            receiver,
+            &[],
+            &[],
+            *result,
+        ))
     }
 
     /// Hand `object` to the runtime function of the first of `runtime`'s classes it is an instance
@@ -487,6 +504,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         &self,
         signature: super::super::super::intrinsics::FunctionSignature<'_>,
         receiver: Option<Ty>,
+        property: Option<&str>,
     ) -> Result<Vec<RuntimeImplementation>, Unsupported> {
         let mut implementations = Vec::new();
         for (class, descriptor) in super::classifier_shapes::runtime_member_classes() {
@@ -511,13 +529,15 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 call: RuntimeCall::Function(function),
             });
         }
-        if let Some(member) =
-            receiver.and_then(|ty| super::ranges::runtime_range_member(ty, signature))
-        {
-            implementations.push(RuntimeImplementation {
-                descriptor: member.descriptor(),
-                call: RuntimeCall::Range(member),
-            });
+        if let Some(receiver) = receiver {
+            implementations.extend(
+                super::ranges::runtime_range_members(receiver, signature, property)
+                    .into_iter()
+                    .map(|member| RuntimeImplementation {
+                        descriptor: member.descriptor(),
+                        call: RuntimeCall::Range(member),
+                    }),
+            );
         }
         Ok(implementations)
     }
@@ -611,7 +631,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             Err(declined) => return Some(Err(declined)),
         };
         let runtime =
-            match self.runtime_implementations(signature, self.checked_type(call.receiver)) {
+            match self.runtime_implementations(signature, self.checked_type(call.receiver), None) {
                 Ok(runtime) => runtime,
                 Err(declined) => return Some(Err(declined)),
             };
