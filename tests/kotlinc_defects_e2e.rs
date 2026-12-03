@@ -642,6 +642,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         Quirk::ParcelizeCreatorIsLastDeclaration
         | Quirk::DeprecationWarningLinkEndsTheSentence
         | Quirk::CompanionFieldLeadsFieldTable
+        | Quirk::InlineObjectDeclaredFieldsLeadConstructor
         | Quirk::NotNullOperatorDropsIntersectionApproximation
         | Quirk::JvmTargetsEndAt26
         | Quirk::TailrecDotlessCallReportedAtOperator
