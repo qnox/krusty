@@ -104,13 +104,37 @@ impl ExceptionTransport {
         self.tables.insert(structure, table);
     }
 
-    /// The nullable message is already evaluated into a local. These constructors have no cause;
-    /// preserve the shared cause slot and allocate the authenticated selected subtype.
+    /// Allocate the authenticated selected subtype with the nullable message already evaluated
+    /// into a local, or none, and no cause.
     pub(super) fn construct_class(
         &self,
         code: &mut Code,
         structure: u32,
         message: Option<u32>,
+        string: u32,
+    ) -> Result<(), String> {
+        self.construct(code, structure, message, None, string)
+    }
+
+    /// Allocate the authenticated selected subtype with its message and cause, both already
+    /// evaluated into locals.
+    pub(super) fn construct_class_with_cause(
+        &self,
+        code: &mut Code,
+        structure: u32,
+        message: u32,
+        cause: u32,
+        string: u32,
+    ) -> Result<(), String> {
+        self.construct(code, structure, Some(message), Some(cause), string)
+    }
+
+    fn construct(
+        &self,
+        code: &mut Code,
+        structure: u32,
+        message: Option<u32>,
+        cause: Option<u32>,
         string: u32,
     ) -> Result<(), String> {
         let table = self
@@ -122,7 +146,11 @@ impl ExceptionTransport {
             Some(message) => code.local_get(message),
             None => code.ref_null(HeapType::Concrete(string)),
         };
-        code.ref_null(HeapType::Eq).struct_new(structure);
+        match cause {
+            Some(cause) => code.local_get(cause),
+            None => code.ref_null(HeapType::Eq),
+        };
+        code.struct_new(structure);
         Ok(())
     }
 
