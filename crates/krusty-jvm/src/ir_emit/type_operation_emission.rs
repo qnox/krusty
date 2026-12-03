@@ -439,9 +439,9 @@ impl Emitter<'_> {
     pub(super) fn non_null_cast_check(&self, arg: ExprId, physical_arg: Ty) -> NonNullCastCheck {
         if physical_arg.is_jvm_scalar() || self.semantic_non_null(arg) {
             NonNullCastCheck::Unchecked
-        } else if self.ir.binding_read_stability.get(&arg) == Some(&IrBindingStability::Stable)
-            && matches!(self.ir.expr(arg), IrExpr::GetValue(_))
-        {
+        } else if self.stable_local_read(arg) {
+            // kotlinc re-reads a stable local instead of duplicating it, and a smart cast of
+            // that local (a plain `checkcast` of the read) is still the local's read.
             NonNullCastCheck::Reread
         } else {
             NonNullCastCheck::Temporary
@@ -932,6 +932,19 @@ impl Emitter<'_> {
             Ty::obj("java/lang/Object"),
             self.ir.logical_type(operand).unwrap_or(ret),
         )
+    }
+
+    fn stable_local_read(&self, operand: ExprId) -> bool {
+        let read = match self.ir.expr(operand) {
+            IrExpr::TypeOp {
+                op: IrTypeOp::Cast,
+                arg,
+                ..
+            } => *arg,
+            _ => operand,
+        };
+        self.ir.binding_read_stability.get(&read) == Some(&IrBindingStability::Stable)
+            && matches!(self.ir.expr(read), IrExpr::GetValue(_))
     }
 
     pub(super) fn emit_type_op_operand(
