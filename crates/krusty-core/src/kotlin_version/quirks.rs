@@ -471,9 +471,23 @@ quirks! {
     /// the signature there. A library calling its dependency's `shared.answer()` reaches an
     /// unrelated library's `shared.answer()` instead, as does a call of a friend's internal
     /// function when another library declares an equal internal one. No KT issue tracks it yet.
-    /// A link quirk, which only a Native program's link tests.
+    /// A link quirk, which only a Native program's link tests. Kotlin 2.5 replaces it with
+    /// [`Quirk::NativeLinkBindsANonInlineSignatureToTheFirstLibraryDeclaringIt`].
     LinkBindsASignatureToTheLastLibraryDeclaringIt {
         since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Defect,
+        platforms: [Native],
+    }
+    /// From Kotlin 2.5 a Kotlin/Native program keeps one declaration of each non-inline signature
+    /// that several of its libraries serialize, the one of the first library in its library order
+    /// (each `-library` in order, after those of its dependencies not already listed), and links
+    /// every reference to the signature there. A call of an inline function still reaches the
+    /// declaration it was bound to. A library calling its dependency's `shared.answer()` reaches an
+    /// unrelated library's `shared.answer()` listed before it. A link quirk, which only a Native
+    /// program's link tests.
+    NativeLinkBindsANonInlineSignatureToTheFirstLibraryDeclaringIt {
+        since: Some(KotlinVersion::V2_5_0),
         fixed_in: None,
         kind: Defect,
         platforms: [Native],
