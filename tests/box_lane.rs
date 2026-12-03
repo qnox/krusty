@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 use rayon::prelude::*;
 
 use krusty::backend::{Artifact, Backend, BOX_RESULT_FRAME};
-use krusty::conformance::TestTarget;
+use krusty::conformance::{ModuleReplacements, TestTarget};
 use krusty::diag::{DiagSink, Severity};
 use krusty::source::SourceInput;
 
@@ -832,6 +832,8 @@ pub fn compile_modules_from_klibs<B: Backend>(
             "a module graph has no final source module".to_string(),
         ));
     };
+    let replacements =
+        ModuleReplacements::parse(directive_source, modules).map_err(Outcome::Harness)?;
     let generated_root = GeneratedRoot(scratch.join(format!(
         ".krusty-klib-route-{stem}-{}-{}",
         std::process::id(),
@@ -849,7 +851,7 @@ pub fn compile_modules_from_klibs<B: Backend>(
         let (dependency_klibs, friend_klibs) = dependency_closure(unit, &generated)?;
         let (analysis, stems, module_imports) = analyze_module(
             unit,
-            &unit.name,
+            replacements.library_name(&unit.name),
             ModuleDependencies {
                 klibs: &dependency_klibs,
                 friends: &friend_klibs,
@@ -862,7 +864,12 @@ pub fn compile_modules_from_klibs<B: Backend>(
         native_imports.extend(module_imports);
         // Each library's manifest lists the modules it was compiled against, as kotlinc's does, so
         // a program reaches the declarations its bodies call through that graph.
-        let library = library.clone().with_dependencies(unit.deps.clone());
+        let dependencies = unit
+            .deps
+            .iter()
+            .map(|name| replacements.library_name(name).to_owned())
+            .collect();
+        let library = library.clone().with_dependencies(dependencies);
         let artifacts = krusty::compiler::emit_analyzed(analysis, &stems, &library, &mut diags);
         if let Some(outcome) = diagnostic_outcome(&diags, decline_prefix) {
             return Err(outcome);
@@ -876,7 +883,14 @@ pub fn compile_modules_from_klibs<B: Backend>(
             },
         );
     }
-    let (mut dependency_klibs, friend_klibs) = dependency_closure(program, &generated)?;
+    let (mut dependency_klibs, mut friend_klibs) = dependency_closure(program, &generated)?;
+    let archive = |name: &str| generated.get(name).map(|built| built.archive.as_path());
+    replacements
+        .link_archives(&mut dependency_klibs, archive)
+        .map_err(Outcome::Harness)?;
+    replacements
+        .link_archives(&mut friend_klibs, archive)
+        .map_err(Outcome::Harness)?;
     if matches!(target, TestTarget::WasmJs | TestTarget::WasmWasi) {
         // kotlinc-wasm's program lists its libraries in the graph's dependency-first order, which a
         // link to the first library declaring a signature reads.
@@ -1470,6 +1484,11 @@ fn lane_outcome(
             emitted.insert(unit.name.clone());
         }
         let started = Instant::now();
+        if krusty::conformance::directive(&source, "REPLACE_MODULE") {
+            return timed(Stage::Lane, || {
+                lane.compile_klib_modules_and_run(scratch, stem, &units, &source)
+            });
+        }
         let source_route = || {
             timed(Stage::Lane, || {
                 lane.compile_modules_and_run(scratch, stem, &units, &source)

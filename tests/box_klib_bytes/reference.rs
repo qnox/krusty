@@ -210,6 +210,7 @@ fn live(
     foreign: &super::native_interop::Modules,
 ) -> Result<BTreeMap<String, Vec<u8>>, String> {
     let units = reference_units(source, units, target)?;
+    let replacements = krusty::conformance::ModuleReplacements::parse(source, &units)?;
     let scratch = Scratch::new()?;
     let directive_libraries =
         krusty::toolchain::klib_libraries_for(source, target.compilation_target())?;
@@ -219,7 +220,12 @@ fn live(
         if !unit.java_files.is_empty() {
             return Err(format!("KLIB module {} contains Java sources", unit.name));
         }
-        let (mut libraries, friends) = dependencies(unit, &built)?;
+        let (mut libraries, mut friends) = dependencies(unit, &built)?;
+        if ordinal + 1 == units.len() {
+            let archive = |name: &str| built.get(name).map(|module| module.path.as_path());
+            replacements.link_archives(&mut libraries, archive)?;
+            replacements.link_archives(&mut friends, archive)?;
+        }
         if foreign.contains(&unit.name) {
             let archive = foreign.compile(
                 &toolchain.compiler,
@@ -257,7 +263,12 @@ fn live(
             paths.push(work.join(path));
         }
         let archive = work.join("output");
-        let mut command = command(target, toolchain, &work, &unit.name)?;
+        let mut command = command(
+            target,
+            toolchain,
+            &work,
+            replacements.library_name(&unit.name),
+        )?;
         if target == TestTarget::Native {
             command.arg("-library").arg(&toolchain.stdlib);
             for library in &libraries {

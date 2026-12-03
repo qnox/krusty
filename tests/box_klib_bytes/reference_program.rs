@@ -12,7 +12,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use krusty::conformance::{ModuleUnit, TestTarget};
+use krusty::conformance::{ModuleReplacements, ModuleUnit, TestTarget};
 
 use super::super::common::byte_dump;
 use super::reference::{self, Toolchain};
@@ -58,7 +58,8 @@ pub(crate) fn answer(
         .iter()
         .map(|unit| (unit.name.clone(), PathBuf::from(&unit.name)))
         .collect::<BTreeMap<_, _>>();
-    let link_order = program_libraries(&units, &names)?;
+    let replacements = ModuleReplacements::parse(&source, &units)?;
+    let link_order = program_libraries(&units, &names, &replacements)?;
     let fingerprint = fingerprint(target, &toolchain, &link_order, &modules, &settings);
     let path = super::reference_cache::path(fingerprint);
     let cacheable = byte_dump::published_compiler_id().is_some();
@@ -68,7 +69,14 @@ pub(crate) fn answer(
     {
         return decode(&files);
     }
-    let files = live(target, &toolchain, &units, &modules, &settings)?;
+    let files = live(
+        target,
+        &toolchain,
+        &units,
+        &modules,
+        &settings,
+        &replacements,
+    )?;
     if cacheable {
         super::reference_cache::store(&path, fingerprint, &files)?;
     }
@@ -170,6 +178,7 @@ fn decode(files: &BTreeMap<String, Vec<u8>>) -> Result<ReferenceAnswer, String> 
 fn program_libraries(
     units: &[ModuleUnit],
     built: &BTreeMap<String, PathBuf>,
+    replacements: &ModuleReplacements<'_>,
 ) -> Result<(PathBuf, Vec<PathBuf>), String> {
     let final_unit = units.last().ok_or("a reference program has no module")?;
     let path = |name: &str| {
@@ -181,6 +190,7 @@ fn program_libraries(
     let mut closure: Vec<String> = Vec::new();
     let mut pending: Vec<&str> = final_unit.deps.iter().map(String::as_str).collect();
     while let Some(name) = pending.pop() {
+        let name = replacements.linked_unit(name);
         if closure.iter().any(|seen| seen == name) {
             continue;
         }
@@ -206,6 +216,7 @@ fn live(
     units: &[ModuleUnit],
     modules: &BTreeMap<String, BTreeMap<String, Vec<u8>>>,
     settings: &LinkSettings,
+    replacements: &ModuleReplacements<'_>,
 ) -> Result<BTreeMap<String, Vec<u8>>, String> {
     let scratch = Scratch::new()?;
     let mut built = BTreeMap::new();
@@ -230,7 +241,7 @@ fn live(
         super::super::kotlin_native_multimodule_support::box_runner_source(&call),
     )
     .map_err(|e| e.to_string())?;
-    let (main, mut libraries) = program_libraries(units, &built)?;
+    let (main, mut libraries) = program_libraries(units, &built, replacements)?;
     for library in &settings.directive_libraries {
         if !libraries.contains(library) {
             libraries.push(library.clone());
@@ -469,7 +480,7 @@ mod tests {
             .map(|unit| (unit.name.clone(), PathBuf::from(format!("/{}", unit.name))))
             .collect::<BTreeMap<_, _>>();
         assert_eq!(
-            program_libraries(&units, &built),
+            program_libraries(&units, &built, &ModuleReplacements::default()),
             Ok((
                 PathBuf::from("/main"),
                 ["/base", "/friend", "/lib"].map(PathBuf::from).to_vec()

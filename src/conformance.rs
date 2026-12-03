@@ -10,6 +10,7 @@ mod codegen_modes;
 mod compiler_arguments;
 mod coroutine_support;
 mod kotlinc_release_range;
+mod module_replacements;
 mod native_box_configuration;
 pub mod plugin_corpus;
 mod reference_jvm;
@@ -30,6 +31,7 @@ pub use compiler_arguments::{
 };
 pub use coroutine_support::{coroutine_sources, inject_coroutine_support};
 pub use kotlinc_release_range::kotlinc_release_applicable;
+pub use module_replacements::ModuleReplacements;
 pub use native_box_configuration::{
     native_box_configuration_applicable, native_def_contents_supported,
 };
