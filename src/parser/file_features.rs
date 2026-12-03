@@ -88,6 +88,13 @@ pub(super) fn apply_file_features(file: &mut File, features: &LangFeatures) {
     file.language.return_value_checker_is_stable = features.has("ReturnValueCheckerIsStable");
     file.language.interface_companion_block_members_are_static =
         features.table().get("CompanionBlocks").is_some();
+    // kotlinc binds the generated structural `equals` under `StrictEquals` from the release that
+    // introduced strict equality for structural classes; 2.4 leaves it unbound.
+    file.language.structural_equality_bound = features.has("StrictEquals")
+        && features
+            .table()
+            .get("StrictEqualsForStructuralClasses")
+            .is_some();
     file.language
         .forbid_upper_bounds_violation_on_type_operator_and_parameter_bounds =
         features.has("ForbidUpperBoundsViolationOnTypeOperatorAndParameterBounds");

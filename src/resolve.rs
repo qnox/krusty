@@ -31635,7 +31635,7 @@ impl<'a> Checker<'a> {
         operand: ExprId,
     ) -> Option<(NarrowPath, Ty)> {
         let receiver_ty = *self.expr_types.get(receiver.0 as usize)?;
-        let bound = self.equality_bound_for_receiver(receiver_ty)?;
+        let bound = self.equality_bound_type(self.equality_bound_for_receiver(receiver_ty)?);
         let path = self.expr_access_path(operand)?;
         let declared = self.stable_path_ty(scope, &path, self.span(operand))?;
         // A null receiver equals a null operand: a nullable receiver proves only the nullable bound.
@@ -31693,9 +31693,9 @@ impl<'a> Checker<'a> {
                     if never_null(lhs) {
                         self.null_check_narrowings(scope, rhs, &mut out, declined);
                     }
-                    // When equality is known to hold, the compiler-known bound on the selected
-                    // `equals` proves the argument has that classifier. `a == b` selects `a`'s
-                    // `equals`, so `erased == typed` selects `Any.equals` and proves nothing.
+                    // When equality is known to hold, the compiler-known bound of the `equals`
+                    // selected for the left operand proves the right operand has that classifier.
+                    // The right operand's own `equals` is never selected, so it narrows nothing.
                     if let Some(narrowing) = self.equality_bound_narrowing(scope, lhs, rhs) {
                         out.push(narrowing);
                     }
