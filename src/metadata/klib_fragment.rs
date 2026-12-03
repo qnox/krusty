@@ -29,6 +29,7 @@ use super::class_builder::{class_message, ClassDeclaration, KlibCarrier};
 use super::protobuf::Pb;
 use super::type_encoder::StringTable;
 use super::version_requirements::VersionRequirementTable;
+use crate::kotlin_version::ReferenceProfile;
 
 /// The top-level declarations of one source file.
 pub struct KlibFileMembers {
@@ -63,7 +64,7 @@ pub(crate) fn package_fragment(
         package,
         file,
         classes,
-        annotations_in_metadata,
+        (annotations_in_metadata, ReferenceProfile::default()),
         crate::metadata::MetadataTypeLookups::default().classifier_applications,
         None,
     )
@@ -75,7 +76,7 @@ pub(crate) fn package_fragment_with_classifier_applications(
     package: &[&str],
     file: &KlibFileMembers,
     classes: &[KlibClass<'_>],
-    annotations_in_metadata: bool,
+    (annotations_in_metadata, reference): (bool, ReferenceProfile),
     classifier_applications: crate::metadata::ClassifierApplications<'_>,
     intersection_approximation: Option<&dyn Fn(crate::types::Ty) -> Option<crate::types::Ty>>,
 ) -> Result<Vec<u8>, crate::metadata::class_id::ClassIdError> {
@@ -100,7 +101,7 @@ pub(crate) fn package_fragment_with_classifier_applications(
             contract_types: &mut contract_types,
         },
         // A KLIB records no JVM parameter-assertion requirement.
-        (false, annotations_in_metadata),
+        (false, annotations_in_metadata, reference),
         &mut |st, member, record| match member {
             PackageMember::Function(_) => {
                 let file_name = st.local(&file.file_name);
@@ -351,7 +352,7 @@ mod tests {
             &["fixture"],
             &members,
             &[],
-            true,
+            (true, ReferenceProfile::default()),
             &lexical,
             None,
         )
@@ -360,7 +361,7 @@ mod tests {
             &["fixture"],
             &members,
             &[],
-            true,
+            (true, ReferenceProfile::default()),
             &direct,
             None,
         )
@@ -404,7 +405,7 @@ mod tests {
             &["fixture"],
             &members,
             &[],
-            true,
+            (true, ReferenceProfile::default()),
             &lookup,
             None,
         )

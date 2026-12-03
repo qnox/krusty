@@ -336,7 +336,7 @@ impl KlibBackend {
             &segments,
             &members,
             &declarations,
-            self.annotations_in_metadata,
+            (self.annotations_in_metadata, ir.reference),
             &classifier_application,
             Some(&approximate),
         ) {

@@ -166,6 +166,7 @@ pub(super) fn decode_properties(
         let mut receiver_class = None;
         let mut receiver_body = None;
         let mut receiver_nullable = false;
+        let mut companion_receiver = None;
         let mut type_params = Vec::new();
         let mut context_params = Vec::new();
         let mut setter_value_parameter = None;
@@ -230,9 +231,12 @@ pub(super) fn decode_properties(
                         ret_body = type_body_of_id(tid).map(|(body, _)| body);
                     }
                 }
-                // `Property.receiver_type` (field 5, inline `Type`) / `receiver_type_id` (field 10) —
-                // PRESENCE marks an EXTENSION property; recover the receiver's class name.
-                (5, 2) => {
+                // The ordinary receiver is a value; the companion receiver names a classifier.
+                (field @ (5 | 18), 2) => {
+                    if companion_receiver.is_some_and(|previous| previous != (field == 18)) {
+                        return Err(MetadataDecodeError::MalformedWire);
+                    }
+                    companion_receiver = Some(field == 18);
                     let Some(n) = p.varint() else { break };
                     let Some(tb) = p.bytes(n as usize) else { break };
                     receiver_body = Some(tb);
@@ -257,7 +261,11 @@ pub(super) fn decode_properties(
                     };
                     annotation_bodies.push(body.to_vec());
                 }
-                (10, 0) => {
+                (field @ (10 | 19), 0) => {
+                    if companion_receiver.is_some_and(|previous| previous != (field == 19)) {
+                        return Err(MetadataDecodeError::MalformedWire);
+                    }
+                    companion_receiver = Some(field == 19);
                     if let Some(tid) = p.varint() {
                         receiver_class = type_of_id(tid);
                         if let Some((body, table_nullable)) = type_body_of_id(tid) {
@@ -354,7 +362,8 @@ pub(super) fn decode_properties(
         // that take no receiver parameter.
         let is_static = modern_flags
             .is_some_and(|flags| flags & crate::metadata::property_flags::IS_STATIC != 0);
-        let is_companion_extension = is_static && receiver_body.is_some();
+        let is_companion_extension =
+            companion_receiver == Some(true) || (is_static && receiver_body.is_some());
         if is_companion_extension {
             if let Some(signature) = &mut generic_sig {
                 signature.receiver = None;

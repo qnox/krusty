@@ -7,6 +7,7 @@ use super::version_requirements::{
     spelling_contains_definitely_non_null_type, VersionRequirementTable, DEFINITELY_NON_NULL_TYPE,
     INLINE_PARAMETER_NULL_CHECK,
 };
+use crate::kotlin_version::{Quirk, ReferenceProfile};
 use crate::metadata::local_properties::{
     local_property_pb, LocalPropertyMeta, LOCAL_VARIABLE_FIELD,
 };
@@ -546,9 +547,11 @@ fn function_pb(
     contract_types: &mut ContractTypeTable,
     param_assertions: bool,
     annotations_in_metadata: bool,
+    legacy_companion_extension: bool,
     extensions: &mut dyn FnMut(&mut StringTable<'_>, &mut Pb),
 ) -> Pb {
     let mut p = Pb::new();
+    let companion_receiver = f.companion && f.receiver.is_some() && !legacy_companion_extension;
     // Function.flags = 9 — emitted only when non-default (`6` = public final is the proto default).
     // Bit 13 = IS_SUSPEND, bit 10 = IS_INLINE, bit 9 = IS_INFIX, bit 8 = IS_OPERATOR; the
     // visibility bits ride along (final modality = 0).
@@ -573,7 +576,7 @@ fn function_pb(
         | (u64::from(f.operator) << 8)
         | (f.return_value_status.metadata_value()
             << crate::metadata::function_flags::RETURN_VALUE_STATUS_SHIFT)
-        | if f.companion {
+        | if f.companion && !companion_receiver {
             crate::metadata::function_flags::IS_STATIC
         } else {
             0
@@ -629,7 +632,8 @@ fn function_pb(
     let encode_receiver = |st: &mut StringTable<'_>, out: &mut Pb| {
         if let Some(recv) = f.receiver {
             let rt = type_pb_declared(st, recv, &f.spellings.receiver, &tps);
-            st.put_type(out, 5, 8, &rt); // Function.receiver_type(_id) = 5 / 8
+            let (field, id) = if companion_receiver { (14, 15) } else { (5, 8) };
+            st.put_type(out, field, id, &rt);
         }
     };
     assert_eq!(
@@ -1028,9 +1032,11 @@ fn property_pb(
     m: &PropMeta,
     requirements: &mut VersionRequirementTable,
     annotations_in_metadata: bool,
+    legacy_companion_extension: bool,
     extensions: &mut dyn FnMut(&mut StringTable<'_>, &mut Pb),
 ) -> Pb {
     let mut p = Pb::new();
+    let companion_receiver = m.companion && m.receiver.is_some() && !legacy_companion_extension;
     assert_eq!(
         m.semantic_type_params.len(),
         m.type_params.len(),
@@ -1113,8 +1119,12 @@ fn property_pb(
     }
     if let Some(recv) = m.receiver {
         let rt = type_pb_declared(st, recv, &m.spellings.receiver, &tps);
-        // Property.receiver_type(_id) = 5 / 10 (extension properties only)
-        st.put_type(&mut p, 5, 10, &rt);
+        let (field, id) = if companion_receiver {
+            (18, 19)
+        } else {
+            (5, 10)
+        };
+        st.put_type(&mut p, field, id, &rt);
     }
     if let Some(parameter) = &setter_parameter {
         p.field_message(6, parameter); // Property.setter_value_parameter = 6
@@ -1156,7 +1166,7 @@ fn property_pb(
     };
     // A `const val` sets the CONST flag bit (kotlinc: public const `10758` = `8710 | 2048`).
     let const_bit = if m.is_const { 1 << 11 } else { 0 };
-    let companion_bit = if m.companion {
+    let companion_bit = if m.companion && !companion_receiver {
         property_flags::IS_STATIC
     } else {
         0
@@ -1318,10 +1328,11 @@ pub(crate) fn write_package_members(
     st: &mut StringTable<'_>,
     members: PackageMembers<'_>,
     tables: &mut MemberTables<'_>,
-    (param_assertions, annotations_in_metadata): (bool, bool),
+    (param_assertions, annotations_in_metadata, reference): (bool, bool, ReferenceProfile),
     extensions: &mut dyn FnMut(&mut StringTable<'_>, PackageMember, &mut Pb),
     finish: &mut dyn FnMut(&mut StringTable<'_>, PackageMember, &mut Pb),
 ) {
+    let legacy_companion_extension = reference.has(Quirk::CompanionExtensionMetadataUsesStaticFlag);
     let mut build_order: Vec<(usize, PackageMember)> = members
         .functions
         .iter()
@@ -1357,6 +1368,7 @@ pub(crate) fn write_package_members(
                     tables.contract_types,
                     param_assertions,
                     annotations_in_metadata,
+                    legacy_companion_extension,
                     &mut |st, record| extensions(st, member, record),
                 ),
             ),
@@ -1367,6 +1379,7 @@ pub(crate) fn write_package_members(
                     &members.properties[index],
                     tables.requirements,
                     annotations_in_metadata,
+                    legacy_companion_extension,
                     &mut |st, record| extensions(st, member, record),
                 ),
             ),
@@ -1404,7 +1417,7 @@ pub fn build_package(
         (module_name, locals),
         param_assertions,
         MetadataTypeLookups::default(),
-        true,
+        (true, ReferenceProfile::default()),
     )
 }
 
@@ -1418,7 +1431,7 @@ pub fn build_package_with_intersection_approximation(
     // kotlinc's `LanguageFeature.AnnotationsInMetadata` (since 2.4): `false` keeps every
     // `HAS_ANNOTATIONS` flag bit but writes no annotation records. Selected from the finalized
     // source-language feature set.
-    annotations_in_metadata: bool,
+    (annotations_in_metadata, reference): (bool, ReferenceProfile),
 ) -> (Vec<u8>, Vec<String>) {
     let mut st = StringTable::with_local_classifiers(
         &lookups.local_classifiers,
@@ -1442,7 +1455,7 @@ pub fn build_package_with_intersection_approximation(
             requirements: &mut requirements,
             contract_types: &mut contract_types,
         },
-        (param_assertions, annotations_in_metadata),
+        (param_assertions, annotations_in_metadata, reference),
         &mut |_, _, _| {},
         &mut |_, _, _| {},
     );
@@ -1577,6 +1590,7 @@ mod tests {
             &property(false),
             &mut requirements,
             true,
+            false,
             &mut |_, _| {},
         );
         assert!(
@@ -1591,6 +1605,7 @@ mod tests {
             &property(true),
             &mut requirements,
             true,
+            false,
             &mut |_, _| {},
         );
         assert!(

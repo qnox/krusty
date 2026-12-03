@@ -214,6 +214,14 @@ quirks! {
         kind: Output,
         platforms: [],
     }
+    /// Written companion extensions use the ordinary receiver fields plus the static flag.
+    /// From 2.5 their associated classifier uses dedicated receiver fields.
+    CompanionExtensionMetadataUsesStaticFlag {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [],
+    }
     /// `-Xreturn-value-checker` takes only `disable`, `check` and `full`; from 2.5 it also takes
     /// `default`, which leaves the mode to the language version.
     ReturnValueCheckerHasNoDefaultMode {

@@ -609,7 +609,9 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         | Quirk::FragmentSessionIgnoresNonKlibDependency
         | Quirk::FragmentSessionLacksJvmStandardLibrary
         | Quirk::ReturnValueCheckerHasNoDefaultMode
-        | Quirk::ConstantGotoNotThreadedToComparison => None,
+        | Quirk::ConstantGotoNotThreadedToComparison
+        | Quirk::FeaturePreReleaseBoundIsInclusive
+        | Quirk::CompanionExtensionMetadataUsesStaticFlag => None,
     }
 }
 
