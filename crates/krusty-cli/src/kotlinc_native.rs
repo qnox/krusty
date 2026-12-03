@@ -231,9 +231,9 @@ mod tests {
             ],
             NativeTarget::from_konan_name("linux_arm64").expect("a target"),
         );
-        expected.features = crate::cli::language_settings(Vec::<String>::new())
-            .settings
-            .features;
+        let settings = crate::cli::language_settings(Vec::<String>::new()).settings;
+        expected.features = settings.features;
+        expected.api_version = settings.api_version;
         expected.libraries = vec![PathBuf::from("a.klib"), PathBuf::from("b")];
         expected.output = Some(PathBuf::from("out/app"));
         expected.module_name = Some("app".to_string());
