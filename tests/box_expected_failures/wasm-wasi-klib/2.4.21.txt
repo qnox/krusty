@@ -304,7 +304,6 @@ fir/kt68806.kt
 fir/multipleDefaultsFalsePositiveDelegation.kt
 fullValueClasses/construction.kt
 fullValueClasses/inapplicableTypes.kt
-funInterface/equality/localFunctionReferences.kt
 funInterface/funInterfaceWithSuspendMethod.kt
 funInterface/kt77685-sam.kt
 funInterface/kt77685.kt

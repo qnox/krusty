@@ -807,12 +807,20 @@ jobs:
           # seven. Here it shares four cores with every test thread's compiles and other box()
           # calls, and on 2026-11-28 it ran past the 10s default.
           KRUSTY_BOX_TIMEOUT_MS: "60000"
+          # The suite's deadline on the slowest runner it lands on. The pool's 4-CPU runners finish
+          # it in 800-1500s, but those on the pool's overcommitted host run every job about twice as
+          # long (build-tool-bins 1053s against 490s) and stopped at the 1800s default with about
+          # 7800 of 12900 tests done, every time: ten runs on 2026-12-02. They need about 2500s,
+          # and their slow tail is 1.3 times their median.
+          KRUSTY_E2E_TIMEOUT_SECONDS: "3600"
           KRUSTY_CLASS_DUMP_DIR: ${{ github.workspace }}/target/cache/class-dumps
           KRUSTY_CLASS_DUMP_WRITE: ${{ steps.recorded-mode.outputs.write }}
           KRUSTY_CLASS_DUMP_COMPILE_MISSING: "1"
           KRUSTY_REQUIRE_KLIB: "1"
           KRUSTY_REQUIRE_KOTLIN_NATIVE: "1"
           KRUSTY_DEPS_CACHE: ${{ github.workspace }}/target/cache/krusty-deps
+          # Per-test durations: the slowest tests print after the run.
+          KRUSTY_TEST_REPORT_TIME: "1"
         run: |
           set -euo pipefail
           source scripts/test-gate-defaults.sh

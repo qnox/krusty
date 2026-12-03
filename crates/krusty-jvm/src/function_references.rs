@@ -203,6 +203,9 @@ struct AdapterSite {
     expression: usize,
     adapter_owner: Option<krusty::types::TypeName>,
     own_invoke: bool,
+    /// The reference is the whole of a Kotlin fun interface conversion, so no carrier class is
+    /// written: its identity is returned for the converting class to reflect.
+    fuse: bool,
 }
 
 /// Parameter contracts and receiver evaluation of a carrier's specialized `invoke`.
@@ -319,11 +322,12 @@ fn realize_adapter_reference(
     site: AdapterSite,
     carriers: &mut CarrierClasses,
     reference: krusty::ir::IrCallableReference,
-) -> Result<(), FunctionReferenceRealizationTarget> {
+) -> Result<Option<(krusty::types::TypeName, FuncRef)>, FunctionReferenceRealizationTarget> {
     let AdapterSite {
         expression,
         adapter_owner,
         own_invoke,
+        fuse,
     } = site;
     // Nodes that carry one source reference's name are copies of it (an inline splice copies the
     // node and its adapter, and a lambda keeps a template beside its implementation). They are one
@@ -357,7 +361,7 @@ fn realize_adapter_reference(
             reference.bound_receiver,
         );
         install_carrier(ir, expression, carrier, name);
-        return Ok(());
+        return Ok(None);
     }
     let function = ir
         .functions
@@ -388,7 +392,7 @@ fn realize_adapter_reference(
             FunctionReferenceRealizationTarget::Adapter(reference.adapter),
         )?,
     );
-    if adapter_owner.is_some() {
+    if adapter_owner.is_some() && !fuse {
         // The carrier is a separate JVM class. A class-owned common adapter therefore crosses a
         // classfile access boundary even though both artifacts represent one Kotlin lexical scope.
         // The adapter has no source declaration or metadata entry, so expose it only physically and
@@ -642,6 +646,13 @@ fn realize_adapter_reference(
             reflected_function,
             invoke_renamed: false,
         });
+        if fuse {
+            let func_ref = class
+                .func_ref
+                .take()
+                .expect("a reference's identity was just recorded");
+            return Ok(Some((internal, func_ref)));
+        }
         let class = ir.add_generated_class(class);
         if let Some(parameters) = own_invoke_parameters {
             realize_own_invoke(
@@ -680,7 +691,7 @@ fn realize_adapter_reference(
         reference.bound_receiver,
     );
     install_carrier(ir, expression, carrier, internal);
-    Ok(())
+    Ok(None)
 }
 
 /// What instantiating a reference's carrier class takes.
@@ -1160,7 +1171,13 @@ pub(super) fn realize(
     ir: &mut IrFile,
     callables: &krusty::backend::CheckedBackendCallables,
     facades: Facades<'_>,
-) -> Result<super::property_references::SplicedGetters, FunctionReferenceRealizationTarget> {
+) -> Result<
+    (
+        super::property_references::SplicedGetters,
+        FunInterfaceDelegates,
+    ),
+    FunctionReferenceRealizationTarget,
+> {
     // Join each dependency inline call with the exact selected declaration while its argument
     // vector is still semantic. This publishes consumption once; carrier planning below does not
     // scan expression parents or infer inline-parameter roles from syntax.
@@ -1280,6 +1297,8 @@ pub(super) fn realize(
         }
     }
     let mut spliced_getters = super::property_references::SplicedGetters::default();
+    let fused = fusable_conversions(ir);
+    let mut fused_delegates = FunInterfaceDelegates::default();
     let mut carriers = krusty::fx_hash::HashMap::default();
     for raw in 0..expression_count {
         let IrExpr::CallableReference(reference) = ir.exprs[raw].clone() else {
@@ -1331,6 +1350,38 @@ pub(super) fn realize(
             continue;
         }
         let adapter_owner = adapter_owners.get(&reference.adapter).copied();
+        if let Some(&conversion) = fused.get(&raw).filter(|_| sole) {
+            let template = ir.reference_as_lambda_implementation(raw as ExprId);
+            let (internal, func_ref) = realize_adapter_reference(
+                ir,
+                callables,
+                facades,
+                AdapterSite {
+                    expression: raw,
+                    adapter_owner,
+                    own_invoke: false,
+                    fuse: true,
+                },
+                &mut carriers,
+                *reference,
+            )?
+            .expect("a fused reference returns its identity");
+            if let Some((implementation, _, arity)) = template {
+                fuse_conversion(ir, conversion, raw, implementation, arity);
+                // The class the source naming walk gave the reference is the conversion's.
+                ir.callable_reference_names
+                    .insert(conversion as u32, internal);
+                if let Some(enclosure) =
+                    ir.callable_reference_enclosures.get(&(raw as u32)).copied()
+                {
+                    ir.callable_reference_enclosures
+                        .insert(conversion as u32, enclosure);
+                }
+                fused_delegates.insert(implementation, func_ref);
+                continue;
+            }
+            unreachable!("a fusable reference has an inline template");
+        }
         let own_invoke = sole && own_invoke_realizable(ir, &reference);
         realize_adapter_reference(
             ir,
@@ -1340,12 +1391,94 @@ pub(super) fn realize(
                 expression: raw,
                 adapter_owner,
                 own_invoke,
+                fuse: false,
             },
             &mut carriers,
             *reference,
         )?;
     }
-    Ok(spliced_getters)
+    Ok((spliced_getters, fused_delegates))
+}
+
+/// The runtime reference each fused fun interface conversion's class reflects as its
+/// `FunctionAdapter` delegate, by the implementation that class realizes.
+pub(super) type FunInterfaceDelegates = krusty::fx_hash::HashMap<krusty::ir::FunId, FuncRef>;
+
+/// The callable references that are the whole of a Kotlin fun interface conversion, each with the
+/// conversion's lambda: kotlinc writes one class for both, which implements the interface and
+/// `FunctionAdapter` and calls the target itself. Only a reference that captures nothing and binds
+/// no receiver qualifies, and a property or constructor reference is a different carrier.
+fn fusable_conversions(ir: &IrFile) -> krusty::fx_hash::HashMap<usize, usize> {
+    let mut fused = krusty::fx_hash::HashMap::default();
+    for (conversion, expression) in ir.exprs.iter().enumerate() {
+        let IrExpr::Lambda {
+            captures,
+            sam: Some(target),
+            ..
+        } = expression
+        else {
+            continue;
+        };
+        let [reference] = captures.as_slice() else {
+            continue;
+        };
+        let IrExpr::CallableReference(candidate) = ir.expr(*reference) else {
+            continue;
+        };
+        let function_target = matches!(
+            candidate.target,
+            krusty::ir::IrCallableReferenceTarget::Module(_)
+                | krusty::ir::IrCallableReferenceTarget::External { .. }
+        );
+        if target.function_adapter
+            && !target
+                .contravariant_parameters
+                .iter()
+                .any(|parameter| *parameter)
+            && !target.suspend
+            && !target.source_suspend
+            && !target.nullable
+            && function_target
+            && candidate.captures.is_empty()
+            && candidate.bound_receiver.is_none()
+            && candidate.bound_contexts == 0
+            && !candidate.declaration_suspend
+            && ir.callable_reference_inline_template(*reference).is_some()
+        {
+            fused.insert(*reference as usize, conversion);
+        }
+    }
+    fused
+}
+
+/// Make the conversion at `conversion` the class of the reference it converts: the reference's
+/// adapter is the interface method, and nothing is captured.
+fn fuse_conversion(
+    ir: &mut IrFile,
+    conversion: usize,
+    reference: usize,
+    implementation: krusty::ir::FunId,
+    arity: usize,
+) {
+    let IrExpr::Lambda { sam, .. } = ir.exprs[conversion].clone() else {
+        unreachable!("a fusable conversion is a lambda");
+    };
+    let mut target = sam.expect("a fusable conversion has its SAM target");
+    target.wraps_function_value = false;
+    let arity = u8::try_from(arity).expect("a fused reference has few parameters");
+    ir.lambda_sam_signature.insert(
+        implementation,
+        (target.declared_parameters.clone(), target.declared_result),
+    );
+    ir.exprs[conversion] = IrExpr::Lambda {
+        impl_fn: implementation,
+        arity,
+        captures: Vec::new(),
+        sam: Some(target),
+        inline_body: None,
+    };
+    // The reference is now part of the class, not a value of its own.
+    ir.exprs[reference] = IrExpr::UnitInstance;
 }
 
 #[cfg(test)]

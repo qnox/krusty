@@ -876,6 +876,11 @@ fn compose_default_arguments_are_byte_identical_to_kotlinc() {
 }
 
 #[test]
+fn compose_computed_defaults_are_byte_identical_to_kotlinc() {
+    assert_compose_fixture_matches_kotlinc("computedDefaults");
+}
+
+#[test]
 fn compose_lambda_parameters_are_byte_identical_to_kotlinc() {
     assert_compose_fixture_matches_kotlinc("lambdaParameters");
 }
