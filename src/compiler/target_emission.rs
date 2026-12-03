@@ -145,6 +145,7 @@ pub(super) fn emit_program<B: Backend>(
         .map(|(_, state, file)| dependency_body_emission::DependencyUse {
             file,
             facts: &state.facts,
+            is_source: true,
         })
         .collect::<Vec<_>>();
     dependency_body_emission::emit_dependencies(

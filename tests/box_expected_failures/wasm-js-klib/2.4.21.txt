@@ -32,7 +32,6 @@ annotations/instances/repeatableInstantiation.kt
 annotations/instances/typeAliasesAndGenericsInterop.kt
 annotations/instances/unsignedAndBooleanArrays.kt
 annotations/instances/withDefaults.kt
-arrays/forInUnsignedArray/forInUnsignedArrayReversed.kt
 arrays/kt47483.kt
 associatedObjects/associatedObjectNested.kt
 associatedObjects/findAssociatedObject.kt
@@ -54,7 +53,6 @@ binaryOp/kt44402.kt
 boxing/kt53100_casts.kt
 boxingOptimization/checkcastAndInstanceOf2.kt
 boxingOptimization/kt5844.kt
-boxingOptimization/unsignedArrayForEach.kt
 bridges/delegationComplexWithList.kt
 bridges/genericProperty.kt
 bridges/internalMethodOverrideInFriendModule.kt
@@ -325,7 +323,6 @@ inference/pcla/memberScope.kt
 inference/pcla/oneParameter/oneTypeVariable/oneTypeInfoOrigin/targetTypes/Int.kt
 inference/pcla/substituteStubTypeIntoCR.kt
 inference/pcla/substitutelambdaExtensionReceiverType.kt
-initializers/static_arrays.kt
 inline/crossModuleTypeOf.kt
 inline/crossinlineLambdaAllocation.kt
 inline/inline16.kt
@@ -482,7 +479,6 @@ regressions/kt2017.kt
 regressions/kt2060.kt
 regressions/kt5056.kt
 regressions/kt6434.kt
-regressions/multimodule/multimoduleDirectCollectionIterator.kt
 reified/callableReferenceInlinedFun.kt
 reified/callableReferenceInlinedFunFromOtherModule.kt
 reified/catchParameter/nestedReifiedCatch.kt

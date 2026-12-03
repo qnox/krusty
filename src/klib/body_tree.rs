@@ -1922,6 +1922,7 @@ pub(super) fn supported_type(ty: Ty, parameters: &[IrTypeParameter]) -> bool {
         | TyKind::DefinitelyNotNull(_)
         | TyKind::PlatformNullable(_)
         | TyKind::MutabilityFlexible(_)
+        | TyKind::Captured(..)
         | TyKind::Intersection(_) => false,
     }
 }
