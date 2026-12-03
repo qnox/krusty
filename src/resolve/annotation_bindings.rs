@@ -9,6 +9,8 @@ pub(super) struct BoundAnnotation {
     classifier_segment: Option<u32>,
 }
 
+mod only_input_types;
+
 pub(super) type BoundAnnotations = HashMap<(u32, u32, u32), BoundAnnotation>;
 
 impl ClassNames {
