@@ -508,6 +508,20 @@ impl<'a> BodyLowering<'a, '_, '_> {
                     self.runtime_call(symbol, &params, ret, &arguments)
                 })());
             }
+            Some(krusty::backend::BackendCompilerIntrinsic::AtomicField(operation)) => {
+                // The property reference names the storage the instruction touches; it is the
+                // extension receiver, ahead of the operation's operands.
+                let (reference, operands) = match (receiver, args, extension_receiver_parameter) {
+                    (Some(reference), operands, None) => (reference, operands),
+                    (None, [reference, operands @ ..], Some(0)) => (*reference, operands),
+                    _ => {
+                        return Some(Err(
+                            "an atomic property access without its property reference".into(),
+                        ))
+                    }
+                };
+                return Some(self.atomic_property_access(operation, reference, operands));
+            }
             Some(krusty::backend::BackendCompilerIntrinsic::ArrayCopy { array }) => {
                 let (None, [source, from, destination, to, count]) = (receiver, args) else {
                     return Some(Err("an array copy with malformed operands".into()));

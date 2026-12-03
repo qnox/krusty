@@ -192,6 +192,12 @@ pub enum CompilerIntrinsic {
     /// Reinterpret one scalar's bits as the equal-width floating or integral scalar selected by
     /// the authenticated declaration. Checked FIR/IR records both semantic endpoint types.
     ReinterpretBits,
+    /// Native's `kotlin.concurrent` atomic access through a `KMutableProperty0` receiver, which the
+    /// stdlib declares `external` and marks `@TypedIntrinsic`. The provider authenticates the
+    /// declaration's package, annotation and complete shape. The reference is not a value the
+    /// target builds: it names the storage the instruction touches, and only the target emitter
+    /// realizes the access.
+    AtomicField(super::AtomicOperation),
     /// One scalar instruction the target stdlib declares as the callable's implementation. The
     /// authenticated declaration fixes its operand and result types. Checked FIR and common IR
     /// keep its call an ordinary call; only the target emitter replaces it with the instruction.

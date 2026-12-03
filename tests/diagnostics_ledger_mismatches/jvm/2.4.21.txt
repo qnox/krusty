@@ -920,7 +920,6 @@ compiler/testData/diagnostics/tests/companionBlocks/noExtensionsInCompanionBlock
 compiler/testData/diagnostics/tests/companionBlocks/operators.kt
 compiler/testData/diagnostics/tests/companionBlocks/resolutionToCompanionBlockMember.kt
 compiler/testData/diagnostics/tests/companionBlocks/scopeInsideCompanionBlock.kt
-compiler/testData/diagnostics/tests/companionExtensions/allowBackingFields.kt
 compiler/testData/diagnostics/tests/companionExtensions/annotationsOnCompanionExtensionReceiver.kt
 compiler/testData/diagnostics/tests/companionExtensions/bareTypesInCompanionExtensions.kt
 compiler/testData/diagnostics/tests/companionExtensions/callableReferences.kt

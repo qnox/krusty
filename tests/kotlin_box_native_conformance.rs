@@ -1457,6 +1457,65 @@ fn the_kotlinc_native_program_answers_for_an_owned_regression() {
     super::box_klib_bytes::assert_reference_program_answers(TestTarget::Native);
 }
 
+// PLATFORM-SPECIFIC: `kotlin.concurrent` field atomics on a property reference are Native-only.
+#[test]
+fn native_atomic_field_intrinsics_reach_companion_block_and_extension_storage() {
+    // The JVM oracle cannot compile `kotlin.concurrent` field atomics; the pinned corpus cases
+    // `volatile/intrinsicsOnCompanion{Blocks,Extensions}` are the kotlinc record for this program.
+    let source = r#"// LANGUAGE: +CompanionExtensions +CompanionBlocks
+// TARGET_BACKEND: NATIVE
+// DISABLE_IR_VISIBILITY_CHECKS: ANY
+
+@file:Suppress("INVISIBLE_MEMBER", "INVISIBLE_REFERENCE")
+
+import kotlin.concurrent.*
+
+class Block {
+    companion {
+        @Volatile var counter: Int = 1
+        @Volatile var small: Byte = 1
+        @Volatile var name: String = "a"
+    }
+}
+
+class Extended
+
+companion @Volatile var Extended.counter: Long = 1L
+
+@Volatile var topLevel: Int = 10
+
+fun box(): String {
+    if (Block::counter.compareAndSetField(1, 2) != true) return "FAIL block set"
+    if (Block::counter.compareAndSetField(1, 3) != false) return "FAIL block set again"
+    if (Block::counter.getAndAddField(5) != 2) return "FAIL block add"
+    if (Block.counter != 7) return "FAIL block value"
+    if (Block::small.getAndAddField(2.toByte()) != 1.toByte()) return "FAIL byte add"
+    if (Block.small != 3.toByte()) return "FAIL byte value"
+    if (Block::name.getAndSetField("b") != "a") return "FAIL string swap"
+    if (Block.name != "b") return "FAIL string value"
+    if (::topLevel.compareAndSetField(10, 11) != true) return "FAIL top-level set"
+    if (::topLevel.getAndAddField(2) != 11) return "FAIL top-level add"
+    if (topLevel != 13) return "FAIL top-level value"
+    if (Extended::counter.getAndAddField(4L) != 1L) return "FAIL extension add"
+    if (Extended.counter != 5L) return "FAIL extension value"
+    return "OK"
+}
+"#;
+    let lane = NativeLane {
+        target: Some(host().expect("Native KLIB/runtime is required for this test")),
+    };
+    let outcome = lane.compile_and_run(
+        &std::env::temp_dir(),
+        "nativeAtomicCompanionProperties",
+        &[(
+            "nativeAtomicCompanionProperties.kt".to_string(),
+            source.to_string(),
+        )],
+        source,
+    );
+    assert_eq!(outcome, Outcome::Pass);
+}
+
 #[test]
 fn native_links_a_library_function_that_reads_an_object_from_its_klib() {
     expect_native_klib_route(
