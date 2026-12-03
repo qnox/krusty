@@ -120,11 +120,6 @@ pub struct FileLanguagePolicy {
     /// `+ReturnValueCheckerIsStable`: the ignorability annotations are accepted whatever the
     /// checker mode, as the checker is no longer experimental.
     pub return_value_checker_is_stable: bool,
-    /// The release declares `CompanionBlocks` apart from `CompanionExtensions`: a `companion { … }`
-    /// block member of an interface is a static of that interface, so an initialized `private`
-    /// block property is an ordinary private static. A release that only has the combined
-    /// `CompanionBlocksAndExtensions` treats it as an abstract interface member instead.
-    pub interface_companion_block_members_are_static: bool,
     /// `+StrictEquals` on a release with strict equality for structural classes: the generated
     /// `equals` of a data or value class is bound to its own class, so an equality that holds
     /// proves the other operand has that class.

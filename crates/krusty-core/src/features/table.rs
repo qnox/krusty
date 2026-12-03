@@ -513,7 +513,7 @@ mod tests {
 
     #[test]
     fn an_older_feature_a_release_split_names_every_part() {
-        let table = FeatureTable::for_version(KotlinVersion::V2_5_0_RC2).unwrap();
+        let table = FeatureTable::for_version(KotlinVersion::V2_5_0).unwrap();
         assert_eq!(
             table.language_arguments("+CompanionBlocksAndExtensions"),
             [
