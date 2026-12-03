@@ -166,8 +166,10 @@ pub(super) const RUNTIME_INTEGRAL_RANGES: [(Ty, &str); 5] = [
 ];
 
 /// The descriptor and element representation of each floating-point range the runtime builds.
-pub(super) const RUNTIME_FLOATING_RANGES: [(Ty, &str); 2] =
-    [(Ty::Double, "kt_type_double_range"), (Ty::Float, "kt_type_float_range")];
+pub(super) const RUNTIME_FLOATING_RANGES: [(Ty, &str); 2] = [
+    (Ty::Double, "kt_type_double_range"),
+    (Ty::Float, "kt_type_float_range"),
+];
 
 pub(super) const RUNTIME_COMPARABLE_RANGE: &str = "kt_type_comparable_range";
 
