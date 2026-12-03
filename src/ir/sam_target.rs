@@ -34,6 +34,10 @@ pub struct IrSamTarget {
     pub result: Ty,
     pub declared_parameters: Vec<Ty>,
     pub declared_result: Ty,
+    /// The method as a member of the interface itself: supertype arguments applied, the interface's
+    /// own type parameters open. A class a target writes implements the method with this shape.
+    pub interface_parameters: Vec<Ty>,
+    pub interface_result: Ty,
     pub context_count: u32,
     pub has_receiver: bool,
     pub suspend: bool,

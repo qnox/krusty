@@ -40,6 +40,12 @@ pub struct SamSignature {
     /// Declaration shape used by backend realization. Class parameters remain open here.
     pub(crate) declared_params: Vec<Ty>,
     pub(crate) declared_ret: Ty,
+    /// The method as a member of the interface itself: every supertype argument applied, the
+    /// interface's own type parameters open. It is the shape a class implementing the interface
+    /// writes its method with, whatever instantiation a call site names. `Child` over
+    /// `Parent<Int>` implements `apply(Int): Int` even though `Parent` declares `apply(T): T`.
+    pub(crate) interface_params: Vec<Ty>,
+    pub(crate) interface_ret: Ty,
     pub(crate) context_count: usize,
     pub(crate) has_receiver: bool,
     pub(crate) suspend: bool,
@@ -138,6 +144,35 @@ pub(crate) fn semantic_sam_signature(
     source: &dyn SymbolSource,
     target: Ty,
 ) -> Option<SamSignature> {
+    let mut signature = specialized_sam_signature(source, target)?;
+    let classifier = source.classifier(signature.internal)?;
+    if !classifier.type_params().is_empty() {
+        let open = Ty::obj_args_name(
+            signature.internal,
+            &classifier
+                .type_params()
+                .iter()
+                .enumerate()
+                .map(|(ordinal, name)| {
+                    let bound = classifier
+                        .type_param_bounds()
+                        .get(ordinal)
+                        .and_then(|bounds| bounds.first().copied())
+                        .unwrap_or_else(|| Ty::nullable(Ty::obj("kotlin/Any")));
+                    Ty::ty_param(name, bound)
+                })
+                .collect::<Vec<_>>(),
+        );
+        let interface = specialized_sam_signature(source, open)?;
+        signature.interface_params = interface.params;
+        signature.interface_ret = interface.ret;
+    }
+    Some(signature)
+}
+
+/// The signature of `target`'s abstract method with the type arguments `target` applies; its
+/// interface view is that same specialization.
+fn specialized_sam_signature(source: &dyn SymbolSource, target: Ty) -> Option<SamSignature> {
     let target = target.non_null();
     let internal = target.obj_internal()?;
     let target_classifier = source.classifier(internal)?;
@@ -210,6 +245,7 @@ pub(crate) fn semantic_sam_signature(
         // is reconstructed.
         if let Some(TyKind::Fun(callable)) = classifier
             .callable_signature
+            .filter(|_| function_type)
             .map(Ty::non_null)
             .map(Ty::kind)
         {
@@ -354,6 +390,7 @@ pub(crate) fn semantic_sam_signature(
     // method that already declares a receiver keeps its own shape.
     let has_receiver =
         sam.is_member_extension() || (convention && params.len() > sam.context_count);
+    let interface_params = params.clone();
     Some(SamSignature {
         internal,
         method: sam.name.clone(),
@@ -363,6 +400,8 @@ pub(crate) fn semantic_sam_signature(
         ret,
         declared_params: sam.params.clone(),
         declared_ret: sam.ret,
+        interface_params,
+        interface_ret: ret,
         context_count: sam.context_count,
         has_receiver,
         suspend: sam.suspend(),

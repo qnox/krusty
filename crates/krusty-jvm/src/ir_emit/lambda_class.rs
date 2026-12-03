@@ -533,7 +533,9 @@ fn erased_sam_slots(ir: &IrFile, impl_fn: u32, target: &krusty::ir::IrSamTarget)
         ));
     let mut parameters = krusty::jvm::method_descriptors::jvm_tys(parameters);
     let result = if target.suspend {
-        parameters.push(Ty::obj("kotlin/coroutines/Continuation"));
+        parameters.push(crate::sam_slots::continuation_slot(Some(
+            target.method_target,
+        )));
         Ty::obj("java/lang/Object")
     } else if crate::override_results::boxes_sam_result(target) {
         krusty::jvm::method_descriptors::jvm_declared_ty(&Ty::nullable(result))
@@ -723,17 +725,9 @@ pub(super) struct SamBootstrapDescriptors {
 /// ([`emit_sam_bridges`]) and `altMetafactory` as the call site's bridge list
 /// ([`sam_bridge_descriptors`]).
 fn sam_family_slots(target: &krusty::ir::IrSamTarget) -> Vec<(Vec<Ty>, Ty)> {
-    let mut slots: Vec<(Vec<Ty>, Ty)> = Vec::new();
-    for frame in crate::override_results::sam_family_frames(target) {
-        let erased = (
-            krusty::jvm::method_descriptors::jvm_tys(&frame.parameters),
-            krusty::jvm::method_descriptors::jvm_declared_ty(&frame.result),
-        );
-        if !slots.contains(&erased) {
-            slots.push(erased);
-        }
-    }
-    slots
+    crate::sam_slots::family_slots(target, krusty::jvm::method_descriptors::jvm_tys, |result| {
+        krusty::jvm::method_descriptors::jvm_declared_ty(&result)
+    })
 }
 
 /// The erased descriptors, other than the interface method's own (`erased`), under which the
