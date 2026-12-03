@@ -394,7 +394,18 @@ fn assert_kotlinc_dump(program: &str, name: &str) {
 
 /// kotlinc-native's own unpacked KLIB of the library `files`, under `work`.
 fn kotlinc_library(work: &Path, files: &[(String, String)]) -> PathBuf {
-    common::kotlinc_native_library(files, "lib", &work.join("kotlinc-lib"))
+    let sources = work.join("kotlinc-sources");
+    std::fs::create_dir_all(&sources).expect("create the library source directory");
+    let paths = files
+        .iter()
+        .map(|(stem, source)| {
+            let path = sources.join(format!("{stem}.kt"));
+            std::fs::write(&path, source).expect("write a library source");
+            path
+        })
+        .collect::<Vec<_>>();
+    let paths = paths.iter().map(PathBuf::as_path).collect::<Vec<_>>();
+    common::kotlinc_native_library(&paths, &["-module-name", "lib"], &work.join("kotlinc-lib"))
 }
 
 #[test]
