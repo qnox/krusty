@@ -545,9 +545,7 @@ fn function_pb(
     f: &FnMeta,
     requirements: &mut VersionRequirementTable,
     contract_types: &mut ContractTypeTable,
-    param_assertions: bool,
-    annotations_in_metadata: bool,
-    legacy_companion_extension: bool,
+    (param_assertions, annotations_in_metadata, legacy_companion_extension): (bool, bool, bool),
     extensions: &mut dyn FnMut(&mut StringTable<'_>, &mut Pb),
 ) -> Pb {
     let mut p = Pb::new();
@@ -1366,9 +1364,11 @@ pub(crate) fn write_package_members(
                     &members.functions[index],
                     tables.requirements,
                     tables.contract_types,
-                    param_assertions,
-                    annotations_in_metadata,
-                    legacy_companion_extension,
+                    (
+                        param_assertions,
+                        annotations_in_metadata,
+                        legacy_companion_extension,
+                    ),
                     &mut |st, record| extensions(st, member, record),
                 ),
             ),
