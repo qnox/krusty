@@ -5,7 +5,10 @@
 //! when every branch does. A KLIB body may also come from a compiler plugin that ran after the
 //! checker, such as atomicfu, which ends a valued body with a call of an inline function it
 //! generated, typed `Unit`, whose body loops forever. kotlinc inlines that call before it emits
-//! the body, and the expansion never ends; such a call terminates its body here too.
+//! the body, and the expansion never ends; such a call terminates its body here too. A producer
+//! that inlines before it serializes leaves that expansion in the body instead: the container of
+//! the call's arguments, and the returnable block of the inlined body, terminate when their
+//! statements do and no `return` leaves the returnable block.
 
 use crate::fx_hash::HashSet;
 use crate::metadata::klib_ir::tree::{
@@ -48,8 +51,9 @@ impl Termination<'_> {
 
     /// Whether the statement or value `expression` leaves the function on every path: it
     /// diverges, is a loop that never ends, is a call of an inline function whose expansion
-    /// never completes, is a block whose statements terminate, or is an `if` with an `else` all
-    /// of whose branches terminate.
+    /// never completes, is a block, an inlined call's argument container or inlined body, or a
+    /// returnable block no `return` leaves, whose statements terminate, or is an `if` with an
+    /// `else` all of whose branches terminate.
     fn terminates(&self, expression: KlibIrExprId) -> bool {
         if diverges(self.arena, expression) || self.loops_forever(expression) {
             return true;
@@ -63,7 +67,21 @@ impl Termination<'_> {
             KlibIrExprKind::Block {
                 statements,
                 origin: None,
-            } => self.statements_terminate(statements),
+            }
+            | KlibIrExprKind::InlinedFunctionBlock { statements, .. } => {
+                self.statements_terminate(statements)
+            }
+            KlibIrExprKind::Block {
+                statements,
+                origin: Some(origin),
+            } if origin == "INLINE_ARGS_CONTAINER" => self.statements_terminate(statements),
+            // A `return` naming the block ends the block, not the function.
+            KlibIrExprKind::ReturnableBlock {
+                symbol, statements, ..
+            } => {
+                self.statements_terminate(statements)
+                    && self.returns_before_termination(statements, symbol) == 0
+            }
             KlibIrExprKind::When {
                 branches,
                 origin: Some(origin),
@@ -77,6 +95,43 @@ impl Termination<'_> {
             } => self.calls.inline_never_completes(&access.symbol),
             _ => false,
         }
+    }
+
+    /// How many `return`s naming `target` the statements can reach before the first one that
+    /// leaves the function. kotlinc ends an inlined body with a `return` to its block, which is
+    /// unreachable after a loop that never ends.
+    fn returns_before_termination(
+        &self,
+        statements: &[KlibIrStatement],
+        target: &KlibIrSymbol,
+    ) -> usize {
+        let mut count = 0;
+        for statement in statements {
+            let KlibIrStatement::Expression(expression) = statement else {
+                count += self
+                    .arena
+                    .returns_to(std::slice::from_ref(statement), target);
+                continue;
+            };
+            if !self.terminates(*expression) {
+                count += self
+                    .arena
+                    .returns_to(std::slice::from_ref(statement), target);
+                continue;
+            }
+            count += match &self.arena.expr(*expression).kind {
+                KlibIrExprKind::Block { statements, .. }
+                | KlibIrExprKind::InlinedFunctionBlock { statements, .. }
+                | KlibIrExprKind::ReturnableBlock { statements, .. } => {
+                    self.returns_before_termination(statements, target)
+                }
+                _ => self
+                    .arena
+                    .returns_to(std::slice::from_ref(statement), target),
+            };
+            return count;
+        }
+        count
     }
 
     /// Whether `expression` is a loop whose condition is the constant `true` and whose body
@@ -94,8 +149,8 @@ impl Termination<'_> {
     }
 }
 
-/// Whether the serialized body of `function` never reaches its end: each expansion of it, as
-/// kotlinc inlines it, leaves its caller or never ends.
+/// Whether the serialized body of `function` never completes: each expansion of it, as kotlinc
+/// inlines it, leaves its caller or never ends, rather than reaching its end or returning.
 pub(in super::super) fn never_completes(
     arena: &KlibIrArena,
     function: &KlibIrFunction,
@@ -104,12 +159,15 @@ pub(in super::super) fn never_completes(
     let Some(KlibIrBody::Block(statements)) = &function.body else {
         return false;
     };
-    Termination {
+    let termination = Termination {
         arena,
         breakable_loops: &arena.broken_loops(function),
         calls,
-    }
-    .statements_terminate(statements)
+    };
+    // A `return` naming the function ends its expansion and continues the caller: only one the
+    // body never reaches before it leaves its caller or loops forever keeps that true.
+    termination.statements_terminate(statements)
+        && termination.returns_before_termination(statements, &function.base.symbol) == 0
 }
 
 /// The checker's syntactic divergence of a source expression: a jump or `throw`, a block ending
