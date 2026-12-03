@@ -1297,6 +1297,48 @@ fn hoist_expr(
         // arguments, in that order, before the access: hoist their suspensions like a call's
         // operands (`call().value` reads a bound temporary).
         IrExpr::Checked(operation) => {
+            if let crate::ir::IrCheckedOperation::ExternalPropertyRead {
+                target,
+                dispatch,
+                receiver,
+                arguments,
+                parameters,
+                result,
+                substitutions,
+                source_receiver,
+            } = &*operation
+            {
+                let (target, dispatch, receiver, result, source_receiver) =
+                    (*target, *dispatch, *receiver, *result, *source_receiver);
+                let (parameters, substitutions) = (parameters.clone(), substitutions.clone());
+                let arguments = arguments.clone();
+                let mut operands = vec![receiver];
+                operands.extend(arguments.iter().map(|&argument| Some(argument)));
+                let Some(mut hoisted) = hoist_operands_in_order(
+                    ir,
+                    &operands,
+                    suspend_set,
+                    typing,
+                    value_types,
+                    prelude,
+                ) else {
+                    return e;
+                };
+                let arguments = hoisted.split_off(1).into_iter().flatten().collect();
+                ir.exprs[e as usize] = IrExpr::Checked(Box::new(
+                    crate::ir::IrCheckedOperation::ExternalPropertyRead {
+                        target,
+                        dispatch,
+                        receiver: hoisted[0],
+                        arguments,
+                        parameters,
+                        result,
+                        substitutions,
+                        source_receiver,
+                    },
+                ));
+                return e;
+            }
             let crate::ir::IrCheckedOperation::PropertyRead {
                 target,
                 dispatch_receiver,

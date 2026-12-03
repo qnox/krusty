@@ -524,6 +524,12 @@ fn native_library_suspend_coroutine_runs() {
 }
 
 #[test]
+fn native_suspension_as_library_property_receiver_runs() {
+    let source = include_str!("box_regressions/SuspensionAsLibraryPropertyReceiver.kt");
+    expect_native_klib_box(source, "nativeSuspensionAsLibraryPropertyReceiver");
+}
+
+#[test]
 fn native_dependency_interface_context_properties_pass_their_context_values() {
     let source = include_str!("box_regressions/multimodule/dependencyInterfaceContextProperty.kt");
     let stem = "dependencyInterfaceContextProperty";
