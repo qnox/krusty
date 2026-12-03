@@ -612,6 +612,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         | Quirk::CompanionFieldLeadsFieldTable
         | Quirk::NotNullOperatorDropsIntersectionApproximation
         | Quirk::JvmTargetsEndAt26
+        | Quirk::InlineObjectDeclaredFieldsLeadConstructor
         | Quirk::BoundFunctionReferenceNumbersReceiver
         | Quirk::TailrecDotlessCallReportedAtOperator
         | Quirk::TailrecUnitObjectReturnFollowsCall
