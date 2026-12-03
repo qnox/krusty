@@ -491,6 +491,7 @@ mod checked_source_results;
 mod cyclic_upper_bounds;
 mod resolved_bound_view;
 mod type_argument_arity;
+mod typealias_exposure;
 mod uninferred_call_results;
 mod upper_bound_violations;
 mod value_class_declaration;

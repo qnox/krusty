@@ -90,7 +90,7 @@ impl Parser<'_> {
                         init_order.push(ClassInit::PropInit(body_props.len()));
                         body_props.push(property);
                     }
-                    _ => type_aliases.push(self.parse_type_alias_syntax()),
+                    _ => type_aliases.push(self.parse_type_alias_syntax(visibility_of(&modifiers))),
                 }
                 continue;
             }

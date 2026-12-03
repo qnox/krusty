@@ -98,6 +98,12 @@ pub(crate) fn check_finalized_top_level_type_alias_bounds(
         );
         checker.push_file_policies(index.file_lexical_policies(source));
         for (syntax, header) in declarations {
+            checker.check_type_alias_exposure(
+                header.declaration_name.as_ref(),
+                syntax.visibility,
+                syntax.name_span,
+                header.expansion.get(),
+            );
             checker.check_type_alias_declaration_bounds(
                 &syntax.target,
                 header.expansion.get(),
@@ -657,6 +663,12 @@ impl<'a> Checker<'a> {
             })
             .collect::<Vec<_>>();
         for (syntax, header) in aliases {
+            self.check_type_alias_exposure(
+                header.declaration_name.as_ref(),
+                syntax.visibility,
+                syntax.name_span,
+                header.expansion.get(),
+            );
             self.check_type_alias_declaration_bounds(
                 &syntax.target,
                 header.expansion.get(),

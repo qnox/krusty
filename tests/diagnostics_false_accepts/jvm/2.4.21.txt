@@ -501,7 +501,6 @@ compiler/testData/diagnostics/tests/inline/anonymousObjects.kt
 compiler/testData/diagnostics/tests/inline/constructor.kt
 compiler/testData/diagnostics/tests/inline/defaultLambdaInlineSuspend.kt
 compiler/testData/diagnostics/tests/inline/exposingInternalTypesInProtected.kt
-compiler/testData/diagnostics/tests/inline/exposingObjects.kt
 compiler/testData/diagnostics/tests/inline/exposingPackagePrivateTypeInInternal.kt
 compiler/testData/diagnostics/tests/inline/exposingPrivateCallableReferenceInInternal.kt
 compiler/testData/diagnostics/tests/inline/exposingPrivateCallableReferenceInPublic.kt
