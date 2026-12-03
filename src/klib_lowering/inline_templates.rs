@@ -996,20 +996,16 @@ impl CallLinker for TemplateCalls<'_> {
             // A primitive operator can have an inline stdlib body, for example when it adapts
             // its source operands to the machine instruction. Keep the authenticated member
             // call so the backend emits the primitive using its declared operand contract.
-            if !realization
-                .callable
-                .compiler_intrinsic
-                .is_some_and(|intrinsic| {
-                    crate::ir::IrBinOp::of_primitive_operator(intrinsic).is_some()
-                })
-            {
+            let selected = realization
+                .klib_body_callable()
+                .ok_or_else(|| callee_declined(KlibBodyDeclineReason::Unjoined))?;
+            if !selected.compiler_intrinsic().is_some_and(|intrinsic| {
+                crate::ir::IrBinOp::of_primitive_operator(intrinsic).is_some()
+            }) {
                 return Err(KlibBodyDeclineReason::UnsupportedOperation(
                     "a call of an inline dependency function from an inline template",
                 ));
             }
-            let selected = realization
-                .klib_body_callable()
-                .ok_or_else(|| callee_declined(KlibBodyDeclineReason::Unjoined))?;
             selected_function_header(
                 selected,
                 HeaderPurpose::External,
