@@ -303,7 +303,7 @@ fn emit_property_reference_constructor(
     }
     let mut receiver: Vec<(&str, &str)> = Vec::new();
     if contextual {
-        receiver.push(("boundContextArguments", "[Ljava/lang/Object;"));
+        receiver.push(("contextArguments", "[Ljava/lang/Object;"));
     }
     if bound {
         receiver.push(("receiver", "Ljava/lang/Object;"));
