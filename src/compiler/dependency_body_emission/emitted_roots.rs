@@ -261,6 +261,43 @@ pub(super) fn declarations(
             && platform
                 .external_callable_by_dependency(&identity)
                 .is_none();
+        // A synthetic accessor the library generated for an inline function is a member of its
+        // class that the metadata does not publish. It is emitted with the class its owner
+        // names, whose private members its body reaches.
+        if bodies.is_synthetic_accessor(&identity)
+            && platform
+                .external_callable_by_dependency(&identity)
+                .is_none()
+            && !externals.contains_key(&identity)
+        {
+            let owner = synthetic_accessor_owner(platform, bodies, &identity);
+            // The class is materialized with the accessor, which reads its private members.
+            if let Some(class) = &owner {
+                if !state
+                    .private_member_classes
+                    .iter()
+                    .any(|known| known.classifier == class.classifier)
+                {
+                    state.private_member_classes.push(class.clone());
+                }
+            }
+            let emitted = crate::klib_lowering::emitted_body(bodies, &identity);
+            state.pending.extend(
+                emitted
+                    .callables
+                    .into_iter()
+                    .map(|callee| (callee, owner.clone())),
+            );
+            read_values(
+                platform,
+                bodies,
+                capabilities.callees,
+                &emitted.objects,
+                &mut state,
+            )?;
+            hold_local_class_defaults(&mut state, emitted.inherited_defaults);
+            continue;
+        }
         if (bodies.is_library_private(&identity) || unpublished_internal)
             && !externals.contains_key(&identity)
         {
@@ -714,8 +751,23 @@ fn read_class(
     walk_declared_instances(platform, bodies, facts, class, state)
 }
 
-/// Walk the initialization of the object `class` once: the object is materialized with every
-/// member dispatch reaches, and the declarations its members override are named.
+/// The class contract of the class that declares the synthetic accessor `identity`.
+fn synthetic_accessor_owner(
+    platform: &dyn SemanticPlatform,
+    bodies: &KlibDeclarationBodies,
+    identity: &KlibDependencyCallable,
+) -> Option<crate::libraries::KlibBodyClassContract> {
+    let crate::klib_libraries::LocatedMember::One { class, .. } = bodies.member_owner(identity)
+    else {
+        return None;
+    };
+    let crate::metadata::klib_ir::KlibIrSignature::Public(signature) = &class.base.symbol.signature
+    else {
+        return None;
+    };
+    platform.klib_body_class_contract(crate::klib_lowering::object_classifier(signature)?)
+}
+
 /// The materialized class declaring `identity`, a private member called from a member of `caller`.
 /// Kotlin makes a private member visible anywhere inside its declaring class, and a private member
 /// of a companion object anywhere inside the class containing that companion, so the caller may be

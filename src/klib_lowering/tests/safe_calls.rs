@@ -17,6 +17,9 @@ enum Defect {
     NonNullAbsentResult,
     ExtraStatement,
     SelectorReadType,
+    /// The selector reads its temporary with no `IMPLICIT_CAST`, as kotlinc serializes the smart
+    /// cast of a temporary the null test proved non-null.
+    BareSelectorRead,
 }
 
 /// kotlinc's `fun f(a: Boolean?): Boolean? = a?.not()`.
@@ -60,8 +63,11 @@ fn fixture(defect: Defect) -> Demo {
             } else {
                 body.get(&symbol, T::NullableBoolean)
             };
-            let receiver =
-                body.type_operator(KlibIrTypeOperator::ImplicitCast, receiver, T::Boolean);
+            let receiver = if defect == Defect::BareSelectorRead {
+                receiver
+            } else {
+                body.type_operator(KlibIrTypeOperator::ImplicitCast, receiver, T::Boolean)
+            };
             let selector = body.builtin(not(), vec![receiver], None);
             let otherwise = body.boolean(true);
             let conditional = body.expr(
@@ -112,6 +118,50 @@ fn a_safe_call_lowers_as_checked_fir_lowers_it() {
         )
     );
     assert_eq!(unit.ir().safe_calls.len(), 1);
+}
+
+#[test]
+fn a_selector_reading_its_proven_temporary_without_a_cast_lowers_as_the_cast_one_does() {
+    let mut unit = DependencyBodyUnit::default();
+    let bare = fixture(Defect::BareSelectorRead);
+    let function = bare.lower(&mut unit, "f", &[]).unwrap();
+    validated(unit.ir());
+    assert_eq!(
+        lowered_body(&unit, function),
+        source_body_with_stdlib(
+            "fun f(a: Boolean?): Boolean? {\n return a?.not()\n}\n",
+            "f",
+            1
+        )
+    );
+    assert_eq!(unit.ir().safe_calls.len(), 1);
+}
+
+/// kotlinc serializes the smart cast of an immutable local or a parameter to the non-null type as
+/// the bare read. The read is the narrowed value only where the declaration cannot change.
+#[test]
+fn a_stable_nullable_read_passes_as_its_smart_cast_and_a_mutable_one_does_not() {
+    let stable = demo(&[("f", &[T::NullableBoolean], T::Boolean)], |_, body| {
+        let read = body.param(0);
+        let negated = body.builtin(not(), vec![read], None);
+        Some(vec![body.ret(negated)])
+    });
+    let mut unit = DependencyBodyUnit::default();
+    stable.lower(&mut unit, "f", &[]).unwrap();
+    validated(unit.ir());
+
+    let mutable = demo(&[("f", &[T::NullableBoolean], T::Boolean)], |_, body| {
+        let value = body.param(0);
+        let (variable, symbol) =
+            body.variable_with(T::NullableBoolean, Some(value), 1 << 1, "DEFINED");
+        let read = body.get(&symbol, T::NullableBoolean);
+        let negated = body.builtin(not(), vec![read], None);
+        Some(vec![variable, body.ret(negated)])
+    });
+    assert_eq!(
+        mutable.declined("f", &[]),
+        "the KLIB body of `demo.f` (it converts a value implicitly)"
+    );
 }
 
 #[test]

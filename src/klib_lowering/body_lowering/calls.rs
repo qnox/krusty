@@ -1450,6 +1450,7 @@ impl BodyLowering<'_> {
                     (Some(self.operand(argument, declared)?), Some(declared))
                 } else {
                     let lowered = self.expression(argument)?;
+                    let lowered = self.narrowed_receiver(argument, lowered);
                     let applied = self.class_arguments(lowered, declared)?;
                     bindings.extend(
                         callee
@@ -1518,6 +1519,22 @@ impl BodyLowering<'_> {
             params,
             ret,
         })
+    }
+
+    /// The dispatch receiver `lowered` of a call, read by `argument`, as its non-null view when
+    /// the receiver is nullable and a null proof or its stability narrows it: the safe-call
+    /// temporary a selector reads, or a smart cast immutable local.
+    fn narrowed_receiver(&mut self, argument: KlibIrExprId, lowered: ExprId) -> ExprId {
+        let actual = self.lowered_type(lowered);
+        if !actual.is_nullable() {
+            return lowered;
+        }
+        let non_null = actual.non_null();
+        if let Some(narrowed) = self.null_proven_field(argument, lowered, actual, non_null) {
+            return narrowed;
+        }
+        self.stable_read_smart_cast(argument, lowered, actual, non_null)
+            .unwrap_or(lowered)
     }
 
     /// The generic class `declared` names, applied to the type arguments the dispatch receiver
