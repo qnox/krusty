@@ -286,15 +286,28 @@ static void kt_fail_cast(KRef object, const KType *type) {
     kt_throw(kt_throwable_new(&kt_type_class_cast_exception, message));
 }
 
+/* The runtime's boxes and text use this exact descriptor as a representation marker. Emitted
+   classes record their KLIB interface descriptor, which has the same nominal identity. */
+kt_boolean kt_has_builtin_order(KRef object) {
+    if (object == NULL) {
+        return false;
+    }
+    const KType *type = object->header.type;
+    for (uint32_t i = 0; i < type->interface_count; i++) {
+        if (type->interfaces[i] == &kt_type_comparable) {
+            return true;
+        }
+    }
+    return false;
+}
+
 /* `a.compareTo(b)` where the static type says only `Comparable`.
 
    The DESCRIPTOR says what to compare, exactly as `kt_equals` and `kt_to_string` read it, and only
    the orders the RUNTIME defines are here: a boxed primitive at its own width — with Kotlin's total
    order for the floating ones, where -0.0 sits below 0.0 and every NaN above everything — a string
-   by UTF-16 unit, and the unsigned integers read unsigned. A program's own `Comparable` is not
-   among them: an object of the program's could stand behind that type too and no static type tells
-   the two apart, so a file that declares one declines at the CALL SITE, where the type it named is
-   still in sight.
+   by UTF-16 unit, and the unsigned integers read unsigned. The interface dispatcher routes program
+   classes to their linked implementations.
 
    Each side is unboxed at its OWN descriptor's field, not through one reader: the boxes share a
    union, so reading a `Byte`'s payload as an `Int` reads bytes that were never written.

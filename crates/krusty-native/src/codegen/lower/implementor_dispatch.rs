@@ -19,15 +19,20 @@ pub(super) struct InterfaceMemberCall<'a> {
 /// How the runtime realizes an interface member on an instance of a class it makes.
 enum RuntimeCall {
     /// A runtime function taking the receiver and every operand as a reference.
-    Function(&'static str),
+    Function { symbol: &'static str, result: Ty },
     /// A runtime function of a range, taking the range's own element carrier.
     Range(super::ranges::RuntimeRangeMember),
 }
 
-/// A class the runtime makes that implements an interface, as the descriptor its instances carry
-/// and how the runtime realizes the member on one.
+/// How to recognize the runtime representation that implements a member.
+enum RuntimeReceiver {
+    Descriptor(&'static str),
+    Predicate(&'static str),
+}
+
+/// An interface implementation supplied by the runtime.
 struct RuntimeImplementation {
-    descriptor: &'static str,
+    receiver: RuntimeReceiver,
     call: RuntimeCall,
 }
 
@@ -440,16 +445,22 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             self.builder.append_block_param(merge, clif);
         }
         for implementation in runtime {
-            let descriptor = self.file.import_data(implementation.descriptor)?;
-            let type_address = self.data_address(descriptor);
-            let matches = self
-                .runtime_call(
-                    "kt_is_instance",
-                    &[any(), any()],
-                    Ty::Boolean,
-                    &[object, type_address],
-                )?
-                .expect("`kt_is_instance` returns a Boolean");
+            let matches = match implementation.receiver {
+                RuntimeReceiver::Descriptor(symbol) => {
+                    let descriptor = self.file.import_data(symbol)?;
+                    let type_address = self.data_address(descriptor);
+                    self.runtime_call(
+                        "kt_is_instance",
+                        &[any(), any()],
+                        Ty::Boolean,
+                        &[object, type_address],
+                    )?
+                }
+                RuntimeReceiver::Predicate(symbol) => {
+                    self.runtime_call(symbol, &[any()], Ty::Boolean, &[object])?
+                }
+            }
+            .expect("a runtime receiver test returns a Boolean");
             let made = self.builder.create_block();
             let rest = self.builder.create_block();
             self.builder.ins().brif(matches, made, &[], rest, &[]);
@@ -457,7 +468,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             self.continue_in(made);
             self.builder.seal_block(made);
             let produced = match &implementation.call {
-                RuntimeCall::Function(function) => {
+                RuntimeCall::Function { symbol, result } => {
                     // A runtime member takes its receiver and every operand as a reference.
                     let mut references = vec![object];
                     for &(value, source) in operands {
@@ -467,14 +478,14 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                         references.push(reference);
                     }
                     let produced = self.runtime_call(
-                        function,
+                        symbol,
                         &vec![any(); references.len()],
-                        any(),
+                        *result,
                         &references,
                     )?;
                     match produced {
                         Some(value) if !self.terminated => {
-                            self.convert(value, Some(any()), answer)?
+                            self.convert(value, Some(*result), answer)?
                         }
                         _ => None,
                     }
@@ -507,6 +518,15 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         property: Option<&str>,
     ) -> Result<Vec<RuntimeImplementation>, Unsupported> {
         let mut implementations = Vec::new();
+        if super::super::super::intrinsics::is_comparable_compare_to(signature) {
+            implementations.push(RuntimeImplementation {
+                receiver: RuntimeReceiver::Predicate("kt_has_builtin_order"),
+                call: RuntimeCall::Function {
+                    symbol: "kt_compare_any",
+                    result: Ty::Int,
+                },
+            });
+        }
         for (class, descriptor) in super::classifier_shapes::runtime_member_classes() {
             let Some(interface) = signature.owner.semantic_classifier() else {
                 break;
@@ -525,8 +545,11 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                         )
                     })?;
             implementations.push(RuntimeImplementation {
-                descriptor,
-                call: RuntimeCall::Function(function),
+                receiver: RuntimeReceiver::Descriptor(descriptor),
+                call: RuntimeCall::Function {
+                    symbol: function,
+                    result: any(),
+                },
             });
         }
         if let Some(receiver) = receiver {
@@ -534,7 +557,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 super::ranges::runtime_range_members(receiver, signature, property)
                     .into_iter()
                     .map(|member| RuntimeImplementation {
-                        descriptor: member.descriptor,
+                        receiver: RuntimeReceiver::Descriptor(member.descriptor),
                         call: RuntimeCall::Range(member),
                     }),
             );

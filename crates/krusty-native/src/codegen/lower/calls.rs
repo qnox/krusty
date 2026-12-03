@@ -605,6 +605,24 @@ impl BodyLowering<'_, '_, '_> {
                         ) {
                             return realized;
                         }
+                        // The selected Comparable member can dispatch to any linked implementor.
+                        // Its runtime boxes and other units' classes share this declared frame.
+                        let comparable_identity = (realization.owner_is_interface
+                            && super::super::super::intrinsics::is_comparable_compare_to(signature))
+                        .then(|| realization.member_slot_identity())
+                        .flatten();
+                        if let Some(identity) = comparable_identity {
+                            return self.dependency_interface_stub(
+                                identity,
+                                super::implementor_dispatch::DependencyInterfaceMember::Function(
+                                    signature,
+                                ),
+                                receiver,
+                                args,
+                                params,
+                                *ret,
+                            );
+                        }
                         // A receiver typed by a RUNTIME-KNOWN type this file puts a class of its
                         // own behind may be one of those objects, and every table below answers
                         // only for the ones the runtime MAKES. No static type tells the two apart
