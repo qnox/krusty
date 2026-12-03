@@ -1171,12 +1171,7 @@ impl BodyLowering<'_, '_, '_> {
         if carried.len() != args.len() + 1 {
             return None;
         }
-        let mut declared = self.file.implementors_of(internal);
-        // The runtime orders the constants of an enum by their ordinals, whose storage it owns, so
-        // an enum is no implementor of its own to dispatch to.
-        if super::super::super::intrinsics::is_comparable_compare_to(signature) {
-            declared.retain(|&class| !self.file.is_enum_class(class));
-        }
+        let declared = self.file.implementors_of(internal);
         let implementors: Vec<ImplementorArm> = declared
             .iter()
             .filter_map(|&class| self.external_override_slot(class, target, signature.params))

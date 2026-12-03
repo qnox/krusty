@@ -718,11 +718,6 @@ impl<'a> FileLowering<'a> {
             .count()
     }
 
-    /// Whether `class` is an enum class, whose base storage the runtime owns.
-    pub(super) fn is_enum_class(&self, class: ClassId) -> bool {
-        super::super::super::classes::is_enum(&self.ir.classes[class as usize])
-    }
-
     /// Whether a concrete class of this file can be an instance of `internal`.
     fn class_stands_behind(&self, class: &krusty::ir::IrClass, internal: TypeName) -> bool {
         let mut external_supertypes = Vec::new();
