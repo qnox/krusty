@@ -4702,6 +4702,7 @@ pub(crate) fn finalized_streamed_signature_index(
         index.publish_type_alias_spelling(declaration, spelling);
     }
     table.stable_declared_spellings.extend(declared_spellings);
+    table.record_only_input_type_parameters(&index);
     failed.append(&mut spelling_failures);
     failed.sort_by_key(|declaration| declaration.raw());
     failed.dedup();

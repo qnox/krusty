@@ -18,6 +18,30 @@ impl SymbolTable {
         }
     }
 
+    /// Keeps the `@OnlyInputTypes` type parameters the finalized index published, by declaration.
+    pub(in crate::resolve) fn record_only_input_type_parameters(
+        &mut self,
+        index: &crate::fir::ResolvedModuleIndex,
+    ) {
+        self.only_input_type_formals.clear();
+        for (declaration, name) in index.only_input_type_parameters() {
+            self.only_input_type_formals
+                .entry(declaration)
+                .or_default()
+                .push(name);
+        }
+    }
+
+    /// The type-parameter identities of `declaration` carrying `@OnlyInputTypes`.
+    pub(crate) fn only_input_type_formals(
+        &self,
+        declaration: Option<crate::fir::DeclarationId>,
+    ) -> &[String] {
+        declaration
+            .and_then(|declaration| self.only_input_type_formals.get(&declaration))
+            .map_or(&[], Vec::as_slice)
+    }
+
     /// The flag of each name in `declared_names`, in order. `bind` binds an annotation spelling in
     /// a declaration's signature scope to its qualified identity.
     pub(in crate::resolve) fn only_input_type_flags(

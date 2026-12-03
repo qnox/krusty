@@ -331,6 +331,9 @@ pub struct SymbolTable {
     /// Annotations written on declaration type parameters, by file and declaration signature start.
     pub(super) type_parameter_annotations:
         HashMap<(u32, u32), Vec<crate::ast::AnnotatedTypeParameter>>,
+    /// The type parameters of each source callable written `@OnlyInputTypes`, by their semantic
+    /// names, published with the finalized signature index.
+    pub(super) only_input_type_formals: HashMap<crate::fir::DeclarationId, Vec<String>>,
     /// Visibility diagnostics explicitly suppressed on a stable declaration. This is compact
     /// resolved annotation state, not retained annotation syntax or a parser-id side table.
     pub(super) declaration_visibility_suppressions:
@@ -535,6 +538,7 @@ impl Default for SymbolTable {
             class_names: ClassNames::default(),
             resolved_annotations: HashMap::default(),
             type_parameter_annotations: HashMap::default(),
+            only_input_type_formals: HashMap::default(),
             declaration_visibility_suppressions: HashMap::default(),
             annotation_retentions: HashMap::default(),
             annotation_targets: crate::types::DeclaredTargetPolicies::default(),
