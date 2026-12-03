@@ -330,7 +330,6 @@ inline/inline17.kt
 inline/localObjectReturnedFromWhen.kt
 inline/typeParameterSymbolIsUnbound.kt
 inlineArgsInPlace/arrayDequeRemoveAll.kt
-inlineArgsInPlace/kt49370.kt
 inlineClasses/UIntArraySortExampleGeneric.kt
 inlineClasses/boxImplDoesNotExecuteInSecondaryConstructorGeneric.kt
 inlineClasses/boxResultInlineClassOfConstructorCallGeneric.kt
