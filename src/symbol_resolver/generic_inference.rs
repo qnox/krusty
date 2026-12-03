@@ -1077,7 +1077,8 @@ fn formal_has_expected_occurrence(
         }
         TyKind::Nullable(declared)
         | TyKind::PlatformNullable(declared)
-        | TyKind::MutabilityFlexible(declared) => formal_has_expected_occurrence(
+        | TyKind::MutabilityFlexible(declared)
+        | TyKind::DefinitelyNotNull(declared) => formal_has_expected_occurrence(
             declared,
             expected.non_null(),
             formal,
