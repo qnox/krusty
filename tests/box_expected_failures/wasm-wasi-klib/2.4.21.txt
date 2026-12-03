@@ -374,7 +374,6 @@ innerClass/inheritanceMultipleModules1.kt
 innerClass/multipleModules.kt
 innerClass/noPrimaryConstructor.kt
 intrinsics/throwableParamOrder.kt
-intrinsics/tostring.kt
 ir/recursiveGeneric.kt
 ir/serializationRegressions/anonFakeOverride.kt
 ir/serializationRegressions/useImportedMember.kt
