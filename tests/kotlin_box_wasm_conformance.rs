@@ -2029,11 +2029,14 @@ fn wasm_class_initialization_follows_kotlin_wasm() {
             .collect::<Vec<_>>()
             .join(",");
         paths.push(entry);
-        let arguments = [
-            "-XXLanguage:+CompanionBlocksAndExtensions".to_string(),
+        let mut arguments =
+            krusty::conformance::platform_compiler_configuration(&source, lane.test_target())
+                .expect("the reference's compiler settings")
+                .arguments;
+        arguments.extend([
             "-Xmulti-platform".to_string(),
             format!("-Xcommon-sources={common_sources}"),
-        ];
+        ]);
         let reference = super::reference_wasm_program::run_wasm_reference_program_with(
             compilation_target,
             &work,
