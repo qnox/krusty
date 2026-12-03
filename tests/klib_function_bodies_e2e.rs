@@ -35,6 +35,8 @@ const SOURCE_FORMS: &str = include_str!("box_regressions/multimodule/librarySour
 const CONCATENATION_FORMS: &str =
     include_str!("box_regressions/multimodule/libraryConcatenationForms.kt");
 const MULTIPLE_FILES: &str = include_str!("box_regressions/multimodule/libraryMultipleFiles.kt");
+const DEFAULT_ARGUMENTS: &str =
+    include_str!("box_regressions/multimodule/libraryDefaultArguments.kt");
 
 /// The shared program's library files, by stem, and its main source.
 fn program_sources(program: &str) -> (Vec<(String, String)>, String) {
@@ -366,6 +368,16 @@ fn kotlinc_native_runs_a_program_against_a_krusty_written_library_of_several_fil
     kotlinc_native_runs(MULTIPLE_FILES, "multiple-files");
 }
 
+#[test]
+fn kotlinc_reads_krusty_written_default_arguments_as_it_writes_them() {
+    assert_kotlinc_dump(DEFAULT_ARGUMENTS, "krusty-default-arguments-dump");
+}
+
+#[test]
+fn kotlinc_native_runs_a_program_against_krusty_written_default_arguments() {
+    kotlinc_native_runs(DEFAULT_ARGUMENTS, "default-arguments");
+}
+
 /// `klib dump-ir` prints the same tree for the library module of `program` whether krusty or
 /// kotlinc-native wrote it. Common IR does not record which receivers the source left implicit,
 /// so kotlinc's `IMPLICIT_ARGUMENT` origin reads as no origin.
@@ -382,7 +394,18 @@ fn assert_kotlinc_dump(program: &str, name: &str) {
 
 /// kotlinc-native's own unpacked KLIB of the library `files`, under `work`.
 fn kotlinc_library(work: &Path, files: &[(String, String)]) -> PathBuf {
-    common::kotlinc_native_library(files, "lib", &work.join("kotlinc-lib"))
+    let sources = work.join("kotlinc-sources");
+    std::fs::create_dir_all(&sources).expect("create the library source directory");
+    let paths = files
+        .iter()
+        .map(|(stem, source)| {
+            let path = sources.join(format!("{stem}.kt"));
+            std::fs::write(&path, source).expect("write a library source");
+            path
+        })
+        .collect::<Vec<_>>();
+    let paths = paths.iter().map(PathBuf::as_path).collect::<Vec<_>>();
+    common::kotlinc_native_library(&paths, &["-module-name", "lib"], &work.join("kotlinc-lib"))
 }
 
 #[test]

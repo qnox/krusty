@@ -110,6 +110,30 @@ struct SamCaptureSpecialization<'a> {
     occurrence_bounds: &'a crate::types::TyParamBindings,
 }
 
+impl SamSignature {
+    /// The function type a lambda converted to this functional interface has: the abstract
+    /// method's specialized parameters and result, with its receiver, context and suspend shape.
+    pub(crate) fn function_shape(self) -> Ty {
+        Ty::fun_with_shape(
+            self.params,
+            self.ret,
+            self.context_count,
+            self.has_receiver,
+            self.suspend,
+        )
+    }
+}
+
+/// The function type a lambda has against `target`: `target` itself when it is a function type,
+/// otherwise the function shape of the functional interface's abstract method.
+pub(crate) fn function_shape(source: &dyn SymbolSource, target: Ty) -> Option<Ty> {
+    let target = target.non_null();
+    if target.is_fun() {
+        return Some(target);
+    }
+    Some(semantic_sam_signature(source, target)?.function_shape())
+}
+
 pub(crate) fn semantic_sam_signature(
     source: &dyn SymbolSource,
     target: Ty,
