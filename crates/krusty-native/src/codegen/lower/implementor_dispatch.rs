@@ -16,6 +16,27 @@ pub(super) struct InterfaceMemberCall<'a> {
     pub(super) physical: &'a [Ty],
 }
 
+/// How the runtime realizes an interface member on an instance of a class it makes.
+enum RuntimeCall {
+    /// A runtime function taking the receiver and every operand as a reference.
+    Function(&'static str),
+    /// A runtime function of a range, taking the range's own element carrier.
+    Range(super::ranges::RuntimeRangeMember),
+}
+
+/// A class the runtime makes that implements an interface, as the descriptor its instances carry
+/// and how the runtime realizes the member on one.
+struct RuntimeImplementation {
+    descriptor: &'static str,
+    call: RuntimeCall,
+}
+
+/// The signature of a checked function or property getter selected for an interface stub.
+pub(super) enum DependencyInterfaceMember<'a> {
+    Function(super::super::super::intrinsics::FunctionSignature<'a>),
+    Getter(super::super::super::intrinsics::FunctionSignature<'a>),
+}
+
 /// The link stub of one dependency interface member: its number, and the parameters and result
 /// the member declares, which the stub takes and answers.
 struct InterfaceStub<'a> {
@@ -197,15 +218,20 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
     pub(super) fn dependency_interface_stub(
         &mut self,
         identity: Vec<u8>,
-        signature: super::super::super::intrinsics::FunctionSignature<'_>,
+        member: DependencyInterfaceMember<'_>,
         receiver: u32,
         args: &[u32],
         params: &[Ty],
         ret: Ty,
     ) -> Result<Option<Value>, Unsupported> {
+        let (signature, property) = match member {
+            DependencyInterfaceMember::Function(signature) => (signature, None),
+            DependencyInterfaceMember::Getter(signature) => (signature, Some(signature.name)),
+        };
         let (number, declared_member_params) =
             self.interface_stub_number(identity, &signature, params)?;
-        let runtime = self.runtime_implementations(signature)?;
+        let receiver_type = self.checked_type(receiver);
+        let runtime = self.runtime_implementations(signature, receiver_type, property)?;
         let Some(object) = self.receiver(receiver)? else {
             return Ok(None);
         };
@@ -383,7 +409,14 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             declared_ret,
         )
         .with_overridden(&realization.overridden_declarations);
-        Some(self.dependency_interface_stub(identity, signature, receiver, &[], &[], *result))
+        Some(self.dependency_interface_stub(
+            identity,
+            DependencyInterfaceMember::Getter(signature),
+            receiver,
+            &[],
+            &[],
+            *result,
+        ))
     }
 
     /// Hand `object` to the runtime function of the first of `runtime`'s classes it is an instance
@@ -391,7 +424,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
     /// none of them is `otherwise`'s.
     fn dispatch_runtime_implementations(
         &mut self,
-        runtime: &[(&'static str, &'static str)],
+        runtime: &[RuntimeImplementation],
         object: Value,
         operands: &[(Value, Option<Ty>)],
         answer: Ty,
@@ -406,8 +439,8 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         if let Some(clif) = carried.clif() {
             self.builder.append_block_param(merge, clif);
         }
-        for &(descriptor, function) in runtime {
-            let descriptor = self.file.import_data(descriptor)?;
+        for implementation in runtime {
+            let descriptor = self.file.import_data(implementation.descriptor)?;
             let type_address = self.data_address(descriptor);
             let matches = self
                 .runtime_call(
@@ -423,19 +456,32 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
 
             self.continue_in(made);
             self.builder.seal_block(made);
-            // A runtime member takes its receiver and every operand as a reference.
-            let mut references = vec![object];
-            for &(value, source) in operands {
-                let Some(reference) = self.convert(value, source, any())? else {
-                    return Ok(None);
-                };
-                references.push(reference);
-            }
-            let produced =
-                self.runtime_call(function, &vec![any(); references.len()], any(), &references)?;
-            let produced = match produced {
-                Some(value) if !self.terminated => self.convert(value, Some(any()), answer)?,
-                _ => None,
+            let produced = match &implementation.call {
+                RuntimeCall::Function(function) => {
+                    // A runtime member takes its receiver and every operand as a reference.
+                    let mut references = vec![object];
+                    for &(value, source) in operands {
+                        let Some(reference) = self.convert(value, source, any())? else {
+                            return Ok(None);
+                        };
+                        references.push(reference);
+                    }
+                    let produced = self.runtime_call(
+                        function,
+                        &vec![any(); references.len()],
+                        any(),
+                        &references,
+                    )?;
+                    match produced {
+                        Some(value) if !self.terminated => {
+                            self.convert(value, Some(any()), answer)?
+                        }
+                        _ => None,
+                    }
+                }
+                RuntimeCall::Range(member) => {
+                    self.runtime_range_call(member, object, operands, answer)?
+                }
             };
             self.jump_to_merge(merge, carried, produced);
             self.continue_in(rest);
@@ -452,16 +498,19 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
     /// Each class the runtime makes that implements the interface declaring `signature`, as the
     /// descriptor its instances carry and the runtime function realizing the member on one. A
     /// class implementing it with no such function declines: a call through the interface could
-    /// reach an instance nothing implements the member of.
+    /// reach an instance nothing implements the member of. A receiver typed as a range the runtime
+    /// makes adds that range, whose functions take the element's own carrier.
     fn runtime_implementations(
         &self,
         signature: super::super::super::intrinsics::FunctionSignature<'_>,
-    ) -> Result<Vec<(&'static str, &'static str)>, Unsupported> {
-        let Some(interface) = signature.owner.semantic_classifier() else {
-            return Ok(Vec::new());
-        };
+        receiver: Option<Ty>,
+        property: Option<&str>,
+    ) -> Result<Vec<RuntimeImplementation>, Unsupported> {
         let mut implementations = Vec::new();
         for (class, descriptor) in super::classifier_shapes::runtime_member_classes() {
+            let Some(interface) = signature.owner.semantic_classifier() else {
+                break;
+            };
             if !self.file.is_subclassifier(class, interface) {
                 continue;
             }
@@ -475,16 +524,29 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                             class.render().replace('/', ".")
                         )
                     })?;
-            implementations.push((descriptor, function));
+            implementations.push(RuntimeImplementation {
+                descriptor,
+                call: RuntimeCall::Function(function),
+            });
+        }
+        if let Some(receiver) = receiver {
+            implementations.extend(
+                super::ranges::runtime_range_members(receiver, signature, property)
+                    .into_iter()
+                    .map(|member| RuntimeImplementation {
+                        descriptor: member.descriptor(),
+                        call: RuntimeCall::Range(member),
+                    }),
+            );
         }
         Ok(implementations)
     }
 
     /// Whether `internal`'s member stays with the runtime, rather than a direct implementor call.
     ///
-    /// A closed range is worn by objects the runtime builds, and nothing in this file is one of
-    /// them. A collection is worn by both, so its member is dispatched below: each class of this
-    /// file, then the runtime function that realizes the member on a runtime collection. A special
+    /// A closed range and a collection are worn by objects the runtime builds and by classes of this
+    /// file, so a member of either is dispatched below: each class of this file, then the runtime
+    /// function that realizes the member on an instance the runtime makes. A special
     /// bridge whose answer is `Boolean` or `Int` (`contains`, `remove`, `indexOf`) is dispatched
     /// the same way, and an argument that is not the override's element answers the bridge's
     /// rejection instead of being cast. A bridge with any other answer, such as `Map.get`, stays
@@ -494,11 +556,6 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         internal: krusty::types::TypeName,
         signature: super::super::super::intrinsics::FunctionSignature<'_>,
     ) -> bool {
-        if super::classifier_shapes::is_closed_range(internal)
-            || super::classifier_shapes::is_closed_floating_range(internal)
-        {
-            return true;
-        }
         let ty = Ty::obj_name(internal);
         let bridge = self
             .file
@@ -573,17 +630,18 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             Ok(stub) => stub,
             Err(declined) => return Some(Err(declined)),
         };
-        let runtime = match self.runtime_implementations(signature) {
-            Ok(runtime) => runtime,
-            Err(declined) => return Some(Err(declined)),
-        };
+        let runtime =
+            match self.runtime_implementations(signature, self.checked_type(call.receiver), None) {
+                Ok(runtime) => runtime,
+                Err(declined) => return Some(Err(declined)),
+            };
         let bridge = self
             .file
             .mapped_collection(Ty::obj_name(internal))
             .is_some_and(|collection| collection.has_special_bridge(signature.name));
         // A runtime collection is not one of the classes above. The member's own runtime function
         // is the remaining arm; an abstract-method trap would be a call the program did make.
-        let collection = self.checked_type(call.receiver).and_then(|ty| {
+        let runtime_arm = self.checked_type(call.receiver).and_then(|ty| {
             super::lists::collection_runtime_member(self.file, ty, signature, call.physical)
                 .filter(|(_, carried, _)| carried.len() == call.args.len() + 1)
         });
@@ -592,7 +650,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             &runtime,
             call,
             bridge,
-            collection,
+            runtime_arm,
             stub.map(|(number, params)| (number, params, signature.ret)),
         ))
     }
@@ -625,10 +683,10 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
     fn dependency_interface_dispatch(
         &mut self,
         implementors: &[ImplementorArm],
-        runtime: &[(&'static str, &'static str)],
+        runtime: &[RuntimeImplementation],
         call: InterfaceMemberCall<'_>,
         bridge: bool,
-        collection: Option<(&'static str, Vec<Ty>, Ty)>,
+        runtime_arm: Option<(&'static str, Vec<Ty>, Ty)>,
         stub: Option<(u32, Vec<Ty>, Ty)>,
     ) -> Result<Option<Value>, Unsupported> {
         let object = self.reference(call.receiver)?;
@@ -653,10 +711,11 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             call.ret,
             bridge,
             |body, object| {
-                if let Some((symbol, carried, runtime_answer)) = collection {
+                if let Some((symbol, carried, runtime_answer)) = &runtime_arm {
+                    let (symbol, runtime_answer) = (*symbol, *runtime_answer);
                     let runtime = RuntimeEntry {
                         symbol,
-                        carried: &carried,
+                        carried,
                         answer: runtime_answer,
                     };
                     return match stub {
@@ -685,17 +744,17 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                     &runtime_operands,
                     call.ret,
                     |body| {
-                        let Some((number, params, declared_ret)) = stub else {
+                        let Some((number, params, declared_ret)) = stub.as_ref() else {
                             // No source class and no runtime function realizes this member.
                             body.runtime_call("kt_abstract_method_called", &[], Ty::Unit, &[])?;
                             return Ok(None);
                         };
                         body.dispatch_through_stub(
                             object,
-                            number,
+                            *number,
                             &runtime_operands,
-                            &params,
-                            declared_ret,
+                            params,
+                            *declared_ret,
                             call.ret,
                         )
                     },

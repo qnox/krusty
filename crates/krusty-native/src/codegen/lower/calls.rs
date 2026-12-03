@@ -980,7 +980,14 @@ impl BodyLowering<'_, '_, '_> {
                             if realization.owner_is_interface {
                                 if let Some(identity) = realization.member_slot_identity() {
                                     return self.dependency_interface_stub(
-                                        identity, signature, receiver, args, params, *ret,
+                                        identity,
+                                        super::implementor_dispatch::DependencyInterfaceMember::Function(
+                                            signature,
+                                        ),
+                                        receiver,
+                                        args,
+                                        params,
+                                        *ret,
                                     );
                                 }
                             }
