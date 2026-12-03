@@ -1872,6 +1872,15 @@ impl<'a> Body<'a> {
                 let stored = self.ir.classes[class as usize].fields[index as usize].ty;
                 if carrier(stored)?.is_some() && self.carrier_of(id)?.is_none() {
                     self.code.drop_();
+                } else if let (Some(stored_carrier), Some(read)) =
+                    (carrier(stored)?, self.type_of(id)?)
+                {
+                    // A field keeps its declaration's type, which a type parameter erases, while
+                    // an independently checked use reads it at the substituted type: a copy of a
+                    // generic body reads `T` as `Int`, so the stored box is unboxed here.
+                    if carrier(read)?.is_some_and(|used| used != stored_carrier) {
+                        self.coerce_emitted_value(stored, read)?;
+                    }
                 }
             }
             // The raw field a `lateinit` read would guard, for `::p.isInitialized` to compare with
