@@ -4,7 +4,6 @@
 accessorsForProtectedStaticJavaFieldInOtherPackage.kt
 annotations/JvmSynthetic.kt
 annotations/annotationAllTarget.kt
-annotations/annotationsOnDelegatedMembers.kt
 annotations/internalPropertyOrTypealias.kt
 annotations/kt62788.kt
 annotations/kt9320.kt
@@ -116,7 +115,6 @@ multiplatform/optionalExpectation.kt
 nullabilityAnnotationInInnerClasses.kt
 privateCompanionFields.kt
 sam/callableRefGenericFunInterface.kt
-sam/callableRefSpecializedFunInterface.kt
 sam/indySamConversionViaProxyFun.kt
 sam/nonApproxToValidSupertype.kt
 sam/nonApproxToValidSupertype2.kt
@@ -135,12 +133,9 @@ specialBridges/kt48945.kt
 specialBridges/mutableCollectionOfPrimitive.kt
 specialBridges/mutableListOfPrimitive.kt
 specialBridges/removeAtTwoSpecialBridges.kt
-specialBridges/signatures/genericClass.kt
 specialBridges/signatures/implementsJavaMap.kt
 specialBridges/signatures/implementsJavaMapWithCustomEntries.kt
 specialBridges/signatures/implementsMap.kt
-specialBridges/signatures/nonGenericClass.kt
-specialBridges/signatures/partiallySpecializedClass.kt
 specialBridges/signatures/withPlatformDependentDeclarations.kt
 specialBridges/signatures/withoutPlatformDependentDeclarations.kt
 specialBridges/specialBridgeForGet.kt

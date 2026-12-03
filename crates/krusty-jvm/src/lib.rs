@@ -95,6 +95,7 @@ mod shared_captures;
 mod signature_polymorphic_calls;
 mod singleton_storage;
 pub mod suspend;
+mod suspend_coroutine_blocks;
 pub(crate) mod suspend_impls;
 mod suspend_inline_functions;
 mod type_parameter_carriers;

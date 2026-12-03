@@ -1463,6 +1463,22 @@ fn wasm_suspend_function_values_are_function_values() {
     expect_wasm_box(src, "suspendFunctionValue");
 }
 
+/// `sortWith(Comparator { a, b -> b - a })` is the corpus case
+/// `sam/constructors/comparator.kt`. The Kotlin comparator the Wasm stdlib publishes types the
+/// lambda at the list's `Int`, and the subtraction runs.
+#[test]
+fn wasm_stdlib_comparator_lambda_sorts_its_ints() {
+    let src = "\
+fun box(): String {\n\
+    val list = mutableListOf(3, 2, 4, 8, 1, 5)\n\
+    val expected = listOf(8, 5, 4, 3, 2, 1)\n\
+    list.sortWith(Comparator { a, b -> b - a })\n\
+    return if (list == expected) \"OK\" else list.toString()\n\
+}\n";
+    expect_reference_box(src, "stdlibComparatorSort");
+    expect_wasm_box(src, "stdlibComparatorSort");
+}
+
 /// The shared receiver-reuse program, including its non-suspending suspend lambda.
 #[test]
 fn wasm_apply_receiver_single_store_runs() {
@@ -2115,6 +2131,22 @@ fn wasm_links_a_library_that_calls_its_own_inline_functions_from_its_klib() {
 }
 
 #[test]
+fn wasm_links_a_library_s_generic_classes_from_its_klib() {
+    expect_wasm_klib_route(
+        include_str!("box_regressions/multimodule/libraryGenericClasses.kt"),
+        "wasmLibraryGenericClasses",
+    );
+}
+
+#[test]
+fn wasm_links_a_library_s_nested_classes_from_its_klib() {
+    expect_wasm_klib_route(
+        include_str!("box_regressions/multimodule/libraryNestedClasses.kt"),
+        "wasmLibraryNestedClasses",
+    );
+}
+
+#[test]
 fn wasm_links_a_library_s_class_bodies_from_its_klib() {
     expect_wasm_klib_route(
         include_str!("box_regressions/multimodule/libraryClassBodies.kt"),
@@ -2224,6 +2256,14 @@ fn wasm_links_a_library_of_several_files_from_its_klib() {
     expect_wasm_klib_route(
         include_str!("box_regressions/multimodule/libraryMultipleFiles.kt"),
         "wasmLibraryMultipleFiles",
+    );
+}
+
+#[test]
+fn wasm_links_a_library_s_default_arguments_from_its_klib() {
+    expect_wasm_klib_route(
+        include_str!("box_regressions/multimodule/libraryDefaultArguments.kt"),
+        "wasmLibraryDefaultArguments",
     );
 }
 

@@ -437,7 +437,6 @@ compiler/testData/diagnostics/tests/inapplicableTargetPropertyImmutableInPrimary
 compiler/testData/diagnostics/tests/incorrectSuperCall.kt
 compiler/testData/diagnostics/tests/inference/anonymousFunctionAgainsSuspendFunctionType.kt
 compiler/testData/diagnostics/tests/inference/capturedTypes/captureTypeOnlyOnTopLevel.kt
-compiler/testData/diagnostics/tests/inference/capturedTypes/capturedAssignment.kt
 compiler/testData/diagnostics/tests/inference/capturedTypes/kt46727.kt
 compiler/testData/diagnostics/tests/inference/capturedTypes/kt49101.kt
 compiler/testData/diagnostics/tests/inference/coerceFunctionLiteralToSuspend.kt
@@ -507,7 +506,6 @@ compiler/testData/diagnostics/tests/inline/exposingPackagePrivateTypeInInternal.
 compiler/testData/diagnostics/tests/inline/exposingPrivateCallableReferenceInInternal.kt
 compiler/testData/diagnostics/tests/inline/exposingPrivateCallableReferenceInPublic.kt
 compiler/testData/diagnostics/tests/inline/exposingPrivateTypeInInternal.kt
-compiler/testData/diagnostics/tests/inline/illegalUsageOfCrossInline.kt
 compiler/testData/diagnostics/tests/inline/inlineCallsStaticMethodFromOtherPackage.kt
 compiler/testData/diagnostics/tests/inline/inlineLambdaInDefaultInlineParameter.kt
 compiler/testData/diagnostics/tests/inline/invoke.kt
@@ -583,7 +581,6 @@ compiler/testData/diagnostics/tests/j+k/kjkimplicitTypesCrash.kt
 compiler/testData/diagnostics/tests/j+k/manyImplNotImplementedComplexHierarchy.kt
 compiler/testData/diagnostics/tests/j+k/manyImplNotImplementedComplexHierarchy2.kt
 compiler/testData/diagnostics/tests/j+k/missingTypeOfParameterInFakeOverride_2.kt
-compiler/testData/diagnostics/tests/j+k/nullForOptionalOf.kt
 compiler/testData/diagnostics/tests/j+k/primitiveOverrides/triangleWithFlexibleTypeAndSubstitution4.kt
 compiler/testData/diagnostics/tests/j+k/primitiveVsBoxedOverloads.kt
 compiler/testData/diagnostics/tests/j+k/privateNestedClassStaticMember.kt
@@ -599,8 +596,6 @@ compiler/testData/diagnostics/tests/j+k/throwableInference/kotlinDeclarationNotA
 compiler/testData/diagnostics/tests/j+k/throwableInference/multipleThrowableTypeParams.kt
 compiler/testData/diagnostics/tests/j+k/throwableInference/throwableTypeParamUsedInValueParam.kt
 compiler/testData/diagnostics/tests/j+k/throwableInference/throwableTypeVariableOnlyInThrows.kt
-compiler/testData/diagnostics/tests/j+k/types/newListMethodsNullabilityLinkedList21.kt
-compiler/testData/diagnostics/tests/j+k/types/newListMethodsNullabilityLinkedListLatest.kt
 compiler/testData/diagnostics/tests/j+k/types/newListMethodsNullabilityOverridesLinkedList21.kt
 compiler/testData/diagnostics/tests/j+k/types/newListMethodsNullabilityOverridesLinkedListLatest.kt
 compiler/testData/diagnostics/tests/java8Overrides/abstractBaseClassMemberNotImplemented.kt
@@ -970,7 +965,6 @@ compiler/testData/diagnostics/tests/resolve/overloadConflicts/kt31758.kt
 compiler/testData/diagnostics/tests/restrictsSuspensionDifference.kt
 compiler/testData/diagnostics/tests/returnFromDelegatedConstuctor.kt
 compiler/testData/diagnostics/tests/samConstructors/genericSam.kt
-compiler/testData/diagnostics/tests/samConversions/samConversionWithJavaFlexibleType.kt
 compiler/testData/diagnostics/tests/scopes/classHeader/companionObjectSuperConstructorArguments.kt
 compiler/testData/diagnostics/tests/scopes/classHeader/delegation.kt
 compiler/testData/diagnostics/tests/scopes/classHeader/objectSuperConstructorArguments.kt

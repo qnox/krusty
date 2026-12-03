@@ -179,10 +179,13 @@ impl LangFeatures {
     /// ([`crate::kotlin_version::environment_release`]), for a test harness or tool that mirrors a
     /// provisioned kotlinc. A compilation never calls this: it carries its own features.
     pub fn from_environment() -> Self {
-        Self::for_language_version_in_release(
-            crate::kotlin_version::environment_release(),
-            LanguageVersion::default(),
-        )
+        Self::for_release_default(crate::kotlin_version::environment_release())
+    }
+
+    /// The default features of one reference release at that release's own default language level
+    /// (its `LanguageVersion.LATEST_STABLE`), not the newest stable release's.
+    pub fn for_release_default(release: KotlinVersion) -> Self {
+        Self::for_language_version_in_release(release, LanguageVersion::default_for(release))
     }
 
     fn for_language_version_in_release(
@@ -252,6 +255,7 @@ const MODELED_FEATURES: &[&str] = &[
     "DataClassCopyRespectsConstructorVisibility",
     "EagerLambdaAnalysis",
     "EnableNameBasedDestructuringShortForm",
+    "EnforceMissingNamedArgumentsOnJavaAnnotation",
     "EnumEntries",
     "ErrorAboutDataClassCopyVisibilityChange",
     "ExplicitBackingFields",
@@ -266,6 +270,7 @@ const MODELED_FEATURES: &[&str] = &[
     "ForbidValueClassRecursionViaTypeParameters",
     "FullValueClasses",
     "ImplicitSignedToUnsignedIntegerConversion",
+    "ImprovedCapturedTypeApproximationInInference",
     "JvmSupportRecursiveTypeOf",
     "MultiDollarInterpolation",
     "MultiPlatformProjects",
@@ -273,6 +278,7 @@ const MODELED_FEATURES: &[&str] = &[
     "NestedTypeAliases",
     "NormalizeNaNValuesInConstContext",
     "NullableNothingInReifiedPosition",
+    "PreciseSimplificationToFlexibleLowerConstraint",
     "PrioritizedEnumEntries",
     "ProhibitIntersectionReifiedTypeParameter",
     "PropertyParamAnnotationDefaultTargetMode",
@@ -695,6 +701,17 @@ impl LangFeatures {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_release_default_uses_that_releases_latest_stable_language_level() {
+        // `UnnamedLocalVariables` is stable since 2.5: a 2.5.0 compiler enables it by default,
+        // a 2.4 one does not.
+        assert!(LangFeatures::for_release_default(KotlinVersion::V2_5_0_RC2)
+            .has("UnnamedLocalVariables"));
+        assert!(
+            !LangFeatures::for_release_default(KotlinVersion::V2_4_21).has("UnnamedLocalVariables")
+        );
+    }
 
     #[test]
     fn a_return_value_checker_directive_selects_the_checker_mode() {

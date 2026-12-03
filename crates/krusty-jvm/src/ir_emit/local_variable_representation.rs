@@ -527,7 +527,16 @@ impl Emitter<'_> {
                     let declared_try = matches!(self.ir.expr(initializer), IrExpr::Try { .. })
                         .then_some(initializer);
                     let outer_try = std::mem::replace(&mut self.declared_try, declared_try);
-                    let source = self.emit_consumed_operand(initializer, code);
+                    // kotlinc's `visitVariable` materializes a generic result at the slot after
+                    // it marks the initializer's line, so an inlined call's erased result is
+                    // unboxed on the declaration's line rather than on the inlined body's.
+                    let source = match self.erased_scalar_result(initializer) {
+                        Some((call, slot)) => {
+                            self.emit_deferred_coercion(initializer, call, code);
+                            slot
+                        }
+                        None => self.emit_consumed_operand(initializer, code),
+                    };
                     self.declared_try = outer_try;
                     self.leave_declared_initializer(previous);
                     source

@@ -81,6 +81,14 @@ static const kt_fn kt_unsigned_array_vtable[3] = {
     (kt_fn)kt_unsigned_array_equals, (kt_fn)kt_unsigned_array_hash_code,
     (kt_fn)kt_unsigned_array_to_string};
 
+/* `UIntArray` and its siblings implement `Collection<UInt>`: the interfaces are published so
+   `is Collection` and `is Iterable` hold, and the type's `collection_size` hook answers `size` with
+   the length of the signed array that holds the bits. */
+static kt_int kt_unsigned_array_size(KRef self) { return kt_length_of(self); }
+
+static const KType *const kt_unsigned_array_interfaces[] = {&kt_type_collection_interface,
+                                                           &kt_type_iterable_interface};
+
 #define KT_UNSIGNED_ARRAY_TYPE(identifier, simple)                                                 \
     const KType identifier = {KT_NAMED("kotlin.", simple),                                         \
                               .instance_size = sizeof(KUnsignedArrayView),                          \
@@ -89,9 +97,19 @@ static const kt_fn kt_unsigned_array_vtable[3] = {
                               .super = &kt_type_any,                                               \
                               .vtable = kt_unsigned_array_vtable,                                  \
                               .vtable_length = 3,                                                  \
-                              .element_references = 0};
+                              .element_references = 0,                                             \
+                              .interfaces = kt_unsigned_array_interfaces,                          \
+                              .interface_count = 2,                                                \
+                              .collection_size = kt_unsigned_array_size};
 
 KT_UNSIGNED_ARRAY_TYPE(kt_type_ubyte_array, "UByteArray")
 KT_UNSIGNED_ARRAY_TYPE(kt_type_ushort_array, "UShortArray")
 KT_UNSIGNED_ARRAY_TYPE(kt_type_uint_array, "UIntArray")
 KT_UNSIGNED_ARRAY_TYPE(kt_type_ulong_array, "ULongArray")
+
+/* An unsigned array is a runtime object that answers `Collection` through its own descriptor's
+   `collection_size` hook; a program class publishes the same hook, so the hook cannot tell the
+   two apart and the runtime's own carrier table is asked. */
+kt_boolean kt_is_unsigned_array(KRef value) {
+    return kt_unsigned_array_carrier(value->header.type) != NULL;
+}

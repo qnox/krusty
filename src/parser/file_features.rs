@@ -21,11 +21,23 @@ pub(super) fn apply_file_features(file: &mut File, features: &LangFeatures) {
         features.has("ContextSensitiveResolutionUsingExpectedType");
     file.language.protected_super_companion_fields_exposed =
         features.has("AllowAccessToProtectedFieldFromSuperCompanion");
+    file.language
+        .enforce_missing_named_arguments_on_java_annotation =
+        features.has("EnforceMissingNamedArgumentsOnJavaAnnotation");
+    file.language
+        .positional_java_annotation_call_argument_warning = features
+        .labelled_deprecation_warning_message(
+            "EnforceMissingNamedArgumentsOnJavaAnnotation",
+            "only named arguments are available for Java annotations.",
+        );
     file.language.bare_array_class_literal = features.has("BareArrayClassLiteral");
     file.language
         .forbid_array_of_nothing_in_lhs_of_class_literal =
         features.has("ForbidArrayOfNothingInLhsOfClassLiteral");
     file.language.enum_entries_enabled = features.has("EnumEntries");
+    file.language
+        .precise_simplification_to_flexible_lower_constraint =
+        features.has("PreciseSimplificationToFlexibleLowerConstraint");
     file.language.collection_literals_enabled = features.has("CollectionLiterals");
     file.language.prioritized_enum_entries = features.has("PrioritizedEnumEntries");
     file.language.implicit_signed_to_unsigned_integer_conversion =
@@ -40,6 +52,8 @@ pub(super) fn apply_file_features(file: &mut File, features: &LangFeatures) {
         };
     file.language.unit_conversions_on_arbitrary_expressions =
         features.has("UnitConversionsOnArbitraryExpressions");
+    file.language.legacy_captured_type_approximation =
+        !features.has("ImprovedCapturedTypeApproximationInInference");
     file.language.eager_lambda_analysis = features.has("EagerLambdaAnalysis");
     file.language.allow_eager_supertype_accessibility_checks =
         features.has("AllowEagerSupertypeAccessibilityChecks");
@@ -77,6 +91,13 @@ pub(super) fn apply_file_features(file: &mut File, features: &LangFeatures) {
     file.language.intrinsic_const_evaluation = features.has("IntrinsicConstEvaluation");
     file.language.return_value_checker = features.return_value_checker_mode();
     file.language.return_value_checker_is_stable = features.has("ReturnValueCheckerIsStable");
+    // kotlinc binds the generated structural `equals` under `StrictEquals` from the release that
+    // introduced strict equality for structural classes; 2.4 leaves it unbound.
+    file.language.structural_equality_bound = features.has("StrictEquals")
+        && features
+            .table()
+            .get("StrictEqualsForStructuralClasses")
+            .is_some();
     file.language
         .forbid_upper_bounds_violation_on_type_operator_and_parameter_bounds =
         features.has("ForbidUpperBoundsViolationOnTypeOperatorAndParameterBounds");
@@ -140,6 +161,22 @@ mod tests {
     use super::*;
     use crate::kotlin_version::KotlinVersion;
     use crate::language_version::LanguageVersion;
+
+    #[test]
+    fn the_legacy_captured_type_approximation_is_the_improved_features_absence() {
+        let mut features = LangFeatures::for_release(
+            KotlinVersion::V2_4_21,
+            LanguageVersion::V2_4,
+            LanguageVersion::V2_4,
+        );
+        let mut file = File::default();
+        apply_file_features(&mut file, &features);
+        assert!(!file.language.legacy_captured_type_approximation);
+
+        features.apply_directive("-ImprovedCapturedTypeApproximationInInference");
+        apply_file_features(&mut file, &features);
+        assert!(file.language.legacy_captured_type_approximation);
+    }
 
     #[test]
     fn deprecation_policies_come_from_each_compilations_release() {
@@ -256,6 +293,83 @@ mod tests {
         assert_eq!(
             policy(KotlinVersion::V2_5_0_RC2, LanguageVersion::V2_6),
             Some(true)
+        );
+    }
+
+    #[test]
+    fn progressive_enforces_a_nested_positional_java_annotation_argument_at_language_2_5() {
+        let mut features = LangFeatures::for_release(
+            KotlinVersion::V2_5_0_RC2,
+            LanguageVersion::V2_5,
+            LanguageVersion::V2_5,
+        );
+        let progressive: Vec<String> = features
+            .table()
+            .progressive()
+            .map(|feature| feature.name.clone())
+            .collect();
+        for name in &progressive {
+            features.enable(name);
+        }
+        let mut file = File::default();
+        apply_file_features(&mut file, &features);
+        assert!(
+            file.language
+                .enforce_missing_named_arguments_on_java_annotation
+        );
+        assert!(file
+            .language
+            .positional_java_annotation_call_argument_warning
+            .is_some());
+    }
+
+    #[test]
+    fn a_nested_positional_java_annotation_argument_warns_until_its_feature_is_enforced() {
+        let warning = "only named arguments are available for Java annotations. This will \
+                       become an error in language version 2.6. See: \
+                       https://youtrack.jetbrains.com/issue/KTLC-418";
+        for (language, enforced) in [
+            (LanguageVersion::V2_5, false),
+            (LanguageVersion::V2_6, true),
+        ] {
+            let mut file = File::default();
+            apply_file_features(
+                &mut file,
+                &LangFeatures::for_release(KotlinVersion::V2_5_0_RC2, language, language),
+            );
+            assert_eq!(
+                file.language
+                    .enforce_missing_named_arguments_on_java_annotation,
+                enforced,
+                "{language}"
+            );
+            assert_eq!(
+                file.language
+                    .positional_java_annotation_call_argument_warning
+                    .as_deref(),
+                Some(warning),
+                "{language}"
+            );
+        }
+        let mut older = File::default();
+        apply_file_features(
+            &mut older,
+            &LangFeatures::for_release(
+                KotlinVersion::V2_4_21,
+                LanguageVersion::V2_4,
+                LanguageVersion::V2_4,
+            ),
+        );
+        assert!(
+            !older
+                .language
+                .enforce_missing_named_arguments_on_java_annotation
+        );
+        assert_eq!(
+            older
+                .language
+                .positional_java_annotation_call_argument_warning,
+            None
         );
     }
 

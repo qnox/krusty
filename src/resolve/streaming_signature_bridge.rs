@@ -1664,29 +1664,17 @@ impl ProductionSignatureSemantics<'_> {
         generic_signature: Option<&crate::libraries::GenericSig>,
         result: Ty,
     ) -> Ty {
-        let Some((_, applied, _)) = self
-            .table
-            .applied_type_hierarchy(receiver.non_null())
-            .into_iter()
-            .find(|(candidate, _, _)| *candidate == owner)
-        else {
-            return result;
-        };
-        let Some(class) = self.table.class_by_type_name(owner) else {
-            return result;
-        };
-        let mut bindings = class.type_parameter_bindings(applied);
-        if let Some(signature) = generic_signature {
-            for formal in &signature.formals {
-                bindings.remove(formal.as_str());
-            }
-        }
-        let specialized = crate::symbol_resolver::ty_subst_keep_unbound(result, &bindings);
-        crate::trace_compiler!(
-            "signature",
-            "apply dispatch receiver={receiver:?} owner={owner:?} applied={applied:?} result={result:?} bindings={bindings:?} specialized={specialized:?}",
-        );
-        specialized
+        let module = crate::module_symbols::ModuleSymbols::new(self.table);
+        super::dispatch_owner_result::apply(
+            self.table,
+            &self.source_over(&module),
+            super::dispatch_owner_result::Dispatch {
+                receiver,
+                owner,
+                generic_signature,
+            },
+            result,
+        )
     }
 
     fn apply_demanded_source_property(
@@ -4638,27 +4626,18 @@ pub(crate) fn finalized_streamed_signature_index(
     // stable callable/property identities published above. Close it only now; lowering will consume
     // the finished plan without reopening this symbol source.
     for (declaration, source_file, classifier, delegations) in deferred_interface_delegations {
-        let delegations = delegations
-            .into_iter()
-            .map(|(interface, delegate_source)| {
-                super::interface_delegation::resolve_interface_delegation(
-                    table,
-                    &index,
-                    source_file,
-                    classifier,
-                    interface,
-                    delegate_source,
-                )
-            })
-            .collect::<Option<Vec<_>>>();
-        let Some(delegations) = delegations else {
+        if let Err(reason) = super::interface_delegation::publish_forwarding_surface(
+            table,
+            &mut index,
+            (declaration, source_file, classifier),
+            delegations,
+        ) {
             crate::trace_compiler!(
                 "fir",
-                "signature finalization declined {declaration:?}: interface-delegation closure did not resolve",
+                "signature finalization declined {declaration:?}: {reason}",
             );
             stop_with_failure!(declaration);
-        };
-        index.publish_interface_delegations(declaration, delegations);
+        }
     }
     emit_publication_diagnostics!();
     let resolved_contracts = match resolved_contracts {

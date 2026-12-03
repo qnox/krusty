@@ -1455,7 +1455,7 @@ impl Backend for JvmBackend {
             );
             return Vec::new();
         }
-        let spliced_getters = match crate::function_references::realize(
+        let (spliced_getters, fun_interface_delegates) = match crate::function_references::realize(
             &mut file.ir,
             &file.callables,
             crate::function_references::Facades {
@@ -1463,7 +1463,7 @@ impl Backend for JvmBackend {
                 facades: &facades,
             },
         ) {
-            Ok(spliced_getters) => spliced_getters,
+            Ok(realized) => realized,
             Err(target) => {
                 diags.error(
                     krusty::diag::Span::new(0, 0),
@@ -1496,6 +1496,7 @@ impl Backend for JvmBackend {
             &delegate_closures,
             current_source,
             self.lambda_modes,
+            fun_interface_delegates,
         ) {
             Ok(methods) => methods,
             Err(()) => {

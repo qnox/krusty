@@ -949,10 +949,11 @@ impl BodyLowering<'_> {
                 .ir
                 .overridable_method(*function)
                 .map(|slot| (slot, receiver)),
-            (Callee::LocalWithDefaults { function, .. }, Some(receiver)) => self
-                .ir
-                .overridable_method(*function)
-                .map(|slot| (slot, receiver)),
+            // A member call leaving arguments to their defaults is a method call whatever the
+            // member's modality, as a source call of one is: its entry decides how it dispatches.
+            (Callee::LocalWithDefaults { function, .. }, Some(receiver)) => {
+                self.ir.method_slot(*function).map(|slot| (slot, receiver))
+            }
             _ => None,
         };
         let call = match overridable {
@@ -1450,13 +1451,8 @@ impl BodyLowering<'_> {
                 } else {
                     let lowered = self.expression(argument)?;
                     let applied = self.class_arguments(lowered, declared)?;
-                    bindings.extend(
-                        callee
-                            .class_type_parameters
-                            .iter()
-                            .cloned()
-                            .zip(applied.type_args().iter().copied()),
-                    );
+                    let captured = self.star_captures(applied, callee.class_type_parameters);
+                    bindings.extend(callee.class_type_parameters.iter().cloned().zip(captured));
                     (Some(lowered), Some(applied))
                 }
             }
@@ -1517,6 +1513,20 @@ impl BodyLowering<'_> {
             params,
             ret,
         })
+    }
+
+    /// The arguments a call through `applied` binds its class's formals to: a star reads as the
+    /// star of its declared bound, specialized by the whole application, through the one operation
+    /// source calls use.
+    fn star_captures(&self, applied: Ty, formals: &[String]) -> Vec<Ty> {
+        let Some(owner) = applied.kotlin_class_internal() else {
+            return applied.type_args().to_vec();
+        };
+        let bounds = (0..formals.len())
+            .map(|slot| self.linker.classifier_parameter_bounds(owner, slot))
+            .collect::<Vec<_>>();
+        let parameters = crate::types::TypeParameters::invariant(formals.to_vec(), bounds);
+        crate::libraries::application_arguments_with_star_bounds(&parameters, applied.type_args())
     }
 
     /// The generic class `declared` names, applied to the type arguments the dispatch receiver

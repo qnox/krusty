@@ -1322,6 +1322,7 @@ impl<'a> Body<'a> {
                 update,
                 post_test,
                 label,
+                inline_return_frame: _,
             } => self.while_(cond, body, update, post_test, label)?,
             IrExpr::Break { label } => {
                 let target = self.find_loop(label.as_deref())?.exit;
@@ -2016,7 +2017,9 @@ impl<'a> Body<'a> {
             IrExpr::Checked(ref checked_op)
                 if let krusty::ir::IrCheckedOperation::ExternalPropertyRead {
                     target,
-                    dispatch: krusty::ir::IrPropertyDispatch::Ordinary,
+                    dispatch:
+                        krusty::ir::IrPropertyDispatch::Ordinary
+                        | krusty::ir::IrPropertyDispatch::Super { .. },
                     receiver,
                     arguments,
                     parameters,
@@ -2027,6 +2030,8 @@ impl<'a> Body<'a> {
                     && parameters.is_empty()
                     && let Some(field) = self.throwable_field_property(*target) =>
             {
+                // The runtime stores both fields directly, so a `super` read of one, which names
+                // the base's own accessor, reads the same storage an ordinary read does.
                 self.throwable_field_read(field, *receiver, arguments, *result)?;
             }
             IrExpr::Checked(ref checked_op)
@@ -2156,13 +2161,11 @@ impl<'a> Body<'a> {
                 sam,
                 ..
             } => {
-                self.function_value(
-                    id,
-                    impl_fn,
-                    &captures,
-                    function_values::FunctionEquality::Identity,
-                    sam.as_deref(),
-                )?;
+                let equality = match sam.as_deref() {
+                    Some(target) => self.sam_conversion_equality(target, captures.len())?,
+                    None => function_values::FunctionEquality::Identity,
+                };
+                self.function_value(id, impl_fn, &captures, equality, sam.as_deref())?;
             }
             IrExpr::CallableReference(reference) => self.callable_reference(id, &reference)?,
             IrExpr::InvokeFunction {

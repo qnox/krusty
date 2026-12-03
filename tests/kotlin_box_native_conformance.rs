@@ -1313,6 +1313,22 @@ fn native_links_a_library_that_calls_its_own_inline_functions_from_its_klib() {
 }
 
 #[test]
+fn native_links_a_library_s_generic_classes_from_its_klib() {
+    expect_native_klib_route(
+        include_str!("box_regressions/multimodule/libraryGenericClasses.kt"),
+        "nativeLibraryGenericClasses",
+    );
+}
+
+#[test]
+fn native_links_a_library_s_nested_classes_from_its_klib() {
+    expect_native_klib_route(
+        include_str!("box_regressions/multimodule/libraryNestedClasses.kt"),
+        "nativeLibraryNestedClasses",
+    );
+}
+
+#[test]
 fn native_links_a_library_s_class_bodies_from_its_klib() {
     expect_native_klib_route(
         include_str!("box_regressions/multimodule/libraryClassBodies.kt"),
@@ -1357,6 +1373,14 @@ fn native_links_a_library_of_several_files_from_its_klib() {
     expect_native_klib_route(
         include_str!("box_regressions/multimodule/libraryMultipleFiles.kt"),
         "nativeLibraryMultipleFiles",
+    );
+}
+
+#[test]
+fn native_links_a_library_s_default_arguments_from_its_klib() {
+    expect_native_klib_route(
+        include_str!("box_regressions/multimodule/libraryDefaultArguments.kt"),
+        "nativeLibraryDefaultArguments",
     );
 }
 
