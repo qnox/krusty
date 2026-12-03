@@ -368,7 +368,6 @@ properties/complexPropertyInitializer.kt
 properties/eagerInitializationGlobal2.kt
 properties/eagerInitializationGlobal4.kt
 properties/genericPropertyMultiModule.kt
-ranges/contains/inComparableRange.kt
 ranges/contains/inCustomObjectRange.kt
 ranges/forInCharSequenceWithCustomIterator.kt
 ranges/kt47492.kt
