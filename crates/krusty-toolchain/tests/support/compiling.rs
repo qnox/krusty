@@ -312,6 +312,10 @@ fn implementation_jar() -> &'static Path {
             });
         command
             .args(["./gradlew", "-q", "jar"])
+            .arg(format!(
+                "-PkotlinVersion={}",
+                crate::support::kotlin_version()
+            ))
             .current_dir(&copy)
             .env("GRADLE_USER_HOME", gradle_user_home);
         if let Some(java_home) = std::env::var_os("KRUSTY_BUILD_TOOLS_JAVA_HOME") {

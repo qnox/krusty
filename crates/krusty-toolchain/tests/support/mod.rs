@@ -7,8 +7,8 @@
 //! explicit unsupported-feature refusal. Each line is `<severity>\t<rendered diagnostic>`; the
 //! toolchain's own output is never written into the repository.
 //!
-//! A case spells the Kotlin release krusty compiles against `{kotlin}`: the release the harness
-//! runs the lane under ([`kotlin_version`]), so moving krusty to another release changes no case.
+//! A case spells the Kotlin release krusty compiles against `{kotlin}` and its major/minor language
+//! level `{kotlin-language}`. Both come from the release the harness runs the lane under.
 
 pub mod kotlin;
 pub mod oracle;
@@ -57,9 +57,13 @@ pub fn kotlin_version() -> &'static str {
     VERSION.get_or_init(|| krusty_core::kotlin_version::environment_release().to_string())
 }
 
-/// `text` with every `{kotlin}` spelled as [`kotlin_version`].
+/// `text` with placeholders for the lane's Kotlin release and its language level expanded.
 pub fn with_kotlin_version(text: &str) -> String {
+    let version = krusty_core::kotlin_version::environment_release();
+    let language =
+        krusty_core::language_version::LanguageVersion::new(version.major, version.minor);
     text.replace("{kotlin}", kotlin_version())
+        .replace("{kotlin-language}", &language.to_string())
 }
 
 /// The cases in `tests/cases/<directory>`, by file name.

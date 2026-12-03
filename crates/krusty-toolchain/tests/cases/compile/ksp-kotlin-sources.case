@@ -123,8 +123,8 @@ com.google.devtools.ksp.cmdline.KSPJvmMain
 -source-roots=<directory>/project/app/src
 -libraries=<directory>/home/.m2/repository/org/jetbrains/kotlin/kotlin-stdlib/{kotlin}/kotlin-stdlib-{kotlin}.jar:<directory>/home/.m2/repository/org/jetbrains/annotations/13.0/annotations-13.0.jar
 -processor-options=zeta=last:alpha=first
--language-version=2.4
--api-version=2.4
+-language-version={kotlin-language}
+-api-version={kotlin-language}
 -all-warnings-as-errors=false
 -map-annotation-arguments-in-java=false
 -incremental=false
