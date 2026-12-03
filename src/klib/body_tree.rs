@@ -922,6 +922,18 @@ impl Translation<'_, '_> {
             let result = self.expr(result)?;
             translated.push((condition, result));
         }
+        // The JVM and target emitters realize the implicit failure from the checked proof.
+        // A KLIB must carry that branch explicitly so another compilation can read the proof.
+        if self.scope.ir.whens.exhaustive.contains_key(&expression)
+            && branches.iter().all(|(condition, _)| condition.is_some())
+        {
+            let failure = self.builtin(BuiltinOperator::NoWhenBranchMatched)?;
+            let condition = self
+                .body
+                .push(Ty::Boolean, BodyKind::Const(IrConst::Boolean(true)));
+            let result = self.body.push(Ty::Nothing, call(failure, Vec::new(), None));
+            translated.push((condition, result));
+        }
         let ty = match self.scope.ir.logical_type(expression) {
             Some(ty) => ty,
             None => {
