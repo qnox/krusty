@@ -105,18 +105,11 @@ fn type_matches(
                 nullable,
             },
         ) => {
-            // kotlinc's IR marks an extension function type with its annotation, and no other
-            // type of a KLIB's metadata carries one.
-            let extension = matches!(ty, KotlinType::Class { shape, .. } if shape.receiver);
-            let marker = ClassName {
-                package: "kotlin".to_string(),
-                classes: vec!["ExtensionFunctionType".to_string()],
-            };
-            let annotated = identity.annotations == [marker];
+            // A type's annotations (kotlinc marks an extension function type, and a plugin may add
+            // its own) are not part of a declaration's mangled signature, so they never tell two
+            // declarations apart.
             nullable == identity.nullable
                 && fq_name == class_fq_name(class)
-                && (annotated == extension)
-                && (extension || identity.annotations.is_empty())
                 && arguments.len() == declared.len()
                 && arguments
                     .iter()
@@ -124,9 +117,7 @@ fn type_matches(
                     .all(|(argument, ty)| argument_matches(argument, ty, callable, chain))
         }
         (Classifier::TypeParameter { owner, index }, TypeView::Parameter { id, nullable }) => {
-            nullable == identity.nullable
-                && identity.annotations.is_empty()
-                && chain.parameter_matches(callable, owner, *index, id)
+            nullable == identity.nullable && chain.parameter_matches(callable, owner, *index, id)
         }
         _ => false,
     }
@@ -976,6 +967,44 @@ mod tests {
         assert_eq!(
             getter.property().declaration().segments(),
             ["Derived", "label"]
+        );
+    }
+
+    #[test]
+    fn a_type_annotation_does_not_change_which_declaration_an_identity_names() {
+        let marked = |mut ty: TypeIdentity| {
+            ty.annotations = vec![ClassName {
+                package: "kotlin".to_string(),
+                classes: vec!["ExtensionFunctionType".to_string()],
+            }];
+            ty
+        };
+        let mut plain = function("varargs", &[]);
+        plain.value_parameters = vec![
+            class("kotlin", "Int"),
+            TypeIdentity {
+                classifier: Classifier::Class {
+                    class: ClassName {
+                        package: "kotlin".to_string(),
+                        classes: vec!["Array".to_string()],
+                    },
+                    arguments: vec![TypeArgument::Out(class("kotlin", "String"))],
+                },
+                nullable: false,
+                annotations: Vec::new(),
+            },
+        ];
+        let mut annotated = plain.clone();
+        annotated.value_parameters[0] = marked(class("kotlin", "Int"));
+        assert_eq!(link(&annotated).unwrap(), link(&plain).unwrap());
+        // `fun <A : Comparable<A>> bounded(first: A, second: A)`, with an annotated type parameter.
+        let a = || parameter(TypeParameterOwner::Callable, 0);
+        let mut bounded = function("bounded", &[]);
+        bounded.type_parameters = 1;
+        bounded.value_parameters = vec![marked(a()), a()];
+        assert_eq!(
+            public(link(&bounded).unwrap()).member_id(),
+            Some(mangled_id("bounded(0:0;0:0){0§<kotlin.Comparable<0:0>>}"))
         );
     }
 
