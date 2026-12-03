@@ -118,7 +118,7 @@ pub(super) fn runtime_range_members(
     signature: super::super::super::intrinsics::FunctionSignature<'_>,
     property: Option<&str>,
 ) -> Vec<RuntimeRangeMember> {
-    use super::classifier_shapes::{RUNTIME_INTEGRAL_RANGES, is_closed_range};
+    use super::classifier_shapes::{is_closed_range, RUNTIME_INTEGRAL_RANGES};
 
     let TyKind::Obj(internal, arguments) = receiver.non_null().kind() else {
         return Vec::new();
@@ -126,10 +126,16 @@ pub(super) fn runtime_range_members(
     let Some(element) = arguments.first().map(|argument| argument.non_null()) else {
         return Vec::new();
     };
-    let erased = matches!(element.kind(), TyKind::TyParam(..) | TyKind::StarProjection(_));
+    let erased = matches!(
+        element.kind(),
+        TyKind::TyParam(..) | TyKind::StarProjection(_)
+    );
     let closed = is_closed_range(internal);
     let getter = property.filter(|name| {
-        signature.owner.semantic_classifier().is_some_and(is_closed_range)
+        signature
+            .owner
+            .semantic_classifier()
+            .is_some_and(is_closed_range)
             && signature.params.is_empty()
             && matches!(*name, "start" | "endInclusive")
     });
