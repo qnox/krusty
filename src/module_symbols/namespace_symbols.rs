@@ -1,7 +1,9 @@
 //! Callable and classifier facets published by the current module in a queried namespace.
 
 use crate::frontend::Signature;
-use crate::libraries::{FnKind, FunctionInfo, FunctionSet, Origin, PropKind, PropertyInfo, PropertySet};
+use crate::libraries::{
+    FnKind, FunctionInfo, FunctionSet, Origin, PropKind, PropertyInfo, PropertySet,
+};
 use crate::symbol_source::{SymbolNamespace, SymbolSource};
 use crate::types::{stored_value_ty, type_name, Ty, TypeName};
 
