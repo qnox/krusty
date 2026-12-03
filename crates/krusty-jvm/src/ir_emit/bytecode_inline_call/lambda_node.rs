@@ -1050,7 +1050,8 @@ impl Emitter<'_> {
     /// The names kotlinc's `capturedVars` give the lambda `impl_fn`'s first `count` parameters, its
     /// captured values: `$x` for a captured local `x`. A callable reference `argument`'s bound
     /// receiver, which its template places after the reference's captures, is `receiver`, the
-    /// value kotlinc's `InlineCallableReferenceToLambda` binds it to; kotlinc's copy of a plain lambda
+    /// value kotlinc's `InlineCallableReferenceToLambda` binds it to; a value bound for the
+    /// declaration's `i`-th context parameter is `c<i>`; kotlinc's copy of a plain lambda
     /// stores it as `$receiver`, and of a suspend lambda as `receiver`. A captured receiver of a
     /// literal is the parameter kotlinc lifts it to: `this$0` for the enclosing instance,
     /// `$this_f` for the receiver of `f`.
@@ -1068,8 +1069,15 @@ impl Emitter<'_> {
             }
             _ => None,
         };
+        let bound_contexts = match self.ir.expr(argument) {
+            IrExpr::CallableReference(reference) => reference.bound_context_slots(),
+            _ => 0..0,
+        };
         (0..count)
             .map(|index| {
+                if bound_contexts.contains(&index) {
+                    return Some(format!("c{index}"));
+                }
                 if bound_receiver == Some(index) {
                     return Some(if suspend { "receiver" } else { "$receiver" }.to_string());
                 }
