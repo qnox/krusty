@@ -1591,7 +1591,7 @@ fn interface_block_storage_follows_kotlinc_2_5() {
     let build = ReleaseBuild::new(
         "InterfaceStorage",
         SRC,
-        krusty::kotlin_version::KotlinVersion::V2_5_0_RC2,
+        krusty::kotlin_version::KotlinVersion::V2_5_0,
         &["+CompanionBlocks", "+CompanionExtensions"],
     );
     for class in [
@@ -1661,7 +1661,7 @@ fn interface_block_storage_keeps_its_field_facts() {
     let build = ReleaseBuild::new(
         "InterfaceFieldFacts",
         SRC,
-        krusty::kotlin_version::KotlinVersion::V2_5_0_RC2,
+        krusty::kotlin_version::KotlinVersion::V2_5_0,
         &["+CompanionBlocks", "+CompanionExtensions"],
     );
     assert_eq!(
