@@ -852,6 +852,22 @@ fn native_class_initialization_follows_kotlin_native() {
     );
 }
 
+// PLATFORM-SPECIFIC: Kotlin/Native 2.5's stdlib declares these external array accessors.
+#[test]
+fn native_dtoa_array_accessors_preserve_the_element_and_checked_array_operations() {
+    use krusty::kotlin_version::{environment_release, KotlinVersion};
+
+    if environment_release() < KotlinVersion::V2_5_0 {
+        return;
+    }
+    let source = include_str!("platform_regressions/nativeUncheckedDtoaArrays.kt");
+    assert_eq!(
+        run_native_abi_case(source, "nativeUncheckedDtoaArrays"),
+        Outcome::Pass,
+        "Native's unchecked loads and stores agree with kotlinc"
+    );
+}
+
 #[test]
 fn native_class_properties_export_their_checked_accessors() {
     for (source, stem) in [
