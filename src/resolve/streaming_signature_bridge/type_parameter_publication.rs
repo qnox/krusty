@@ -2,7 +2,7 @@
 
 use crate::ast::TypeRef;
 use crate::libraries::GenericSig;
-use crate::types::{Ty, TyKind};
+use crate::types::Ty;
 
 use super::super::SymbolTable;
 use crate::diag::DiagnosticIdentity;
@@ -281,7 +281,7 @@ pub(super) fn bounds(
                         .copied()
                         .zip(&local)
                         .map(|(stable, &local)| {
-                            if mentions_external_formal(stable, &generic.formals) {
+                            if crate::types::ty_mentions_formal_outside(stable, &generic.formals) {
                                 stable
                             } else {
                                 local
@@ -556,33 +556,6 @@ pub(super) fn publish_source_declarations(
         } else {
             index.mark_only_input_type_parameters(stub.id, &only_input_types);
         }
-    }
-}
-
-fn mentions_external_formal(ty: Ty, own_formals: &[crate::types::TyParamName]) -> bool {
-    match ty.kind() {
-        // The occurrence identity is the declaration relation. Its inline bound is descriptive
-        // metadata and may recursively mention other formals without adding a source edge here.
-        TyKind::TyParam(name, _) | TyKind::Var(name, _) => !own_formals.contains(&name),
-        TyKind::Fun(shape) => {
-            shape
-                .params
-                .iter()
-                .copied()
-                .any(|parameter| mentions_external_formal(parameter, own_formals))
-                || mentions_external_formal(shape.ret, own_formals)
-        }
-        TyKind::Nullable(inner)
-        | TyKind::PlatformNullable(inner)
-        | TyKind::MutabilityFlexible(inner)
-        | TyKind::InProjection(inner)
-        | TyKind::OutProjection(inner)
-        | TyKind::StarProjection(inner) => mentions_external_formal(inner, own_formals),
-        TyKind::Obj(_, arguments) => arguments
-            .iter()
-            .copied()
-            .any(|argument| mentions_external_formal(argument, own_formals)),
-        _ => false,
     }
 }
 

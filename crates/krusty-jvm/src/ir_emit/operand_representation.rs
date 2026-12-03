@@ -272,7 +272,7 @@ impl Emitter<'_> {
     /// Emit a deferred coercion's producer in the coercion's place. The coercion still owns its
     /// debug lines: the line it starts on, and the end line its evaluated result marks, exactly
     /// as emitting the coercion itself would record them.
-    fn emit_deferred_coercion(
+    pub(super) fn emit_deferred_coercion(
         &mut self,
         coercion: krusty::ir::ExprId,
         producer: krusty::ir::ExprId,

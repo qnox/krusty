@@ -176,10 +176,14 @@ pub(super) fn module_member_lambda_shape(
                     })
                     .or_else(|| member.params.get(parameter).copied())
                     .map(|shape| packed_vararg_element(shape, packed));
-                match semantic.map(Ty::kind) {
-                    Some(TyKind::Fun(signature)) => Some(signature),
-                    _ => None,
-                }
+                // A functional interface parameter expects the function shape of its abstract
+                // method, result included, as a function-typed one does.
+                semantic.and_then(|parameter| {
+                    match crate::symbol_resolver::function_shape(source, parameter)?.kind() {
+                        TyKind::Fun(signature) => Some(signature),
+                        _ => None,
+                    }
+                })
             })
             .collect(),
         receivers: indices
