@@ -1519,8 +1519,9 @@ impl Ty {
                 .map(|part| render(*part))
                 .collect::<Vec<_>>()
                 .join(" & "),
-            TyKind::Captured(id, bounds) => {
-                format!("CapturedType({})#{}", render(bounds.projection), id.0)
+            // kotlinc words a capture by its projection alone; the identity stays in `name`.
+            TyKind::Captured(_, bounds) => {
+                format!("CapturedType({})", render(bounds.projection))
             }
             // A call's variable is never published; a diagnostic about one is worded by the formal
             // it stands for.

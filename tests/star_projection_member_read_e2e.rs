@@ -158,15 +158,20 @@ fn an_invariant_argument_does_not_equal_the_projection_its_capture_was_made_from
         class Holder<T>(val o: Outer<Inner<T>>)
         fun f(h: Holder<*>): Outer<Inner<*>> = h.o
     "#;
-    let (code, _) = common::kotlinc_source_result("InvariantNestedCapture", SOURCE);
+    let (code, kotlinc) = common::kotlinc_source_result("InvariantNestedCapture", SOURCE);
     assert_ne!(code, 0, "kotlinc must reject the invariant nested capture");
-    let krusty = common::front_end_diagnostics(
+    let krusty = common::front_end_diagnostics_located(
         SOURCE,
         std::slice::from_ref(&common::stdlib_jar()),
         Some(common::jdk_modules().as_path()),
     );
-    assert_eq!(
-        krusty,
-        ["return type mismatch: expected 'Outer<Inner<*>>', actual 'Outer<Inner<CapturedType(*)#1>>'."]
-    );
+    let kotlinc = kotlinc
+        .lines()
+        .filter(|line| line.contains(": error: "))
+        .map(|line| {
+            line.split_once("InvariantNestedCapture.kt:")
+                .map_or(line, |(_, rest)| rest)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(krusty, kotlinc);
 }
