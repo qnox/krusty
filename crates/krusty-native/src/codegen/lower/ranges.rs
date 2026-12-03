@@ -66,50 +66,59 @@ fn progression_step_type(element: Ty) -> Ty {
     }
 }
 
-/// How the runtime answers one member of an integral range whose static type names
-/// `ClosedRange<T>`: the descriptor its instances carry, the runtime function, the width it carries
-/// operands at and the element it is read at.
+/// The descriptor and carrier of an integral range member the runtime implements.
 pub(super) struct RuntimeRangeMember {
-    /// The descriptor the runtime's instances of this range carry, which tells one from an object
-    /// a class of this file made behind the same interface.
     pub(super) descriptor: &'static str,
     symbol: &'static str,
     carried: Ty,
     element: Ty,
 }
 
-/// The runtime's answer to `signature` on a receiver of static type `receiver`, when that type is
-/// a range the runtime makes. A class of this file may implement the same interface, which the
-/// caller tells apart by the object itself before this is reached.
-pub(super) fn runtime_range_member(
+/// An erased element can stand for any of the integral runtime range representations. Select
+/// the member from its declaration and distinguish the actual receiver by its runtime descriptor.
+pub(super) fn runtime_range_members(
     receiver: Ty,
     signature: super::super::super::intrinsics::FunctionSignature<'_>,
-) -> Option<RuntimeRangeMember> {
-    let element = closed_range_element(receiver)?;
-    let (symbol, carried) = range_symbol(signature)?;
-    let descriptor = match element {
-        Ty::Int => "kt_type_int_range",
-        Ty::Long => "kt_type_long_range",
-        Ty::Char => "kt_type_char_range",
-        Ty::UInt => "kt_type_uint_range",
-        Ty::ULong => "kt_type_ulong_range",
-        _ => return None,
+    property: Option<&str>,
+) -> Vec<RuntimeRangeMember> {
+    use super::classifier_shapes::{RUNTIME_INTEGRAL_RANGES, is_closed_range};
+
+    let TyKind::Obj(internal, arguments) = receiver.non_null().kind() else {
+        return Vec::new();
     };
-    Some(RuntimeRangeMember {
-        descriptor,
-        symbol,
-        carried,
-        element,
-    })
+    if !is_closed_range(internal) {
+        return Vec::new();
+    }
+    let Some(element) = arguments.first().map(|argument| argument.non_null()) else {
+        return Vec::new();
+    };
+    let getter = property.filter(|name| {
+        signature.owner.semantic_classifier().is_some_and(is_closed_range)
+            && signature.params.is_empty()
+            && matches!(*name, "start" | "endInclusive")
+    });
+    let Some((symbol, carried)) =
+        range_symbol(signature).or_else(|| getter.and_then(integral_range_property_symbol))
+    else {
+        return Vec::new();
+    };
+    let erased = matches!(element.kind(), TyKind::TyParam(..) | TyKind::StarProjection(_));
+    RUNTIME_INTEGRAL_RANGES
+        .into_iter()
+        .filter(|&(runtime_element, _)| erased || runtime_element == element)
+        .map(|(element, descriptor)| RuntimeRangeMember {
+            descriptor,
+            symbol,
+            carried,
+            element,
+        })
+        .collect()
 }
 
-/// An INTEGRAL range held under the interface `ClosedRange<T>`, as its element.
+/// An integral range held under the interface `ClosedRange<T>`, as its element.
 ///
-/// `fun f(range: ClosedRange<Int>) = x in range` names the interface rather than `IntRange`, and
-/// `range_element` deliberately leaves the interface out because a user class may implement it. It
-/// is safe to read here because a file that declares such an implementation is declined at every
-/// member asked of a type it implements itself, before this is reached — and nothing else in this
-/// runtime wears the interface over an integral machine element.
+/// The interface can also be implemented by a program class. The runtime arm is reached only
+/// after the object's descriptor identifies it as an integral runtime range.
 fn closed_range_element(ty: Ty) -> Option<Ty> {
     let TyKind::Obj(internal, arguments) = ty.non_null().kind() else {
         return None;

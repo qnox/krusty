@@ -148,6 +148,15 @@ pub(super) fn runtime_member_classes() -> [(TypeName, &'static str); 1] {
     )]
 }
 
+/// The descriptor and element representation of each integral range the runtime builds.
+pub(super) const RUNTIME_INTEGRAL_RANGES: [(Ty, &str); 5] = [
+    (Ty::Int, "kt_type_int_range"),
+    (Ty::Long, "kt_type_long_range"),
+    (Ty::Char, "kt_type_char_range"),
+    (Ty::UInt, "kt_type_uint_range"),
+    (Ty::ULong, "kt_type_ulong_range"),
+];
+
 /// Whether the runtime, not a library class body, lays out `internal`: the root class, `Unit`, the
 /// companions of the built-in types, the bases a source class's layout extends (`Number` and the
 /// throwables), the shared empty set, text, the arrays, the unsigned integers (carried as the value

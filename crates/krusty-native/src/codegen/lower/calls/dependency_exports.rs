@@ -1,6 +1,7 @@
 //! Calls into a previously emitted dependency use its declaration-owned ABI, never the
 //! specialized types of the current call. Checked instantiation validates operand roles first.
 
+use super::super::implementor_dispatch::DependencyInterfaceMember;
 use super::*;
 
 impl BodyLowering<'_, '_, '_> {
@@ -53,18 +54,28 @@ impl BodyLowering<'_, '_, '_> {
                 access.writes(),
             )
             .ok_or("a dependency interface property without an accessor identity")?;
+            let name: &str = if access.writes() {
+                &realization.name
+            } else {
+                &access.property.name
+            };
             let signature = super::super::super::super::intrinsics::FunctionSignature::new(
                 super::super::super::super::intrinsics::DeclarationOwner::callable(
                     realization.physical_owner,
                     realization.declaration_owner,
                 ),
-                &realization.name,
+                name,
                 declared_params,
                 declared_ret,
             );
+            let accessor = if access.writes() {
+                DependencyInterfaceMember::Function(signature)
+            } else {
+                DependencyInterfaceMember::Getter(signature)
+            };
             self.dependency_interface_stub(
                 member,
-                signature,
+                accessor,
                 receiver,
                 access.arguments,
                 params,
