@@ -31,15 +31,17 @@ pub(in super::super) fn realize_constructor(
     {
         return;
     }
-    let message = match member.params.as_slice() {
-        [] => false,
-        [parameter] if *parameter == Ty::nullable(Ty::String) => true,
+    // The four constructors the stdlib declares on `Throwable` and every runtime exception.
+    let message = Ty::nullable(Ty::String);
+    let cause = Ty::nullable(Ty::obj("kotlin/Throwable"));
+    match member.params.as_slice() {
+        [] => {}
+        [only] if *only == message || *only == cause => {}
+        [first, second] if *first == message && *second == cause => {}
         _ => return,
-    };
-    member.realization = MemberRealization::Intrinsic(CompilerIntrinsic::ThrowableConstructor {
-        kind: layout.kind,
-        message,
-    });
+    }
+    member.realization =
+        MemberRealization::Intrinsic(CompilerIntrinsic::ThrowableConstructor { kind: layout.kind });
 }
 
 pub(in super::super) fn realize_throwable_property(
@@ -124,6 +126,14 @@ pub(in super::super) fn realize_result_failure_property(
 mod tests {
     use super::*;
     use crate::libraries::RuntimeExceptionKind;
+
+    /// The parameters of the four constructors the stdlib declares on `Throwable` and every
+    /// runtime exception.
+    fn stdlib_constructor_params() -> [Vec<Ty>; 4] {
+        let message = Ty::nullable(Ty::String);
+        let cause = Ty::nullable(Ty::obj("kotlin/Throwable"));
+        [vec![], vec![message], vec![cause], vec![message, cause]]
+    }
 
     fn throwable_layout() -> Option<RuntimeExceptionLayout> {
         Some(RuntimeExceptionLayout {
@@ -317,14 +327,13 @@ mod tests {
     #[test]
     fn throwable_constructors_require_archive_authority_and_the_complete_signature() {
         let owner = type_name("kotlin/Throwable");
-        for (params, message) in [(Vec::new(), false), (vec![Ty::nullable(Ty::String)], true)] {
+        for params in stdlib_constructor_params() {
             let mut trusted = constructor(params.clone());
             realize_constructor(owner, true, throwable_layout(), &mut trusted);
             assert_eq!(
                 trusted.realization,
                 MemberRealization::Intrinsic(CompilerIntrinsic::ThrowableConstructor {
                     kind: RuntimeExceptionKind::Throwable,
-                    message
                 })
             );
             let mut identical_untrusted = constructor(params);
@@ -333,8 +342,8 @@ mod tests {
         }
         for params in [
             vec![Ty::String],
-            vec![Ty::nullable(Ty::obj_name(owner))],
-            vec![Ty::nullable(Ty::String), Ty::nullable(Ty::obj_name(owner))],
+            vec![Ty::obj_name(owner)],
+            vec![Ty::nullable(Ty::obj_name(owner)), Ty::nullable(Ty::String)],
         ] {
             let mut member = constructor(params);
             realize_constructor(owner, true, throwable_layout(), &mut member);
@@ -391,7 +400,7 @@ mod tests {
                 kind,
                 parent: Some(parent.classifier()),
             });
-            for (params, message) in [(Vec::new(), false), (vec![Ty::nullable(Ty::String)], true)] {
+            for params in stdlib_constructor_params() {
                 let mut trusted = constructor(params.clone());
                 trusted.owner = Some(owner);
                 realize_constructor(owner, true, layout, &mut trusted);
@@ -399,8 +408,7 @@ mod tests {
                     trusted.realization,
                     MemberRealization::Intrinsic(CompilerIntrinsic::ThrowableConstructor {
                         kind: actual_kind,
-                        message: actual,
-                    }) if actual_kind == kind && actual == message
+                    }) if actual_kind == kind
                 ));
                 let mut untrusted = constructor(params);
                 untrusted.owner = Some(owner);
@@ -417,7 +425,7 @@ mod tests {
             kind: RuntimeExceptionKind::IllegalArgument,
             parent: Some(RuntimeExceptionKind::RuntimeException.classifier()),
         });
-        for (params, message) in [(Vec::new(), false), (vec![Ty::nullable(Ty::String)], true)] {
+        for params in stdlib_constructor_params() {
             let mut trusted = constructor(params.clone());
             trusted.owner = Some(owner);
             realize_constructor(owner, true, layout, &mut trusted);
@@ -425,8 +433,7 @@ mod tests {
                 trusted.realization,
                 MemberRealization::Intrinsic(CompilerIntrinsic::ThrowableConstructor {
                     kind: RuntimeExceptionKind::IllegalArgument,
-                    message: actual,
-                }) if actual == message
+                })
             ));
             let mut untrusted = constructor(params);
             untrusted.owner = Some(owner);
@@ -450,10 +457,10 @@ mod tests {
         }
         for params in [
             vec![Ty::String],
-            vec![Ty::nullable(Ty::obj("kotlin/Throwable"))],
+            vec![Ty::obj("kotlin/Throwable")],
             vec![
-                Ty::nullable(Ty::String),
                 Ty::nullable(Ty::obj("kotlin/Throwable")),
+                Ty::nullable(Ty::String),
             ],
         ] {
             let mut member = constructor(params);
