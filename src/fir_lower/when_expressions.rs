@@ -165,6 +165,20 @@ impl BodyLowering<'_> {
         let failure = match (subject_failure, subject) {
             (Some(function), Some(slot)) => {
                 let read = self.when_subject_read(slot, subject_expression, subject_variable);
+                let actual = self
+                    .ir
+                    .checked_type(read)
+                    .ok_or(FirLoweringFailure::MissingWhenSubject { origin })?;
+                let &[parameter] = function.parameters.as_ref() else {
+                    return Err(FirLoweringFailure::MissingExternalParameter { parameter: 0 });
+                };
+                // FIR2IR gives a nullable subject an implicit cast to the helper's non-null
+                // parameter type. The exhaustive branches have already handled null.
+                let argument = if actual.is_nullable() && !parameter.is_nullable() {
+                    self.coerce_to_declared(read, actual, parameter)
+                } else {
+                    read
+                };
                 let call = self.ir.add_expr(IrExpr::Call {
                     callee: Box::new(Callee::External {
                         target: function.function,
@@ -177,7 +191,7 @@ impl BodyLowering<'_> {
                         operator: None,
                     }),
                     dispatch_receiver: None,
-                    args: vec![read],
+                    args: vec![argument],
                 });
                 self.ir.set_logical_type(call, function.result);
                 if line != 0 {

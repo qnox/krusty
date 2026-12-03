@@ -197,6 +197,14 @@ impl BodyLowering<'_> {
             } else {
                 IrTypeOp::ImplicitCoercion
             }
+        } else if actual.is_nullable()
+            && !target.is_nullable()
+            && target.is_reference()
+            && self.is_supertype_of(target, actual.non_null())
+        {
+            // The producer can encode the non-null view directly at a supertype after proving
+            // null cannot reach this expression. IMPLICIT_NOTNULL carries an actual check.
+            IrTypeOp::ImplicitCoercion
         } else if actual.is_reference() && self.narrows(actual, target) {
             if target.is_reference() && !target.is_nullable() {
                 IrTypeOp::Cast
