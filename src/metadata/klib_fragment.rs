@@ -103,7 +103,7 @@ pub(crate) fn package_fragment_with_classifier_applications(
             contract_types: &mut contract_types,
         },
         // A KLIB records no JVM parameter-assertion requirement.
-        (false, annotations_in_metadata),
+        (false, annotations_in_metadata, reference),
         &mut |st, member, record| match member {
             PackageMember::Function(_) => {
                 let file_name = st.local(&file.file_name);
