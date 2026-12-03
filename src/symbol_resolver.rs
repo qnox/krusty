@@ -3485,16 +3485,13 @@ mod tests {
                     None
                 };
             std::rc::Rc::new(crate::libraries::ResolvedSymbols {
-                companion_extensions: crate::libraries::Callables::None,
-                builtin_classifier: false,
                 classifier_name: classifier.as_ref().and(classifier_name),
                 classifier_declaration: classifier
                     .as_ref()
                     .and(classifier_name)
                     .map(crate::libraries::ClassifierDeclaration::Ordinary),
                 classifier: classifier.map(std::sync::Arc::new),
-                callables: Callables::None,
-                importable_declaration: false,
+                ..Default::default()
             })
         }
     }
@@ -3556,16 +3553,13 @@ mod tests {
                 classifier
             });
             std::rc::Rc::new(crate::libraries::ResolvedSymbols {
-                companion_extensions: crate::libraries::Callables::None,
-                builtin_classifier: false,
                 classifier_name: classifier.as_ref().and(classifier_name),
                 classifier_declaration: classifier
                     .as_ref()
                     .and(classifier_name)
                     .map(crate::libraries::ClassifierDeclaration::Ordinary),
                 classifier: classifier.map(std::sync::Arc::new),
-                callables: Callables::None,
-                importable_declaration: false,
+                ..Default::default()
             })
         }
     }
@@ -3676,8 +3670,6 @@ mod tests {
                     crate::libraries::Callables::None
                 };
             std::rc::Rc::new(crate::libraries::ResolvedSymbols {
-                companion_extensions: crate::libraries::Callables::None,
-                builtin_classifier: false,
                 classifier_declaration: classifier
                     .as_ref()
                     .and(classifier_name)
@@ -3689,7 +3681,7 @@ mod tests {
                 }),
                 classifier,
                 callables,
-                importable_declaration: false,
+                ..Default::default()
             })
         }
     }
@@ -4736,13 +4728,8 @@ mod tests {
                     _ => Vec::new(),
                 };
                 std::rc::Rc::new(crate::libraries::ResolvedSymbols {
-                    companion_extensions: crate::libraries::Callables::None,
-                    builtin_classifier: false,
-                    classifier_name: None,
-                    classifier_declaration: None,
-                    classifier: None,
                     callables: crate::libraries::Callables::Functions(FunctionSet { overloads }),
-                    importable_declaration: false,
+                    ..Default::default()
                 })
             }
         }
@@ -4787,13 +4774,8 @@ mod tests {
                     _ => Vec::new(),
                 };
                 std::rc::Rc::new(crate::libraries::ResolvedSymbols {
-                    companion_extensions: crate::libraries::Callables::None,
-                    builtin_classifier: false,
-                    classifier_name: None,
-                    classifier_declaration: None,
-                    classifier: None,
                     callables: crate::libraries::Callables::Functions(FunctionSet { overloads }),
-                    importable_declaration: false,
+                    ..Default::default()
                 })
             }
         }
