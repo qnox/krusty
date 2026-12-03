@@ -15,6 +15,8 @@
 //!
 //! * [`Quirk::NativeClassInitializesAlone`]: each class initializes alone, on entry to its own
 //!   constructor, and a static use initializes only that class.
+//! * [`Quirk::NativeClassInitializesAfterArguments`]: the whole hierarchy initializes on entry
+//!   to the constructor, after evaluating its arguments.
 //! * [`Quirk::WasmClassInitializesInItsConstructor`]: a class initializes on entry to its
 //!   constructor, after the arguments, and a companion object whose classifier has no statics of
 //!   its own initializes after every other step; a static use leaves those companions alone.
@@ -81,6 +83,13 @@ fn native_triggers(
     class: TypeName,
     steps: &[IrClassActivationStep],
 ) -> IrActivationTriggers {
+    if profile.has(Quirk::NativeClassInitializesAfterArguments) {
+        return IrActivationTriggers {
+            before_arguments: Box::default(),
+            on_constructor_entry: steps.into(),
+            on_static_use: steps.into(),
+        };
+    }
     if !profile.has(Quirk::NativeClassInitializesAlone) {
         return language_triggers(class, steps);
     }
@@ -401,6 +410,7 @@ mod tests {
         assert_eq!(&*triggers.on_static_use, steps.as_slice());
         let fixed = ReferenceProfile::of_release(KotlinVersion::newest())
             .with_quirk(Quirk::NativeClassInitializesAlone, false)
+            .with_quirk(Quirk::NativeClassInitializesAfterArguments, false)
             .with_quirk(Quirk::WasmClassInitializesInItsConstructor, false);
         assert_eq!(native_triggers(fixed, class, &steps), triggers);
         assert_eq!(wasm_triggers(fixed, class, &steps), triggers);
@@ -409,8 +419,7 @@ mod tests {
     #[test]
     fn kotlin_native_initializes_each_class_alone() {
         let (class, steps) = leaf();
-        let profile = ReferenceProfile::of_release(KotlinVersion::newest())
-            .with_quirk(Quirk::NativeClassInitializesAlone, true)
+        let profile = ReferenceProfile::of_release(KotlinVersion::V2_4_21)
             .with_quirk(Quirk::WasmClassInitializesInItsConstructor, false);
         let triggers = native_triggers(profile, class, &steps);
         assert!(triggers.before_arguments.is_empty());
@@ -430,6 +439,7 @@ mod tests {
         let (class, steps) = leaf();
         let profile = ReferenceProfile::of_release(KotlinVersion::newest())
             .with_quirk(Quirk::NativeClassInitializesAlone, false)
+            .with_quirk(Quirk::NativeClassInitializesAfterArguments, false)
             .with_quirk(Quirk::WasmClassInitializesInItsConstructor, true);
         let triggers = wasm_triggers(profile, class, &steps);
         let [base, middle] = ["p/Base", "p/Middle"].map(type_name);
@@ -452,9 +462,12 @@ mod tests {
     }
 
     #[test]
-    fn the_newest_release_reproduces_both_orders() {
-        let profile = ReferenceProfile::of_release(KotlinVersion::newest());
-        assert!(profile.has(Quirk::NativeClassInitializesAlone));
-        assert!(profile.has(Quirk::WasmClassInitializesInItsConstructor));
+    fn kotlin_native_2_5_initializes_the_hierarchy_after_the_arguments() {
+        let (class, steps) = leaf();
+        let profile = ReferenceProfile::of_release(KotlinVersion::V2_5_0);
+        let triggers = native_triggers(profile, class, &steps);
+        assert!(triggers.before_arguments.is_empty());
+        assert_eq!(&*triggers.on_constructor_entry, steps.as_slice());
+        assert_eq!(&*triggers.on_static_use, steps.as_slice());
     }
 }

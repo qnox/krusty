@@ -429,6 +429,14 @@ quirks! {
     /// only the Native backend tests.
     NativeClassInitializesAlone {
         since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: PlatformBehavior,
+        platforms: [Native],
+    }
+    /// Kotlin/Native initializes the class with its supertypes in the JVM order, but on entry
+    /// to the class's constructor, after evaluation of the constructor's arguments.
+    NativeClassInitializesAfterArguments {
+        since: Some(KotlinVersion::V2_5_0),
         fixed_in: None,
         kind: PlatformBehavior,
         platforms: [Native],
