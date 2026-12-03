@@ -92,6 +92,9 @@ impl Checker<'_> {
     /// with a fixed application (`typealias IntAuto = Auto<Int>`) stays `Auto<Int>`, and a type
     /// parameter target (`x as T`) is already complete.
     pub(super) fn cast_target_with_operand_arguments(&self, operand: Ty, target: Ty) -> Ty {
+        // The operand's type arguments are read, not written: a capture among them is the
+        // projection it was made from (`Gen<Cap(*)>` is `Gen<*>`).
+        let operand = operand.approximate_captures();
         let classifier = target.non_null();
         if !classifier.type_args().is_empty()
             || classifier.is_ty_param()

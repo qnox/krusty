@@ -86,15 +86,21 @@ impl IrFile {
         &self,
         function: super::FunId,
     ) -> Option<(super::ClassId, u32)> {
-        let owner = self.functions[function as usize].dispatch_receiver?;
-        let class = self.class_id_by_name(owner)?;
+        let (class, index) = self.method_slot(function)?;
         let declaration = &self.classes[class as usize];
         if !(declaration.is_open || declaration.is_abstract)
             || self.method_visibility(function) == crate::types::Visibility::Private
         {
             return None;
         }
-        let index = declaration
+        Some((class, index))
+    }
+
+    /// The class declaring the member `function` and its place among the class's methods.
+    pub(crate) fn method_slot(&self, function: super::FunId) -> Option<(super::ClassId, u32)> {
+        let owner = self.functions[function as usize].dispatch_receiver?;
+        let class = self.class_id_by_name(owner)?;
+        let index = self.classes[class as usize]
             .methods
             .iter()
             .position(|&method| method == function)?;

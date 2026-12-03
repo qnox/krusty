@@ -600,6 +600,7 @@ fn note_template_conflicts(
                 note_template_conflicts(*part, bindings, conflicting);
             }
         }
+        TyKind::Captured(_, bounds) => note_template_conflicts(bounds.upper, bindings, conflicting),
         TyKind::TyParam(_, bound) | TyKind::Var(_, bound) => {
             note_template_conflicts(bound, bindings, conflicting)
         }

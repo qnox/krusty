@@ -171,6 +171,7 @@ impl<'t> BodyEncoder<'t> {
                 operation.field_varint(3, u64::from(self.tables.string("EQ")));
                 7
             }
+            BodyKind::Absent => 44,
             BodyKind::Call {
                 target,
                 type_arguments,
