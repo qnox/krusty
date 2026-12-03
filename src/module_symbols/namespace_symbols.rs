@@ -395,19 +395,14 @@ impl ModuleSymbols<'_> {
         };
         overloads.retain(|function| self.sees_function(function));
         properties.retain(|property| self.sees_property(property));
-        let callables = match (overloads.is_empty(), properties.is_empty()) {
-            (false, false) => Callables::Both {
-                functions: FunctionSet { overloads },
-                properties: PropertySet {
-                    overloads: properties,
-                },
-            },
-            (false, true) => Callables::Functions(FunctionSet { overloads }),
-            (true, false) => Callables::Properties(PropertySet {
+        companion_functions.retain(|function| self.sees_function(function));
+        companion_properties.retain(|property| self.sees_property(property));
+        let callables = Callables::from_parts(
+            FunctionSet { overloads },
+            PropertySet {
                 overloads: properties,
-            }),
-            (true, true) => Callables::None,
-        };
+            },
+        );
         let importable_declaration = match namespace {
             SymbolNamespace::Package(package) => {
                 crate::types::existing_type_name_child(package, &name)
