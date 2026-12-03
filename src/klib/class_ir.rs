@@ -29,7 +29,7 @@ use crate::ir::{CtorDelegateTarget, IrClass, IrExpr, IrFile, IrLocalPropertyLayo
 use crate::libraries::KlibDeclarationSignature;
 use crate::metadata::id_signature::{KlibAccessorIdSignature, KlibPublicIdSignature};
 use crate::metadata::protobuf::Pb;
-use crate::types::{Ty, TyKind, Visibility};
+use crate::types::{Ty, TyKind, TypeName, Visibility};
 
 /// Kotlin IR's flag for a primary constructor, beside the function flags a constructor takes.
 const PRIMARY_CONSTRUCTOR: u64 = 1 << 15;
@@ -43,6 +43,7 @@ pub(super) struct PreparedClass {
     /// The type parameters the class declares.
     type_parameters: Vec<PreparedTypeParameter>,
     supertypes: Vec<Ty>,
+    sealed_subclasses: Vec<TypeName>,
     members: Vec<PreparedMember>,
 }
 
@@ -322,6 +323,7 @@ fn prepared_class(
             .map(PreparedTypeParameter::of)
             .collect(),
         supertypes: supertypes(ir, class)?,
+        sealed_subclasses: class.sorted_sealed_subclasses(),
         members,
     })
 }
@@ -388,8 +390,7 @@ fn ordinary_class(class: &IrClass) -> bool {
             || class.is_inner_class
             || class.is_local_class
             || class.is_anonymous_object
-            || class.is_script
-            || class.is_sealed)
+            || class.is_script)
         && class.captured_type_params.is_empty()
         && class.published_nested_classifiers.is_empty()
         && !class.applied_annotations.declares_annotations()
@@ -873,6 +874,12 @@ impl<'w> ClassWriter<'w> {
             .map(|ty| u64::from(self.writer.tables.ty(*ty, &[])))
             .collect::<Vec<_>>();
         encoded.field_packed_varints(6, &supertypes);
+        let sealed_subclasses = class
+            .sealed_subclasses
+            .iter()
+            .map(|&classifier| self.writer.tables.class_symbol(classifier))
+            .collect::<Vec<_>>();
+        encoded.field_packed_varints(8, &sealed_subclasses);
         self.writer.tables.class_parameters.clear();
         let mut declaration = Pb::new();
         declaration.field_message(2, &encoded);
