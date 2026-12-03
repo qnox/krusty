@@ -18,7 +18,17 @@ pub(super) fn emit_func_ref_class(
     opts: &EmitOptions,
 ) -> Vec<u8> {
     use krusty::ir::FrDispatch;
+    use krusty::kotlin_version::Quirk;
+
     let fr = c.func_ref.as_ref().unwrap();
+    let receiver_local = if ir
+        .reference
+        .has(Quirk::BoundFunctionReferenceNumbersReceiver)
+    {
+        "receiver0"
+    } else {
+        "receiver"
+    };
     let physical_arity = u8::try_from(fr.param_tys.len())
         .expect("JVM function-reference arity must fit its runtime carrier");
     // Structural adapters name their exact common-IR target. Derive the physical JVM parameters
@@ -252,7 +262,7 @@ pub(super) fn emit_func_ref_class(
                 parameters.push(("boundContextArguments", "[Ljava/lang/Object;"));
             }
             if fr.bound {
-                parameters.push(("receiver0", "Ljava/lang/Object;"));
+                parameters.push((receiver_local, "Ljava/lang/Object;"));
             }
             function_reference_invoke::reference_constructor_locals(&mut cw, &fq, &parameters)
         });
@@ -311,7 +321,7 @@ pub(super) fn emit_func_ref_class(
         ctor.ret_void();
         let mut parameters = vec![("boundContextArguments", "[Ljava/lang/Object;")];
         if fr.bound {
-            parameters.push(("receiver0", "Ljava/lang/Object;"));
+            parameters.push((receiver_local, "Ljava/lang/Object;"));
         }
         let locals =
             function_reference_invoke::reference_constructor_locals(&mut cw, &fq, &parameters);
@@ -343,7 +353,7 @@ pub(super) fn emit_func_ref_class(
         let locals = function_reference_invoke::reference_constructor_locals(
             &mut cw,
             &fq,
-            &[("receiver0", "Ljava/lang/Object;")],
+            &[(receiver_local, "Ljava/lang/Object;")],
         );
         // The ctor's access mirrors the class's: a PUBLIC synthetic is constructed from other
         // packages by spliced code.

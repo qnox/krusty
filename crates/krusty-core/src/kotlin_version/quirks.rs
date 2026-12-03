@@ -222,6 +222,14 @@ quirks! {
         kind: Output,
         platforms: [],
     }
+    /// The constructor of a bound function reference names its receiver local `receiver0`.
+    /// Kotlin 2.5 names it `receiver`.
+    BoundFunctionReferenceNumbersReceiver {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [],
+    }
     /// `-Xreturn-value-checker` takes only `disable`, `check` and `full`; from 2.5 it also takes
     /// `default`, which leaves the mode to the language version.
     ReturnValueCheckerHasNoDefaultMode {
