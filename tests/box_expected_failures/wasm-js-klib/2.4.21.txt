@@ -372,7 +372,6 @@ inlineClasses/unboxResultParameterWhenCapturingToCrossinlineLambda.kt
 innerClass/inheritanceMultipleModules1.kt
 innerClass/multipleModules.kt
 innerClass/noPrimaryConstructor.kt
-intrinsics/throwableParamOrder.kt
 ir/recursiveGeneric.kt
 ir/serializationRegressions/anonFakeOverride.kt
 ir/serializationRegressions/useImportedMember.kt
@@ -443,10 +442,6 @@ properties/eagerInitializationGlobal2.kt
 properties/genericPropertyMultiModule.kt
 properties/kt4383.kt
 properties/lateinit/overrideException.kt
-ranges/contains/evaluationOrderForComparableRange.kt
-ranges/contains/inComparableRange.kt
-ranges/contains/inDoubleRangeLiteralVsComparableRangeLiteral.kt
-ranges/contains/inExtensionRange.kt
 ranges/contains/smartCastOnBothEndsGeneric.kt
 ranges/forInCharSequenceLengthDecreasedInLoopBody.kt
 ranges/forInCharSequenceWithCustomIterator.kt
@@ -512,9 +507,6 @@ size/helloWorldPromise.kt
 specialBuiltins/bridges.kt
 specialBuiltins/emptyList.kt
 specialBuiltins/enumAsOrdinaled.kt
-specialBuiltins/exceptionCause.kt
-specialBuiltins/throwable.kt
-specialBuiltins/throwableCause.kt
 specialBuiltins/throwableComplex.kt
 specialBuiltins/throwableImpl.kt
 stringTrim/stringTrim.kt
