@@ -94,6 +94,7 @@ pub fn kotlin(invocation: &Invocation<'_>) -> Output {
         .unwrap_or_default();
     if invocation.compiler.is_some() {
         parts.push(b"compiler");
+        parts.push(super::kotlin_version().as_bytes());
     }
     for (name, bytes) in &identity {
         parts.push(name.as_bytes());
