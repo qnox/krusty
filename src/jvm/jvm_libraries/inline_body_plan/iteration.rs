@@ -1510,10 +1510,11 @@ mod tests {
     #[test]
     fn iteration_frame_carries_the_declaration_bodys_resolved_debug_source() {
         let version = crate::toolchain::kotlin_version();
-        if !KotlinVersion::parse(&version).is_some_and(|v| KotlinVersion::supported().contains(&v))
-        {
-            return;
-        }
+        let (invoke_line, close_line) = match KotlinVersion::parse(&version) {
+            Some(KotlinVersion::V2_4_21) => (2199, 2200),
+            Some(KotlinVersion::V2_5_0) => (2203, 2204),
+            _ => return,
+        };
         let Some(stdlib) = crate::toolchain::stdlib_jar() else {
             return;
         };
@@ -1542,8 +1543,8 @@ mod tests {
             source.path.as_ref(),
             "kotlin/collections/CollectionsKt___CollectionsKt"
         );
-        assert_eq!(source.invoke_line, 2199);
-        assert_eq!(source.close_line, 2200);
+        assert_eq!(source.invoke_line, invoke_line);
+        assert_eq!(source.close_line, close_line);
         assert_eq!(source.element.as_deref(), Some("element"));
     }
 

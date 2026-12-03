@@ -137,13 +137,15 @@ fn forwarding(
     for (argument, parameter) in arguments.iter().zip(&function.regular_parameters) {
         let read = arena.expr(argument.expect("every parameter is forwarded"));
         assert_eq!(read.ty, Some(parameter.ty));
-        assert_eq!(
-            read.kind,
-            KlibIrExprKind::GetValue {
-                symbol: parameter.base.symbol.clone(),
-                origin: None,
-            }
-        );
+        let KlibIrExprKind::GetValue { symbol, origin } = &read.kind else {
+            panic!("invoke forwards its parameter: {:?}", read.kind);
+        };
+        assert_eq!(symbol, &parameter.base.symbol);
+        // Kotlin 2.5 annotates the forwarding read. Both forms read the same parameter.
+        assert!(matches!(
+            origin.as_deref(),
+            None | Some("ADAPTED_FUNCTION_REFERENCE")
+        ));
     }
     (
         function
@@ -315,7 +317,7 @@ fn a_reference_that_is_not_plain_keeps_its_serialized_form() {
 /// values, reflected declaration and implemented `invoke` member, and an `invoke` function of the
 /// same parameter types forwarding them in the same order.
 #[test]
-fn an_upgraded_reference_matches_the_rich_form_kotlin_2_4_serializes() {
+fn an_upgraded_reference_matches_the_rich_form_kotlin_serializes() {
     let Some(root) = std::env::var_os("KRUSTY_KOTLIN_NATIVE").filter(|value| !value.is_empty())
     else {
         assert!(
@@ -401,7 +403,7 @@ fn an_upgraded_reference_matches_the_rich_form_kotlin_2_4_serializes() {
                 reflection_target.as_ref(),
                 &mut locals(),
             )
-            .expect("the plain form of a 2.4 reference upgrades");
+            .expect("the plain form of the reference upgrades");
             let KlibIrExprKind::RichFunctionReference {
                 bound_values: upgraded_bound,
                 reflection_target: upgraded_target,
