@@ -128,7 +128,6 @@ closures/kt11634_4.kt
 collectionLiterals/sequenceOperatorOf.kt
 collectionLiterals/stdlibSequence.kt
 collections/clashWithInternalMapMethod.kt
-companionBlocksAndExtensions/crossModuleExtensions.kt
 companionBlocksAndExtensions/initializersBlocksAndEnum.kt
 companionBlocksAndExtensions/initializersBlocksAndEnumTriggeredByBlock.kt
 companionBlocksAndExtensions/initializersBlocksAndObject.kt
