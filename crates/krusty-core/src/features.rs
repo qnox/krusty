@@ -269,6 +269,7 @@ const MODELED_FEATURES: &[&str] = &[
     "ForbidExternalEnumEntriesAndPrimaryConstructorProperties",
     "ForbidJavaClassPropertyReferences",
     "ForbidOperatorEqualsInEnumEntriesAndAnonymousObjects",
+    "ForbidSamConstructorCallsWithMissingDependencySupertype",
     "ForbidUpperBoundsViolationOnTypeOperatorAndParameterBounds",
     "ForbidUselessTypeArgumentsIn25",
     "ForbidUselessTypeArgumentsIn26",
