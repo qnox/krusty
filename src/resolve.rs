@@ -377,6 +377,9 @@ mod qualifier_tree_type_arguments;
 mod qualifiers;
 pub(crate) mod receiver_capture_identity;
 use receiver_capture_identity::{LambdaReceiverSlot, ReceiverDeclarationRole, ReceiverLabel};
+mod captured_call_results;
+mod dispatch_owner_result;
+mod receiver_capture;
 mod receiver_flow;
 use receiver_flow::CompletedFlow;
 use receiver_flow::ReceiverNarrowing;
@@ -5475,16 +5478,13 @@ impl<'a> Checker<'a> {
             if self.postponed_call_mentions(expected) {
                 return Some(0);
             }
-            return matches!(
-                expected.kind(),
-                TyKind::Nullable(_) | TyKind::PlatformNullable(_)
-            )
-            .then_some(1);
+            return expected.admits_null().then_some(1);
         }
         if self.postponed_call_mentions(expected) || self.postponed_call_mentions(actual) {
             return Some(0);
         }
-        if expected.is_erased_top()
+        // A capture's upper bound is not what a value must fit: only its lower bound admits one.
+        if (!expected.non_null().is_captured() && expected.is_erased_top())
             || crate::assignable::is_assignable(
                 &crate::assignable::TyCtx::new(),
                 self,
@@ -8452,6 +8452,7 @@ impl<'a> Checker<'a> {
                 }
                 let receiver_diag_mark = self.diags.diags.len();
                 let rt = self.expr(scope, receiver);
+                let rt = self.capture_receiver(receiver, rt);
                 let rt = self.member_call_receiver_view(scope, receiver, rt, &name);
                 let receiver_callables = if rt != Ty::Error {
                     self.stable_receiver_callables(rt, &name)
@@ -13586,10 +13587,11 @@ impl<'a> Checker<'a> {
                                 *declared,
                             )
                     })
-                    .unwrap_or(it),
-                _ => it,
+                    .unwrap_or(it.approximate_captures()),
+                _ => it.approximate_captures(),
             },
-            None => it,
+            // A stored type cannot name a capture made while checking the initializer.
+            None => it.approximate_captures(),
         };
         if declared.is_none() {
             self.narrow_enhanced_value(bind, init);
@@ -23446,6 +23448,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         implicit_receiver_identities: HashMap::default(),
         constructor_receiver_frames: Vec::new(),
         read_flow_roots: HashMap::default(),
+        receiver_captures: receiver_capture::ReceiverCaptures::default(),
         local_properties: Default::default(),
         local_initialization: Default::default(),
         read_callable_reference_types: HashMap::default(),
@@ -24361,8 +24364,10 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
             HashMap::default()
         }
     };
+    c.approximate_selected_call_results();
     let Checker {
         selected_external_members: _,
+        receiver_captures: _,
         expr_types,
         callable_reference_types,
         reflective_callable_references,
@@ -24475,7 +24480,8 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
     let delegate_getvalue_targets = delegate_getvalue_targets.into_entries();
     let delegate_setvalue_targets = delegate_setvalue_targets.into_entries();
     let delegate_provide_targets = delegate_provide_targets.into_entries();
-    let resolved_sam_conversions = resolved_sam_conversions.into_entries();
+    let resolved_sam_conversions =
+        captured_call_results::approximate_sam_conversions(resolved_sam_conversions.into_entries());
     if !capture_discovery && !fragment.publishes_annotation_metadata() {
         if let Some(syms) = syms.pass_one_symbols_mut() {
             publish_checked_primary_constructor_types(
@@ -24691,8 +24697,10 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
     };
     let generated_class_names = crate::frontend::settle_generated_class_names(file, naming);
     TypeInfo {
-        expr_types,
-        callable_reference_types,
+        expr_types: captured_call_results::approximate_expression_types(file, expr_types),
+        callable_reference_types: captured_call_results::approximate_reference_types(
+            callable_reference_types,
+        ),
         reflective_callable_references,
         exhaustive_whens,
         when_subject_plans,
@@ -25571,6 +25579,8 @@ struct Checker<'a> {
     constructor_receiver_frames: Vec<constructor_receiver_frames::ConstructorReceiverFrame>,
     /// The flow root each checked lexical-value or `this` read resolved to.
     read_flow_roots: HashMap<ExprId, scope::PathRoot>,
+    /// The captures made for member-access receivers; see [`receiver_capture`].
+    receiver_captures: receiver_capture::ReceiverCaptures,
     local_properties: local_properties::LocalProperties,
     local_initialization: local_initialization::InitializationRecords,
     /// The exact function shape of a callable reference a checked name read is bound to.
@@ -26024,6 +26034,10 @@ fn merge_source_constructor_shape_bindings(
 }
 
 impl crate::assignable::TypeOracle for Checker<'_> {
+    fn legacy_captured_approximation(&self) -> bool {
+        self.file.language.legacy_captured_type_approximation
+    }
+
     fn direct_supertypes(&self, ty: Ty) -> Vec<Ty> {
         let mut supertypes = self.body_local_supertypes(ty);
         for candidate in crate::symbol_resolver::direct_supertypes(&self.fed_source(), ty) {
@@ -27050,39 +27064,6 @@ impl<'a> Checker<'a> {
         true
     }
 
-    fn report_callable_type_argument_arity(
-        &mut self,
-        call: ExprId,
-        name: &str,
-        supplied: usize,
-        candidates: &[crate::libraries::FunctionInfo],
-    ) -> bool {
-        if supplied == 0 {
-            return false;
-        }
-        let visible = candidates
-            .iter()
-            .filter(|candidate| self.source_callable_visible(candidate))
-            .collect::<Vec<_>>();
-        let [candidate] = visible.as_slice() else {
-            return false;
-        };
-        let expected = candidate.semantic_signature().formals.len();
-        if supplied == expected {
-            return false;
-        }
-        let wording = candidate_display::type_argument_count_wording(expected);
-        let callee = self.call_callee_name_span(call);
-        self.diags.error(
-            Span::new(callee.hi, callee.hi.saturating_add(1)),
-            format!(
-                "{wording} for '{}'.",
-                Self::callable_candidate_display(name, candidate)
-            ),
-        );
-        true
-    }
-
     /// Lambdas still participate in selection even when provisional checking produced `Ty::Error`.
     fn call_has_error_argument(&self, args: &[ExprId]) -> bool {
         args.iter().any(|&argument| {
@@ -27949,6 +27930,7 @@ impl<'a> Checker<'a> {
     fn implicit_receivers(&self, scope: &CheckerScope<'_>) -> Vec<ImplicitReceiver> {
         let mut receivers = self.declared_implicit_receivers(scope);
         self.narrow_current_implicit_receiver(scope, &mut receivers);
+        self.capture_implicit_receivers(&mut receivers);
         receivers
     }
 
@@ -31635,7 +31617,7 @@ impl<'a> Checker<'a> {
         operand: ExprId,
     ) -> Option<(NarrowPath, Ty)> {
         let receiver_ty = *self.expr_types.get(receiver.0 as usize)?;
-        let bound = self.equality_bound_for_receiver(receiver_ty)?;
+        let bound = self.equality_bound_type(self.equality_bound_for_receiver(receiver_ty)?);
         let path = self.expr_access_path(operand)?;
         let declared = self.stable_path_ty(scope, &path, self.span(operand))?;
         self.receiver_is_assignable(bound, declared)
@@ -31690,14 +31672,10 @@ impl<'a> Checker<'a> {
                     if never_null(lhs) {
                         self.null_check_narrowings(scope, rhs, &mut out, declined);
                     }
-                    // When equality is known to hold, the compiler-known bound on either selected
-                    // `equals` receiver proves the opposite stable operand has that classifier.
-                    // Keep both directions: `typed == erased` and `erased == typed` select the
-                    // receiver differently but establish the same data-flow fact.
+                    // When equality is known to hold, the compiler-known bound of the `equals`
+                    // selected for the left operand proves the right operand has that classifier.
+                    // The right operand's own `equals` is never selected, so it narrows nothing.
                     if let Some(narrowing) = self.equality_bound_narrowing(scope, lhs, rhs) {
-                        out.push(narrowing);
-                    }
-                    if let Some(narrowing) = self.equality_bound_narrowing(scope, rhs, lhs) {
                         out.push(narrowing);
                     }
                 }
@@ -35832,17 +35810,7 @@ impl<'a> Checker<'a> {
     /// checking must not make each call path rediscover that distinction.
     fn functional_parameter_shape(&self, parameter: Ty) -> Option<Ty> {
         let parameter = self.declared_function_semantic_type(parameter);
-        if parameter.non_null().is_fun() {
-            return Some(parameter.non_null());
-        }
-        let sam = self.semantic_sam_signature(parameter)?;
-        Some(Ty::fun_with_shape(
-            sam.params,
-            sam.ret,
-            sam.context_count,
-            sam.has_receiver,
-            sam.suspend,
-        ))
+        crate::symbol_resolver::function_shape(&self.fed_source(), parameter)
     }
 
     /// Check the language-defined single-argument construction of a functional interface. The
@@ -36533,6 +36501,7 @@ impl<'a> Checker<'a> {
         implicit_lambda_label: Option<&str>,
     ) {
         let ParameterTypeExpectation { expected, declared } = parameter;
+        let expected = self.written_through_capture(argument, expected);
         self.record_reference_type_variable_inputs(argument, declared);
         // Some selected call paths validate their arguments directly rather than through
         // `selected_argument_type` (notably source constructors). Once selection supplies a
@@ -36765,7 +36734,7 @@ impl<'a> Checker<'a> {
         {
             return;
         }
-        if !declared.upper_bound_admits_null() {
+        if !receiver_capture::parameter_admits_null(declared) {
             self.narrow_platform_value(expected, argument, PlatformNarrowing::Argument);
         }
         if self.report_uninferred_call_argument(scope, argument, expected, actual) {
@@ -37643,9 +37612,12 @@ impl<'a> Checker<'a> {
         // owns the same formal, its constraints must not leak into an enclosing invocation of that
         // declaration. Walk the inference frames innermost-first and shadow only duplicate formal
         // identities; constraints on distinct enclosing variables continue to propagate normally.
+        // A value fits a capture when it fits the capture's lower bound, which may name a call
+        // variable (`Int` against `Cap(in K)` bounds `K` from below).
+        let constrained = expected.written_face();
         let inferred = crate::symbol_resolver::collect_assignability_constraints_from_symbols(
             &self.fed_source(),
-            expected,
+            constrained,
             actual,
         );
         let mut shadowed_formals = crate::fx_hash::HashSet::default();
@@ -37653,7 +37625,7 @@ impl<'a> Checker<'a> {
         for constraints in frames.iter_mut().rev() {
             constraints.constrain_assignable(
                 &self.fed_source(),
-                expected,
+                constrained,
                 actual,
                 &inferred,
                 &shadowed_formals,
@@ -37703,7 +37675,8 @@ impl<'a> Checker<'a> {
         // already been admitted by the ordinary nullability relation above.
         if !matches!(ctx, "argument" | "generic argument")
             && expected.non_null().is_ty_param()
-            && (!actual.mentions_ty_param() || !self.receiver_is_assignable(actual, expected))
+            && (!(actual.mentions_ty_param() || actual.non_null().is_captured())
+                || !self.receiver_is_assignable(actual, expected))
         {
             self.report_assignability_error(declared_expected, declared_actual, span, ctx);
             return;
@@ -37733,7 +37706,9 @@ impl<'a> Checker<'a> {
         // In Kotlin every type is a subtype of `Any`. Representation changes needed when a value
         // crosses that boundary belong to emission, but the source-level relation remains one-way:
         // `Any` never becomes an arbitrary concrete type without an explicit cast.
-        if expected.is_erased_top() {
+        // A capture is rigid: its upper bound being `Any` makes it no more the top type than a
+        // declaration's type parameter is.
+        if expected.is_erased_top() && !expected.non_null().is_captured() {
             return;
         }
         if primitive_reference::reaches_reference(self, actual, expected) {
@@ -38021,6 +37996,7 @@ impl<'a> Checker<'a> {
         let t = crate::wide_stack::on_wide_stack(|| {
             self.expr_inner(scope, e, expected, value_required)
         });
+        let t = self.completed_call_result(e, t, expected);
         expression_finalization::finalize(self, scope, e, t);
         self.finish_return_value_check(e, t);
         self.active_lexical_policies.truncate(policy_depth);
@@ -40661,6 +40637,7 @@ impl<'a> Checker<'a> {
         let safe_search = ScopeLevelSearch::in_tower(CallResultConstraint::safe_lifted(expected));
         let t = {
             let rt = self.expr(scope, receiver);
+            let rt = self.capture_receiver(receiver, rt);
             if rt == Ty::Error {
                 return Ty::Error;
             }
@@ -42513,6 +42490,7 @@ impl<'a> Checker<'a> {
             }
             let diag_mark = self.diags.diags.len();
             let mut rt = self.expr(scope, receiver);
+            rt = self.capture_receiver(receiver, rt);
             if rt == Ty::Error {
                 if let Some(ty) = self.bind_error_receiver_property(&name) {
                     return self.set(e, ty);

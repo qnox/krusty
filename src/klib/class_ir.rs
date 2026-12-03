@@ -13,8 +13,8 @@ use super::body_tree::{
     CallTarget, FunctionBody, ModuleFunctions,
 };
 use super::inline_ir::{
-    prepared_function, BodyFacts, Component, DeclarationSignatures, FileWriter, PreparedFunction,
-    PreparedTypeParameter,
+    prepared_function, BodyFacts, Component, DeclarationSignatures, FileWriter, ParameterDefault,
+    PreparedFunction, PreparedTypeParameter,
 };
 use super::ir_tables::{
     lattice, symbol, ANONYMOUS_INITIALIZER_SYMBOL, CLASS_SYMBOL, CONSTRUCTOR_SYMBOL,
@@ -53,12 +53,16 @@ enum PreparedMember {
     /// An `init { … }` block's statements, which run in the primary constructor with `this`
     /// and the primary constructor's parameters in scope.
     Initializer(FunctionBody),
+    /// A class declared in this class's body, written among its declarations.
+    Class(Box<PreparedClass>),
 }
 
 struct PreparedConstructor {
     signature: KlibPublicIdSignature,
     flags: u64,
     parameters: Vec<(String, Ty)>,
+    /// Each parameter's default value, parallel to `parameters`.
+    defaults: Vec<Option<ParameterDefault>>,
     /// Whether this is the primary constructor, whose parameters the properties' backing fields
     /// are initialized from.
     primary: bool,
@@ -74,22 +78,44 @@ pub(super) fn collect(
     declarations: &DeclarationSignatures,
     facts: &BodyFacts<'_>,
 ) -> Option<Vec<PreparedClass>> {
-    classes
+    let mut count = 0;
+    let top_level = classes
         .iter()
-        .map(|class| prepared_class(ir, file_name, class, declarations, facts))
-        .collect()
+        .filter(|class| {
+            matches!(
+                class.declaration_context,
+                Some(crate::ir::IrClassDeclarationContext::TopLevel)
+            )
+        })
+        .map(|class| {
+            prepared_class(
+                ir,
+                file_name,
+                class,
+                classes,
+                declarations,
+                facts,
+                &mut count,
+            )
+        })
+        .collect::<Option<Vec<_>>>()?;
+    // A class whose enclosing class is not among `classes` would be dropped without a word.
+    (count == classes.len()).then_some(top_level)
 }
 
 fn prepared_class(
     ir: &IrFile,
     file_name: &str,
     class: &IrClass,
+    classes: &[&IrClass],
     declarations: &DeclarationSignatures,
     facts: &BodyFacts<'_>,
+    count: &mut usize,
 ) -> Option<PreparedClass> {
     if !ordinary_class(class) {
         return None;
     }
+    *count += 1;
     let class_id = ir.class_id_by_name(class.fq_name)?;
     let signature = facts.exports.classifier(class_id)?.signature.clone();
     let record = ir.class_declarations.get(&class.fq_name_id())?.as_ref()?;
@@ -137,7 +163,7 @@ fn prepared_class(
         let super_target = superclass_constructor(&scope, class)?;
         // An object's constructor is private, so no other module names it; it is nullary.
         let signature = if class.is_object {
-            nullary_constructor(&signature, &class_name(class)?)
+            nullary_constructor(&signature)
         } else {
             public(super::body_tree::constructor_target(
                 &scope,
@@ -148,6 +174,12 @@ fn prepared_class(
         members.push(PreparedMember::Constructor(PreparedConstructor {
             signature,
             flags: (record.primary_constructor_flags() & VISIBILITY_BITS) | PRIMARY_CONSTRUCTOR,
+            defaults: parameter_defaults(
+                &scope,
+                ir.class_ctor_defaults_name(class.fq_name_id())
+                    .map(Vec::as_slice),
+                primary_parameters.len(),
+            )?,
             parameters: primary_parameters.clone(),
             primary: true,
             body: constructor_body(
@@ -176,7 +208,6 @@ fn prepared_class(
         if !constructor.prefix_params.is_empty()
             || !constructor.delegate_prelude.is_empty()
             || !constructor.default_parameters.is_empty()
-            || constructor.defaults.iter().any(Option::is_some)
             || constructor.vararg_index.is_some()
             || constructor.synthetic
             || constructor.vc_params
@@ -224,6 +255,7 @@ fn prepared_class(
                 },
             )?)?,
             flags,
+            defaults: parameter_defaults(&scope, Some(&constructor.defaults), parameters.len())?,
             parameters,
             primary: false,
             body: constructor_body(
@@ -244,6 +276,20 @@ fn prepared_class(
             Some(constructor.source_order),
             None,
             PreparedMember::Constructor(prepared),
+        ));
+    }
+    for nested in classes.iter().filter(|nested| {
+        matches!(
+            nested.declaration_name.as_ref(),
+            Some(crate::types::ClassifierDeclarationName::Nested { owner, .. }) if *owner == class.fq_name
+        )
+    }) {
+        let nested_id = ir.class_id_by_name(nested.fq_name)?;
+        let prepared = prepared_class(ir, file_name, nested, classes, declarations, facts, count)?;
+        body_members.push((
+            Some(ir.class_source_order(nested_id)?),
+            None,
+            PreparedMember::Class(Box::new(prepared)),
         ));
     }
     for &function in &class.methods {
@@ -282,6 +328,28 @@ fn prepared_class(
 
 const VISIBILITY_BITS: u64 = 0b1110;
 
+/// The default values of a constructor's `count` parameters, which `defaults` lists parallel to
+/// them when any is declared, translated in the constructor's `scope`.
+fn parameter_defaults(
+    scope: &BodyScope<'_>,
+    defaults: Option<&[Option<crate::ir::ExprId>]>,
+    count: usize,
+) -> Option<Vec<Option<ParameterDefault>>> {
+    let Some(defaults) = defaults else {
+        return Some(vec![None; count]);
+    };
+    if defaults.len() != count {
+        return None;
+    }
+    defaults
+        .iter()
+        .map(|default| match default {
+            None => Some(None),
+            Some(default) => ParameterDefault::of(scope, *default).map(Some),
+        })
+        .collect()
+}
+
 fn body_scope<'a>(
     ir: &'a IrFile,
     declarations: &'a DeclarationSignatures,
@@ -306,10 +374,12 @@ fn ordinary_class(class: &IrClass) -> bool {
         && !class.is_compiler_generated
         && matches!(
             class.declaration_context,
-            Some(crate::ir::IrClassDeclarationContext::TopLevel)
+            Some(
+                crate::ir::IrClassDeclarationContext::TopLevel
+                    | crate::ir::IrClassDeclarationContext::Member
+            )
         )
-        && !(class.is_companion
-            || class.is_enum
+        && !(class.is_enum
             || class.is_enum_entry
             || class.is_annotation
             || class.is_data
@@ -321,7 +391,6 @@ fn ordinary_class(class: &IrClass) -> bool {
             || class.is_script
             || class.is_sealed)
         && class.captured_type_params.is_empty()
-        && class.companion_class.is_none()
         && class.published_nested_classifiers.is_empty()
         && !class.applied_annotations.declares_annotations()
         && !class.explicit_param_stores
@@ -335,12 +404,10 @@ fn ordinary_class(class: &IrClass) -> bool {
         && class.sam_wrapper.is_none()
         && class.func_ref.is_none()
         && class.prop_ref.is_none()
-        && class.ctor_args.iter().all(|argument| {
-            argument.is_field
-                && !argument.has_default
-                && !argument.is_vararg
-                && argument.capture.is_none()
-        })
+        && class
+            .ctor_args
+            .iter()
+            .all(|argument| argument.is_field && !argument.is_vararg && argument.capture.is_none())
         && class.fields.len() == class.properties.len()
 }
 
@@ -402,8 +469,8 @@ fn initializers(
 
 fn class_name(class: &IrClass) -> Option<String> {
     match class.declaration_name.as_ref()? {
-        crate::types::ClassifierDeclarationName::TopLevel { name, .. } => Some(name.to_string()),
-        _ => None,
+        crate::types::ClassifierDeclarationName::TopLevel { name, .. }
+        | crate::types::ClassifierDeclarationName::Nested { name, .. } => Some(name.to_string()),
     }
 }
 
@@ -470,24 +537,27 @@ fn superclass_constructor(scope: &BodyScope<'_>, class: &IrClass) -> Option<Call
 }
 
 fn any_constructor() -> KlibPublicIdSignature {
-    nullary_constructor(
-        &KlibPublicIdSignature::classifier("kotlin/Any".into()),
-        "Any",
-    )
+    nullary_constructor(&KlibPublicIdSignature::classifier("kotlin/Any".into()))
 }
 
-/// The nullary constructor of the top-level, non-generic class `class` named `name`.
-fn nullary_constructor(class: &KlibPublicIdSignature, name: &str) -> KlibPublicIdSignature {
+/// The nullary constructor of the non-generic class `class`, whose enclosing classes are
+/// non-generic too.
+fn nullary_constructor(class: &KlibPublicIdSignature) -> KlibPublicIdSignature {
     use crate::metadata::id_signature::{
         callable_signature, CallableShape, ClassScope, DeclarationContainer, Placement,
     };
     use crate::metadata::semantic::KotlinType;
 
-    let classes = [ClassScope::<KotlinType> {
-        name,
-        type_parameters: Vec::new(),
-        expect: false,
-    }];
+    let classes = class
+        .declaration()
+        .segments()
+        .iter()
+        .map(|name| ClassScope::<KotlinType> {
+            name,
+            type_parameters: Vec::new(),
+            expect: false,
+        })
+        .collect::<Vec<_>>();
     callable_signature(
         DeclarationContainer {
             package: class.package().segments(),
@@ -713,6 +783,7 @@ impl PreparedClass {
             PreparedMember::Property(property) => property.links(module),
             PreparedMember::Function(function) => function.links(module),
             PreparedMember::Initializer(body) => body.links(module),
+            PreparedMember::Class(nested) => nested.links(module),
         })
     }
 }
@@ -786,6 +857,13 @@ impl<'w> ClassWriter<'w> {
                 PreparedMember::Initializer(body) => {
                     self.initializer(body, this_symbol, &primary_parameters)
                 }
+                PreparedMember::Class(nested) => {
+                    // The nested class sets its own member scope and clears it; this class's
+                    // resumes for the members after it.
+                    let (_, declaration) = ClassWriter::new(self.writer).class(nested);
+                    self.writer.tables.class_parameters = scope.clone();
+                    declaration
+                }
             };
             encoded.field_bytes(5, &member);
         }
@@ -835,15 +913,23 @@ impl<'w> ClassWriter<'w> {
         function_base.field_message(1, &base);
         function_base.field_varint(2, lattice(name, result));
         let mut slots = vec![this_symbol];
-        for (name, ty) in &constructor.parameters {
+        for (_, ty) in &constructor.parameters {
             let parameter_symbol =
                 symbol(self.writer.tables.local_signature(), VALUE_PARAMETER_SYMBOL);
-            let parameter = self.parameter(name, *ty, parameter_symbol, "DEFINED");
-            function_base.repeated_message(6, &parameter);
             slots.push(parameter_symbol);
             if constructor.primary {
                 primary_parameters.push((parameter_symbol, *ty));
             }
+        }
+        for (index, (name, ty)) in constructor.parameters.iter().enumerate() {
+            let mut parameter = self.parameter(name, *ty, slots[index + 1], "DEFINED");
+            if let Some(default) = &constructor.defaults[index] {
+                let default =
+                    self.writer
+                        .parameter_default(default, declaration_symbol, &slots, &[]);
+                parameter.field_varint(4, u64::from(default));
+            }
+            function_base.repeated_message(6, &parameter);
         }
         let body = BodyEncoder::new(&mut self.writer.tables, declaration_symbol, &slots, &[])
             .block_body(&constructor.body);

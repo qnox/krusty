@@ -174,6 +174,9 @@ struct FunctionExtras {
     /// The deprecation the realization method states, stamped after decode beside the
     /// `deprecated_hidden` flag.
     deprecation: Option<Box<crate::types::DeclaredDeprecation>>,
+    /// The annotations as typed applications: those recorded in metadata, or, for a library
+    /// compiled without `AnnotationsInMetadata`, those its realization method states.
+    annotation_applications: Vec<crate::types::ResolvedAnnotation>,
 }
 
 /// The decoded function before its rare facts are packed into [`FunctionExtras`].
@@ -196,6 +199,7 @@ pub(super) struct DecodedFunction {
     pub context_params: Vec<MetaValueParam>,
     pub context_parameter_kinds: Vec<ContextParameterKind>,
     pub annotations: Vec<TypeName>,
+    pub annotation_applications: Vec<crate::types::ResolvedAnnotation>,
     pub since_kotlin: Option<LanguageVersion>,
     pub hidden_since: Option<LanguageVersion>,
 }
@@ -211,7 +215,8 @@ fn pack_extras(extras: FunctionExtras) -> Option<Box<FunctionExtras>> {
         && extras.ret_alias.is_none()
         && extras.since_kotlin.is_none()
         && extras.hidden_since.is_none()
-        && extras.deprecation.is_none();
+        && extras.deprecation.is_none()
+        && extras.annotation_applications.is_empty();
     (!empty).then(|| Box::new(extras))
 }
 
@@ -240,6 +245,7 @@ impl MetaFn {
                 since_kotlin: decoded.since_kotlin,
                 hidden_since: decoded.hidden_since,
                 deprecation: None,
+                annotation_applications: decoded.annotation_applications,
             }),
         }
     }
@@ -333,6 +339,24 @@ impl MetaFn {
         self.extras
             .get_or_insert_with(|| Box::new(FunctionExtras::default()))
             .hidden_since = Some(hidden_since);
+    }
+
+    pub(in crate::jvm) fn annotation_applications(&self) -> &[crate::types::ResolvedAnnotation] {
+        self.extras
+            .as_ref()
+            .map_or(&[], |extras| &extras.annotation_applications)
+    }
+
+    pub(super) fn set_annotation_applications(
+        &mut self,
+        applications: Vec<crate::types::ResolvedAnnotation>,
+    ) {
+        if applications.is_empty() && self.extras.is_none() {
+            return;
+        }
+        self.extras
+            .get_or_insert_with(|| Box::new(FunctionExtras::default()))
+            .annotation_applications = applications;
     }
 
     pub(in crate::jvm) fn deprecation(&self) -> Option<&crate::types::DeclaredDeprecation> {
@@ -500,6 +524,7 @@ pub(super) mod tests {
             context_params: Vec::new(),
             context_parameter_kinds: Vec::new(),
             annotations: Vec::new(),
+            annotation_applications: Vec::new(),
             since_kotlin: None,
             hidden_since: None,
         }
