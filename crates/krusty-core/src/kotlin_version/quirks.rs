@@ -206,6 +206,14 @@ quirks! {
         kind: Output,
         platforms: [],
     }
+    /// A feature's `forcesPreReleaseBinariesBefore` bound includes the named language level.
+    /// From 2.5 it excludes that level.
+    FeaturePreReleaseBoundIsInclusive {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [],
+    }
     /// `-Xreturn-value-checker` takes only `disable`, `check` and `full`; from 2.5 it also takes
     /// `default`, which leaves the mode to the language version.
     ReturnValueCheckerHasNoDefaultMode {

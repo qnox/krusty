@@ -231,7 +231,11 @@ impl LangFeatures {
         self.specific.iter().any(|(name, &enabled)| {
             enabled
                 && table.get(name).is_some_and(|feature| {
-                    feature.forces_pre_release_binaries_if_enabled(versions, self.language_version)
+                    feature.forces_pre_release_binaries_if_enabled(
+                        versions,
+                        self.reference,
+                        self.language_version,
+                    )
                 })
         })
     }

@@ -11,7 +11,7 @@ use std::sync::OnceLock;
 
 use super::{DeprecationWarningFormat, LanguageVersionPolicy};
 use crate::compilation_target::CompilationTarget;
-use crate::kotlin_version::{KotlinVersion, ReleaseRecords};
+use crate::kotlin_version::{KotlinVersion, Quirk, ReferenceProfile, ReleaseRecords};
 use crate::language_version::LanguageVersion;
 
 /// The feature tables, by the release that first has each. `every_record_reads_its_own_file`
@@ -235,10 +235,11 @@ impl LanguageFeature {
 
     /// kotlinc's `forcesPreReleaseBinariesIfEnabled`: enabling a feature that no stable language
     /// version has released marks the output as pre-release, unless the feature declares the
-    /// language version from which it no longer does (`languageVersion < before`).
+    /// last language version it affects in kotlinc 2.4, or the first it leaves alone since 2.5.
     pub fn forces_pre_release_binaries_if_enabled(
         &self,
         versions: &LanguageVersionPolicy,
+        reference: ReferenceProfile,
         language_version: LanguageVersion,
     ) -> bool {
         let released = self
@@ -248,7 +249,11 @@ impl LanguageFeature {
             && self.forces_pre_release_binaries
             && self
                 .forces_pre_release_binaries_before
-                .is_none_or(|before| language_version < before)
+                .is_none_or(|before| {
+                    language_version < before
+                        || (language_version == before
+                            && reference.has(Quirk::FeaturePreReleaseBoundIsInclusive))
+                })
     }
 }
 
@@ -540,19 +545,24 @@ mod tests {
     fn only_unreleased_marked_features_force_pre_release_binaries() {
         let table = FeatureTable::for_version(KotlinVersion::V2_4_21).unwrap();
         let versions = LanguageVersionPolicy::for_release(KotlinVersion::V2_4_21).unwrap();
+        let reference = ReferenceProfile::of_release(KotlinVersion::V2_4_21);
         let forces = |name: &str, language_version| {
             table
                 .get(name)
                 .unwrap()
-                .forces_pre_release_binaries_if_enabled(versions, language_version)
+                .forces_pre_release_binaries_if_enabled(versions, reference, language_version)
         };
         assert!(forces(
             "CompanionBlocksAndExtensions",
             LanguageVersion::V2_4
         ));
-        assert!(!forces(
+        assert!(forces(
             "CompanionBlocksAndExtensions",
             LanguageVersion::V2_5
+        ));
+        assert!(!forces(
+            "CompanionBlocksAndExtensions",
+            LanguageVersion::V2_6
         ));
         assert!(!forces("NameBasedDestructuring", LanguageVersion::V2_4));
         assert!(!forces("NestedTypeAliases", LanguageVersion::V2_4));
@@ -569,11 +579,12 @@ mod tests {
     fn pre_release_marker_ends_at_its_before_language_version() {
         let table = FeatureTable::for_version(KotlinVersion::V2_5_0).unwrap();
         let versions = LanguageVersionPolicy::for_release(KotlinVersion::V2_5_0).unwrap();
+        let reference = ReferenceProfile::of_release(KotlinVersion::V2_5_0);
         let forces = |name: &str, language_version| {
             table
                 .get(name)
                 .unwrap()
-                .forces_pre_release_binaries_if_enabled(versions, language_version)
+                .forces_pre_release_binaries_if_enabled(versions, reference, language_version)
         };
         assert!(forces("CompanionBlocks", LanguageVersion::V2_4));
         assert!(!forces("CompanionBlocks", LanguageVersion::V2_5));
