@@ -682,7 +682,7 @@ pub(crate) mod fixture {
     impl Fixture {
         /// The fragments of `package`, with every class keyed as a fragment of the root
         /// package keys it: by its name, without the package.
-        pub(crate) fn as_root_package(self, package: &str) -> Vec<KotlinPackage> {
+        pub(crate) fn into_root_package(self, package: &str) -> Vec<KotlinPackage> {
             let prefix = format!("{}/", package.replace('.', "/"));
             let unprefixed = |key: String| key.strip_prefix(&prefix).unwrap_or(&key).to_owned();
             self.0
@@ -799,7 +799,7 @@ mod tests {
     }
 
     fn root_link(callee: &CallableIdentity) -> Result<KlibIrSymbol, String> {
-        let root = RootPackage(Fixture::open().as_root_package(PACKAGE));
+        let root = RootPackage(Fixture::open().into_root_package(PACKAGE));
         link_callee(callee, &root)
     }
 
