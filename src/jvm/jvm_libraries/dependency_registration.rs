@@ -241,29 +241,38 @@ impl JvmLibraries {
         }
     }
 
-    /// The `scheme` of the `@ComposableInferredTarget` the compiled declaration of `callable`
-    /// carries, which a Compose compiler records on a function whose composable lambdas it bound
-    /// to an applier.
+    /// The applier scheme a Compose compiler recorded on the compiled declaration of `callable`:
+    /// the `scheme` of its `@ComposableInferredTarget`, which a function whose composable lambdas
+    /// it bound to an applier carries, or else `@ComposableTarget`'s `applier` as the one-applier
+    /// scheme `[applier]`.
     fn compiled_target_scheme(&self, callable: &LibraryCallable) -> Option<Box<str>> {
         const INFERRED_TARGET: &str = "androidx/compose/runtime/ComposableInferredTarget";
+        const TARGET: &str = "androidx/compose/runtime/ComposableTarget";
         let annotations = self.cp.method_annotations(
             callable.owner,
             callable.physical_name(),
             &callable.descriptor,
         )?;
-        annotations
-            .iter()
-            .filter(|applied| applied.annotation == crate::types::type_name(INFERRED_TARGET))
-            .find_map(|applied| {
-                applied
-                    .arguments
-                    .iter()
-                    .find_map(|(name, value)| match value {
-                        crate::types::AnnotationValue::String(scheme) if name == "scheme" => {
-                            scheme.as_str().map(Box::from)
-                        }
-                        _ => None,
-                    })
+        let string_argument = |annotation: &str, argument: &str| {
+            annotations
+                .iter()
+                .filter(|applied| applied.annotation == crate::types::type_name(annotation))
+                .find_map(|applied| {
+                    applied
+                        .arguments
+                        .iter()
+                        .find_map(|(name, value)| match value {
+                            crate::types::AnnotationValue::String(text) if name == argument => {
+                                text.as_str()
+                            }
+                            _ => None,
+                        })
+                })
+        };
+        string_argument(INFERRED_TARGET, "scheme")
+            .map(Box::from)
+            .or_else(|| {
+                string_argument(TARGET, "applier").map(|applier| format!("[{applier}]").into())
             })
     }
 
@@ -321,11 +330,9 @@ impl JvmLibraries {
                 }
             }
             if let Some(identity) = function.callable.external_identity {
-                if function.call_sig.composable_params.contains(&true) {
-                    if let Some(scheme) = self.compiled_target_scheme(&function.callable) {
-                        self.cp
-                            .publish_external_callable_target_scheme(identity, scheme);
-                    }
+                if let Some(scheme) = self.compiled_target_scheme(&function.callable) {
+                    self.cp
+                        .publish_external_callable_target_scheme(identity, scheme);
                 }
             }
             if let (Some(identity), Some(parameter_identities)) =

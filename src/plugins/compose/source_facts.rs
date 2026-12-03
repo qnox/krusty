@@ -975,6 +975,10 @@ refusal: true,
                     function,
                     "a recursive composable function whose lambda parameters' applier kotlinc infers",
                 ),
+                applier_targets::Unsupported::ConflictingAppliers(function) => (
+                    function,
+                    "a composable function that calls composables with different fixed appliers",
+                ),
                 applier_targets::Unsupported::ConcreteWithLambdas(function) => (
                     function,
                     "a composable function with composable lambda parameters that calls a library \
@@ -1263,14 +1267,15 @@ fn target_constraints(
 
 /// The concrete applier a library composable's compiled scheme binds its own calls to:
 /// `[androidx.compose.ui.UiComposable[androidx.compose.ui.UiComposable]]` names
-/// `androidx.compose.ui.UiComposable`. An open or shared applier (`_`, a number) names none.
+/// `androidx.compose.ui.UiComposable`, as does the one-applier scheme `[androidx.compose.ui.UiComposable]`
+/// of a function annotated only `@ComposableTarget`. An open or shared applier (`_`, a number) names none.
 fn library_applier(source: &PluginSourceView<'_>, callee: &Callee) -> Option<String> {
     let Callee::External { target, .. } = callee else {
         return None;
     };
     let shape = source.checked.dependency_shape(*target)?;
     let scheme = shape.target_scheme?;
-    let first = scheme.strip_prefix('[')?.split('[').next()?;
+    let first = scheme.strip_prefix('[')?.split(['[', ']']).next()?;
     (!first.is_empty() && first != "_" && first.parse::<u32>().is_err()).then(|| first.to_string())
 }
 

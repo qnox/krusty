@@ -52,6 +52,9 @@ pub(super) enum Unsupported {
     /// A function with composable lambda parameters whose own applier is a concrete one, which
     /// kotlinc records in a scheme this inference does not spell.
     ConcreteWithLambdas(FunId),
+    /// A function whose own library calls, or the functions of the file it calls, need more than
+    /// one concrete applier, which kotlinc reports as a mismatch.
+    ConflictingAppliers(FunId),
 }
 
 impl Scheme {
@@ -84,7 +87,7 @@ impl Scheme {
 pub(super) fn infer(
     functions: &HashMap<FunId, TargetConstraints>,
 ) -> Result<HashMap<FunId, Scheme>, Unsupported> {
-    let appliers = concrete_appliers(functions);
+    let appliers = concrete_appliers(functions)?;
     let mut schemes = HashMap::default();
     let mut order = functions.keys().copied().collect::<Vec<_>>();
     order.sort_unstable();
@@ -102,31 +105,43 @@ pub(super) fn infer(
 
 /// The concrete applier each function's own calls need: the one a library callee binds, or the
 /// one a function of the file it calls needs, to a fixed point so that a cycle of calls shares it.
-fn concrete_appliers(functions: &HashMap<FunId, TargetConstraints>) -> HashMap<FunId, String> {
-    let mut appliers = functions
-        .iter()
-        .filter_map(|(&function, constraints)| {
-            Some((function, constraints.appliers.first()?.clone()))
-        })
-        .collect::<HashMap<_, _>>();
+/// A function whose calls need two different appliers is refused, whichever is met first.
+fn concrete_appliers(
+    functions: &HashMap<FunId, TargetConstraints>,
+) -> Result<HashMap<FunId, String>, Unsupported> {
+    let mut order = functions.keys().copied().collect::<Vec<_>>();
+    order.sort_unstable();
+    let mut appliers: HashMap<FunId, String> = HashMap::default();
     loop {
         let mut changed = false;
-        for (&function, constraints) in functions {
-            if appliers.contains_key(&function) {
-                continue;
-            }
-            let inherited = constraints
-                .calls
+        for &function in &order {
+            let constraints = &functions[&function];
+            let mut needed = constraints
+                .appliers
                 .iter()
-                .find_map(|call| appliers.get(&call.callee))
-                .cloned();
-            if let Some(applier) = inherited {
-                appliers.insert(function, applier);
-                changed = true;
+                .map(String::as_str)
+                .chain(
+                    constraints
+                        .calls
+                        .iter()
+                        .filter_map(|call| appliers.get(&call.callee).map(String::as_str)),
+                )
+                .collect::<Vec<_>>();
+            needed.sort_unstable();
+            needed.dedup();
+            match needed.as_slice() {
+                [] => {}
+                [applier] => {
+                    if appliers.get(&function).map(String::as_str) != Some(applier) {
+                        appliers.insert(function, applier.to_string());
+                        changed = true;
+                    }
+                }
+                _ => return Err(Unsupported::ConflictingAppliers(function)),
             }
         }
         if !changed {
-            return appliers;
+            return Ok(appliers);
         }
     }
 }
@@ -377,5 +392,38 @@ mod tests {
             .into_iter()
             .collect::<HashMap<_, _>>();
         assert_eq!(infer(&functions), Err(Unsupported::Recursion(0)));
+    }
+
+    /// A function calling library composables with two different appliers, or calling a function
+    /// of the file that needs another than its own, is a mismatch whichever call comes first.
+    #[test]
+    fn conflicting_concrete_appliers_are_refused() {
+        let with_appliers =
+            |appliers: &[&str], calls: &[(FunId, &[(u32, u32)])]| TargetConstraints {
+                appliers: appliers.iter().map(|applier| applier.to_string()).collect(),
+                ..constraints(&[], &[], calls)
+            };
+        let own = [(0, with_appliers(&["a.One", "b.Two"], &[]))]
+            .into_iter()
+            .collect::<HashMap<_, _>>();
+        assert_eq!(infer(&own), Err(Unsupported::ConflictingAppliers(0)));
+        let callees = [
+            (0, with_appliers(&["a.One"], &[])),
+            (1, with_appliers(&["b.Two"], &[])),
+            (2, with_appliers(&[], &[(0, &[]), (1, &[])])),
+        ]
+        .into_iter()
+        .collect::<HashMap<_, _>>();
+        assert_eq!(infer(&callees), Err(Unsupported::ConflictingAppliers(2)));
+        let same = [
+            (0, with_appliers(&["a.One", "a.One"], &[])),
+            (1, with_appliers(&["a.One"], &[(0, &[])])),
+        ]
+        .into_iter()
+        .collect::<HashMap<_, _>>();
+        assert_eq!(
+            infer(&same).expect("one applier")[&1].applier(),
+            Some("a.One")
+        );
     }
 }

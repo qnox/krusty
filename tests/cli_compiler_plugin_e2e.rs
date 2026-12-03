@@ -1687,7 +1687,8 @@ fn a_composable_calling_a_library_composable_with_an_applier_takes_it() {
              @Composable fun Leaf(x: Int) {}\n\
              @Composable fun Screen() {\nHost { Leaf(1) }\n}\n\
              @Composable fun Plain() {\nLeaf(2)\n}\n\
-             @Composable fun Outer() {\nScreen()\n}\n",
+             @Composable fun Outer() {\nScreen()\n}\n\
+             @Composable fun Direct() {\nlib.Node()\n}\n",
         );
         let reference = probe.kotlinc_classes(&library_classpath, &switches);
         let compiled = probe.krusty(&library_classpath, &switches);
