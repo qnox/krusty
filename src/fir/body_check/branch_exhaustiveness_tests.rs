@@ -6,8 +6,13 @@ use super::*;
 
 /// The published verdict of every `if` and `when` in `function`, innermost first.
 fn verdicts(function: &str) -> Vec<(&'static str, bool)> {
-    let (body, _) =
-        checked_function_body(&format!("fun next(x: Int): Int = x + 1\n{function}\n"), "f");
+    let (body, _) = checked_function_body(
+        &format!(
+            "// LANGUAGE: -NoWhenBranchMatchedExceptionWithMessage\n\
+             fun next(x: Int): Int = x + 1\n{function}\n"
+        ),
+        "f",
+    );
     (0..body.expression_count())
         .filter_map(|raw| body.expr(FirExprId::from_raw(raw as u32)))
         .filter_map(|expression| match expression.kind {

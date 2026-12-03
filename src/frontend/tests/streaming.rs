@@ -1958,7 +1958,7 @@ fn retained_inline_member_annotations_are_checked_under_the_enclosing_suppressio
 #[test]
 fn contextual_smartcast_signature_keeps_the_declaration_type_parameter() {
     let inputs = [SourceInput::kotlin(
-        "// LANGUAGE: +ContextSensitiveResolutionUsingExpectedType\n\
+        "// LANGUAGE: +ContextSensitiveResolutionUsingExpectedType, -NoWhenBranchMatchedExceptionWithMessage\n\
          sealed interface Either<out E, out A> {\n\
              data class Left<out E>(val error: E) : Either<E, Nothing>\n\
              data class Right<out A>(val value: A) : Either<Nothing, A>\n\

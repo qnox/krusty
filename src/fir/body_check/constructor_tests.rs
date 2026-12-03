@@ -394,7 +394,7 @@ fn expected_supertype_completes_nested_constructor_variable_hidden_by_star_proje
 #[test]
 fn selected_constructor_lambda_propagates_its_fixed_result_into_when_branches() {
     let (body, _) = checked_function_body(
-        r#"
+        r#"// LANGUAGE: -NoWhenBranchMatchedExceptionWithMessage
 class Parser<I, V>(val parse: (I) -> Result<I, V>) {
     operator fun invoke(input: I): Result<I, V> = parse(input)
 
