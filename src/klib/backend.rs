@@ -1019,6 +1019,24 @@ fn record_class_function_exports(
                 }
             }
             if !crate::backend::has_standalone_dependency_code(ir, function) {
+                // A declaration without code has no callable to export, but a call leaving its
+                // defaults out still reaches the entry that evaluates them.
+                if ir.functions[function as usize].body.is_none()
+                    && crate::backend::default_arguments::publishes_entry(ir, function)
+                {
+                    exports.record_entry_only_callable(
+                        function,
+                        crate::libraries::KlibDependencyCallable {
+                            module: module_name.to_owned(),
+                            declaration: crate::libraries::KlibDeclarationSignature::Public(
+                                signature,
+                            ),
+                        },
+                    );
+                    if let Some(receiver) = receiver {
+                        exports.record_member_receiver(function, receiver);
+                    }
+                }
                 continue;
             }
             exports.record_callable(

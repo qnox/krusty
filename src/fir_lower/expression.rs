@@ -1822,11 +1822,28 @@ impl BodyLowering<'_> {
                     _ => None,
                 };
                 if let Some(operand) = cast_operand {
+                    let cast_target = match self.ir.exprs.get(expression as usize) {
+                        Some(IrExpr::TypeOp { type_operand, .. }) => *type_operand,
+                        _ => unreachable!("the operand was just matched as a cast"),
+                    };
                     let asserted = self.ir.add_expr(IrExpr::NotNullAssert { operand, check });
-                    if let IrExpr::TypeOp { arg, .. } = &mut self.ir.exprs[expression as usize] {
-                        *arg = asserted;
+                    // A smart cast to the platform box of this narrowing's scalar (`Int!` under
+                    // a use as `Int`) does not change the value. The check leaves the box, and
+                    // the coercion unboxes it. Returning the reference cast would hand the box
+                    // to a primitive operator.
+                    if platform_box_of_scalar(cast_target, to.get()) {
+                        self.ir.add_expr(IrExpr::type_op(
+                            IrTypeOp::ImplicitCoercion,
+                            asserted,
+                            to.get(),
+                        ))
+                    } else {
+                        if let IrExpr::TypeOp { arg, .. } = &mut self.ir.exprs[expression as usize]
+                        {
+                            *arg = asserted;
+                        }
+                        expression
                     }
-                    expression
                 } else {
                     let asserted = self.ir.add_expr(IrExpr::NotNullAssert {
                         operand: expression,
@@ -2604,6 +2621,11 @@ pub(super) fn lower_constant(
         FirConstant::Char(value) => IrConst::Char(*value),
         FirConstant::Null => IrConst::Null,
     })
+}
+
+/// Whether `cast_target` is the platform box of scalar `target` (`Int!` for `Int`).
+fn platform_box_of_scalar(cast_target: crate::types::Ty, target: crate::types::Ty) -> bool {
+    target.scalar_value_repr().is_some() && cast_target.nullable_primitive() == Some(target)
 }
 
 fn lower_binary_operation(operation: FirBinaryOperation) -> IrBinOp {

@@ -6,7 +6,7 @@
 //! `StringCompareToAnswersOnlyTheSign` (`wasm-js` only),
 //! `InvokeCallTakesFirstOfAmbiguousExtensionProperties`,
 //! `StringBuilderReversedRangeIsIllegalArgument`, `SuspendFunctionCastChecksSuspendInterface`,
-//! `NullCastToNonNullTypeIsClassCast`, `NullReceiverIsNotChecked` (a call on a `null` receiver
+//! `NullCastToNonNullTypeIsClassCast`, `NullCastToNonNullTypeParameterIsUnchecked`, `NullReceiverIsNotChecked` (a call on a `null` receiver
 //! traps), classes initializing after their constructor arguments,
 //! the messages of an integer division or remainder by zero,
 //! `WasmFloatingPointTextIsNotConstantFolded` (a body template prints `1e-5` as `0.00001`), and
@@ -90,6 +90,13 @@ const DEFECTS: &[WasmDefect] = &[
         stem: "wasmNullCastToNonNullType",
         source: include_str!("kotlinc_defects/nullCastToNonNullType.kt"),
         observed: Observed::Answer("class cast, class cast, class cast"),
+        targets: BOTH,
+        arguments: &[],
+    },
+    WasmDefect {
+        stem: "wasmNullCastToNonNullTypeParameter",
+        source: include_str!("kotlinc_defects/nullCastToNonNullTypeParameter.kt"),
+        observed: Observed::Answer("accepted"),
         targets: BOTH,
         arguments: &[],
     },

@@ -26,6 +26,7 @@ mod inline_templates;
 mod object_literal_overrides;
 mod object_literals;
 mod parameter_defaults;
+mod plugin_round_trip;
 mod primitive_calls;
 mod range_membership_producers;
 mod returnable_blocks;

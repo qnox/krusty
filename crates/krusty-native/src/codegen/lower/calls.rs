@@ -500,22 +500,28 @@ impl BodyLowering<'_, '_, '_> {
                         return realized;
                     }
                 }
-                if let Some(realized) =
-                    self.floating_range_construction(signature, dispatch_receiver, args, *ret)
-                {
-                    return realized;
-                }
                 let symbols = self.file.dependency_symbols;
+                // A bodyless member, an abstract interface function, has no export; a call
+                // leaving its arguments out goes through the default entry its module published.
+                let entries = self.file.dependency_default_entries;
+                let omits_arguments = !defaults.is_empty();
                 let export_of = |realization: &krusty::backend::BackendCallableFact| {
                     realization
                         .dependency_callable
                         .as_ref()
-                        .and_then(|identity| symbols.get(identity))
+                        .and_then(|identity| {
+                            symbols.get(identity).or_else(|| {
+                                omits_arguments.then(|| entries.get(identity)).flatten()
+                            })
+                        })
                 };
                 // A call through a dependency interface's member is virtual: the receiver's class
                 // may override it. The exported default body is what a class that inherits the
                 // default reaches from its dispatch record, so a call never enters it directly.
+                // A call that omits arguments enters the declaration's default entry instead,
+                // which evaluates the defaults and then dispatches.
                 let virtual_interface_member = dispatch_receiver.is_some()
+                    && defaults.is_empty()
                     && realization.owner_is_interface
                     && realization.is_member_function()
                     && realization.member_realization
@@ -609,6 +615,26 @@ impl BodyLowering<'_, '_, '_> {
                             },
                         ) {
                             return realized;
+                        }
+                        // The selected Comparable member can dispatch to any linked implementor.
+                        // Its runtime boxes and other units' classes share this declared frame.
+                        let comparable_identity = (realization.owner_is_interface
+                            && super::super::super::intrinsics::is_comparable_compare_to(
+                                signature,
+                            ))
+                        .then(|| realization.member_slot_identity())
+                        .flatten();
+                        if let Some(identity) = comparable_identity {
+                            return self.dependency_interface_stub(
+                                identity,
+                                super::implementor_dispatch::DependencyInterfaceMember::Function(
+                                    signature,
+                                ),
+                                receiver,
+                                args,
+                                params,
+                                *ret,
+                            );
                         }
                         // A receiver typed by a RUNTIME-KNOWN type this file puts a class of its
                         // own behind may be one of those objects, and every table below answers
@@ -969,7 +995,14 @@ impl BodyLowering<'_, '_, '_> {
                             if realization.owner_is_interface {
                                 if let Some(identity) = realization.member_slot_identity() {
                                     return self.dependency_interface_stub(
-                                        identity, signature, receiver, args, params, *ret,
+                                        identity,
+                                        super::implementor_dispatch::DependencyInterfaceMember::Function(
+                                            signature,
+                                        ),
+                                        receiver,
+                                        args,
+                                        params,
+                                        *ret,
                                     );
                                 }
                             }

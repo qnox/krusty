@@ -41,6 +41,7 @@ impl ResolvedTypeParameterFlags {
     const OUT: u8 = 1 << 1;
     const NON_NULL: u8 = 1 << 2;
     const REIFIED: u8 = 1 << 3;
+    const ONLY_INPUT_TYPES: u8 = 1 << 4;
 
     pub const fn new(variance: TypeVariance, non_null: bool, reified: bool) -> Self {
         let mut bits = match variance {
@@ -55,6 +56,15 @@ impl ResolvedTypeParameterFlags {
             bits |= Self::REIFIED;
         }
         Self(bits)
+    }
+
+    /// Marks a parameter written `@kotlin.internal.OnlyInputTypes`: its inferred argument must
+    /// equal one of the argument types the call supplies.
+    pub const fn with_only_input_types(mut self, only_input_types: bool) -> Self {
+        if only_input_types {
+            self.0 |= Self::ONLY_INPUT_TYPES;
+        }
+        self
     }
 
     pub const fn variance(self) -> TypeVariance {
@@ -73,6 +83,10 @@ impl ResolvedTypeParameterFlags {
 
     pub const fn is_reified(self) -> bool {
         self.0 & Self::REIFIED != 0
+    }
+
+    pub const fn is_only_input_types(self) -> bool {
+        self.0 & Self::ONLY_INPUT_TYPES != 0
     }
 }
 
@@ -261,6 +275,23 @@ impl ResolvedModuleIndex {
         ordinal: u32,
     ) -> Option<TypeParameterId> {
         self.type_parameters.get(&(declaration, ordinal)).copied()
+    }
+
+    /// Mark which of `declaration`'s published type parameters are written
+    /// `@kotlin.internal.OnlyInputTypes`, by ordinal.
+    pub(crate) fn mark_only_input_type_parameters(
+        &mut self,
+        declaration: DeclarationId,
+        marked: &[bool],
+    ) {
+        for (ordinal, _) in marked.iter().enumerate().filter(|(_, marked)| **marked) {
+            let Some(id) = self.type_parameter(declaration, ordinal as u32) else {
+                continue;
+            };
+            if let Some(header) = self.type_parameter_headers.get_mut(id.raw() as usize) {
+                header.flags = header.flags.with_only_input_types(true);
+            }
+        }
     }
 
     pub fn type_parameter_header(

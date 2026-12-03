@@ -393,6 +393,12 @@ impl<'a> BodyLowering<'a, '_, '_> {
                     }
                     _ => return Some(Err("a range membership with malformed operands".into())),
                 };
+                // Only the runtime's own range objects are answered here. A floating-point,
+                // comparable or program range is a class whose `contains` extension body runs as
+                // the library declares it.
+                if !self.is_runtime_range(operands.0) {
+                    return None;
+                }
                 return Some(self.facade_range_contains(operands.0, operands.1));
             }
             Some(

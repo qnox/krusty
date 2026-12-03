@@ -31,7 +31,6 @@ use crate::types::{
     type_name_nested_child, Ty, TypeName, Visibility,
 };
 use scope::{ContextReceiver, ContextReceiverKind, FlowExclusion, NarrowPath, Ns, ScopeKind};
-
 mod callable_signature;
 mod class_capture_discovery;
 mod class_names;
@@ -200,6 +199,7 @@ mod conditional_branch;
 mod constant_evaluation;
 mod constructor_arguments;
 mod constructor_commitment;
+mod declined_header_receiver;
 pub(crate) use constructor_commitment::ConstructorCaptureSource;
 pub use constructor_commitment::{ConstructorCapturePlan, ResolvedAnnotationConstruction};
 mod context_argument_selection;
