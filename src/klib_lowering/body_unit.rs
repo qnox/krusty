@@ -50,6 +50,7 @@ mod initializer_capability_tests;
 pub(super) mod inline_functions;
 mod local_class;
 mod private_members;
+mod replacement;
 mod sam_placement;
 mod static_properties;
 mod super_calls;
