@@ -31,7 +31,6 @@ mod deferred_local_headers;
 mod delegates;
 mod demanded_source_call;
 mod diagnostics;
-mod failed_extension_receiver;
 use diagnostics::ProductionSignatureDiagnostic;
 mod file_import_scopes;
 mod generated_member_header;
@@ -73,10 +72,10 @@ use bound_local_alias_templates::BoundLocalAliasTemplates;
 use implicit_context_candidates::SignatureImplicitReceiver;
 use value_selection::{SelectedEnumEntry, SelectedValue};
 
+use super::declined_header_receiver::decline_header;
 pub(super) use declaration_aliases::publish_compact_nested_aliases;
 pub(crate) use declaration_conflicts::finalize_streamed_top_level_conflicts;
 use declaration_spellings::finalized_compact_declared_spellings;
-use failed_extension_receiver::decline_header;
 pub(super) use header_projection::*;
 use header_star_bounds::{compact_header_star_bounds, compact_header_value_parameter_star_bounds};
 
