@@ -779,12 +779,9 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                             &runtime_operands,
                             call.ret,
                         ),
-                        None => body.runtime_entry_call(
-                            runtime,
-                            object,
-                            &runtime_operands,
-                            call.ret,
-                        ),
+                        None => {
+                            body.runtime_entry_call(runtime, object, &runtime_operands, call.ret)
+                        }
                     };
                 }
                 body.dispatch_runtime_implementations(
