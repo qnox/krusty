@@ -508,9 +508,14 @@ fn native_initializes_supertypes_before_a_companion_under_companion_blocks() {
     else {
         return;
     };
-    let image =
-        common::native_backend::native_image_in(&[("SupertypesFirst", SRC)], target, Some(RELEASE))
-            .unwrap_or_else(|outcome| panic!("the native backend must lower it: {outcome:?}"));
+    // Without the quirk directives, so Native compiles as kotlinc-native does.
+    let src = krusty::kotlin_version::QuirkFixes::without_test_directives(SRC);
+    let image = common::native_backend::native_image_in(
+        &[("SupertypesFirst", &src)],
+        target,
+        Some(RELEASE),
+    )
+    .unwrap_or_else(|outcome| panic!("the native backend must lower it: {outcome:?}"));
     let output = common::native_backend::run_native_image(&image, "SupertypesFirst", &[], b"")
         .unwrap_or_else(|outcome| panic!("the program must run: {outcome:?}"));
     let stdout = String::from_utf8_lossy(&output.stdout);

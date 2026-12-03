@@ -1,6 +1,4 @@
-// TARGET_BACKEND: JVM_IR, NATIVE
-// Wasm does not yet initialize a class's supertypes first (its upstream counterpart is an expected
-// failure), so the program is shared by the backends that do.
+// JVM_PLATFORM_BEHAVIOR: NativeClassInitializesAlone, WasmClassInitializesInItsConstructor
 // KOTLINC_VERSION: [2.5.0,)
 // LANGUAGE: +CompanionBlocks
 // Constructing a class, or using its companion object or block members, initializes its superclass
