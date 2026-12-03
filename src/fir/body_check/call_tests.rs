@@ -3104,6 +3104,7 @@ fn function_classifier_extension_accepts_a_semantic_function_literal_receiver() 
 fn postponed_builder_receiver_survives_nested_extension_destructuring_constraints() {
     let _ = checked_function_body_with_platform(
         "// WITH_STDLIB\n\
+         @Suppress(\"RETURN_VALUE_NOT_USED\")\n\
          fun use() {\n\
              buildMap {\n\
                  mapValues { (key: Int, value: String) -> key.toString() + value }\n\
@@ -3336,7 +3337,7 @@ fn safe_member_call_wraps_the_already_selected_stable_call() {
 #[test]
 fn safe_call_on_nullable_type_parameter_selects_member_from_non_null_bound() {
     let (body, _) = checked_function_body_with_platform(
-        "fun <T : Number?> convert(value: T) { value?.toInt() }\n",
+        "fun <T : Number?> convert(value: T): Int? = value?.toInt()\n",
         "convert",
         jvm_semantics(),
     );
@@ -4616,7 +4617,7 @@ fn nominal_suspend_function_supertype_selects_function_extension() {
              override suspend fun invoke(): Int = 42\n\
          }\n\
          fun launch(task: Task) {\n\
-             task.startCoroutine(Continuation(EmptyCoroutineContext) { it.getOrThrow() })\n\
+             task.startCoroutine(Continuation(EmptyCoroutineContext) { println(it.getOrThrow()) })\n\
          }\n",
         "launch",
         jvm_stdlib_semantics(),
