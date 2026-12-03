@@ -37,6 +37,9 @@ pub struct CoroutineRequest {
     /// Whether the reference release checks a suspend lambda's resumption result once, before
     /// the `tableswitch`, when no suspension point lies inside a protected range.
     pub lambda_checks_unprotected_result_once: bool,
+    /// Whether a function all of whose suspension points are tail calls passes each callee a
+    /// continuation wrapped to keep its frame in async stack traces.
+    pub wrap_tail_call_continuations: bool,
 }
 
 /// What the transformation of one function found.
@@ -182,6 +185,7 @@ impl ClassWriter {
             line_number: request.line_number,
             completion_slot: request.completion_slot,
             dispatch_receiver: request.dispatch_receiver.as_deref(),
+            wrap_tail_call_continuations: request.wrap_tail_call_continuations,
         };
         let (node, outcome) =
             match transform_named_function(node, &function).map_err(|error| describe(&error))? {

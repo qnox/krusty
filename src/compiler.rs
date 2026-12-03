@@ -263,6 +263,7 @@ fn emit_analyzed_into<B: Backend>(
         // The same per-source features the parser projected onto the file's language policy.
         let features = reparse_sources.features().for_source(source.text());
         ir.recursive_type_of = features.has("JvmSupportRecursiveTypeOf");
+        ir.wraps_tail_call_continuations = features.has("WrapContinuationForTailCallFunctions");
         ir.reference = features.reference();
         ir.record_floating_point_text(target);
         ir.source_debug =

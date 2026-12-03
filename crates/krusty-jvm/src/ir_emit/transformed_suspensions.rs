@@ -626,6 +626,7 @@ pub(super) fn request_transform(
                 .as_ref()
                 .map(|lambda| lambda.declared_spill_fields.clone()),
             lambda_checks_unprotected_result_once: lambda_checks_unprotected_result_once(ir),
+            wrap_tail_call_continuations: ir.wraps_tail_call_continuations,
         },
     );
 }

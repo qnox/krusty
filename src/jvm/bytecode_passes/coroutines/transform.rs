@@ -21,6 +21,7 @@ use super::state_machine::{
     Machine,
 };
 use super::suspension_points::{collect_suspension_points, SuspensionPoint};
+use super::tail_call_wrapping::wrap_tail_call_continuations;
 use super::tail_calls::{add_coroutine_suspended_checks, all_suspension_points_are_tail_calls};
 use super::uninitialized_stores::process_uninitialized_stores;
 use super::{
@@ -396,6 +397,9 @@ pub(crate) fn transform_named_function(
     ))?;
 
     if all_suspension_points_are_tail_calls(&method, owner, &points)? {
+        if function.wrap_tail_call_continuations {
+            wrap_tail_call_continuations(&mut method, &points, function)?;
+        }
         add_coroutine_suspended_checks(&mut method, &points);
         drop_suspension_markers(&mut method);
         drop_unbox_inline_class_markers(&mut method, &points);

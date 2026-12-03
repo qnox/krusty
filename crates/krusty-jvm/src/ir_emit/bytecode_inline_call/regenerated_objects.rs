@@ -458,6 +458,7 @@ impl AnonymousObjects for CallObjects<'_> {
                         line: self.call_line,
                         lambda_checks_unprotected_result_once:
                             crate::ir_emit::transformed_suspensions::lambda_checks_unprotected_result_once(self.ir),
+                        wrap_tail_call_continuations: self.ir.wraps_tail_call_continuations,
                     },
                 },
                 calling_class: &self.owner,

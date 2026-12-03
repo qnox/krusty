@@ -13,6 +13,7 @@ mod spilled_types;
 mod spilling;
 mod state_machine;
 mod suspension_points;
+mod tail_call_wrapping;
 mod tail_calls;
 mod transform;
 mod uninitialized_stores;
@@ -73,6 +74,9 @@ pub(crate) struct NamedFunction<'a> {
     /// one (`needDispatchReceiver`, which differs from the method being an instance method for
     /// `DefaultImpls`).
     pub dispatch_receiver: Option<&'a str>,
+    /// Whether a function whose every suspension point is a tail call passes a wrapped
+    /// continuation (`WrapContinuationForTailCallFunctions`).
+    pub wrap_tail_call_continuations: bool,
 }
 
 /// Spill fields of one kind a state class declares before the machine is built: `L$0` through

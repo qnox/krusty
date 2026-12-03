@@ -108,6 +108,8 @@ fn mnemonic(op: u8) -> String {
         ASTORE => "astore",
         POP => "pop",
         DUP => "dup",
+        0x53 => "aastore",
+        ANEWARRAY => "anewarray",
         IADD => "iadd",
         ISUB => "isub",
         IAND => "iand",
@@ -362,6 +364,7 @@ const F: NamedFunction = NamedFunction {
     line_number: Some(3),
     completion_slot: 1,
     dispatch_receiver: None,
+    wrap_tail_call_continuations: false,
 };
 
 #[test]
@@ -421,6 +424,7 @@ const B: NamedFunction = NamedFunction {
     line_number: Some(3),
     completion_slot: 1,
     dispatch_receiver: None,
+    wrap_tail_call_continuations: false,
 };
 
 /// ```kotlin
@@ -461,6 +465,51 @@ fn a_tail_call_needs_no_state_machine() {
         panic!("a function whose only suspension point is a tail call needs no state machine");
     };
     assert_eq!(listing(&method), include_str!("testdata/tail_call.txt"));
+}
+
+/// With `WrapContinuationForTailCallFunctions` the tail call passes the continuation wrapped with
+/// the function's class, name, file, the call's line and its visible locals but `$completion`.
+#[test]
+fn a_tail_call_wraps_its_continuation_with_the_visible_locals() {
+    let mut body = Body::new(
+        0x0019,
+        "tail",
+        "(ILkotlin/coroutines/Continuation;)Ljava/lang/Object;",
+        2,
+    );
+    let start = body.line(2);
+    body.suspend_call(
+        |body| {
+            body.var(ILOAD, 0).var(ALOAD, 1);
+        },
+        false,
+        "BKt",
+        "one",
+        ONE,
+    )
+    .op(ARETURN);
+    let end = body.label();
+    body.local("v", "I", start, end, 0);
+    body.local(
+        "$completion",
+        "Lkotlin/coroutines/Continuation;",
+        start,
+        end,
+        1,
+    );
+    let function = NamedFunction {
+        wrap_tail_call_continuations: true,
+        ..B
+    };
+    let Transformed::TailCalls(method) =
+        transform_named_function(body.method, &function).expect("the body transforms")
+    else {
+        panic!("a function whose only suspension point is a tail call needs no state machine");
+    };
+    assert_eq!(
+        listing(&method),
+        include_str!("testdata/tail_call_wrapped.txt")
+    );
 }
 
 /// ```kotlin
@@ -554,6 +603,7 @@ fn a_suspension_point_in_constructor_arguments_moves_the_allocation_after_it() {
         line_number: Some(3),
         completion_slot: 1,
         dispatch_receiver: None,
+        wrap_tail_call_continuations: false,
     };
     let mut body = Body::new(
         0x0019,

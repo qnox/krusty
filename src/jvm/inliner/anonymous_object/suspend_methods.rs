@@ -164,6 +164,9 @@ pub struct CallSiteSource<'a> {
     /// Whether the compiling release checks a regenerated suspend lambda's resumption result
     /// once, before the `tableswitch`, when no suspension point lies inside a protected range.
     pub lambda_checks_unprotected_result_once: bool,
+    /// Whether a regenerated function whose suspension points are all tail calls wraps the
+    /// continuation it passes.
+    pub wrap_tail_call_continuations: bool,
 }
 
 /// What a copied suspend method's state machine adds to its continuation: the spill fields and
@@ -192,6 +195,7 @@ pub(super) fn transform(
         line_number: source.line,
         completion_slot,
         dispatch_receiver: Some(owner),
+        wrap_tail_call_continuations: source.wrap_tail_call_continuations,
     };
     let (body, machine) =
         match transform_named_function(body, &function).map_err(RegenerationError::Coroutine)? {
