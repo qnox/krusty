@@ -1095,54 +1095,44 @@ mod tests {
 
     #[test]
     fn range_runtime_members_require_complete_signatures() {
-        assert!(
-            range_symbol(signature(
-                "kotlin/ranges/IntRange",
-                "contains",
-                &[Ty::Int],
-                Ty::Boolean,
-            ))
-            .is_some()
-        );
-        assert!(
-            range_symbol(signature(
-                "sample/IntRange",
-                "contains",
-                &[Ty::Int],
-                Ty::Boolean,
-            ))
-            .is_none()
-        );
-        assert!(
-            range_symbol(signature(
-                "kotlin/ranges/IntRange",
-                "contains",
-                &[Ty::Int],
-                Ty::Int,
-            ))
-            .is_none()
-        );
+        assert!(range_symbol(signature(
+            "kotlin/ranges/IntRange",
+            "contains",
+            &[Ty::Int],
+            Ty::Boolean,
+        ))
+        .is_some());
+        assert!(range_symbol(signature(
+            "sample/IntRange",
+            "contains",
+            &[Ty::Int],
+            Ty::Boolean,
+        ))
+        .is_none());
+        assert!(range_symbol(signature(
+            "kotlin/ranges/IntRange",
+            "contains",
+            &[Ty::Int],
+            Ty::Int,
+        ))
+        .is_none());
     }
 
     #[test]
     fn range_iterator_members_require_exact_results() {
-        assert!(
-            range_iterator_symbol(signature(
-                "kotlin/collections/IntIterator",
-                "nextInt",
-                &[],
-                Ty::Int,
-            ))
-            .is_some()
-        );
-        assert!(
-            range_iterator_symbol(signature(
-                "kotlin/collections/IntIterator",
-                "nextInt",
-                &[],
-                Ty::Long,
-            ))
-            .is_none()
-        );
+        assert!(range_iterator_symbol(signature(
+            "kotlin/collections/IntIterator",
+            "nextInt",
+            &[],
+            Ty::Int,
+        ))
+        .is_some());
+        assert!(range_iterator_symbol(signature(
+            "kotlin/collections/IntIterator",
+            "nextInt",
+            &[],
+            Ty::Long,
+        ))
+        .is_none());
     }
 }
