@@ -362,6 +362,7 @@ enum class Flag { LOCAL }
 fun probe() {
     Flag.LOCAL
     kotlin.DeprecationLevel.WARNING
+    java.time.DayOfWeek.MONDAY
 }
 fun read() = Flag.LOCAL
 ";
