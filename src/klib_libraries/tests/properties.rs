@@ -663,12 +663,12 @@ fn a_fixture_companion_extension_function_is_not_a_package_extension() {
 #[test]
 fn a_property_newer_than_the_api_is_not_a_candidate() {
     use crate::language_version::LanguageVersion;
-    let text = class("kotlin/String", false);
-    let mut newer = property("marker", Some(class("kotlin/String", false)), text.clone());
-    newer.since_kotlin = Some(LanguageVersion::V2_5);
-    let older = property("marker", Some(class("kotlin/CharSequence", false)), text);
     let published = |api_version| {
-        libraries_of(&["probe"], vec![newer.clone(), older.clone()])
+        let text = class("kotlin/String", false);
+        let mut newer = property("marker", Some(text.clone()), text.clone());
+        newer.since_kotlin = Some(LanguageVersion::V2_5);
+        let older = property("marker", Some(class("kotlin/CharSequence", false)), text);
+        libraries_of(&["probe"], vec![newer, older])
             .with_api_version(api_version)
             .symbols(SymbolNamespace::Package(type_name("probe")), "marker")
             .callables
