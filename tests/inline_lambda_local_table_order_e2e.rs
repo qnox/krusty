@@ -47,3 +47,22 @@ fn an_inlined_lambda_orders_its_locals_like_the_reference_compiler() {
     let differences = classes.differences();
     assert!(differences.is_empty(), "{}", differences.join("\n\n"));
 }
+
+#[test]
+fn a_spliced_lambda_numbers_local_slots_in_first_use_order() {
+    const SOURCE: &str = r#"
+fun sum(): Int = run {
+    val first = arrayOf(1)
+    val second = arrayOf(2)
+    first[0] + second[0]
+}
+
+fun box(): String = if (sum() == 3) "OK" else "FAIL"
+"#;
+    common::expect_box_same_as_kotlinc(SOURCE, "InlineArraySlots");
+    common::assert_classes_identical_to_kotlinc(
+        "InlineArraySlots",
+        SOURCE,
+        &["InlineArraySlotsKt"],
+    );
+}
