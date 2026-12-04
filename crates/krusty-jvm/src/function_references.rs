@@ -999,6 +999,7 @@ fn realize_own_invoke(
                 element,
                 context_types[value],
             );
+            ir.jvm_storage_coercions.insert(current);
             continue;
         }
         let (field, coerced) = fields[value - bound_contexts];

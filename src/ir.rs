@@ -2555,6 +2555,9 @@ pub struct IrFile {
     /// result and the checked semantic result, keyed by that coercion. Like
     /// `declaration_result_coercions`, the mark comes from where the boundary was made.
     pub jvm_external_result_coercions: crate::fx_hash::HashSet<ExprId>,
+    /// Conversions from an erased JVM storage slot to the value type owned by the load. A later
+    /// consumer may erase its parameter again, but the storage load has its own conversion.
+    pub jvm_storage_coercions: crate::fx_hash::HashSet<ExprId>,
     /// Call-owned supplied-argument edges whose declaration parameters mention type parameters.
     /// A target may adapt only these exact edges, and only when its own carrier rules select them.
     pub declaration_argument_boundaries:
