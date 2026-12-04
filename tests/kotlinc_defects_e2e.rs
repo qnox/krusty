@@ -146,6 +146,11 @@ const CLASS_STATICS_AROUND_COMPANION: &str = "// LANGUAGE: +CompanionBlocksAndEx
 const CLASS_INITIALIZATION_ORDER: &str =
     include_str!("kotlinc_defects/classInitializationOrder.kt");
 
+/// `WasmKeepsDefaultFieldInitializers`: a superclass constructor writes a subclass's fields through
+/// an override before the subclass's own zero and `null` initializers would run.
+const DEFAULT_FIELD_INITIALIZERS: &str =
+    include_str!("kotlinc_defects/wasmDefaultFieldInitializer.kt");
+
 /// `ArrayListAddAllGrowsBeforeReadingItsArgument`: a list appends, and inserts at an index, a
 /// range of itself.
 const LIST_ADD_ALL_OF_ITS_RANGE: &str = include_str!("kotlinc_defects/listAddAllOfItsRange.kt");
@@ -415,6 +420,16 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             separate_fragments: false,
             with_defect: Outcome::Answer("aDB".to_string()),
             fixed: Outcome::Answer("BDa".to_string()),
+            wasm: None,
+            otherwise: &[],
+        }),
+        Quirk::WasmKeepsDefaultFieldInitializers => Some(Defect {
+            fixed_on: &[KotlincPlatform::Jvm, KotlincPlatform::Native],
+            source: DEFAULT_FIELD_INITIALIZERS,
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Answer("0 null".to_string()),
+            fixed: Outcome::Answer("4 set".to_string()),
             wasm: None,
             otherwise: &[],
         }),

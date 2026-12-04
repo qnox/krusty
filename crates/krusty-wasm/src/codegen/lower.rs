@@ -1025,6 +1025,9 @@ impl<'a> Body<'a> {
 
     /// Evaluate `id` for its effect only.
     fn statement(&mut self, id: u32) -> Result<(), Unsupported> {
+        if self.is_elided_initializer_store(id)? {
+            return Ok(());
+        }
         let carried = self.carrier_of(id)?;
         self.expression(id)?;
         if carried.is_some() {

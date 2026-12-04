@@ -606,6 +606,16 @@ quirks! {
         kind: Defect,
         platforms: [Jvm, Native, WasmJs, WasmWasi],
     }
+    /// Kotlin/Wasm stores a class property's initializer even when it writes the zero its fresh
+    /// field already holds, so a value a superclass constructor wrote through an override
+    /// before the subclass's initializers ran is overwritten (KT-87742). kotlinc on the JVM and on
+    /// Native omits that store, and Kotlin/Wasm does from 2.5.
+    WasmKeepsDefaultFieldInitializers {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Defect,
+        platforms: [WasmJs, WasmWasi],
+    }
 }
 
 const _: () = assert!(Quirk::ALL.len() <= u64::BITS as usize);

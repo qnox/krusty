@@ -17,8 +17,8 @@ use krusty::fir::{
     ResolvedPropertyOverrideTarget,
 };
 use krusty::ir::{
-    Callee, ClassId, CtorDelegateTarget, FunId, IrFile, IrLocalPropertyLayout, IrSuperCallKind,
-    IrTypeOp, IrVirtualTarget,
+    Callee, ClassId, CtorDelegateTarget, FunId, IrExpr, IrFile, IrLocalPropertyLayout,
+    IrSuperCallKind, IrTypeOp, IrVirtualTarget,
 };
 use krusty::types::{Ty, TyKind, TypeName};
 
@@ -122,6 +122,36 @@ impl Body<'_> {
         let (class, field) = super::super::classes::enclosing_field(self.ir, inner, outer)
             .ok_or_else(|| "an enclosing instance without authenticated storage".to_string())?;
         self.field_read(receiver, class, field)
+    }
+
+    /// Whether `id` is a declaration's own initializer store of the value its freshly allocated
+    /// field already holds ([`krusty::ir::IrFile::holds_fresh_value`]), which kotlinc omits from
+    /// 2.5 ([`krusty::kotlin_version::Quirk::WasmKeepsDefaultFieldInitializers`]). Allocation fills
+    /// every field with its default, so the store changes nothing but a value a superclass
+    /// constructor wrote through an override first.
+    pub(super) fn is_elided_initializer_store(&mut self, id: u32) -> Result<bool, Unsupported> {
+        if self
+            .ir
+            .reference
+            .has(krusty::kotlin_version::Quirk::WasmKeepsDefaultFieldInitializers)
+            || !self.ir.property_initializer_stores.contains(&id)
+        {
+            return Ok(false);
+        }
+        let IrExpr::SetField {
+            class,
+            index,
+            value,
+            ..
+        } = self.ir.expr(id)
+        else {
+            return Ok(false);
+        };
+        let (class, index, value) = (*class, *index, *value);
+        let carrier = super::super::classes::field_carrier(self.module, self.ir, class, index)?;
+        Ok(self
+            .ir
+            .holds_fresh_value(!matches!(carrier, ValType::Ref { .. }), value))
     }
 
     pub(super) fn field_write(
