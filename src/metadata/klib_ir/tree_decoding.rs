@@ -12,6 +12,7 @@
 
 use crate::fx_hash::HashMap;
 use std::ops::RangeInclusive;
+use std::sync::Arc;
 
 use crate::klib::KlibArchive;
 
@@ -58,6 +59,8 @@ pub struct KlibIrModuleTrees {
     files: Vec<u32>,
     /// The package each serialized file declares, by file index.
     packages: Vec<Vec<String>>,
+    /// The ordinary file entry of each serialized file, by file index.
+    source_files: Vec<Option<Arc<KlibIrFileEntry>>>,
     functions: HashMap<KlibIrSignature, (usize, KlibIrFunctionId)>,
     /// File-local functions, meaningful only inside this library.
     local_functions: HashMap<KlibIrSignature, (usize, KlibIrFunctionId)>,
@@ -89,6 +92,20 @@ impl KlibIrModuleTrees {
         let (tree, function) = *self.functions.get(signature)?;
         let arena = &self.trees[tree].arena;
         Some((arena, arena.function(function)))
+    }
+
+    /// The original source file of a function indexed under `signature`, including a prepared
+    /// function whose body lives in the prepared component's synthetic file.
+    pub fn function_source_file(&self, signature: &KlibIrSignature) -> Option<&KlibIrFileEntry> {
+        let (tree, function) = *self
+            .functions
+            .get(signature)
+            .or_else(|| self.local_functions.get(signature))?;
+        let function = self.trees[tree].arena.function(function);
+        function
+            .prepared_inline_file
+            .as_deref()
+            .or_else(|| self.source_files.get(self.files[tree] as usize)?.as_deref())
     }
 
     /// The file-local function this library serializes under `signature`.
@@ -561,15 +578,21 @@ fn read_declaration_trees_from(
             signatures,
             types: entries(&types[index], TYPES)?,
             bodies: entries(&bodies[index], BODIES)?,
-            file_entries: file_entries
-                .as_ref()
-                .map(|tables| entries(&tables[index], FILE_ENTRIES).map(|entries| entries.len()))
-                .transpose()?,
+            file_entries: FileEntryTable {
+                encoded: file_entries
+                    .as_ref()
+                    .map(|tables| entries(&tables[index], FILE_ENTRIES))
+                    .transpose()?,
+                ..FileEntryTable::default()
+            },
         };
-        let (declaration_ids, package) = ir_file_declaration_ids(&mut file, &files[index])?;
-        module.packages.push(package);
+        let ir_file = ir_file_header(&mut file, &files[index])?;
+        module.packages.push(ir_file.package);
+        module
+            .source_files
+            .push(if inlinable { None } else { ir_file.source });
         let declarations = declaration_index(&declarations[index])?;
-        for id in declaration_ids {
+        for id in ir_file.declarations {
             let bytes = declarations.get(&id).ok_or_else(|| {
                 KlibIrDecodeError::malformed(
                     FILES,
@@ -622,23 +645,32 @@ fn read_declaration_trees_from(
     Ok(module)
 }
 
-/// Validate an `IrFile`'s own provenance before decoding declarations from it, and read its
-/// declaration ids and package. Kotlin 2.4.21 requires one of fields 2 and 7 when consuming a
-/// produced KLIB; older inputs may omit both, but an id that is present must resolve in this
-/// file's `fileEntries.knf` table.
-fn ir_file_declaration_ids(
+#[derive(Debug)]
+struct IrFileHeader {
+    declarations: Vec<u64>,
+    package: Vec<String>,
+    source: Option<Arc<KlibIrFileEntry>>,
+}
+
+/// The declaration ids, package and provenance of an `IrFile`. Older inputs can omit the source
+/// entry, but an entry id must resolve in this file's `fileEntries.knf` table.
+fn ir_file_header(
     file: &mut FileTables<'_>,
     bytes: &[u8],
-) -> Result<(Vec<u64>, Vec<String>), KlibIrDecodeError> {
+) -> Result<IrFileHeader, KlibIrDecodeError> {
     let ir_file = Msg::parse(bytes, 0, FILES)?;
-    let decoder = TreeDecoder::new(file);
-    decoder.file_reference(&ir_file, 2, 7)?;
+    let mut decoder = TreeDecoder::new(file);
+    let source = decoder.file_reference(&ir_file, 2, 7)?;
     let package = ir_file
         .packed(3, "file package")?
         .into_iter()
         .map(|segment| decoder.string(segment, "file package"))
         .collect::<Result<_, _>>()?;
-    Ok((ir_file.packed(1, "declaration ids")?, package))
+    Ok(IrFileHeader {
+        declarations: ir_file.packed(1, "declaration ids")?,
+        package,
+        source,
+    })
 }
 
 /// The identity of the declaration `msg` serializes, read from its base without decoding the rest.
@@ -664,8 +696,15 @@ struct FileTables<'a> {
     signatures: SignatureTable<'a>,
     types: Vec<&'a [u8]>,
     bodies: Vec<&'a [u8]>,
+    file_entries: FileEntryTable<'a>,
+}
+
+#[derive(Default)]
+struct FileEntryTable<'a> {
     /// Present for prepared inline IR and for ordinary IR that records file-entry provenance.
-    file_entries: Option<usize>,
+    encoded: Option<Vec<&'a [u8]>>,
+    /// A file entry can be referenced by many inlined blocks in the same file.
+    decoded: HashMap<u32, Arc<KlibIrFileEntry>>,
 }
 
 /// One decoded protobuf message and where it sits, for exact error offsets.
@@ -1572,45 +1611,83 @@ impl<'t, 'a> TreeDecoder<'t, 'a> {
     }
 
     fn file_entry(&self, msg: &Msg<'_>) -> Result<KlibIrFileEntry, KlibIrDecodeError> {
-        if let Some(name) = msg.varint(4, "file entry name")? {
-            return Ok(KlibIrFileEntry::Named(
-                self.string(name, "file entry name")?,
-            ));
-        }
-        let name = unique_bytes(&msg.fields, 1, "file entry name", msg.entry)?
-            .ok_or_else(|| msg.error("file entry has no name"))?;
-        let name = std::str::from_utf8(name.value)
-            .map_err(|_| msg.error("file entry name is not UTF-8"))?;
-        Ok(KlibIrFileEntry::Named(name.to_owned()))
+        let name = match self.optional_string(msg, 4, "file entry name")? {
+            Some(name) => name,
+            None => {
+                let name = unique_bytes(&msg.fields, 1, "file entry name", msg.entry)?
+                    .ok_or_else(|| msg.error("file entry has no name"))?;
+                std::str::from_utf8(name.value)
+                    .map_err(|_| msg.error("file entry name is not UTF-8"))?
+                    .to_owned()
+            }
+        };
+        let relative = msg.packed(5, "line start offset delta")?;
+        let line_start_offsets = if relative.is_empty() {
+            msg.packed(2, "line start offset")?
+                .into_iter()
+                .map(int32)
+                .collect()
+        } else {
+            let mut offsets = Vec::with_capacity(relative.len());
+            let mut offset = 0i32;
+            for delta in relative {
+                offset = offset
+                    .checked_add(int32(delta))
+                    .ok_or_else(|| msg.error("file entry line start offset overflows i32"))?;
+                offsets.push(offset);
+            }
+            offsets
+        };
+        let first_relevant_line_index =
+            int32(msg.varint(3, "first relevant line index")?.unwrap_or(0));
+        Ok(KlibIrFileEntry {
+            name,
+            line_start_offsets,
+            first_relevant_line_index,
+        })
     }
 
     /// A file entry given either by its table id (`id_number`) or in place (`entry_number`).
     fn file_reference(
-        &self,
+        &mut self,
         msg: &Msg<'_>,
         entry_number: u64,
         id_number: u64,
-    ) -> Result<Option<KlibIrFileEntry>, KlibIrDecodeError> {
+    ) -> Result<Option<Arc<KlibIrFileEntry>>, KlibIrDecodeError> {
         match (
             msg.message(entry_number, "file entry")?,
             msg.varint(id_number, "file entry id")?,
         ) {
             (None, None) => Ok(None),
-            (Some(entry), None) => self.file_entry(&entry).map(Some),
-            (None, Some(id)) => {
-                let id = u32::try_from(id).map_err(|_| msg.error("file entry id exceeds u32"))?;
-                let count = self.file.file_entries.ok_or_else(|| {
-                    msg.error(format!(
-                        "file entry {id} is absent because this component has no {FILE_ENTRIES}"
-                    ))
-                })?;
-                if id as usize >= count {
-                    return Err(msg.error(format!("file entry {id} is absent from {FILE_ENTRIES}")));
-                }
-                Ok(Some(KlibIrFileEntry::Id(id)))
-            }
+            (Some(entry), None) => self.file_entry(&entry).map(Arc::new).map(Some),
+            (None, Some(id)) => self.indexed_file_entry(msg, id).map(Some),
             (Some(_), Some(_)) => Err(msg.error("file given both in place and by id")),
         }
+    }
+
+    fn indexed_file_entry(
+        &mut self,
+        msg: &Msg<'_>,
+        id: u64,
+    ) -> Result<Arc<KlibIrFileEntry>, KlibIrDecodeError> {
+        let id = u32::try_from(id).map_err(|_| msg.error("file entry id exceeds u32"))?;
+        if let Some(entry) = self.file.file_entries.decoded.get(&id) {
+            return Ok(Arc::clone(entry));
+        }
+        let encoded = self.file.file_entries.encoded.as_ref().ok_or_else(|| {
+            msg.error(format!(
+                "file entry {id} is absent because this component has no {FILE_ENTRIES}"
+            ))
+        })?;
+        let bytes = encoded
+            .get(id as usize)
+            .ok_or_else(|| msg.error(format!("file entry {id} is absent from {FILE_ENTRIES}")))?;
+        let entry = Arc::new(self.file_entry(&Msg::parse(bytes, 0, FILE_ENTRIES)?)?);
+        self.file
+            .file_entries
+            .decoded
+            .insert(id, Arc::clone(&entry));
+        Ok(entry)
     }
 
     fn parameter(&mut self, msg: &Msg<'_>) -> Result<KlibIrParameter, KlibIrDecodeError> {
@@ -1708,15 +1785,8 @@ impl<'t, 'a> TreeDecoder<'t, 'a> {
                 .collect::<Result<_, _>>()?;
             let file = msg
                 .varint(3, "prepared inline file entry")?
-                .map(|id| u32::try_from(id).map_err(|_| msg.error("file entry id exceeds u32")))
+                .map(|id| self.indexed_file_entry(msg, id))
                 .transpose()?;
-            if let (Some(file), Some(count)) = (file, self.file.file_entries) {
-                if file as usize >= count {
-                    return Err(msg.error(format!(
-                        "prepared inline file entry {file} is absent from {FILE_ENTRIES}"
-                    )));
-                }
-            }
             (overridden, file)
         };
         let id =
@@ -2041,7 +2111,7 @@ mod tests {
             signatures: SignatureTable::new(3, &signatures, &strings),
             types: Vec::new(),
             bodies: Vec::new(),
-            file_entries: None,
+            file_entries: FileEntryTable::default(),
         };
         let mut decoder = TreeDecoder::new(&mut file);
         let id = decoder
@@ -2128,7 +2198,7 @@ mod tests {
             signatures: SignatureTable::new(0, &signatures, &strings),
             types: Vec::new(),
             bodies: Vec::new(),
-            file_entries: None,
+            file_entries: FileEntryTable::default(),
         };
         let error = TreeDecoder::new(&mut file)
             .expression(&Msg::parse(&expression, 0, BODIES).unwrap())
@@ -2174,7 +2244,7 @@ mod tests {
             signatures: SignatureTable::new(0, &signatures, &strings),
             types: deep.iter().map(Vec::as_slice).collect(),
             bodies: Vec::new(),
-            file_entries: None,
+            file_entries: FileEntryTable::default(),
         };
         let mut decoder = TreeDecoder::new(&mut file);
         let error = decoder.ty(0).unwrap_err();
@@ -2241,7 +2311,7 @@ mod tests {
             signatures: SignatureTable::new(0, &signatures, &strings),
             types: types.iter().map(Vec::as_slice).collect(),
             bodies: Vec::new(),
-            file_entries: None,
+            file_entries: FileEntryTable::default(),
         };
         let mut decoder = TreeDecoder::new(&mut file);
         let member = decoder
@@ -2254,38 +2324,45 @@ mod tests {
     fn ir_file_field_7_must_name_an_existing_file_entry() {
         let strings = declaration_strings();
         let signatures: Vec<&[u8]> = Vec::new();
+        let mut entry = varint_field(4, 1);
+        entry.extend(varint_field(3, 5));
+        entry.extend(bytes_field(5, &[12, 4, 9]));
         let mut file = FileTables {
             strings: &strings,
             signatures: SignatureTable::new(0, &signatures, &strings),
             types: Vec::new(),
             bodies: Vec::new(),
-            file_entries: Some(1),
+            file_entries: FileEntryTable {
+                encoded: Some(vec![&entry]),
+                ..FileEntryTable::default()
+            },
         };
         let mut declaration_ids = Vec::new();
         push_varint(9, &mut declaration_ids);
         let mut valid = bytes_field(1, &declaration_ids);
         valid.extend(varint_field(7, 0));
-        assert_eq!(
-            ir_file_declaration_ids(&mut file, &valid).unwrap(),
-            (vec![9], Vec::new())
-        );
+        let header = ir_file_header(&mut file, &valid).unwrap();
+        assert_eq!(header.declarations, [9]);
+        assert!(header.package.is_empty());
+        let source = header.source.unwrap();
+        assert_eq!(source.name, strings[1]);
+        assert_eq!(source.line_start_offsets, [12, 16, 25]);
+        assert_eq!(source.first_relevant_line_index, 5);
         // `IrFile.fq_name` names the file's package by string-table indices.
         let mut package = Vec::new();
         push_varint(0, &mut package);
         push_varint(3, &mut package);
         let mut packaged = valid.clone();
         packaged.extend(bytes_field(3, &package));
-        assert_eq!(
-            ir_file_declaration_ids(&mut file, &packaged).unwrap(),
-            (vec![9], vec!["kotlin".to_string(), "value".to_string()])
-        );
+        let header = ir_file_header(&mut file, &packaged).unwrap();
+        assert_eq!(header.declarations, [9]);
+        assert_eq!(header.package, ["kotlin", "value"]);
+        assert!(Arc::ptr_eq(&source, &header.source.unwrap()));
 
         let mut absent = bytes_field(1, &declaration_ids);
         absent.extend(varint_field(7, 1));
         assert_eq!(
-            ir_file_declaration_ids(&mut file, &absent)
-                .unwrap_err()
-                .to_string(),
+            ir_file_header(&mut file, &absent).unwrap_err().to_string(),
             "invalid KLIB IR files.knf at byte 0: file entry 1 is absent from fileEntries.knf"
         );
     }
@@ -2299,7 +2376,7 @@ mod tests {
             signatures: SignatureTable::new(0, &signatures, &strings),
             types: Vec::new(),
             bodies: Vec::new(),
-            file_entries: Some(1),
+            file_entries: FileEntryTable::default(),
         };
         let mut declaration_ids = Vec::new();
         push_varint(9, &mut declaration_ids);
@@ -2308,16 +2385,22 @@ mod tests {
         push_varint(6, &mut package);
         let mut bytes = bytes_field(1, &declaration_ids);
         bytes.extend(bytes_field(3, &package));
-        bytes.extend(varint_field(7, 0));
-        let (ids, package) = ir_file_declaration_ids(&mut file, &bytes).unwrap();
-        assert_eq!(package, ["kotlin".to_owned(), "Marker".to_owned()]);
-        assert_eq!(ids, [9]);
+        let mut entry = bytes_field(1, b"Legacy.kt");
+        entry.extend(bytes_field(2, &[0, 4, 13]));
+        bytes.extend(bytes_field(2, &entry));
+        let header = ir_file_header(&mut file, &bytes).unwrap();
+        assert_eq!(header.package, ["kotlin", "Marker"]);
+        assert_eq!(header.declarations, [9]);
+        let source = header.source.unwrap();
+        assert_eq!(source.name, "Legacy.kt");
+        assert_eq!(source.line_start_offsets, [0, 4, 13]);
+        assert_eq!(source.first_relevant_line_index, 0);
 
         let mut absent = Vec::new();
         push_varint(7, &mut absent);
         let mut bytes = bytes_field(3, &absent);
-        bytes.extend(varint_field(7, 0));
-        assert!(ir_file_declaration_ids(&mut file, &bytes).is_err());
+        bytes.extend(bytes_field(2, &entry));
+        assert!(ir_file_header(&mut file, &bytes).is_err());
     }
 
     #[test]
@@ -2330,12 +2413,16 @@ mod tests {
         ];
         let signatures = signatures.iter().map(Vec::as_slice).collect::<Vec<_>>();
         let types = [bytes_field(5, &varint_field(2, symbol(0, CLASS)))];
+        let entry = varint_field(4, 1);
         let mut file = FileTables {
             strings: &strings,
             signatures: SignatureTable::new(0, &signatures, &strings),
             types: types.iter().map(Vec::as_slice).collect(),
             bodies: Vec::new(),
-            file_entries: Some(1),
+            file_entries: FileEntryTable {
+                encoded: Some(vec![&entry]),
+                ..FileEntryTable::default()
+            },
         };
         let mut function = declaration_base(symbol(0, FUNCTION), 0);
         function.extend(varint_field(2, lattice_of(1, 0)));
@@ -2463,7 +2550,7 @@ mod tests {
             signatures: SignatureTable::new(0, &signatures, &strings),
             types: types.iter().map(Vec::as_slice).collect(),
             bodies: Vec::new(),
-            file_entries: None,
+            file_entries: FileEntryTable::default(),
         };
         TreeDecoder::new(&mut file)
             .member(&Msg::parse(declaration, 0, DECLARATIONS).unwrap())
