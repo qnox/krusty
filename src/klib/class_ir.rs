@@ -370,7 +370,8 @@ fn body_scope<'a>(
     }
 }
 
-/// A top-level, non-generic class with no annotations, nested classes or special kind.
+/// A source class, top-level or a member of another class, with no applied annotations and no
+/// enum, data, value, inner, sealed or other special kind.
 fn ordinary_class(class: &IrClass) -> bool {
     class.is_source_declared
         && !class.is_compiler_generated
@@ -383,7 +384,6 @@ fn ordinary_class(class: &IrClass) -> bool {
         )
         && !(class.is_enum
             || class.is_enum_entry
-            || class.is_annotation
             || class.is_data
             || class.is_value
             || class.is_full_value

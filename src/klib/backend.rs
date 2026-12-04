@@ -1122,12 +1122,7 @@ fn record_constructor_exports(
             class.constructors.len(),
         ));
     }
-    if source.is_interface
-        || source.is_object
-        || source.is_companion
-        || source.is_enum
-        || source.is_annotation
-    {
+    if source.is_interface || source.is_object || source.is_companion || source.is_enum {
         return Ok(());
     }
     let primary = record
