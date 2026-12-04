@@ -914,6 +914,15 @@ impl Emitter<'_> {
             }
             let identities = self.ir.fn_params.get(&impl_fn).map(|info| &info.identities);
             let reference_parameters = callable_reference_template(self.ir, argument).is_some();
+            let context_local_names = if reference_parameters {
+                None
+            } else {
+                crate::parameter_names::anonymous_context_local_names(
+                    self.ir,
+                    impl_fn,
+                    &self.ir.functions[impl_fn as usize].params,
+                )
+            };
             for (index, &ty) in parameter_types.iter().enumerate() {
                 // A suspend reference's adapter takes its continuation last, as a suspend
                 // literal's implementation does, and kotlinc names it the same.
@@ -953,6 +962,13 @@ impl Emitter<'_> {
                                         },
                                     ),
                                 )
+                            }
+                            krusty::ir::IrParameterRole::AnonymousContextParameter { .. } => {
+                                context_local_names
+                                    .as_ref()
+                                    .and_then(|names| names.get(own_captures + index))
+                                    .cloned()
+                                    .flatten()
                             }
                             _ => crate::parameter_names::local_variable(identity, ""),
                         })

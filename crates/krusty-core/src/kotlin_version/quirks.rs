@@ -401,6 +401,14 @@ quirks! {
         kind: Output,
         platforms: [],
     }
+    /// Lambda literals leave their anonymous context parameters out of the local-variable table.
+    /// From 2.5 Kotlin uses the generated context label in both literal and inlined bodies.
+    LambdaContextParametersOmittedFromLocals {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [],
+    }
     /// The Kotlin/Native and Kotlin/Wasm standard library's `ArrayList.addAll` makes room for the
     /// new elements before it reads the argument, so a range of the list being appended to is
     /// invalidated first: `list.addAll(list.subList(0, 2))` raises

@@ -652,6 +652,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         | Quirk::FragmentSessionLacksJvmStandardLibrary
         | Quirk::UnresolvedClassLiteralArgumentMustBeConst
         | Quirk::ReturnValueCheckerHasNoDefaultMode
+        | Quirk::LambdaContextParametersOmittedFromLocals
         | Quirk::FeaturePreReleaseBoundIsInclusive
         | Quirk::ConstantGotoNotThreadedToComparison
         | Quirk::NanResultFoldedToConstant => None,
