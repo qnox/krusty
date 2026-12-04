@@ -355,6 +355,23 @@ fn a_safe_call_of_a_nullable_unit_selector_is_reported() {
     );
 }
 
+#[test]
+fn a_discarded_enum_entry_requires_its_value_to_be_used() {
+    let source = "\
+enum class Flag { LOCAL }
+fun probe() {
+    Flag.LOCAL
+    kotlin.DeprecationLevel.WARNING
+}
+fun read() = Flag.LOCAL
+";
+    assert_like_kotlinc(source, &["-Xreturn-value-checker=full"]);
+    assert_like_kotlinc(source, &["-Xreturn-value-checker=disable"]);
+    if checker_is_stable() {
+        assert_like_kotlinc(source, &[]);
+    }
+}
+
 /// An extension property read is judged like any other property read.
 #[test]
 fn a_discarded_extension_property_read_is_reported() {
