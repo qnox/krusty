@@ -303,7 +303,10 @@ fn emit_property_reference_constructor(
     }
     let mut receiver: Vec<(&str, &str)> = Vec::new();
     if contextual {
-        receiver.push(("boundContextArguments", "[Ljava/lang/Object;"));
+        receiver.push((
+            function_reference_invoke::CONTEXT_ARGUMENTS_PARAMETER_NAME,
+            "[Ljava/lang/Object;",
+        ));
     }
     if bound {
         receiver.push(("receiver", "Ljava/lang/Object;"));
@@ -849,7 +852,10 @@ fn emit_toplevel_prop_ref_class(
         finish_code::<0x0000>(&mut cw, "<init>", own_descriptor, &mut ctor, own_slots);
     }
     let bound_contexts: &[(&str, &str)] = if contextual {
-        &[("boundContextArguments", "[Ljava/lang/Object;")]
+        &[(
+            function_reference_invoke::CONTEXT_ARGUMENTS_PARAMETER_NAME,
+            "[Ljava/lang/Object;",
+        )]
     } else {
         &[]
     };

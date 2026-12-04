@@ -7,6 +7,8 @@
 
 use super::*;
 
+pub(super) const CONTEXT_ARGUMENTS_PARAMETER_NAME: &str = "contextArguments";
+
 /// kotlinc's `LocalVariableTable` for a callable-reference constructor: `this`, then each
 /// constructor parameter under its name, with its descriptor. The entries intern after the
 /// constructor's code, where a writer visits them, and attach to the finished `<init>`.

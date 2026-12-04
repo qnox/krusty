@@ -259,7 +259,10 @@ pub(super) fn emit_func_ref_class(
                 .zip(ctor_capture_descs.iter().map(String::as_str))
                 .collect::<Vec<_>>();
             if fr.bound_contexts > 0 {
-                parameters.push(("boundContextArguments", "[Ljava/lang/Object;"));
+                parameters.push((
+                    function_reference_invoke::CONTEXT_ARGUMENTS_PARAMETER_NAME,
+                    "[Ljava/lang/Object;",
+                ));
             }
             if fr.bound {
                 parameters.push((receiver_local, "Ljava/lang/Object;"));
@@ -319,7 +322,10 @@ pub(super) fn emit_func_ref_class(
         let sup = cw.methodref(&superclass, "<init>", super_descriptor);
         ctor.invokespecial(sup, if fr.bound { 7 } else { 6 }, 0);
         ctor.ret_void();
-        let mut parameters = vec![("boundContextArguments", "[Ljava/lang/Object;")];
+        let mut parameters = vec![(
+            function_reference_invoke::CONTEXT_ARGUMENTS_PARAMETER_NAME,
+            "[Ljava/lang/Object;",
+        )];
         if fr.bound {
             parameters.push((receiver_local, "Ljava/lang/Object;"));
         }
