@@ -6442,7 +6442,6 @@ compiler/testData/diagnostics/testsWithStdLib/typealias/upperBoundViolated2.kt
 compiler/testData/diagnostics/testsWithStdLib/typealias/upperBoundViolated3.kt
 compiler/testData/diagnostics/testsWithStdLib/unaryOperators.kt
 compiler/testData/diagnostics/testsWithStdLib/versionOverloads/complexArguments.kt
-compiler/testData/diagnostics/testsWithStdLib/versionOverloads/futureDependency.kt
 compiler/testData/diagnostics/testsWithStdLib/versionOverloads/invalid.kt
 compiler/testData/diagnostics/testsWithStdLib/versionOverloads/multiplatformAnnotations.kt
 compiler/testData/diagnostics/testsWithStdLib/versionOverloads/multiplatformDefaults.kt

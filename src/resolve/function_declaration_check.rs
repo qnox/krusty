@@ -448,6 +448,7 @@ impl Checker<'_> {
                 &defaults_scope,
                 f.params.iter().map(DeclaredParameter::from),
                 &parameter_types,
+                stable_declaration,
                 ParameterDefaultFlow::Function,
             );
             let params_scope = scope.parameter_child();
@@ -1014,6 +1015,7 @@ impl Checker<'_> {
                 scope,
                 f.params.iter().map(DeclaredParameter::from),
                 &parameter_types,
+                stable_declaration,
                 ParameterDefaultFlow::Function,
             );
         }

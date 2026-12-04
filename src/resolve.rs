@@ -357,7 +357,7 @@ mod overload_diagnostics;
 mod override_plans;
 mod override_results;
 mod parameter_defaults;
-use parameter_defaults::{DeclaredParameter, ParameterDefaultFlow};
+use parameter_defaults::{DeclaredParameter, DefaultParameterChecks, ParameterDefaultFlow};
 mod platform_value_narrowing;
 mod value_classes;
 pub use platform_value_narrowing::PlatformNarrowing;
@@ -9393,6 +9393,7 @@ impl<'a> Checker<'a> {
                         (
                             self.local_narrowing(scope, &fname).unwrap_or(local.ty),
                             local.origin,
+                            local.flow_identity,
                         )
                     })
                     // A dispatch property is contributed by an implicit-receiver rung, not by
@@ -9400,20 +9401,16 @@ impl<'a> Checker<'a> {
                     // receiver-function property preempt an applicable member extension on a
                     // nearer receiver. It is selected later, after ordinary/member-extension
                     // receiver rungs, where its exact dispatch identity is still preserved.
-                    .filter(|(_, origin)| {
+                    .filter(|(_, origin, _)| {
                         !matches!(origin, ReceiverFnValueOrigin::DispatchProperty { .. })
                     });
-                let local_value_ty = local_value.map(|(ty, _)| ty);
-                // A lexical value claims CALL syntax only when its semantic type supports the
-                // invoke convention. A plain local/parameter such as `val count = 1` remains a value
-                // binding for ordinary expressions but contributes no `count()` callable candidate;
-                // a same-named classifier/function may therefore win the call tower, exactly as in
-                // kotlinc. Callable-reference values keep reaching this rung through the exact
-                // callable shape recorded on their lexical binding, never through their spelling.
+                let local_value_ty = local_value.map(|(ty, _, _)| ty);
+                // Only an invokable lexical value contributes a callable candidate. A plain value
+                // still binds ordinary reads, and callable references use their recorded shape.
                 let local_value_invokable = local_value.is_some()
                     && self.local_value_claims_call(scope, &fname)
                     && self.local_function_value_accepts_literal_arguments(scope, &fname, args);
-                if let Some((mut receiver_ty, origin)) =
+                if let Some((mut receiver_ty, origin, identity)) =
                     local_value.filter(|_| local_value_invokable)
                 {
                     let receiver_function = self.receiver_function_value(scope, &fname);
@@ -9494,6 +9491,7 @@ impl<'a> Checker<'a> {
                                 fn_origin,
                                 None,
                             ) {
+                                self.check_default_parameter_read(callee, identity);
                                 return ret;
                             }
                         }
@@ -9520,6 +9518,7 @@ impl<'a> Checker<'a> {
                             span,
                             CallResultConstraint::direct(expected),
                         ) {
+                            self.check_default_parameter_read(callee, identity);
                             return ret;
                         }
                     }
@@ -14751,6 +14750,7 @@ impl<'a> Checker<'a> {
                 defaults_scope,
                 f.params.iter().map(DeclaredParameter::from),
                 &semantic_params,
+                None,
                 ParameterDefaultFlow::Function,
             );
         }
@@ -23549,7 +23549,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         receiver_capture_ids: receiver_capture_identity::ReceiverCaptureIds::default(),
         next_lexical_capture_identity: 0,
         try_body_writes: Vec::new(),
-        uninitialized_default_parameters: HashMap::default(),
+        default_parameter_checks: DefaultParameterChecks::default(),
         reported_uninitialized_default_parameter_reads: HashSet::default(),
         reported_uninitialized_default_parameter_writes: HashSet::default(),
         next_flow_identity: 0,
@@ -25752,8 +25752,7 @@ struct Checker<'a> {
     next_lexical_capture_identity: u32,
     /// Bindings written by each try body being checked, innermost last.
     try_body_writes: Vec<catch_flow::TryBodyWrites>,
-    /// Parameter identities visible before their own declaration point while checking defaults.
-    uninitialized_default_parameters: HashMap<u32, String>,
+    default_parameter_checks: DefaultParameterChecks,
     /// Defaults may be revisited while inference settles; diagnostics are source occurrences.
     reported_uninitialized_default_parameter_reads: HashSet<ExprId>,
     reported_uninitialized_default_parameter_writes: HashSet<StmtId>,
@@ -34499,6 +34498,10 @@ impl<'a> Checker<'a> {
                         scope,
                         sc.params.iter().map(DeclaredParameter::from),
                         &semantic_params[context_count..],
+                        checker.default_constructor_declaration(
+                            stable_classifier_header,
+                            Some(sc_index),
+                        ),
                         ParameterDefaultFlow::Constructor,
                     );
                 });
@@ -34641,10 +34644,6 @@ impl<'a> Checker<'a> {
             }
             // Primary-constructor parameter defaults are evaluated without a dispatch `this`, but
             // with preceding constructor parameters in scope.
-            // This records each default's sub-expression types and object-value references, which the
-            // default-fill lowering needs (a call-site `A()` fill, and the `super(<defaults>)` synthesized
-            // for a subclass or a typed `companion object : A()`). Mirrors `check_fun`'s param-default
-            // pass so a function-typed parameter's lambda default types concretely.
             if check_primary_constructor {
                 let constructor_suppression_depth = self.active_lexical_policies.len();
                 if let Some(annotations) = cl.primary_ctor_annotations.as_deref() {
@@ -34661,6 +34660,7 @@ impl<'a> Checker<'a> {
                         scope,
                         cl.props.iter().map(DeclaredParameter::from),
                         &source_primary_params,
+                        checker.default_constructor_declaration(stable_classifier_header, None),
                         ParameterDefaultFlow::Constructor,
                     );
                 });
@@ -41317,7 +41317,7 @@ impl<'a> Checker<'a> {
             lookup = None;
         }
         if let Some(local) = lookup {
-            self.report_uninitialized_default_parameter_read(e, local.flow_identity);
+            self.check_default_parameter_read(e, local.flow_identity);
         }
         crate::trace_compiler!(
             "name_type",

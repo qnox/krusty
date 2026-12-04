@@ -394,7 +394,7 @@ pub(super) fn emit_omitted_default_placeholder(
     push_zero(stub, code, cw);
 }
 
-fn emit_adapted_unbox(
+pub(super) fn emit_adapted_unbox(
     ir: &IrFile,
     cw: &mut ClassWriter,
     boxed: &HashMap<usize, Ty>,

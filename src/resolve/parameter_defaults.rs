@@ -8,9 +8,67 @@
 //! `@Suppress` on any enclosing element: its type reference and its default are checked inside
 //! their policies.
 
+use std::cmp::Ordering;
+use std::rc::Rc;
+
+use krusty_core::maven_version::ComparableVersion;
+
 use super::{Checker, CheckerScope, PlatformNarrowing};
 use crate::ast::{AnnotationRef, ExprId};
-use crate::types::{Ty, TyKind};
+use crate::diag::names::INVALID_DEFAULT_VALUE_DEPENDENCY;
+use crate::fir::{DeclarationId, DeclarationKind};
+use crate::fx_hash::{HashMap, HashSet};
+use crate::types::{AnnotationValue, Ty, TyKind};
+
+const INTRODUCED_AT: &str = "kotlin/IntroducedAt";
+
+#[derive(Default)]
+pub(super) struct DefaultParameterChecks {
+    uninitialized: HashMap<u32, String>,
+    active_versions: Vec<ActiveDefaultVersion>,
+    reported_version_reads: HashSet<ExprId>,
+}
+
+struct ActiveDefaultVersion {
+    parameters: Rc<[Option<VersionedParameter>]>,
+    position: usize,
+}
+
+struct VersionedParameter {
+    identity: u32,
+    spelling: String,
+    version: ComparableVersion,
+}
+
+impl ActiveDefaultVersion {
+    fn invalid_dependency(&self, identity: u32) -> Option<(&str, &str)> {
+        let referenced = self
+            .parameters
+            .iter()
+            .flatten()
+            .find(|parameter| parameter.identity == identity)?;
+        let current = self.parameters[self.position].as_ref();
+        current
+            .is_none_or(|current| {
+                referenced.version.cmp_as_kotlinc(&current.version) == Ordering::Greater
+            })
+            .then(|| {
+                (
+                    referenced.spelling.as_str(),
+                    current.map_or("initial version", |parameter| parameter.spelling.as_str()),
+                )
+            })
+    }
+}
+
+fn version_argument(arguments: &[(String, AnnotationValue)]) -> Option<&str> {
+    arguments
+        .iter()
+        .find_map(|(name, value)| match (name.as_str(), value) {
+            ("version", AnnotationValue::String(value)) => value.as_str(),
+            _ => None,
+        })
+}
 
 #[derive(Clone, Copy)]
 pub(super) enum ParameterDefaultFlow {
@@ -117,6 +175,7 @@ impl Checker<'_> {
         scope: &CheckerScope<'_>,
         parameters: impl ExactSizeIterator<Item = DeclaredParameter<'p>>,
         parameter_types: &[Ty],
+        declaration: Option<DeclarationId>,
         flow: ParameterDefaultFlow,
     ) {
         assert_eq!(
@@ -142,15 +201,38 @@ impl Checker<'_> {
                             name,
                             super::lexical_bindings::LexicalValueRole::Parameter(declaration),
                         );
-                        self.uninitialized_default_parameters
+                        self.default_parameter_checks
+                            .uninitialized
                             .insert(identity, name.to_string());
                         identity
                     })
                 },
             )
             .collect::<Vec<_>>();
-        for ((parameter, &ty), identity) in
-            parameters.into_iter().zip(parameter_types).zip(identities)
+        let versions = parameters
+            .iter()
+            .zip(&identities)
+            .enumerate()
+            .map(|(position, (&parameter, &identity))| {
+                let identity = identity?;
+                let spelling = self.parameter_version(scope, declaration, position, parameter)?;
+                let version = ComparableVersion::new(&spelling);
+                Some(VersionedParameter {
+                    identity,
+                    spelling,
+                    version,
+                })
+            })
+            .collect::<Vec<_>>();
+        let versions: Option<Rc<[Option<VersionedParameter>]>> = versions
+            .iter()
+            .any(Option::is_some)
+            .then(|| versions.into());
+        for (position, ((parameter, &ty), identity)) in parameters
+            .into_iter()
+            .zip(parameter_types)
+            .zip(identities)
+            .enumerate()
         {
             if let Some(default) = parameter.default {
                 let policy_depth = self.push_declaration_policies(
@@ -161,7 +243,18 @@ impl Checker<'_> {
                 if self.signature_defaults_only {
                     self.signature_default_expression_depth += 1;
                 }
+                let active_versions = &mut self.default_parameter_checks.active_versions;
+                let version_depth = active_versions.len();
+                if let Some(versions) = &versions {
+                    active_versions.push(ActiveDefaultVersion {
+                        parameters: versions.clone(),
+                        position,
+                    });
+                }
                 self.expect_default_argument(scope, default, ty);
+                self.default_parameter_checks
+                    .active_versions
+                    .truncate(version_depth);
                 if flow.checks_definite_assignment() {
                     self.finish_executable_root(default);
                 }
@@ -171,18 +264,89 @@ impl Checker<'_> {
                 self.active_lexical_policies.truncate(policy_depth);
             }
             if let Some(identity) = identity {
-                self.uninitialized_default_parameters.remove(&identity);
+                self.default_parameter_checks
+                    .uninitialized
+                    .remove(&identity);
             }
         }
     }
 
-    pub(super) fn report_uninitialized_default_parameter_read(
+    pub(super) fn default_constructor_declaration(
+        &self,
+        class: Option<DeclarationId>,
+        secondary: Option<usize>,
+    ) -> Option<DeclarationId> {
+        let sibling = u32::try_from(secondary.map_or(0, |index| index + 1)).ok()?;
+        self.resolved_index?
+            .owned_declaration(class?, DeclarationKind::Constructor, sibling)
+    }
+
+    fn parameter_version(
         &mut self,
-        expression: ExprId,
-        flow_identity: u32,
-    ) {
+        scope: &CheckerScope<'_>,
+        declaration: Option<DeclarationId>,
+        position: usize,
+        parameter: DeclaredParameter<'_>,
+    ) -> Option<String> {
+        if parameter.annotations.is_empty() {
+            return None;
+        }
+        if let Some((index, declaration)) = self.resolved_index.zip(declaration) {
+            let position = u32::try_from(position).ok()?;
+            if let Some(version) = index
+                .parameter_applied_annotations(declaration, position)
+                .iter()
+                .find(|applied| applied.annotation.matches(INTRODUCED_AT))
+                .and_then(|applied| version_argument(&applied.arguments))
+            {
+                return Some(version.to_owned());
+            }
+        }
+        // Body-local parameters can be checked before their applications have been published.
+        let (annotation, arguments) = parameter
+            .annotations
+            .iter()
+            .zip(parameter.annotation_args)
+            .find(|(annotation, _)| {
+                self.annotation_identity_in_scope(scope, annotation)
+                    .is_some_and(|resolved| resolved.matches(INTRODUCED_AT))
+            })?;
+        let diagnostic_count = self.diags.diags.len();
+        let application = self.use_site_application_values(scope, annotation, arguments);
+        self.diags.diags.truncate(diagnostic_count);
+        let (_, arguments) = application?;
+        version_argument(&arguments).map(str::to_owned)
+    }
+
+    fn check_versioned_default_parameter_read(&mut self, expression: ExprId, flow_identity: u32) {
+        let invalid = self
+            .default_parameter_checks
+            .active_versions
+            .iter()
+            .rev()
+            .find_map(|active| active.invalid_dependency(flow_identity));
+        if let Some((referenced, current)) = invalid {
+            if !self.suppresses_diagnostic(INVALID_DEFAULT_VALUE_DEPENDENCY.as_str())
+                && self
+                    .default_parameter_checks
+                    .reported_version_reads
+                    .insert(expression)
+            {
+                let message = format!("Parameter with version '{referenced}' is used in the default value of a parameter with a lower version '{current}'.");
+                self.diags.error_named(
+                    self.span(expression),
+                    INVALID_DEFAULT_VALUE_DEPENDENCY,
+                    message,
+                );
+            }
+        }
+    }
+
+    pub(super) fn check_default_parameter_read(&mut self, expression: ExprId, flow_identity: u32) {
+        self.check_versioned_default_parameter_read(expression, flow_identity);
         let Some(name) = self
-            .uninitialized_default_parameters
+            .default_parameter_checks
+            .uninitialized
             .get(&flow_identity)
             .cloned()
         else {
@@ -205,7 +369,8 @@ impl Checker<'_> {
         flow_identity: u32,
     ) {
         let Some(name) = self
-            .uninitialized_default_parameters
+            .default_parameter_checks
+            .uninitialized
             .get(&flow_identity)
             .cloned()
         else {
