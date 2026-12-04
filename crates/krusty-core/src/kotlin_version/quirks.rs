@@ -462,6 +462,14 @@ quirks! {
         kind: Output,
         platforms: [],
     }
+    /// Kotlin/JVM runs only mandatory optimizer passes on methods named `…$$forInline`.
+    /// Through 2.4 the exemption follows the inline suspend body origin instead.
+    JvmMandatoryOptimizationUsesInlineCopyName {
+        since: Some(KotlinVersion::V2_5_0),
+        fixed_in: None,
+        kind: Output,
+        platforms: [Jvm],
+    }
     /// With `-Xseparate-kmp-compilation`, kotlinc-native crashes actualizing a platform fragment's
     /// class that redeclares a class of a library a common fragment names with
     /// `-Xfragment-dependency`: `NoSuchElementException: Key Module <platform> is missing in the

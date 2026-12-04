@@ -21,12 +21,11 @@ use crate::jvm::bytecode_passes::coroutines::{
 use crate::jvm::bytecode_passes::descriptors;
 use crate::jvm::class_node::{ClassMethod, ClassNode};
 use crate::jvm::method_node::{Insn, MethodNode, Node};
+use crate::jvm::names::FOR_INLINE_SUFFIX;
 
 use super::super::local_sorter::Sorter;
 use super::RegenerationError;
 
-/// kotlinc's `FOR_INLINE_SUFFIX`.
-const FOR_INLINE_SUFFIX: &str = "$$forInline";
 const NEW: u8 = 0xbb;
 const GETFIELD: u8 = 0xb4;
 /// `INVOKE_SUSPEND_METHOD_NAME`.

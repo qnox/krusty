@@ -5,6 +5,9 @@ use crate::types::{InternalName, Ty, TyKind, TypeName};
 /// Kotlin's JVM runtime provides numbered function interfaces only through `Function22`.
 pub const MAX_NUMBERED_FUNCTION_ARITY: usize = 22;
 
+/// Suffix of the JVM suspend template a caller copies when inlining.
+pub(super) const FOR_INLINE_SUFFIX: &str = "$$forInline";
+
 /// Physical JVM functional-interface names. This table is representation state and must not leak
 /// into parser, resolver, checked FIR, or common IR; those phases retain `kotlin/FunctionN` or the
 /// structural [`Ty::Fun`] shape.

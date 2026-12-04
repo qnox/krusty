@@ -111,9 +111,8 @@ pub(crate) struct PassContext<'a> {
     /// temporary may cross the selector's debug-line label even though an ordinary kotlinc
     /// temporary never does.
     pub post_coroutine: bool,
-    /// The body is kept for an inlining caller, suspension markers and all: kotlinc writes it
-    /// without optimizing it, as a method `canBeOptimized` turns away.
-    pub kept_for_inlining: bool,
+    /// This method only receives the passes kotlinc runs for every method.
+    pub mandatory_only: bool,
 }
 
 /// What the passes did to the method.
@@ -221,8 +220,8 @@ pub(crate) fn optimize(method: &mut MethodNode, context: &PassContext<'_>) -> Ou
         arrival_labels: method.referenced_labels(),
         ..Run::default()
     };
-    let optimizable = !context.kept_for_inlining && fits_optimization(method);
-    if !optimizable && !context.kept_for_inlining {
+    let optimizable = !context.mandatory_only && fits_optimization(method);
+    if !optimizable && !context.mandatory_only {
         crate::trace_compiler!(
             "bytecode",
             "{}{} is too large to optimize; only the final dead-code step runs",
@@ -285,7 +284,7 @@ mod tests {
             ),
             parameter_slots: 0,
             post_coroutine: false,
-            kept_for_inlining: false,
+            mandatory_only: false,
         }
     }
 
