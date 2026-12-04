@@ -29,6 +29,7 @@ use super::class_builder::{class_message, ClassDeclaration, KlibCarrier};
 use super::protobuf::Pb;
 use super::type_encoder::StringTable;
 use super::version_requirements::VersionRequirementTable;
+use crate::kotlin_version::ReferenceProfile;
 
 /// The top-level declarations of one source file.
 pub struct KlibFileMembers {
@@ -64,6 +65,7 @@ pub(crate) fn package_fragment(
         file,
         classes,
         annotations_in_metadata,
+        ReferenceProfile::default(),
         crate::metadata::MetadataTypeLookups::default().classifier_applications,
         None,
     )
@@ -76,6 +78,7 @@ pub(crate) fn package_fragment_with_classifier_applications(
     file: &KlibFileMembers,
     classes: &[KlibClass<'_>],
     annotations_in_metadata: bool,
+    reference: ReferenceProfile,
     classifier_applications: crate::metadata::ClassifierApplications<'_>,
     intersection_approximation: Option<&dyn Fn(crate::types::Ty) -> Option<crate::types::Ty>>,
 ) -> Result<Vec<u8>, crate::metadata::class_id::ClassIdError> {
@@ -83,7 +86,7 @@ pub(crate) fn package_fragment_with_classifier_applications(
     if let Some(approximate) = intersection_approximation {
         st = st.with_intersection_approximation(approximate);
     }
-    let mut requirements = VersionRequirementTable::default();
+    let mut requirements = VersionRequirementTable::for_reference(reference);
     let mut contract_types = ContractTypeTable::default();
     let mut package_message = Pb::new();
     st.open_type_table();
@@ -352,6 +355,7 @@ mod tests {
             &members,
             &[],
             true,
+            ReferenceProfile::default(),
             &lexical,
             None,
         )
@@ -361,6 +365,7 @@ mod tests {
             &members,
             &[],
             true,
+            ReferenceProfile::default(),
             &direct,
             None,
         )
@@ -405,6 +410,7 @@ mod tests {
             &members,
             &[],
             true,
+            ReferenceProfile::default(),
             &lookup,
             None,
         )

@@ -1889,6 +1889,7 @@ pub fn facade_package_metadata_from_ir(
         },
         metadata_stamp,
         annotations_in_metadata,
+        ir,
     )
 }
 
@@ -1991,6 +1992,7 @@ fn build_facade_metadata(
     lookups: krusty::metadata::MetadataTypeLookups<'_>,
     metadata_stamp: krusty::jvm::classfile::MetadataStamp,
     annotations_in_metadata: bool,
+    source: &krusty::ir::IrFile,
 ) -> Option<crate::ir_emit::KotlinMetadata> {
     (!functions.is_empty() || !properties.is_empty() || !aliases.is_empty()).then(|| {
         let (d1_bytes, d2) =
@@ -1999,9 +2001,9 @@ fn build_facade_metadata(
                 &properties,
                 &aliases,
                 ((module_name != "main").then_some(module_name), locals),
-                param_assertions,
+                (param_assertions, annotations_in_metadata),
                 lookups,
-                annotations_in_metadata,
+                source.reference,
             );
         crate::ir_emit::KotlinMetadata {
             k: 2,

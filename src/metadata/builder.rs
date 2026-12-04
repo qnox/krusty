@@ -4,9 +4,10 @@
 
 use super::version_requirements::{
     needs_definitely_non_null_type, needs_inline_parameter_null_check,
-    spelling_contains_definitely_non_null_type, VersionRequirementTable, DEFINITELY_NON_NULL_TYPE,
+    spelling_contains_definitely_non_null_type, VersionRequirementTable,
     INLINE_PARAMETER_NULL_CHECK,
 };
+use crate::kotlin_version::ReferenceProfile;
 use crate::metadata::local_properties::{
     local_property_pb, LocalPropertyMeta, LOCAL_VARIABLE_FIELD,
 };
@@ -757,9 +758,7 @@ fn function_pb(
     if needs_inline_parameter_null_check(flags, f.has_function_typed_parameter, param_assertions) {
         p.field_varint(31, requirements.index(INLINE_PARAMETER_NULL_CHECK));
     }
-    if needs_definitely_non_null_type(&f.spellings) {
-        p.field_varint(31, requirements.index(DEFINITELY_NON_NULL_TYPE));
-    }
+    requirements.write_definitely_non_null(&mut p, needs_definitely_non_null_type(&f.spellings));
     // The declared contract (Function.contract = 32) — `returns(…) implies …` / `callsInPlace`
     // effects a separate compilation applies at call sites.
     if let Some(contract) = &f.contract {
@@ -959,9 +958,10 @@ pub(crate) fn type_alias_pb(
     st.put_type(&mut p, 4, 5, &underlying); // TypeAlias.underlying_type(_id) = 4 / 5
     let expanded = type_pb_declared(st, alias.expansion, &alias.expansion_spelling, &tps);
     st.put_type(&mut p, 6, 7, &expanded); // TypeAlias.expanded_type(_id) = 6 / 7
-    if spelling_contains_definitely_non_null_type(&alias.expansion_spelling) {
-        p.field_varint(31, requirements.index(DEFINITELY_NON_NULL_TYPE));
-    }
+    requirements.write_definitely_non_null(
+        &mut p,
+        spelling_contains_definitely_non_null_type(&alias.expansion_spelling),
+    );
     p
 }
 
@@ -1189,9 +1189,7 @@ fn property_pb(
     if let Some(setter_flags) = words.setter {
         p.field_varint(8, setter_flags); // Property.setter_flags = 8
     }
-    if needs_definitely_non_null_type(&m.spellings) {
-        p.field_varint(31, requirements.index(DEFINITELY_NON_NULL_TYPE));
-    }
+    requirements.write_definitely_non_null(&mut p, needs_definitely_non_null_type(&m.spellings));
     if !st.is_klib() {
         jvm_property_signature(st, &mut p, m);
     }
@@ -1402,9 +1400,9 @@ pub fn build_package(
         props,
         aliases,
         (module_name, locals),
-        param_assertions,
+        (param_assertions, true),
         MetadataTypeLookups::default(),
-        true,
+        ReferenceProfile::default(),
     )
 }
 
@@ -1413,12 +1411,12 @@ pub fn build_package_with_intersection_approximation(
     props: &[PropMeta],
     aliases: &[TypeAliasMeta],
     (module_name, locals): (Option<&str>, &[LocalPropertyMeta]),
-    param_assertions: bool,
-    lookups: MetadataTypeLookups<'_>,
     // kotlinc's `LanguageFeature.AnnotationsInMetadata` (since 2.4): `false` keeps every
     // `HAS_ANNOTATIONS` flag bit but writes no annotation records. Selected from the finalized
     // source-language feature set.
-    annotations_in_metadata: bool,
+    (param_assertions, annotations_in_metadata): (bool, bool),
+    lookups: MetadataTypeLookups<'_>,
+    reference: ReferenceProfile,
 ) -> (Vec<u8>, Vec<String>) {
     let mut st = StringTable::with_local_classifiers(
         &lookups.local_classifiers,
@@ -1427,7 +1425,7 @@ pub fn build_package_with_intersection_approximation(
         lookups.intersection_approximation,
         lookups.classifier_applications,
     );
-    let mut requirements = VersionRequirementTable::default();
+    let mut requirements = VersionRequirementTable::for_reference(reference);
     let mut contract_types = ContractTypeTable::default();
     let mut package = Pb::new();
     write_package_members(

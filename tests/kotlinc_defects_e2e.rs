@@ -651,6 +651,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         | Quirk::TailrecElvisLeftOperandIsTail
         | Quirk::FragmentSessionIgnoresNonKlibDependency
         | Quirk::FragmentSessionLacksJvmStandardLibrary
+        | Quirk::DefinitelyNonNullTypeHasVersionRequirement
         | Quirk::UnresolvedClassLiteralArgumentMustBeConst
         | Quirk::AnnotationArgumentDiagnosedOnWholeExpression
         | Quirk::LocalVariableAnnotationArgumentIsNotConstant
