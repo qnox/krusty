@@ -241,6 +241,14 @@ quirks! {
         kind: Output,
         platforms: [],
     }
+    /// Keep a Kotlin 1.7 version requirement beside definitely non-null types in metadata.
+    /// Kotlin 2.5 keeps the types' flags and omits the requirement record.
+    DefinitelyNonNullTypeHasVersionRequirement {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [],
+    }
     /// `-Xreturn-value-checker` takes only `disable`, `check` and `full`; from 2.5 it also takes
     /// `default`, which leaves the mode to the language version.
     ReturnValueCheckerHasNoDefaultMode {
