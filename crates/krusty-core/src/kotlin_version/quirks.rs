@@ -233,6 +233,14 @@ quirks! {
         kind: Output,
         platforms: [],
     }
+    /// A JVM function reference constructor calls its bound receiver `receiver0` through 2.4.
+    /// From 2.5 kotlinc names that parameter `receiver`.
+    BoundFunctionReferenceNumbersReceiver {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [Jvm],
+    }
     /// A feature's `forcesPreReleaseBinariesBefore` bound includes the named language level.
     /// From 2.5 it excludes that level.
     FeaturePreReleaseBoundIsInclusive {
