@@ -3046,10 +3046,6 @@ fn emit_enum_class(
     // Property backing fields are private (kotlinc), reached through the synthesized `getX()`/`setX()`
     // accessors — for both the primary-constructor fields and body member-property fields
     // (`enum class E { A; val x = … }`), initialized in the constructor via `init_body`.
-    // kotlinc emits an ENUM's `Companion` field FIRST — ahead of the constructor properties, the
-    // entry constants and `$VALUES`/`$ENTRIES` — unlike an ordinary class, where it follows the
-    // instance fields. Emitting it last also interned its name and descriptor late, so the class
-    // differed in constant-pool order even where every member matched.
     let owner_statics: Vec<(u32, &krusty::ir::IrStatic)> = ir
         .statics
         .iter()
@@ -3057,24 +3053,14 @@ fn emit_enum_class(
         .filter(|(_, s)| s.owner_matches(&fq))
         .map(|(index, s)| (index as u32, s))
         .collect();
-    // The `Companion` field LEADS the field table, but kotlinc interns its name and descriptor at
-    // the field VISIT — late, not here. Emitting it eagerly put those strings at the head of the
-    // constant pool and reordered nearly all of it.
-    if let Some(companion) = c.companion_class {
-        let desc = format!("L{};", companion.render());
-        let field = (
-            companion_field_access(ir, c, companion),
-            crate::companion_storage::field_name(c.fq_name, companion),
-            desc.as_str(),
-        );
-        cw.add_field_late_leading(field, None, Some("Lorg/jetbrains/annotations/NotNull;"));
-    }
-    // `$$delegatedProperties` follows `Companion`, as in an ordinary class.
+    static_fields::declare_leading(ir, c, &fq, &signature_formatter, &mut cw);
+    let mut field_table = field_table::FieldTable::begin(ir, c, &fq, &mut cw);
     delegated_property_array::declare(env, c.fq_name, &mut cw);
     primary_constructor.reserve_header(&mut cw);
     // The property backing fields are visited after the methods: each name interns where the
     // constructor body first stores it, after that body's own constants.
     for (field_index, (f, t)) in c.fields.iter().zip(&field_tys).enumerate() {
+        field_table.before_instance_field(ir, c, f, &signature_formatter, &mut cw);
         let physical_name = instance_field_jvm_name(ir, env.run, c, field_index);
         let nullability = (!f.is_lateinit())
             .then(|| declared_field_annotation(c, field_index))
@@ -3097,7 +3083,7 @@ fn emit_enum_class(
             nullability,
         );
     }
-    static_fields::emit_enum_static_fields(ir, c, &fq, &signature_formatter, &mut cw);
+    field_table.declare_enum_statics(ir, c, &fq, &signature_formatter, &mut cw);
     // One static-final constant per entry, plus the private `$VALUES` array. kotlinc visits the
     // fields after the methods, so each name interns where a body first references it (`$values`
     // reads every entry), or at the field visit.
