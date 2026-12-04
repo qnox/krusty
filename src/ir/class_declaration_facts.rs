@@ -2,6 +2,7 @@
 //! defaults, generic and field signatures. Lowering records them once; backends read them by class.
 
 use super::{ClassId, ExprId, IrClass, IrFile, IrGenericSig, IrTypeParameter};
+use crate::diag::Span;
 use crate::kt_string::KtString;
 use crate::types::{Ty, TyKind, TypeName};
 
@@ -13,6 +14,12 @@ pub enum IrDeclarationlessVisibility {
     Internal,
     /// A class local to a declaration's body or initializer, such as Parcelize's `Creator`.
     Local,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct ClassDiagnosticSpans {
+    declaration: Span,
+    name: Span,
 }
 
 impl IrFile {
@@ -61,19 +68,33 @@ impl IrFile {
         self.class_source_orders.get(&class).copied()
     }
 
-    pub(crate) fn record_class_diagnostic_span(&mut self, class: ClassId, span: crate::diag::Span) {
+    pub(crate) fn record_class_diagnostic_spans(
+        &mut self,
+        class: ClassId,
+        declaration: Span,
+        name: Span,
+    ) {
+        let spans = ClassDiagnosticSpans { declaration, name };
         if let Some(recorded) = self.class_diagnostic_spans.get(&class) {
             assert_eq!(
-                *recorded, span,
-                "a source classifier has one exact diagnostic span"
+                *recorded, spans,
+                "a source classifier has one set of exact diagnostic spans"
             );
         } else {
-            self.class_diagnostic_spans.insert(class, span);
+            self.class_diagnostic_spans.insert(class, spans);
         }
     }
 
-    pub fn class_diagnostic_span(&self, class: ClassId) -> Option<crate::diag::Span> {
-        self.class_diagnostic_spans.get(&class).copied()
+    pub fn class_diagnostic_span(&self, class: ClassId) -> Option<Span> {
+        self.class_diagnostic_spans
+            .get(&class)
+            .map(|spans| spans.declaration)
+    }
+
+    pub fn class_name_span(&self, class: ClassId) -> Option<Span> {
+        self.class_diagnostic_spans
+            .get(&class)
+            .map(|spans| spans.name)
     }
 
     /// The class and method index of `function` when it is a method of an open class, which a

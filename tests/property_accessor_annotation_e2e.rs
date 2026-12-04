@@ -528,7 +528,7 @@ fn a_renamed_companion_block_accessor_clashes_with_a_context_property_marker() {
              \x20   }\n\
              }\n",
         )],
-        &["-XXLanguage:+CompanionBlocksAndExtensions".to_string()],
+        &common::language_directives::kotlinc_args("// LANGUAGE: +CompanionBlocksAndExtensions"),
     );
 }
 
