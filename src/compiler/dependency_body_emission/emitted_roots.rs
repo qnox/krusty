@@ -855,11 +855,17 @@ fn walk_declared_instances(
             .into_iter()
             .map(|callee| (callee, Some(class.clone()))),
     );
-    walk.dispatched.extend(
-        facts
-            .declared_instances_dispatched_members(&class, bodies)
-            .map_err(|reason| format!("an invalid object member: {reason:?}"))?,
+    let dispatched = facts
+        .declared_instances_dispatched_members(&class, bodies)
+        .map_err(|reason| format!("an invalid object member: {reason:?}"))?;
+    // As with constructed classes, dispatch can reach inherited members even when no ordinary
+    // call names their implementation. Freeze each body's provider and dependencies now.
+    walk.pending.extend(
+        dispatched
+            .iter()
+            .map(|member| (member.clone(), Some(class.clone()))),
     );
+    walk.dispatched.extend(dispatched);
     walk.inherited_defaults.extend(
         facts
             .object_inherited_defaults(&class, bodies)
