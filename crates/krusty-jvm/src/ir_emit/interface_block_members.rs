@@ -23,6 +23,19 @@ pub(super) fn clinit_statics<'ir>(
         .collect()
 }
 
+/// Whether the interface itself has initialization to run.
+pub(super) fn needs_clinit(
+    ir: &IrFile,
+    class: &IrClass,
+    has_statics: bool,
+    has_delegated_property_array: bool,
+) -> bool {
+    class.companion_class.is_some()
+        || has_statics
+        || has_delegated_property_array
+        || companion_blocks::has_interface_storage(ir, class)
+}
+
 /// Emit an interface `<clinit>`'s stores and companion steps in the order a class uses: the block
 /// properties written before the companion object are stored before `$$INSTANCE` is read, which is
 /// what runs the companion's own initializer. An interface companion keeps that body on the

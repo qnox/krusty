@@ -852,11 +852,7 @@ fn emit_jvm_interface_companion_surface(
 
     let clinit_statics = interface_block_members::clinit_statics(ir, &fq_name);
     let array = delegated_property_array::exists(env, c.fq_name);
-    if c.companion_class.is_some()
-        || !clinit_statics.is_empty()
-        || array
-        || companion_blocks::has_interface_storage(ir, c)
-    {
+    if interface_block_members::needs_clinit(ir, c, !clinit_statics.is_empty(), array) {
         cw.reserve_method_name("<clinit>");
         cw.seed_utf8("()V");
         let mut emitter = Emitter::new(
