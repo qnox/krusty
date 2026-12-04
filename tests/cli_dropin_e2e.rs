@@ -892,34 +892,15 @@ fn callable_references_to_contextual_argument_compiles_as_kotlinc_does() {
             source.to_string_lossy().into_owned(),
             "-d".to_string(),
             dir.join(output).to_string_lossy().into_owned(),
+            "-Xrender-internal-diagnostic-names".to_string(),
         ];
         if flag {
             arguments.push("-Xcallable-references-to-contextual".to_string());
         }
         arguments
     };
-    // kotlinc quotes the source line and a caret under each located diagnostic; krusty's plain
-    // renderer does not, and both lines are indented where the diagnostics are not. The two spell
-    // the source path absolutely or relative to the working directory, and krusty ends an
-    // unsuccessful compilation with a count of its errors.
-    let absolute = source.to_string_lossy().into_owned();
-    let relative = source
-        .strip_prefix(std::env::current_dir().expect("working directory"))
-        .unwrap_or(&source)
-        .to_string_lossy()
-        .into_owned();
-    let ledger = |stderr: &str| {
-        stderr
-            .lines()
-            .filter(|line| !line.starts_with("    "))
-            .map(|line| {
-                line.replace(&absolute, "<path>")
-                    .replace(&relative, "<path>")
-            })
-            .collect::<Vec<_>>()
-    };
-    let enabled = krusty::kotlin_version::environment_release()
-        >= krusty::kotlin_version::KotlinVersion::V2_5_0;
+    let release = krusty::kotlin_version::environment_release();
+    let enabled = release >= krusty::kotlin_version::KotlinVersion::V2_5_0;
     for flag in [false, true] {
         let tag = if flag { "with" } else { "without" };
         let (code, stderr) = common::kotlinc_server::kotlinc_compile_unrecorded(&compile(
@@ -933,34 +914,11 @@ fn callable_references_to_contextual_argument_compiles_as_kotlinc_does() {
             "kotlinc {tag} the argument: {stderr}"
         );
         let krusty = Command::new(common::krusty_binary())
+            .arg(format!("-Xkotlin-reference-version={release}"))
             .args(compile(&format!("krusty-{tag}"), flag))
             .output()
             .expect("run krusty");
-        assert_eq!(
-            krusty.status.code(),
-            Some(code),
-            "krusty {tag} the argument"
-        );
-        let mut diagnostics = ledger(&String::from_utf8_lossy(&krusty.stderr));
-        if code != 0 {
-            let summary = diagnostics.pop().expect("krusty summarizes its errors");
-            assert_eq!(
-                summary,
-                format!(
-                    "krusty: {} error(s)",
-                    diagnostics
-                        .iter()
-                        .filter(|line| line.contains(": error:"))
-                        .count()
-                ),
-                "error count {tag} the argument"
-            );
-        }
-        assert_eq!(
-            diagnostics,
-            ledger(&stderr),
-            "diagnostics {tag} the argument"
-        );
+        common::assert_same_cli_diagnostic_stream(&krusty, code, &stderr, &dir, &[tag]);
         if code == 0 {
             // The classes are compared by name: the reference class's bytes are the byte-identity
             // conformance lanes' concern, not this argument's.
