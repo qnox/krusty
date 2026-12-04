@@ -344,7 +344,6 @@ inlineClasses/inlineClassCollection/inlineMapOfInlineClass.kt
 inlineClasses/inlineClassCollection/inlineMapOfInlineClassGeneric.kt
 inlineClasses/inlineClassCollection/inlineMutableCollectionBulkAdd.kt
 inlineClasses/kt25771.kt
-inlineClasses/kt27113.kt
 inlineClasses/kt27140Generic.kt
 inlineClasses/kt33119Generic.kt
 inlineClasses/kt47762Generic.kt
@@ -364,7 +363,6 @@ innerClass/noPrimaryConstructor.kt
 ir/recursiveGeneric.kt
 ir/serializationRegressions/anonFakeOverride.kt
 ir/serializationRegressions/useImportedMember.kt
-jdk/noStringToCharArray.kt
 jsAstOptimizations/inlineEmptyFunction.kt
 ktype/ktype1_basics1.kt
 ktype/ktype1_inner.kt
@@ -496,7 +494,6 @@ specialBuiltins/throwableImpl.kt
 stringTrim/stringTrim.kt
 strings/charSequenceGet.kt
 strings/charSequenceSubSequence.kt
-strings/kt13213a.kt
 super/innerClassLabeledSuperProperty2.kt
 super/innerClassQualifiedFunctionCall.kt
 super/innerClassQualifiedPropertyAccess.kt
