@@ -5,6 +5,7 @@ use std::fs;
 use std::process::Command;
 
 use super::common;
+use super::diagnostics_parity_support::expected_unsafe_call;
 
 const SOURCE: &str = "fun f() = 1\n";
 
@@ -225,13 +226,15 @@ fn named_diagnostics_render_their_names_like_kotlinc() {
 /// the construct, and the reified, class-literal, qualifier and value-class errors.
 #[test]
 fn named_errors_render_their_names_like_kotlinc() {
-    struct Case {
+    struct Case<'a> {
         file: &'static str,
         source: &'static str,
         arguments: &'static [&'static str],
-        diagnostics: &'static [&'static str],
+        diagnostics: &'a [&'a str],
     }
 
+    let mut unsafe_call = expected_unsafe_call("String?");
+    unsafe_call[..1].make_ascii_uppercase();
     let cases = [
         Case {
             file: "Errors.kt",
@@ -444,11 +447,11 @@ fun e(s: String?) = s.trim()
             arguments: &[],
             diagnostics: &[
                 "Checks.kt:3:4: error: [ANNOTATION_ARGUMENT_MUST_BE_CONST] Annotation argument must be a compile-time constant.",
-                "Checks.kt:4:22: error: [UNSAFE_CALL] Only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'String?'.",
+                &format!("Checks.kt:4:22: error: [UNSAFE_CALL] {unsafe_call}"),
                 "Checks.kt:5:39: error: [USAGE_IS_NOT_INLINABLE] Illegal usage of inline parameter 'f: () -> Unit'. Add 'noinline' modifier to the parameter declaration.",
                 "Checks.kt:6:23: error: [TYPE_VARIANCE_CONFLICT_ERROR] Type parameter 'T' is declared as 'in' but occurs in 'out' position in type 'T (of class In<in T>)'.",
                 "Checks.kt:7:22: error: [VAL_REASSIGNMENT] 'val' cannot be reassigned.",
-                "Checks.kt:8:22: error: [UNSAFE_CALL] Only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'String?'.",
+                &format!("Checks.kt:8:22: error: [UNSAFE_CALL] {unsafe_call}"),
             ],
         },
         // Definite-assignment errors of deferred locals.

@@ -2,7 +2,7 @@
 //! krusty's classpath, and run the Java and Kotlin outputs together.
 
 use super::common;
-use super::diagnostics_parity_support::{errors, ObservedError};
+use super::diagnostics_parity_support::{errors, expected_unsafe_call, ObservedError};
 
 /// javac_compile alone: one Java class in, its `.class` bytes out.
 #[test]
@@ -113,10 +113,7 @@ fun box(): String {
     cleanup(&java_dir);
 
     assert_eq!(result.as_deref(), Some("OKnull"));
-    assert_eq!(
-        nullable_diagnostics,
-        ["only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'Box<String>?'."]
-    );
+    assert_eq!(nullable_diagnostics, [expected_unsafe_call("Box<String>?")]);
 }
 
 /// Public and protected Java fields remain writable when a superclass also exposes bean accessors.

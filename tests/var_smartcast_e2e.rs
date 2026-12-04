@@ -1,6 +1,7 @@
 //! Flow smart casts on local mutable variables.
 
 use super::common;
+use super::diagnostics_parity_support::expected_unsafe_call;
 
 fn run(src: &str) -> Option<String> {
     common::compile_and_run_with_stdlib(src, "Main")
@@ -190,10 +191,7 @@ fn var_reassignment_in_nested_branch_kills_smart_cast() {
     }\n\
     return -1\n\
 }\n";
-    assert_diagnostics(
-        diags(SRC),
-        &["only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'String?'."],
-    );
+    assert_diagnostics(diags(SRC), &[&expected_unsafe_call("String?")]);
 }
 
 #[test]
@@ -239,10 +237,7 @@ fn closure_mutated_var_else_branch_reports_nothing_nullable_receiver() {
     }\n\
     return -1\n\
 }\n";
-    assert_diagnostics(
-        diags(SRC),
-        &["only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'Nothing?'."],
-    );
+    assert_diagnostics(diags(SRC), &[&expected_unsafe_call("Nothing?")]);
 }
 
 #[test]
@@ -275,10 +270,7 @@ fn inline_lambda_write_after_check_kills_smart_cast() {
     }\n\
     return -1\n\
 }\n";
-    assert_diagnostics(
-        diags_stdlib(SRC),
-        &["only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'String?'."],
-    );
+    assert_diagnostics(diags_stdlib(SRC), &[&expected_unsafe_call("String?")]);
 }
 
 #[test]
@@ -291,10 +283,7 @@ fn same_rung_null_write_reports_nothing_nullable_receiver() {
     }\n\
     return -1\n\
 }\n";
-    assert_diagnostics(
-        diags(SRC),
-        &["only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'Nothing?'."],
-    );
+    assert_diagnostics(diags(SRC), &[&expected_unsafe_call("Nothing?")]);
 }
 
 fn diags_stdlib(src: &str) -> Vec<String> {
@@ -316,8 +305,8 @@ fn same_rung_null_write_reports_nothing_nullable_receiver_for_calls() {
     assert_diagnostics(
         diags_stdlib(SRC),
         &[
-            "only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'Nothing?'.",
-            "only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'Nothing?'.",
+            &expected_unsafe_call("Nothing?"),
+            &expected_unsafe_call("Nothing?"),
         ],
     );
 }
@@ -364,10 +353,7 @@ fun f(c: Boolean, x: Box?): Int {\n\
     if (c) b = Box(1)\n\
     return b.n\n\
 }\n";
-    assert_diagnostics(
-        diags(SRC),
-        &["only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'Box?'."],
-    );
+    assert_diagnostics(diags(SRC), &[&expected_unsafe_call("Box?")]);
     same_rejection("one_sided_assignment", SRC);
 }
 
@@ -379,10 +365,7 @@ fun f(c: Boolean): Int {\n\
     if (c) b = null\n\
     return b.n\n\
 }\n";
-    assert_diagnostics(
-        diags(SRC),
-        &["only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'Box?'."],
-    );
+    assert_diagnostics(diags(SRC), &[&expected_unsafe_call("Box?")]);
     same_rejection("null_write_on_one_edge", SRC);
 }
 
@@ -542,10 +525,7 @@ fn nullable_receiver_extension_call_reports_unsafe_call() {
     const SRC: &str = "fun f(s: String?): Int {\n\
     return s.trim().length\n\
 }\n";
-    assert_diagnostics(
-        diags_stdlib(SRC),
-        &["only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'String?'."],
-    );
+    assert_diagnostics(diags_stdlib(SRC), &[&expected_unsafe_call("String?")]);
 }
 
 #[test]
@@ -652,8 +632,7 @@ fun stable(input: CharSequence?): Int =
         column,
         message: message.to_owned(),
     };
-    const UNSAFE: &str =
-        "only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'CharSequence?'.";
+    let unsafe_call = expected_unsafe_call("CharSequence?");
     assert_eq!(
         common::compiler_errors(&result.reference_stderr),
         [
@@ -662,8 +641,8 @@ fun stable(input: CharSequence?): Int =
                 45,
                 "unresolved reference 'length' on receiver of type 'Any?'."
             ),
-            expected(12, 44, UNSAFE),
-            expected(20, 44, UNSAFE),
+            expected(12, 44, &unsafe_call),
+            expected(20, 44, &unsafe_call),
         ]
     );
 }
