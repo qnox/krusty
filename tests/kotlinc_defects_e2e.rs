@@ -659,6 +659,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         | Quirk::ConstructorReferenceReportsVarargConversion
         | Quirk::TailrecElvisLeftOperandIsTail
         | Quirk::CallableReferenceSpreadsWholeVarargInput
+        | Quirk::IndexedUpdateSplicesIntoEnclosingBlock
         | Quirk::FragmentSessionIgnoresNonKlibDependency
         | Quirk::SerializationMetadataIncludesSealedPropertyOrder
         | Quirk::FragmentSessionLacksJvmStandardLibrary
