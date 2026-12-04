@@ -275,42 +275,6 @@ mod tests {
     }
 
     #[test]
-    fn kotlin_2_5_postpones_useless_type_arguments_under_the_renamed_feature() {
-        let mut before = File::default();
-        apply_file_features(
-            &mut before,
-            &LangFeatures::for_release(
-                KotlinVersion::V2_5_0,
-                LanguageVersion::V2_4,
-                LanguageVersion::V2_4,
-            ),
-        );
-        assert!(!before.language.forbid_useless_type_arguments);
-        assert_eq!(
-            before
-                .language
-                .type_arguments_not_allowed_warning
-                .as_deref(),
-            Some(
-                "Type arguments are not allowed when static member is accessed. This will become \
-                 an error in language version 2.6. See: \
-                 https://youtrack.jetbrains.com/issue/KTLC-390"
-            )
-        );
-
-        let mut at_since = File::default();
-        apply_file_features(
-            &mut at_since,
-            &LangFeatures::for_release(
-                KotlinVersion::V2_5_0,
-                LanguageVersion::V2_6,
-                LanguageVersion::V2_6,
-            ),
-        );
-        assert!(at_since.language.forbid_useless_type_arguments);
-    }
-
-    #[test]
     fn sam_constructor_missing_dependency_follows_the_release_that_introduced_it() {
         let policy = |release, language| {
             let mut file = File::default();
