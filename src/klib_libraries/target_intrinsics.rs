@@ -24,6 +24,7 @@ use super::declaration_signatures::SignedFunction;
 mod atomic_array_elements;
 mod char_array_text;
 mod ir_annotation_arguments;
+mod unchecked_array_elements;
 mod wasm_imports;
 
 use ir_annotation_arguments::ir_string_annotation;
@@ -1336,6 +1337,9 @@ fn native(
                     Ty::Double,
                     KotlinType::class("kotlin/DoubleArray"),
                 )
+            }
+            entry if unchecked_array_elements::is_entry(entry) => {
+                return unchecked_array_elements::authenticate(entry, placement, declaration)
             }
             "Kotlin_Int_toStringRadix" => return radix_to_string(placement, declaration, Ty::Int),
             "Kotlin_Long_toStringRadix" => {

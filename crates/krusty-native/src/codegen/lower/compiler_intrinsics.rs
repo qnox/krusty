@@ -514,6 +514,30 @@ impl<'a> BodyLowering<'a, '_, '_> {
                     self.runtime_call(symbol, &params, ret, &arguments)
                 })());
             }
+            Some(krusty::backend::BackendCompilerIntrinsic::UncheckedArrayGet { array }) => {
+                let (None, [source, index]) = (receiver, args) else {
+                    return Some(Err("an unchecked array read with malformed operands".into()));
+                };
+                if self.checked_type(*source).map(Ty::non_null) != Some(array) {
+                    return Some(Err(
+                        "an unchecked array read of an array of another type".into()
+                    ));
+                }
+                return Some(self.array_get(*source, *index, ret, IndexCheck::Unchecked));
+            }
+            Some(krusty::backend::BackendCompilerIntrinsic::UncheckedArraySet { array }) => {
+                let (None, [target, index, value]) = (receiver, args) else {
+                    return Some(Err(
+                        "an unchecked array store with malformed operands".into()
+                    ));
+                };
+                if self.checked_type(*target).map(Ty::non_null) != Some(array) {
+                    return Some(Err(
+                        "an unchecked array store into an array of another type".into(),
+                    ));
+                }
+                return Some(self.array_set(*target, *index, *value, IndexCheck::Unchecked));
+            }
             Some(krusty::backend::BackendCompilerIntrinsic::ArrayCopy { array }) => {
                 let (None, [source, from, destination, to, count]) = (receiver, args) else {
                     return Some(Err("an array copy with malformed operands".into()));
