@@ -381,19 +381,11 @@ fn kotlinc_native_keeps_krusty_written_functions_private_to_their_file() {
 
 #[test]
 fn kotlinc_native_reads_and_runs_nested_inlining_in_a_krusty_written_file() {
-    let source = r#"
-@file:Suppress("NOTHING_TO_INLINE")
-package fixtures
-
-private inline fun pick(value: Int): Int {
-    if (value == 0) return 7
-    return value + 1
-}
-
-fun calculate(value: Int): Int = pick(pick(value))
-"#;
+    let (library_files, main_source) = program_sources(include_str!(
+        "box_regressions/multimodule/librarySameFileNestedInlining.kt"
+    ));
     let work = scratch("first-stage-inlining");
-    let library = write_library(&work, &[("InlineCalls".to_owned(), source.to_owned())]);
+    let library = write_library(&work, &library_files);
     let serialized = functions(&dump_ir(&library), &["calculate"]);
     assert_eq!(
         serialized.matches("origin=INLINE_ARGS_CONTAINER").count(),
@@ -410,12 +402,7 @@ fun calculate(value: Int): Int = pick(pick(value))
         2,
         "{serialized}"
     );
-    expect_native_program(
-        &library,
-        r#"import fixtures.calculate
-fun box(): String = if (calculate(0) == 8 && calculate(9) == 11) "OK" else "wrong value"
-"#,
-    );
+    expect_native_program(&library, &main_source);
     std::fs::remove_dir_all(work).expect("remove the consumer directory");
 }
 
