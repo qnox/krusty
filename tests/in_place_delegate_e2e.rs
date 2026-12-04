@@ -340,7 +340,7 @@ fn package_delegate_method_clashes_with_a_companion_extension_default_accessor()
     let result = common::compiler_diagnostics_with_reference_args(
         &[("PackageDelegateCompanionPropertyAccessorClash.kt", SOURCE)],
         &[common::stdlib_jar()],
-        &["-XXLanguage:+CompanionBlocksAndExtensions".to_string()],
+        &common::language_directives::kotlinc_args(SOURCE),
     );
     common::expect_identical_rejection(
         &result,
