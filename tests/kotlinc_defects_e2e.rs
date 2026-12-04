@@ -655,6 +655,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         | Quirk::BoundFunctionReferenceNumbersReceiver
         | Quirk::TailrecUnitObjectReturnFollowsCall
         | Quirk::SuspendLambdaChecksResultInEveryState
+        | Quirk::ConstructorReferenceReportsVarargConversion
         | Quirk::TailrecElvisLeftOperandIsTail
         | Quirk::CallableReferenceSpreadsWholeVarargInput
         | Quirk::FragmentSessionIgnoresNonKlibDependency

@@ -238,13 +238,13 @@ impl IrCallableReference {
     }
 
     /// The conversion bits an adapted reference reports: vararg (1), suspend (2) and Unit (4).
-    /// kotlinc reports a vararg conversion only for a function; a constructor reference
-    /// collecting its inputs into a vararg keeps the plain flag.
-    pub fn adaptation_flags(&self) -> u8 {
-        let constructor = self.constructs();
+    pub fn adaptation_flags(&self, profile: crate::kotlin_version::ReferenceProfile) -> u8 {
+        let reports_vararg = !self.constructs()
+            || profile
+                .has(crate::kotlin_version::Quirk::ConstructorReferenceReportsVarargConversion);
         let mut flags = u8::from(self.suspend_conversion()) << 1;
         if let Some(adaptation) = self.adaptation.as_deref() {
-            let vararg_conversion = adaptation.vararg_conversion() && !constructor;
+            let vararg_conversion = adaptation.vararg_conversion() && reports_vararg;
             let unit_conversion =
                 adaptation.result_type.get() == Ty::Unit && self.declaration_result != Ty::Unit;
             flags |= u8::from(vararg_conversion)

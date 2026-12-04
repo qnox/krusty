@@ -400,7 +400,7 @@ fn realize_adapter_reference(
         ir.set_method_visibility(reference.adapter, krusty::types::Visibility::Public);
         ir.synthetic_methods.insert(reference.adapter);
     }
-    let adaptation_flags = i32::from(reference.adaptation_flags());
+    let adaptation_flags = i32::from(reference.adaptation_flags(ir.reference));
     let adapted = reference.is_adapted();
     let constructor = reference.constructs();
     let capture_fields = local_capture_fields(ir, &reference).unwrap_or_else(|| {

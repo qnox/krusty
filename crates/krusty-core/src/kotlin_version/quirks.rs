@@ -722,6 +722,13 @@ quirks! {
         kind: PlatformBehavior,
         platforms: [Native],
     }
+    /// An adapted constructor reference records when it packs individual inputs into a vararg.
+    ConstructorReferenceReportsVarargConversion {
+        since: Some(KotlinVersion::V2_5_0),
+        fixed_in: None,
+        kind: Output,
+        platforms: [Jvm],
+    }
     /// A call `name { ... }` or `receiver.name { ... }` whose callee is a property reached through
     /// the invoke convention does not report two equally specific extension properties of that
     /// name as ambiguous: it binds the first of them in import order and takes the lambda's
