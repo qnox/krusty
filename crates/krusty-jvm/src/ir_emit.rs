@@ -4356,6 +4356,8 @@ struct Emitter<'a> {
     /// Signature-polymorphic calls being emitted as statements, which the JVM resolves against a
     /// `void` result.
     discarded_polymorphic_calls: HashSet<krusty::ir::ExprId>,
+    /// Signature-polymorphic result paths that invoke `void`, inside a typed expression's join.
+    unit_polymorphic_values: HashSet<krusty::ir::ExprId>,
     /// Values held boxed in an erased slot whose semantic type is this built-in primitive: an
     /// inlined type-parameter value (`b.also { }`). A read unboxes the value.
     boxed_scalar_values: HashMap<u32, Ty>,
@@ -4544,6 +4546,7 @@ impl<'a> Emitter<'a> {
             suspend_lambda_parameter_reads: HashSet::default(),
             erased_results: HashSet::default(),
             discarded_polymorphic_calls: HashSet::default(),
+            unit_polymorphic_values: HashSet::default(),
             boxed_scalar_values: inline_body_emission::collect_boxed_scalar_values(
                 ir,
                 roots.iter().copied(),
