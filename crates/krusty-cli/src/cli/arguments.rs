@@ -249,6 +249,12 @@ pub(super) fn apply(
     if name == "-Xmulti-platform" {
         parsed.fragments.multi_platform = flag;
     }
+    // The JVM switch also sets the backend configuration directly. Its language-feature
+    // entry in newer releases is handled separately by finish_language_settings.
+    if name == "-Xuse-inline-scopes-numbers" {
+        opts.inline_scopes_numbers = flag;
+        return;
+    }
     if spec.changes_language_features() {
         return;
     }
@@ -316,7 +322,6 @@ pub(super) fn apply(
         "-Xno-param-assertions" => opts.no_param_assertions = flag,
         "-Xno-call-assertions" => opts.no_call_assertions = flag,
         "-Xno-receiver-assertions" => opts.no_receiver_assertions = flag,
-        "-Xuse-inline-scopes-numbers" => opts.inline_scopes_numbers = flag,
         // `-Xlambdas` / `-Xsam-conversions` select how a lambda and a SAM conversion are realized:
         // `indy` is a `LambdaMetafactory` call site (kotlinc's default since 2.0), `class` gives each
         // lambda its own class extending `kotlin.jvm.internal.Lambda`. The two differ in the emitted
