@@ -333,7 +333,7 @@ pub fn prepare_test_source_with(
 ) -> String {
     let full_value_classes = features.has("FullValueClasses");
     // Kotlin's test runner spells its JVM backend `JVM_IR` before 2.5 and `JVM` from 2.5.
-    let jvm_backend = if features.release() >= crate::kotlin_version::KotlinVersion::V2_5_0_RC2 {
+    let jvm_backend = if features.release() >= crate::kotlin_version::KotlinVersion::V2_5_0 {
         "\"JVM\""
     } else {
         "\"JVM_IR\""
@@ -1411,7 +1411,7 @@ mod tests {
         let source = "val jvm = BACKEND_UNDER_TEST";
         for (release, spelling) in [
             (KotlinVersion::V2_4_21, "JVM_IR"),
-            (KotlinVersion::V2_5_0_RC2, "JVM"),
+            (KotlinVersion::V2_5_0, "JVM"),
         ] {
             let features = crate::features::LangFeatures::for_release(
                 release,
