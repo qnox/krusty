@@ -2654,6 +2654,13 @@ pub struct IrAppliedClassifier {
 }
 
 impl IrFile {
+    /// Whether a constant operation whose floating result is NaN folds to that constant, as
+    /// kotlinc before 2.5 does ([`crate::kotlin_version::Quirk::NanResultFoldedToConstant`]).
+    pub fn folds_nan_results(&self) -> bool {
+        self.reference
+            .has(crate::kotlin_version::Quirk::NanResultFoldedToConstant)
+    }
+
     /// Whether this file is a Kotlin script, which compiles to its script class.
     pub fn is_script(&self) -> bool {
         self.classes.iter().any(|class| class.is_script)

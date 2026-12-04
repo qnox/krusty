@@ -60,6 +60,8 @@ pub(super) struct ConstantEvaluation {
     temporaries: HashSet<FirExprId>,
     depth: u32,
     text: ConstantText,
+    /// Whether an operation whose floating result is NaN folds to that constant.
+    folds_nan_results: bool,
 }
 
 /// Which constants folding renders as text. A constant it does not render stays a value that the
@@ -91,12 +93,13 @@ impl ConstantText {
 const STACK_CHECK_INTERVAL: u32 = 64;
 
 impl ConstantEvaluation {
-    pub(super) fn new(text: ConstantText) -> Self {
+    pub(super) fn new(text: ConstantText, folds_nan_results: bool) -> Self {
         Self {
             values: HashMap::default(),
             temporaries: HashSet::default(),
             depth: 0,
             text,
+            folds_nan_results,
         }
     }
 
@@ -265,6 +268,16 @@ impl ConstantEvaluation {
         value
     }
 
+    /// Whether `folded` replaces its operation: a floating NaN does only when the release folds it.
+    fn folds(&self, folded: &EvaluatedConstant) -> bool {
+        self.folds_nan_results
+            || !match folded.value {
+                FirConstant::Float(value) => value.is_nan(),
+                FirConstant::Double(value) => value.is_nan(),
+                _ => false,
+            }
+    }
+
     fn compute(&mut self, body: &FirBody, expression: FirExprId) -> Option<EvaluatedConstant> {
         let node = body.expr(expression)?;
         let ty = node.ty.get().canonical_semantic();
@@ -283,7 +296,7 @@ impl ConstantEvaluation {
             }
             FirExprKind::Unary { operation, operand } => {
                 let operand = self.evaluate(body, *operand)?;
-                unary(*operation, operand, ty)
+                unary(*operation, operand, ty).filter(|folded| self.folds(folded))
             }
             FirExprKind::Equality {
                 operation,
@@ -299,7 +312,7 @@ impl ConstantEvaluation {
             } => {
                 let lhs = self.evaluate(body, *lhs)?;
                 let rhs = self.evaluate(body, *rhs)?;
-                binary(*operation, lhs, rhs, ty, self.text)
+                binary(*operation, lhs, rhs, ty, self.text).filter(|folded| self.folds(folded))
             }
             FirExprKind::StringTemplate(parts) => {
                 let mut text = KtStringBuf::new();

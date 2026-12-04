@@ -206,6 +206,16 @@ quirks! {
         kind: Output,
         platforms: [Jvm],
     }
+    /// Constant folding of a floating-point operation whose result is NaN (`0.0 / 0`,
+    /// `Double.POSITIVE_INFINITY - Double.POSITIVE_INFINITY`) replaces it with the NaN constant.
+    /// From 2.5 kotlinc leaves such an operation to run: `dconst_0; dconst_0; ddiv`. A `const val`
+    /// initializer is still evaluated by the frontend and keeps the NaN.
+    NanResultFoldedToConstant {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [],
+    }
     /// `-jvm-target` accepts `1.8` and `9` through `26`; `27` and `28` are unknown targets. From
     /// 2.5 kotlinc also accepts `27` and `28`.
     JvmTargetsEndAt26 {
