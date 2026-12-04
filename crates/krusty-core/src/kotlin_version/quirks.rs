@@ -655,62 +655,84 @@ quirks! {
     }
 }
 
-const _: () = assert!(Quirk::ALL.len() <= u64::BITS as usize);
+const WORD_BITS: usize = u64::BITS as usize;
+const QUIRK_WORDS: usize = Quirk::ALL.len().div_ceil(WORD_BITS);
 
-/// The quirks one release has: its whole profile, resolved once. Testing a member is one bit test.
+/// The quirks one release has: its whole profile, resolved once. Testing a member reads one word.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub(super) struct Quirks(u64);
+pub(super) struct Quirks([u64; QUIRK_WORDS]);
 
 impl Quirks {
+    const EMPTY: Self = Self([0; QUIRK_WORDS]);
+
     /// Every quirk `release` has.
     pub(super) const fn of_release(release: KotlinVersion) -> Self {
-        let mut bits = 0;
+        let mut quirks = Self::EMPTY;
         let mut index = 0;
         while index < Quirk::ALL.len() {
             let quirk = Quirk::ALL[index];
             if quirk.affected().contains(release) {
-                bits |= Self::bit(quirk);
+                quirks = quirks.with(quirk, true);
             }
             index += 1;
         }
-        Self(bits)
+        quirks
     }
 
     /// This profile as a compilation that fixes `fixes` reproduces it.
-    pub(super) const fn under(self, fixes: QuirkFixes) -> Self {
-        Self(self.0 & !fixes.0 .0)
+    pub(super) const fn under(mut self, fixes: QuirkFixes) -> Self {
+        let QuirkFixes(Quirks(disabled)) = fixes;
+        let mut word = 0;
+        while word < QUIRK_WORDS {
+            self.0[word] &= !disabled[word];
+            word += 1;
+        }
+        self
     }
 
     /// Every quirk of `kind` in the table.
     const fn of_kind(kind: QuirkKind) -> Self {
-        let mut bits = 0;
+        let mut quirks = Self::EMPTY;
         let mut index = 0;
         while index < Quirk::ALL.len() {
             let quirk = Quirk::ALL[index];
             if quirk.kind() as u8 == kind as u8 {
-                bits |= Self::bit(quirk);
+                quirks = quirks.with(quirk, true);
             }
             index += 1;
         }
-        Self(bits)
+        quirks
     }
 
     /// Whether this profile has `quirk`.
     pub(super) const fn has(self, quirk: Quirk) -> bool {
-        self.0 & Self::bit(quirk) != 0
+        let (word, mask) = Self::position(quirk);
+        self.0[word] & mask != 0
     }
 
     /// This profile with `quirk` on or off.
-    pub(super) const fn with(self, quirk: Quirk, present: bool) -> Self {
+    pub(super) const fn with(mut self, quirk: Quirk, present: bool) -> Self {
+        let (word, mask) = Self::position(quirk);
         if present {
-            Self(self.0 | Self::bit(quirk))
+            self.0[word] |= mask;
         } else {
-            Self(self.0 & !Self::bit(quirk))
+            self.0[word] &= !mask;
         }
+        self
     }
 
-    const fn bit(quirk: Quirk) -> u64 {
-        1 << quirk as u8
+    const fn union(mut self, other: Self) -> Self {
+        let mut word = 0;
+        while word < QUIRK_WORDS {
+            self.0[word] |= other.0[word];
+            word += 1;
+        }
+        self
+    }
+
+    const fn position(quirk: Quirk) -> (usize, u64) {
+        let index = quirk as usize;
+        (index / WORD_BITS, 1 << (index % WORD_BITS))
     }
 }
 
@@ -721,7 +743,7 @@ pub struct QuirkFixes(Quirks);
 
 impl QuirkFixes {
     /// Fix nothing: reproduce the release exactly.
-    pub const NONE: Self = Self(Quirks(0));
+    pub const NONE: Self = Self(Quirks::EMPTY);
 
     /// Fix every quirk of `kind`.
     pub const fn all(kind: QuirkKind) -> Self {
@@ -738,7 +760,7 @@ impl QuirkFixes {
 
     /// The quirks either fixes.
     pub const fn union(self, other: Self) -> Self {
-        Self(Quirks(self.0 .0 | other.0 .0))
+        Self(self.0.union(other.0))
     }
 
     /// The fixes `argument` asks for, when it is a fix argument: `-Xfix-kotlinc-defects` or
@@ -781,6 +803,23 @@ impl QuirkFixes {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_registered_quirk_can_be_selected_and_removed_independently() {
+        let all = Quirk::ALL
+            .iter()
+            .fold(Quirks::EMPTY, |set, &quirk| set.with(quirk, true));
+        for &quirk in Quirk::ALL {
+            let selected = Quirks::EMPTY.with(quirk, true);
+            let remaining = all.under(QuirkFixes(selected));
+            for &candidate in Quirk::ALL {
+                assert_eq!(selected.has(candidate), candidate == quirk);
+                assert_eq!(remaining.has(candidate), candidate != quirk);
+            }
+            assert_eq!(remaining.union(selected), all);
+            assert_eq!(remaining, all.with(quirk, false));
+        }
+    }
 
     #[test]
     fn every_quirk_affects_a_modeled_release() {
