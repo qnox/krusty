@@ -190,6 +190,38 @@ fn interface_storage(ir: &IrFile, class: &IrClass, group: StorageGroup) -> Vec<u
     storage
 }
 
+/// The JVM class and initializer roots of each populated synthetic storage group.
+pub(super) fn interface_storage_initializer_contexts<'a>(
+    ir: &'a IrFile,
+    class: &'a IrClass,
+) -> impl Iterator<Item = (StaticOwner, Vec<krusty::ir::ExprId>)> + 'a {
+    StorageGroup::ALL.into_iter().filter_map(move |group| {
+        let storage = interface_storage(ir, class, group);
+        let roots = storage_initializers(ir, &storage)
+            .map(|(_, root)| root)
+            .collect::<Vec<_>>();
+        (!roots.is_empty()).then(|| (interface_storage_owner(class, group), roots))
+    })
+}
+
+fn interface_storage_owner(class: &IrClass, group: StorageGroup) -> StaticOwner {
+    StaticOwner::Class(krusty::types::type_name(&interface_storage_class(
+        &class.fq_name(),
+        group,
+    )))
+}
+
+fn storage_initializers<'a>(
+    ir: &'a IrFile,
+    storage: &'a [u32],
+) -> impl Iterator<Item = (u32, krusty::ir::ExprId)> + 'a {
+    storage.iter().filter_map(|&index| {
+        let root =
+            super::static_fields::stored_clinit_initializer(ir, &ir.statics[index as usize])?;
+        Some((index, root))
+    })
+}
+
 /// Whether interface `class` keeps any block-property storage in storage classes.
 pub(super) fn has_interface_storage(ir: &IrFile, class: &IrClass) -> bool {
     StorageGroup::ALL
@@ -262,30 +294,22 @@ fn emit_interface_storage_class(
     if storage.is_empty() {
         return None;
     }
-    let interface = class.fq_name();
-    let holder = interface_storage_class(&interface, group);
+    let owner = interface_storage_owner(class, group);
+    let holder = owner.internal_name(facade);
     let mut cw = new_writer(&holder, "java/lang/Object", opts);
     cw.set_access(0x0010 | 0x0020 | 0x1000); // FINAL | SUPER | SYNTHETIC
     let mut init = CodeBuilder::new(0);
     init.ret_void();
     init.link();
     cw.add_method(0x1019, INTERFACE_STORAGE_INIT, "()V", &init); // PUBLIC | STATIC | FINAL | SYNTHETIC
-    let initializers: Vec<(u32, krusty::ir::ExprId)> = storage
-        .iter()
-        .filter_map(|&index| {
-            Some((
-                index,
-                super::static_fields::stored_clinit_initializer(ir, &ir.statics[index as usize])?,
-            ))
-        })
-        .collect();
+    let initializers = storage_initializers(ir, &storage).collect::<Vec<_>>();
     if !initializers.is_empty() {
         let mut e = Emitter::new(
             ir,
             &mut cw,
             env,
             EmitterOwner {
-                static_owner: Some(StaticOwner::Class(class.fq_name)),
+                static_owner: Some(owner),
                 owner: &holder,
                 facade,
             },

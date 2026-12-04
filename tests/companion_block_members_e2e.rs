@@ -1556,6 +1556,27 @@ fn block_and_companion_object_initialization_follow_each_release() {
     }
 }
 
+#[test]
+fn interface_storage_initializers_use_the_interfaces_private_call_bridges() {
+    let source = include_str!("box_regressions/interfaceBlockStorageCallsPrivateFunctions.kt");
+    let build = ReleaseBuild::new(
+        "InterfaceStoragePrivateCalls",
+        source,
+        krusty::kotlin_version::KotlinVersion::V2_5_0,
+        &["+CompanionBlocks"],
+    );
+    let (expected, actual) = build.box_results();
+    assert_eq!(expected, "OK", "kotlinc ran both storage initializers");
+    assert_eq!(actual, expected);
+    for class in ["I", "I$$PrivateFields1", "I$$PrivateFields2"] {
+        assert_eq!(
+            common::member_table(&build.krusty_class(class)),
+            common::member_table(&build.reference_class(class)),
+            "{class}: kotlinc's member table"
+        );
+    }
+}
+
 /// From Kotlin 2.5 an interface's block properties are stored: kotlinc keeps their fields in
 /// synthetic `$$PrivateFields1` (blocks before the companion object) and `$$PrivateFields2`
 /// (blocks after it) classes behind the interface's static accessors, and the interface's
@@ -1591,7 +1612,7 @@ fn interface_block_storage_follows_kotlinc_2_5() {
     let build = ReleaseBuild::new(
         "InterfaceStorage",
         SRC,
-        krusty::kotlin_version::KotlinVersion::V2_5_0_RC2,
+        krusty::kotlin_version::KotlinVersion::V2_5_0,
         &["+CompanionBlocks", "+CompanionExtensions"],
     );
     for class in [
@@ -1661,7 +1682,7 @@ fn interface_block_storage_keeps_its_field_facts() {
     let build = ReleaseBuild::new(
         "InterfaceFieldFacts",
         SRC,
-        krusty::kotlin_version::KotlinVersion::V2_5_0_RC2,
+        krusty::kotlin_version::KotlinVersion::V2_5_0,
         &["+CompanionBlocks", "+CompanionExtensions"],
     );
     assert_eq!(

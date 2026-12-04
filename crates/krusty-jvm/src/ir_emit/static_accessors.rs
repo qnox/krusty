@@ -129,7 +129,7 @@ pub(super) fn method_exports_private_calls(
 /// A JVM class whose code this file emits, with the IR roots of that code.
 pub(super) struct EmissionContext {
     pub(super) owner: StaticOwner,
-    /// The class's index in the file's classes; `None` for the facade.
+    /// The source class represented by this context, if it has an IR declaration.
     pub(super) class: Option<usize>,
     pub(super) roots: Vec<krusty::ir::ExprId>,
     /// The roots among `roots` that run in the class's primary constructor: its initializer
@@ -238,8 +238,12 @@ pub(super) fn emission_contexts(
         roots.extend(
             ir.statics
                 .iter()
-                .filter(|property| property.owner == Some(class.fq_name))
-                .filter_map(|property| property.init),
+                .enumerate()
+                .filter(|&(index, property)| {
+                    property.owner == Some(class.fq_name)
+                        && !super::companion_blocks::in_interface_storage_class(ir, index as u32)
+                })
+                .filter_map(|(_, property)| property.init),
         );
         contexts.push(EmissionContext {
             owner: StaticOwner::Class(class.fq_name),
@@ -247,6 +251,18 @@ pub(super) fn emission_contexts(
             roots,
             initializer_roots,
         });
+        if class.is_interface {
+            contexts.extend(
+                super::companion_blocks::interface_storage_initializer_contexts(ir, class).map(
+                    |(owner, roots)| EmissionContext {
+                        owner,
+                        class: None,
+                        roots,
+                        initializer_roots: Vec::new(),
+                    },
+                ),
+            );
+        }
     }
     contexts
 }
