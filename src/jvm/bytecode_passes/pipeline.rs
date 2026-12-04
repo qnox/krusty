@@ -111,8 +111,8 @@ pub(crate) struct PassContext<'a> {
     /// temporary may cross the selector's debug-line label even though an ordinary kotlinc
     /// temporary never does.
     pub post_coroutine: bool,
-    /// This method only receives the passes kotlinc runs for every method.
-    pub mandatory_only: bool,
+    /// The body retains the suspension markers an inlining caller reads.
+    pub kept_for_inlining: bool,
 }
 
 /// What the passes did to the method.
@@ -215,8 +215,16 @@ pub(crate) fn optimize(method: &mut MethodNode, context: &PassContext<'_>) -> Ou
         arrival_labels: method.referenced_labels(),
         ..Run::default()
     };
-    let optimizable = !context.mandatory_only && fits_optimization(method);
-    if !optimizable && !context.mandatory_only {
+    let mandatory_only = if context
+        .quirks
+        .has(crate::kotlin_version::Quirk::JvmMandatoryOptimizationUsesInlineCopyName)
+    {
+        method.name.ends_with(crate::jvm::names::FOR_INLINE_SUFFIX)
+    } else {
+        context.kept_for_inlining
+    };
+    let optimizable = !mandatory_only && fits_optimization(method);
+    if !optimizable && !mandatory_only {
         crate::trace_compiler!(
             "bytecode",
             "{}{} is too large to optimize; only the final dead-code step runs",
@@ -279,7 +287,33 @@ mod tests {
             ),
             parameter_slots: 0,
             post_coroutine: false,
-            mandatory_only: false,
+            kept_for_inlining: false,
+        }
+    }
+
+    #[test]
+    fn mandatory_only_optimization_follows_the_release_rule() {
+        use crate::kotlin_version::{KotlinVersion, ReferenceProfile};
+
+        let value_classes = ValueClassDescriptors::default();
+        let mut context = context(&value_classes);
+        for (release, name, kept_for_inlining, keeps_nop) in [
+            (KotlinVersion::V2_4_21, "f", true, true),
+            (KotlinVersion::V2_4_21, "f$$forInline", false, false),
+            (KotlinVersion::V2_5_0, "f", true, false),
+            (KotlinVersion::V2_5_0, "f$$forInline", false, true),
+        ] {
+            context.quirks = ReferenceProfile::of_release(release);
+            context.kept_for_inlining = kept_for_inlining;
+            let mut method = MethodNode::new(0x0009, name, "()V");
+            method.nodes = vec![Node::Insn(Insn::Op(0x00)), Node::Insn(Insn::Op(0xb1))];
+            assert_ne!(optimize(&mut method, &context), Outcome::Declined);
+            assert_eq!(
+                method
+                    .instructions()
+                    .any(|instruction| *instruction == Insn::Op(0x00)),
+                keeps_nop
+            );
         }
     }
 
