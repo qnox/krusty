@@ -69,11 +69,29 @@ fn negatable(
             return None;
         }
     }
-    // The jump's own label stands right after the `goto`, before any instruction.
-    let follows = nodes[goto + 1..]
-        .iter()
-        .take_while(|node| !matches!(node, Node::Insn(_)))
-        .any(|node| *node == Node::Label(over));
+    // The jump's own label is the node right after the `goto`: kotlinc compares that node with the
+    // jump's label. Labels the method arrived with that stand together are one node, so those
+    // never separate them, but a label named by anything, or one the method arrived with, stands
+    // between them as a node of its own when only one of the two is a label the optimizer made
+    // (the label after a threaded comparison).
+    let referenced = method.referenced_labels();
+    let mut follows = false;
+    for node in &nodes[goto + 1..] {
+        match node {
+            Node::Label(label) if *label == over => {
+                follows = true;
+                break;
+            }
+            Node::Label(label)
+                if (referenced.contains(label) || retained.contains(label))
+                    && !(retained.contains(label) && retained.contains(&over)) =>
+            {
+                break
+            }
+            Node::Label(_) => {}
+            Node::Line { .. } | Node::Insn(_) => break,
+        }
+    }
     follows.then_some((to, goto))
 }
 
@@ -225,5 +243,44 @@ mod tests {
             Ok(0xb1),
         ]);
         assert!(!negate(&mut method, &BTreeSet::new(), &BTreeSet::new()));
+    }
+
+    /// `if<cond> over; goto exit; <labels>; over:` with `labels` between the `goto` and `over`.
+    fn jump_over_goto_before(labels_between: usize) -> (MethodNode, Vec<LabelId>, LabelId) {
+        let mut method = MethodNode::new(0x0009, "f", "(I)I");
+        let (exit, over) = (method.new_label(), method.new_label());
+        let between: Vec<LabelId> = (0..labels_between).map(|_| method.new_label()).collect();
+        method.nodes.push(Node::Insn(Insn::Jump {
+            op: IFEQ,
+            target: over,
+        }));
+        method.nodes.push(Node::Insn(Insn::Jump {
+            op: GOTO,
+            target: exit,
+        }));
+        method
+            .nodes
+            .extend(between.iter().map(|label| Node::Label(*label)));
+        method.nodes.push(Node::Label(over));
+        method.nodes.push(Node::Insn(Insn::Op(0x04)));
+        method.nodes.push(Node::Label(exit));
+        method.nodes.push(Node::Insn(Insn::Op(0xac)));
+        (method, between, over)
+    }
+
+    #[test]
+    fn arrival_labels_standing_together_are_one_node() {
+        let (mut method, between, over) = jump_over_goto_before(2);
+        let arrived = BTreeSet::from([between[0], between[1], over]);
+        assert!(negate(&mut method, &BTreeSet::new(), &arrived));
+    }
+
+    #[test]
+    fn a_label_made_after_arrival_is_a_node_apart_from_an_arrival_label() {
+        // The label a threaded `goto` jumps to is made by the optimizer; the labels the method
+        // arrived with before it stay separate nodes, so kotlinc's next-node test fails.
+        let (mut method, between, _) = jump_over_goto_before(2);
+        let arrived = BTreeSet::from([between[0], between[1]]);
+        assert!(!negate(&mut method, &BTreeSet::new(), &arrived));
     }
 }
