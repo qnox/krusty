@@ -165,6 +165,14 @@ macro_rules! quirks {
 }
 
 quirks! {
+    /// A deprecation warning ends with `See https://youtrack.jetbrains.com/issue/KT-1.`; from 2.5
+    /// the link is labelled and ends the message: `See: https://youtrack.jetbrains.com/issue/KT-1`.
+    DeprecationWarningLinkEndsTheSentence {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [],
+    }
     /// Kotlin/Native throws its integer divide-by-zero exception without a message.
     NativeIntegerDivisionByZeroHasNoMessage {
         since: None,

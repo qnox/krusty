@@ -25,11 +25,10 @@ pub(super) fn apply_file_features(file: &mut File, features: &LangFeatures) {
         .enforce_missing_named_arguments_on_java_annotation =
         features.has("EnforceMissingNamedArgumentsOnJavaAnnotation");
     file.language
-        .positional_java_annotation_call_argument_warning = features
-        .labelled_deprecation_warning_message(
-            "EnforceMissingNamedArgumentsOnJavaAnnotation",
-            "only named arguments are available for Java annotations.",
-        );
+        .positional_java_annotation_call_argument_warning = features.deprecation_warning_message(
+        "EnforceMissingNamedArgumentsOnJavaAnnotation",
+        "only named arguments are available for Java annotations.",
+    );
     file.language.bare_array_class_literal = features.has("BareArrayClassLiteral");
     file.language
         .forbid_array_of_nothing_in_lhs_of_class_literal =
@@ -127,7 +126,7 @@ pub(super) fn apply_file_features(file: &mut File, features: &LangFeatures) {
     );
     file.language.forbid_java_class_property_references =
         features.has("ForbidJavaClassPropertyReferences");
-    file.language.java_class_property_reference_warning = features.labelled_deprecation_warning_message(
+    file.language.java_class_property_reference_warning = features.deprecation_warning_message(
         "ForbidJavaClassPropertyReferences",
         "'::javaClass' returns a property reference and is error-prone. Use '.javaClass' or '::class.java' to access the Java class of the receiver.",
     );
