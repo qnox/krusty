@@ -543,13 +543,16 @@ pub(crate) fn annotation_pb(
 fn function_pb(
     st: &mut StringTable<'_>,
     f: &FnMeta,
-    requirements: &mut VersionRequirementTable,
-    contract_types: &mut ContractTypeTable,
+    tables: &mut MemberTables<'_>,
     param_assertions: bool,
     annotations_in_metadata: bool,
     legacy_companion_extension: bool,
     extensions: &mut dyn FnMut(&mut StringTable<'_>, &mut Pb),
 ) -> Pb {
+    let MemberTables {
+        requirements,
+        contract_types,
+    } = tables;
     let mut p = Pb::new();
     let companion_receiver = f.companion && f.receiver.is_some() && !legacy_companion_extension;
     // Function.flags = 9 — emitted only when non-default (`6` = public final is the proto default).
@@ -1361,8 +1364,7 @@ pub(crate) fn write_package_members(
                 function_pb(
                     st,
                     &members.functions[index],
-                    tables.requirements,
-                    tables.contract_types,
+                    tables,
                     param_assertions,
                     annotations_in_metadata,
                     legacy_companion_extension,
