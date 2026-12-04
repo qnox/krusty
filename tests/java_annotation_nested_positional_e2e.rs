@@ -118,9 +118,10 @@ fn enabling_the_unknown_feature_leaves_a_nested_positional_argument_alone() {
 
 /// The release that introduced the diagnostic. The command line does not list it yet, so krusty
 /// compiles in process under that release's features while kotlinc is run for it.
-const RC: krusty::kotlin_version::KotlinVersion = krusty::kotlin_version::KotlinVersion::V2_5_0_RC2;
+const RELEASE: krusty::kotlin_version::KotlinVersion =
+    krusty::kotlin_version::KotlinVersion::V2_5_0;
 
-/// Compile `NESTED` with kotlinc `arguments` and with krusty under `RC`'s language 2.5 plus
+/// Compile `NESTED` with kotlinc `arguments` and with krusty under `RELEASE`'s language 2.5 plus
 /// `features`; both must report the same errors and warnings at the same positions in the same
 /// order, and krusty must report `expected_errors` errors and `expected_warnings` warnings.
 fn assert_nested_like_kotlinc_rc(
@@ -143,11 +144,11 @@ fn assert_nested_like_kotlinc_rc(
     ];
     command_line.extend(arguments.iter().map(|argument| argument.to_string()));
     let (_, kotlinc_stderr) =
-        common::kotlinc_server::kotlinc_compile_for_release(&RC.to_string(), &command_line)
+        common::kotlinc_server::kotlinc_compile_for_release(&RELEASE.to_string(), &command_line)
             .expect("the reference kotlinc of the release is available");
 
     let settings = krusty::language_settings::LanguageSettings::for_release(
-        RC,
+        RELEASE,
         krusty::language_version::LanguageVersion::V2_5,
         None,
         features,
@@ -211,7 +212,8 @@ fn a_nested_positional_argument_warns_under_kotlinc_2_5() {
 
 #[test]
 fn progressive_makes_a_nested_positional_argument_an_error_under_kotlinc_2_5() {
-    let table = krusty::features::FeatureTable::for_version(RC).expect("the release's features");
+    let table =
+        krusty::features::FeatureTable::for_version(RELEASE).expect("the release's features");
     let progressive: Vec<_> = table
         .progressive()
         .map(|feature| krusty::features::FeatureSetting {

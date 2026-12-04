@@ -9,7 +9,7 @@ use krusty_wasm::WasmTarget;
 
 /// The release 2.5 behaviour is modeled for: not yet a supported reference release, so the box
 /// lanes cannot select it and this program compiles under it explicitly.
-const RELEASE: KotlinVersion = KotlinVersion::V2_5_0_RC2;
+const RELEASE: KotlinVersion = KotlinVersion::V2_5_0;
 
 #[test]
 fn class_statics_initialize_in_program_order_on_both_wasm_hosts_from_2_5() {

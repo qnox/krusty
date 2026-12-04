@@ -28,8 +28,8 @@
 //!   (`-Xfix-kotlinc-defects=NameA,NameB`). Every defect and platform behavior has a program in
 //!   `tests/kotlinc_defects_e2e.rs` that shows kotlinc still has it in the releases the table
 //!   names and that its flag fixes it.
-//! - **Dropping an old release** from the manifest leaves quirks that no supported release has
-//!   anymore. `every_quirk_affects_a_supported_release` names them; deleting the entry makes the
+//! - **Dropping an old release** from the manifest leaves quirks that no modeled release has
+//!   anymore. `every_quirk_affects_a_modeled_release` names them; deleting the entry makes the
 //!   compiler point at every consumer, whose quirk branch is then dead and goes with it.
 
 use super::KotlinVersion;
@@ -434,7 +434,7 @@ quirks! {
     /// access to one of its top-level properties or functions: a program that only constructs the
     /// file's classes and calls a lambda of one of them runs the file's top-level initializers at
     /// that call. KT-91167 tracks the suspend-lambda case, fixed in 2.5.0-RC; an ordinary lambda
-    /// still does it in 2.5.0-RC2. The JVM and Native initialize a file only on top-level access.
+    /// still does it in 2.5.0. The JVM and Native initialize a file only on top-level access.
     /// A backend quirk, which only the Wasm backend tests.
     WasmLambdaRunInitializesItsFile {
         since: None,
@@ -728,27 +728,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_quirk_affects_a_supported_release() {
-        let supported = KotlinVersion::supported();
+    fn every_quirk_affects_a_modeled_release() {
+        let modeled = KotlinVersion::modeled();
         let stale: Vec<Quirk> = Quirk::ALL
             .iter()
             .copied()
             .filter(|&quirk| {
-                !supported
+                !modeled
                     .iter()
                     .any(|&release| Quirks::of_release(release).has(quirk))
             })
             .collect();
         assert!(
             stale.is_empty(),
-            "no supported release has {stale:?} anymore: delete the quirk and the branches that \
+            "no modeled release has {stale:?} anymore: delete the quirk and the branches that \
              test it"
         );
     }
 
     #[test]
-    fn an_ordinary_lambdas_run_initializes_its_file_on_wasm_through_2_5_0_rc2() {
-        for release in [KotlinVersion::V2_4_21, KotlinVersion::V2_5_0_RC2] {
+    fn an_ordinary_lambdas_run_initializes_its_file_on_wasm_through_2_5_0() {
+        for release in [KotlinVersion::V2_4_21, KotlinVersion::V2_5_0] {
             assert!(
                 Quirks::of_release(release).has(Quirk::WasmLambdaRunInitializesItsFile),
                 "{release}"
