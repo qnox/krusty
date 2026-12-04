@@ -95,6 +95,21 @@ impl<'ir> FieldTable<'ir> {
             cw,
         );
     }
+
+    /// Declare the enum's remaining companion and class statics before its generated constants.
+    pub(super) fn declare_enum_statics(
+        mut self,
+        ir: &IrFile,
+        c: &IrClass,
+        fq_name: &str,
+        signature_formatter: &JvmSignatureFormatter<'_>,
+        cw: &mut ClassWriter,
+    ) {
+        match self.0.as_mut() {
+            Some(statics) => statics.declare_before(ir, c, None, signature_formatter, cw),
+            None => static_fields::emit_enum_static_fields(ir, c, fq_name, signature_formatter, cw),
+        }
+    }
 }
 
 /// The `Companion` field and the static fields of a class with a companion object, declared in
