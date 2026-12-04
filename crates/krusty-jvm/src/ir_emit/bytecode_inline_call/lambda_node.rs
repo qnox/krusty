@@ -1067,8 +1067,8 @@ impl Emitter<'_> {
     /// captured values: `$x` for a captured local `x`. A callable reference `argument`'s bound
     /// receiver, which its template places after the reference's captures, is `receiver`, the
     /// value kotlinc's `InlineCallableReferenceToLambda` binds it to; a value bound for the
-    /// declaration's `i`-th context parameter is `c<i>`; kotlinc's copy of a plain lambda
-    /// stores it as `$receiver`, and of a suspend lambda as `receiver`. A captured receiver of a
+    /// declaration's `i`-th context parameter is `c<i>`. Before Kotlin 2.5 a plain callable
+    /// reference keeps the `$receiver` spelling in its capture. A captured receiver of a
     /// literal is the parameter kotlinc lifts it to: `this$0` for the enclosing instance,
     /// `$this_f` for the receiver of `f`.
     fn capture_names(
@@ -1089,13 +1089,23 @@ impl Emitter<'_> {
             IrExpr::CallableReference(reference) => reference.bound_context_slots(),
             _ => 0..0,
         };
+        let receiver_name = if !suspend
+            && self
+                .ir
+                .reference
+                .has(krusty::kotlin_version::Quirk::InlineCallableReferenceReceiverHasDollarPrefix)
+        {
+            "$receiver"
+        } else {
+            "receiver"
+        };
         (0..count)
             .map(|index| {
                 if bound_contexts.contains(&index) {
                     return Some(format!("c{index}"));
                 }
                 if bound_receiver == Some(index) {
-                    return Some(if suspend { "receiver" } else { "$receiver" }.to_string());
+                    return Some(receiver_name.to_string());
                 }
                 let identity = identities?.get(index)?;
                 if let Some((owner, parameter)) = identity.constructor_receiver() {

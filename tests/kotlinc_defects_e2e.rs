@@ -663,6 +663,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         | Quirk::SerializationMetadataIncludesSealedPropertyOrder
         | Quirk::FragmentSessionLacksJvmStandardLibrary
         | Quirk::DefinitelyNonNullTypeHasVersionRequirement
+        | Quirk::InlineCallableReferenceReceiverHasDollarPrefix
         | Quirk::UnresolvedClassLiteralArgumentMustBeConst
         | Quirk::AnnotationArgumentDiagnosedOnWholeExpression
         | Quirk::LocalVariableAnnotationArgumentIsNotConstant
