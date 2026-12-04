@@ -494,7 +494,7 @@ fn class_statics_initialize_in_program_order_on_native_from_2_5() {
 #[test]
 fn native_initializes_supertypes_before_a_companion_under_companion_blocks() {
     const RELEASE: krusty::kotlin_version::KotlinVersion =
-        krusty::kotlin_version::KotlinVersion::V2_5_0_RC2;
+        krusty::kotlin_version::KotlinVersion::V2_5_0;
     const SRC: &str = include_str!("box_regressions/companionObjectInitOrderSupertypesFirst.kt");
     let build = ReleaseBuild::new(
         "SupertypesFirst",
@@ -527,13 +527,13 @@ fn native_initializes_supertypes_before_a_companion_under_companion_blocks() {
 
 /// Under `CompanionBlocks` kotlinc-native initializes a class's supertypes first but still after
 /// the constructor's arguments, which the JVM does not: the shared regression stops at its
-/// `Argued(note("2"))` check with the order kotlinc-native 2.5.0-RC2 produces.
-// PLATFORM-SPECIFIC: the answer is kotlinc-native's own, measured with the 2.5.0-RC2 distribution;
+/// `Argued(note("2"))` check with the order kotlinc-native 2.5.0 produces.
+// PLATFORM-SPECIFIC: the answer is kotlinc-native's own, measured with the 2.5.0 distribution;
 // the JVM answers `OK` for the same program.
 #[test]
 fn native_initializes_a_class_after_its_constructor_arguments_under_companion_blocks() {
     const RELEASE: krusty::kotlin_version::KotlinVersion =
-        krusty::kotlin_version::KotlinVersion::V2_5_0_RC2;
+        krusty::kotlin_version::KotlinVersion::V2_5_0;
     // Without the quirk directives, so the program compiles as kotlinc-native does.
     let src = krusty::kotlin_version::QuirkFixes::without_test_directives(include_str!(
         "box_regressions/companionBlockClassInitialization.kt"
