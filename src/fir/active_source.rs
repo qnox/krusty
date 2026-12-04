@@ -112,7 +112,7 @@ fn alias_default_binding(
     index: &ResolvedModuleIndex,
     provider: DeclarationId,
     target: DeclarationId,
-    replace_target: bool,
+    redirect_reverse_binding: bool,
 ) -> Result<(), ActiveSourceBindingError> {
     let provider_anchor = index
         .declaration_anchor(provider)
@@ -129,22 +129,18 @@ fn alias_default_binding(
     if (target.raw() as usize) >= index.declaration_count() {
         return Err(ActiveSourceBindingError::InventoryShape(target));
     }
-    if let Some(existing) = active.declarations.get(&target).copied() {
-        if existing == binding {
-            return Ok(());
+    let existing = active.declarations.insert(target, binding);
+    if redirect_reverse_binding {
+        if let Some(existing) = existing.filter(|existing| *existing != binding) {
+            if let Some(declarations) = active.by_binding.get_mut(&existing) {
+                declarations.retain(|declaration| *declaration != target);
+            }
         }
-        if !replace_target {
-            return Err(ActiveSourceBindingError::InventoryShape(target));
+        let declarations = active.by_binding.entry(binding).or_default();
+        if !declarations.contains(&target) {
+            declarations.push(target);
+            declarations.sort_by_key(|declaration| declaration.raw());
         }
-        if let Some(declarations) = active.by_binding.get_mut(&existing) {
-            declarations.retain(|declaration| *declaration != target);
-        }
-    }
-    active.declarations.insert(target, binding);
-    let declarations = active.by_binding.entry(binding).or_default();
-    if !declarations.contains(&target) {
-        declarations.push(target);
-        declarations.sort_by_key(|declaration| declaration.raw());
     }
     Ok(())
 }
@@ -370,8 +366,8 @@ impl ActiveSourceDeclarations {
         )?;
         // These aliases exist only while checking bounded Pass-1 defaults. Actualization replaces a
         // declaration and therefore redirects the structurally paired lexical owner chain. An
-        // inherited override keeps the provider's lexical owner and redirects only the callable
-        // whose target-owned FIR is being built.
+        // inherited override borrows the provider's syntax for target-owned FIR. Walking that
+        // syntax still selects its original declaration and generic parameter types.
         for work in mappings {
             match work.relation {
                 super::DefaultArgumentRelation::SameDeclaration => {
@@ -396,7 +392,7 @@ impl ActiveSourceDeclarations {
                     }
                 }
                 super::DefaultArgumentRelation::InheritedOverride => {
-                    alias_default_binding(&mut active, index, work.provider, work.target, true)?;
+                    alias_default_binding(&mut active, index, work.provider, work.target, false)?;
                 }
             }
         }
