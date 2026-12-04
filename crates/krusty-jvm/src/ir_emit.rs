@@ -2013,19 +2013,17 @@ fn emit_class(
         ir.class_signature(&fq_name)
     );
     // (The class `Signature` and interface refs came with the writer and header, pre-seeding.)
-    static_fields::declare_leading(ir, c, &fq_name, &signature_formatter, &mut cw);
+    let has_singleton_storage = static_storage(ir, c);
+    if !has_singleton_storage {
+        static_fields::declare_leading(ir, c, &fq_name, &signature_formatter, &mut cw);
+    }
     let mut field_table = field_table::FieldTable::begin(ir, c, &fq_name, &mut cw);
     // `$$delegatedProperties` follows it; a singleton's follows its INSTANCE, below.
-    if !static_storage(ir, c) {
+    if !has_singleton_storage {
         delegated_property_array::declare(env, c.fq_name, &mut cw);
     }
-    // Public fields (the IR slice reads them cross-class directly; kotlinc uses private + getters —
-    // an ABI refinement, not a runtime difference).
-    // Backing fields are private; access goes through the synthesized `getX()`/`setX()` accessors
-    // (kotlinc does the same) — for both normal classes and objects.
-    // A static-storage object's field table leads with INSTANCE, then its backing fields.
-    // Only an interface delegate is a per-instance field there.
-    let mut field_order: Vec<(usize, &krusty::ir::IrField)> = if static_storage(ir, c) {
+    // An object's backing fields are static. Only an interface delegate is stored per instance.
+    let mut field_order: Vec<(usize, &krusty::ir::IrField)> = if has_singleton_storage {
         c.fields
             .iter()
             .enumerate()
