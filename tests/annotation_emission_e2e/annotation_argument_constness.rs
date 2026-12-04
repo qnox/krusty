@@ -472,6 +472,51 @@ annotation class I(val i: Int)
     common::assert_errors_match_kotlinc(&[("main.kt", src)], &[]);
 }
 
+/// From Kotlin 2.5 (`+IntrinsicConstEvaluation`) kotlinc evaluates `uppercase`, `lowercase`,
+/// `trim`, `trimStart`, `trimEnd`, `trimIndent` and `trimMargin` over constant strings, with a
+/// constant argument for `trimMargin`. Any other call, a non-constant receiver and a blank margin
+/// prefix stay non-constant. Kotlin 2.4.21 enables this evaluation only through an explicit
+/// language feature flag.
+#[test]
+fn string_text_functions_are_constants_with_intrinsic_const_evaluation() {
+    let src = "import kotlin.text.trim as strip
+annotation class A(val s: String)
+annotation class Many(vararg val s: String)
+const val base = \" Ab \"
+const val prefix = \">\"
+fun call() = \" Ab \"
+@A(base.uppercase()) fun c1() {}
+@A(base.lowercase()) fun c2() {}
+@A(base.trim()) fun c3() {}
+@A(base.trimStart()) fun c4() {}
+@A(base.trimEnd()) fun c5() {}
+@A(\"a\".trimIndent()) fun c6() {}
+@A(\"a\".trimMargin()) fun c7() {}
+@A(\">a\".trimMargin(prefix)) fun c8() {}
+@A(\"a\".uppercase().trim() + \"${base.lowercase()}\") fun c9() {}
+@Many(\"a\".uppercase(), base.trim()) fun c10() {}
+@A(base.strip()) fun c11() {}
+@A(\">a\".trimMargin(marginPrefix = prefix)) fun c12() {}
+@A(call().trim()) fun n2() {}
+@A(\"a\".trimMargin(\" \")) fun n3() {}
+@A(\"a\".repeat(2)) fun n5() {}
+@A(\"a\".reversed()) fun n7() {}
+@A(\"a\".trimMargin(\"\")) fun n8() {}
+";
+    common::assert_errors_match_kotlinc(&[("main.kt", src)], &[]);
+}
+
+#[test]
+fn a_local_string_extension_is_not_a_constant_operation() {
+    let src = "// LANGUAGE: +IntrinsicConstEvaluation
+annotation class A(val s: String)
+fun String.trim(): String = \"ordinary function\"
+@A(\" a \".trim()) fun annotated() {}
+";
+    let reference_args = common::language_directives::kotlinc_args(src);
+    common::assert_errors_match_kotlinc(&[("main.kt", src)], &reference_args);
+}
+
 /// Each array element is checked on its own, and an array with a non-constant element is also
 /// reported, ahead of its elements, as a value only `const val`s could build: an array literal,
 /// an `arrayOf` call and a spread vararg operand alike. Elements that are not class literals do

@@ -29,7 +29,7 @@ pub use deprecation::{
     DeprecationLevel,
 };
 pub use overridden_declaration::OverriddenDeclaration;
-pub use semantic_call_role::{ConstNumericOperation, SemanticCallRole};
+pub use semantic_call_role::{ConstNumericOperation, ConstStringOperation, SemanticCallRole};
 pub use semantic_callable_owner::SemanticCallableOwner;
 pub use suspension::continuation_passing;
 pub use value_conversion::{value_conversion, ValueConversion};

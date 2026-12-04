@@ -32,6 +32,7 @@ mod generic_signature;
 mod inline_body;
 mod inline_kind;
 pub(crate) mod intrinsic_const_numeric;
+pub(crate) mod intrinsic_const_string;
 mod klib_body_accessor;
 mod klib_body_class;
 mod linear_memory;
