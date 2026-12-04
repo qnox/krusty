@@ -233,7 +233,6 @@ casts/mutableCollections/reifiedSafeAsWithMutable.kt
 casts/mutableCollections/safeAsWithMutable.kt
 casts/mutableCollections/weirdMutableCasts.kt
 casts/unitAsSafeAny.kt
-checkcastOptimization/kt19246.kt
 classDelegation/generic.kt
 classDelegation/method.kt
 classLiteral/bound/sideEffect.kt
@@ -345,16 +344,9 @@ contextParameters/arrayAccessCompositveOperators.kt
 contextParameters/callableReferences/contextual/adaptations.kt
 contextParameters/callableReferences/contextual/boundContextArguments.kt
 contextParameters/callableReferences/contextual/companion.kt
-contextParameters/callableReferences/contextual/delegation/boundExtensionReceiver.kt
-contextParameters/callableReferences/contextual/delegation/boundReceiver.kt
 contextParameters/callableReferences/contextual/delegation/localProperty.kt
 contextParameters/callableReferences/contextual/delegation/multipleBoundValues.kt
-contextParameters/callableReferences/contextual/delegation/platformTypeContextArg.kt
-contextParameters/callableReferences/contextual/delegation/singleContextArgUnboundReceiver.kt
 contextParameters/callableReferences/contextual/delegation/smartCastContextArg.kt
-contextParameters/callableReferences/contextual/delegation/unboundReceiver.kt
-contextParameters/callableReferences/contextual/delegation/unboundReceiverVar.kt
-contextParameters/callableReferences/contextual/delegation/varProperty.kt
 contextParameters/callableReferences/contextual/equality.kt
 contextParameters/callableReferences/contextual/fakeOverride.kt
 contextParameters/callableReferences/contextual/funInterfaceEquality.kt
@@ -524,7 +516,6 @@ coroutines/featureIntersection/callableReference/bigArity.kt
 coroutines/featureIntersection/callableReference/bound/emptyLHS.kt
 coroutines/featureIntersection/callableReference/function/genericCallableReferencesWithNullableTypes.kt
 coroutines/featureIntersection/callableReference/longArgs.kt
-coroutines/featureIntersection/funInterface.kt
 coroutines/featureIntersection/funInterface/kt49294.kt
 coroutines/featureIntersection/funInterface/kt50950.kt
 coroutines/featureIntersection/inlineSuspendFinally.kt
@@ -557,7 +548,6 @@ coroutines/inlineClasses/direct/genericOverrideSuspendFun_NullableInt_null.kt
 coroutines/inlineClasses/direct/overrideSuspendFun_Int.kt
 coroutines/inlineClasses/genericParameterResult.kt
 coroutines/inlineClasses/kt47129.kt
-coroutines/inlineClasses/kt84305.kt
 coroutines/inlineClasses/resume/boxReturnValueOfSuspendFunctionReference.kt
 coroutines/inlineClasses/resume/boxUnboxInsideCoroutine_InlineInt.kt
 coroutines/inlineClasses/resume/boxUnboxInsideCoroutine_Int.kt
@@ -823,7 +813,6 @@ elvis/genericElvisWithNullLHS.kt
 elvis/kt87816.kt
 elvis/ofNonNullableResultType.kt
 elvis/withNothingConstraintAndExpectedType.kt
-enum/companionAccessingEnumValue.kt
 enum/deepInnerClassInEnumEntryClass.kt
 enum/deepInnerClassInEnumEntryClass2.kt
 enum/enumEntriesCompatibilityCheckPrioritized.kt
@@ -870,12 +859,10 @@ evaluate/intOperations.kt
 evaluate/intrinsicConst/bitwiseOperations.kt
 evaluate/intrinsicConst/charConstructor.kt
 evaluate/intrinsicConst/companions.kt
-evaluate/intrinsicConst/constTrim.kt
 evaluate/intrinsicConst/equals_after.kt
 evaluate/intrinsicConst/incDec.kt
 evaluate/intrinsicConst/kCallableNameWithSideEffect.kt
 evaluate/intrinsicConst/kt58717.kt
-evaluate/intrinsicConst/lowerAndUpperCase.kt
 evaluate/longOperations.kt
 evaluate/serialization/annotationOnFakeOverride.kt
 evaluate/serialization/annotationOnTypeOnFakeOverride.kt
@@ -942,7 +929,6 @@ fullValueClasses/inline.kt
 fullValueClasses/kt70461.kt
 fullValueClasses/recursive.kt
 fullValueClasses/valueObject.kt
-funInterface/basicFunInterfaceConversionClash.kt
 funInterface/castFromAny.kt
 funInterface/contravariantIntersectionType.kt
 funInterface/contravariantIntersectionTypeWithNonTrivialCommonSupertype.kt
@@ -1067,7 +1053,6 @@ inference/pcla/substituteStubTypeIntolambdaParameterDescriptor.kt
 inference/pcla/substitutelambdaExtensionReceiverType.kt
 inference/plusAssignInsideLambda.kt
 inference/safeCastWithElvis.kt
-inference/selfBoundedVariableFromFunctionTypeBeforeElvisThrow.kt
 inference/tryCatchAtAssignmentWithSmartCast.kt
 inference/varargInConstructor.kt
 inference/whenAtAssignmentWithSmartCast.kt
@@ -1216,8 +1201,6 @@ inlineClasses/dnnInValue.kt
 inlineClasses/equalityChecksGenericValueClassWrappingValueClass.kt
 inlineClasses/equalityForIndyLambdaParameter.kt
 inlineClasses/equalsEvaluationOrderPrimitiveGeneric.kt
-inlineClasses/funInterface/mangledSamWrappers.kt
-inlineClasses/funInterface/mangledSamWrappersGeneric.kt
 inlineClasses/genericUnderlyingValue/array.kt
 inlineClasses/genericUnderlyingValue/simple2.kt
 inlineClasses/hiddenConstructor/sealedClassConstructor.kt
@@ -1301,8 +1284,6 @@ inlineClasses/result/returnGenericSingleModule.kt
 inlineClasses/resultRunCatchingOrElse.kt
 inlineClasses/safeAsOfTypeParameterWithInlineClassBound.kt
 inlineClasses/safeAsOfTypeParameterWithInlineClassBoundGeneric.kt
-inlineClasses/samWrapperDifferentModule.kt
-inlineClasses/samWrapperDifferentModuleGeneric.kt
 inlineClasses/smartCastOnThisOfInlineClassTypeGeneric.kt
 inlineClasses/toStringCallingPrivateFunGeneric.kt
 inlineClasses/toStringOfUnboxedNullable.kt
