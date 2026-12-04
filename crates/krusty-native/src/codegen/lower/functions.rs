@@ -441,13 +441,15 @@ impl<'a> FileLowering<'a> {
                 arity: declared, ..
             } = &self.ir.exprs[index]
             {
-                // The adapter around a function value counts only the interface method's checked
-                // parameters; the continuation its suspend implementation takes follows them. A
-                // suspend lambda written at the conversion already counts it.
-                let continuation = usize::from(sam.as_ref().is_some_and(|target| {
-                    target.suspend && (target.wraps_function_value || target.function_adapter)
-                }));
-                if usize::from(*declared) + continuation != arity {
+                // The physical frame of a suspend implementation is the interface method's checked
+                // parameters and then its continuation, whichever way the conversion was written;
+                // the lambda node's own arity counts the continuation in some of those forms and
+                // not in others.
+                let expected = match sam.as_ref().filter(|target| target.suspend) {
+                    Some(target) => target.parameters.len() + 1,
+                    None => usize::from(*declared),
+                };
+                if expected != arity {
                     return Err(declined!(
                         "a lambda of arity {declared} whose body takes {} parameters for {} \
                          captures",
