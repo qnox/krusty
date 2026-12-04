@@ -1,7 +1,7 @@
 //! Diagnostic selection while pass-one signature expressions use the ordinary resolver.
 
 use super::*;
-use crate::types::TyKind;
+use crate::{diagnostic_wording, types::TyKind};
 
 /// One pass-one finding. A conditional finding explains a declaration whose publication fails and
 /// is reported only with that failure; an unconditional one is reported on every exit.
@@ -302,7 +302,7 @@ impl ProductionSignatureSemantics<'_> {
                 scope.owner,
                 file,
                 Span::new(span.lo.saturating_sub(1), span.lo),
-                crate::diagnostic_wording::unsafe_call(&receiver.source_name()),
+                diagnostic_wording::unsafe_call(self.table.reference(), &receiver.source_name()),
             ),
             _ => self.record_unresolved_member(scope, origin, receiver, spelling),
         }

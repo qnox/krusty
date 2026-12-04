@@ -650,6 +650,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         | Quirk::TailrecElvisLeftOperandIsTail
         | Quirk::FragmentSessionIgnoresNonKlibDependency
         | Quirk::FragmentSessionLacksJvmStandardLibrary
+        | Quirk::UnresolvedClassLiteralArgumentMustBeConst
         | Quirk::ReturnValueCheckerHasNoDefaultMode
         | Quirk::FeaturePreReleaseBoundIsInclusive
         | Quirk::ConstantGotoNotThreadedToComparison

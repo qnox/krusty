@@ -151,12 +151,8 @@ pub(super) fn reject_unsafe_implicit_receiver_member(
         return false;
     };
     let rendered = checker.diagnostic_type_name(receiver, &[receiver]);
-    checker.diags.error(
-        checker.span(expression),
-        format!(
-            "only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type '{rendered}'."
-        ),
-    );
+    let report = crate::diagnostic_wording::unsafe_call(checker.file.language.reference, &rendered);
+    checker.diags.report_error(checker.span(expression), report);
     true
 }
 
