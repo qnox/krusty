@@ -661,6 +661,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         | Quirk::AnnotationArgumentDiagnosedOnWholeExpression
         | Quirk::LocalVariableAnnotationArgumentIsNotConstant
         | Quirk::ReturnValueCheckerHasNoDefaultMode
+        | Quirk::LambdaContextParametersOmittedFromLocals
         | Quirk::FeaturePreReleaseBoundIsInclusive
         | Quirk::ConstantGotoNotThreadedToComparison
         | Quirk::NanResultFoldedToConstant => None,
