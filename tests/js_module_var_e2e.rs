@@ -28,9 +28,9 @@ fn mutable_imports_follow_the_js_module_rules_of_each_target() {
             .unwrap_or_else(|| panic!("{target:?} stdlib is required"));
         let libraries = KlibLibraries::open(&[KlibLibraryInput::platform_stdlib(stdlib, semantics)])
             .unwrap_or_else(|error| panic!("{target:?} stdlib: {error}"));
-        for (qualifier, qualified) in [("", false), ("@file:JsQualifier(\"nested\")", true)] {
+        for (qualifier, qualified) in [("", false), ("@file:kotlin.js.JsQualifier(\"nested\")", true)] {
             let source = format!(
-                "@file:JsModule(\"library\")\n\
+                "@file:kotlin.js.JsModule(\"library\")\n\
                  @file:OptIn(kotlin.js.ExperimentalWasmJsInterop::class)\n\
                  {qualifier}\n\
                  external var mutable: Int\n\
