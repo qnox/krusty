@@ -312,6 +312,13 @@ quirks! {
         kind: Output,
         platforms: [Jvm],
     }
+    /// Lambda literals implement contravariantly projected SAM methods directly.
+    ProjectedSamUsesDirectLambda {
+        since: Some(KotlinVersion::V2_5_0),
+        fixed_in: None,
+        kind: Output,
+        platforms: [Jvm],
+    }
     /// Kotlin/JVM records inherited `Any` members of abstract and sealed value classes as open
     /// declarations in metadata. Kotlin 2.5 omits these implicit declarations.
     OpenValueClassMetadataOmitsImplicitAnyMembers {

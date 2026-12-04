@@ -613,6 +613,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         | Quirk::StringLengthIsFoldedInBodies
         | Quirk::IndexedUpdateSplicesIntoEnclosingBlock
         | Quirk::ConstructorReferenceReportsVarargConversion
+        | Quirk::ProjectedSamUsesDirectLambda
         | Quirk::CallableReferenceSpreadsWholeVarargInput
         | Quirk::OpenValueClassMetadataOmitsImplicitAnyMembers
         | Quirk::CompanionFieldLeadsFieldTable

@@ -1889,7 +1889,7 @@ impl BodyLowering<'_> {
                 if !project_adapter {
                     self.fold_sam_converted_reference(&conversion, expression);
                 }
-                if !project_adapter
+                if (!project_adapter || self.ir.projected_sam_uses_direct_lambda())
                     && matches!(
                         self.ir.exprs.get(expression as usize),
                         Some(IrExpr::Lambda { .. })

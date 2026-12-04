@@ -2,6 +2,14 @@
 
 use crate::types::{Ty, TypeName};
 
+impl super::IrFile {
+    /// Whether this release lowers a projected SAM literal to a single implementation.
+    pub(crate) fn projected_sam_uses_direct_lambda(&self) -> bool {
+        self.reference
+            .has(crate::kotlin_version::Quirk::ProjectedSamUsesDirectLambda)
+    }
+}
+
 /// Stable declaration identity of the abstract method a SAM conversion implements.
 ///
 /// FIR chooses the method; lowering translates that choice once into this IR boundary contract so
