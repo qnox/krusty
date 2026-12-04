@@ -136,7 +136,7 @@ pub(super) fn accept_active_debug_metadata(
                     .at(classifier.span.lo)
                     .map(|prefix| crate::diag::Span::new(prefix.start.lo, classifier.span.hi))
                     .unwrap_or(classifier.span);
-                ir.record_class_diagnostic_span(class, declaration_span);
+                ir.record_class_diagnostic_spans(class, declaration_span, classifier.name_span);
                 for (entry, source) in ir.classes[class as usize]
                     .enum_entries
                     .iter_mut()
