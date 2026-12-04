@@ -529,6 +529,10 @@ pub(super) struct LinkedConstructor {
     pub(super) target: crate::fir::ExternalCallableId,
     pub(super) declaration: super::constructor_calls::ConstructorDeclaration,
     pub(super) materialized: Option<crate::ir::IrConstructorTarget>,
+    /// The function this unit runs as an allocation of a class the target lays out itself, whose
+    /// constructor runs statements of its own after its delegation: the target's class has no
+    /// place for them, as kotlinc's has.
+    pub(super) body: Option<crate::ir::FunId>,
 }
 
 /// The dependency property a call of one of its accessors reads or writes, as a source access of
