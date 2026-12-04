@@ -1237,6 +1237,37 @@ fn an_implicit_cast_to_the_value_nullable_type_is_the_widening_coercion() {
 }
 
 #[test]
+fn an_implicit_cast_of_a_nullable_value_to_a_non_null_supertype() {
+    let demo = demo(&[("f", &[T::NullableString], T::Any)], |_, body| {
+        let value = body.param(0);
+        let cast = body.type_operator(KlibIrTypeOperator::ImplicitCast, value, T::Any);
+        Some(vec![body.ret(cast)])
+    });
+    let mut unit = DependencyBodyUnit::default();
+    demo.lower(&mut unit, "f", &["f"]).expect("lowers");
+    let ir = unit.ir();
+    validated(ir);
+    let returned = ir
+        .exprs
+        .iter()
+        .find_map(|expr| match expr {
+            IrExpr::Return(Some(value)) => Some(*value),
+            _ => None,
+        })
+        .expect("the function returns the converted parameter");
+    let target = Ty::obj("kotlin/Any");
+    assert!(matches!(
+        ir.expr(returned),
+        IrExpr::TypeOp {
+            op: IrTypeOp::Cast,
+            type_operand,
+            ..
+        } if *type_operand == target
+    ));
+    assert_eq!(ir.checked_type(returned), Some(target));
+}
+
+#[test]
 fn an_implicit_cast_of_null_to_a_nullable_type_adds_nothing() {
     let demo = demo(&[("f", &[], T::NullableString)], |_, body| {
         let null = body.constant(T::NullableNothing, KlibIrConstant::Null);
