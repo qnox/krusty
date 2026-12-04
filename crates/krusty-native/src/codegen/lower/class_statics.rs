@@ -10,6 +10,9 @@ use super::*;
 use krusty::backend::class_statics::{ClassStaticPlan, ClassStaticTarget};
 use krusty::ir::IrClassActivationStep;
 
+const STATICS_STARTED: i64 = 1;
+const STATICS_COMPLETE: i64 = 2;
+
 /// A file's class static plan, and the emitted initializer of each class it gives statics.
 pub(super) struct FileClassStatics {
     pub(super) plan: ClassStaticPlan,
@@ -53,7 +56,7 @@ impl FileClassStatics {
 struct ClassInitializer {
     /// `kt_classinit_<class>`: runs the class's statics at most once.
     function: FuncId,
-    /// Set once the initializers have started.
+    /// Zero before the phase starts, then `STATICS_STARTED` or `STATICS_COMPLETE`.
     flag: DataId,
 }
 
@@ -123,6 +126,9 @@ impl<'a> FileLowering<'a> {
                 .collect();
             let initializer = &self.class_statics.initializers[&(class, phase)];
             let (function, flag) = (initializer.function, initializer.flag);
+            let before_flag = (phase == StaticsPhase::AfterCompanion).then(|| {
+                self.class_statics.initializers[&(class, StaticsPhase::BeforeCompanion)].flag
+            });
             let name = match phase {
                 StaticsPhase::BeforeCompanion => {
                     format!("{}.<clinit>", ir.classes[class as usize].fq_name())
@@ -141,12 +147,28 @@ impl<'a> FileLowering<'a> {
                     .load(types::I8, trusted(), flag_address, 0);
                 let run = body.builder.create_block();
                 let done = body.builder.create_block();
-                body.builder.ins().brif(state, done, &[], run, &[]);
+                let skip = if let Some(before_flag) = before_flag {
+                    // A read during the first phase can re-enter the class activation sequence.
+                    // Let the outer activation finish that phase before running later statics.
+                    let address = body.data_address(before_flag);
+                    let before = body.builder.ins().load(types::I8, trusted(), address, 0);
+                    let unfinished =
+                        body.builder
+                            .ins()
+                            .icmp_imm(IntCC::NotEqual, before, STATICS_COMPLETE);
+                    let started = body.builder.ins().icmp_imm(IntCC::NotEqual, state, 0);
+                    body.builder.ins().bor(started, unfinished)
+                } else {
+                    state
+                };
+                body.builder.ins().brif(skip, done, &[], run, &[]);
 
                 body.continue_in(run);
                 let flag_address = body.data_address(flag);
-                let one = body.builder.ins().iconst(types::I8, 1);
-                body.builder.ins().store(trusted(), one, flag_address, 0);
+                let started = body.builder.ins().iconst(types::I8, STATICS_STARTED);
+                body.builder
+                    .ins()
+                    .store(trusted(), started, flag_address, 0);
                 // Every reference slot is rooted before the first initializer runs, which may
                 // allocate and collect. The declaring file's initializer leaves these slots to
                 // this function, because another file can reach it without running that one.
@@ -175,6 +197,10 @@ impl<'a> FileLowering<'a> {
                     body.builder.ins().store(trusted(), value, address, 0);
                 }
                 if !body.terminated {
+                    let complete = body.builder.ins().iconst(types::I8, STATICS_COMPLETE);
+                    body.builder
+                        .ins()
+                        .store(trusted(), complete, flag_address, 0);
                     body.builder.ins().jump(done, &[]);
                 }
                 body.continue_in(done);
