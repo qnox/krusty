@@ -303,7 +303,6 @@ enum/enumNestedObjectInit.kt
 enum/enumNestedObjectInitCrossModule.kt
 enum/sortEnumEntries.kt
 evaluate/intrinsicConst/charConstructor.kt
-evaluate/intrinsicConst/lowerAndUpperCase.kt
 evaluate/ubyteOperations.kt
 evaluate/uintOperations.kt
 evaluate/ulongOperations.kt
