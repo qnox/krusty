@@ -524,7 +524,6 @@ sam/samWithAbstractToString.kt
 sam/samWithAbstractToString2.kt
 sam/samWithAbstractToString3.kt
 secondaryConstructors/enums.kt
-secondaryConstructors/fieldInitializerOptimization.kt
 secondaryConstructors/innerClasses.kt
 secondaryConstructors/innerClassesInheritance.kt
 secondaryConstructors/localClasses.kt
