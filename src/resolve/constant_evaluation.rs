@@ -277,16 +277,28 @@ impl<'a> Evaluator<'a> {
                 })
             }
             Expr::Call { callee, args } if args.is_empty() => {
-                let intrinsic = self
-                    .context
-                    .resolved_calls
-                    .get(&expression)
-                    .and_then(ResolvedCall::compiler_intrinsic)?;
+                let call = self.context.resolved_calls.get(&expression)?;
+                let uppercase = matches!(call, ResolvedCall::Extension(call)
+                    if call.callable.semantic_role == Some(SemanticCallRole::KotlinStringUppercase))
+                    && self.context.file.language.intrinsic_const_evaluation;
+                let intrinsic = call.compiler_intrinsic();
+                if !uppercase && intrinsic.is_none() {
+                    return None;
+                }
                 let Expr::Member { receiver, .. } = self.context.file.expr(*callee) else {
                     return None;
                 };
                 let operand = self.evaluate(*receiver, None)?;
-                match intrinsic {
+                if uppercase {
+                    let LibConst::Str(text) = operand.value else {
+                        return None;
+                    };
+                    return Some(LibraryConst {
+                        ty,
+                        value: LibConst::Str(uppercase_root(&text)),
+                    });
+                }
+                match intrinsic? {
                     CompilerIntrinsic::NumericConversion => {
                         evaluate_numeric_conversion(operand, ty)
                     }
@@ -391,6 +403,34 @@ impl<'a> Evaluator<'a> {
         .then_some(())?;
         arithmetic_numeric(expected, left, right, result_ty)
     }
+}
+
+fn uppercase_root(text: &KtString) -> KtString {
+    use unicode_general_category::{get_general_category, GeneralCategory};
+
+    let mut result = KtStringBuf::new();
+    for scalar in char::decode_utf16(text.units()) {
+        match scalar {
+            Ok(scalar) => {
+                let uppercase = scalar.to_uppercase();
+                // Kotlin's reference evaluator uses the JDK's Unicode 16 root-locale mapping.
+                // Preserve scalars with case pairs introduced by newer Rust Unicode tables.
+                if get_general_category(scalar) == GeneralCategory::Unassigned
+                    || uppercase
+                        .clone()
+                        .any(|mapped| get_general_category(mapped) == GeneralCategory::Unassigned)
+                {
+                    result.push(scalar);
+                } else {
+                    for mapped in uppercase {
+                        result.push(mapped);
+                    }
+                }
+            }
+            Err(error) => result.push_unit(error.unpaired_surrogate()),
+        }
+    }
+    result.finish()
 }
 
 /// The language role of the member declaration selected at `expression`: a property read's
@@ -762,6 +802,13 @@ fn push_constant_string(constant: &LibraryConst, output: &mut KtStringBuf) -> Op
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn root_uppercase_preserves_unpaired_surrogates_and_expands_case_mappings() {
+        let text = KtString::from_units(vec![0x00df, 0xd800, b'a'.into(), 0xd801, 0xdc28]);
+        let uppercase: Vec<_> = uppercase_root(&text).units().collect();
+        assert_eq!(uppercase, [0x0053, 0x0053, 0xd800, 0x0041, 0xd801, 0xdc00]);
+    }
 
     #[test]
     fn literal_extraction_remains_narrow() {

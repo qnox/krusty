@@ -49,6 +49,7 @@ pub(crate) fn attach_dependency_function_realization(
         Some(
             crate::types::SemanticCallRole::KotlinCharSequenceIterator
             | crate::types::SemanticCallRole::IntrinsicConstNumeric(_)
+            | crate::types::SemanticCallRole::KotlinStringUppercase
             | crate::types::SemanticCallRole::KotlinSuspendCoroutine,
         ) if !compiler_builtin_owner => None,
         role => role,
@@ -74,6 +75,18 @@ pub(crate) fn function_semantic_role(
         && !facts.is_infix
     {
         return Some(SemanticCallRole::KotlinCharSequenceIterator);
+    }
+    if facts.package.matches("kotlin/text")
+        && facts.name == "uppercase"
+        && plain(facts, FnKind::Extension)
+        && facts.receiver == Some(Ty::String)
+        && facts.params.is_empty()
+        && facts.ret == Ty::String
+        && facts.type_parameter_count == 0
+        && facts.vararg.is_none()
+        && !facts.is_operator
+    {
+        return Some(SemanticCallRole::KotlinStringUppercase);
     }
     if suspend_coroutine(facts) {
         return Some(SemanticCallRole::KotlinSuspendCoroutine);

@@ -458,8 +458,8 @@ var mutable = \"a\"
     common::assert_errors_match_kotlinc(&[("main.kt", src)], &[]);
 }
 
-/// kotlinc evaluates only an `@IntrinsicConstEvaluation` callee, so a call of any other library
-/// function is not a constant either.
+/// A library call is a constant only when the selected Kotlin compiler recognizes the operation.
+/// Kotlin 2.5 enables the evaluator that includes `String.uppercase()` by default.
 #[test]
 fn a_library_call_is_not_a_constant() {
     let src = "annotation class A(val s: String)
@@ -470,6 +470,23 @@ annotation class I(val i: Int)
 @A(\"a\".repeat(2)) fun l4() {}
 ";
     common::assert_errors_match_kotlinc(&[("main.kt", src)], &[]);
+}
+
+#[test]
+fn intrinsic_constant_evaluation_uses_the_selected_string_extension() {
+    let src = "// LANGUAGE: +IntrinsicConstEvaluation
+import kotlin.text.uppercase as builtinUppercase
+annotation class A(val s: String)
+const val text = \"ß\\uD800a\".builtinUppercase()
+@A(text) fun fromConstant() {}
+@A(\"ß\\uD800a\".builtinUppercase()) fun direct() {}
+fun String.uppercase(): String = this
+@A(\"a\".uppercase()) fun shadowed() {}
+";
+    common::assert_errors_match_kotlinc(
+        &[("main.kt", src)],
+        &common::language_directives::kotlinc_args(src),
+    );
 }
 
 /// Each array element is checked on its own, and an array with a non-constant element is also
