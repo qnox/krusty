@@ -1622,11 +1622,16 @@ mod tests {
             }
         );
         let trees = read_inlinable_declaration_trees(&archive).expect("decode prepared IR");
+        let reference = KlibIrSignature::Public(signature);
         let (arena, decoded) = trees
-            .function(&KlibIrSignature::Public(signature))
+            .function(&reference)
             .expect("the exact public declaration is indexed");
         assert_eq!(decoded.base.flags, 1026);
-        assert_eq!(decoded.prepared_inline_file, Some(0));
+        let source = trees
+            .function_source_file(&reference)
+            .expect("the original source file");
+        assert_eq!(source.name, "Probe.kt");
+        assert_eq!(decoded.prepared_inline_file.as_deref(), Some(source));
         let [parameter] = decoded.regular_parameters.as_slice() else {
             panic!("fixture has one regular parameter")
         };
