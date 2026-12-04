@@ -13,11 +13,14 @@ use crate::codegen::property_registry::ClassEntry;
 use krusty::backend::class_statics::{ClassStaticPlan, ClassStaticTarget};
 use krusty::ir::IrClassActivationStep;
 
+const STATICS_STARTED: i32 = 1;
+const STATICS_COMPLETE: i32 = 2;
+
 /// The emitted pieces of one class's static initialization.
 struct ClassInitializer {
     /// Runs the class's statics at most once.
     function: u32,
-    /// An `i32` global set once the initializers have started.
+    /// Zero before the phase starts, then `STATICS_STARTED` or `STATICS_COMPLETE`.
     flag: u32,
 }
 
@@ -301,13 +304,16 @@ impl ClassInitializers {
     ) -> Result<(), Unsupported> {
         let ir = context.ir;
         for group in self.plan.classes() {
-            let phases = [(Some(&group.statics), self.classes.get(&group.class))]
-                .into_iter()
-                .chain([(
+            let before = &self.classes[&group.class];
+            let phases = [
+                (Some(&group.statics), Some(before), None),
+                (
                     group.after_companion.as_ref(),
                     self.after_companion.get(&group.class),
-                )]);
-            for (statics, initializer) in phases {
+                    Some(before.flag),
+                ),
+            ];
+            for (statics, initializer, before_flag) in phases {
                 let (Some(statics), Some(initializer)) = (statics, initializer) else {
                     continue;
                 };
@@ -319,10 +325,18 @@ impl ClassInitializers {
                 let ty = module.func_type(Vec::new(), Vec::new());
                 let mut body = Body::new(context, module, runtime, &[], declared, Ty::Unit);
                 body.code.global_get(initializer.flag);
+                if let Some(before_flag) = before_flag {
+                    // A read during the first phase can re-enter the activation sequence. Leave
+                    // the later phase for the outer activation once the earlier statics are set.
+                    body.code.global_get(before_flag);
+                    body.code.i32_const(STATICS_COMPLETE);
+                    body.code.op(NE32);
+                    body.code.op(OR32);
+                }
                 body.code.if_(BlockType::Empty);
                 body.code.return_();
                 body.code.end();
-                body.code.i32_const(1);
+                body.code.i32_const(STATICS_STARTED);
                 body.code.global_set(initializer.flag);
                 for &index in statics.iter() {
                     let property = &ir.statics[index as usize];
@@ -331,6 +345,8 @@ impl ClassInitializers {
                         body.code.global_set(context.globals[index as usize]);
                     }
                 }
+                body.code.i32_const(STATICS_COMPLETE);
+                body.code.global_set(initializer.flag);
                 let Body { code, locals, .. } = body;
                 module.define(initializer.function, Function { ty, locals, code });
             }
