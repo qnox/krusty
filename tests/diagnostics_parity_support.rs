@@ -122,3 +122,20 @@ pub(super) fn useless_type_arguments_deprecation() -> &'static str {
         "This will become an error in language version 2.5. See https://youtrack.jetbrains.com/issue/KTLC-390."
     }
 }
+
+/// The expected CLI wording for an unsafe receiver in the selected kotlinc release.
+pub(super) fn expected_unsafe_call(receiver: &str) -> String {
+    use krusty::kotlin_version::{environment_release, KotlinVersion};
+
+    if environment_release() >= KotlinVersion::V2_5_0 {
+        format!(
+            "unsafe call on receiver of nullable type '{receiver}'. Consider using a safe call \
+             '?.' or non-null asserted call '!!.'."
+        )
+    } else {
+        format!(
+            "only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver \
+             of type '{receiver}'."
+        )
+    }
+}
