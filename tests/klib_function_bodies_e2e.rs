@@ -135,12 +135,16 @@ fn kotlinc_native_runs(program: &str, name: &str) {
     let (library_files, main_source) = program_sources(program);
     let work = scratch(&format!("krusty-{name}-official-consumer"));
     let library = write_library(&work, &library_files);
+    expect_native_program(&library, &main_source);
+    std::fs::remove_dir_all(work).expect("remove the consumer directory");
+}
+
+fn expect_native_program(library: &Path, main_source: &str) {
     let stdout = common::kotlinc_native_program_against(
-        &[&library],
+        &[library],
         &format!("{main_source}\nfun main() {{ print(box()) }}\n"),
     );
     assert_eq!(stdout, "OK");
-    std::fs::remove_dir_all(work).expect("remove the consumer directory");
 }
 
 #[test]
@@ -373,6 +377,33 @@ fn kotlinc_native_runs_a_program_against_a_krusty_written_library_of_several_fil
 #[test]
 fn kotlinc_native_keeps_krusty_written_functions_private_to_their_file() {
     kotlinc_native_runs(FILE_PRIVATE_FUNCTIONS, "file-private-functions");
+}
+
+#[test]
+fn kotlinc_native_reads_and_runs_nested_inlining_in_a_krusty_written_file() {
+    let (library_files, main_source) = program_sources(include_str!(
+        "box_regressions/multimodule/librarySameFileNestedInlining.kt"
+    ));
+    let work = scratch("first-stage-inlining");
+    let library = write_library(&work, &library_files);
+    let serialized = functions(&dump_ir(&library), &["calculate"]);
+    assert_eq!(
+        serialized.matches("origin=INLINE_ARGS_CONTAINER").count(),
+        2,
+        "{serialized}"
+    );
+    assert_eq!(
+        serialized.matches("RETURNABLE_BLOCK").count(),
+        2,
+        "{serialized}"
+    );
+    assert_eq!(
+        serialized.matches("inlinedFunctionSymbol:").count(),
+        2,
+        "{serialized}"
+    );
+    expect_native_program(&library, &main_source);
+    std::fs::remove_dir_all(work).expect("remove the consumer directory");
 }
 
 #[test]

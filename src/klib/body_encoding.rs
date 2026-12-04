@@ -6,11 +6,11 @@
 
 use super::body_tree::{
     BodyCatch, BodyExprId, BodyKind, BodyLambda, BodyLoop, BodyStatement, BodyVariable, CallTarget,
-    FunctionBody, JumpKind, ValueRef, VariableName,
+    FunctionBody, InlinedCall, JumpKind, ValueRef, VariableName,
 };
 use super::ir_tables::{
     lattice, symbol, IrTables, CLASS_SYMBOL, CONSTRUCTOR_SYMBOL, FIELD_SYMBOL, FUNCTION_SYMBOL,
-    VALUE_PARAMETER_SYMBOL,
+    RETURNABLE_BLOCK_SYMBOL, VALUE_PARAMETER_SYMBOL,
 };
 use crate::fx_hash::HashMap;
 use crate::ir::IrConst;
@@ -36,6 +36,7 @@ pub(super) struct BodyEncoder<'t> {
     /// The symbol of each lambda's local function, and of each of its value parameters.
     lambdas: HashMap<u32, u64>,
     lambda_parameters: HashMap<(u32, u32), u64>,
+    return_blocks: HashMap<u32, u64>,
     temporaries: u32,
 }
 
@@ -55,6 +56,7 @@ impl<'t> BodyEncoder<'t> {
             loops: HashMap::default(),
             lambdas: HashMap::default(),
             lambda_parameters: HashMap::default(),
+            return_blocks: HashMap::default(),
             temporaries: 0,
         }
     }
@@ -111,6 +113,7 @@ impl<'t> BodyEncoder<'t> {
         let origin = variable.origin;
         let name = match &variable.name {
             VariableName::Source(name) => name.clone(),
+            VariableName::InlineArgument(index) => format!("tmp{index}"),
             VariableName::Temporary(role) => {
                 let number = self.temporaries;
                 self.temporaries += 1;
@@ -142,12 +145,12 @@ impl<'t> BodyEncoder<'t> {
         let ty = self.ty(expression.ty);
         let mut encoded = Pb::new();
         encoded.field_varint(2, u64::from(ty));
-        let (field, operation) = self.operation(body, &expression.kind);
+        let (field, operation) = self.operation(body, &expression.kind, ty);
         encoded.field_message(field, &operation);
         encoded
     }
 
-    fn operation(&mut self, body: &FunctionBody, kind: &BodyKind) -> (u32, Pb) {
+    fn operation(&mut self, body: &FunctionBody, kind: &BodyKind, ty: u32) -> (u32, Pb) {
         let mut operation = Pb::new();
         let field = match kind {
             BodyKind::Const(constant) => {
@@ -201,6 +204,14 @@ impl<'t> BodyEncoder<'t> {
                 let value = self.expression(body, *value);
                 operation.field_message(2, &value);
                 12
+            }
+            BodyKind::InlineReturn { block, value } => {
+                operation.field_varint(1, self.return_blocks[block]);
+                operation.field_message(2, &self.expression(body, *value));
+                12
+            }
+            BodyKind::InlinedCall(expansion) => {
+                return (10, self.inlined_call(body, ty, expansion))
             }
             BodyKind::When { branches, origin } => {
                 for (condition, result) in branches {
@@ -371,6 +382,41 @@ impl<'t> BodyEncoder<'t> {
         (field, operation)
     }
 
+    fn inlined_call(&mut self, body: &FunctionBody, ty: u32, expansion: &InlinedCall) -> Pb {
+        let mut arguments = Pb::new();
+        for argument in &expansion.arguments {
+            arguments.repeated_message(1, &self.statement(body, argument));
+        }
+        let origin = self.tables.string("INLINE_ARGS_CONTAINER");
+        arguments.field_varint(2, u64::from(origin));
+
+        let signature = self.tables.local_signature();
+        let target = symbol(signature, RETURNABLE_BLOCK_SYMBOL);
+        self.return_blocks.insert(expansion.return_block, target);
+        let mut inlined_body = Pb::new();
+        for statement in &expansion.statements {
+            inlined_body.repeated_message(1, &self.statement(body, statement));
+        }
+        self.return_blocks.remove(&expansion.return_block);
+
+        let mut inlined = Pb::new();
+        inlined.field_varint(1, self.callee(&expansion.target, FUNCTION_SYMBOL));
+        inlined.field_message(3, &inlined_body);
+        // The common body writer has no Kotlin source coordinates. Kotlin IR uses -1 for an
+        // undefined offset, while the entry still names the source the inlined body came from.
+        inlined.field_varint(4, u64::MAX);
+        inlined.field_varint(5, u64::MAX);
+        inlined.field_varint(6, u64::from(self.tables.file_entry(&expansion.file_name)));
+
+        let mut return_body = Pb::new();
+        return_body.repeated_message(1, &expression_statement(ty, 43, &inlined));
+        let mut returnable = Pb::new();
+        returnable.field_varint(1, target);
+        returnable.field_message(2, &return_body);
+        arguments.repeated_message(1, &expression_statement(ty, 11, &returnable));
+        arguments
+    }
+
     fn callee(&mut self, target: &CallTarget, kind: u64) -> u64 {
         let signature = self.tables.target_signature(target);
         symbol(signature, kind)
@@ -512,4 +558,13 @@ impl<'t> BodyEncoder<'t> {
         };
         self.tables.ty(ty, self.type_parameters)
     }
+}
+
+fn expression_statement(ty: u32, field: u32, operation: &Pb) -> Pb {
+    let mut expression = Pb::new();
+    expression.field_varint(2, u64::from(ty));
+    expression.field_message(field, operation);
+    let mut statement = Pb::new();
+    statement.field_message(3, &expression);
+    statement
 }

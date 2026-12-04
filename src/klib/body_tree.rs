@@ -24,10 +24,12 @@ use super::inline_ir::DeclarationSignatures;
 
 mod arrays;
 mod closures;
+mod inline_calls;
 mod loops;
 
 use arrays::array_member;
 pub(in crate::klib) use closures::function_type_class;
+pub(in crate::klib) use inline_calls::InlinedCall;
 use loops::{EnclosingLoop, RangeLoop};
 
 /// What a body's nodes are translated against: the file, the identities its calls name, and the
@@ -39,6 +41,7 @@ pub(super) struct BodyScope<'a> {
     pub(super) builtins: &'a IrBuiltinOperators,
     /// The identities this file publishes for its classes, constructors and properties.
     pub(super) exports: &'a crate::backend::DependencyExportSignatures,
+    pub(super) inline_file: Option<&'a str>,
     /// The declared type of each physical parameter slot; the dispatch receiver is slot zero.
     pub(super) parameters: &'a [Ty],
     pub(super) type_parameters: &'a [IrTypeParameter],
@@ -102,6 +105,9 @@ impl FunctionBody {
     pub(super) fn has_file_private_reference(&self) -> bool {
         self.exprs.iter().any(|expr| match &expr.kind {
             BodyKind::Call { target, .. } => matches!(target, CallTarget::FilePrivate(_)),
+            BodyKind::InlinedCall(expansion) => {
+                matches!(expansion.target, CallTarget::FilePrivate(_))
+            }
             BodyKind::Lambda(lambda) => {
                 matches!(lambda.reflection_target, Some(CallTarget::FilePrivate(_)))
             }
@@ -192,6 +198,11 @@ pub(super) enum BodyKind {
         origin: Option<&'static str>,
     },
     Return(BodyExprId),
+    InlineReturn {
+        block: u32,
+        value: BodyExprId,
+    },
+    InlinedCall(Box<InlinedCall>),
     When {
         branches: Vec<(BodyExprId, BodyExprId)>,
         origin: Option<&'static str>,
@@ -335,34 +346,37 @@ pub(super) enum VariableName {
     /// A compiler temporary, numbered within its body; kotlinc suffixes the number with the role
     /// the temporary plays, as in `tmp0_elvis_lhs`.
     Temporary(Option<&'static str>),
+    /// An argument temporary numbered within one `INLINE_ARGS_CONTAINER`.
+    InlineArgument(usize),
 }
 
 /// The block body of a function, or `None` when a node is not translated yet.
 pub(super) fn function_body(scope: &BodyScope<'_>, body: ExprId) -> Option<FunctionBody> {
-    // A source body is a block holding the written block; the outer one only groups it.
-    let mut block = body;
-    loop {
-        let IrExpr::Block { stmts, value: None } = scope.ir.expr(block) else {
-            return None;
-        };
-        match stmts.as_slice() {
-            [only] if matches!(scope.ir.expr(*only), IrExpr::Block { value: None, .. }) => {
-                block = *only;
-            }
-            _ => break,
-        }
-    }
-    let IrExpr::Block { stmts, value: None } = scope.ir.expr(block) else {
-        return None;
-    };
-    let mut translation = Translation::new(scope, assigned_locals(scope.ir, block));
-    let statements = stmts
+    let statements = function_statements(scope.ir, body)?;
+    let mut translation = Translation::new(scope, assigned_locals(scope.ir, body));
+    let statements = statements
         .iter()
         .map(|statement| translation.statement(*statement))
         .collect::<Option<Vec<_>>>()?;
     let mut body = translation.body;
     body.statements = statements;
     Some(body)
+}
+
+fn function_statements(ir: &IrFile, body: ExprId) -> Option<&[ExprId]> {
+    // A source body is a block holding the written block; the outer one only groups it.
+    let mut block = body;
+    loop {
+        let IrExpr::Block { stmts, value: None } = ir.expr(block) else {
+            return None;
+        };
+        match stmts.as_slice() {
+            [only] if matches!(ir.expr(*only), IrExpr::Block { value: None, .. }) => {
+                block = *only;
+            }
+            _ => return Some(stmts),
+        }
+    }
 }
 
 /// The single expression `expression`, such as a property's initializer, with the body that
@@ -432,6 +446,8 @@ struct Translation<'s, 'a> {
     /// never names a variable of the function around it.
     next_local: u32,
     next_lambda: u32,
+    next_inline_block: u32,
+    active_inline_functions: HashSet<crate::ir::FunId>,
 }
 
 /// The values one common-IR function body reads by slot.
@@ -447,6 +463,8 @@ struct Frame {
     /// The lambda whose body this is, which its `return`s leave; `None` for the declaring
     /// function.
     lambda: Option<u32>,
+    /// The returnable block a copied function body's own returns leave.
+    inline_return: Option<u32>,
 }
 
 impl<'s, 'a> Translation<'s, 'a> {
@@ -465,10 +483,13 @@ impl<'s, 'a> Translation<'s, 'a> {
                 assigned,
                 loops: Vec::new(),
                 lambda: None,
+                inline_return: None,
             },
             next_loop: 0,
             next_local: 0,
             next_lambda: 0,
+            next_inline_block: 0,
+            active_inline_functions: HashSet::default(),
         }
     }
 }
@@ -601,11 +622,14 @@ impl Translation<'_, '_> {
                     Some(value) => self.expr(*value)?,
                     None => self.unit_value(),
                 };
-                match self.frame.lambda {
-                    Some(lambda) => {
+                match (self.frame.lambda, self.frame.inline_return) {
+                    (Some(lambda), _) => {
                         self.push(Ty::Nothing, BodyKind::LambdaReturn { lambda, value })
                     }
-                    None => self.push(Ty::Nothing, BodyKind::Return(value)),
+                    (None, Some(block)) => {
+                        self.push(Ty::Nothing, BodyKind::InlineReturn { block, value })
+                    }
+                    (None, None) => self.push(Ty::Nothing, BodyKind::Return(value)),
                 }
             }
             IrExpr::Block { stmts, value } => {
@@ -1410,6 +1434,11 @@ impl Translation<'_, '_> {
             (true, Some(_)) => self.received_on(target, arguments.first().copied())?,
             _ => target,
         };
+        if let (Callee::Local(function), None) = (callee, dispatch_receiver) {
+            if let Some(expansion) = self.inline_local_call(*function, &target, &arguments, ty) {
+                return Some(expansion);
+            }
+        }
         self.push(ty, call(target, arguments, None))
     }
 
