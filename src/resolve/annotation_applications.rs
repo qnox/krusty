@@ -128,6 +128,7 @@ enum AnnotationApplicationHost {
         has_backing_field: bool,
         mutable: bool,
         constructor_parameter: bool,
+        top_level_with_initializer: bool,
     },
     NonProperty {
         declaration_target: AnnotationHostKind,
@@ -308,6 +309,9 @@ impl Checker<'_> {
                     has_backing_field,
                     mutable: property.is_var,
                     constructor_parameter: false,
+                    top_level_with_initializer: matches!(owner, PropertyAnnotationOwner::File)
+                        && !property.is_companion_block_member
+                        && property.init.is_some(),
                 },
             );
         }
@@ -363,6 +367,7 @@ impl Checker<'_> {
                     has_backing_field: !owner_is_annotation,
                     mutable: parameter.is_var,
                     constructor_parameter: true,
+                    top_level_with_initializer: false,
                 }
             } else {
                 AnnotationApplicationHost::NonProperty {
@@ -610,8 +615,55 @@ impl Checker<'_> {
         internal: TypeName,
         host: AnnotationApplicationHost,
     ) -> bool {
+        let valid_initialization = self.validate_eager_initialization(annotation, internal, host);
         if let AnnotationApplicationHost::Property { mutable, .. } = host {
-            return self.validate_immutable_volatile_property(mutable, annotation, internal);
+            return self.validate_immutable_volatile_property(mutable, annotation, internal)
+                && valid_initialization;
+        }
+        valid_initialization
+    }
+
+    /// The initialization annotation needs a top-level property with an initializer. The
+    /// ordinary annotation target check still reports an invalid local-variable application.
+    fn validate_eager_initialization(
+        &mut self,
+        annotation: &AnnotationRef,
+        internal: TypeName,
+        host: AnnotationApplicationHost,
+    ) -> bool {
+        if (internal != crate::types::wk::eager_initialization()
+            && internal != crate::types::wk::native_eager_initialization())
+            || !matches!(
+                host,
+                AnnotationApplicationHost::Property {
+                    top_level_with_initializer: false,
+                    ..
+                } | AnnotationApplicationHost::NonProperty {
+                    declaration_target: AnnotationHostKind::LocalVariable,
+                    ..
+                }
+            )
+        {
+            return true;
+        }
+        let span = Span::new(annotation.at, annotation.span.hi);
+        if self.file.language.forbid_non_top_level_eager_initialization {
+            let name = crate::diag::names::INAPPLICABLE_EAGER_INITIALIZATION_ERROR;
+            if self.suppresses_diagnostic(name.as_str()) {
+                return true;
+            }
+            self.diags.error_named(
+                span,
+                name,
+                crate::diagnostic_wording::INAPPLICABLE_EAGER_INITIALIZATION,
+            );
+            return false;
+        }
+        let name = crate::diag::names::INAPPLICABLE_EAGER_INITIALIZATION_WARNING;
+        if let Some(message) = &self.file.language.inapplicable_eager_initialization_warning {
+            if !self.suppresses_diagnostic(name.as_str()) {
+                self.diags.warning_named(span, name, message.clone());
+            }
         }
         true
     }
@@ -661,6 +713,7 @@ impl Checker<'_> {
                 has_backing_field,
                 mutable,
                 constructor_parameter,
+                ..
             } => (
                 Some(declaration_target),
                 Some(field_unavailable_target),

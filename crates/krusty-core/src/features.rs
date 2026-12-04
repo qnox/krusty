@@ -264,6 +264,7 @@ const MODELED_FEATURES: &[&str] = &[
     "ForbidArrayOfNothingInLhsOfClassLiteral",
     "ForbidExternalEnumEntriesAndPrimaryConstructorProperties",
     "ForbidJavaClassPropertyReferences",
+    "ForbidNonTopLevelEagerInitialization",
     "ForbidOperatorEqualsInEnumEntriesAndAnonymousObjects",
     "ForbidUpperBoundsViolationOnTypeOperatorAndParameterBounds",
     "ForbidUselessTypeArgumentsIn25",

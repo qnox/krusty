@@ -9,6 +9,10 @@
 
 use crate::diag::{names, NamedMessage};
 
+/// The message shared by the warning and error for an invalid initialization annotation.
+pub(crate) const INAPPLICABLE_EAGER_INITIALIZATION: &str =
+    "'@EagerInitialization' is only applicable to a top-level property with an initializer.";
+
 /// `NO_ACTUAL_FOR_EXPECT`, from IR actualization (`IrActualizationErrors`): it quotes the
 /// declaration and the module and ends in a full stop.
 pub fn no_actual_for_expect(name: &str, module_name: &str, target: &str) -> String {
