@@ -4,6 +4,7 @@
 //! the checked receiver affect the reference compiler's diagnostic wording.
 
 use super::*;
+use crate::kotlin_version::Quirk;
 use crate::types::TyKind;
 
 /// `FUNCTION_EXPECTED` when `name` is a zero-argument member function used as a value.
@@ -57,6 +58,33 @@ pub(crate) fn unresolved_member_message(
 }
 
 impl Checker<'_> {
+    /// Choose the diagnostic span of an incompatible initializer, assignment or default value.
+    pub(super) fn value_diagnostic_span(&self, value: ExprId, actual: Ty) -> Span {
+        if actual == Ty::Null {
+            return self.span(value);
+        }
+        if !self
+            .file
+            .language
+            .reference
+            .has(Quirk::ValueMismatchUsesOuterExpressionSpan)
+            && !self
+                .file
+                .parenthesized_expression_spans
+                .contains_key(&value.0)
+        {
+            match self.file.expr(value) {
+                Expr::Call { .. } => return self.call_callee_name_span(value),
+                Expr::Member { name, .. }
+                | Expr::SafeCall { name, .. }
+                | Expr::CallableRef { name, .. } => return self.member_name_span(value, name),
+                Expr::Name(_) | Expr::AnnotationArrayLiteral(_) => return self.span(value),
+                _ => {}
+            }
+        }
+        self.value_operator_span(value)
+    }
+
     pub(super) fn report_nullable_receiver(&mut self, span: Span, receiver: Ty) {
         let receiver = self.diagnostic_type_name(receiver, &[receiver]);
         self.diags.report_error(

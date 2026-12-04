@@ -230,6 +230,39 @@ fun box(): String = create(StrFactory()).describe()
 }
 
 #[test]
+fn written_value_type_mismatches_match_reference_locations() {
+    const SOURCE: &str = r#"class Receiver {
+    val property: String = "value"
+    fun getString(): String = property
+}
+val propertyInit: Int = Receiver().property
+val callInit: Int = Receiver().getString()
+val referenceInit: Int = Receiver()::getString
+val parenthesizedInit: Int = (Receiver().property)
+fun use(r: Receiver, nullable: Receiver?, p: Int = r.getString()) {
+    var x: Int = r.property
+    x = r.getString()
+    x = nullable?.property
+    x = (r.getString())
+    x = null
+}
+"#;
+    let diagnostics =
+        common::compiler_diagnostics(&[("Values.kt", SOURCE)], &[common::stdlib_jar()]);
+    assert_eq!(
+        (diagnostics.krusty_code, diagnostics.reference_code),
+        (1, 1)
+    );
+    let reference = common::compiler_errors(&diagnostics.reference_stderr);
+    let actual = common::compiler_errors(&format!(
+        "{}{}",
+        diagnostics.krusty_stderr, diagnostics.krusty_stdout
+    ));
+    assert_eq!(reference.len(), 10);
+    assert_eq!(actual, reference);
+}
+
+#[test]
 fn constructor_call_contradicting_the_expected_type_still_errors() {
     let src = r#"
 interface MyMap<K, V>
