@@ -45,6 +45,7 @@ impl BodyLowering<'_> {
             declared_receiver,
             extension_receiver: target_is_extension,
             parameters,
+            vararg_parameter,
             result,
             declared_result,
             semantic_role,
@@ -134,11 +135,14 @@ impl BodyLowering<'_> {
                                     ),
                                 );
                             }
-                            IrCheckedArgument::Expression {
+                            let value = self.ir.add_expr(IrExpr::GetValue(own_start + *source));
+                            super::checked_arguments::reference_argument(
+                                self.ir,
                                 parameter,
-                                value: self.ir.add_expr(IrExpr::GetValue(own_start + *source)),
-                                context: Default::default(),
-                            }
+                                value,
+                                parameters[parameter as usize].get(),
+                                vararg_parameter,
+                            )
                         }
                         FirAdaptedReferenceArgument::Context => {
                             return Err(FirLoweringFailure::UnsupportedExternalCallableReference(
@@ -188,10 +192,15 @@ impl BodyLowering<'_> {
             own_parameter_slots
                 .into_iter()
                 .enumerate()
-                .map(|(parameter, source)| IrCheckedArgument::Expression {
-                    parameter: parameter as u32,
-                    value: self.ir.add_expr(IrExpr::GetValue(own_start + source)),
-                    context: Default::default(),
+                .map(|(parameter, source)| {
+                    let value = self.ir.add_expr(IrExpr::GetValue(own_start + source));
+                    super::checked_arguments::reference_argument(
+                        self.ir,
+                        parameter as u32,
+                        value,
+                        parameters[parameter].get(),
+                        vararg_parameter,
+                    )
                 })
                 .collect()
         };

@@ -25,6 +25,7 @@ pub(super) struct ConstructorReferenceTarget<'a> {
     pub(super) classifier: TypeName,
     pub(super) outer: Option<ResolvedTy>,
     pub(super) parameters: &'a [ResolvedTy],
+    pub(super) vararg_parameter: Option<u32>,
     pub(super) result: ResolvedTy,
 }
 
@@ -60,6 +61,7 @@ impl BodyLowering<'_> {
             classifier,
             outer,
             parameters,
+            vararg_parameter,
             result,
         } = constructor;
         let failed = || unsupported_constructor_reference(target);
@@ -88,11 +90,18 @@ impl BodyLowering<'_> {
             if reference.params.len() != parameters.len() {
                 return Err(failed());
             }
-            let arguments = (0..parameters.len())
-                .map(|parameter| crate::ir::IrCheckedArgument::Expression {
-                    parameter: parameter as u32,
-                    value: self.ir.add_expr(IrExpr::GetValue(parameter as u32)),
-                    context: Default::default(),
+            let arguments = parameters
+                .iter()
+                .enumerate()
+                .map(|(parameter, ty)| {
+                    let value = self.ir.add_expr(IrExpr::GetValue(parameter as u32));
+                    super::checked_arguments::reference_argument(
+                        self.ir,
+                        parameter as u32,
+                        value,
+                        ty.get(),
+                        vararg_parameter,
+                    )
                 })
                 .collect::<Vec<_>>();
             let construction = self.constructor_reference_call(
@@ -177,11 +186,14 @@ impl BodyLowering<'_> {
                         FirAdaptedReferenceArgument::Value(source)
                             if reference.params.get(*source as usize).is_some() =>
                         {
-                            crate::ir::IrCheckedArgument::Expression {
+                            let value = self.ir.add_expr(IrExpr::GetValue(own_start + *source));
+                            super::checked_arguments::reference_argument(
+                                self.ir,
                                 parameter,
-                                value: self.ir.add_expr(IrExpr::GetValue(own_start + *source)),
-                                context: Default::default(),
-                            }
+                                value,
+                                parameters[parameter as usize].get(),
+                                vararg_parameter,
+                            )
                         }
                         FirAdaptedReferenceArgument::Context => return Err(failed()),
                         FirAdaptedReferenceArgument::Default => {
@@ -219,16 +231,20 @@ impl BodyLowering<'_> {
             if reference.params.len() != parameters.len() + identity_source_start {
                 return Err(failed());
             }
-            (0..parameters.len())
-                .map(|parameter| crate::ir::IrCheckedArgument::Expression {
-                    parameter: u32::try_from(parameter)
-                        .expect("too many constructor-reference parameters"),
-                    value: self.ir.add_expr(IrExpr::GetValue(
-                        own_start
-                            + u32::try_from(parameter + identity_source_start)
-                                .expect("too many constructor-reference parameters"),
-                    )),
-                    context: Default::default(),
+            parameters
+                .iter()
+                .enumerate()
+                .map(|(parameter, ty)| {
+                    let source = u32::try_from(parameter + identity_source_start)
+                        .expect("too many constructor-reference parameters");
+                    let value = self.ir.add_expr(IrExpr::GetValue(own_start + source));
+                    super::checked_arguments::reference_argument(
+                        self.ir,
+                        parameter as u32,
+                        value,
+                        ty.get(),
+                        vararg_parameter,
+                    )
                 })
                 .collect()
         };
