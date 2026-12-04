@@ -1663,12 +1663,22 @@ fn stdlib_calls_reach_header_declared_callees() {
     // An unsigned constant is serialized as its signed bits, typed unsigned, and now lowers: the
     // six reaches that declined at it go on to decline at a member call or a property accessor
     // signature, where the deeper bodies are counted once per path that reaches them.
+    let archive = crate::klib::KlibArchive::open(&root.join("klib/common/stdlib"))
+        .expect("the selected Native stdlib");
+    let manifest = archive.manifest().expect("the Native stdlib manifest");
+    // Distributions can contain a stdlib built by a development compiler. Key the measured
+    // counts by the producer identity embedded in that archive.
+    let (generics, members, unserialized) = match manifest.compiler_version() {
+        Some("2.4.20-dev-7885") => (168, 97, 100),
+        Some("2.5.0-dev-9169") => (157, 101, 112),
+        producer => panic!("no measured Native stdlib callee counts for {producer:?}"),
+    };
     let expected = vec![
                 ("it calls `kotlin.ArithmeticException.<init>`)", 2),
                 ("it calls `kotlin.NumberFormatException.<init>`)", 4),
                 ("it calls `kotlin.UInt.<init>`)", 4),
                 ("it converts a value implicitly)", 4),
-                ("it declares type parameters)", 168),
+                ("it declares type parameters)", generics),
                 (
                     "it uses a `for` loop over a progression that is not a range literal)",
                     4,
@@ -1678,13 +1688,13 @@ fn stdlib_calls_reach_header_declared_callees() {
                      indices)",
                     6,
                 ),
-                ("it uses a call of a member function)", 97),
+                ("it uses a call of a member function)", members),
                 ("it uses a call through a property accessor signature)", 47),
                 (
                     "it uses an enum value whose class the closure did not read)",
                     1,
                 ),
-                ("its library serializes none)", 100),
+                ("its library serializes none)", unserialized),
                 (
                     "its serialized declaration disagrees with the selected one: an object literal's supertype TypeName(\"kotlinx/cinterop/CValues\") is not a selected classifier)",
                     1,
