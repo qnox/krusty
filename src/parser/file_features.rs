@@ -394,10 +394,26 @@ mod tests {
             let mut file = File::default();
             apply_file_features(&mut file, &features);
             assert!(!file.language.forbid_useless_type_arguments, "{release}");
+            assert!(
+                file.language.type_arguments_not_allowed_warning.is_some(),
+                "{release}"
+            );
             features.enable(feature);
             apply_file_features(&mut file, &features);
             assert!(file.language.forbid_useless_type_arguments, "{release}");
         }
+
+        let mut file = File::default();
+        apply_file_features(
+            &mut file,
+            &LangFeatures::for_release(
+                KotlinVersion::V2_5_0,
+                LanguageVersion::V2_6,
+                LanguageVersion::V2_6,
+            ),
+        );
+        assert!(file.language.forbid_useless_type_arguments);
+        assert!(file.language.type_arguments_not_allowed_warning.is_none());
     }
 
     #[test]
