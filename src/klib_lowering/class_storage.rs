@@ -2,8 +2,8 @@
 
 use super::class_headers::ClassMemberHeader;
 use super::decline::KlibBodyDeclineReason;
-use super::klib_types::semantic_type;
 use crate::fx_hash::HashSet;
+use crate::klib_libraries::KlibDeclarationBodies;
 use crate::metadata::klib_ir::tree::{KlibIrField, KlibIrMember};
 use crate::metadata::klib_ir::{KlibIrSymbol, KlibIrSymbolKind};
 use crate::types::Visibility;
@@ -38,12 +38,11 @@ pub(super) fn backed_properties(
 /// Incremental authentication lets constructors preserve field/initializer diagnostic order.
 pub(super) fn declared_field<'a>(
     header: &ClassMemberHeader<'_, 'a>,
+    bodies: &KlibDeclarationBodies,
     field: &'a KlibIrField,
     identities: &mut HashSet<&'a KlibIrSymbol>,
 ) -> Result<crate::libraries::KlibStoredField, KlibBodyDeclineReason> {
-    stored_field(field, identities, || {
-        semantic_type(header.arena, &header.types, field.ty)
-    })
+    stored_field(field, identities, || header.type_at(bodies, field.ty))
 }
 
 /// Storage identity and flags, then `ty`. Callers resolve `ty` from the declaration that owns the
@@ -87,6 +86,7 @@ pub(super) struct ClassStoragePlan<'a> {
 /// executable payloads part of the persisted storage declaration.
 pub(super) fn authenticate<'a>(
     header: &ClassMemberHeader<'_, 'a>,
+    bodies: &KlibDeclarationBodies,
     superclass: crate::types::Ty,
     mut member: impl FnMut(
         &'a KlibIrMember,
@@ -100,7 +100,7 @@ pub(super) fn authenticate<'a>(
     for declaration in members {
         let field = if let Some(field) = member_field(declaration) {
             let index = u32::try_from(fields.len()).expect("a field list fits u32");
-            fields.push(declared_field(header, field, &mut identities)?);
+            fields.push(declared_field(header, bodies, field, &mut identities)?);
             field_declarations.push(field);
             Some((index, field))
         } else {

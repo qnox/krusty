@@ -8,7 +8,9 @@
 //! classifiers and have no name of this shape; [`source_class_names`] gives every source classifier
 //! of a file the name Kotlin's IR gives it.
 
-use crate::ir::{ClassId, IrFile, IrLocalClassOwner, IrSiteClassContainer, IrSiteClassName};
+use crate::ir::{
+    ClassId, IrFile, IrLocalClassNameRoot, IrLocalClassOwner, IrSiteClassContainer, IrSiteClassName,
+};
 use crate::libraries::ClassifierDeclarationKey;
 use crate::types::{ClassifierDeclarationName, TypeName};
 
@@ -128,6 +130,17 @@ pub fn source_class_names(ir: &IrFile, class: ClassId) -> Option<ClassNames> {
         // Boundary conversion: the package path is spelled with `/` in the name tree.
         None => provenance.source.package().render().replace('/', "."),
     };
+    if matches!(provenance.source, IrLocalClassNameRoot::Dependency { .. })
+        && provenance.lexical_owner.is_none()
+        && provenance.ordinal.is_none()
+    {
+        for owner in &provenance.segments[..provenance.segments.len().saturating_sub(1)] {
+            if !qualified.is_empty() {
+                qualified.push('.');
+            }
+            qualified.push_str(owner);
+        }
+    }
     if !qualified.is_empty() {
         qualified.push('.');
     }

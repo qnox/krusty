@@ -1,14 +1,14 @@
 //! Exact declaration-owned class membership and formal bindings shared by member calls.
 
 use super::decline::KlibBodyDeclineReason;
-use super::klib_types::{classifier_name, semantic_type, KlibTypeParameters};
+use super::klib_types::{classifier_name, semantic_type, semantic_type_in, KlibTypeParameters};
 use crate::fx_hash::HashSet;
 use crate::klib_libraries::KlibDeclarationBodies;
 use crate::libraries::{
     KlibAccessorRole, KlibBodyCallable, KlibBodyClassContract, KlibBodyClassParameters,
 };
 use crate::metadata::klib_ir::tree::{
-    KlibIrArena, KlibIrClass, KlibIrFunction, KlibIrTypeParameter, KlibIrVariance,
+    KlibIrArena, KlibIrClass, KlibIrFunction, KlibIrTypeId, KlibIrTypeParameter, KlibIrVariance,
 };
 use crate::metadata::klib_ir::KlibIrSymbolKind;
 use crate::metadata::klib_ir::{
@@ -26,6 +26,18 @@ pub(super) struct ClassMemberHeader<'a, 'b> {
     pub(super) formals: Vec<String>,
     /// The outer instance an inner class's instance holds.
     pub(super) outer: Option<OuterClass<'b>>,
+}
+
+impl ClassMemberHeader<'_, '_> {
+    pub(super) fn type_at(
+        &self,
+        bodies: &KlibDeclarationBodies,
+        ty: KlibIrTypeId,
+    ) -> Result<Ty, KlibBodyDeclineReason> {
+        semantic_type_in(self.arena, &self.types, ty, &|signature| {
+            super::same_library_class::classifier(bodies, &self.contract.module, signature)
+        })
+    }
 }
 
 /// The class enclosing an inner class: its `this`, which the inner class's bodies read, and its

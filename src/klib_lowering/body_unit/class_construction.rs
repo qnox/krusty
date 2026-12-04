@@ -636,7 +636,12 @@ impl<'u, 's> Linker<'u, 's> {
                 "a value class without exactly one backing field",
             ));
         };
-        let stored = super::super::class_storage::declared_field(header, field, &mut identities)?;
+        let stored = super::super::class_storage::declared_field(
+            header,
+            self.sources.bodies,
+            field,
+            &mut identities,
+        )?;
         let identity = KlibDependencyCallable {
             module: contract.module.clone(),
             declaration: KlibDeclarationSignature::Public(contract.signature.clone()),
@@ -892,13 +897,17 @@ impl<'u, 's> Linker<'u, 's> {
             .iter()
             .filter_map(super::super::class_storage::member_field)
             .map(|field| {
-                super::super::class_storage::declared_field(header, field, &mut identities).map(
-                    |stored| {
-                        IrField::new(stored.name.clone(), stored.ty)
-                            .with_is_final(stored.final_)
-                            .with_is_private(stored.private)
-                    },
+                super::super::class_storage::declared_field(
+                    header,
+                    self.sources.bodies,
+                    field,
+                    &mut identities,
                 )
+                .map(|stored| {
+                    IrField::new(stored.name.clone(), stored.ty)
+                        .with_is_final(stored.final_)
+                        .with_is_private(stored.private)
+                })
             })
             .collect::<Result<_, _>>()?;
         if let Some(outer) = header.outer {

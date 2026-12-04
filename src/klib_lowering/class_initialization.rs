@@ -6,7 +6,6 @@
 
 use super::class_headers::{self, ClassMemberHeader};
 use super::decline::KlibBodyDeclineReason;
-use super::klib_types::semantic_type;
 use crate::fx_hash::HashSet;
 use crate::klib_libraries::{KlibCalleeOrigin, KlibDeclarationBodies};
 use crate::libraries::{
@@ -235,7 +234,7 @@ fn admit<'a, 'b>(
         .class
         .supertypes
         .iter()
-        .map(|&supertype| semantic_type(header.arena, &header.types, supertype))
+        .map(|&supertype| header.type_at(bodies, supertype))
         .collect::<Result<Vec<_>, _>>()?;
     let Some(KlibIrBody::Block(statements)) = &header.function.body else {
         // A bodyless or synthetic constructor retains its separately authenticated target boundary.
@@ -246,7 +245,7 @@ fn admit<'a, 'b>(
         .this_receiver
         .as_ref()
         .ok_or_else(|| mismatch("a materialized class has no serialized instance receiver"))?;
-    if semantic_type(header.arena, &header.types, receiver.ty)? != contract.self_type() {
+    if header.type_at(bodies, receiver.ty)? != contract.self_type() {
         return Err(mismatch(
             "a class instance receiver has another declared type",
         ));
@@ -308,10 +307,12 @@ fn admit<'a, 'b>(
         ));
     }
     let mut steps = Vec::new();
-    let storage =
-        super::class_storage::authenticate(&header, declared_superclass, |member, field| {
-            record_initializer(member, field, &mut steps)
-        })?;
+    let storage = super::class_storage::authenticate(
+        &header,
+        bodies,
+        declared_superclass,
+        |member, field| record_initializer(member, field, &mut steps),
+    )?;
     if !body.is_empty() {
         steps.push(InitializationStep::Block(body));
     }
@@ -387,7 +388,7 @@ fn superclass_delegation(
             let argument = argument.ok_or_else(|| {
                 mismatch("a superclass constructor delegation omits a type argument")
             })?;
-            semantic_type(header.arena, &header.types, argument)
+            header.type_at(bodies, argument)
         })
         .collect::<Result<Vec<_>, _>>()?;
     let applied = |owner| {
@@ -600,7 +601,7 @@ fn own_delegation_from<'a, 'b>(
         .map(|argument| {
             let argument = argument
                 .ok_or_else(|| mismatch("a delegation within the class omits a type argument"))?;
-            semantic_type(header.arena, &header.types, argument)
+            header.type_at(bodies, argument)
         })
         .collect::<Result<Vec<_>, _>>()?;
     let own_formals = contract

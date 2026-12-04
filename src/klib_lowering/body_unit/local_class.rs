@@ -595,9 +595,15 @@ impl<'s> Linker<'_, 's> {
             ));
         };
         let defaults = declaration
-            .regular_parameters
+            .extension_receiver
             .iter()
-            .map(|parameter| parameter.default_value.is_some())
+            .map(|_| false)
+            .chain(
+                declaration
+                    .regular_parameters
+                    .iter()
+                    .map(|parameter| parameter.default_value.is_some()),
+            )
             .collect();
         Ok(super::super::same_library_class::linked_member(
             class,

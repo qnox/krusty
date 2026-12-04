@@ -25,7 +25,7 @@ impl BodyLowering<'_> {
     /// function whose result is not `Unit` must not reach the end of its body: the body is typed
     /// `Nothing`, or leaves the function on every path as the checker's missing-return check reads
     /// it ([`Self::statements_terminate`]). One that can reach its end declines.
-    pub(in super::super) fn body(mut self, statements: &[KlibIrStatement]) -> Lowered<ExprId> {
+    pub(in super::super) fn body(&mut self, statements: &[KlibIrStatement]) -> Lowered<ExprId> {
         let source = self.block(statements)?;
         if self.header.result() != Ty::Unit
             && self.lowered_type(source) != Ty::Nothing
@@ -39,6 +39,17 @@ impl BodyLowering<'_> {
         });
         self.ir.callable_scopes.insert(source);
         self.ir.callable_scopes.insert(body);
+        Ok(body)
+    }
+
+    /// The declaration's defaults use the same receiver storage as its body and a fresh local
+    /// namespace for each parameter.
+    pub(in super::super) fn body_with_defaults(
+        mut self,
+        statements: &[KlibIrStatement],
+    ) -> Lowered<ExprId> {
+        let body = self.body(statements)?;
+        self.publish_defaults()?;
         Ok(body)
     }
 
@@ -101,6 +112,41 @@ impl BodyLowering<'_> {
         }
         self.declared_lowered(lowered, declared)
     }
+
+    fn publish_defaults(mut self) -> Lowered<()> {
+        if let Some(defaults) = self.parameter_defaults()? {
+            self.ir
+                .fn_params
+                .get_mut(&self.function.function)
+                .expect("a declared function publishes its parameters")
+                .defaults = Some(defaults);
+        }
+        Ok(())
+    }
+
+    fn parameter_defaults(&mut self) -> Lowered<Option<Vec<Option<ExprId>>>> {
+        if self.header.defaults().iter().all(Option::is_none) {
+            return Ok(None);
+        }
+        let mut defaults = Vec::with_capacity(self.header.params().len());
+        for (&default, &declared) in self.header.defaults().iter().zip(self.header.params()) {
+            let value = default.map(|default| {
+                let mut lowering = BodyLowering::new(
+                    self.arena,
+                    self.function,
+                    self.header,
+                    self.builtins,
+                    self.ir,
+                    self.linker,
+                );
+                lowering.instance_storage.clone_from(&self.instance_storage);
+                lowering.captures.clone_from(&self.captures);
+                lowering.default_value(default, declared)
+            });
+            defaults.push(value.transpose()?);
+        }
+        Ok(Some(defaults))
+    }
 }
 
 /// Publish the serialized parameter defaults of `function`, each lowered in the function's own
@@ -114,14 +160,7 @@ pub(in super::super) fn publish_parameter_defaults(
     ir: &mut IrFile,
     linker: &mut dyn CallLinker,
 ) -> Lowered<()> {
-    if let Some(defaults) = lower_parameter_defaults(arena, function, header, builtins, ir, linker)?
-    {
-        ir.fn_params
-            .get_mut(&function.function)
-            .expect("a declared function publishes its parameters")
-            .defaults = Some(defaults);
-    }
-    Ok(())
+    BodyLowering::new(arena, function, header, builtins, ir, linker).publish_defaults()
 }
 
 /// The serialized parameter defaults of `function`, each lowered in the function's own frame,
@@ -134,20 +173,7 @@ pub(in super::super) fn lower_parameter_defaults(
     ir: &mut IrFile,
     linker: &mut dyn CallLinker,
 ) -> Lowered<Option<Vec<Option<ExprId>>>> {
-    if header.defaults().iter().all(Option::is_none) {
-        return Ok(None);
-    }
-    let mut defaults = Vec::with_capacity(header.params().len());
-    for (default, &declared) in header.defaults().iter().zip(header.params()) {
-        defaults.push(match *default {
-            Some(default) => Some(
-                BodyLowering::new(arena, function, header, builtins, ir, linker)
-                    .default_value(default, declared)?,
-            ),
-            None => None,
-        });
-    }
-    Ok(Some(defaults))
+    BodyLowering::new(arena, function, header, builtins, ir, linker).parameter_defaults()
 }
 
 impl BodyLowering<'_> {

@@ -1021,23 +1021,22 @@ impl DependencyBodyUnit {
             } else if let Some(local) = &body.local_body {
                 match local {
                     super::same_library_class::LocalBody::Initialize(plan) => {
-                        lowering.initialize_local(plan)
+                        lowering.initialize_local(plan).and_then(|lowered| {
+                            publish_parameter_defaults(
+                                body.arena,
+                                function,
+                                &body.header,
+                                &self.builtins,
+                                &mut self.ir,
+                                &mut linker,
+                            )
+                            .map(|()| lowered)
+                        })
                     }
-                    super::same_library_class::LocalBody::Member(member) => {
-                        lowering.reading_local_fields(member).body(body.statements)
-                    }
+                    super::same_library_class::LocalBody::Member(member) => lowering
+                        .reading_local_fields(member)
+                        .body_with_defaults(body.statements),
                 }
-                .and_then(|lowered| {
-                    publish_parameter_defaults(
-                        body.arena,
-                        function,
-                        &body.header,
-                        &self.builtins,
-                        &mut self.ir,
-                        &mut linker,
-                    )
-                    .map(|()| lowered)
-                })
             } else {
                 match (&body.initialization, &body.value_member) {
                     (Some((class, PendingInitialization::Class(plan))), _) => {
@@ -1091,30 +1090,21 @@ impl DependencyBodyUnit {
                     (Some((_, PendingInitialization::EnumEntries(_))), _) => {
                         unreachable!("an enum's entry frame is lowered before any function body")
                     }
-                    (None, value_member) => match value_member {
-                        Some(member) => lowering
-                            .reading_through(
-                                member.class,
-                                member.declaring,
-                                &member.fields,
-                                member.properties.clone(),
-                                member.contract.is_value,
-                            )
-                            .reading_outer_instance(member.class, member.outer)
-                            .body(body.statements),
-                        None => lowering.body(body.statements),
+                    (None, value_member) => {
+                        let lowering = match value_member {
+                            Some(member) => lowering
+                                .reading_through(
+                                    member.class,
+                                    member.declaring,
+                                    &member.fields,
+                                    member.properties.clone(),
+                                    member.contract.is_value,
+                                )
+                                .reading_outer_instance(member.class, member.outer),
+                            None => lowering,
+                        };
+                        lowering.body_with_defaults(body.statements)
                     }
-                    .and_then(|lowered| {
-                        publish_parameter_defaults(
-                            body.arena,
-                            function,
-                            &body.header,
-                            &self.builtins,
-                            &mut self.ir,
-                            &mut linker,
-                        )
-                        .map(|()| lowered)
-                    }),
                 }
             }
             .map_err(declined)?;

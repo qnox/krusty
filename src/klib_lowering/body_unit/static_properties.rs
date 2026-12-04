@@ -150,14 +150,16 @@ impl Linker<'_, '_> {
                 "a `lateinit` top-level property",
             ));
         }
-        let ty = super::super::klib_types::semantic_type(
+        let local_class = |signature: &KlibIrSignature| self.local_class(signature);
+        let ty = super::super::klib_types::semantic_type_in(
             arena,
             &super::super::klib_types::KlibTypeParameters::default(),
             backing.ty,
+            &local_class,
         )?;
         // Any other initializer is its file initialization's to store, as is a constant whose
         // file initialization runs code on a target that does not store it first.
-        let init = constant_initializer(ir, arena, backing, ty)?;
+        let init = constant_initializer(ir, arena, backing, ty, &local_class)?;
         let init = init.filter(|_| {
             self.presets_constant_statics
                 || self
@@ -399,6 +401,7 @@ fn constant_initializer(
     arena: &KlibIrArena,
     field: &KlibIrField,
     ty: Ty,
+    local_class: &dyn Fn(&KlibIrSignature) -> Result<Option<TypeName>, KlibBodyDeclineReason>,
 ) -> Result<Option<crate::ir::ExprId>, KlibBodyDeclineReason> {
     let initializer = field
         .initializer
@@ -412,10 +415,11 @@ fn constant_initializer(
     let serialized = expression
         .ty
         .ok_or(KlibBodyDeclineReason::UntypedExpression("constant"))?;
-    let serialized = super::super::klib_types::semantic_type(
+    let serialized = super::super::klib_types::semantic_type_in(
         arena,
         &super::super::klib_types::KlibTypeParameters::default(),
         serialized,
+        local_class,
     )?;
     let (value, value_ty) = constant_value(constant, serialized)?;
     let stored = match value {
