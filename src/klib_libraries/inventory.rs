@@ -245,7 +245,11 @@ impl PackageInventory {
                 .functions
                 .into_iter()
                 .partition(|function| function.visibility == Visibility::Private);
-            for function in private.into_iter().filter(|function| function.is_external) {
+            for function in private.into_iter().filter(|function| {
+                function.is_external
+                    || (intrinsic_platform == Some(TargetIntrinsicPlatform::Wasm)
+                        && super::target_intrinsics::is_wasm_operation(function))
+            }) {
                 let mut signed = sign_package_function(
                     &segments,
                     function,
@@ -271,7 +275,15 @@ impl PackageInventory {
                     signed.direct_c_function.take(),
                     signed.target_intrinsic.is_some(),
                 );
-                inventory.intrinsics.insert(&signed);
+                if !signed.declaration.is_external {
+                    // A private function with a body is published only as the compiler operation
+                    // its stdlib spells it as; body linking reaches it by its file-local identity.
+                    if signed.target_intrinsic.is_none() {
+                        continue;
+                    }
+                } else {
+                    inventory.intrinsics.insert(&signed);
+                }
                 inventory.private_externals.push((identity, signed));
             }
             let signed = functions
@@ -464,7 +476,24 @@ impl PackageInventory {
         trees: &crate::metadata::klib_ir::KlibIrModuleTrees,
     ) {
         for (arena, function) in trees.all_functions() {
-            self.intrinsics.insert_ir(module, platform, arena, function);
+            self.intrinsics
+                .insert_ir(module, platform, trees, arena, function);
+        }
+        // A file-private function is called by the file-local identity its body names, which its
+        // published realization carries.
+        for (file_local, public) in self.intrinsics.file_private_identities() {
+            let (
+                crate::libraries::KlibDeclarationSignature::FileLocal { file, slot },
+                crate::libraries::KlibDeclarationSignature::Public(signature),
+            ) = (&file_local.declaration, &public.declaration)
+            else {
+                continue;
+            };
+            for (_, signed) in &mut self.private_externals {
+                if signed.module.as_deref() == Some(module) && &signed.signature == signature {
+                    signed.file_local = Some((*file, *slot));
+                }
+            }
         }
     }
 
@@ -656,6 +685,11 @@ impl PackageInventory {
         &self,
         identity: &crate::libraries::KlibDependencyCallable,
     ) -> Option<(crate::libraries::CallablePlacement, &SignedFunction)> {
+        // A file-private intrinsic is published under the public identity its metadata declares.
+        let identity = self
+            .intrinsics
+            .file_private_public_identity(identity)
+            .unwrap_or(identity);
         let crate::libraries::KlibDeclarationSignature::Public(signature) = &identity.declaration
         else {
             return None;
