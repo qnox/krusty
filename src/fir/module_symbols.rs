@@ -2080,20 +2080,9 @@ fn associated_classifier(
     namespace: SymbolNamespace,
     declaration_package: TypeName,
 ) -> Option<Option<TypeName>> {
-    let block_member = flags.has(DeclarationFlags::COMPANION_BLOCK_MEMBER);
-    match (
-        receiver.and_then(DeclaredReceiver::associated_classifier),
-        namespace,
-    ) {
-        (Some(classifier), SymbolNamespace::Classifier(owner)) => {
-            (block_member && owner == classifier).then_some(Some(classifier))
-        }
-        (Some(classifier), SymbolNamespace::Package(package)) => {
-            (!block_member && package == declaration_package).then_some(Some(classifier))
-        }
-        (None, SymbolNamespace::Package(package)) => {
-            (package == declaration_package).then_some(None)
-        }
-        (None, SymbolNamespace::Classifier(_)) => None,
-    }
+    let classifier = receiver.and_then(DeclaredReceiver::associated_classifier);
+    let block_owner = classifier.filter(|_| flags.has(DeclarationFlags::COMPANION_BLOCK_MEMBER));
+    namespace
+        .publishes_top_level_callable(declaration_package, block_owner)
+        .then_some(classifier)
 }

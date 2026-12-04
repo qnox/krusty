@@ -56,6 +56,16 @@ impl SymbolNamespace {
         }
     }
 
+    /// Written extensions belong to the declaration's package. A companion block's own
+    /// declarations belong to the owning classifier.
+    pub(crate) fn publishes_top_level_callable(
+        self,
+        package: TypeName,
+        companion_block_owner: Option<TypeName>,
+    ) -> bool {
+        self == companion_block_owner.map_or(Self::Package(package), Self::Classifier)
+    }
+
     /// Decompose a classifier identity into its semantic namespace and final source segment. A
     /// top-level classifier always has a package namespace, including `Package(TypeName::ROOT)`;
     /// a nested classifier has its immediate classifier as namespace.

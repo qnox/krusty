@@ -24,11 +24,6 @@ impl crate::symbol_source::SymbolSource for DependencyDefaultSource {
             == crate::symbol_source::SymbolNamespace::Package(crate::types::TypeName::ROOT)
             && name == self.name;
         std::rc::Rc::new(crate::libraries::ResolvedSymbols {
-            companion_extensions: crate::libraries::Callables::None,
-            builtin_classifier: false,
-            classifier_name: None,
-            classifier_declaration: None,
-            classifier: None,
             callables: if matches {
                 crate::libraries::Callables::Functions(crate::libraries::FunctionSet {
                     overloads: vec![self.callable.clone()],
@@ -37,6 +32,7 @@ impl crate::symbol_source::SymbolSource for DependencyDefaultSource {
                 crate::libraries::Callables::None
             },
             importable_declaration: matches,
+            ..Default::default()
         })
     }
 }

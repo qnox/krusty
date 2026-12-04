@@ -17664,15 +17664,7 @@ fun box(): String {
                     | "Factory"
                     | "JavaState"
             ) {
-                return std::rc::Rc::new(crate::libraries::ResolvedSymbols {
-                    companion_extensions: crate::libraries::Callables::None,
-                    builtin_classifier: false,
-                    classifier_name: None,
-                    classifier_declaration: None,
-                    classifier: None,
-                    callables: crate::libraries::Callables::None,
-                    importable_declaration: false,
-                });
+                return std::rc::Rc::new(crate::libraries::ResolvedSymbols::default());
             }
             if matches!(name, "conflictingNames" | "conflictingNamesExt") {
                 let extension = name.ends_with("Ext");
@@ -17709,11 +17701,6 @@ fun box(): String {
                     info
                 };
                 return std::rc::Rc::new(crate::libraries::ResolvedSymbols {
-                    companion_extensions: crate::libraries::Callables::None,
-                    builtin_classifier: false,
-                    classifier_name: None,
-                    classifier_declaration: None,
-                    classifier: None,
                     callables: crate::libraries::Callables::Functions(
                         crate::libraries::FunctionSet {
                             overloads: vec![
@@ -17738,7 +17725,7 @@ fun box(): String {
                             ],
                         },
                     ),
-                    importable_declaration: false,
+                    ..Default::default()
                 });
             }
             let (kind, receiver, owner, name, params, ret, descriptor) = match name {
@@ -17881,15 +17868,10 @@ fun box(): String {
                 ..Default::default()
             };
             std::rc::Rc::new(crate::libraries::ResolvedSymbols {
-                companion_extensions: crate::libraries::Callables::None,
-                builtin_classifier: false,
-                classifier_name: None,
-                classifier_declaration: None,
-                classifier: None,
                 callables: crate::libraries::Callables::Functions(crate::libraries::FunctionSet {
                     overloads: vec![info],
                 }),
-                importable_declaration: false,
+                ..Default::default()
             })
         }
 
