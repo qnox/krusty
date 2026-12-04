@@ -625,3 +625,13 @@ val e = E.OK
         &common::language_directives::kotlinc_args(&with),
     );
 }
+
+/// kotlinc still resolves the arguments of an annotation that failed to resolve: an unresolved
+/// class literal in one is reported after the annotation itself.
+#[test]
+fn the_arguments_of_an_unresolved_annotation_are_still_resolved() {
+    let src = "@Unknown(Missing::class) class A
+@Unknown(value = Missing::class) fun f() {}
+";
+    common::assert_errors_match_kotlinc(&[("main.kt", src)], &[]);
+}

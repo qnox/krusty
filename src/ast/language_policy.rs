@@ -108,6 +108,10 @@ pub struct FileLanguagePolicy {
     /// The exact deprecation message selected by this compilation's reference release. Releases
     /// before the warning/error split leave this absent and report the construct as a plain error.
     pub value_class_recursion_via_type_parameters_warning: Option<String>,
+    /// `ReportSubclassCantCallCompanionProtectedNonStaticWithGenerics`: a protected non-static
+    /// member of a generic superclass's companion. `None` on a release without the feature, which
+    /// does not report it.
+    pub subclass_companion_protected_with_generics: Option<FeatureDeprecation>,
     /// Declaration-use deprecation migrations selected at the language-feature boundary.
     pub deprecation_migrations: crate::features::DeprecationMigrations,
     /// `+ForbidOperatorEqualsInEnumEntriesAndAnonymousObjects`: a non-overriding `operator fun
@@ -198,4 +202,15 @@ pub struct FileLanguagePolicy {
     pub api_version: crate::language_version::LanguageVersion,
     /// Opt-in markers accepted module-wide (`-opt-in`), as dotted fully qualified names.
     pub opted_in_markers: Vec<String>,
+}
+
+/// One construct a language feature turns from a warning into an error: the feature's state in
+/// this compilation and the warning text its release selects.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FeatureDeprecation {
+    /// The feature is on, so the construct is an error.
+    pub forbidden: bool,
+    /// The warning's text, with kotlinc's migration suffix; `None` when the release predates the
+    /// split diagnostic and reports a plain error.
+    pub warning: Option<String>,
 }

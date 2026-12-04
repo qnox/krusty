@@ -572,7 +572,19 @@ impl<'a> Checker<'a> {
             .classifier(outer)
             .is_some_and(|class| !class.type_params.is_empty());
         if generic {
-            return false;
+            return self.report_feature_deprecation(
+                span,
+                self.file
+                    .language
+                    .subclass_companion_protected_with_generics
+                    .clone(),
+                DeprecationNames {
+                    error: crate::diag::names::SUBCLASS_CANT_CALL_COMPANION_PROTECTED_NON_STATIC,
+                    warning:
+                        crate::diag::names::SUBCLASS_CANT_CALL_COMPANION_PROTECTED_NON_STATIC_WARNING,
+                },
+                crate::diagnostic_wording::SUBCLASS_COMPANION_PROTECTED_MESSAGE,
+            );
         }
         if self.suppresses_diagnostic("SUBCLASS_CANT_CALL_COMPANION_PROTECTED_NON_STATIC") {
             return true;
@@ -580,9 +592,7 @@ impl<'a> Checker<'a> {
         self.diags.error_named(
             span,
             crate::diag::names::SUBCLASS_CANT_CALL_COMPANION_PROTECTED_NON_STATIC,
-            "using protected members that are not '@JvmStatic' in the superclass companion is not \
-             yet supported."
-                .to_string(),
+            crate::diagnostic_wording::SUBCLASS_COMPANION_PROTECTED_MESSAGE,
         );
         true
     }

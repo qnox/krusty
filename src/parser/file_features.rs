@@ -78,6 +78,11 @@ pub(super) fn apply_file_features(file: &mut File, features: &LangFeatures) {
         "ForbidValueClassRecursionViaTypeParameters",
         "Value class cannot be recursive.",
     );
+    file.language.subclass_companion_protected_with_generics = feature_deprecation(
+        features,
+        "ReportSubclassCantCallCompanionProtectedNonStaticWithGenerics",
+        crate::diagnostic_wording::SUBCLASS_COMPANION_PROTECTED_MESSAGE,
+    );
     file.language.deprecation_migrations =
         crate::features::DeprecationMigrations::from_features(features);
     file.language.check_opt_in_on_pure_enum_entries = features.has("CheckOptInOnPureEnumEntries");
@@ -169,6 +174,19 @@ pub(super) fn apply_file_features(file: &mut File, features: &LangFeatures) {
     file.language.recursive_type_of = features.has("JvmSupportRecursiveTypeOf");
     file.language.api_version = features.api_version();
     file.language.opted_in_markers = features.opted_in().map(str::to_string).collect();
+}
+
+/// `feature`'s deprecation policy, or `None` when this release has no such feature.
+fn feature_deprecation(
+    features: &crate::features::LangFeatures,
+    feature: &str,
+    message: &str,
+) -> Option<crate::ast::FeatureDeprecation> {
+    features.table().get(feature)?;
+    Some(crate::ast::FeatureDeprecation {
+        forbidden: features.has(feature),
+        warning: features.deprecation_warning_message(feature, message),
+    })
 }
 
 #[cfg(test)]
