@@ -50,8 +50,12 @@ pub enum InstanceEntry {
     },
     /// Whether a reference is an instance of the named class another file of the module
     /// declares: only the declaring file knows the class's object layout, so it answers with a
-    /// function of one reference that returns the test's result.
-    TypeTest(TypeName),
+    /// function of one reference that returns the test's result. The producer qualifies the
+    /// name because different source modules can declare classes with the same qualified name.
+    TypeTest {
+        module: Box<str>,
+        classifier: TypeName,
+    },
 }
 
 impl InstanceEntry {
@@ -63,7 +67,7 @@ impl InstanceEntry {
             | Self::EnumMember { .. }
             | Self::Constructor { .. }
             | Self::ConstructorDefaults { .. }
-            | Self::TypeTest(_) => None,
+            | Self::TypeTest { .. } => None,
         }
     }
 }
@@ -123,7 +127,7 @@ pub fn link_reads<V: Clone>(
             }
             InstanceEntry::Constructor { .. }
             | InstanceEntry::ConstructorDefaults { .. }
-            | InstanceEntry::TypeTest(_) => continue,
+            | InstanceEntry::TypeTest { .. } => continue,
         };
         if declared_here || reads.contains_key(&instance) {
             continue;
@@ -190,16 +194,17 @@ pub fn link_constructor_reads<V: Clone>(
     reads
 }
 
-/// The link of each type test against another file's class that `ir` emits: an `is`, `!is`,
-/// `as?` or checked `as` whose class `ir` does not declare and `module` certifies a file declares.
-/// One `module` does not certify has no link, and the target declines it. A class literal names
-/// its class, and so does a call of `KClass.isInstance` on one, whose receiver is that literal.
+/// Resolve the type-test entries this file reads. The module's own classes can reserve a
+/// forward link. For a dependency class, use the producer chosen by the classifier provider.
+/// Class literals also use these entries through `KClass.isInstance`.
 pub fn link_type_test_reads<V: Clone>(
     ir: &IrFile,
+    module_name: &str,
     module: &BackendModuleFacts,
+    classifiers: &dyn super::BackendClassifierSource,
     links: &mut ModuleLinks<InstanceEntry, V>,
     mut allocate: impl FnMut() -> V,
-) -> HashMap<InstanceEntry, V> {
+) -> HashMap<TypeName, V> {
     let mut reads = HashMap::default();
     for expression in crate::ir::emitted_body_roots(ir)
         .into_iter()
@@ -226,16 +231,24 @@ pub fn link_type_test_reads<V: Clone>(
         let Some(classifier) = tested.non_null().obj_internal() else {
             continue;
         };
-        if ir.class_id_by_name(classifier).is_some() {
+        if ir.class_id_by_name(classifier).is_some() || reads.contains_key(&classifier) {
             continue;
         }
-        let instance = InstanceEntry::TypeTest(classifier);
-        if reads.contains_key(&instance) {
+        let Some(fact) = classifiers.classifier(classifier) else {
             continue;
-        }
+        };
+        let producer = match (&fact.klib_identity, fact.source) {
+            (_, true) => module_name,
+            (Some(identity), false) => &identity.module,
+            (None, false) => continue,
+        };
+        let instance = InstanceEntry::TypeTest {
+            module: producer.into(),
+            classifier,
+        };
         let declared = module.declares_instance(&instance);
-        if let Some(link) = links.read(instance.clone(), declared, &mut allocate) {
-            reads.insert(instance, link);
+        if let Some(link) = links.read(instance, declared, &mut allocate) {
+            reads.insert(classifier, link);
         }
     }
     reads

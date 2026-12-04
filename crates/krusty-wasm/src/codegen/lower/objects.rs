@@ -1877,12 +1877,7 @@ impl Body<'_> {
     fn cross_file_type_test(&mut self, tested: Ty, nullable: bool) -> Result<(), Unsupported> {
         let refused = || format!("a type test against `{}`", super::describe(tested));
         let classifier = tested.non_null().obj_internal().ok_or_else(refused)?;
-        let entry = self
-            .calls
-            .instance(&krusty::backend::instance_links::InstanceEntry::TypeTest(
-                classifier,
-            ))
-            .ok_or_else(refused)?;
+        let entry = self.calls.type_test(classifier).ok_or_else(refused)?;
         if !nullable {
             self.code.call(entry);
             return Ok(());

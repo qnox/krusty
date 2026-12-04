@@ -78,6 +78,7 @@ pub(super) struct FileCallTargets {
         HashMap<ExternalCallableId, SingletonExtensionUnreadReceiver>,
     /// The entry of each object instance and enum constant of another file this file reads.
     instances: HashMap<InstanceEntry, u32>,
+    type_tests: HashMap<krusty::types::TypeName, u32>,
 }
 
 impl CallableRegistry {
@@ -130,7 +131,7 @@ impl CallableRegistry {
                 "a constructor's default-argument entry without its declaring file's entry"
                     .to_owned(),
             ),
-            Some(InstanceEntry::TypeTest(classifier)) => Err(format!(
+            Some(InstanceEntry::TypeTest { classifier, .. }) => Err(format!(
                 "a type test against a class (`{}`) without its declaring file's entry",
                 classifier.render().replace('/', ".")
             )),
@@ -275,14 +276,16 @@ impl CallableRegistry {
                     &mut self.instances,
                     || wasm.declare(),
                 ));
-                reads.extend(krusty::backend::instance_links::link_type_test_reads(
-                    ir,
-                    module_facts,
-                    &mut self.instances,
-                    || wasm.declare(),
-                ));
                 reads
             },
+            type_tests: krusty::backend::instance_links::link_type_test_reads(
+                ir,
+                self.source_module.as_deref().unwrap_or_default(),
+                module_facts,
+                classifiers,
+                &mut self.instances,
+                || wasm.declare(),
+            ),
         };
         for expression in krusty::ir::emitted_body_roots(ir)
             .into_iter()
@@ -815,6 +818,10 @@ impl FileCallTargets {
     /// realizes.
     pub(super) fn instance(&self, instance: &InstanceEntry) -> Option<u32> {
         self.instances.get(instance).copied()
+    }
+
+    pub(super) fn type_test(&self, classifier: krusty::types::TypeName) -> Option<u32> {
+        self.type_tests.get(&classifier).copied()
     }
 
     pub(super) fn external(&self, target: ExternalCallableId) -> Option<u32> {

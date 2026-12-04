@@ -18,7 +18,7 @@ use crate::ir::{FunId, IrExpr, IrFile};
 /// `super::instance_links`).
 pub fn publish_type_tests(
     ir: &mut IrFile,
-    module: &super::BackendModuleFacts,
+    (module_name, module): (&str, &super::BackendModuleFacts),
     exports: &mut DependencyExportSignatures,
 ) {
     for class in 0..ir.classes.len() {
@@ -27,7 +27,10 @@ pub fn publish_type_tests(
         if declaration.is_anonymous_object || declaration.is_local_class {
             continue;
         }
-        let instance = super::instance_links::InstanceEntry::TypeTest(declaration.fq_name);
+        let instance = super::instance_links::InstanceEntry::TypeTest {
+            module: module_name.into(),
+            classifier: declaration.fq_name,
+        };
         if !module.declares_instance(&instance) {
             continue;
         }

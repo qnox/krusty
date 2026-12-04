@@ -339,10 +339,6 @@ volatile/volatileInt.kt
 volatile/volatileLong.kt
 volatile/volatileShort.kt
 volatile/volatileString.kt
-when/NoWhenBranchMatchedException.kt
-when/NoWhenBranchMatchedExceptionAfter.kt
-when/NoWhenBranchMatchedExceptionAfterNullable.kt
-when/NoWhenBranchMatchedExceptionAfterQualified.kt
 when/NoWhenBranchMatchedExceptionAfterQualifiedJs.kt
 when/exhaustiveCheckException.kt
 when/integralWhenWithNoInlinedConstants.kt
