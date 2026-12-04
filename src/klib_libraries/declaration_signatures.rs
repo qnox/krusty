@@ -22,19 +22,28 @@ pub(super) fn type_parameter_identities(
     formals: &[crate::metadata::semantic::KotlinTypeParameter],
     enclosing: Option<&TypeParameterIdentities>,
 ) -> TypeParameterIdentities {
+    TypeParameterIdentities::from_provider_with_enclosing(
+        formals,
+        enclosing,
+        |ordinal, parameter| type_parameter_identity(signature, ordinal, &parameter.name),
+    )
+}
+
+/// The identity of the `ordinal`th type parameter, spelled `name`, of the declaration its library
+/// serializes at `signature`: one identity for the declaration, however often it is read.
+pub(super) fn type_parameter_identity(
+    signature: &KlibPublicIdSignature,
+    ordinal: usize,
+    name: &str,
+) -> &'static str {
     let mut identities = TYPE_PARAMETER_IDENTITIES
         .get_or_init(|| Mutex::new(HashMap::default()))
         .lock()
         .unwrap();
-    TypeParameterIdentities::from_provider_with_enclosing(
-        formals,
-        enclosing,
-        |ordinal, parameter| {
-            *identities
-                .entry((signature.clone(), ordinal))
-                .or_insert_with(|| crate::types::metadata_type_parameter(&parameter.name))
-        },
-    )
+    let identity: &'static str = identities
+        .entry((signature.clone(), ordinal))
+        .or_insert_with(|| crate::types::metadata_type_parameter(name));
+    identity
 }
 
 /// A function joined with the identity its library serialized it under and its validated
