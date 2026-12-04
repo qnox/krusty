@@ -389,7 +389,11 @@ fn emit_interface_storage_class(
     }
     let xi = synthetic_class_xi(super::metadata_policy::SYNTHETIC_PRIVATE);
     cw.set_kotlin_metadata(3, opts.metadata_stamp(), xi, &[], &[]);
-    cw.add_inner_class(interface_storage_inner_class(&class.fq_name(), &holder, group));
+    cw.add_inner_class(interface_storage_inner_class(
+        &class.fq_name(),
+        &holder,
+        group,
+    ));
     Some((holder, env.run.finish_class(cw)))
 }
 
