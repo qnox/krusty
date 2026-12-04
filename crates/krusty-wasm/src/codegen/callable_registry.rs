@@ -10,9 +10,9 @@ use krusty::fx_hash::{HashMap, HashSet};
 use krusty::backend::instance_links::InstanceEntry;
 use krusty::backend::module_links::ModuleLinks;
 use krusty::backend::{
-    CheckedBackendCallables, DependencyExportSignatures, DependencyFunctionSignature,
-    DependencyMemberReceiver, KlibDependencyCallable, SingletonExtensionUnreadReceiver,
-    SingletonMemberReceiver,
+    CheckedBackendCallables, DependencyClassifier, DependencyExportSignatures,
+    DependencyFunctionSignature, DependencyMemberReceiver, KlibDependencyCallable,
+    SingletonExtensionUnreadReceiver, SingletonMemberReceiver,
 };
 use krusty::fir::{CallableId, ExternalCallableId, ResolvedFunctionOverrideTarget};
 use krusty::ir::{Callee, ExprId, FunId, IrExpr, IrFile, IrSuperCallKind};
@@ -78,7 +78,7 @@ pub(super) struct FileCallTargets {
         HashMap<ExternalCallableId, SingletonExtensionUnreadReceiver>,
     /// The entry of each object instance and enum constant of another file this file reads.
     instances: HashMap<InstanceEntry, u32>,
-    type_tests: HashMap<krusty::types::TypeName, u32>,
+    type_tests: HashMap<DependencyClassifier, u32>,
 }
 
 impl CallableRegistry {
@@ -820,7 +820,7 @@ impl FileCallTargets {
         self.instances.get(instance).copied()
     }
 
-    pub(super) fn type_test(&self, classifier: krusty::types::TypeName) -> Option<u32> {
+    pub(super) fn type_test(&self, classifier: DependencyClassifier) -> Option<u32> {
         self.type_tests.get(&classifier).copied()
     }
 
