@@ -676,6 +676,15 @@ fn expression_type(
                 .get(slot)
                 .ok_or_else(|| format!("a read of value {slot} before its declaration"))?,
         },
+        // A cast to a type parameter the call site does not reify checks no class and leaves the
+        // reference as it was, at that parameter's erasure, whatever type an inlined copy of it
+        // is checked at (`v as T` with `T` an `Int`): a use at that type unboxes it.
+        IrExpr::TypeOp {
+            op: IrTypeOp::Cast | IrTypeOp::CastNonNull,
+            type_operand,
+            erased,
+            ..
+        } if type_operand.non_null().is_ty_param() => erased.unwrap_or(*type_operand),
         // A member access common lowering produced after checking has its declaration's type,
         // which is what the instruction leaves on the stack; a use at a narrower type casts.
         IrExpr::EnclosingInstance { inner, outer, .. } if ir.checked_type(id).is_none() => {
@@ -1056,6 +1065,22 @@ impl<'a> Body<'a> {
 
     /// Evaluate `id` and convert its value to the carrier of `target`.
     fn value(&mut self, id: u32, target: Ty) -> Result<(), Unsupported> {
+        let stored = match *self.ir.expr(id) {
+            IrExpr::GetValue(slot) if !self.cells.contains_key(&slot) => {
+                self.values.get(&slot).copied()
+            }
+            _ => None,
+        };
+        let reference = |ty: Ty| matches!(carrier(ty), Ok(Some(ValType::Ref { .. })));
+        if let Some((local, declared)) =
+            stored.filter(|&(_, declared)| reference(declared) && reference(target))
+        {
+            // A reference slot read where a reference is wanted hands over the reference it
+            // holds. Reading it at its checked type first would unbox a boxed value an erased
+            // local holds and box it again: a new reference where kotlinc keeps the same one.
+            self.code.local_get(local);
+            return self.coerce_emitted_value(declared, target);
+        }
         let source_ty = self.completing_type(id)?;
         self.expression(id)?;
         // An operand may return, throw or enter a loop it never leaves before its enclosing value
@@ -1220,7 +1245,8 @@ impl<'a> Body<'a> {
                     }
                 }
                 Some(value) => {
-                    let local = self.local(value);
+                    let ty = self.ir.erased_inline_declaration_type(id).unwrap_or(ty);
+                    let local = self.local(carrier(ty)?.unwrap_or(value));
                     self.values.insert(index, (local, ty));
                     if self.inert_singleton_bindings.contains(&id) {
                         // The nullable reference local's Wasm default is sufficient: every read
