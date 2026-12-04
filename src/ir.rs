@@ -99,7 +99,7 @@ pub use range_runtime::{IrRangeRuntime, IrRuntimeProperty};
 pub use specialized_copies::{IrInlineCallee, IrSpecializedAnonymousClass, IrSpecializedFunction};
 mod suspension_points;
 pub use suspension_points::{IrIntrinsicSuspensionPoint, IrValueClassSuspendResult};
-mod floating_point_text;
+mod body_constant_folding;
 mod intrinsic;
 mod klib_checks;
 pub use klib_checks::{IrKlibChecks, IrTypeCheck};
@@ -1480,9 +1480,11 @@ pub struct IrFile {
     /// Whether common lowering leaves the text of a `Float` or `Double` constant to the run time
     /// instead of folding it outside a `const val` initializer, as kotlinc-wasm does while the
     /// profile has [`crate::kotlin_version::Quirk::WasmFloatingPointTextIsNotConstantFolded`].
-    /// [`IrFile::record_floating_point_text`] decides it before any body is lowered; a file built
+    /// [`IrFile::record_body_constant_folding`] decides it before any body is lowered; a file built
     /// without the compiler folds it as the JVM does.
     pub floating_point_text_at_run_time: bool,
+    /// Whether ordinary bodies read a string constant's `length` at run time.
+    pub(crate) string_length_at_run_time: bool,
     /// Where a call on a `null` receiver checks nothing, as kotlinc-native and kotlinc-wasm do
     /// ([`crate::kotlin_version::Quirk::NullReceiverIsNotChecked`]), instead of throwing the JVM's
     /// `NullPointerException`. [`IrFile::record_klib_checks`] decides it for the file's

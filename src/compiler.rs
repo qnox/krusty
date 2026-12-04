@@ -276,7 +276,7 @@ fn emit_analyzed_into<B: Backend>(
         ir.wraps_tail_call_continuations = features.has("WrapContinuationForTailCallFunctions");
         ir.reference = features.reference();
         ir.source_language = features.language_version();
-        ir.record_floating_point_text(target);
+        ir.record_body_constant_folding(target);
         ir.source_debug =
             crate::ir::SourceDebug::from_map(&source_map, source_id, &source_line_counts);
         let mut sink = match crate::fir_lower::CommonIrBodySink::new(&index, source_id, &mut ir) {
