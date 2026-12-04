@@ -655,6 +655,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         | Quirk::SuspendLambdaChecksResultInEveryState
         | Quirk::TailrecElvisLeftOperandIsTail
         | Quirk::CallableReferenceSpreadsWholeVarargInput
+        | Quirk::IndexedUpdateSplicesIntoEnclosingBlock
         | Quirk::FragmentSessionIgnoresNonKlibDependency
         | Quirk::SerializationMetadataIncludesSealedPropertyOrder
         | Quirk::FragmentSessionLacksJvmStandardLibrary
