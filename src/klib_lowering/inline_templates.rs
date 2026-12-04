@@ -928,6 +928,24 @@ impl CallLinker for TemplateCalls<'_> {
         Ok(false)
     }
 
+    fn common_primitive(
+        &self,
+        signature: &KlibDeclarationSignature,
+    ) -> Result<Option<super::primitive_calls::CommonPrimitiveCall>, KlibBodyDeclineReason> {
+        let KlibDeclarationSignature::Public(callee) = signature else {
+            return Ok(None);
+        };
+        // A prepared body can retain a numeric conversion even on a builtin whose physical
+        // declaration is virtual. Its exact scalar contract is the same as in an ordinary KLIB.
+        self.provider_fact(signature, callee, |callable| {
+            (callable.compiler_intrinsic()
+                == Some(crate::libraries::CompilerIntrinsic::NumericConversion))
+            .then(|| super::primitive_calls::authenticate(callable, self.callees.declarations))
+        })?
+        .transpose()
+        .map(Option::flatten)
+    }
+
     /// A template counts a `for` loop over a range literal as the loop's caller would: the
     /// callee building the progression is never called, so its body never becomes target code.
     fn range_literal(
