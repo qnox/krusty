@@ -20,6 +20,7 @@ use krusty::ir::{
     Callee, ClassId, CtorDelegateTarget, FunId, IrExpr, IrFile, IrLocalPropertyLayout,
     IrSuperCallKind, IrTypeOp, IrVirtualTarget,
 };
+use krusty::kotlin_version::{KotlincPlatform, Quirk};
 use krusty::types::{Ty, TyKind, TypeName};
 
 use super::super::super::encode::{
@@ -2053,6 +2054,11 @@ pub(super) fn define_class_functions(
                     ))
                 }
             };
+            let started = (!ir.reference.has_on(
+                Quirk::WasmReentersSingletonConstruction,
+                KotlincPlatform::WasmJs,
+            ))
+            .then(|| module.global(ValType::I32));
             let mut body = Body::new(
                 context,
                 module,
@@ -2061,10 +2067,20 @@ pub(super) fn define_class_functions(
                 krusty::fx_hash::HashMap::default(),
                 Ty::Unit,
             );
-            body.code
-                .global_get(singleton.global)
-                .ref_is_null()
-                .if_(BlockType::Empty);
+            // A recursive getter returns the same slot. Mark activation before it can call a
+            // superclass or superinterface, while that slot is still unpublished.
+            if let Some(started) = started {
+                body.code
+                    .global_get(started)
+                    .op(EQZ32)
+                    .if_(BlockType::Empty);
+                body.code.i32_const(1).global_set(started);
+            } else {
+                body.code
+                    .global_get(singleton.global)
+                    .ref_is_null()
+                    .if_(BlockType::Empty);
+            }
             // A companion's getter is its owner's initialization: the owner's superclasses
             // initialize first, then the companion's own superclasses, then the companion. The
             // owner itself is in progress here, so the companion's chain does not re-enter it.
