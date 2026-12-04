@@ -266,6 +266,7 @@ fn emit_analyzed_into<B: Backend>(
         let features = reparse_sources.features().for_source(source.text());
         ir.recursive_type_of = features.has("JvmSupportRecursiveTypeOf");
         ir.reference = features.reference();
+        ir.source_language = features.language_version();
         ir.record_floating_point_text(target);
         ir.source_debug =
             crate::ir::SourceDebug::from_map(&source_map, source_id, &source_line_counts);
