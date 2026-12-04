@@ -16,6 +16,7 @@ pub mod default_arguments;
 mod dependency_accessor;
 mod dependency_call_shape;
 mod dependency_facts;
+mod dependency_inline_bodies;
 mod dependency_metadata;
 pub mod fragment_actualization;
 pub(crate) use constructor_initializers::initializer_declarations;
@@ -47,6 +48,9 @@ pub use dependency_facts::{
     BackendCallableFact, BackendCompilerIntrinsic, BackendPropertyFact, BackendSemanticCallRole,
     CheckedBackendCallables, DependencyCallableSignature, DependencyClassifier,
     DependencyFactError, DependencyGetterSignature,
+};
+pub(crate) use dependency_inline_bodies::{
+    CheckedDependencyInlineBodies, CheckedDependencyInlineBody, PrepareDependencyInlineBodies,
 };
 pub(crate) use dependency_metadata::has_standalone_dependency_code;
 pub use dependency_metadata::{authenticated_singleton_receiver, inert_staged_singleton_bindings};
@@ -106,6 +110,7 @@ pub struct CheckedIrFile<'a> {
     pub callables: CheckedBackendCallables,
     /// The source enables Kotlin's intra-module inlining phase before KLIB serialization.
     pub(crate) klib_first_stage_inlining: bool,
+    pub(crate) klib_dependency_inline_bodies: Option<&'a PrepareDependencyInlineBodies<'a>>,
     /// Exact KLIB declaration identities exported by this source module, keyed by the common-IR
     /// callable that realizes each declaration. A dependency-metadata sink records these before a
     /// target mutates the IR, so target code and a later module's `Callee::External` join through
@@ -160,6 +165,11 @@ pub trait Backend {
     /// The platform this backend emits for. The analysis it consumes must have been checked under
     /// the same platform's rules.
     fn compilation_target(&self) -> CompilationTarget;
+
+    /// Whether this backend writes serialized Kotlin IR.
+    fn writes_klib_ir(&self) -> bool {
+        false
+    }
 
     /// Whether this backend emits compiler-owned executable bodies selected from dependencies.
     /// Metadata writers leave this disabled: their output describes the source module only.

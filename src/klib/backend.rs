@@ -376,11 +376,23 @@ impl KlibBackend {
                     .insert(*callable, (signature.clone(), declared.dispatch_receiver));
             }
         }
+        let checked_dependencies = file.klib_dependency_inline_bodies.and_then(|prepare| {
+            let roots = super::dependency_inline_bodies::serialized_roots(
+                ir,
+                &classes,
+                &package_exports.declarations,
+            );
+            prepare(ir, &roots)
+        });
+        let dependency_inline_bodies = checked_dependencies
+            .as_ref()
+            .map(super::dependency_inline_bodies::DependencyInlineBodies::new);
         let facts = super::inline_ir::BodyFacts {
             callables: &file.callables,
             builtins: super::inline_ir::builtin_operators(),
             exports: &package_exports.executables,
             inline_file: file.klib_first_stage_inlining.then_some(file_name.as_str()),
+            dependency_inline_bodies: dependency_inline_bodies.as_ref(),
         };
         let inline_functions =
             super::inline_ir::collect(ir, &file_name, &package_exports.declarations, &facts);
@@ -548,6 +560,10 @@ impl Default for KlibModule {
 }
 
 impl Backend for KlibBackend {
+    fn writes_klib_ir(&self) -> bool {
+        true
+    }
+
     type State = KlibModule;
 
     fn compilation_target(&self) -> CompilationTarget {
@@ -586,6 +602,10 @@ impl Backend for KlibBackend {
 }
 
 impl DependencyMetadata for KlibBackend {
+    fn writes_klib_ir(&self) -> bool {
+        true
+    }
+
     type State = KlibModule;
 
     fn compilation_target(&self) -> CompilationTarget {

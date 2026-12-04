@@ -406,7 +406,7 @@ impl<'t> BodyEncoder<'t> {
         // undefined offset, while the entry still names the source the inlined body came from.
         inlined.field_varint(4, u64::MAX);
         inlined.field_varint(5, u64::MAX);
-        inlined.field_varint(6, u64::from(self.tables.file_entry(&expansion.file_name)));
+        inlined.field_varint(6, u64::from(self.tables.source_file_entry(&expansion.file)));
 
         let mut return_body = Pb::new();
         return_body.repeated_message(1, &expression_statement(ty, 43, &inlined));

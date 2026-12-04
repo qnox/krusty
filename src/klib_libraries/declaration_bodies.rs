@@ -760,6 +760,38 @@ impl KlibDeclarationBodies {
             .map(|(_, arena, function)| (arena, function))
     }
 
+    /// Join a compiler-generated call to the exact declaration of the compilation's stdlib.
+    /// User modules publishing the same signature have no authority over a generated call.
+    pub(crate) fn platform_function(
+        &self,
+        signature: &KlibPublicIdSignature,
+        platform: &dyn crate::libraries::SemanticPlatform,
+    ) -> Option<KlibDependencyCallable> {
+        let key = KlibIrSignature::Public(signature.clone());
+        let mut matches = self.input_order.iter().filter_map(|module| {
+            let index = *self.owners.get(&(module.clone(), key.clone()))?;
+            self.libraries[index].function(&key)?;
+            let identity = KlibDependencyCallable {
+                module: module.clone(),
+                declaration: KlibDeclarationSignature::Public(signature.clone()),
+            };
+            platform
+                .is_platform_stdlib_dependency(&identity)
+                .then_some(identity)
+        });
+        let selected = matches.next()?;
+        matches.next().is_none().then_some(selected)
+    }
+
+    /// The original source entry of a function joined by its exact dependency identity.
+    pub(crate) fn inline_source_file(
+        &self,
+        identity: &KlibDependencyCallable,
+    ) -> Option<&crate::metadata::klib_ir::tree::KlibIrFileEntry> {
+        let (trees, _, _) = self.function_with_trees(identity)?;
+        trees.function_source_file(&ir_signature(&identity.declaration))
+    }
+
     /// [`Self::function`], with the decoded trees that serialize it. A file-local identity the
     /// body names is a slot of one of their files' signature tables, so it is resolved in those
     /// same trees and nowhere else.

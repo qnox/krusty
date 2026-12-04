@@ -2,23 +2,25 @@
 //! container evaluates operands, then the returnable block gives the copy its own exit.
 
 use super::{
-    assigned_locals, function_statements, BodyExprId, BodyKind, BodyStatement, BodyVariable,
-    CallTarget, Frame, Translation, ValueRef, VariableName,
+    assigned_locals, function_statements, BodyExprId, BodyKind, BodyScope, BodyStatement,
+    BodyVariable, CallTarget, Frame, Translation, ValueRef, VariableName,
 };
+use crate::fir::ExternalCallableId;
 use crate::fx_hash::HashMap;
 use crate::ir::FunId;
+use crate::metadata::klib_ir::tree::KlibIrFileEntry;
 use crate::types::{InlineExpansionMode, Ty};
 
 #[derive(Clone, Debug)]
 pub(in crate::klib) struct InlinedCall {
     pub(in crate::klib) target: CallTarget,
-    pub(in crate::klib) file_name: String,
+    pub(in crate::klib) file: KlibIrFileEntry,
     pub(in crate::klib) return_block: u32,
     pub(in crate::klib) arguments: Vec<BodyStatement>,
     pub(in crate::klib) statements: Vec<BodyStatement>,
 }
 
-impl Translation<'_, '_> {
+impl Translation<'_> {
     /// Expand a same-file body whose parameters are materialized by value. Callers with an
     /// unresolved default, a receiver, or a lambda to splice keep the existing call form.
     pub(super) fn inline_local_call(
@@ -28,7 +30,54 @@ impl Translation<'_, '_> {
         operands: &[BodyExprId],
         result: Ty,
     ) -> Option<BodyExprId> {
-        let file_name = self.scope.inline_file?;
+        let file = KlibIrFileEntry {
+            name: self.scope.inline_file?.to_owned(),
+            line_start_offsets: Vec::new(),
+            first_relevant_line_index: 0,
+        };
+        self.inline_call(function, target, operands, result, file)
+    }
+
+    /// Use the exact dependency identity selected at the call site. A second IR arena keeps the
+    /// producer's local IDs separate from the caller's, while the serialized nodes share a frame.
+    pub(super) fn inline_dependency_call(
+        &mut self,
+        identity: ExternalCallableId,
+        target: &CallTarget,
+        operands: &[BodyExprId],
+        result: Ty,
+    ) -> Option<BodyExprId> {
+        let dependencies = self.scope.dependency_inline_bodies?;
+        let body = dependencies.checked.templates.get(&identity)?;
+        let source = KlibIrFileEntry {
+            name: body.source_name.clone(),
+            line_start_offsets: body.line_start_offsets.clone(),
+            first_relevant_line_index: body.first_relevant_line_index,
+        };
+        let enclosing = self.scope;
+        self.scope = BodyScope {
+            ir: &dependencies.checked.ir,
+            declarations: &dependencies.declarations,
+            callables: &dependencies.checked.callables,
+            exports: &dependencies.exports,
+            inline_file: None,
+            parameters: &[],
+            type_parameters: &[],
+            ..enclosing
+        };
+        let expansion = self.inline_call(body.function, target, operands, result, source);
+        self.scope = enclosing;
+        expansion
+    }
+
+    fn inline_call(
+        &mut self,
+        function: FunId,
+        target: &CallTarget,
+        operands: &[BodyExprId],
+        result: Ty,
+        source_file: KlibIrFileEntry,
+    ) -> Option<BodyExprId> {
         let ir = self.scope.ir;
         let declaration = ir.functions.get(function as usize)?;
         if !ir.inline_fns.contains(&function)
@@ -67,7 +116,8 @@ impl Translation<'_, '_> {
                 .map(|parameter| parameter.source_name.clone())
                 .collect::<Option<Vec<_>>>()?
         };
-        if names.len() != operands.len() || !self.active_inline_functions.insert(function) {
+        let identity = (self.scope.inline_file.is_none(), function);
+        if names.len() != operands.len() || !self.active_inline_functions.insert(identity) {
             return None;
         }
 
@@ -122,7 +172,7 @@ impl Translation<'_, '_> {
             .map(|statement| self.statement(*statement))
             .collect::<Option<Vec<_>>>();
         self.frame = enclosing;
-        self.active_inline_functions.remove(&function);
+        self.active_inline_functions.remove(&identity);
         let Some(copied) = copied else {
             self.body.exprs.truncate(checkpoint);
             return None;
@@ -132,7 +182,7 @@ impl Translation<'_, '_> {
             result,
             BodyKind::InlinedCall(Box::new(InlinedCall {
                 target: target.clone(),
-                file_name: file_name.to_owned(),
+                file: source_file,
                 return_block,
                 arguments,
                 statements,
