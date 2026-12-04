@@ -773,6 +773,13 @@ fn classes_against_kotlinc(
         .cloned()
         .chain(std::iter::once(stdlib))
         .chain(krusty::jvm::kotlin_dist_jar("kotlin-script-runtime.jar").filter(|_| script_runtime))
+        .chain(
+            krusty::jvm::kotlin_dist_jar("kotlin-scripting-common.jar").filter(|_| {
+                krusty::kotlin_version::environment_release()
+                    >= krusty::kotlin_version::KotlinVersion::V2_5_0
+                    && sources.iter().any(|(name, _)| name.ends_with(".kts"))
+            }),
+        )
         .collect::<Vec<_>>();
     let krusty = super::e2e_support::compile_in_process_files_common(
         sources,

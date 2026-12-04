@@ -1292,7 +1292,7 @@ where
         let script_definition = source
             .script_definition
             .cloned()
-            .unwrap_or_else(ScriptDefinition::standard)
+            .unwrap_or_else(|| ScriptDefinition::standard_for(features.release()))
             .on_classpath(|template| {
                 platform
                     .platform
