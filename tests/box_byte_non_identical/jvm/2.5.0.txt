@@ -183,13 +183,9 @@ callableReference/function/extensionInDelegatedSam.kt
 callableReference/function/extensionPassedToDelegatedSam.kt
 callableReference/function/genericCallableReferenceWithReifiedTypeParam.kt
 callableReference/function/innerClassConstructorWithTwoReceivers.kt
-callableReference/function/innerConstructorFromTopLevelNoArgs.kt
-callableReference/function/innerConstructorFromTopLevelOneStringArg.kt
 callableReference/function/kt32462.kt
-callableReference/function/local/extensionToLocalClass.kt
 callableReference/function/local/extensionWithClosure.kt
 callableReference/function/local/localLocal.kt
-callableReference/function/local/withValueArguments.kt
 callableReference/function/nestedExtensionInSAMInterface.kt
 callableReference/function/referenceToStaticOrStaticLike.kt
 callableReference/function/sortListOfStrings.kt
@@ -341,10 +337,8 @@ compileKotlinAgainstKotlin/jvm8/defaults/interop/newAndOldSchemes2Compatibility.
 compileKotlinAgainstKotlin/jvm8/defaults/interop/noCompatibilityAgainstEnable.kt
 compileKotlinAgainstKotlin/unsignedTypesInAnnotations.kt
 contextParameters/arrayAccessCompositveOperators.kt
-contextParameters/callableReferences/contextual/adaptations.kt
 contextParameters/callableReferences/contextual/boundContextArguments.kt
 contextParameters/callableReferences/contextual/companion.kt
-contextParameters/callableReferences/contextual/delegation/localProperty.kt
 contextParameters/callableReferences/contextual/delegation/multipleBoundValues.kt
 contextParameters/callableReferences/contextual/delegation/smartCastContextArg.kt
 contextParameters/callableReferences/contextual/equality.kt
@@ -352,7 +346,6 @@ contextParameters/callableReferences/contextual/fakeOverride.kt
 contextParameters/callableReferences/contextual/funInterfaceEquality.kt
 contextParameters/callableReferences/contextual/generic.kt
 contextParameters/callableReferences/contextual/jvmStaticObjectFunction.kt
-contextParameters/callableReferences/contextual/jvmStaticObjectProperty.kt
 contextParameters/callableReferences/contextual/localFunction.kt
 contextParameters/callableReferences/contextual/nullableContextArg.kt
 contextParameters/callableReferences/contextual/propertyEquality.kt
@@ -360,7 +353,6 @@ contextParameters/callableReferences/contextual/shapes.kt
 contextParameters/callableReferences/contextual/simple.kt
 contextParameters/callableReferences/contextual/suspend.kt
 contextParameters/callableReferences/contextual/throughInline.kt
-contextParameters/callableReferences/contextual/valueClassContextArg.kt
 contextParameters/classCastException.kt
 contextParameters/contextualAnonymousFunAsAnExpression.kt
 contextParameters/contextualAnonymousFunction.kt
@@ -1000,7 +992,6 @@ increment/classNaryGetSet.kt
 increment/classVarargGetSet.kt
 increment/classVarargGetSetEvaluationOrder.kt
 increment/genericClassWithGetSet.kt
-increment/memberExtOnLong.kt
 increment/mutableListElement.kt
 increment/postfixIncrementOnClass.kt
 inference/capturedSelfInsideIntersection.kt
@@ -1080,7 +1071,6 @@ inline/inline5.kt
 inline/inlineCallInsideStringTemplate.kt
 inline/inlineInInlineWithLambdaPrivate.kt
 inline/iteratorOnInlineFunctionResult.kt
-inline/kt26117.kt
 inline/kt67024.kt
 inline/kt67866.kt
 inline/kt69041.kt
@@ -1182,7 +1172,6 @@ inlineClasses/classInInlineClassInit.kt
 inlineClasses/classInInlineClassInitGeneric.kt
 inlineClasses/constructorCallableReference.kt
 inlineClasses/constructorCallableReferenceGeneric.kt
-inlineClasses/contextParameterPropertyDeserialization.kt
 inlineClasses/correctBoxingForBranchExpressions.kt
 inlineClasses/correctBoxingForBranchExpressionsGeneric.kt
 inlineClasses/crossinlineWithInlineClassInParameterGeneric.kt
@@ -1846,7 +1835,6 @@ regressions/arrayListThroughCollectionInterfaces.kt
 regressions/arrayListValueMembers.kt
 regressions/arrayLiteralSpread.kt
 regressions/atomicCompareExchange.kt
-regressions/callableReferenceToImplicitReceiverUnitCoercion.kt
 regressions/captureStorageDefaultMetadata.kt
 regressions/closureWriteConformingSmartCast.kt
 regressions/closureWriteConformingSmartCastStringBuilder.kt
@@ -1889,7 +1877,6 @@ regressions/immediateFunctionLiteralOperands.kt
 regressions/immediateLambdaEscapingOperands.kt
 regressions/implicitItContext.kt
 regressions/inaccessibleOperatorRanksBelowResolved.kt
-regressions/inferredDeclarationOpenDependencyBranch.kt
 regressions/inlineCallsInInitializerLambda.kt
 regressions/inlineCompiledNestedObjects.kt
 regressions/inlineCompiledSuspendObjects.kt
@@ -1934,7 +1921,6 @@ regressions/librarySuspendCoroutine.kt
 regressions/lineBreakWhereKotlinEndsAnExpression.kt
 regressions/lineBreakWhereKotlinIgnoresIt.kt
 regressions/listIteratorPastItsEnds.kt
-regressions/localFunctionReferenceInInlineLambdaCopies.kt
 regressions/localInnerSuperclassProjection.kt
 regressions/localObjectExtensionReceiver.kt
 regressions/loneCarriageReturnLineBreaks.kt
