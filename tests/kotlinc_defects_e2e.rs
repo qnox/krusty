@@ -611,6 +611,8 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         Quirk::ParcelizeCreatorIsLastDeclaration
         | Quirk::FloatingPointNaNOperationsAreFolded
         | Quirk::IndexedUpdateSplicesIntoEnclosingBlock
+        | Quirk::ConstructorReferenceReportsVarargConversion
+        | Quirk::OpenValueClassMetadataOmitsImplicitAnyMembers
         | Quirk::CompanionFieldLeadsFieldTable
         | Quirk::NotNullOperatorDropsIntersectionApproximation
         | Quirk::JvmTargetsEndAt26

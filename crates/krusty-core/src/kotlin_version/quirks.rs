@@ -290,6 +290,21 @@ quirks! {
         kind: Defect,
         platforms: [Jvm],
     }
+    /// An adapted constructor reference records when it packs individual inputs into a vararg.
+    ConstructorReferenceReportsVarargConversion {
+        since: Some(KotlinVersion::V2_5_0),
+        fixed_in: None,
+        kind: Output,
+        platforms: [Jvm],
+    }
+    /// Kotlin/JVM records inherited `Any` members of abstract and sealed value classes as open
+    /// declarations in metadata. Kotlin 2.5 omits these implicit declarations.
+    OpenValueClassMetadataOmitsImplicitAnyMembers {
+        since: Some(KotlinVersion::V2_5_0),
+        fixed_in: None,
+        kind: Output,
+        platforms: [Jvm],
+    }
     /// An explicit context argument of a contextual extension call is evaluated before the
     /// extension receiver, in the order the parameters are passed, although it is written after it.
     /// From 2.5 kotlinc evaluates operands in the order they are written.
