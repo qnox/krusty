@@ -522,6 +522,7 @@ fn run_backend_passes_after_plugins(
         &facts.lambda_class_scoped_names,
         &facts.emit_time_machines,
     );
+    crate::local_class_names::realize_lifted_reference_paths(ir);
     // After lifted names are fixed. The module suffix must not leak into `$lambda$N`: kotlinc
     // names those from the value-class spelling and only then appends `$<module>` to the member.
     crate::internal_names::mangle_internal_members(
