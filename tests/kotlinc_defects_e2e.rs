@@ -656,6 +656,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         | Quirk::TailrecUnitObjectReturnFollowsCall
         | Quirk::ValueMismatchUsesOuterExpressionSpan
         | Quirk::SuspendLambdaChecksResultInEveryState
+        | Quirk::ConstructorReferenceReportsVarargConversion
         | Quirk::TailrecElvisLeftOperandIsTail
         | Quirk::CallableReferenceSpreadsWholeVarargInput
         | Quirk::IndexedUpdateSplicesIntoEnclosingBlock
