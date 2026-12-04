@@ -16,9 +16,15 @@ enum NonConstantArgument {
     NotKClassLiteral,
     /// `NON_CONST_VAL_USED_IN_CONSTANT_EXPRESSION`: a `val` that could have been `const`.
     NonConstVal,
+    /// `ANNOTATION_ARGUMENT_WITH_CONTROL_FLOW_NOT_SUPPORTED` (2.5): an `if` or `when`.
+    ControlFlow,
     /// The argument already failed resolution, which is its only diagnostic.
     ResolutionError,
 }
+
+/// A non-constant value and the expression kotlinc reports it on. From 2.5 that is the
+/// offending operand, template part or nested argument itself; before, the whole argument.
+type Located = (ExprId, NonConstantArgument);
 
 /// Whether a value stands directly in an annotation slot or inside a constant expression. Enum
 /// entries and class literals are legal in the former position, but are not scalar constants an
@@ -58,6 +64,10 @@ impl Checker<'_> {
                     crate::diag::names::NON_CONST_VAL_USED_IN_CONSTANT_EXPRESSION,
                     "Only 'const val' can be used in constant expressions.",
                 ),
+                NonConstantArgument::ControlFlow => (
+                    crate::diag::names::ANNOTATION_ARGUMENT_WITH_CONTROL_FLOW_NOT_SUPPORTED,
+                    "Control flow in annotation argument is not supported.",
+                ),
                 NonConstantArgument::ResolutionError => continue,
             };
             self.diags
@@ -80,8 +90,13 @@ impl Checker<'_> {
             _ => match self.synthetic_vararg_elements(argument) {
                 Some(elements) => elements,
                 None => {
-                    if let Some(kind) = self.non_constant_argument(argument) {
-                        diagnostics.push((argument, kind));
+                    if let Some((at, kind)) = self.non_constant_argument(argument) {
+                        let at = if self.reports_on_whole_argument() {
+                            argument
+                        } else {
+                            at
+                        };
+                        diagnostics.push((at, kind));
                     }
                     return;
                 }
@@ -96,7 +111,9 @@ impl Checker<'_> {
             .any(|(_, kind)| {
                 matches!(
                     kind,
-                    NonConstantArgument::NotConst | NonConstantArgument::NonConstVal
+                    NonConstantArgument::NotConst
+                        | NonConstantArgument::NonConstVal
+                        | NonConstantArgument::ControlFlow
                 )
             })
         {
@@ -128,10 +145,7 @@ impl Checker<'_> {
     /// The first non-constant source value inside one annotation slot. Nested annotations inherit
     /// this kind at their own call span; unlike a direct array diagnostic, they do not inherit the
     /// array's additional aggregate diagnostic.
-    fn first_non_constant_annotation_argument(
-        &self,
-        argument: ExprId,
-    ) -> Option<NonConstantArgument> {
+    fn first_non_constant_annotation_argument(&self, argument: ExprId) -> Option<Located> {
         if let Some(elements) = self.synthetic_vararg_elements(argument) {
             return elements
                 .iter()
@@ -156,7 +170,7 @@ impl Checker<'_> {
 
     /// A class literal folds only when its receiver selected a classifier. One whose receiver
     /// failed to resolve is not a constant; one whose receiver is a value is not a class literal.
-    fn non_constant_argument(&self, leaf: ExprId) -> Option<NonConstantArgument> {
+    fn non_constant_argument(&self, leaf: ExprId) -> Option<Located> {
         self.non_constant_argument_for(leaf, ConstantUse::DirectAnnotationValue)
     }
 
@@ -164,7 +178,7 @@ impl Checker<'_> {
         &self,
         leaf: ExprId,
         constant_use: ConstantUse,
-    ) -> Option<NonConstantArgument> {
+    ) -> Option<Located> {
         if let Expr::CallableRef {
             receiver: Some(receiver),
             name,
@@ -179,26 +193,26 @@ impl Checker<'_> {
                             .reference
                             .has(Quirk::UnresolvedClassLiteralArgumentMustBeConst)
                         {
-                            return Some(NonConstantArgument::ResolutionError);
+                            return Some((leaf, NonConstantArgument::ResolutionError));
                         }
                         NonConstantArgument::NotConst
                     } else {
                         NonConstantArgument::NotKClassLiteral
                     };
-                    return Some(Self::kind_for_constant_use(kind, constant_use));
+                    return Some((leaf, Self::kind_for_constant_use(kind, constant_use)));
                 }
                 return (constant_use == ConstantUse::EmbeddedExpression)
-                    .then_some(NonConstantArgument::NotConst);
+                    .then_some((leaf, NonConstantArgument::NotConst));
             }
         }
         if self.expr_types[leaf.0 as usize] == Ty::Error {
-            return Some(NonConstantArgument::ResolutionError);
+            return Some((leaf, NonConstantArgument::ResolutionError));
         }
         if let Some(receiver) = self.enum_name_receiver(leaf) {
-            return self.non_constant_enum_name(receiver);
+            return self.non_constant_enum_name(leaf, receiver);
         }
         self.non_constant_expression(leaf, constant_use)
-            .map(|kind| Self::kind_for_constant_use(kind, constant_use))
+            .map(|(at, kind)| (at, Self::kind_for_constant_use(kind, constant_use)))
     }
 
     /// The receiver of an `Enum.name` read.
@@ -220,9 +234,9 @@ impl Checker<'_> {
     /// the read is an intrinsic whose kind is its receiver's as an enum value: constant for an
     /// entry named directly, and otherwise the receiver's own diagnostic, which a template or
     /// operator around the `String` read keeps.
-    fn non_constant_enum_name(&self, receiver: ExprId) -> Option<NonConstantArgument> {
+    fn non_constant_enum_name(&self, read: ExprId, receiver: ExprId) -> Option<Located> {
         if !self.file.language.intrinsic_const_evaluation {
-            return Some(NonConstantArgument::NotConst);
+            return Some((read, NonConstantArgument::NotConst));
         }
         if constant_evaluation::intrinsic_const_enum_entry(
             self.checked_constant_context(),
@@ -261,13 +275,13 @@ impl Checker<'_> {
         &self,
         expression: ExprId,
         constant_use: ConstantUse,
-    ) -> Option<NonConstantArgument> {
+    ) -> Option<Located> {
         if self.resolved_constants.contains_key(&expression) {
             return None;
         }
         if self.resolved_enum_entries.contains_key(&expression) {
             return (constant_use == ConstantUse::EmbeddedExpression)
-                .then_some(NonConstantArgument::NotConst);
+                .then_some((expression, NonConstantArgument::NotConst));
         }
         match self.file.expr(expression) {
             Expr::Binary { op, lhs, rhs, .. }
@@ -278,13 +292,13 @@ impl Checker<'_> {
                         self.non_constant_argument_for(*rhs, ConstantUse::EmbeddedExpression)
                     })
             }
-            Expr::Binary { .. } => Some(NonConstantArgument::NotConst),
+            Expr::Binary { .. } => Some((expression, NonConstantArgument::NotConst)),
             Expr::Unary { op, operand }
                 if self.unary_operator_propagates_constant_kind(expression, *op) =>
             {
                 self.non_constant_argument_for(*operand, ConstantUse::EmbeddedExpression)
             }
-            Expr::Unary { .. } => Some(NonConstantArgument::NotConst),
+            Expr::Unary { .. } => Some((expression, NonConstantArgument::NotConst)),
             Expr::Template(parts) => parts.iter().find_map(|part| match part {
                 TemplatePart::Str(_) => None,
                 TemplatePart::Expr(expression) => {
@@ -303,9 +317,15 @@ impl Checker<'_> {
             | Expr::SafeCall { .. }
             | Expr::Try { .. }
             | Expr::Lambda { .. }
-            | Expr::Block { .. }
-            | Expr::If { .. }
-            | Expr::When { .. } => Some(NonConstantArgument::NotConst),
+            | Expr::Block { .. } => Some((expression, NonConstantArgument::NotConst)),
+            Expr::If { .. } | Expr::When { .. } => Some((
+                expression,
+                if self.reports_on_whole_argument() {
+                    NonConstantArgument::NotConst
+                } else {
+                    NonConstantArgument::ControlFlow
+                },
+            )),
             // kotlinc reports a nested annotation at its call, with the kind of its first
             // non-constant argument.
             Expr::Call { args, .. } if self.constructs_nested_annotation(expression) => args
@@ -317,32 +337,61 @@ impl Checker<'_> {
                     .get(&expression)
                     .is_some_and(|call| call.compiler_intrinsic().is_none()))
             .then(|| {
-                if self.expr_types[expression.0 as usize].kotlin_class_internal()
+                let kind = if self.expr_types[expression.0 as usize].kotlin_class_internal()
                     == Some(crate::types::wk::kclass())
                 {
                     NonConstantArgument::NotKClassLiteral
                 } else {
                     NonConstantArgument::NotConst
-                }
+                };
+                (expression, kind)
             }),
             _ if let Some(scope::PathRoot::Value(identity)) =
                 self.read_flow_roots.get(&expression) =>
             {
-                if self.local_properties.contains(identity)
-                    && self.expression_has_enum_type(expression)
+                let local = self.local_properties.contains(identity);
+                let kind = if local && self.expression_has_enum_type(expression) {
+                    NonConstantArgument::NotEnumConstant
+                } else if local
+                    && !self
+                        .file
+                        .language
+                        .reference
+                        .has(Quirk::LocalVariableAnnotationArgumentIsNotConstant)
                 {
-                    Some(NonConstantArgument::NotEnumConstant)
+                    // A `KClass` value embedded in an expression, like an enum, only makes the
+                    // complete expression non-constant.
+                    if constant_use == ConstantUse::EmbeddedExpression
+                        && self.expr_types[expression.0 as usize].kotlin_class_internal()
+                            == Some(crate::types::wk::kclass())
+                    {
+                        NonConstantArgument::NotConst
+                    } else {
+                        NonConstantArgument::NonConstVal
+                    }
                 } else {
-                    Some(NonConstantArgument::NotConst)
-                }
+                    NonConstantArgument::NotConst
+                };
+                Some((expression, kind))
             }
-            _ => self.non_constant_property_read(expression),
+            _ => self
+                .non_constant_property_read(expression)
+                .map(|kind| (expression, kind)),
         }
     }
 
     /// Builtin non-call operators have no selected-call entry. An overload-selected operator only
     /// inherits an operand's diagnostic when the exact declaration carries a compiler intrinsic;
     /// a source overload is an ordinary call and is non-constant as a whole.
+    /// Before 2.5 kotlinc reports a non-constant operand, template part or nested argument on the
+    /// complete annotation argument that holds it.
+    fn reports_on_whole_argument(&self) -> bool {
+        self.file
+            .language
+            .reference
+            .has(Quirk::AnnotationArgumentDiagnosedOnWholeExpression)
+    }
+
     fn operator_call_propagates_constant_kind(
         &self,
         expression: ExprId,
