@@ -7,29 +7,27 @@
 
 use super::ModuleUnit;
 use crate::ast::Decl;
-use crate::diag::DiagSink;
+use crate::{diag::DiagSink, types::Visibility};
 use std::collections::BTreeMap;
 
-/// Whether two modules declare the same qualified top-level classifier with different sources.
+/// Whether two units contain distinct definitions of the same top-level classifier.
 ///
-/// A file folded into several units through a `dependsOn` chain is one declaration, so a classifier
-/// counts once per distinct file name and text.
+/// The same fragment can be folded into several units through `dependsOn`. Its definitions
+/// retain their original fragment identity even when another module uses the same file name.
 pub fn declares_a_classifier_in_several_units(units: &[ModuleUnit]) -> bool {
-    let mut declared_by: BTreeMap<String, (&str, &str, &str)> = BTreeMap::new();
+    let mut declared_by: BTreeMap<String, Vec<(&str, &str)>> = BTreeMap::new();
     for unit in units {
-        for (name, text) in &unit.files {
-            for classifier in top_level_classifiers(text) {
-                match declared_by.get(&classifier) {
-                    Some(&(first_unit, first_name, first_text)) => {
-                        if first_unit != unit.name
-                            && (first_name != name.as_str() || first_text != text.as_str())
-                        {
-                            return true;
-                        }
+        let mut files = unit.files.iter();
+        for fragment in &unit.fragments {
+            for (_, text) in files.by_ref().take(fragment.kotlin_file_count) {
+                for classifier in top_level_classifiers(text) {
+                    let definitions = declared_by.entry(classifier).or_default();
+                    if definitions.iter().any(|&(other_unit, other_fragment)| {
+                        other_unit != unit.name && other_fragment != fragment.name
+                    }) {
+                        return true;
                     }
-                    None => {
-                        declared_by.insert(classifier, (&unit.name, name, text));
-                    }
+                    definitions.push((&unit.name, &fragment.name));
                 }
             }
         }
@@ -47,12 +45,20 @@ fn top_level_classifiers(source: &str) -> Vec<String> {
     file.decls
         .iter()
         .filter_map(|&id| match file.decl(id) {
-            Decl::Class(class) => Some(if package.is_empty() {
-                class.name.clone()
-            } else {
-                format!("{package}.{}", class.name)
-            }),
-            Decl::Fun(_) | Decl::Property(_) => None,
+            Decl::Class(class)
+                if class.visibility != Visibility::Private
+                    && !file
+                        .expect_decls
+                        .iter()
+                        .any(|expect| expect.declaration == id) =>
+            {
+                Some(if package.is_empty() {
+                    class.name.clone()
+                } else {
+                    format!("{package}.{}", class.name)
+                })
+            }
+            _ => None,
         })
         .collect()
 }
@@ -61,46 +67,41 @@ fn top_level_classifiers(source: &str) -> Vec<String> {
 mod tests {
     use super::*;
 
-    fn unit(name: &str, files: &[(&str, &str)]) -> ModuleUnit {
-        ModuleUnit {
-            name: name.to_string(),
-            deps: Vec::new(),
-            friends: Vec::new(),
-            files: files
-                .iter()
-                .map(|(file, text)| (file.to_string(), text.to_string()))
-                .collect(),
-            common_file_count: 0,
-            java_files: Vec::new(),
-            fragments: Vec::new(),
-        }
+    fn duplicates(source: &str) -> bool {
+        let modules = super::super::split_modules(source).expect("module graph");
+        declares_a_classifier_in_several_units(&super::super::module_units(&modules))
     }
 
     #[test]
     fn two_modules_declaring_one_qualified_class_are_duplicates() {
-        let units = [
-            unit("m1", &[("m1.kt", "package p\nclass K\n")]),
-            unit("m12", &[("m1.kt", "package p\nclass K\nclass K2\n")]),
-        ];
-        assert!(declares_a_classifier_in_several_units(&units));
+        assert!(duplicates(
+            "// MODULE: a\n// FILE: same.kt\npackage p\nclass K\n\
+             // MODULE: b(a)\n// FILE: same.kt\npackage p\nclass K\n"
+        ));
     }
 
     #[test]
     fn the_same_simple_name_in_two_packages_is_not_a_duplicate() {
-        let units = [
-            unit("m1", &[("m1.kt", "package p\nclass K\n")]),
-            unit("m2", &[("m2.kt", "package q\nclass K\n")]),
-        ];
-        assert!(!declares_a_classifier_in_several_units(&units));
+        assert!(!duplicates(
+            "// MODULE: a\n// FILE: a.kt\npackage p\nclass K\n\
+             // MODULE: b(a)\n// FILE: b.kt\npackage q\nclass K\n"
+        ));
     }
 
     #[test]
     fn one_file_folded_into_two_units_is_one_declaration() {
-        let common = ("common.kt", "package p\nclass K\n");
-        let units = [
-            unit("a", &[common, ("a.kt", "package p\nclass A\n")]),
-            unit("b", &[common, ("b.kt", "package p\nclass B\n")]),
-        ];
-        assert!(!declares_a_classifier_in_several_units(&units));
+        assert!(!duplicates(
+            "// MODULE: common\n// FILE: common.kt\npackage p\nclass K\n\
+             // MODULE: a()()(common)\n// FILE: a.kt\npackage p\nclass A\n\
+             // MODULE: b()()(common)\n// FILE: b.kt\npackage p\nclass B\n"
+        ));
+    }
+
+    #[test]
+    fn headers_and_file_private_classes_do_not_compete_for_a_signature() {
+        assert!(!duplicates(
+            "// MODULE: a\n// FILE: a.kt\nexpect class K\nprivate class Local\n\
+             // MODULE: b(a)\n// FILE: b.kt\nclass K\nprivate class Local\n"
+        ));
     }
 }
