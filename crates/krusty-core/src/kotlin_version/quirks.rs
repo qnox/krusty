@@ -165,6 +165,13 @@ macro_rules! quirks {
 }
 
 quirks! {
+    /// The JVM scripting compiler uses the experimental script template and supplies its jar.
+    ScriptUsesExperimentalTemplate {
+        since: Some(KotlinVersion::V2_5_0),
+        fixed_in: None,
+        kind: Output,
+        platforms: [Jvm],
+    }
     /// A deprecation warning ends with `See https://youtrack.jetbrains.com/issue/KT-1.`; from 2.5
     /// the link is labelled and ends the message: `See: https://youtrack.jetbrains.com/issue/KT-1`.
     DeprecationWarningLinkEndsTheSentence {
