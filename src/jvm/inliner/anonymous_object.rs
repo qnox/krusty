@@ -161,6 +161,14 @@ enum MachineRebuild {
     Lambda,
 }
 
+/// A transformed method awaiting its class visitor. Kotlin 2.5 writes deferred fields before
+/// the methods whose transformation discovered the fields' linked classifier names.
+enum PreparedMethod {
+    Copied(ClassMethod),
+    Transformed(ClassMethod),
+    SuspendLambda(ClassMethod, Box<ContinuationMachine>),
+}
+
 /// The regenerated class.
 #[derive(Debug)]
 pub struct Regenerated {
@@ -313,27 +321,21 @@ pub fn regenerate(
             }
         }
     }
-    let mut declared_fields: Vec<(String, Option<String>)> = Vec::new();
-    for field in &original.fields {
-        if is_captured_field_name(&field.name) {
-            continue;
+    let declared_fields_before_constructor = regeneration
+        .reference
+        .has(crate::kotlin_version::Quirk::InlineObjectDeclaredFieldsLeadConstructor);
+    let mut declared_fields = original
+        .fields
+        .iter()
+        .filter(|field| !is_captured_field_name(&field.name))
+        .cloned()
+        .collect::<Vec<_>>();
+    if declared_fields_before_constructor {
+        for field in &mut declared_fields {
+            remap_declared_field(field, &mut remapper)?;
+            cw.add_copied_field(field)
+                .map_err(RegenerationError::Copy)?;
         }
-        let mut field = field.clone();
-        field.desc = remapper.map_desc(&field.desc)?;
-        field.signature = field
-            .signature
-            .map(|s| remapper.map_signature(&s))
-            .transpose()?;
-        for annotation in field
-            .visible_annotations
-            .iter_mut()
-            .chain(&mut field.invisible_annotations)
-        {
-            remapper.remap_annotation(annotation)?;
-        }
-        declared_fields.push((field.desc.clone(), field.signature.clone()));
-        cw.add_copied_field(&field)
-            .map_err(RegenerationError::Copy)?;
     }
 
     let mut lines = CopiedLines::of(original)?;
@@ -458,6 +460,7 @@ pub fn regenerate(
     // The suspend lambda fields the copy inlines.
     // The continuations of copies that need none, whose `InnerClasses` rows go with them.
     let mut dropped_continuations = Vec::new();
+    let mut prepared_methods = Vec::new();
     for method in methods {
         if for_inline.skips(method) {
             continue;
@@ -558,8 +561,7 @@ pub fn regenerate(
             method.code = Some(code);
         }
         let Some(machine) = machine else {
-            cw.add_copied_method(&method)
-                .map_err(RegenerationError::Copy)?;
+            prepared_methods.push(PreparedMethod::Copied(method));
             continue;
         };
         // The copy is the method itself, its state machine built over the inlined body.
@@ -581,19 +583,8 @@ pub fn regenerate(
                     &parameter_spill_fields,
                     &regeneration.call_site.source,
                 )?;
-                // The transformer runs when the method's writer exists, so its name and
-                // descriptor come first; it declares the spill fields it adds, then writes the
-                // machine's `@DebugMetadata`, before the body is written.
-                cw.seed_utf8(&method.name);
-                cw.seed_utf8(&method.desc);
-                if let Some(signature) = &method.signature {
-                    cw.seed_utf8(signature);
-                }
-                add_spill_fields(&mut cw, original, &machine);
-                cw.set_debug_metadata(&machine.debug_metadata);
                 method.code = Some(body);
-                cw.add_copied_transformed_method(&method)
-                    .map_err(RegenerationError::Copy)?;
+                prepared_methods.push(PreparedMethod::SuspendLambda(method, Box::new(machine)));
                 continue;
             }
             MachineRebuild::Named { original, copy } => (original, copy),
@@ -602,9 +593,8 @@ pub fn regenerate(
         let (body, machine) =
             suspend_methods::transform(body, new, &continuation, &regeneration.call_site.source)?;
         method.code = Some(body);
-        cw.add_copied_transformed_method(&method)
-            .map_err(RegenerationError::Copy)?;
         let Some(machine) = machine else {
+            prepared_methods.push(PreparedMethod::Transformed(method));
             dropped_continuations.push(original_continuation);
             continue;
         };
@@ -646,30 +636,54 @@ pub fn regenerate(
         nested.extend(regenerated.nested);
         sam_wrappers.extend(regenerated.sam_wrappers);
         nested.push((continuation, regenerated.bytes));
+        prepared_methods.push(PreparedMethod::Transformed(method));
     }
 
-    // A field of a nested object's type is declared with the copy's type once the copy exists. The
-    // releases with `InlineObjectFieldKeepsOriginalNestedType` declare every field before they
-    // regenerate the objects a method creates, so it keeps the original's.
     let fields_follow_nested_copies = !regeneration
         .reference
         .has(crate::kotlin_version::Quirk::InlineObjectFieldKeepsOriginalNestedType);
-    for (index, (desc, signature)) in declared_fields
-        .iter()
-        .enumerate()
-        .filter(|_| fields_follow_nested_copies)
-    {
-        let retype = |text: &str| {
-            field_retypes
-                .iter()
-                .fold(text.to_string(), |text, (from, to)| {
-                    text.replace(&format!("L{from};"), &format!("L{to};"))
-                })
-        };
-        let retyped = retype(desc);
-        let retyped_signature = signature.as_deref().map(retype);
-        if retyped != *desc || retyped_signature != *signature {
-            cw.retype_copied_field(index, &retyped, retyped_signature.as_deref());
+    if !declared_fields_before_constructor {
+        for field in &mut declared_fields {
+            remap_declared_field(field, &mut remapper)?;
+            field.desc = retype_declared_field(&field.desc, &field_retypes);
+            field.signature = field
+                .signature
+                .as_deref()
+                .map(|signature| retype_declared_field(signature, &field_retypes));
+            cw.add_copied_field(field)
+                .map_err(RegenerationError::Copy)?;
+        }
+    }
+    for method in prepared_methods {
+        match method {
+            PreparedMethod::Copied(method) => cw.add_copied_method(&method),
+            PreparedMethod::Transformed(method) => cw.add_copied_transformed_method(&method),
+            PreparedMethod::SuspendLambda(method, machine) => {
+                // The transformer runs after the visitor declares the method, then adds spill
+                // fields and `DebugMetadata` before it writes the body.
+                cw.seed_utf8(&method.name);
+                cw.seed_utf8(&method.desc);
+                if let Some(signature) = &method.signature {
+                    cw.seed_utf8(signature);
+                }
+                add_spill_fields(&mut cw, original, &machine);
+                cw.set_debug_metadata(&machine.debug_metadata);
+                cw.add_copied_transformed_method(&method)
+            }
+        }
+        .map_err(RegenerationError::Copy)?;
+    }
+    // Fixing the nested-type defect on an older compiler keeps that release's field visit order.
+    if declared_fields_before_constructor && fields_follow_nested_copies {
+        for (index, field) in declared_fields.iter().enumerate() {
+            let desc = retype_declared_field(&field.desc, &field_retypes);
+            let signature = field
+                .signature
+                .as_deref()
+                .map(|signature| retype_declared_field(signature, &field_retypes));
+            if desc != field.desc || signature != field.signature {
+                cw.retype_copied_field(index, &desc, signature.as_deref());
+            }
         }
     }
 
@@ -745,6 +759,34 @@ pub fn regenerate(
         nested,
         sam_wrappers,
     })
+}
+
+fn remap_declared_field(
+    field: &mut FieldNode,
+    remapper: &mut TypeRemapper,
+) -> Result<(), RegenerationError> {
+    field.desc = remapper.map_desc(&field.desc)?;
+    field.signature = field
+        .signature
+        .as_deref()
+        .map(|signature| remapper.map_signature(signature))
+        .transpose()?;
+    for annotation in field
+        .visible_annotations
+        .iter_mut()
+        .chain(&mut field.invisible_annotations)
+    {
+        remapper.remap_annotation(annotation)?;
+    }
+    Ok(())
+}
+
+fn retype_declared_field(text: &str, nested_copies: &[(String, String)]) -> String {
+    nested_copies
+        .iter()
+        .fold(text.to_string(), |text, (from, to)| {
+            text.replace(&format!("L{from};"), &format!("L{to};"))
+        })
 }
 
 /// Declare the spill fields `machine` needs that the original did not already declare, which the
