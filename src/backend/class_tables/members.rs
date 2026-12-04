@@ -31,6 +31,7 @@ pub(crate) fn any_slot(role: Option<crate::types::SemanticCallRole>) -> Option<u
             | crate::types::SemanticCallRole::KotlinCharSequenceIterator
             | crate::types::SemanticCallRole::DataClassCopy
             | crate::types::SemanticCallRole::IntrinsicConstNumeric(_)
+            | crate::types::SemanticCallRole::IntrinsicConstString(_)
             | crate::types::SemanticCallRole::KotlinSuspendCoroutine,
         ) => None,
         None => None,

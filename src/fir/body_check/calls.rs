@@ -519,10 +519,10 @@ impl BodyFirChecker<'_> {
             crate::libraries::CompilerIntrinsic::TrimIndent => {
                 Some(crate::kt_string::trim_indent(&receiver))
             }
-            crate::libraries::CompilerIntrinsic::TrimMargin => Some(crate::kt_string::trim_margin(
+            crate::libraries::CompilerIntrinsic::TrimMargin => crate::kt_string::trim_margin(
                 &receiver,
-                &crate::kt_string::KtString::from("|"),
-            )),
+                &crate::kt_string::KtString::from(crate::kt_string::DEFAULT_MARGIN_PREFIX),
+            ),
             _ => None,
         }
     }
