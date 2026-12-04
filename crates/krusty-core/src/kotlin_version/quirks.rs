@@ -173,6 +173,15 @@ quirks! {
         kind: Output,
         platforms: [],
     }
+    /// A class literal of an unresolved classifier in an annotation argument also earns
+    /// `ANNOTATION_ARGUMENT_MUST_BE_CONST` after its `UNRESOLVED_REFERENCE`; from 2.5 the
+    /// resolution error is its only diagnostic.
+    UnresolvedClassLiteralArgumentMustBeConst {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [],
+    }
     /// Kotlin/Native throws its integer divide-by-zero exception without a message.
     NativeIntegerDivisionByZeroHasNoMessage {
         since: None,
@@ -205,6 +214,16 @@ quirks! {
         fixed_in: Some(KotlinVersion::V2_5_0),
         kind: Output,
         platforms: [Jvm],
+    }
+    /// Constant folding of a floating-point operation whose result is NaN (`0.0 / 0`,
+    /// `Double.POSITIVE_INFINITY - Double.POSITIVE_INFINITY`) replaces it with the NaN constant.
+    /// From 2.5 kotlinc leaves such an operation to run: `dconst_0; dconst_0; ddiv`. A `const val`
+    /// initializer is still evaluated by the frontend and keeps the NaN.
+    NanResultFoldedToConstant {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [],
     }
     /// `-jvm-target` accepts `1.8` and `9` through `26`; `27` and `28` are unknown targets. From
     /// 2.5 kotlinc also accepts `27` and `28`.
@@ -613,6 +632,16 @@ quirks! {
         fixed_in: None,
         kind: Defect,
         platforms: [Jvm, Native, WasmJs, WasmWasi],
+    }
+    /// A stored property of an interface's `companion { … }` block keeps its field in the
+    /// interface itself, as a `private static` (`final` for a `val`) field, which the JVM refuses
+    /// to load: `ClassFormatError: Illegal field modifiers`. From 2.5 the fields live in
+    /// `<Interface>$$PrivateFieldsN` classes.
+    InterfaceBlockPropertyFieldIsPrivateStatic {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Defect,
+        platforms: [Jvm],
     }
     /// Kotlin/Wasm stores a class property's initializer even when it writes the zero its fresh
     /// field already holds, so a value a superclass constructor wrote through an override

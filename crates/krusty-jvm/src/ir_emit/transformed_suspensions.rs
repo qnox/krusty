@@ -18,6 +18,7 @@ use crate::suspend::{ContinuationMetadata, TransformedMachine};
 use krusty::ir::{ExprId, IrExpr, IrFile, IrTypeOp};
 use krusty::jvm::bytecode::CodegenMarker;
 use krusty::jvm::bytecode_passes::coroutines::markers::SuspendMarker;
+use krusty::jvm::bytecode_passes::coroutines::CoroutinePolicy;
 use krusty::jvm::classfile::{
     ClassWriter, CodeBuilder, CoroutineOutcome, CoroutineRequest, TransformedCoroutine,
 };
@@ -625,16 +626,22 @@ pub(super) fn request_transform(
                 .lambda
                 .as_ref()
                 .map(|lambda| lambda.declared_spill_fields.clone()),
-            lambda_checks_unprotected_result_once: lambda_checks_unprotected_result_once(ir),
+            policy: coroutine_policy(ir),
         },
     );
 }
 
-/// Whether the reference release checks a suspend lambda's resumption result once
-/// ([`krusty::kotlin_version::Quirk::SuspendLambdaChecksResultInEveryState`]).
-pub(in crate::ir_emit) fn lambda_checks_unprotected_result_once(ir: &IrFile) -> bool {
-    !ir.reference
-        .has(krusty::kotlin_version::Quirk::SuspendLambdaChecksResultInEveryState)
+/// The machine shape this file's reference release selects: whether a suspend lambda checks its
+/// resumption result once ([`krusty::kotlin_version::Quirk::SuspendLambdaChecksResultInEveryState`]),
+/// and whether a tail-call function wraps its callees' continuation (the checked file's
+/// `WrapContinuationForTailCallFunctions`).
+pub(in crate::ir_emit) fn coroutine_policy(ir: &IrFile) -> CoroutinePolicy {
+    CoroutinePolicy {
+        lambda_checks_unprotected_result_once: !ir
+            .reference
+            .has(krusty::kotlin_version::Quirk::SuspendLambdaChecksResultInEveryState),
+        wraps_tail_call_continuations: ir.wraps_tail_call_continuations,
+    }
 }
 
 /// The class a member function's continuation captures as `this$0`, by internal name: a member's

@@ -298,10 +298,14 @@ pub(super) fn declarations(
             .callees
             .target_intrinsic(&identity, bodies, capabilities.target_realizes_intrinsic)
             .map_err(|reason| format!("an invalid target declaration: {reason:?}"))?;
+        let known_callable = capabilities
+            .callees
+            .target_callable(&identity, bodies, capabilities.target_realizes_callable)
+            .map_err(|reason| format!("an invalid target declaration: {reason:?}"))?;
         let (declaration_target, realization) =
             match platform.external_callable_by_dependency(&identity) {
                 Some(declaration) => declaration,
-                None if raw_header_capability && known_target.is_none() => {
+                None if raw_header_capability && known_target.is_none() && !known_callable => {
                     let emitted = crate::klib_lowering::emitted_body(bodies, &identity);
                     state
                         .pending
@@ -467,9 +471,13 @@ pub(super) fn declarations(
         let target = facts
             .target_intrinsic(&identity, bodies, capabilities.target_realizes_intrinsic)
             .map_err(|reason| format!("an invalid target declaration: {reason:?}"))?;
+        let callable = facts
+            .target_callable(&identity, bodies, capabilities.target_realizes_callable)
+            .map_err(|reason| format!("an invalid target declaration: {reason:?}"))?;
         let getter = !externals.contains_key(&identity)
             && primitive.is_none()
             && target.is_none()
+            && !callable
             && intrinsics.get(&identity).is_none()
             && facts
                 .target_getter(&identity, bodies, capabilities.target_realizes_getter)
@@ -516,6 +524,7 @@ pub(super) fn declarations(
             && !constructor
             && (dispatched_member || primitive.is_none())
             && target.is_none()
+            && !callable
             && !getter
             && intrinsics.get(&identity).is_none()
             && bodies.function_has_body(&identity) == Some(true);
@@ -619,6 +628,8 @@ pub(super) fn declarations(
 
 pub(super) struct OrdinaryRootCapabilities<'a> {
     pub(super) realizes_intrinsic: &'a dyn Fn(crate::libraries::CompilerIntrinsic) -> bool,
+    pub(super) realizes_callable:
+        &'a dyn Fn(crate::libraries::DependencyCallableSignature<'_>) -> bool,
     pub(super) realizes_getter: &'a dyn Fn(crate::backend::DependencyGetterSignature<'_>) -> bool,
     pub(super) represents_classifier: &'a dyn Fn(crate::types::TypeName) -> bool,
     pub(super) retains_initializer: &'a dyn Fn(KlibBodyCallable<'_>) -> Result<bool, &'static str>,
@@ -1023,6 +1034,12 @@ pub(super) fn ordinary_roots<'a>(
             .target_intrinsic(selected.identity(), bodies, target_realizes_intrinsic)
             .map_err(|reason| format!("an invalid target declaration: {reason:?}"))?
             .is_some()
+        {
+            continue;
+        }
+        if callees
+            .target_callable(selected.identity(), bodies, capabilities.realizes_callable)
+            .map_err(|reason| format!("an invalid target declaration: {reason:?}"))?
         {
             continue;
         }

@@ -933,6 +933,8 @@ mod tests {
             result: Ty::Unit,
             declared_parameters: Vec::new(),
             declared_result: Ty::Unit,
+            interface_parameters: Vec::new(),
+            interface_result: Ty::Unit,
             context_count: 0,
             has_receiver: false,
             suspend: false,

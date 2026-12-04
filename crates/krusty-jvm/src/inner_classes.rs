@@ -230,11 +230,26 @@ impl InnerClasses {
             });
         }
 
-        let paths = ir
+        let mut paths = ir
             .declaration_paths
             .iter()
             .map(|(class, path)| (class.render(), path.clone()))
             .collect::<HashMap<_, _>>();
+        // kotlinc sorts a SAM wrapper under the file class that declares it, as the member
+        // `File.sam$Interface$0`, so it follows the lambdas of that file's functions.
+        let facade_name = type_name(facade);
+        for class in ir
+            .classes
+            .iter()
+            .filter(|class| class.sam_wrapper.is_some())
+        {
+            let Some(member) = class.fq_name_id().nested_segment_within(facade_name) else {
+                continue;
+            };
+            paths
+                .entry(class.fq_name())
+                .or_insert_with(|| format!("{}.{member}", facade.replace('/', ".")));
+        }
         // kotlinc's `ClassCodegen` generates a class declared in executable code from the class
         // whose code declares it, and lists it there: the class its `EnclosingMethod` names.
         let declaring = ir

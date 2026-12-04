@@ -850,15 +850,9 @@ fn emit_jvm_interface_companion_surface(
     delegated_property_array::declare_in_interface(env, c.fq_name, cw);
     jvm_static_members::emit_companion_bridges(ir, c, cw, env);
 
-    let clinit_statics: Vec<(u32, &krusty::ir::IrStatic, krusty::ir::ExprId)> = ir
-        .statics
-        .iter()
-        .enumerate()
-        .filter(|(_, s)| s.owner_matches(&fq_name))
-        .filter_map(|(index, s)| Some((index as u32, s, static_fields::clinit_initializer(ir, s)?)))
-        .collect();
+    let clinit_statics = interface_block_members::clinit_statics(ir, &fq_name);
     let array = delegated_property_array::exists(env, c.fq_name);
-    if c.companion_class.is_some() || !clinit_statics.is_empty() || array {
+    if interface_block_members::needs_clinit(ir, c, !clinit_statics.is_empty(), array) {
         cw.reserve_method_name("<clinit>");
         cw.seed_utf8("()V");
         let mut emitter = Emitter::new(
@@ -2950,6 +2944,9 @@ fn emit_interface_class(
         extra.push((holder, env.run.finish_class(di)));
     }
     emit_jvm_interface_companion_surface(ir, c, facade, env, &mut cw);
+    extra.extend(companion_blocks::emit_interface_storage_classes(
+        ir, c, facade, env, opts,
+    ));
     // An interface is a VIEW of the same `IrClass` every other kind is — compute its `@Metadata` (and
     // therefore its debug tables/annotations) through the shared path, exactly like `emit_class`.
     let computed = (class_meta.is_none() && opts.emit_class_metadata)

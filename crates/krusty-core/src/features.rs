@@ -272,6 +272,7 @@ const MODELED_FEATURES: &[&str] = &[
     "ForbidJavaClassPropertyReferences",
     "ForbidNonTopLevelEagerInitialization",
     "ForbidOperatorEqualsInEnumEntriesAndAnonymousObjects",
+    "ForbidSamConstructorCallsWithMissingDependencySupertype",
     "ForbidUpperBoundsViolationOnTypeOperatorAndParameterBounds",
     "ForbidUselessTypeArgumentsIn25",
     "ForbidUselessTypeArgumentsIn26",
@@ -298,6 +299,7 @@ const MODELED_FEATURES: &[&str] = &[
     "ReportTypeVarianceConflictsInDnnAndFlexible",
     "UnitConversionsOnArbitraryExpressions",
     "WhenGuards",
+    "WrapContinuationForTailCallFunctions",
 ];
 
 /// Features kotlinc consults only while the second feature is disabled, so they have no effect

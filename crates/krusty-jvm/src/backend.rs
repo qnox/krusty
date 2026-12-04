@@ -1030,15 +1030,13 @@ impl JvmBackend {
     ) -> Vec<Artifact> {
         let krusty::backend::CheckedIrFile {
             mut ir,
-            kind: _,
             source,
             classifiers,
             mut callables,
-            dependency_exports: _,
             native_plugins,
             module_name,
             stems,
-            origins: _,
+            ..
         } = file;
         let stem = &stems[source.raw() as usize];
         let package = ir.package.clone().unwrap_or_default();

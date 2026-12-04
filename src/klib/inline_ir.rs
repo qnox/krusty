@@ -208,6 +208,8 @@ pub(super) struct BodyFacts<'a> {
     pub(super) callables: &'a crate::backend::CheckedBackendCallables,
     pub(super) builtins: &'a IrBuiltinOperators,
     pub(super) exports: &'a crate::backend::DependencyExportSignatures,
+    /// The source file to use for same-file expansions when the first inlining phase runs.
+    pub(super) inline_file: Option<&'a str>,
 }
 
 /// The compiler built-in operators bodies call, signed once per process.
@@ -355,6 +357,7 @@ pub(super) fn prepared_function(
         callables: facts.callables,
         builtins: facts.builtins,
         exports: facts.exports,
+        inline_file: facts.inline_file,
         parameters: &slots,
         type_parameters: &scope_parameters,
     };

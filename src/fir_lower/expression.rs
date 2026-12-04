@@ -1905,6 +1905,12 @@ impl BodyLowering<'_> {
                             .map(|ty| ty.get())
                             .collect(),
                         declared_result: conversion.declared_result.get(),
+                        interface_parameters: conversion
+                            .interface_parameters
+                            .iter()
+                            .map(|ty| ty.get())
+                            .collect(),
+                        interface_result: conversion.interface_result.get(),
                         context_count: conversion.context_count,
                         has_receiver: conversion.has_receiver,
                         suspend: conversion.suspend,

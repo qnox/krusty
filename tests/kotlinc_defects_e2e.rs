@@ -275,6 +275,20 @@ const INTEGER_DIVISION_BY_ZERO_MESSAGE: &str =
 const EQUAL_SIGNATURES_OF_TWO_LIBRARIES: &str =
     include_str!("kotlinc_defects/equalSignaturesOfTwoLibraries.kt");
 
+/// `InterfaceBlockPropertyFieldIsPrivateStatic`: a stored property of an interface's
+/// `companion { … }` block, which the JVM only admits in a class of its own.
+const INTERFACE_BLOCK_STORED_PROPERTY: &str = "// LANGUAGE: +CompanionBlocksAndExtensions\n\
+    interface Source {\n\
+    \x20   companion {\n\
+    \x20       var current: String = \"O\"\n\
+    \x20       val fixed: String = \"K\"\n\
+    \x20   }\n\
+    }\n\
+    fun box(): String {\n\
+    \x20   Source.current += \"\"\n\
+    \x20   return Source.current + Source.fixed\n\
+    }\n";
+
 /// The program that shows `quirk`, for a defect or a platform behavior. Every quirk is named, so a
 /// new one has to say here which program shows it, unless it is an output detail.
 fn defect(quirk: Quirk) -> Option<Defect> {
@@ -613,6 +627,18 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             wasm: None,
             otherwise: &[],
         }),
+        Quirk::InterfaceBlockPropertyFieldIsPrivateStatic => Some(Defect {
+            fixed_on: &[],
+            source: INTERFACE_BLOCK_STORED_PROPERTY,
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Answer(
+                "ERROR:ClassFormatError:Illegal field modifiers in class Source: 0xA".to_string(),
+            ),
+            fixed: Outcome::Answer("OK".to_string()),
+            wasm: None,
+            otherwise: &[],
+        }),
         Quirk::ParcelizeCreatorIsLastDeclaration
         | Quirk::DeprecationWarningLinkEndsTheSentence
         | Quirk::CompanionFieldLeadsFieldTable
@@ -624,9 +650,11 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         | Quirk::TailrecElvisLeftOperandIsTail
         | Quirk::FragmentSessionIgnoresNonKlibDependency
         | Quirk::FragmentSessionLacksJvmStandardLibrary
+        | Quirk::UnresolvedClassLiteralArgumentMustBeConst
         | Quirk::ReturnValueCheckerHasNoDefaultMode
         | Quirk::FeaturePreReleaseBoundIsInclusive
-        | Quirk::ConstantGotoNotThreadedToComparison => None,
+        | Quirk::ConstantGotoNotThreadedToComparison
+        | Quirk::NanResultFoldedToConstant => None,
     }
 }
 

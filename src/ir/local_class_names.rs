@@ -621,6 +621,8 @@ fn sam_target(sam: &mut crate::ir::IrSamTarget, names: &IdentityRemap<'_>) {
     sam.result = ty(sam.result, names);
     tys(&mut sam.declared_parameters, names);
     sam.declared_result = ty(sam.declared_result, names);
+    tys(&mut sam.interface_parameters, names);
+    sam.interface_result = ty(sam.interface_result, names);
     tys(&mut sam.overridden_results, names);
     for frame in sam
         .dispatch_methods
@@ -2115,6 +2117,8 @@ mod tests {
                 result: source_ty,
                 declared_parameters: vec![source_ty],
                 declared_result: source_ty,
+                interface_parameters: vec![source_ty],
+                interface_result: source_ty,
                 context_count: 0,
                 has_receiver: false,
                 suspend: false,

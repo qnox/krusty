@@ -90,6 +90,8 @@ pub(super) fn freeze(
         result: selected.ret,
         declared_parameters: selected.declared_params,
         declared_result: selected.declared_ret,
+        interface_parameters: selected.interface_params,
+        interface_result: selected.interface_ret,
         context_count: u32::try_from(selected.context_count).ok()?,
         has_receiver: selected.has_receiver,
         suspend: selected.suspend,

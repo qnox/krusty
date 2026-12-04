@@ -8,6 +8,7 @@
 //! template with its first letter lowered.
 
 use crate::diag::{names, NamedMessage};
+use crate::kotlin_version::{KotlinVersion, ReferenceProfile};
 
 /// The message shared by the warning and error for an invalid initialization annotation.
 pub(crate) const INAPPLICABLE_EAGER_INITIALIZATION: &str =
@@ -195,13 +196,22 @@ pub fn conflicting_overloads<S: AsRef<str>>(
 }
 
 /// `UNSAFE_CALL`: a member that exists only on the non-null type, called on a nullable receiver.
-pub fn unsafe_call(receiver: &str) -> NamedMessage {
-    NamedMessage {
-        name: names::UNSAFE_CALL,
-        message: format!(
+/// Kotlin 2.5 rewords it.
+pub fn unsafe_call(reference: ReferenceProfile, receiver: &str) -> NamedMessage {
+    let message = if reference.at_least(KotlinVersion::V2_5_0) {
+        format!(
+            "Unsafe call on receiver of nullable type '{receiver}'. Consider using a safe call \
+             '?.' or non-null asserted call '!!.'."
+        )
+    } else {
+        format!(
             "Only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver \
              of type '{receiver}'."
-        ),
+        )
+    };
+    NamedMessage {
+        name: names::UNSAFE_CALL,
+        message,
     }
 }
 
@@ -261,5 +271,24 @@ pub fn java_field_shadowed_by_kotlin_property(property: &str) -> NamedMessage {
              generation and failure at runtime. So such calls are prohibited until corresponding \
              bug will be fixed. See https://youtrack.jetbrains.com/issue/KT-56386 for more details."
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unsafe_call_is_reworded_from_kotlin_2_5() {
+        let before = ReferenceProfile::of_release(KotlinVersion::V2_4_21);
+        let after = ReferenceProfile::of_release(KotlinVersion::V2_5_0);
+        assert_eq!(
+            unsafe_call(before, "String?").message,
+            "Only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'String?'."
+        );
+        assert_eq!(
+            unsafe_call(after, "String?").message,
+            "Unsafe call on receiver of nullable type 'String?'. Consider using a safe call '?.' or non-null asserted call '!!.'."
+        );
     }
 }

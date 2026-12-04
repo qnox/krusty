@@ -363,6 +363,7 @@ fn body_scope<'a>(
         callables: facts.callables,
         builtins: facts.builtins,
         exports: facts.exports,
+        inline_file: facts.inline_file,
         parameters,
         type_parameters,
     }

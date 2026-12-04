@@ -70,9 +70,23 @@ pub(crate) fn sam_results_boxed_over(
         })
 }
 
+/// The declared results of the method a class implementing `target`'s interface writes, or of a
+/// declaration it overrides, that the method's scalar result returns as the wrapper over: each one
+/// needs a bridge from its erased slot. The method is the interface's own view of the abstract
+/// member, so `Child : Parent<Int>` implements `apply` returning `Integer` over `Parent`'s `T`.
+pub(crate) fn sam_interface_results_boxed_over(
+    target: &krusty::ir::IrSamTarget,
+) -> impl Iterator<Item = Ty> + '_ {
+    std::iter::once(target.declared_result)
+        .chain(target.overridden_results.iter().copied())
+        .filter(move |&overridden| {
+            !target.suspend && scalar_over_reference(target.interface_result, overridden)
+        })
+}
+
 /// The declarations of `target`'s override family, other than its own method, whose parameters
 /// the interface method's slots are adapted or bridged to: the ones a module or a dependency
-/// declares, with the method's arity. `LambdaMetafactory` adaptation and the bridges of both
+/// declares, or a function type's `invoke`, with the method's arity. `LambdaMetafactory` adaptation and the bridges of both
 /// SAM realizations read this one set.
 pub(crate) fn sam_family_frames(
     target: &krusty::ir::IrSamTarget,
@@ -80,7 +94,11 @@ pub(crate) fn sam_family_frames(
     target.dispatch_methods.iter().filter(|frame| {
         matches!(
             frame.method,
-            Some(krusty::ir::IrSamMethod::Module(_) | krusty::ir::IrSamMethod::External(_))
+            Some(
+                krusty::ir::IrSamMethod::Module(_)
+                    | krusty::ir::IrSamMethod::External(_)
+                    | krusty::ir::IrSamMethod::FunctionTypeInvoke
+            )
         ) && frame.method != Some(target.method_target)
             && frame.parameters.len() == target.declared_parameters.len()
     })
