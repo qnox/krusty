@@ -643,6 +643,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         Quirk::ParcelizeCreatorIsLastDeclaration
         | Quirk::ScriptUsesExperimentalTemplate
         | Quirk::DeprecationWarningLinkEndsTheSentence
+        | Quirk::ProjectedSamUsesDirectLambda
         | Quirk::CompanionFieldLeadsFieldTable
         | Quirk::InlineObjectDeclaredFieldsLeadConstructor
         | Quirk::NotNullOperatorDropsIntersectionApproximation
