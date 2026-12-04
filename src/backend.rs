@@ -16,6 +16,7 @@ pub mod default_arguments;
 mod dependency_accessor;
 mod dependency_call_shape;
 mod dependency_facts;
+mod dependency_inline_bodies;
 mod dependency_metadata;
 pub mod fragment_actualization;
 pub(crate) use constructor_initializers::initializer_declarations;
@@ -46,6 +47,9 @@ pub use dependency_facts::referenced_dependencies;
 pub use dependency_facts::{
     BackendCallableFact, BackendCompilerIntrinsic, BackendPropertyFact, BackendSemanticCallRole,
     CheckedBackendCallables, DependencyClassifier, DependencyFactError, DependencyGetterSignature,
+};
+pub(crate) use dependency_inline_bodies::{
+    CheckedDependencyInlineBodies, CheckedDependencyInlineBody,
 };
 pub(crate) use dependency_metadata::has_standalone_dependency_code;
 pub use dependency_metadata::{authenticated_singleton_receiver, inert_staged_singleton_bindings};
@@ -105,8 +109,7 @@ pub struct CheckedIrFile<'a> {
     pub callables: CheckedBackendCallables,
     /// The source enables Kotlin's intra-module inlining phase before KLIB serialization.
     pub(crate) klib_first_stage_inlining: bool,
-    pub(crate) klib_dependency_inline_bodies:
-        Option<Box<crate::klib::dependency_inline_bodies::DependencyInlineBodies>>,
+    pub(crate) klib_dependency_inline_bodies: Option<Box<CheckedDependencyInlineBodies>>,
     /// Exact KLIB declaration identities exported by this source module, keyed by the common-IR
     /// callable that realizes each declaration. A dependency-metadata sink records these before a
     /// target mutates the IR, so target code and a later module's `Callee::External` join through

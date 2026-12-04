@@ -7,6 +7,7 @@ mod capture_storage;
 mod checked_body_observer;
 mod declaration_metadata;
 mod dependency_body_emission;
+mod dependency_inline_serialization;
 mod dependency_inline_templates;
 mod diagnostic_recovery;
 mod emission_session;
@@ -506,11 +507,8 @@ fn emit_analyzed_into<B: Backend>(
             && (writes_target_klib_ir || writes_dependency_klib_ir)
         {
             file.klib_dependency_inline_bodies =
-                crate::klib::dependency_inline_bodies::DependencyInlineBodies::for_source(
-                    &file.ir,
-                    symbols.semantic_platform(),
-                )
-                .map(Box::new);
+                dependency_inline_serialization::for_source(&file.ir, symbols.semantic_platform())
+                    .map(Box::new);
         }
         before_target(&mut file, diags);
         if !writes_target_klib_ir {

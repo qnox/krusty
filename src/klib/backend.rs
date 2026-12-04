@@ -376,12 +376,16 @@ impl KlibBackend {
                     .insert(*callable, (signature.clone(), declared.dispatch_receiver));
             }
         }
+        let dependency_inline_bodies = file
+            .klib_dependency_inline_bodies
+            .as_deref()
+            .map(super::dependency_inline_bodies::DependencyInlineBodies::new);
         let facts = super::inline_ir::BodyFacts {
             callables: &file.callables,
             builtins: super::inline_ir::builtin_operators(),
             exports: &package_exports.executables,
             inline_file: file.klib_first_stage_inlining.then_some(file_name.as_str()),
-            dependency_inline_bodies: file.klib_dependency_inline_bodies.as_deref(),
+            dependency_inline_bodies: dependency_inline_bodies.as_ref(),
         };
         let inline_functions =
             super::inline_ir::collect(ir, &file_name, &package_exports.declarations, &facts);

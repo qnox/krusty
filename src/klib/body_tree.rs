@@ -28,7 +28,6 @@ mod inline_calls;
 mod loops;
 
 use arrays::array_member;
-pub(super) use arrays::generated_array_signature;
 pub(in crate::klib) use closures::function_type_class;
 pub(in crate::klib) use inline_calls::InlinedCall;
 use loops::{EnclosingLoop, RangeLoop};
@@ -45,7 +44,7 @@ pub(super) struct BodyScope<'a> {
     pub(super) exports: &'a crate::backend::DependencyExportSignatures,
     pub(super) inline_file: Option<&'a str>,
     pub(super) dependency_inline_bodies:
-        Option<&'a super::dependency_inline_bodies::DependencyInlineBodies>,
+        Option<&'a super::dependency_inline_bodies::DependencyInlineBodies<'a>>,
     /// The declared type of each physical parameter slot; the dispatch receiver is slot zero.
     pub(super) parameters: &'a [Ty],
     pub(super) type_parameters: &'a [IrTypeParameter],

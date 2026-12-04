@@ -124,7 +124,9 @@ use crate::fx_hash::{HashMap, HashSet};
 use crate::types::InlineParameterModifier;
 pub use crate::types::Visibility;
 use crate::types::{SemanticCallRole, SemanticCallableOwner, Ty, TyKind, TypeName, TypeNameList};
-pub(crate) use array_factories::kotlin_array_factory_kind;
+pub(crate) use array_factories::{
+    klib_array_factory_signature, kotlin_array_factory_kind, primitive_klib_array_factory_signature,
+};
 pub(crate) use class_name_property::{realize_class_is_instance, realize_class_name_property};
 pub use compiler_intrinsic::{
     AdjacentDirection, AtomicOperation, CharArrayRange, ClassNameKind, CompilerIntrinsic,

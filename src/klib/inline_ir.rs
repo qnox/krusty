@@ -211,7 +211,7 @@ pub(super) struct BodyFacts<'a> {
     /// The source file to use for same-file expansions when the first inlining phase runs.
     pub(super) inline_file: Option<&'a str>,
     pub(super) dependency_inline_bodies:
-        Option<&'a super::dependency_inline_bodies::DependencyInlineBodies>,
+        Option<&'a super::dependency_inline_bodies::DependencyInlineBodies<'a>>,
 }
 
 /// The compiler built-in operators bodies call, signed once per process.

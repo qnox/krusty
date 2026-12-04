@@ -35,7 +35,7 @@ impl Translation<'_> {
             line_start_offsets: Vec::new(),
             first_relevant_line_index: 0,
         };
-        self.inline_call(function, target, operands, result, &file)
+        self.inline_call(function, target, operands, result, file)
     }
 
     /// Use the exact dependency identity selected at the call site. A second IR arena keeps the
@@ -48,19 +48,24 @@ impl Translation<'_> {
         result: Ty,
     ) -> Option<BodyExprId> {
         let dependencies = self.scope.dependency_inline_bodies?;
-        let body = dependencies.templates.get(&identity)?;
+        let body = dependencies.checked.templates.get(&identity)?;
+        let source = KlibIrFileEntry {
+            name: body.source_name.clone(),
+            line_start_offsets: body.line_start_offsets.clone(),
+            first_relevant_line_index: body.first_relevant_line_index,
+        };
         let enclosing = self.scope;
         self.scope = BodyScope {
-            ir: &dependencies.ir,
+            ir: &dependencies.checked.ir,
             declarations: &dependencies.declarations,
-            callables: &dependencies.callables,
+            callables: &dependencies.checked.callables,
             exports: &dependencies.exports,
             inline_file: None,
             parameters: &[],
             type_parameters: &[],
             ..enclosing
         };
-        let expansion = self.inline_call(body.function, target, operands, result, &body.source);
+        let expansion = self.inline_call(body.function, target, operands, result, source);
         self.scope = enclosing;
         expansion
     }
@@ -71,7 +76,7 @@ impl Translation<'_> {
         target: &CallTarget,
         operands: &[BodyExprId],
         result: Ty,
-        source_file: &KlibIrFileEntry,
+        source_file: KlibIrFileEntry,
     ) -> Option<BodyExprId> {
         let ir = self.scope.ir;
         let declaration = ir.functions.get(function as usize)?;
@@ -177,7 +182,7 @@ impl Translation<'_> {
             result,
             BodyKind::InlinedCall(Box::new(InlinedCall {
                 target: target.clone(),
-                file: source_file.clone(),
+                file: source_file,
                 return_block,
                 arguments,
                 statements,
