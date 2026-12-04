@@ -1056,10 +1056,10 @@ mod tests {
         let analysis = analyze_standalone_source_set(&[source]);
         let diagnostics = &analysis.files[0].diagnostics;
         assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
-        assert_eq!(
-            diagnostics[0].msg,
-            "Only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'String?'."
-        );
+        let expected =
+            krusty::diagnostic_wording::unsafe_call(Session::default().reference(), "String?");
+        assert_eq!(diagnostics[0].name, Some(expected.name));
+        assert_eq!(diagnostics[0].msg, expected.message);
         assert_eq!(
             &source[diagnostics[0].span.lo as usize..diagnostics[0].span.hi as usize],
             "."
