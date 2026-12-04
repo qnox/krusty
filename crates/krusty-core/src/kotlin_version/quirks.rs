@@ -551,6 +551,14 @@ quirks! {
         kind: PlatformBehavior,
         platforms: [WasmJs, WasmWasi],
     }
+    /// Kotlin/Wasm 2.4 can construct the same singleton twice when its superclass initializer
+    /// reads the singleton before publication. From 2.5 the recursive read sees null.
+    WasmReentersSingletonConstruction {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Defect,
+        platforms: [WasmJs, WasmWasi],
+    }
     /// Kotlin/Wasm initializes a file when a lambda declared in it runs, as well as on the first
     /// access to one of its top-level properties or functions: a program that only constructs the
     /// file's classes and calls a lambda of one of them runs the file's top-level initializers at
