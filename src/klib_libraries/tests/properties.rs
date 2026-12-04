@@ -667,15 +667,15 @@ fn a_property_newer_than_the_api_is_not_a_candidate() {
     let mut newer = property("marker", Some(class("kotlin/String", false)), text.clone());
     newer.since_kotlin = Some(LanguageVersion::V2_5);
     let older = property("marker", Some(class("kotlin/CharSequence", false)), text);
-    let libraries = libraries_of(&["probe"], vec![newer, older]);
-    let published = |libraries: &KlibLibraries| {
-        libraries
+    let published = |api_version| {
+        libraries_of(&["probe"], vec![newer.clone(), older.clone()])
+            .with_api_version(api_version)
             .symbols(SymbolNamespace::Package(type_name("probe")), "marker")
             .callables
             .properties()
             .to_vec()
     };
-    let before_introduction = published(&libraries.with_api_version(LanguageVersion::V2_4));
+    let before_introduction = published(LanguageVersion::V2_4);
     let readable = before_introduction
         .iter()
         .filter(|property| property.readable())
@@ -686,8 +686,7 @@ fn a_property_newer_than_the_api_is_not_a_candidate() {
         .iter()
         .any(|property| property.deprecated_hidden));
 
-    let admitted = libraries.with_api_version(LanguageVersion::V2_5);
-    assert!(published(&admitted)
+    assert!(published(LanguageVersion::V2_5)
         .iter()
         .all(|property| property.readable()));
 }
