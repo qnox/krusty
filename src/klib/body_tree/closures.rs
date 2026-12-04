@@ -161,6 +161,7 @@ impl Translation<'_, '_> {
                 assigned: assigned_locals(ir, body),
                 loops: Vec::new(),
                 lambda: Some(id),
+                inline_return: None,
             };
         let enclosing = std::mem::replace(&mut self.frame, frame);
         let statements = match ir.expr(body) {

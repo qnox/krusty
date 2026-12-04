@@ -32,6 +32,7 @@ pub(super) struct ModuleEmission<'a> {
     /// The backend appends a `CharSequence` to a `StringBuilder` through its `length` and `get`
     /// ([`crate::backend::Backend::appends_char_sequences_by_index`]).
     pub appends_char_sequences_by_index: bool,
+    pub klib_first_stage_inlining: bool,
 }
 
 /// Freeze `ir`'s backend view, or report an internal error when a dependency identity the IR holds
@@ -177,6 +178,7 @@ pub(super) fn checked_ir_file<'a>(
         source,
         classifiers,
         callables,
+        klib_first_stage_inlining: module.klib_first_stage_inlining,
         dependency_exports: Default::default(),
         native_plugins: symbols.native_plugins(),
         module_name: module.module_name,

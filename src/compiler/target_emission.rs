@@ -20,6 +20,7 @@ struct RetainedSourceFile {
     ir: crate::ir::IrFile,
     source: crate::fir::SourceFileId,
     callables: CheckedBackendCallables,
+    klib_first_stage_inlining: bool,
     dependency_exports: DependencyExportSignatures,
 }
 
@@ -52,6 +53,7 @@ impl RetainedFiles {
             ir: file.ir,
             source: file.source,
             callables: file.callables,
+            klib_first_stage_inlining: file.klib_first_stage_inlining,
             dependency_exports: file.dependency_exports,
         });
     }
@@ -106,6 +108,7 @@ pub(super) fn emit_program<B: Backend>(
                     state.symbols.semantic_platform(),
                 ),
                 callables: retained.callables,
+                klib_first_stage_inlining: retained.klib_first_stage_inlining,
                 dependency_exports: retained.dependency_exports,
                 native_plugins: state.symbols.native_plugins(),
                 module_name: &state.module_name,
