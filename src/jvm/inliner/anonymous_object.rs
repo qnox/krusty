@@ -400,7 +400,7 @@ pub fn regenerate(
     let mut field_retypes: Vec<(String, String)> = Vec::new();
     let mut sam_wrappers = Vec::new();
     // The originals of the SAM wrappers and nested objects the copy's methods regenerated.
-    let mut regenerated_originals = Vec::<String>::new();
+    let mut regenerated_singletons = Vec::<String>::new();
     let regenerates_objects = plan.body.instructions().any(|insn| {
         references_other_regenerated_class(insn, regeneration.classes, old, &continuations)
     });
@@ -431,7 +431,7 @@ pub fn regenerate(
         field_retypes.extend(objects.renamed.iter().cloned());
         nested.extend(objects.classes);
         sam_wrappers.extend(objects.sam_wrappers);
-        regenerated_originals.extend(objects.singletons);
+        regenerated_singletons.extend(objects.singletons);
         reified_parameters_remain |= objects.reified_parameters_remain;
         body
     } else {
@@ -539,7 +539,7 @@ pub fn regenerate(
                 field_retypes.extend(objects.renamed.iter().cloned());
                 nested.extend(objects.classes);
                 sam_wrappers.extend(objects.sam_wrappers);
-                regenerated_originals.extend(objects.singletons);
+                regenerated_singletons.extend(objects.singletons);
                 reified_parameters_remain |= objects.reified_parameters_remain;
                 code
             } else {
@@ -677,24 +677,27 @@ pub fn regenerate(
         cw.set_source_file(original.source_file.clone());
         cw.set_source_map(lines.map);
     }
+    let keep_original_singletons = regeneration
+        .reference
+        .has(crate::kotlin_version::Quirk::InlineObjectInnerClassKeepsOriginalSingletonName);
     for inner in &original.inner_classes {
         if dropped_continuations.contains(&inner.name) {
             continue;
         }
-        // The copy's code names a nested singleton's or a SAM wrapper's copy, but kotlinc visits
-        // the class's `InnerClasses` rows before it transforms the methods, so a row still names
-        // the original. A nested object built with `new` and captures is renamed in its row.
-        let regenerated_in_turn = regenerated_originals.contains(&inner.name)
+        // The SAM wrapper retains its original row. Earlier JVM compilers also retain a nested
+        // singleton's original row, even though the regenerated code names the copy.
+        let keep_original = (keep_original_singletons
+            && regenerated_singletons.contains(&inner.name))
             || sam_wrappers
                 .iter()
                 .any(|wrapper| wrapper.original == inner.name);
         let spec = InnerClassSpec {
-            inner: if regenerated_in_turn {
+            inner: if keep_original {
                 inner.name.clone()
             } else {
                 remapper.map_type(&inner.name)?
             },
-            outer: if regenerated_in_turn {
+            outer: if keep_original {
                 inner.outer_name.clone()
             } else {
                 inner
@@ -704,7 +707,7 @@ pub fn regenerate(
                     .transpose()?
             },
             name: inner.inner_name.as_deref().map(|simple| {
-                if regenerated_in_turn {
+                if keep_original {
                     simple.to_string()
                 } else {
                     remapper.map_inner_class_name(&inner.name, simple)
