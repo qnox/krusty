@@ -651,6 +651,8 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         | Quirk::FragmentSessionIgnoresNonKlibDependency
         | Quirk::FragmentSessionLacksJvmStandardLibrary
         | Quirk::UnresolvedClassLiteralArgumentMustBeConst
+        | Quirk::AnnotationArgumentDiagnosedOnWholeExpression
+        | Quirk::LocalVariableAnnotationArgumentIsNotConstant
         | Quirk::ReturnValueCheckerHasNoDefaultMode
         | Quirk::FeaturePreReleaseBoundIsInclusive
         | Quirk::ConstantGotoNotThreadedToComparison

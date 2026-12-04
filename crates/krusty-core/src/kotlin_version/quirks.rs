@@ -173,6 +173,23 @@ quirks! {
         kind: Output,
         platforms: [],
     }
+    /// A read of a local variable in an annotation argument is `ANNOTATION_ARGUMENT_MUST_BE_CONST`;
+    /// from 2.5 it is `NON_CONST_VAL_USED_IN_CONSTANT_EXPRESSION`, as a property's read is.
+    LocalVariableAnnotationArgumentIsNotConstant {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [],
+    }
+    /// A non-constant operand, template part or nested argument of an annotation argument is
+    /// reported on the complete argument; from 2.5 on the offending part. Before 2.5 an `if` or
+    /// `when` there is an ordinary non-constant value; from 2.5 it has its own diagnostic.
+    AnnotationArgumentDiagnosedOnWholeExpression {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [],
+    }
     /// A class literal of an unresolved classifier in an annotation argument also earns
     /// `ANNOTATION_ARGUMENT_MUST_BE_CONST` after its `UNRESOLVED_REFERENCE`; from 2.5 the
     /// resolution error is its only diagnostic.
