@@ -388,9 +388,9 @@ pub fn compile_in_process(
 }
 
 pub(crate) struct InProcessEmissionReport {
-    artifacts: Vec<krusty::compiler::Artifact>,
+    pub(crate) artifacts: Vec<krusty::compiler::Artifact>,
     pub(crate) diagnostics: Vec<String>,
-    has_errors: bool,
+    pub(crate) has_errors: bool,
 }
 
 /// What in-process compiles analyze against: `target`'s rules over `platform`'s declarations, plus
