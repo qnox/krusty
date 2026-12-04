@@ -1520,7 +1520,8 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             // does instead of rejecting an otherwise ordinary inline expansion.
             IrExpr::InlineFrameMarker => {}
             IrExpr::When { branches, .. } => {
-                self.when(&branches, None)?;
+                let exhaustive = self.file.ir.whens.exhaustive.contains_key(&id);
+                self.when(&branches, None, exhaustive)?;
             }
             IrExpr::While {
                 cond,
@@ -1735,6 +1736,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         &mut self,
         branches: &[(Option<u32>, u32)],
         result: Option<Ty>,
+        exhaustive: bool,
     ) -> Result<Option<Value>, Unsupported> {
         let merge = self.builder.create_block();
         // A `when` every arm of which leaves (`Nothing`) merges no value.
@@ -1791,7 +1793,12 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                         .ins()
                         .jump(merge, &[BlockArg::Value(unreachable)]);
                 }
+                // A statement `when` the frontend proved exhaustive fails the same way; any
+                // other statement `when` (`if (c) stmt`) simply falls through.
                 None => {
+                    if exhaustive {
+                        self.runtime_call("kt_no_when_branch_matched", &[], Ty::Unit, &[])?;
+                    }
                     self.builder.ins().jump(merge, &[]);
                 }
             }
@@ -1936,7 +1943,8 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             }
             IrExpr::When { branches, .. } => {
                 let result = self.checked_type(id);
-                self.when(&branches, result)
+                let exhaustive = self.file.ir.whens.exhaustive.contains_key(&id);
+                self.when(&branches, result, exhaustive)
             }
             IrExpr::Call {
                 callee,

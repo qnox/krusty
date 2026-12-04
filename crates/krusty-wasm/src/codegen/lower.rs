@@ -2330,10 +2330,12 @@ impl<'a> Body<'a> {
                 }
             }
         }
-        if !exhaustive && carried.is_some() {
-            // A `when` used as a value covers every case; the frontend proved the last condition
-            // holds whenever the earlier ones do not.
-            self.code.unreachable();
+        if !exhaustive && (carried.is_some() || self.ir.whens.exhaustive.contains_key(&id)) {
+            // A `when` the frontend proved exhaustive has no `else`: the last condition holds
+            // whenever the earlier ones do not, unless the hierarchy it was checked against
+            // gained a member after it was compiled. Kotlin's answer to that is
+            // `NoWhenBranchMatchedException`, which a program may catch.
+            self.no_when_branch_matched()?;
         }
         for _ in 0..open {
             self.close();
