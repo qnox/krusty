@@ -899,6 +899,7 @@ pub(super) fn emit_enum_static_fields(
     let mut owner_statics: Vec<_> = (ir.statics.iter().enumerate())
         .filter(|(_, s)| s.owner_matches(fq))
         .map(|(index, s)| (index as u32, s))
+        .filter(|&(index, _)| !ir.static_leads_owner_declarations(index))
         .collect();
     owner_statics
         .sort_by_key(|(index, declaration)| (declaration.line, declaration.source_order, *index));
