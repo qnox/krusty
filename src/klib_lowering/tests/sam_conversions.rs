@@ -411,6 +411,7 @@ fn official_sam_conversions_freeze_and_lower_file_initializer_and_prepared_frame
                     references: libraries.reference_bindings(),
                     source: &libraries,
                     dependency_facts: &checked,
+                    compiler_implemented: &|_| false,
                 },
             )
             .unwrap()

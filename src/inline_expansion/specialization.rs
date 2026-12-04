@@ -34,26 +34,37 @@ pub(crate) fn specialize_inline_copy(
     bindings: &HashMap<String, Ty>,
     runtime: &HashMap<String, Ty>,
 ) -> Option<()> {
-    // Keep the declaration type of an unnamed, non-reified generic temporary as provenance. The
-    // copied expression itself is still specialized semantically; a backend can use the retained
-    // declaration type when choosing the temporary's physical representation.
-    let declared_temporary = match ir.expr(expression) {
+    // Keep the declaration type of a local of a non-reified type parameter as provenance. The
+    // copied expression itself is still specialized semantically; a backend uses the retained
+    // declaration type to keep the local erased as kotlinc does, so a boxed value it holds stays
+    // the same reference. A captured `var` holds its shared cell, not the value: the cell's
+    // element keeps its own holder contract.
+    //
+    // A read of a property whose type is such a parameter answers the erased value the same way:
+    // a compiler plugin that replaces the read keeps it at that erasure.
+    let erased = |ty: Ty| match ty.non_null().kind() {
+        TyKind::TyParam(name, _) if !runtime.contains_key(name.as_str()) => Some(ty),
+        TyKind::DefinitelyNotNull(inner)
+            if inner
+                .ty_param_name()
+                .is_some_and(|name| !runtime.contains_key(name)) =>
+        {
+            Some(ty)
+        }
+        _ => None,
+    };
+    let declared_local = match ir.expr(expression) {
         IrExpr::Variable {
-            ty, named: false, ..
-        } => match ty.non_null().kind() {
-            TyKind::TyParam(name, _) if !runtime.contains_key(name.as_str()) => Some(*ty),
-            TyKind::DefinitelyNotNull(inner)
-                if inner
-                    .ty_param_name()
-                    .is_some_and(|name| !runtime.contains_key(name)) =>
-            {
-                Some(*ty)
-            }
+            init: Some(init), ..
+        } if matches!(ir.expr(*init), IrExpr::RefNew { .. }) => None,
+        IrExpr::Variable { ty, .. } => erased(*ty),
+        IrExpr::Checked(operation) => match &**operation {
+            crate::ir::IrCheckedOperation::ExternalPropertyRead { result, .. } => erased(*result),
             _ => None,
         },
         _ => None,
     };
-    if let Some(declared) = declared_temporary {
+    if let Some(declared) = declared_local {
         ir.record_inline_declared_type(expression, declared);
     }
     specialize_recorded_facts(ir, expression, bindings, runtime);

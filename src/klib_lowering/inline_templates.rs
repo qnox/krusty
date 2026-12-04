@@ -68,6 +68,10 @@ pub struct TemplateCallees<'a> {
     /// Checker-frozen hierarchy for the selected inline body and its reachable callees. Required
     /// so template type checks cannot fall back to provider queries.
     pub(crate) dependency_facts: &'a crate::ir::CheckedKlibDependencyFacts,
+    /// Whether the compiler, not its body, gives a dependency callable its meaning: an intrinsic,
+    /// or a declaration a compiler plugin replaces. A template keeps such a call as a call, even
+    /// of an inline callable, as a source call keeps it.
+    pub compiler_implemented: &'a dyn Fn(crate::fir::ExternalCallableId) -> bool,
 }
 
 impl TemplateCallees<'_> {
@@ -888,7 +892,8 @@ impl CallLinker for TemplateCalls<'_> {
                 "the serialized accessor is selected as no property's accessor".to_owned(),
             )));
         };
-        if realization.callable.inline.can_inline() {
+        if realization.callable.inline.can_inline() && !(self.callees.compiler_implemented)(target)
+        {
             return Err(KlibBodyDeclineReason::UnsupportedOperation(
                 "an access of an inline dependency property from an inline template",
             ));
@@ -992,7 +997,8 @@ impl CallLinker for TemplateCalls<'_> {
                 "the provider realizes no declaration of the exact serialized callee".to_owned(),
             )));
         };
-        if realization.callable.inline.can_inline() {
+        if realization.callable.inline.can_inline() && !(self.callees.compiler_implemented)(target)
+        {
             return Err(KlibBodyDeclineReason::UnsupportedOperation(
                 "a call of an inline dependency function from an inline template",
             ));

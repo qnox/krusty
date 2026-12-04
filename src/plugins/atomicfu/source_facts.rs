@@ -28,6 +28,7 @@ pub struct AtomicfuFileFacts {
     pub(super) operations: Vec<UpdaterOperation>,
     pub(super) extensions: Vec<AtomicExtension>,
     pub(super) extension_calls: Vec<ExtensionCall>,
+    pub(super) update_calls: Vec<super::update_functions::UpdateCall>,
 }
 
 /// An inline extension function of an atomic, which the JVM transform replaces by one function
@@ -340,6 +341,12 @@ fn is_atomic_class(classifier: TypeName) -> bool {
 /// Whether `owner` is one of atomicfu's atomic classes, whose members the plugin replaces at every
 /// call, as kotlinc's plugin does before its inliner runs. A function of the package that takes an
 /// atomic (`loop`, `update`, …) operates through those members.
+/// Whether `owner` is the `kotlinx.atomicfu` package, whose inline functions (`loop`, `update`, …)
+/// operate on an atomic the plugin lowers.
+pub(super) fn is_atomicfu_package(owner: crate::types::SemanticCallableOwner) -> bool {
+    matches!(owner, crate::types::SemanticCallableOwner::Package(package) if package == type_name(PACKAGE))
+}
+
 pub(super) fn declares_atomics(owner: crate::types::SemanticCallableOwner) -> bool {
     matches!(
         owner,
@@ -539,6 +546,7 @@ pub(super) fn record(
         extensions: Vec::new(),
         bound_receivers: HashMap::default(),
         extension_calls: Vec::new(),
+        update_calls: Vec::new(),
     };
     recorder.declarations();
     recorder.extension_declarations();
@@ -557,6 +565,7 @@ pub(super) fn record(
     let updaters = std::mem::take(&mut recorder.updaters);
     let extensions = std::mem::take(&mut recorder.extensions);
     let extension_calls = std::mem::take(&mut recorder.extension_calls);
+    let update_calls = std::mem::take(&mut recorder.update_calls);
     if updaters.is_empty() && extensions.is_empty() {
         return;
     }
@@ -565,6 +574,7 @@ pub(super) fn record(
         operations,
         extensions,
         extension_calls,
+        update_calls,
     });
 }
 
@@ -588,6 +598,8 @@ struct Recorder<'a, 'b> {
     /// and the read it held.
     bound_receivers: HashMap<ExprId, (usize, ExprId)>,
     extension_calls: Vec<ExtensionCall>,
+    /// Each call of an atomicfu update function (`loop`, `update`, …) on an atomic property.
+    update_calls: Vec<super::update_functions::UpdateCall>,
 }
 
 impl Recorder<'_, '_> {
@@ -903,6 +915,7 @@ refusal: false,
     /// operation in a body of its own class is rejected, as is any operation this implementation
     /// does not lower.
     fn operations(&mut self) -> Vec<UpdaterOperation> {
+        let live = live_expressions(self.ir);
         let ir = &*self.ir;
         let mut owner_of = vec![None; ir.exprs.len()];
         for (class, declaration) in ir.classes.iter().enumerate() {
@@ -938,7 +951,9 @@ refusal: false,
         }
         let mut operations = Vec::new();
         let mut receivers = Vec::new();
-        for expression in 0..self.ir.exprs.len() as ExprId {
+        for expression in (0..self.ir.exprs.len() as ExprId)
+            .filter(|&e| live.get(e as usize).copied().unwrap_or(false))
+        {
             let Some((name, receiver, arguments)) = self.atomic_member(expression) else {
                 continue;
             };
@@ -1019,7 +1034,7 @@ refusal: false,
                 function: bound,
             });
         }
-        self.extension_calls(&owner_of, &mut receivers);
+        self.extension_calls(&owner_of, &live, &mut receivers);
         // An extension's receiver anywhere but as an operation's would be the wrapper itself.
         for (&expression, &extension) in &extension_of {
             if matches!(self.ir.exprs[expression as usize], IrExpr::GetValue(0))
@@ -1029,8 +1044,25 @@ refusal: false,
                 self.reject(span, "an atomic extension's receiver used as a value");
             }
         }
-        // An atomicfu function an atomic is passed to (`loop`, `update`, …) has no lowering yet.
-        for expression in 0..self.ir.exprs.len() as ExprId {
+        // A member function's own expressions, where `this` is its value 0, by that function.
+        let mut member_expressions = crate::fx_hash::HashMap::default();
+        for declaration in &self.ir.classes {
+            for &member in &declaration.methods {
+                let function = &self.ir.functions[member as usize];
+                if let (false, Some(body)) = (function.is_static, function.body) {
+                    member_expressions.extend(
+                        crate::ir::value_namespace_expressions(self.ir, body)
+                            .into_iter()
+                            .map(|expression| (expression, member)),
+                    );
+                }
+            }
+        }
+        // An atomicfu function an atomic is passed to: the update functions (`loop`, `update`, …)
+        // on an atomic property are lowered on the JVM; any other has no lowering yet.
+        for expression in (0..self.ir.exprs.len() as ExprId)
+            .filter(|&e| live.get(e as usize).copied().unwrap_or(false))
+        {
             let IrExpr::Call {
                 callee,
                 dispatch_receiver,
@@ -1055,12 +1087,66 @@ refusal: false,
                 continue;
             }
             let what = format!("the atomic operation `{}`", declaration.name);
+            let function = super::update_functions::UpdateFunction::named(declaration.name);
+            // The library function's extension receiver is the call's receiver.
+            let receiver = *dispatch_receiver;
+            let arguments = args.clone();
             receivers.extend(atomics);
             let span = self.source.expression_span(self.ir, expression);
-            self.reject(span, &what);
+            let (Some(function), Some(atomic), [action]) =
+                (function, receiver.as_ref(), arguments.as_slice())
+            else {
+                self.reject(span, &what);
+                continue;
+            };
+            if self.direct_representation.is_some() {
+                self.reject(span, &what);
+                continue;
+            }
+            let Some((updater, instance)) = self.atomic_read(*atomic) else {
+                self.reject(span, &what);
+                continue;
+            };
+            let class = self.updaters[updater].class;
+            let Some(caller) = member_expressions
+                .get(&expression)
+                .copied()
+                .filter(|_| owner_of[expression as usize] == Some(class))
+            else {
+                self.reject(
+                    span,
+                    "an atomic update function outside a member function of the atomic's class",
+                );
+                continue;
+            };
+            let value = self.updaters[updater].value;
+            let functions = [("value", 0), ("compareAndSet", 2)]
+                .map(|(name, arguments)| updater_member_function(value, name, arguments));
+            let [Some(get), Some(compare_and_set)] = functions else {
+                self.reject(span, &what);
+                continue;
+            };
+            let (Some(get), Some(compare_and_set)) =
+                (self.bind(get, span), self.bind(compare_and_set, span))
+            else {
+                continue;
+            };
+            self.update_calls.push(super::update_functions::UpdateCall {
+                expression,
+                caller,
+                function,
+                updater,
+                read: *atomic,
+                instance,
+                action: *action,
+                get,
+                compare_and_set,
+            });
         }
         // Every other read of a lowered atomic would observe the wrapper the transform removes.
-        for expression in 0..self.ir.exprs.len() as ExprId {
+        for expression in (0..self.ir.exprs.len() as ExprId)
+            .filter(|&e| live.get(e as usize).copied().unwrap_or(false))
+        {
             if receivers.contains(&expression) {
                 continue;
             }
@@ -1184,8 +1270,15 @@ refusal: false,
 
     /// Every call of an atomic extension. Its receiver must be a lowered atomic of the class
     /// whose member makes the call.
-    fn extension_calls(&mut self, owner_of: &[Option<ClassId>], receivers: &mut Vec<ExprId>) {
-        for expression in 0..self.ir.exprs.len() as ExprId {
+    fn extension_calls(
+        &mut self,
+        owner_of: &[Option<ClassId>],
+        live: &[bool],
+        receivers: &mut Vec<ExprId>,
+    ) {
+        for expression in (0..self.ir.exprs.len() as ExprId)
+            .filter(|&e| live.get(e as usize).copied().unwrap_or(false))
+        {
             let IrExpr::Call { callee, args, .. } = &self.ir.exprs[expression as usize] else {
                 continue;
             };
@@ -1336,6 +1429,46 @@ fn assigns(exprs: &[IrExpr], root: ExprId, slot: u32) -> bool {
         for_each_child(exprs, expression, &mut |child| pending.push(child));
     }
     false
+}
+
+/// Whether each expression is part of code the file declares: a function's body, a static's
+/// initializer, a constructor's delegation and initialization, or a default argument. An inline
+/// expansion leaves the nodes it replaced in the arena; no code reaches them, so no operation in
+/// them is lowered or rejected.
+fn live_expressions(ir: &IrFile) -> Vec<bool> {
+    let mut live = vec![false; ir.exprs.len()];
+    let functions = ir.functions.iter().filter_map(|function| function.body);
+    let defaults = (0..ir.functions.len() as u32)
+        .filter_map(|function| ir.param_defaults(function))
+        .flat_map(|defaults| defaults.iter().flatten().copied())
+        .collect::<Vec<_>>();
+    let mut pending = functions
+        .chain(ir.statics.iter().filter_map(|property| property.init))
+        .chain(ir.classes.iter().flat_map(|class| {
+            class
+                .super_arg_prelude
+                .iter()
+                .chain(&class.super_args)
+                .chain(&class.init_body)
+                .chain(class.secondary_ctors.iter().flat_map(|constructor| {
+                    constructor
+                        .delegate_prelude
+                        .iter()
+                        .chain(&constructor.delegate_args)
+                        .chain(&constructor.body)
+                }))
+                .copied()
+        }))
+        .chain(defaults)
+        .chain(ir.class_ctor_default_roots())
+        .collect::<Vec<_>>();
+    while let Some(expression) = pending.pop() {
+        if std::mem::replace(&mut live[expression as usize], true) {
+            continue;
+        }
+        for_each_child(&ir.exprs, expression, &mut |child| pending.push(child));
+    }
+    live
 }
 
 #[cfg(test)]
