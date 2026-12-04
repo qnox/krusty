@@ -599,6 +599,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             otherwise: &[],
         }),
         Quirk::ParcelizeCreatorIsLastDeclaration
+        | Quirk::DeprecationWarningLinkEndsTheSentence
         | Quirk::CompanionFieldLeadsFieldTable
         | Quirk::NotNullOperatorDropsIntersectionApproximation
         | Quirk::JvmTargetsEndAt26

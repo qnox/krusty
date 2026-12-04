@@ -25,11 +25,10 @@ pub(super) fn apply_file_features(file: &mut File, features: &LangFeatures) {
         .enforce_missing_named_arguments_on_java_annotation =
         features.has("EnforceMissingNamedArgumentsOnJavaAnnotation");
     file.language
-        .positional_java_annotation_call_argument_warning = features
-        .labelled_deprecation_warning_message(
-            "EnforceMissingNamedArgumentsOnJavaAnnotation",
-            "only named arguments are available for Java annotations.",
-        );
+        .positional_java_annotation_call_argument_warning = features.deprecation_warning_message(
+        "EnforceMissingNamedArgumentsOnJavaAnnotation",
+        "only named arguments are available for Java annotations.",
+    );
     file.language.bare_array_class_literal = features.has("BareArrayClassLiteral");
     file.language
         .forbid_array_of_nothing_in_lhs_of_class_literal =
@@ -125,7 +124,7 @@ pub(super) fn apply_file_features(file: &mut File, features: &LangFeatures) {
     );
     file.language.forbid_java_class_property_references =
         features.has("ForbidJavaClassPropertyReferences");
-    file.language.java_class_property_reference_warning = features.labelled_deprecation_warning_message(
+    file.language.java_class_property_reference_warning = features.deprecation_warning_message(
         "ForbidJavaClassPropertyReferences",
         "'::javaClass' returns a property reference and is error-prone. Use '.javaClass' or '::class.java' to access the Java class of the receiver.",
     );
@@ -273,6 +272,42 @@ mod tests {
             property_access_warning
         );
         assert_eq!(dynamic_warning(&current), expected_dynamic_warning);
+    }
+
+    #[test]
+    fn kotlin_2_5_postpones_useless_type_arguments_under_the_renamed_feature() {
+        let mut before = File::default();
+        apply_file_features(
+            &mut before,
+            &LangFeatures::for_release(
+                KotlinVersion::V2_5_0,
+                LanguageVersion::V2_4,
+                LanguageVersion::V2_4,
+            ),
+        );
+        assert!(!before.language.forbid_useless_type_arguments);
+        assert_eq!(
+            before
+                .language
+                .type_arguments_not_allowed_warning
+                .as_deref(),
+            Some(
+                "Type arguments are not allowed when static member is accessed. This will become \
+                 an error in language version 2.6. See: \
+                 https://youtrack.jetbrains.com/issue/KTLC-390"
+            )
+        );
+
+        let mut at_since = File::default();
+        apply_file_features(
+            &mut at_since,
+            &LangFeatures::for_release(
+                KotlinVersion::V2_5_0,
+                LanguageVersion::V2_6,
+                LanguageVersion::V2_6,
+            ),
+        );
+        assert!(at_since.language.forbid_useless_type_arguments);
     }
 
     #[test]
