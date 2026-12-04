@@ -213,11 +213,6 @@ fn prepared_class(
     }
     let mut body_members = Vec::new();
     if class.is_enum {
-        let primary = public(super::body_tree::constructor_target(
-            &scope,
-            class.fq_name,
-            crate::ir::IrConstructorTarget::UNRESTRICTED_PRIMARY,
-        )?)?;
         // A constant's arguments see no `this` and no parameter.
         let entry_scope = body_scope(ir, declarations, facts, &[], class_parameters);
         for entry in &class.enum_entries {
@@ -226,16 +221,17 @@ fn prepared_class(
             if entry.subclass.is_some()
                 || !entry.default_parameters.is_empty()
                 || !entry.argument_prelude.is_empty()
-                || entry.args.len() != primary_parameters.len()
+                || entry.args.len() != entry.constructor_parameter_types.len()
             {
                 return None;
             }
-            let (initializer, call) = enum_entry_initializer(
+            let constructor = super::body_tree::constructor_target(
                 &entry_scope,
-                CallTarget::Public(primary.clone()),
-                self_type,
-                &entry.args,
+                class.fq_name,
+                entry.constructor,
             )?;
+            let (initializer, call) =
+                enum_entry_initializer(&entry_scope, constructor, self_type, &entry.args)?;
             body_members.push((
                 Some(entry.source_order),
                 None,
