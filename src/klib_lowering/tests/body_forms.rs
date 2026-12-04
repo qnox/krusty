@@ -934,18 +934,20 @@ fn an_assignment_to_a_val_declines() {
 
 // --- Implicit casts -----------------------------------------------------------------------------
 
-#[test]
-fn klib_ordinary_upcast_uses_explicit_class_evidence() {
-    struct Classes;
-    impl crate::assignable::TypeOracle for Classes {
-        fn direct_supertypes(&self, ty: Ty) -> Vec<Ty> {
-            if ty == Ty::String {
-                vec![Ty::obj("kotlin/Any")]
-            } else {
-                Vec::new()
-            }
+struct StringToAny;
+
+impl crate::assignable::TypeOracle for StringToAny {
+    fn direct_supertypes(&self, ty: Ty) -> Vec<Ty> {
+        if ty == Ty::String {
+            vec![Ty::obj("kotlin/Any")]
+        } else {
+            Vec::new()
         }
     }
+}
+
+#[test]
+fn klib_ordinary_upcast_uses_explicit_class_evidence() {
     let demo = demo(&[("f", &[T::String], T::Any)], |_, body| {
         let value = body.param(0);
         let cast = body.type_operator(KlibIrTypeOperator::ImplicitCast, value, T::Any);
@@ -956,8 +958,7 @@ fn klib_ordinary_upcast_uses_explicit_class_evidence() {
     assert_eq!(decline.reason(), &KlibBodyDeclineReason::ImplicitConversion);
     assert_unit_is_empty(&unsupported);
 
-    let classes = Classes;
-    let facts = KlibCalleeFacts::default().with_type_oracle(&classes);
+    let facts = KlibCalleeFacts::default().with_type_oracle(&StringToAny);
     let mut supported = DependencyBodyUnit::default();
     let function = supported
         .lower_function(demo.callable("f"), &demo.bodies, &facts)
@@ -1246,7 +1247,13 @@ fn an_implicit_cast_of_a_nullable_value_to_a_non_null_supertype() {
         Some(vec![body.ret(cast)])
     });
     let mut unit = DependencyBodyUnit::default();
-    demo.lower(&mut unit, "f", &["f"]).expect("lowers");
+    let decline = demo.lower(&mut unit, "f", &[]).unwrap_err();
+    assert_eq!(decline.reason(), &KlibBodyDeclineReason::ImplicitConversion);
+    assert_unit_is_empty(&unit);
+
+    let facts = KlibCalleeFacts::default().with_type_oracle(&StringToAny);
+    unit.lower_function(demo.callable("f"), &demo.bodies, &facts)
+        .expect("the class model proves the non-null value's supertype");
     let ir = unit.ir();
     validated(ir);
     let returned = ir
