@@ -918,7 +918,8 @@ fn callable_references_to_contextual_argument_compiles_as_kotlinc_does() {
             })
             .collect::<Vec<_>>()
     };
-    let enabled = krusty::kotlin_version::at_least(krusty::kotlin_version::KotlinVersion::V2_5_0);
+    let enabled = krusty::kotlin_version::environment_release()
+        >= krusty::kotlin_version::KotlinVersion::V2_5_0;
     for flag in [false, true] {
         let tag = if flag { "with" } else { "without" };
         let (code, stderr) = common::kotlinc_server::kotlinc_compile_unrecorded(&compile(
