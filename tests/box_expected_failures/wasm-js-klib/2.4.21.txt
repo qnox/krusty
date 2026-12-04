@@ -76,11 +76,7 @@ callableReference/adaptedReferences/suspendConversion/inlineWithContextParameter
 callableReference/adaptedReferences/suspendConversion/inlineWithExtensionProperty.kt
 callableReference/adaptedReferences/suspendConversion/propertyReferenceToSuspendFunction.kt
 callableReference/arrayOfNulls.kt
-callableReference/bound/emptyLHS.kt
-callableReference/bound/genericValOnLHS.kt
-callableReference/bound/multiCase.kt
 callableReference/callableReferenceOfCompanionConst.kt
-callableReference/callableReferencetoInnerAndLocal.kt
 callableReference/function/booleanNotIntrinsic.kt
 callableReference/function/enumValueOfMethod.kt
 callableReference/function/kt32462.kt
@@ -88,8 +84,6 @@ callableReference/function/local/enumExtendsTrait.kt
 callableReference/generticReferences.kt
 callableReference/kt52270.kt
 callableReference/property/accessorForPropertyWithPrivateSetter.kt
-callableReference/property/extensionPropertyWithExtensionReceiver.kt
-callableReference/property/nullableExtensionProperty.kt
 casts/asForConstants.kt
 casts/asToNothing.kt
 casts/kt65197.kt
@@ -118,7 +112,6 @@ companionBlocksAndExtensions/initializersEnumImplementingInterfaceWithDefaultMem
 companionBlocksAndExtensions/initializersInheritanceMixedWithObject.kt
 companionBlocksAndExtensions/initializersTriggeredByObject.kt
 constants/kt9532.kt
-contextParameters/contextualCallableReference.kt
 contextParameters/explicitPassing.kt
 contracts/kt39374.kt
 contracts/referenceToGenericInDeserializedContract.kt
@@ -336,8 +329,6 @@ inlineClasses/boxReturnValueOnOverride/kt35234.kt
 inlineClasses/boxReturnValueOnOverride/kt35234Generic.kt
 inlineClasses/boxReturnValueOnOverride/kt35234a.kt
 inlineClasses/bridgesWhenInlineClassImplementsGenericInterfaceGeneric.kt
-inlineClasses/callableReferences/inlineClassPrivatePrimaryVal.kt
-inlineClasses/callableReferences/inlineClassPrivatePrimaryValGeneric.kt
 inlineClasses/defaultParameterValues/defaultValueOfInlineClassTypeInInlineFunInInlineClassGeneric.kt
 inlineClasses/defaultParameterValues/inlineClassPrimaryConstructorGeneric.kt
 inlineClasses/defaultParameterValues/inlineClassSecondaryConstructorGeneric.kt
@@ -489,7 +480,6 @@ safeCall/safeCallNotEqPrimitive.kt
 safeCall/safeCallOnLong.kt
 sam/constructors/sameWrapperClass2.kt
 sam/constructors/suspendSamConstructorAdaptation.kt
-sam/funInterfaceExtendsSuspendFunction.kt
 sam/funInterfaceExtendsSuspendFunction2.kt
 sam/samWithAbstractToString.kt
 sam/samWithAbstractToString2.kt
@@ -524,7 +514,6 @@ syntheticAccessors/accessorForProtectedInvokeVirtual.kt
 syntheticAccessors/kt10047.kt
 syntheticAccessors/kt9958.kt
 syntheticAccessors/kt9958Interface.kt
-syntheticAccessors/protectedMemberReferenceAccessor/kt46597_property.kt
 traits/kt5393_property.kt
 try/returnsDifferentTypes.kt
 typeErasure/funWithReifiedTypeParameterInlinesFunWithThreeTypeParameters.kt
