@@ -11,6 +11,17 @@ fn assert_matches_kotlinc(name: &str, src: &str) {
 }
 
 #[test]
+fn a_string_literal_length_and_a_const_initializer_follow_the_reference_release() {
+    let class = "ConstantStringLengthKt";
+    let source = include_str!("box_regressions/constantStringLength.kt");
+    let pair = common::ModuleClassPair::compile(&[("ConstantStringLength.kt", source)], class);
+    for name in ["literalStringLength", "constantStringLength"] {
+        let (reference, actual) = pair.method_code(class, name);
+        assert_eq!(actual, reference, "{name}");
+    }
+}
+
+#[test]
 fn builtin_operations_over_constants_fold() {
     assert_matches_kotlinc(
         "FoldedOperations",
