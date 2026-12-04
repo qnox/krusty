@@ -1849,7 +1849,6 @@ regressions/nothingBranchKeepsInferredResult.kt
 regressions/nullReceiverInvocationThrowsNpe.kt
 regressions/nullabilityForCommonCapturedSupertypes.kt
 regressions/objectCaptureOuterConstructorProperty.kt
-regressions/objectInsideDelegation.kt
 regressions/ordinaryAndSecondaryConstructorRoles.kt
 regressions/ordinaryClassCompanionBlockValueResult.kt
 regressions/overloadedExtensionReferenceArgument.kt

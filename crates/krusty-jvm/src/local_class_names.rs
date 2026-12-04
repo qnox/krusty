@@ -84,18 +84,18 @@ fn declaration_path(
         Some(IrLocalClassOwner::External(owner)) => qualified_name(owner),
         None => qualified_name(provenance.source.facade(facade)),
     };
-    push_declaration_tail(&mut path, provenance, std::iter::empty());
+    push_declaration_tail(&mut path, provenance, &provenance.parents);
     path
 }
 
-fn push_declaration_tail<'a>(
+fn push_declaration_tail(
     path: &mut String,
     provenance: &IrLocalClassNameProvenance,
-    mut lambda_names: impl Iterator<Item = Option<&'a str>>,
+    parents: &[EnclosingDeclaration],
 ) {
-    for parent in provenance.parents.iter() {
+    for parent in parents {
         path.push('.');
-        push_declaration_name(path, parent, &mut lambda_names);
+        push_declaration_name(path, parent);
     }
     path.push('.');
     match provenance.ordinal {
@@ -110,12 +110,8 @@ fn push_declaration_tail<'a>(
 }
 
 /// The name kotlinc's IR gives an enclosing declaration: the JVM method a role lowers into
-/// (`<init>`, `<clinit>`, `<get-x>`), the lambda’s lifted name or `<anonymous>`, or the source name.
-fn push_declaration_name<'a>(
-    path: &mut String,
-    declaration: &EnclosingDeclaration,
-    lambda_names: &mut impl Iterator<Item = Option<&'a str>>,
-) {
+/// (`<init>`, `<clinit>`, `<get-x>`), `<anonymous>` for a source lambda, or the source name.
+fn push_declaration_name(path: &mut String, declaration: &EnclosingDeclaration) {
     match declaration {
         EnclosingDeclaration::Function(name) | EnclosingDeclaration::EnumEntry(name) => {
             path.push_str(name)
@@ -130,9 +126,7 @@ fn push_declaration_name<'a>(
             path.push_str(property);
             path.push('>');
         }
-        EnclosingDeclaration::Lambda => {
-            path.push_str(lambda_names.next().flatten().unwrap_or("<anonymous>"));
-        }
+        EnclosingDeclaration::Lambda => path.push_str("<anonymous>"),
         EnclosingDeclaration::InstanceInitializer => path.push_str("<init>"),
         EnclosingDeclaration::StaticInitializer => path.push_str("<clinit>"),
     }
@@ -299,32 +293,48 @@ pub(crate) fn realize_lifted_declaration_paths(ir: &mut IrFile) {
             Some(IrLocalClassOwner::External(owner)) => Some(owner),
             None => None,
         };
-        let mut names = std::iter::successors(class.exact_nested_owner(), |owner| {
+        let names = std::iter::successors(class.exact_nested_owner(), |owner| {
             owner.exact_nested_owner()
         })
         .take_while(|&owner| Some(owner) != lexical_owner)
         .filter_map(|owner| lifted.get(&owner).copied())
         .collect::<Vec<_>>();
-        let lambda_count = provenance
+        let lambda_positions = provenance
             .parents
             .iter()
-            .filter(|parent| **parent == EnclosingDeclaration::Lambda)
-            .count();
-        if names.len() != lambda_count {
-            names.clear();
-        }
+            .enumerate()
+            .filter_map(|(position, parent)| {
+                (*parent == EnclosingDeclaration::Lambda).then_some(position)
+            })
+            .collect::<Vec<_>>();
+        let lifted_scope = if names.len() == lambda_positions.len() {
+            names
+                .into_iter()
+                .zip(lambda_positions.into_iter().rev())
+                .find_map(|(name, position)| name.map(|name| (name, position)))
+        } else {
+            None
+        };
         let updated_owner = lexical_owner.and_then(|owner| updated.get(&owner));
-        if updated_owner.is_none() && names.iter().all(Option::is_none) {
+        if updated_owner.is_none() && lifted_scope.is_none() {
             continue;
         }
         let Some(path) = ir.declaration_paths.get(&class) else {
             continue;
         };
         let mut lexical_tail = String::new();
-        push_declaration_tail(&mut lexical_tail, provenance, std::iter::empty());
+        push_declaration_tail(&mut lexical_tail, provenance, &provenance.parents);
         if let Some(owner) = path.strip_suffix(&lexical_tail) {
             let mut path = updated_owner.map_or_else(|| owner.to_owned(), String::clone);
-            push_declaration_tail(&mut path, provenance, names.into_iter().rev());
+            let mut parents = provenance.parents.as_ref();
+            if let Some((name, position)) = lifted_scope {
+                // A lifted method is a sibling of its former enclosing function. Its name
+                // already includes the enclosing callable sequence.
+                path.push('.');
+                path.push_str(name);
+                parents = &parents[position + 1..];
+            }
+            push_declaration_tail(&mut path, provenance, parents);
             updated.insert(class, path);
         }
     }
