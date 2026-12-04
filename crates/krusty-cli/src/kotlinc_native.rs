@@ -410,6 +410,11 @@ mod tests {
                  '-progressive'"
             ))
         );
-        assert!(parse(&arguments("-progressive -language-version 2.4 a.kt")).is_ok());
+        let release = crate::cli::configured_reference().expect("a configured reference");
+        let stable = krusty::language_version::LanguageVersion::default_for(release);
+        assert!(parse(&arguments(&format!(
+            "-progressive -language-version {stable} a.kt"
+        )))
+        .is_ok());
     }
 }

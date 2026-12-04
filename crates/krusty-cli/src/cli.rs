@@ -1551,12 +1551,12 @@ mod tests {
         let o = parse_args(&[
             "-include-runtime",
             "-api-version",
-            "2.0",
+            "2.2",
             "-Xsomething",
             "f.kt",
         ]);
         assert_eq!(o.sources, vec!["f.kt".to_string()]);
-        assert_eq!(o.language_settings.api_version, LanguageVersion::V2_0);
+        assert_eq!(o.language_settings.api_version, LanguageVersion::V2_2);
         assert_eq!(o.ignored, Vec::<String>::new());
         assert_eq!(
             o.errors,
@@ -1630,6 +1630,12 @@ mod tests {
     /// independent internal emission override on the same bounded 2.0–2.4 version domain.
     #[test]
     fn language_version_selects_semantics_and_the_stamp_override_stays_internal() {
+        let parse_args = |arguments: &[&str]| {
+            parse(
+                std::iter::once("-Xkotlin-reference-version=2.4.21".to_owned())
+                    .chain(arguments.iter().map(|argument| (*argument).to_owned())),
+            )
+        };
         let current = parse_args(&["-language-version", "2.4", "f.kt"]);
         assert!(current.errors.is_empty(), "{:?}", current.errors);
         assert_eq!(
@@ -1852,41 +1858,61 @@ mod tests {
 
     #[test]
     fn version_status_warnings_match_kotlinc() {
-        assert_eq!(
-            parse_args(&["-language-version", "2.0", "f.kt"]).warnings,
-            [CliWarning {
-                name: Some(krusty::diag::names::DEPRECATED_LANGUAGE_VERSION),
-                leveled: true,
-                message: "Language version 2.0 is deprecated and its support will be removed in a future version of Kotlin. Update the version to 2.2.".to_owned(),
-            }]
-        );
-        assert_eq!(
-            parse_args(&[
-                "-language-version",
-                "2.5",
-                "-api-version",
-                "2.0",
-                "f.kt",
-            ])
-            .warnings,
-            [
-                CliWarning {
+        for (release, deprecated, replacement, experimental, stable) in [
+            (KotlinVersion::V2_4_21, "2.0", "2.2", "2.5", "2.4"),
+            (KotlinVersion::V2_5_0, "2.2", "2.3", "2.6", "2.5"),
+        ] {
+            if !KotlinVersion::supported().contains(&release) {
+                continue;
+            }
+            let reference = format!("-Xkotlin-reference-version={release}");
+            let language = parse_args(&[&reference, "-language-version", deprecated, "f.kt"]);
+            assert!(language.errors.is_empty(), "{:?}", language.errors);
+            assert_eq!(
+                language.warnings,
+                [CliWarning {
                     name: Some(krusty::diag::names::DEPRECATED_LANGUAGE_VERSION),
                     leveled: true,
-                    message: "API version 2.0 is deprecated and its support will be removed in a future version of Kotlin. Update the version to 2.2.".to_owned(),
-                },
-                CliWarning {
-                    name: Some(krusty::diag::names::EXPERIMENTAL_LANGUAGE_VERSION),
-                    leveled: true,
-                    message: "Language version 2.5 is experimental, there are no backwards compatibility guarantees for new language and library features. Use the stable version 2.4 instead.".to_owned(),
-                },
-            ]
-        );
+                    message: format!(
+                        "Language version {deprecated} is deprecated and its support will be removed in a future version of Kotlin. Update the version to {replacement}."
+                    ),
+                }]
+            );
+            let api = parse_args(&[
+                &reference,
+                "-language-version",
+                experimental,
+                "-api-version",
+                deprecated,
+                "f.kt",
+            ]);
+            assert!(api.errors.is_empty(), "{:?}", api.errors);
+            assert_eq!(
+                api.warnings,
+                [
+                    CliWarning {
+                        name: Some(krusty::diag::names::DEPRECATED_LANGUAGE_VERSION),
+                        leveled: true,
+                        message: format!(
+                            "API version {deprecated} is deprecated and its support will be removed in a future version of Kotlin. Update the version to {replacement}."
+                        ),
+                    },
+                    CliWarning {
+                        name: Some(krusty::diag::names::EXPERIMENTAL_LANGUAGE_VERSION),
+                        leveled: true,
+                        message: format!(
+                            "Language version {experimental} is experimental, there are no backwards compatibility guarantees for new language and library features. Use the stable version {stable} instead."
+                        ),
+                    },
+                ]
+            );
+        }
     }
 
     #[test]
     fn suppress_version_warnings_drops_only_version_status_warnings() {
         let suppressed = parse_args(&[
+            "-Xkotlin-reference-version=2.4.21",
             "-language-version",
             "2.0",
             "-api-version",
@@ -1912,6 +1938,7 @@ mod tests {
         );
 
         let redundant = parse_args(&[
+            "-Xkotlin-reference-version=2.4.21",
             "-language-version",
             "2.4",
             "-Xsuppress-version-warnings",
@@ -1942,6 +1969,7 @@ mod tests {
             let parsed = parse_args(&[&flag, "f.kt"]);
             assert_eq!(parsed.errors, Vec::<String>::new(), "{flag}");
         }
+        let stable = LanguageVersion::default_for(krusty::kotlin_version::environment_release());
         let progressive =
             parse_args(&["-progressive", "-language-version", "2.3", "f.kt"]).warnings;
         assert_eq!(
@@ -1949,20 +1977,23 @@ mod tests {
             [CliWarning {
                 name: Some(krusty::diag::names::COMPILER_ARGUMENTS_WARNING),
                 leveled: true,
-                message:
-                    "'-progressive' is meaningful only for the latest language version (2.4), \
-                          while this build uses 2.3\nCompiler behavior in such mode is undefined; \
-                          consider moving to the latest stable version or turning off progressive \
-                          mode."
-                        .to_string(),
+                message: format!(
+                    "'-progressive' is meaningful only for the latest language version ({stable}), \
+                     while this build uses 2.3\nCompiler behavior in such mode is undefined; \
+                     consider moving to the latest stable version or turning off progressive mode."
+                ),
             }]
         );
         assert_eq!(
             progressive[0].level_name(),
             Some(krusty::diag::names::COMPILER_ARGUMENTS_WARNING)
         );
-        let pre_release =
-            parse_args(&["-XXLanguage:+CompanionBlocksAndExtensions", "f.kt"]).warnings;
+        let pre_release = parse_args(&[
+            "-Xkotlin-reference-version=2.4.21",
+            "-XXLanguage:+CompanionBlocksAndExtensions",
+            "f.kt",
+        ])
+        .warnings;
         assert_eq!(
             pre_release,
             [CliWarning {
