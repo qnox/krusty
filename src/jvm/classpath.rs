@@ -1056,6 +1056,7 @@ struct BuiltinFunction {
     is_infix: bool,
     context_count: usize,
     annotations: Vec<TypeName>,
+    return_value_status: crate::types::ReturnValueStatus,
 }
 
 struct BuiltinClass {
@@ -1101,30 +1102,14 @@ struct BuiltinConstructor {
 
 impl BuiltinsFile {
     fn from_package(package: super::metadata::BuiltinPackage) -> Self {
-        let mut file = BuiltinsFile::default();
-        for function in package.functions {
-            file.functions.push(BuiltinFunction {
-                generic_sig: crate::libraries::function_generic_sig(&function),
-                only_input_type_formals: crate::libraries::only_input_type_formals(
-                    &function.formals,
-                ),
-                reified_type_parameter_ordinals: crate::libraries::reified_type_parameter_ordinals(
-                    &function.formals,
-                ),
-                name: function.name,
-                param_names: function.param_names,
-                param_defaults: function.param_defaults,
-                vararg: function.vararg,
-                visibility: function.visibility,
-                is_inline: function.is_inline,
-                has_reified_type_params: function.has_reified_type_params,
-                is_suspend: function.is_suspend,
-                is_operator: function.is_operator,
-                is_infix: function.is_infix,
-                context_count: function.context_count,
-                annotations: function.annotations,
-            });
-        }
+        let mut file = BuiltinsFile {
+            functions: package
+                .functions
+                .into_iter()
+                .map(BuiltinFunction::from)
+                .collect(),
+            ..BuiltinsFile::default()
+        };
         for (internal, class) in package.classes {
             let declaration_name = crate::libraries::metadata_declaration_name(&internal);
             let companion_object = class
