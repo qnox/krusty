@@ -1380,12 +1380,19 @@ impl<'a> BodyLowering<'a> {
         self.locals.declare(&variable.base.symbol, local)?;
         self.locals
             .record_name(&variable.base.symbol, &variable.name);
-        Ok(self.ir.add_expr(IrExpr::Variable {
-            index: local.index,
+        Ok(self.named_local(local.index, ty, init, &variable.name))
+    }
+
+    /// Record the physical slot and spelling together, as checked FIR does for named locals.
+    fn named_local(&mut self, slot: u32, ty: Ty, initializer: ExprId, name: &str) -> ExprId {
+        let declaration = self.ir.add_expr(IrExpr::Variable {
+            index: slot,
             ty,
-            init: Some(init),
+            init: Some(initializer),
             named: true,
-        }))
+        });
+        self.ir.value_names.insert(declaration, name.to_owned());
+        declaration
     }
 
     /// A local declared without an initializer and assigned later (`val x: Int` followed by
@@ -1400,12 +1407,7 @@ impl<'a> BodyLowering<'a> {
             .record_name(&variable.base.symbol, &variable.name);
         let zero = self.ir.add_expr(IrExpr::Const(deferred_zero(ty)));
         self.ir.set_logical_type(zero, ty);
-        let declaration = self.ir.add_expr(IrExpr::Variable {
-            index: local.index,
-            ty,
-            init: Some(zero),
-            named: true,
-        });
+        let declaration = self.named_local(local.index, ty, zero, &variable.name);
         self.ir.deferred_local_types.insert(declaration, ty);
         Ok(declaration)
     }

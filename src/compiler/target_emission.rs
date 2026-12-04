@@ -109,6 +109,7 @@ pub(super) fn emit_program<B: Backend>(
                 ),
                 callables: retained.callables,
                 klib_first_stage_inlining: retained.klib_first_stage_inlining,
+                klib_dependency_inline_bodies: None,
                 dependency_exports: retained.dependency_exports,
                 native_plugins: state.symbols.native_plugins(),
                 module_name: &state.module_name,

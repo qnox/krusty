@@ -463,9 +463,6 @@ impl Body<'_> {
         invoke: u32,
         target: &krusty::ir::IrSamTarget,
     ) -> Result<(), Unsupported> {
-        if target.suspend {
-            return Err("a suspend functional interface".into());
-        }
         // The object answers `equals`, `hashCode` and `toString` with the function value's own
         // members.
         if target.requires_object_dispatch {
@@ -524,7 +521,13 @@ impl Body<'_> {
                 continue;
             }
             let thunk = self
-                .sam_dispatch_thunk(invoke, member, &frame.parameters, frame.result)
+                .sam_dispatch_thunk(
+                    invoke,
+                    member,
+                    &frame.parameters,
+                    frame.result,
+                    target.suspend,
+                )
                 .and_then(|thunk| {
                     self.runtime
                         .objects
@@ -606,8 +609,13 @@ impl Body<'_> {
                 LambdaEntry::Lambda => {
                     let member =
                         self.sam_numbered_member(number, method_params.clone(), method_result)?;
-                    let thunk =
-                        self.sam_dispatch_thunk(invoke, member, &frame_params, frame_result)?;
+                    let thunk = self.sam_dispatch_thunk(
+                        invoke,
+                        member,
+                        &frame_params,
+                        frame_result,
+                        target.suspend,
+                    )?;
                     (member, thunk)
                 }
                 LambdaEntry::LambdaAt(declared) => {
@@ -619,7 +627,11 @@ impl Body<'_> {
                         .map(|(params, result)| (params.to_vec(), result))
                         .ok_or("an overridden functional interface member with no carriers")?;
                     let member = self.sam_numbered_member(number, params.clone(), result)?;
-                    let thunk = self.sam_dispatch_thunk(invoke, member, &params, result)?;
+                    // The carriers of a suspend member end with its continuation, which the thunk
+                    // forwards on its own.
+                    let forwarded = &params[..params.len() - usize::from(target.suspend)];
+                    let thunk =
+                        self.sam_dispatch_thunk(invoke, member, forwarded, result, target.suspend)?;
                     (member, thunk)
                 }
                 LambdaEntry::Body(Slot::Function(id)) => {
@@ -781,17 +793,29 @@ impl Body<'_> {
         member: crate::interface_dispatch::MemberRef,
         params: &[Ty],
         result: Ty,
+        suspend: bool,
     ) -> Result<u32, Unsupported> {
         let mut code = Code::default();
         let mut locals = Vec::new();
+        // The thunk's own locals follow its receiver, its parameters and a suspend method's
+        // continuation.
+        let first_scratch = params.len() as u32 + 1 + u32::from(suspend);
         code.local_get(0);
         for (index, &param) in params.iter().enumerate() {
             code.local_get(index as u32 + 1);
             // A `Unit` parameter already arrives as the `Unit` instance, in a reference slot.
             if carrier(param)?.is_some() {
-                self.pack_result(&mut code, &mut locals, params.len() as u32 + 1, param)?;
+                self.pack_result(&mut code, &mut locals, first_scratch, param)?;
             }
         }
+        // A suspend method takes the caller's continuation after its checked parameters and
+        // answers the value or the suspension marker as `Any?`, as the function value's entry does.
+        let result = if suspend {
+            code.local_get(params.len() as u32 + 1);
+            Ty::nullable(Ty::obj_name(krusty::types::wk::any()))
+        } else {
+            result
+        };
         code.call(invoke);
         if carrier(result)?.is_none() {
             code.drop_();

@@ -111,6 +111,35 @@ impl<'a> DependencyBodyFacts<'a> {
         self.inline_bodies
     }
 
+    pub(crate) fn first_stage_inline_source(
+        self,
+        identity: &super::KlibDependencyCallable,
+    ) -> Option<(
+        &'a crate::klib_libraries::KlibDeclarationBodies,
+        crate::metadata::klib_ir::tree::KlibIrFileEntry,
+    )> {
+        use crate::metadata::klib_ir::KlibIrSignature;
+        let (_, declaration) = self.bodies.function(identity)?;
+        if declaration.constructor
+            || declaration.base.flags & crate::metadata::function_flags::IS_INLINE == 0
+            || declaration.base.annotations.iter().any(|annotation| {
+                matches!(
+                    &annotation.access.symbol.signature,
+                    KlibIrSignature::Public(signature)
+                        if signature.package().segments() == ["kotlin", "internal"]
+                            && signature.declaration().segments() == ["DoNotInlineOnFirstStage", "<init>"]
+                )
+            })
+        {
+            return None;
+        }
+        let source = self
+            .inline_bodies
+            .inline_source_file(identity)
+            .or_else(|| self.bodies.inline_source_file(identity))?;
+        Some((self.inline_bodies, source.clone()))
+    }
+
     pub(crate) fn references(self) -> &'a crate::klib_libraries::KlibReferenceBindings {
         self.references
     }

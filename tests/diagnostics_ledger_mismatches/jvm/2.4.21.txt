@@ -927,7 +927,6 @@ compiler/testData/diagnostics/tests/companionExtensions/callableReferences.kt
 compiler/testData/diagnostics/tests/companionExtensions/companionExtensionModifiers.kt
 compiler/testData/diagnostics/tests/companionExtensions/companionExtensionOnObjectAlias.kt
 compiler/testData/diagnostics/tests/companionExtensions/companionExtensionShadowedByMember.kt
-compiler/testData/diagnostics/tests/companionExtensions/companionExtensionWinsOverCompanionObjectMember.kt
 compiler/testData/diagnostics/tests/companionExtensions/companionExtensionsOnEnums.kt
 compiler/testData/diagnostics/tests/companionExtensions/companionExtensionsWithoutLf.kt
 compiler/testData/diagnostics/tests/companionExtensions/conflictingDeclarations.kt

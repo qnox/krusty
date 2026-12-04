@@ -645,12 +645,15 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         | Quirk::NotNullOperatorDropsIntersectionApproximation
         | Quirk::JvmTargetsEndAt26
         | Quirk::TailrecDotlessCallReportedAtOperator
+        | Quirk::BoundFunctionReferenceNumbersReceiver
         | Quirk::TailrecUnitObjectReturnFollowsCall
         | Quirk::SuspendLambdaChecksResultInEveryState
         | Quirk::TailrecElvisLeftOperandIsTail
         | Quirk::FragmentSessionIgnoresNonKlibDependency
         | Quirk::FragmentSessionLacksJvmStandardLibrary
         | Quirk::UnresolvedClassLiteralArgumentMustBeConst
+        | Quirk::AnnotationArgumentDiagnosedOnWholeExpression
+        | Quirk::LocalVariableAnnotationArgumentIsNotConstant
         | Quirk::ReturnValueCheckerHasNoDefaultMode
         | Quirk::FeaturePreReleaseBoundIsInclusive
         | Quirk::ConstantGotoNotThreadedToComparison

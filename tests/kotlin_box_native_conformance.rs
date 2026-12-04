@@ -1292,8 +1292,12 @@ fn native_string_comparison_runs_the_whole_portable_program_through_klib() {
 /// Native runs `source`'s main module linked against the KLIB krusty writes for its library
 /// module, after the exact Kotlin compiler runs the whole program.
 fn expect_native_klib_route(source: &str, stem: &str) {
-    super::box_reference_classes::checked_box(source, stem)
+    // The reference compiler runs the program as the JVM lane prepares it, krusty as this lane does.
+    let reference = krusty::conformance::prepare_test_source(source, TestTarget::Jvm);
+    super::box_reference_classes::checked_box(&reference, stem)
         .expect("the exact Kotlin compiler must run the whole library-bodies program");
+    let source = krusty::conformance::prepare_test_source(source, TestTarget::Native);
+    let source = source.as_str();
     let modules = krusty::conformance::split_modules(source).expect("valid module fixture");
     let units = krusty::conformance::module_units(&modules);
     let lane = NativeLane { target: host() };
@@ -1333,6 +1337,22 @@ fn native_reads_the_standard_library_s_kotlin_version_through_its_klib() {
     expect_native_klib_route(
         include_str!("box_regressions/multimodule/kotlinVersionCurrentRead.kt"),
         "nativeKotlinVersionCurrentRead",
+    );
+}
+
+#[test]
+fn native_links_a_library_s_annotation_classes_from_its_klib() {
+    expect_native_klib_route(
+        include_str!("box_regressions/multimodule/libraryAnnotationClasses.kt"),
+        "nativeLibraryAnnotationClasses",
+    );
+}
+
+#[test]
+fn native_links_a_library_s_sealed_classes_from_its_klib() {
+    expect_native_klib_route(
+        include_str!("box_regressions/multimodule/librarySealedClasses.kt"),
+        "nativeLibrarySealedClasses",
     );
 }
 

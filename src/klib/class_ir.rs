@@ -364,12 +364,14 @@ fn body_scope<'a>(
         builtins: facts.builtins,
         exports: facts.exports,
         inline_file: facts.inline_file,
+        dependency_inline_bodies: facts.dependency_inline_bodies,
         parameters,
         type_parameters,
     }
 }
 
-/// A top-level, non-generic class with no annotations, nested classes or special kind.
+/// A source class, top-level or a member of another class, with no applied annotations and no
+/// enum, data, value, inner, sealed or other special kind.
 fn ordinary_class(class: &IrClass) -> bool {
     class.is_source_declared
         && !class.is_compiler_generated
@@ -382,15 +384,13 @@ fn ordinary_class(class: &IrClass) -> bool {
         )
         && !(class.is_enum
             || class.is_enum_entry
-            || class.is_annotation
             || class.is_data
             || class.is_value
             || class.is_full_value
             || class.is_inner_class
             || class.is_local_class
             || class.is_anonymous_object
-            || class.is_script
-            || class.is_sealed)
+            || class.is_script)
         && class.captured_type_params.is_empty()
         && class.published_nested_classifiers.is_empty()
         && !class.applied_annotations.declares_annotations()

@@ -68,6 +68,10 @@ impl DeclarationSignatures {
         self.functions.get(&function)
     }
 
+    pub(super) fn functions(&self) -> impl Iterator<Item = FunId> + '_ {
+        self.functions.keys().copied()
+    }
+
     pub(super) fn record_prepared(&mut self, function: FunId, signature: KlibPublicIdSignature) {
         let previous = self.prepared.insert(function, signature);
         assert!(
@@ -210,6 +214,8 @@ pub(super) struct BodyFacts<'a> {
     pub(super) exports: &'a crate::backend::DependencyExportSignatures,
     /// The source file to use for same-file expansions when the first inlining phase runs.
     pub(super) inline_file: Option<&'a str>,
+    pub(super) dependency_inline_bodies:
+        Option<&'a super::dependency_inline_bodies::DependencyInlineBodies<'a>>,
 }
 
 /// The compiler built-in operators bodies call, signed once per process.
@@ -358,6 +364,7 @@ pub(super) fn prepared_function(
         builtins: facts.builtins,
         exports: facts.exports,
         inline_file: facts.inline_file,
+        dependency_inline_bodies: facts.dependency_inline_bodies,
         parameters: &slots,
         type_parameters: &scope_parameters,
     };

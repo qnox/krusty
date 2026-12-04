@@ -301,8 +301,31 @@ impl IrTables {
     }
 
     pub(super) fn file_entry(&mut self, name: &str) -> u32 {
+        self.file_entry_with_lines(name, &[], 0)
+    }
+
+    pub(super) fn source_file_entry(
+        &mut self,
+        file: &crate::metadata::klib_ir::tree::KlibIrFileEntry,
+    ) -> u32 {
+        self.file_entry_with_lines(
+            &file.name,
+            &file.line_start_offsets,
+            file.first_relevant_line_index,
+        )
+    }
+
+    fn file_entry_with_lines(&mut self, name: &str, offsets: &[i32], first_line: i32) -> u32 {
         let name = self.string(name);
         let mut entry = Pb::new();
+        let offsets = offsets
+            .iter()
+            .map(|&offset| offset as u64)
+            .collect::<Vec<_>>();
+        entry.field_packed_varints(2, &offsets);
+        if first_line != 0 {
+            entry.field_varint(3, first_line as u64);
+        }
         entry.field_varint(4, u64::from(name));
         let bytes = entry.into_bytes();
         if let Some(index) = self

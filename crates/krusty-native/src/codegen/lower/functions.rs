@@ -441,7 +441,13 @@ impl<'a> FileLowering<'a> {
                 arity: declared, ..
             } = &self.ir.exprs[index]
             {
-                if usize::from(*declared) != arity {
+                // The adapter around a function value counts only the interface method's checked
+                // parameters; the continuation its suspend implementation takes follows them. A
+                // suspend lambda written at the conversion already counts it.
+                let continuation = usize::from(sam.as_ref().is_some_and(|target| {
+                    target.suspend && (target.wraps_function_value || target.function_adapter)
+                }));
+                if usize::from(*declared) + continuation != arity {
                     return Err(declined!(
                         "a lambda of arity {declared} whose body takes {} parameters for {} \
                          captures",
@@ -718,9 +724,6 @@ impl<'a> FileLowering<'a> {
         impl_fn: u32,
         captures: &CaptureStorage,
     ) -> Result<SamTables, Unsupported> {
-        if target.suspend {
-            return Err("a suspend functional interface".into());
-        }
         let numbers = self.model.numbers();
         let object =
             lambda_object(self.ir, numbers, target).map_err(|reason| declined!("{reason}"))?;

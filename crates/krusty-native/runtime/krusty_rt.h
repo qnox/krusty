@@ -207,6 +207,8 @@ void *kt_gc_allocate(const KType *type, uint32_t size);
 void kt_gc_collect(void);
 /* The standard library's `GC.collect`, by the symbol its `@GCUnsafeCall` names. */
 void Kotlin_native_internal_GC_collect(void *receiver);
+/* The Native standard library's `getTimeNanos`, by the symbol its `@GCUnsafeCall` names. */
+kt_long Kotlin_system_getSteadyTimeNanos(void);
 
 /* Register a global slot that may hold a reference, so it is treated as a root. Static storage
    is not scanned — a freestanding program has no portable way to find its own data section. The
@@ -919,6 +921,13 @@ KRef kt_string_substring(KRef self, kt_int start, kt_int end);
 /* Kotlin/Native's `unsafeStringFromCharArray(chars, start, size)`: the string of `size` UTF-16
    units of the `CharArray` from `start`, whose bounds the caller has proven. */
 KRef kt_string_from_char_array(KRef chars, kt_int start, kt_int size);
+
+/* Kotlin/Native's `toCharArray(string, destination, destinationOffset, start, size)`: the `size`
+   UTF-16 units of `string` from `start`, written into the `CharArray` `destination` from
+   `destinationOffset`, and `destination` itself, whose bounds the caller has proven. It allocates
+   nothing. */
+KRef kt_string_to_char_array(KRef text, KRef destination, kt_int destination_offset, kt_int start,
+                             kt_int size);
 
 /* `s.substring(start)`: from there to the end. */
 KRef kt_string_substring_from(KRef self, kt_int start);

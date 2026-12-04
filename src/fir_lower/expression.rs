@@ -1778,8 +1778,18 @@ impl BodyLowering<'_> {
                 to.get(),
             )),
             FirConversionKind::NullabilityWidening { .. }
-                if source_type == crate::types::Ty::Unit =>
+                if source_type == crate::types::Ty::Unit
+                    && !matches!(
+                        self.ir.expr(expression),
+                        IrExpr::GetValue(_)
+                            | IrExpr::GetField { .. }
+                            | IrExpr::GetStatic(_)
+                            | IrExpr::PropertyRead { .. }
+                            | IrExpr::UnitInstance
+                    ) =>
             {
+                // A Unit computation may have no result carrier. Storage reads and the singleton
+                // already produce a value, which widens like any other reference.
                 self.unit_value_after_effect(expression, false)
             }
             FirConversionKind::NullabilityWidening { to } => self.ir.add_expr(IrExpr::type_op(

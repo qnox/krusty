@@ -94,6 +94,21 @@ fun box(): String {
         &["-XXLanguage:+FullValueClasses"],
     );
 
+    let comparison = common::compare_with_kotlinc_plugin_jdk(
+        "FullValueConstructorOrder",
+        SRC,
+        "A1",
+        "1.8",
+        &["-XXLanguage:+FullValueClasses".to_owned()],
+    )
+    .expect("both compilers must generate the full value class");
+    let expected = common::method_instructions(&comparison.reference, "A1(int)");
+    assert!(!expected.is_empty(), "kotlinc's constructor instructions");
+    assert_eq!(
+        common::method_instructions(&comparison.krusty, "A1(int)"),
+        expected,
+    );
+
     let classes = compile(SRC, "full_value_class_matches_data_class_equality");
     for (name, init) in [("A1", "(I)V"), ("A2", "(II)V"), ("Outer$Inner", "(II)V")] {
         let ci = parse_class(class_bytes(&classes, name)).expect(name);

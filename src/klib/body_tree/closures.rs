@@ -14,7 +14,7 @@ use crate::metadata::id_signature::{
 use crate::metadata::semantic::KotlinType;
 use crate::types::{Ty, TyKind};
 
-impl Translation<'_, '_> {
+impl Translation<'_> {
     /// A lambda: its implementation function's body translated as the body of a local function,
     /// whose leading parameters read the values the lambda captures where they are declared.
     pub(super) fn lambda(
