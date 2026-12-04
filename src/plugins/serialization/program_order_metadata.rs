@@ -11,7 +11,6 @@
 
 use super::write_self_is_public;
 use crate::ir::{IrClass, IrFile, IrSecondaryConstructorRole};
-use crate::kotlin_version::Quirk;
 use crate::plugins::class_metadata::ClassMetadataExtensions;
 
 /// The field number kotlinc's serialization plugin registers for the list.
@@ -19,10 +18,7 @@ pub(super) const PROPERTIES_NAMES_IN_PROGRAM_ORDER: u32 = 18000;
 
 /// Write `class`'s serial element names in wire order, when the plugin publishes them.
 pub(super) fn write(ir: &IrFile, class: &IrClass, out: &mut ClassMetadataExtensions<'_>) {
-    let omits_sealed = class.is_sealed
-        && !ir
-            .reference
-            .has(Quirk::SerializationMetadataIncludesSealedPropertyOrder);
+    let omits_sealed = class.is_sealed && !ir.publishes_sealed_serialization_property_order();
     if !write_self_is_public(class) || omits_sealed {
         return;
     }
