@@ -5,7 +5,7 @@
 
 use krusty::features::{
     BehaviorAfterSinceVersion, CompilationTarget, FeatureSetting, FeatureTable, LangFeatures,
-    LanguageFeature, LanguageVersionPolicy,
+    LanguageFeature, LanguageVersionPolicy, ReferenceProfile,
 };
 use krusty::language_version::LanguageVersion;
 
@@ -235,6 +235,7 @@ pub(super) fn manual_setting_checks(
     manual: &[ManualSetting],
     table: &FeatureTable,
     versions: &LanguageVersionPolicy,
+    reference: ReferenceProfile,
     language_version: LanguageVersion,
 ) -> (Option<String>, Option<CliWarning>) {
     let mut pre_release = Vec::new();
@@ -244,7 +245,7 @@ pub(super) fn manual_setting_checks(
             .get(&manual.setting.feature)
             .expect("a manual setting names a known feature");
         if manual.setting.enabled
-            && feature.forces_pre_release_binaries_if_enabled(versions, language_version)
+            && feature.forces_pre_release_binaries_if_enabled(versions, reference, language_version)
         {
             pre_release.push(feature.name.as_str());
         }

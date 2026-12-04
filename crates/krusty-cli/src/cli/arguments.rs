@@ -641,6 +641,7 @@ pub(super) fn finish_language_settings(
                 &manual,
                 table,
                 versions,
+                settings.features.reference(),
                 language_version,
             );
             opts.configuration_errors.extend(cannot_disable);
