@@ -13,6 +13,13 @@ enum class Mode(val code: Int) {
 
 enum class Plain { A, B }
 
+enum class WithSecondary(val value: Int) {
+    THROUGH_PRIMARY(3),
+    THROUGH_SECONDARY("secondary");
+
+    constructor(text: String) : this(7)
+}
+
 fun mode(): Mode = Mode.SECOND
 
 fun plain(): Plain = Plain.B
@@ -33,5 +40,7 @@ fun box(): String {
     if (describe(mode()) != "S") return "describe"
     if (twice(Mode.THIRD) != 6) return "twice"
     if (plain().name != "B") return "plain"
+    if (WithSecondary.THROUGH_PRIMARY.value != 3) return "primary constructor"
+    if (WithSecondary.THROUGH_SECONDARY.value != 7) return "secondary constructor"
     return "OK"
 }
