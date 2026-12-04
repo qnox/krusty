@@ -4,8 +4,39 @@
 //! the JVM statement shape, including control flow whose branches must discard independently.
 
 use super::{bottom_values, slot_words, CodeBuilder, Emitter, IrExpr, Ty};
+use krusty::{fx_hash::HashSet, ir::ExprId};
+
+/// Signature-polymorphic invocations whose descriptor returns `void` and whose enclosing
+/// expression may still require the Kotlin `Unit` instance.
+#[derive(Default)]
+pub(super) struct PolymorphicResults {
+    invoking_void: HashSet<ExprId>,
+    unit_joins: HashSet<ExprId>,
+}
+
+impl PolymorphicResults {
+    pub(super) fn invokes_void(&self, expression: ExprId) -> bool {
+        self.invoking_void.contains(&expression)
+    }
+
+    pub(super) fn needs_unit_value(&self, expression: ExprId) -> bool {
+        self.unit_joins.contains(&expression) && !self.invokes_void(expression)
+    }
+}
 
 impl Emitter<'_> {
+    pub(super) fn with_void_polymorphic_result(
+        &mut self,
+        expression: ExprId,
+        emit: impl FnOnce(&mut Self),
+    ) {
+        let inserted = self.polymorphic_results.invoking_void.insert(expression);
+        emit(self);
+        if inserted {
+            self.polymorphic_results.invoking_void.remove(&expression);
+        }
+    }
+
     fn discards_copied_frame_result(&self, expression: u32) -> bool {
         matches!(
             self.ir.expr(expression),
@@ -101,8 +132,7 @@ impl Emitter<'_> {
                     self.emit_statement_block(expression, stmts.clone(), *value, code);
                     return;
                 }
-                // A typed `try` still materializes its protected result. The enclosing statement
-                // discards that join, and the optimizer can then remove dead stores.
+                // A void signature-polymorphic result can contribute Unit to a typed try join.
                 IrExpr::Try {
                     body,
                     catches,
@@ -277,7 +307,7 @@ impl Emitter<'_> {
     fn with_unit_polymorphic_results(&mut self, expression: u32, emit: impl FnOnce(&mut Self)) {
         let mut pending = vec![expression];
         let mut added = Vec::new();
-        let mut visited = krusty::fx_hash::HashSet::default();
+        let mut visited = HashSet::default();
         while let Some(expression) = pending.pop() {
             if !visited.insert(expression) {
                 continue;
@@ -287,7 +317,7 @@ impl Emitter<'_> {
                     if self
                         .default_call_operands
                         .has_polymorphic_object_result(expression)
-                        && self.unit_polymorphic_values.insert(expression) =>
+                        && self.polymorphic_results.unit_joins.insert(expression) =>
                 {
                     added.push(expression);
                 }
@@ -313,7 +343,7 @@ impl Emitter<'_> {
         }
         emit(self);
         for expression in added {
-            self.unit_polymorphic_values.remove(&expression);
+            self.polymorphic_results.unit_joins.remove(&expression);
         }
     }
 
@@ -374,9 +404,7 @@ impl Emitter<'_> {
         {
             return false;
         }
-        self.discarded_polymorphic_calls.insert(call_id);
-        self.emit_value(call_id, code);
-        self.discarded_polymorphic_calls.remove(&call_id);
+        self.with_void_polymorphic_result(call_id, |emitter| emitter.emit_value(call_id, code));
         true
     }
 }

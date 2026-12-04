@@ -204,8 +204,11 @@ impl Emitter<'_> {
         let inline_cleanup_result = self.ir.inline_cleanup_results.contains(&expression);
         let physical_result = self.try_physical_result(expression, result);
         let rt = ir_ty_to_jvm(&physical_result);
-        // The protected branches materialize the typed join even when its consumer discards it.
-        let is_stmt = !inline_cleanup_result && matches!(rt, Ty::Unit | Ty::Nothing);
+        // A typed join containing a void signature-polymorphic call must still receive Unit
+        // from that path. Other discarded branches can be emitted directly as statements.
+        let is_stmt = !inline_cleanup_result
+            && (matches!(rt, Ty::Unit | Ty::Nothing)
+                || (discarded && !self.ends_in_polymorphic_call(expression)));
         // A `finally` that diverges (`finally { throw }`) never falls through to `after`.
         let fin_diverges = finally.is_some_and(|f| self.discarding_diverges(f));
 
