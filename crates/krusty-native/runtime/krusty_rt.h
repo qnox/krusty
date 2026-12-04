@@ -920,6 +920,13 @@ KRef kt_string_substring(KRef self, kt_int start, kt_int end);
    units of the `CharArray` from `start`, whose bounds the caller has proven. */
 KRef kt_string_from_char_array(KRef chars, kt_int start, kt_int size);
 
+/* Kotlin/Native's `toCharArray(string, destination, destinationOffset, start, size)`: the `size`
+   UTF-16 units of `string` from `start`, written into the `CharArray` `destination` from
+   `destinationOffset`, and `destination` itself, whose bounds the caller has proven. It allocates
+   nothing. */
+KRef kt_string_to_char_array(KRef text, KRef destination, kt_int destination_offset, kt_int start,
+                             kt_int size);
+
 /* `s.substring(start)`: from there to the end. */
 KRef kt_string_substring_from(KRef self, kt_int start);
 

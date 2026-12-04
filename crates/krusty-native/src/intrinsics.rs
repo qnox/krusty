@@ -447,6 +447,15 @@ pub(super) fn runtime_function(signature: FunctionSignature<'_>) -> Option<Strin
             {
                 Some("kt_string_from_char_array".to_string())
             }
+            // The opposite seam: a slice of a `String` copied into a `CharArray`, which
+            // `String.toCharArray` reaches, and the array comes back.
+            ("toCharArray", [text, chars, Ty::Int, Ty::Int, Ty::Int], result)
+                if classifier_is(*text, "kotlin/String")
+                    && classifier_is(*chars, "kotlin/CharArray")
+                    && classifier_is(result, "kotlin/CharArray") =>
+            {
+                Some("kt_string_to_char_array".to_string())
+            }
             _ => None,
         };
     }
@@ -2678,6 +2687,27 @@ mod tests {
         assert_eq!(make(&[chars, Ty::Int], Ty::String), None);
         assert_eq!(make(&[Ty::String, Ty::Int, Ty::Int], Ty::String), None);
         assert_eq!(make(&[chars, Ty::Int, Ty::Int], Ty::Int), None);
+    }
+
+    #[test]
+    fn a_string_slice_is_copied_into_a_char_array_by_the_whole_declaration() {
+        let chars = Ty::obj("kotlin/CharArray");
+        let copy = |params: &[Ty], ret| {
+            runtime_function(function(package("kotlin/text"), "toCharArray", params, ret))
+        };
+        assert_eq!(
+            copy(&[Ty::String, chars, Ty::Int, Ty::Int, Ty::Int], chars).as_deref(),
+            Some("kt_string_to_char_array")
+        );
+        assert_eq!(copy(&[Ty::String, chars, Ty::Int, Ty::Int], chars), None);
+        assert_eq!(
+            copy(&[chars, chars, Ty::Int, Ty::Int, Ty::Int], chars),
+            None
+        );
+        assert_eq!(
+            copy(&[Ty::String, chars, Ty::Int, Ty::Int, Ty::Int], Ty::String),
+            None
+        );
     }
 
     #[test]
