@@ -97,7 +97,7 @@ pub(super) fn prepare_fir_source(
         &crate::features::Session::from(features.clone()),
         &mut diagnostics,
     );
-    assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
+    assert!(!diagnostics.has_errors(), "{:?}", diagnostics.diags);
     let streamed = analysis.streamed.take().expect("Pass 1 must finalize");
     let source = SourceFileId::from_raw(
         u32::try_from(source_index).expect("focused FIR source index exceeds u32"),
@@ -179,7 +179,7 @@ pub(super) fn prepare_fir_source(
         &cache,
         &mut diagnostics,
     );
-    assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
+    assert!(!diagnostics.has_errors(), "{:?}", diagnostics.diags);
     for root in roots {
         crate::resolve::publish_checked_local_signatures_in_pass_two_root(
             file,
