@@ -2496,7 +2496,8 @@ fun <U : Any> nullableColumn(column: Column<EntityID<U>?>) = column.invariantTab
     } else {
         ["", ""]
     };
-    let candidate = "candidate 'fun <T : Any, E : EntityID<T>> Column<E?>.invariantTable(): T?' is \
+    let candidate =
+        "candidate 'fun <T : Any, E : EntityID<T>> Column<E?>.invariantTable(): T?' is \
                      inapplicable because of a receiver type mismatch.";
     assert_eq!(
         common::reference_error_blocks(&sources, &reference_args),

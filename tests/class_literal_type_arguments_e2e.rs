@@ -4,7 +4,9 @@
 //! the error.
 
 use super::common;
-use super::diagnostics_parity_support::{forbid_useless_type_arguments, useless_type_arguments_deprecation};
+use super::diagnostics_parity_support::{
+    forbid_useless_type_arguments, useless_type_arguments_deprecation,
+};
 
 const NOT_A_CLASS: &str = "only classes are allowed on the left-hand side of a class literal.";
 const TYPE_PARAMETER: &str = "type arguments are not allowed for type parameters.";
@@ -131,7 +133,12 @@ fn literal_diagnostics() -> Vec<(&'static str, String)> {
 fn useless_class_literal_type_arguments_are_deprecated() {
     let warnings = literal_diagnostics()
         .into_iter()
-        .map(|(location, message)| format!("{location}: {message} {}", useless_type_arguments_deprecation()))
+        .map(|(location, message)| {
+            format!(
+                "{location}: {message} {}",
+                useless_type_arguments_deprecation()
+            )
+        })
         .collect::<Vec<_>>();
     assert_matches_kotlinc(&[("Literals.kt", LITERALS)], &[], &[], &warnings);
 }
@@ -145,7 +152,12 @@ fn forbidden_useless_class_literal_type_arguments_are_errors() {
     errors.push(
         "Literals.kt:31:12: no type arguments expected for 'typealias Str = String'.".to_string(),
     );
-    assert_matches_kotlinc(&[("Literals.kt", LITERALS)], &[forbid_useless_type_arguments()], &errors, &[]);
+    assert_matches_kotlinc(
+        &[("Literals.kt", LITERALS)],
+        &[forbid_useless_type_arguments()],
+        &errors,
+        &[],
+    );
 }
 
 const QUALIFIED_ALIASES: &str = "\
@@ -208,7 +220,10 @@ val literal = Arr<Int>::class
         &[("InferredUselessAliasClassLiteral.kt", source)],
         &[],
         &[],
-        &[format!("InferredUselessAliasClassLiteral.kt:2:15: {NOT_A_CLASS} {}", useless_type_arguments_deprecation())],
+        &[format!(
+            "InferredUselessAliasClassLiteral.kt:2:15: {NOT_A_CLASS} {}",
+            useless_type_arguments_deprecation()
+        )],
     );
     common::assert_class_matches_kotlinc(
         "InferredUselessAliasClassLiteral",

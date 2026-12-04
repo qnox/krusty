@@ -36,12 +36,7 @@ fun shadowed(runtime: Runtime?) = run {\n\
     let diagnostics =
         common::front_end_diagnostics(SRC, &[common::stdlib_jar()], Some(jdk.as_path()));
     // kotlinc reports the unsafe call alone: `status` exists on `Runtime`.
-    assert_eq!(
-        diagnostics,
-        [
-            unsafe_call_message("Runtime?").as_str(),
-        ]
-    );
+    assert_eq!(diagnostics, [unsafe_call_message("Runtime?").as_str(),]);
 }
 
 #[test]

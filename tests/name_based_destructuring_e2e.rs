@@ -62,7 +62,8 @@ fn var_component_captured_and_mutated_in_lambda() {
 #[test]
 fn name_based_destructuring_is_enabled_by_default_from_2_5() {
     let src = FOR_AND_VAL.replace("// LANGUAGE: +NameBasedDestructuring\n", "");
-    if krusty::kotlin_version::environment_release() >= krusty::kotlin_version::KotlinVersion::V2_5_0
+    if krusty::kotlin_version::environment_release()
+        >= krusty::kotlin_version::KotlinVersion::V2_5_0
     {
         common::expect_box_same_as_kotlinc(&src, "Nb");
     } else {

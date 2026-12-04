@@ -194,7 +194,8 @@ fn a_delegated_origin_is_not_recorded() {
         krusty_column: 32,
         source_line: "    return result?.let { origin.name }",
         reference_marker_width: 6,
-        reference_message: "smart cast to 'Item' is impossible, because 'origin' is a delegated property.",
+        reference_message:
+            "smart cast to 'Item' is impossible, because 'origin' is a delegated property.",
         krusty_message: unsafe_call_message("Item?").as_str(),
     });
 }
@@ -213,7 +214,8 @@ fn a_delegated_result_is_not_stable_inside_its_own_safe_call() {
         krusty_column: 32,
         source_line: "    return result?.let { result.name }",
         reference_marker_width: 6,
-        reference_message: "smart cast to 'Item' is impossible, because 'result' is a delegated property.",
+        reference_message:
+            "smart cast to 'Item' is impossible, because 'result' is a delegated property.",
         krusty_message: unsafe_call_message("Item?").as_str(),
     });
 }

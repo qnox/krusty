@@ -652,10 +652,7 @@ class C(val value: String?) {
 "#;
     let diagnostics = common::front_end_diagnostics(SRC, &[], None);
     assert_eq!(diagnostics.len(), 1);
-    assert_eq!(
-        diagnostics,
-        [unsafe_call_message("String?").as_str()]
-    );
+    assert_eq!(diagnostics, [unsafe_call_message("String?").as_str()]);
 }
 
 #[test]

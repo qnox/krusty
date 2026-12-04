@@ -90,9 +90,18 @@ fn assert_rejected_like_kotlinc(
         "Use.kt:10:13: null cannot be a value of a non-null type 'String'.",
         &format!("Use.kt:13:67: {}", unsafe_call_message("Outer.Inner?")),
         &format!("Use.kt:14:67: {}", unsafe_call_message("Outer.Inner?")),
-        &format!("Use.kt:15:63: {}", unsafe_call_message("Three.Middle.Inner?")),
-        &format!("Use.kt:16:65: {}", unsafe_call_message("Three.Middle.Inner?")),
-        &format!("Use.kt:17:63: {}", unsafe_call_message("Three.Middle.Inner?")),
+        &format!(
+            "Use.kt:15:63: {}",
+            unsafe_call_message("Three.Middle.Inner?")
+        ),
+        &format!(
+            "Use.kt:16:65: {}",
+            unsafe_call_message("Three.Middle.Inner?")
+        ),
+        &format!(
+            "Use.kt:17:63: {}",
+            unsafe_call_message("Three.Middle.Inner?")
+        ),
         "Use.kt:18:62: null cannot be a value of a non-null type 'String'.",
     ];
     // Krusty's semantic array model stores the invariant lower bound while kotlinc renders the
@@ -102,15 +111,27 @@ fn assert_rejected_like_kotlinc(
     let kotlinc_classfile_errors: [&str; 12] = [
         &format!("Use.kt:1:53: {}", unsafe_call_message("String?")),
         &format!("Use.kt:2:45: {}", unsafe_call_message("String?")),
-        &format!("Use.kt:4:53: {}", unsafe_call_message("Array<(out) String!>?")),
+        &format!(
+            "Use.kt:4:53: {}",
+            unsafe_call_message("Array<(out) String!>?")
+        ),
         "Use.kt:6:36: 'take' overrides nothing. Potential signatures for overriding:",
         "| fun take(p0: String): Unit",
         "Use.kt:10:13: null cannot be a value of a non-null type 'String'.",
         &format!("Use.kt:13:67: {}", unsafe_call_message("Outer.Inner?")),
         &format!("Use.kt:14:67: {}", unsafe_call_message("Outer.Inner?")),
-        &format!("Use.kt:15:63: {}", unsafe_call_message("Three.Middle.Inner?")),
-        &format!("Use.kt:16:65: {}", unsafe_call_message("Three.Middle.Inner?")),
-        &format!("Use.kt:17:63: {}", unsafe_call_message("Three.Middle.Inner?")),
+        &format!(
+            "Use.kt:15:63: {}",
+            unsafe_call_message("Three.Middle.Inner?")
+        ),
+        &format!(
+            "Use.kt:16:65: {}",
+            unsafe_call_message("Three.Middle.Inner?")
+        ),
+        &format!(
+            "Use.kt:17:63: {}",
+            unsafe_call_message("Three.Middle.Inner?")
+        ),
         "Use.kt:18:62: null cannot be a value of a non-null type 'String'.",
     ];
     let krusty_source_errors: [&str; 11] = [
@@ -122,21 +143,36 @@ fn assert_rejected_like_kotlinc(
         "Use.kt:10:13: null cannot be a value of a non-null type 'String'.",
         &format!("Use.kt:13:67: {}", unsafe_call_message("Outer.Inner?")),
         &format!("Use.kt:14:67: {}", unsafe_call_message("Outer.Inner?")),
-        &format!("Use.kt:15:63: {}", unsafe_call_message("Three.Middle.Inner?")),
-        &format!("Use.kt:17:63: {}", unsafe_call_message("Three.Middle.Inner?")),
+        &format!(
+            "Use.kt:15:63: {}",
+            unsafe_call_message("Three.Middle.Inner?")
+        ),
+        &format!(
+            "Use.kt:17:63: {}",
+            unsafe_call_message("Three.Middle.Inner?")
+        ),
         "Use.kt:18:62: null cannot be a value of a non-null type 'String'.",
     ];
     let kotlinc_source_errors: [&str; 11] = [
         &format!("Use.kt:1:53: {}", unsafe_call_message("String?")),
         &format!("Use.kt:2:45: {}", unsafe_call_message("String?")),
-        &format!("Use.kt:4:53: {}", unsafe_call_message("Array<(out) String!>?")),
+        &format!(
+            "Use.kt:4:53: {}",
+            unsafe_call_message("Array<(out) String!>?")
+        ),
         "Use.kt:6:36: 'take' overrides nothing. Potential signatures for overriding:",
         "| fun take(p0: String): Unit",
         "Use.kt:10:13: null cannot be a value of a non-null type 'String'.",
         &format!("Use.kt:13:67: {}", unsafe_call_message("Outer.Inner?")),
         &format!("Use.kt:14:67: {}", unsafe_call_message("Outer.Inner?")),
-        &format!("Use.kt:15:63: {}", unsafe_call_message("Three.Middle.Inner?")),
-        &format!("Use.kt:17:63: {}", unsafe_call_message("Three.Middle.Inner?")),
+        &format!(
+            "Use.kt:15:63: {}",
+            unsafe_call_message("Three.Middle.Inner?")
+        ),
+        &format!(
+            "Use.kt:17:63: {}",
+            unsafe_call_message("Three.Middle.Inner?")
+        ),
         "Use.kt:18:62: null cannot be a value of a non-null type 'String'.",
     ];
 

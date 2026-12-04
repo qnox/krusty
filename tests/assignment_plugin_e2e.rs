@@ -244,7 +244,10 @@ fn inapplicable_assign_is_rejected_like_kotlinc() {
     let (bare, lone) = if krusty::kotlin_version::environment_release()
         >= krusty::kotlin_version::KotlinVersion::V2_5_0
     {
-        (" Actual receiver type is 'Bare'.", " Actual receiver type is 'Lone'.")
+        (
+            " Actual receiver type is 'Bare'.",
+            " Actual receiver type is 'Lone'.",
+        )
     } else {
         ("", "")
     };

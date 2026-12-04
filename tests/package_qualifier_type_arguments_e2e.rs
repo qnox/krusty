@@ -4,12 +4,17 @@
 //! last package segment.
 
 use super::common;
-use super::diagnostics_parity_support::{forbid_useless_type_arguments, useless_type_arguments_deprecation};
+use super::diagnostics_parity_support::{
+    forbid_useless_type_arguments, useless_type_arguments_deprecation,
+};
 
 const MESSAGE: &str = "type arguments are not allowed for packages.";
 
 fn warning(location: &str) -> String {
-    format!("{location}: {MESSAGE} {}", useless_type_arguments_deprecation())
+    format!(
+        "{location}: {MESSAGE} {}",
+        useless_type_arguments_deprecation()
+    )
 }
 
 fn error(location: &str) -> String {
@@ -118,7 +123,12 @@ fn package_type_arguments_are_deprecated() {
 fn forbidden_package_type_arguments_are_errors() {
     let mut errors = PACKAGE_LOCATIONS.map(error).to_vec();
     errors.push(error("Packages.kt:23:13"));
-    assert_matches_kotlinc(&[("Packages.kt", PACKAGES)], &[forbid_useless_type_arguments()], &errors, &[]);
+    assert_matches_kotlinc(
+        &[("Packages.kt", PACKAGES)],
+        &[forbid_useless_type_arguments()],
+        &errors,
+        &[],
+    );
 }
 
 const LAST_PACKAGE: &str = "\

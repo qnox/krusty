@@ -191,10 +191,7 @@ fn var_reassignment_in_nested_branch_kills_smart_cast() {
     }\n\
     return -1\n\
 }\n";
-    assert_diagnostics(
-        diags(SRC),
-        &[unsafe_call_message("String?").as_str()],
-    );
+    assert_diagnostics(diags(SRC), &[unsafe_call_message("String?").as_str()]);
 }
 
 #[test]
@@ -240,10 +237,7 @@ fn closure_mutated_var_else_branch_reports_nothing_nullable_receiver() {
     }\n\
     return -1\n\
 }\n";
-    assert_diagnostics(
-        diags(SRC),
-        &[unsafe_call_message("Nothing?").as_str()],
-    );
+    assert_diagnostics(diags(SRC), &[unsafe_call_message("Nothing?").as_str()]);
 }
 
 #[test]
@@ -292,10 +286,7 @@ fn same_rung_null_write_reports_nothing_nullable_receiver() {
     }\n\
     return -1\n\
 }\n";
-    assert_diagnostics(
-        diags(SRC),
-        &[unsafe_call_message("Nothing?").as_str()],
-    );
+    assert_diagnostics(diags(SRC), &[unsafe_call_message("Nothing?").as_str()]);
 }
 
 fn diags_stdlib(src: &str) -> Vec<String> {
@@ -365,10 +356,7 @@ fun f(c: Boolean, x: Box?): Int {\n\
     if (c) b = Box(1)\n\
     return b.n\n\
 }\n";
-    assert_diagnostics(
-        diags(SRC),
-        &[unsafe_call_message("Box?").as_str()],
-    );
+    assert_diagnostics(diags(SRC), &[unsafe_call_message("Box?").as_str()]);
     same_rejection("one_sided_assignment", SRC);
 }
 
@@ -380,10 +368,7 @@ fun f(c: Boolean): Int {\n\
     if (c) b = null\n\
     return b.n\n\
 }\n";
-    assert_diagnostics(
-        diags(SRC),
-        &[unsafe_call_message("Box?").as_str()],
-    );
+    assert_diagnostics(diags(SRC), &[unsafe_call_message("Box?").as_str()]);
     same_rejection("null_write_on_one_edge", SRC);
 }
 

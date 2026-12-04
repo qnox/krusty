@@ -23,21 +23,11 @@ fun property(box: Box, b: String): Int = if (box.text == b) box.text.length else
 #[test]
 fn equality_with_nullable_operand_proves_nothing() {
     const SRC: &str = "fun local(a: String?, b: String?): Int = if (a == b) a.length else -1\n";
-    assert_eq!(
-        diags(SRC),
-        vec![
-            unsafe_call_message("String?").as_str()
-        ]
-    );
+    assert_eq!(diags(SRC), vec![unsafe_call_message("String?").as_str()]);
 }
 
 #[test]
 fn inequality_does_not_smart_cast_the_then_branch() {
     const SRC: &str = "fun local(a: String?, b: String): Int = if (a != b) a.length else -1\n";
-    assert_eq!(
-        diags(SRC),
-        vec![
-            unsafe_call_message("String?").as_str()
-        ]
-    );
+    assert_eq!(diags(SRC), vec![unsafe_call_message("String?").as_str()]);
 }

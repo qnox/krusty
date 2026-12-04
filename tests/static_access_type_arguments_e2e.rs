@@ -13,7 +13,8 @@ const MESSAGE: &str = "type arguments are not allowed when static member is acce
 
 fn warning(location: &str) -> String {
     format!(
-        "{location}: {MESSAGE} {}", useless_type_arguments_deprecation()
+        "{location}: {MESSAGE} {}",
+        useless_type_arguments_deprecation()
     )
 }
 
@@ -258,7 +259,8 @@ const COMPANION_LOCATIONS: [&str; 5] = [
 /// so it is an error whether or not the deprecation is in force.
 #[test]
 fn companion_associated_access_through_type_arguments_is_an_error() {
-    let flags = common::language_directives::kotlinc_args("// LANGUAGE: +CompanionBlocksAndExtensions");
+    let flags =
+        common::language_directives::kotlinc_args("// LANGUAGE: +CompanionBlocksAndExtensions");
     let companion = flags.iter().map(String::as_str).collect::<Vec<_>>();
     let mut forbidden = companion.clone();
     forbidden.push(forbid_useless_type_arguments());

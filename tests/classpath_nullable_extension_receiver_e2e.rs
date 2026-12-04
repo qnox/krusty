@@ -44,9 +44,9 @@ fn kotlinc_compiled_explicit_any_bound_rejects_nullable_receiver() {
     )
     .expect("provisioned kotlinc unavailable — run `just kotlinc \"$(just max-version)\"`");
     assert!(
-        diagnostics.iter().any(|d| d.contains(
-            unsafe_call_message("String?").as_str()
-        )),
+        diagnostics
+            .iter()
+            .any(|d| d.contains(unsafe_call_message("String?").as_str())),
         "unexpected diagnostics: {diagnostics:?}"
     );
 }

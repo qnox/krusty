@@ -5,12 +5,17 @@
 //! is always the error.
 
 use super::common;
-use super::diagnostics_parity_support::{forbid_useless_type_arguments, useless_type_arguments_deprecation};
+use super::diagnostics_parity_support::{
+    forbid_useless_type_arguments, useless_type_arguments_deprecation,
+};
 
 const MESSAGE: &str = "object access cannot have explicit type arguments.";
 
 fn warning(location: &str) -> String {
-    format!("{location}: {MESSAGE} {}", useless_type_arguments_deprecation())
+    format!(
+        "{location}: {MESSAGE} {}",
+        useless_type_arguments_deprecation()
+    )
 }
 
 fn error(location: &str) -> String {
@@ -143,7 +148,12 @@ fn unit_access_through_type_arguments_is_deprecated() {
 fn forbidden_unit_access_through_type_arguments_is_an_error() {
     let mut errors = UNIT_LOCATIONS.map(error).to_vec();
     errors.push(error("Units.kt:9:13"));
-    assert_matches_kotlinc(&[("Units.kt", UNITS)], &[forbid_useless_type_arguments()], &errors, &[]);
+    assert_matches_kotlinc(
+        &[("Units.kt", UNITS)],
+        &[forbid_useless_type_arguments()],
+        &errors,
+        &[],
+    );
 }
 
 const OBJECTS: &str = "\
@@ -262,7 +272,10 @@ val qualified = dep.MyUnitT<Any>
 ";
     assert_eq!(
         common::front_end_diagnostics_located(source, &[common::stdlib_jar()], None),
-        [format!("5:28: warning: {MESSAGE} {}", useless_type_arguments_deprecation())]
+        [format!(
+            "5:28: warning: {MESSAGE} {}",
+            useless_type_arguments_deprecation()
+        )]
     );
 }
 
@@ -295,8 +308,12 @@ val i = TObj<Nothing>
 val j = TUnit<Nothing>
 val k = TObj<Int, Int>
 ";
-    let expected = ["16:19", "17:21", "18:26", "19:13", "20:14", "21:13"]
-        .map(|location| format!("{location}: warning: {MESSAGE} {}", useless_type_arguments_deprecation()));
+    let expected = ["16:19", "17:21", "18:26", "19:13", "20:14", "21:13"].map(|location| {
+        format!(
+            "{location}: warning: {MESSAGE} {}",
+            useless_type_arguments_deprecation()
+        )
+    });
     assert_eq!(
         common::front_end_diagnostics_located(source, &[common::stdlib_jar()], None),
         expected
