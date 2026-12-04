@@ -538,6 +538,8 @@ mod tests {
             ret: Ty::Unit,
             declared_params: Vec::new(),
             declared_ret: Ty::Unit,
+            interface_params: Vec::new(),
+            interface_ret: Ty::Unit,
             context_count: 0,
             has_receiver: false,
             suspend: false,

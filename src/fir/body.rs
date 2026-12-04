@@ -91,6 +91,9 @@ pub struct FirSamConversion {
     pub result: ResolvedTy,
     pub declared_parameters: Box<[ResolvedTy]>,
     pub declared_result: ResolvedTy,
+    /// The method as a member of the interface itself (see `SamSignature::interface_params`).
+    pub interface_parameters: Box<[ResolvedTy]>,
+    pub interface_result: ResolvedTy,
     pub context_count: u32,
     pub has_receiver: bool,
     pub suspend: bool,
