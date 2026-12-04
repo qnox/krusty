@@ -21993,25 +21993,22 @@ fun use() {
                       fun callableProperty(value: Holder?): Int = value.block()\n\
                       fun nullableInvoke(block: (() -> Int)?): Int = block.invoke()\n\
                       fun nullableEquals(value: Any?): Boolean = value.equals(null)";
-        let (_, _, diagnostics) = retained_standalone_analysis(source);
-
-        assert_eq!(
-            diagnostics
-                .diags
-                .iter()
-                .map(|diagnostic| diagnostic.msg.as_str())
-                .collect::<Vec<_>>(),
-            vec![
-                "Only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'C?'.",
-                "Only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'String?'.",
-                "Only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'String?'.",
-                "Only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'String?'.",
-                "Only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'Holder?'.",
-                "Only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type '(() -> Int)?'.",
-                "Only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'Any?'.",
-            ]
-        );
-        for diagnostic in &diagnostics.diags {
+        let (file, _, diagnostics) = retained_standalone_analysis(source);
+        let receivers = [
+            "C?",
+            "String?",
+            "String?",
+            "String?",
+            "Holder?",
+            "(() -> Int)?",
+            "Any?",
+        ];
+        assert_eq!(diagnostics.diags.len(), receivers.len());
+        for (diagnostic, receiver) in diagnostics.diags.iter().zip(receivers) {
+            let expected =
+                crate::diagnostic_wording::unsafe_call(file.language.reference, receiver);
+            assert_eq!(diagnostic.name, Some(expected.name));
+            assert_eq!(diagnostic.msg, expected.message);
             assert_eq!(
                 &source[diagnostic.span.lo as usize..diagnostic.span.hi as usize],
                 "."
@@ -22042,12 +22039,12 @@ fun use() {
     fn explicit_non_null_generic_extension_rejects_nullable_receiver() {
         let source = "fun <T : Any> T.rejectsNullable(): Int = 1\n\
                       fun invalid(value: String?): Int = value.rejectsNullable()";
-        let (_, _, diagnostics) = retained_standalone_analysis(source);
-
+        let (file, _, diagnostics) = retained_standalone_analysis(source);
+        let expected = crate::diagnostic_wording::unsafe_call(file.language.reference, "String?");
         assert_eq!(diagnostics.diags.len(), 1, "{:?}", diagnostics.diags);
         assert_eq!(
-            diagnostics.diags[0].msg,
-            "Only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'String?'."
+            (diagnostics.diags[0].name, &diagnostics.diags[0].msg),
+            (Some(expected.name), &expected.message)
         );
         assert_eq!(
             &source[diagnostics.diags[0].span.lo as usize..diagnostics.diags[0].span.hi as usize],
