@@ -128,3 +128,29 @@ object Singleton {
 fn a_singleton_wrapper_default_reads_its_static_receiver() {
     assert_classes_identical_on_2_5("SingletonVersions", SINGLETON, &["p/Singleton"]);
 }
+
+#[test]
+fn a_default_cannot_invoke_a_function_value_from_a_later_version() {
+    let source = r#"@file:OptIn(ExperimentalVersionOverloading::class)
+import kotlin.IntroducedAt as Since
+
+private const val VERSION = "2"
+
+fun calculate(@Since(version = VERSION) added: () -> Int = { 42 }, initial: Int = added()) = initial
+"#;
+    let result = common::compiler_diagnostics_with_shared_args(
+        &[("VersionedDefault.kt", source)],
+        &[],
+        &["-Xrender-internal-diagnostic-names".into()],
+    );
+    let reference = common::compiler_errors(&result.reference_stderr);
+    assert_ne!(result.reference_code, 0);
+    assert_ne!(result.krusty_code, 0);
+    assert_eq!(reference.len(), 1, "{}", result.reference_stderr);
+    assert!(reference[0]
+        .message
+        .starts_with("[INVALID_DEFAULT_VALUE_DEPENDENCY]"));
+    let actual =
+        common::compiler_errors(&format!("{}{}", result.krusty_stderr, result.krusty_stdout));
+    assert_eq!(actual, reference);
+}
