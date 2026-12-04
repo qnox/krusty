@@ -10,7 +10,7 @@ use crate::metadata::id_signature::{
 use crate::metadata::semantic::KotlinType;
 use crate::types::{Ty, TyKind};
 
-impl Translation<'_, '_> {
+impl Translation<'_> {
     /// `IntArray(size)` and its siblings: the primitive array class's sized constructor.
     pub(super) fn new_array(&mut self, array_type: Ty, size: ExprId) -> Option<BodyExprId> {
         if array_type.is_reference_array() || !array_type.is_array() {
@@ -85,6 +85,20 @@ impl Translation<'_, '_> {
             (primitive_array_factory(array_type)?, Vec::new(), array_type)
         };
         let vararg = self.vararg(parameter, spreads, elements)?;
+        if let CallTarget::Public(signature) = &target {
+            let identity = self
+                .scope
+                .dependency_inline_bodies
+                .and_then(|bodies| bodies.generated_calls.get(signature))
+                .copied();
+            if let Some(identity) = identity {
+                if let Some(expansion) =
+                    self.inline_dependency_call(identity, &target, &[vararg], array_type)
+                {
+                    return Some(expansion);
+                }
+            }
+        }
         self.push(
             array_type,
             BodyKind::Call {
@@ -198,6 +212,19 @@ pub(super) fn builtin_class_member(
     )
     .ok()?;
     Some(CallTarget::Public(signature))
+}
+
+/// The exact non-generic factory signature used when serialization materializes an array literal.
+pub(in crate::klib) fn generated_array_signature(
+    array: Ty,
+) -> Option<crate::metadata::id_signature::KlibPublicIdSignature> {
+    if array.is_reference_array() {
+        return None;
+    }
+    let CallTarget::Public(signature) = primitive_array_factory(array)? else {
+        return None;
+    };
+    Some(signature)
 }
 
 /// `kotlin.intArrayOf(vararg elements: Int)` and its siblings, which build a primitive array.

@@ -230,6 +230,7 @@ pub(super) fn package_properties(
         builtins: facts.builtins,
         exports: facts.exports,
         inline_file: facts.inline_file,
+        dependency_inline_bodies: facts.dependency_inline_bodies,
         parameters: &[],
         type_parameters: &[],
     };

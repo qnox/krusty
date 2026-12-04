@@ -86,6 +86,7 @@ pub fn emit_analyzed_with_origins_to<B: Backend>(
         &mut target,
         diags,
         PassTwoHooks {
+            writes_dependency_klib_ir: false,
             before_target: &mut |_, _| {},
             checked_bodies: &mut NoObserver,
             artifacts: &mut *sink,
@@ -121,6 +122,7 @@ struct CompletedSourceIr {
 
 /// What a caller of [`emit_analyzed_into`] sees of Pass 2.
 struct PassTwoHooks<'a> {
+    writes_dependency_klib_ir: bool,
     /// Observes each immutable checked file and may attach dependency-export facts before target
     /// representation consumes it.
     before_target: &'a mut dyn FnMut(&mut CheckedIrFile<'_>, &mut DiagSink),
@@ -143,6 +145,7 @@ fn emit_analyzed_into<B: Backend>(
 ) -> Option<target_emission::CheckedModule> {
     let backend = emission.backend;
     let PassTwoHooks {
+        writes_dependency_klib_ir,
         before_target,
         checked_bodies,
         artifacts,
@@ -497,7 +500,22 @@ fn emit_analyzed_into<B: Backend>(
         ) else {
             continue;
         };
+        let writes_target_klib_ir = backend.writes_klib_ir();
+        if file.klib_first_stage_inlining
+            && features.has("IrCrossModuleInlinerBeforeKlibSerialization")
+            && (writes_target_klib_ir || writes_dependency_klib_ir)
+        {
+            file.klib_dependency_inline_bodies =
+                crate::klib::dependency_inline_bodies::DependencyInlineBodies::for_source(
+                    &file.ir,
+                    symbols.semantic_platform(),
+                )
+                .map(Box::new);
+        }
         before_target(&mut file, diags);
+        if !writes_target_klib_ir {
+            file.klib_dependency_inline_bodies = None;
+        }
         if diags.has_errors() {
             continue;
         }
@@ -600,6 +618,7 @@ pub(crate) fn lower_analyzed_observing(
         },
         diags,
         PassTwoHooks {
+            writes_dependency_klib_ir: false,
             before_target: &mut |_, _| {},
             checked_bodies: observer,
             artifacts: &mut |_, _| {

@@ -28,12 +28,14 @@ mod inline_calls;
 mod loops;
 
 use arrays::array_member;
+pub(super) use arrays::generated_array_signature;
 pub(in crate::klib) use closures::function_type_class;
 pub(in crate::klib) use inline_calls::InlinedCall;
 use loops::{EnclosingLoop, RangeLoop};
 
 /// What a body's nodes are translated against: the file, the identities its calls name, and the
 /// declaring function's own parameters.
+#[derive(Clone, Copy)]
 pub(super) struct BodyScope<'a> {
     pub(super) ir: &'a IrFile,
     pub(super) declarations: &'a DeclarationSignatures,
@@ -42,6 +44,8 @@ pub(super) struct BodyScope<'a> {
     /// The identities this file publishes for its classes, constructors and properties.
     pub(super) exports: &'a crate::backend::DependencyExportSignatures,
     pub(super) inline_file: Option<&'a str>,
+    pub(super) dependency_inline_bodies:
+        Option<&'a super::dependency_inline_bodies::DependencyInlineBodies>,
     /// The declared type of each physical parameter slot; the dispatch receiver is slot zero.
     pub(super) parameters: &'a [Ty],
     pub(super) type_parameters: &'a [IrTypeParameter],
@@ -435,8 +439,8 @@ fn assigned_locals(ir: &IrFile, root: ExprId) -> HashSet<u32> {
     assigned
 }
 
-struct Translation<'s, 'a> {
-    scope: &'s BodyScope<'a>,
+struct Translation<'a> {
+    scope: BodyScope<'a>,
     body: FunctionBody,
     /// The common-IR function whose body is being translated: the declaring function, or a
     /// lambda's implementation inside it.
@@ -447,7 +451,7 @@ struct Translation<'s, 'a> {
     next_local: u32,
     next_lambda: u32,
     next_inline_block: u32,
-    active_inline_functions: HashSet<crate::ir::FunId>,
+    active_inline_functions: HashSet<(bool, crate::ir::FunId)>,
 }
 
 /// The values one common-IR function body reads by slot.
@@ -467,12 +471,12 @@ struct Frame {
     inline_return: Option<u32>,
 }
 
-impl<'s, 'a> Translation<'s, 'a> {
+impl<'a> Translation<'a> {
     /// A translation of a declaration's own body, which reads its parameters by slot and declares
     /// `var` each local slot in `assigned`.
-    fn new(scope: &'s BodyScope<'a>, assigned: HashSet<u32>) -> Self {
+    fn new(scope: &BodyScope<'a>, assigned: HashSet<u32>) -> Self {
         Translation {
-            scope,
+            scope: *scope,
             body: FunctionBody::default(),
             frame: Frame {
                 parameters: (0u32..)
@@ -494,7 +498,7 @@ impl<'s, 'a> Translation<'s, 'a> {
     }
 }
 
-impl Translation<'_, '_> {
+impl Translation<'_> {
     fn statement(&mut self, statement: ExprId) -> Option<BodyStatement> {
         if let IrExpr::Variable {
             index,
@@ -1439,6 +1443,23 @@ impl Translation<'_, '_> {
                 return Some(expansion);
             }
         }
+        if let (
+            Callee::External {
+                target: identity,
+                defaults,
+                ..
+            },
+            None,
+        ) = (callee, dispatch_receiver)
+        {
+            if defaults.is_empty() {
+                if let Some(expansion) =
+                    self.inline_dependency_call(*identity, &target, &arguments, ty)
+                {
+                    return Some(expansion);
+                }
+            }
+        }
         self.push(ty, call(target, arguments, None))
     }
 
@@ -1638,7 +1659,7 @@ impl Translation<'_, '_> {
             return None;
         }
         let selected = *ir.construction_targets.get(&expression)?;
-        let target = constructor_target(self.scope, class, selected)?;
+        let target = constructor_target(&self.scope, class, selected)?;
         let declaration = ir.classes.get(ir.class_id_by_name(class)? as usize)?;
         let parameters = match selected.ordinal.checked_sub(1) {
             None => declaration

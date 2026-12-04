@@ -105,6 +105,8 @@ pub struct CheckedIrFile<'a> {
     pub callables: CheckedBackendCallables,
     /// The source enables Kotlin's intra-module inlining phase before KLIB serialization.
     pub(crate) klib_first_stage_inlining: bool,
+    pub(crate) klib_dependency_inline_bodies:
+        Option<Box<crate::klib::dependency_inline_bodies::DependencyInlineBodies>>,
     /// Exact KLIB declaration identities exported by this source module, keyed by the common-IR
     /// callable that realizes each declaration. A dependency-metadata sink records these before a
     /// target mutates the IR, so target code and a later module's `Callee::External` join through
@@ -159,6 +161,11 @@ pub trait Backend {
     /// The platform this backend emits for. The analysis it consumes must have been checked under
     /// the same platform's rules.
     fn compilation_target(&self) -> CompilationTarget;
+
+    /// Whether this backend writes serialized Kotlin IR.
+    fn writes_klib_ir(&self) -> bool {
+        false
+    }
 
     /// Whether this backend emits compiler-owned executable bodies selected from dependencies.
     /// Metadata writers leave this disabled: their output describes the source module only.

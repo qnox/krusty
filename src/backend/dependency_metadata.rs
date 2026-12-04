@@ -672,6 +672,11 @@ pub trait DependencyMetadata {
     /// backend that consume it.
     fn compilation_target(&self) -> CompilationTarget;
 
+    /// Whether dependency artifacts include serialized Kotlin IR.
+    fn writes_klib_ir(&self) -> bool {
+        false
+    }
+
     /// Observe one checked file before target lowering and return the exact identities its target
     /// code must export. No provider or resolver is reachable through this boundary.
     fn record_ir_file(

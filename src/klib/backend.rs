@@ -381,6 +381,7 @@ impl KlibBackend {
             builtins: super::inline_ir::builtin_operators(),
             exports: &package_exports.executables,
             inline_file: file.klib_first_stage_inlining.then_some(file_name.as_str()),
+            dependency_inline_bodies: file.klib_dependency_inline_bodies.as_deref(),
         };
         let inline_functions =
             super::inline_ir::collect(ir, &file_name, &package_exports.declarations, &facts);
@@ -548,6 +549,10 @@ impl Default for KlibModule {
 }
 
 impl Backend for KlibBackend {
+    fn writes_klib_ir(&self) -> bool {
+        true
+    }
+
     type State = KlibModule;
 
     fn compilation_target(&self) -> CompilationTarget {
@@ -586,6 +591,10 @@ impl Backend for KlibBackend {
 }
 
 impl DependencyMetadata for KlibBackend {
+    fn writes_klib_ir(&self) -> bool {
+        true
+    }
+
     type State = KlibModule;
 
     fn compilation_target(&self) -> CompilationTarget {
