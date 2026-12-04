@@ -654,6 +654,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         | Quirk::TailrecDotlessCallReportedAtOperator
         | Quirk::BoundFunctionReferenceNumbersReceiver
         | Quirk::TailrecUnitObjectReturnFollowsCall
+        | Quirk::ValueMismatchUsesOuterExpressionSpan
         | Quirk::SuspendLambdaChecksResultInEveryState
         | Quirk::ConstructorReferenceReportsVarargConversion
         | Quirk::TailrecElvisLeftOperandIsTail

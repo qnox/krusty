@@ -28287,14 +28287,6 @@ impl<'a> Checker<'a> {
             .unwrap_or_else(|| self.span(value))
     }
 
-    fn value_diagnostic_span(&self, value: ExprId, actual: Ty) -> Span {
-        if actual == Ty::Null {
-            self.span(value)
-        } else {
-            self.value_operator_span(value)
-        }
-    }
-
     fn member_name_span(&self, member: ExprId, name: &str) -> Span {
         self.file.member_name_span(member, name)
     }

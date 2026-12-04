@@ -256,6 +256,14 @@ quirks! {
         kind: Output,
         platforms: [],
     }
+    /// A mismatch in a written value is anchored at the outer expression's start or operator.
+    /// From 2.5 a bare qualified access, call or reference points at the selected name.
+    ValueMismatchUsesOuterExpressionSpan {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [],
+    }
     /// `-jvm-target` accepts `1.8` and `9` through `26`; `27` and `28` are unknown targets. From
     /// 2.5 kotlinc also accepts `27` and `28`.
     JvmTargetsEndAt26 {
