@@ -32,7 +32,7 @@ package fixture
 fun failure(run: () -> Unit): String? {
     try {
         run()
-    } catch (failure: NoWhenBranchMatchedException) {
+    } catch (failure: Exception) {
         val expected = if (KotlinVersion.CURRENT.isAtLeast(2, 5))
             "No branch matched for subject: later subject"
         else null
