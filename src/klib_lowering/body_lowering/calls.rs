@@ -1046,6 +1046,10 @@ impl BodyLowering<'_> {
         access: &KlibIrMemberAccess,
         ty: Ty,
     ) -> Lowered<ExprId> {
+        use crate::inline_expansion::{
+            splice_inline_body, InlineBodySplice, InlineOperand, SplicedResult,
+        };
+
         let [Some(type_argument)] = access.type_arguments.as_slice() else {
             return Err(mismatch(
                 "an unintercepted suspension call has another type-argument shape",
@@ -1076,25 +1080,50 @@ impl BodyLowering<'_> {
                 "an unintercepted suspension call has another operand shape",
             ));
         };
-        let IrExpr::Lambda {
-            impl_fn,
-            inline_body,
-            ..
-        } = &mut self.ir.exprs[*block as usize]
-        else {
+        let IrExpr::Lambda { impl_fn, .. } = *self.ir.expr(*block) else {
             return Err(KlibBodyDeclineReason::UnsupportedOperation(
                 "an unintercepted suspension block that is not a KLIB closure",
             ));
         };
-        let body = self
-            .ir
-            .functions
-            .get(*impl_fn as usize)
-            .and_then(|function| function.body);
-        let Some(body) = body else {
-            return Err(KlibBodyDeclineReason::NoBody);
+        let implementation = &self.ir.functions[impl_fn as usize];
+        let body = implementation.body.ok_or(KlibBodyDeclineReason::NoBody)?;
+        let result = implementation.ret;
+        let mut next_slot = u32::try_from(implementation.params.len())
+            .map_err(|_| mismatch("a continuation block has too many parameters"))?;
+        // The serialized implementation returns from its own callable. Its inline template has
+        // the same parameter slots, but produces a value for the caller's suspension check.
+        let template = splice_inline_body(
+            self.ir,
+            InlineBodySplice {
+                function: impl_fn,
+                body,
+                operands: (0..next_slot).map(InlineOperand::Slot).collect(),
+                bindings: &Default::default(),
+                reified_bindings: &Default::default(),
+                statement: false,
+                label_prefix: "$klib_continuation_block$",
+            },
+            &mut next_slot,
+        )
+        .map_err(|failure| {
+            mismatch(&format!(
+                "a continuation block cannot be inlined: {failure:?}"
+            ))
+        })?;
+        let template = match template.produced {
+            SplicedResult::Value(value) => value,
+            SplicedResult::Statement(statement) => {
+                let unit = self.ir.add_expr(IrExpr::UnitInstance);
+                self.ir.add_expr(IrExpr::Block {
+                    stmts: vec![statement],
+                    value: Some(unit),
+                })
+            }
         };
-        *inline_body = Some(body);
+        self.ir.set_logical_type(template, result);
+        if let IrExpr::Lambda { inline_body, .. } = &mut self.ir.exprs[*block as usize] {
+            *inline_body = Some(template);
+        }
         let invocation = self.ir.invoke_with_current_continuation(*block).ok_or(
             KlibBodyDeclineReason::UnsupportedOperation(
                 "an unintercepted suspension block with another invocation shape",

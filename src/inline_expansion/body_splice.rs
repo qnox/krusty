@@ -150,9 +150,9 @@ pub(crate) fn splice_inline_body(
     let protected = protected_lambda_bodies(ir, body);
     let (cloned_root, cloned) = crate::ir::clone_expression_dag(ir, body);
     let highest_local = cloned
-        .values()
-        .filter(|copy| !protected.contains(*copy))
-        .filter_map(|copy| value_indices(ir.expr(*copy)).into_iter().max())
+        .keys()
+        .filter(|source| !protected.contains(*source))
+        .filter_map(|source| value_indices(ir.expr(*source)).into_iter().max())
         .filter(|index| *index >= parameter_count)
         .max();
     let local_count = highest_local
