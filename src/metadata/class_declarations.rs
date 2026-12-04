@@ -991,10 +991,13 @@ pub(crate) fn build(ir: &IrFile, c: &IrClass) -> Option<ClassDeclarationRecord> 
         declared
     } else if c.is_full_value {
         let mut declared = declared_method_list;
-        if c.is_abstract || c.is_sealed {
-            declared.extend(open_value_class_functions(ir, c));
-        } else {
+        if !c.is_abstract && !c.is_sealed {
             declared.extend(structural_functions(ir, c));
+        } else if !ir
+            .reference
+            .has(crate::kotlin_version::Quirk::OpenValueClassMetadataOmitsImplicitAnyMembers)
+        {
+            declared.extend(open_value_class_functions(ir, c));
         }
         declared
     } else {

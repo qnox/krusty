@@ -643,6 +643,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         | Quirk::DeprecationWarningLinkEndsTheSentence
         | Quirk::CompanionFieldLeadsFieldTable
         | Quirk::NotNullOperatorDropsIntersectionApproximation
+        | Quirk::OpenValueClassMetadataOmitsImplicitAnyMembers
         | Quirk::JvmTargetsEndAt26
         | Quirk::TailrecDotlessCallReportedAtOperator
         | Quirk::BoundFunctionReferenceNumbersReceiver

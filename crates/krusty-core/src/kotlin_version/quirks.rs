@@ -367,6 +367,13 @@ quirks! {
         kind: Defect,
         platforms: [Jvm, Native],
     }
+    /// Abstract and sealed value classes omit implicit `Any` member declarations in metadata.
+    OpenValueClassMetadataOmitsImplicitAnyMembers {
+        since: Some(KotlinVersion::V2_5_0),
+        fixed_in: None,
+        kind: Output,
+        platforms: [Jvm],
+    }
     /// A not-null operator (`!!`, the left of `?:`, the receiver of `?.`) applied to a nullable
     /// intersection fixed below an upper type (`pick(a, b)!!` with `S : Base`) narrows it to a new
     /// intersection that publishes `Any`. From 2.5 kotlinc keeps the upper type, so the result still
