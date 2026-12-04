@@ -392,6 +392,7 @@ mod lambda_exit_checks;
 mod package_qualifier_forms;
 mod package_qualifier_type_arguments;
 mod receiver_tower;
+pub use receiver_tower::ImplicitReceiverSelection;
 mod receiver_uses;
 mod reflection_locals;
 mod reified_type_arguments;
@@ -24987,36 +24988,6 @@ fn receiver_label_identity(index: usize) -> (usize, usize) {
     (usize::MAX, index)
 }
 
-/// Runtime identity of the implicit receiver selected by semantic resolution.
-///
-/// `ty` is the receiver type used to select the member. `current` is deliberately separate: a
-/// generated subclass can implement the current receiver at runtime (an enum-entry body is checked
-/// as `A` but lowered with `this: A$Entry`). Lowering must load that receiver by identity instead of
-/// repeating a subtype search from the physical scope.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ImplicitReceiverSelection {
-    pub ty: Ty,
-    pub current: bool,
-    /// Position in the checker receiver tower, nearest first. Lowering consumes this stable scope
-    /// coordinate instead of searching same-typed receivers again.
-    pub receiver_depth: usize,
-    /// Exact stable classifier declaration for a class-receiver rung. This makes labeled and
-    /// captured enclosing `this` values independent of unrelated receiver-tower rungs.
-    pub classifier: Option<crate::fir::DeclarationId>,
-    /// Exact lexical binding for a context receiver parameter. Ordinary dispatch/extension receivers
-    /// leave this unset and use their receiver coordinate.
-    pub context_binding: Option<ContextBinding>,
-    /// Exact singleton declaration when the selected receiver is a lexical object rather than a
-    /// scoped `this` value. `None` means lowering must materialize the selected scoped receiver.
-    pub singleton: Option<SingletonValue>,
-    /// The selected rung is a context parameter rather than a dispatch, extension or lambda
-    /// receiver. kotlinc reads a context parameter passed as an implicit context argument with no
-    /// source offsets, while it reads a receiver at the call's own.
-    pub context_parameter: bool,
-    /// Role-authenticated frame changes, consumed only for construction-site forwards.
-    pub(crate) construction_sites: Vec<constructor_receiver_frames::ConstructorReceiverProjection>,
-}
-
 pub use crate::context_parameters::ContextBindingSource;
 pub use context_argument_selection::{ContextBinding, ResolvedContextArgument};
 
@@ -28090,6 +28061,9 @@ impl<'a> Checker<'a> {
             context_parameter: receiver
                 .receiver_role
                 .is_some_and(ReceiverDeclarationRole::is_context_parameter),
+            context_receiver_role: receiver
+                .receiver_role
+                .filter(|role| role.is_context_parameter()),
             construction_sites: self
                 .constructor_receiver_frames
                 .iter()
