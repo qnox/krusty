@@ -5,12 +5,10 @@
 // top-level getter and setter, a member, and an extension with two contexts. A nullable context
 // over a reference carrier passes a bound `null` through to that carrier unchanged.
 
-import kotlin.jvm.JvmInline
-
-@JvmInline
+OPTIONAL_JVM_INLINE_ANNOTATION
 value class Z(val value: String)
 
-@JvmInline
+OPTIONAL_JVM_INLINE_ANNOTATION
 value class N(val value: Int)
 
 context(z: Z)
