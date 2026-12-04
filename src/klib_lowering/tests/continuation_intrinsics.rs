@@ -138,7 +138,8 @@ fn wasms_continuation_pair_is_recognized_by_its_exact_declaration() {
 
 #[test]
 fn another_declaration_is_not_taken_for_a_continuation_intrinsic() {
-    let changes: [(&str, fn(&mut Declaration)); 8] = [
+    type DeclarationChange = (&'static str, fn(&mut Declaration));
+    let changes: [DeclarationChange; 8] = [
         ("another package", |d| d.package = "kotlin/coroutines"),
         ("another name", |d| d.name = "currentContinuation"),
         ("a member", |d| d.kind = ExternalCallableKind::Member),
