@@ -68,10 +68,7 @@ impl BodyLowering<'_> {
             FirExprKind::SafeCall { .. } | FirExprKind::Elvis { .. } => true,
             FirExprKind::Block { .. } => {
                 self.body.source_form(single) != Some(crate::fir::FirSourceForm::IndexedUpdate)
-                    || !self
-                        .ir
-                        .reference
-                        .has(crate::kotlin_version::Quirk::IndexedUpdateSplicesIntoEnclosingBlock)
+                    || !self.ir.splices_indexed_update_into_enclosing_block()
             }
             FirExprKind::When {
                 subject_variable, ..

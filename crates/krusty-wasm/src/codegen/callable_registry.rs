@@ -15,10 +15,15 @@ use krusty::backend::{
     SingletonMemberReceiver,
 };
 use krusty::fir::{CallableId, ExternalCallableId, ResolvedFunctionOverrideTarget};
-use krusty::ir::{Callee, ExprId, IrExpr, IrFile, IrSuperCallKind};
+use krusty::ir::{Callee, ExprId, FunId, IrExpr, IrFile, IrSuperCallKind};
 
 use super::super::encode::Module;
 use super::lower::Unsupported;
+
+/// A call-site operation and an inline template have no stand-alone Wasm function.
+pub(super) fn emits_function(ir: &IrFile, function: FunId) -> bool {
+    !ir.inline_only_fns.contains(&function) && !ir.target_operations.contains_key(&function)
+}
 
 /// Whether checked common IR authenticated a singleton *member* call edge. The receiver
 /// expression's syntax is deliberately irrelevant: generated dependency support may forward the
@@ -164,7 +169,7 @@ impl CallableRegistry {
             .zip(default_identities)
             .enumerate()
             .map(|(function, (targets, default_targets))| {
-                if !super::emits_function(ir, function as krusty::ir::FunId) {
+                if !emits_function(ir, function as FunId) {
                     if targets.iter().any(|target| {
                         self.module
                             .get(target)

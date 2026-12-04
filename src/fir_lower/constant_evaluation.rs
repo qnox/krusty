@@ -104,11 +104,9 @@ const STACK_CHECK_INTERVAL: u32 = 64;
 
 impl ConstantEvaluation {
     pub(super) fn for_body(ir: &crate::ir::IrFile) -> Self {
-        use crate::kotlin_version::Quirk;
-
         Self::new(
             !ir.floating_point_text_at_run_time,
-            ir.reference.has(Quirk::FloatingPointNaNOperationsAreFolded),
+            ir.folds_nan_operations_in_bodies(),
             ir.fold_string_length_in_bodies,
         )
     }

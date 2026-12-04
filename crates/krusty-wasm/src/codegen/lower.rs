@@ -190,7 +190,7 @@ pub(super) fn lower_file(
         property_registry.prepare_accessor_properties(ir, module)?;
     let mut signatures = Vec::with_capacity(ir.functions.len());
     for (id, function) in ir.functions.iter().enumerate() {
-        if !super::emits_function(ir, id as FunId) {
+        if !super::callable_registry::emits_function(ir, id as FunId) {
             signatures.push(None);
             continue;
         }
@@ -315,7 +315,7 @@ pub(super) fn lower_file(
     local_delegates::define(&context, module, runtime)?;
     for (id, function) in ir.functions.iter().enumerate() {
         let (Some(index), Some(signature)) = (indices[id], signatures[id]) else {
-            if super::emits_function(ir, id as FunId) {
+            if super::callable_registry::emits_function(ir, id as FunId) {
                 return Err("an emitted function without a Wasm declaration".to_string());
             }
             continue;
