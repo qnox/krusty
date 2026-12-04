@@ -70,7 +70,6 @@ bridges/test24.kt
 bridges/test3.kt
 bridges/test5.kt
 builtinStubMethods/extendJavaClasses/overrideAbstractSetMethod.kt
-callableReference/adaptedReferences/extensionPropertyToFun.kt
 callableReference/adaptedReferences/innerConstructorWithVararg.kt
 callableReference/adaptedReferences/suspendConversion/inlineWithContextParameterAsAPropertyType.kt
 callableReference/adaptedReferences/suspendConversion/inlineWithExtensionProperty.kt
@@ -81,7 +80,6 @@ callableReference/function/enumValueOfMethod.kt
 callableReference/function/kt32462.kt
 callableReference/function/local/enumExtendsTrait.kt
 callableReference/generticReferences.kt
-callableReference/kt52270.kt
 callableReference/property/accessorForPropertyWithPrivateSetter.kt
 casts/asForConstants.kt
 casts/asToNothing.kt
@@ -183,7 +181,6 @@ coroutines/intrinsicSemantics/startCoroutineUninterceptedOrReturnInterception.kt
 coroutines/intrinsicSemantics/suspendCoroutineUninterceptedOrReturn.kt
 coroutines/kt21080.kt
 coroutines/kt28844.kt
-coroutines/kt31784.kt
 coroutines/kt45377.kt
 coroutines/kt51530.kt
 coroutines/kt51718.kt
@@ -243,10 +240,8 @@ evaluate/intrinsicConst/charConstructor.kt
 evaluate/ubyteOperations.kt
 evaluate/ushortOperations.kt
 extensionFunctions/extensionFunctionDifferentReceivers.kt
-extensionFunctions/extensionFunctionWithExtensionAsAReceiver.kt
 extensionFunctions/thisMethodInObjectLiteral.kt
 extensionProperties/extensionPropertyDifferentReceiver.kt
-extensionProperties/extensionPropertyWithExtensionAsReceiver.kt
 extensionProperties/genericContextOverride.kt
 fakeOverride/intersectionInLocal.kt
 fir/kt68806.kt
@@ -263,9 +258,7 @@ inference/builderInferenceLeakingVariable.kt
 inference/overrideDefaultProperty.kt
 inference/pcla/callableReferencesProperCompletion.kt
 inference/pcla/issues/kt42139.kt
-inference/pcla/issues/kt54400b.kt
 inference/pcla/memberScope.kt
-inference/pcla/oneParameter/oneTypeVariable/oneTypeInfoOrigin/targetTypes/Int.kt
 inference/pcla/substituteStubTypeIntoCR.kt
 inference/pcla/substitutelambdaExtensionReceiverType.kt
 inline/crossModuleTypeOf.kt
@@ -294,9 +287,6 @@ inlineClasses/inlineClassCollection/inlineMutableCollectionBulkAdd.kt
 inlineClasses/kt25771.kt
 inlineClasses/kt27140Generic.kt
 inlineClasses/toStringCallingPrivateFunGeneric.kt
-inlineClasses/unboxGenericParameter/funInterface/primitive.kt
-inlineClasses/unboxGenericParameter/lambda/primitive.kt
-inlineClasses/unboxGenericParameter/objectLiteral/primitive.kt
 inlineClasses/unboxParameterOfSuspendLambdaBeforeInvoke.kt
 inlineClasses/unboxParameterOfSuspendLambdaBeforeInvokeGeneric.kt
 inlineClasses/unboxResultParameterWhenCapturingToCrossinlineLambda.kt
@@ -431,7 +421,6 @@ secondaryConstructors/innerClassesInheritance.kt
 secondaryConstructors/localClasses.kt
 size/add.kt
 size/helloWorldPromise.kt
-specialBuiltins/bridges.kt
 specialBuiltins/emptyList.kt
 specialBuiltins/enumAsOrdinaled.kt
 specialBuiltins/throwableComplex.kt
@@ -452,7 +441,6 @@ syntheticAccessors/kt10047.kt
 syntheticAccessors/kt9958.kt
 syntheticAccessors/kt9958Interface.kt
 traits/kt5393_property.kt
-try/returnsDifferentTypes.kt
 typeErasure/funWithReifiedTypeParameterInlinesFunWithThreeTypeParameters.kt
 typeErasure/funWithReifiedTypeParameterInlinesFunWithTwoTypeParameters.kt
 typeErasure/outerClassWithTypeParameterAndChainOfInnerClassesWithTypeParameters.kt
@@ -462,16 +450,12 @@ typeErasure/outerClassWithTypeParameterWithUpperBoundAndInlineFunctionWithReifie
 typeErasure/twoFunWithReifiedTypeParametersInlineFunWithTwoTypeParameters.kt
 typeErasure/twoFunWithTypeParametersInlineFunWithReifiedTypeParameters.kt
 typeErasure/twoFunWithTypeParametersWithUpperBoundsInlineFunWithReifiedTypeParameters.kt
-underscoredTypeArguments/backTicked.kt
-underscoredTypeArguments/simple.kt
 unit/kt3634.kt
 unsignedTypes/generic.kt
-wasm-new-exception-handling/returnsDifferentTypes.kt
 wasm-new-exception-handling/tryCatchFinallyWithHandleResult.kt
 wasm-new-exception-handling/tryCatchWithHandleResult.kt
 wasm-new-exception-handling/tryFinallyInsideInlineLambda.kt
 wasm-new-exception-handling/tryFinallyWithHandleResult.kt
-wasm-old-exception-handling/returnsDifferentTypes.kt
 wasm-old-exception-handling/tryCatchFinallyWithHandleResult.kt
 wasm-old-exception-handling/tryCatchWithHandleResult.kt
 wasm-old-exception-handling/tryFinallyInsideInlineLambda.kt
