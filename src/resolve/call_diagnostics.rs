@@ -994,7 +994,7 @@ impl Checker<'_> {
                 )
                 .into(),
                 None => self
-                    .receiver_mismatch_candidates_message(name, &extensions)
+                    .receiver_mismatch_candidates_message(name, constraints.receiver, &extensions)
                     .into(),
             };
             self.diags
@@ -1058,14 +1058,20 @@ impl Checker<'_> {
     fn receiver_mismatch_candidates_message(
         &self,
         name: &str,
+        receiver: Ty,
         candidates: &[crate::libraries::FunctionInfo],
     ) -> String {
+        let actual_receiver = self.diagnostic_type_name(receiver, &[receiver]);
+        let release = self.file.language.reference.release();
         let mut message = String::from("none of the following candidates is applicable:");
         for candidate in candidates {
             let display = self.receiver_mismatch_candidate_display(name, candidate);
-            message.push_str(&format!(
-                "\n\n{display}:\n  Candidate '{display}' is inapplicable because of a receiver type mismatch."
-            ));
+            let reason = crate::diagnostic_wording::unresolved_reference_wrong_receiver(
+                &display,
+                &actual_receiver,
+                release,
+            );
+            message.push_str(&format!("\n\n{display}:\n  {}", reason.message));
         }
         message
     }

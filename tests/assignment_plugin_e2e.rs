@@ -241,18 +241,25 @@ fn inapplicable_assign_is_rejected_like_kotlinc() {
     ];
     let switches = assignment_switches("k.Assignable");
     let reference = fixture.kotlinc_rejects("main", &sources, &[], &switches);
+    let (bare, lone) = if krusty::kotlin_version::environment_release()
+        >= krusty::kotlin_version::KotlinVersion::V2_5_0
+    {
+        (" Actual receiver type is 'Bare'.", " Actual receiver type is 'Lone'.")
+    } else {
+        ("", "")
+    };
     assert_eq!(
         reference,
-        "<fixture>/main/src/Main.kt:13:5: error: none of the following candidates is applicable:\n\
+        format!("<fixture>/main/src/Main.kt:13:5: error: none of the following candidates is applicable:\n\
          \n\
          fun Ext.assign(value: String): Unit:\n\
-         \x20 Candidate 'fun Ext.assign(value: String): Unit' is inapplicable because of a receiver type mismatch.\n\
+         \x20 Candidate 'fun Ext.assign(value: String): Unit' is inapplicable because of a receiver type mismatch.{bare}\n\
          \n\
          fun Other.assign(value: Int): Unit:\n\
-         \x20 Candidate 'fun Other.assign(value: Int): Unit' is inapplicable because of a receiver type mismatch.\n\
+         \x20 Candidate 'fun Other.assign(value: Int): Unit' is inapplicable because of a receiver type mismatch.{bare}\n\
          \n\
          fun <T : Zed> T.assign(value: T): Unit:\n\
-         \x20 Candidate 'fun <T : Zed> T.assign(value: T): Unit' is inapplicable because of a receiver type mismatch.\n\
+         \x20 Candidate 'fun <T : Zed> T.assign(value: T): Unit' is inapplicable because of a receiver type mismatch.{bare}\n\
          \x20   h.bare = 1\n\
          \x20   ^^^^^^\n\
          <fixture>/main/src/Main.kt:13:12: error: no applicable 'assign' function found for '=' overload.\n\
@@ -270,18 +277,18 @@ fn inapplicable_assign_is_rejected_like_kotlinc() {
          <fixture>/main/src/Main.kt:15:13: error: argument type mismatch: actual type is 'Int', but 'String' was expected.\n\
          \x20   h.ext = 3\n\
          \x20           ^\n\
-         <fixture>/main/src/Single.kt:9:22: error: candidate 'fun Other.assign(value: Int): Unit' is inapplicable because of a receiver type mismatch.\n\
-         fun use(h: Holder) { h.lone = \"s\" }\n\
+         <fixture>/main/src/Single.kt:9:22: error: candidate 'fun Other.assign(value: Int): Unit' is inapplicable because of a receiver type mismatch.{lone}\n\
+         fun use(h: Holder) {{ h.lone = \"s\" }}\n\
          \x20                    ^^^^^^\n\
          <fixture>/main/src/Single.kt:9:29: error: no applicable 'assign' function found for '=' overload.\n\
-         fun use(h: Holder) { h.lone = \"s\" }\n\
+         fun use(h: Holder) {{ h.lone = \"s\" }}\n\
          \x20                           ^\n\
          <fixture>/main/src/Unresolved.kt:5:22: error: unresolved reference 'assign' on receiver of type 'Lone'.\n\
-         fun use(h: Holder) { h.lone = 1 }\n\
+         fun use(h: Holder) {{ h.lone = 1 }}\n\
          \x20                    ^^^^^^\n\
          <fixture>/main/src/Unresolved.kt:5:29: error: no applicable 'assign' function found for '=' overload.\n\
-         fun use(h: Holder) { h.lone = 1 }\n\
-         \x20                           ^\n"
+         fun use(h: Holder) {{ h.lone = 1 }}\n\
+         \x20                           ^\n")
     );
     assert_eq!(
         fixture.krusty_rejects("main-krusty", &sources, &[], &switches),
