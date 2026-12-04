@@ -275,6 +275,23 @@ impl<'t> BodyEncoder<'t> {
                 self.type_arguments(type_arguments, 4, &mut operation);
                 26
             }
+            BodyKind::EnumConstructorCall {
+                target,
+                type_arguments,
+                arguments,
+                omitted_arguments,
+            } => {
+                operation.field_varint(1, self.callee(target, CONSTRUCTOR_SYMBOL));
+                self.arguments(body, arguments, 3, &mut operation);
+                // An argument the call leaves out is an `IrMissingExpression`.
+                for _ in 0..*omitted_arguments {
+                    let mut missing = Pb::new();
+                    missing.field_message(44, &Pb::new());
+                    operation.repeated_message(3, &missing);
+                }
+                self.type_arguments(type_arguments, 4, &mut operation);
+                27
+            }
             BodyKind::InstanceInitializerCall(class) => {
                 let signature =
                     crate::metadata::id_signature::KlibPublicIdSignature::classifier(*class);
