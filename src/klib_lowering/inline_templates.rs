@@ -12,8 +12,8 @@
 //! dependency function is the same external call a source call of that function is, through the
 //! identity the calling compilation's provider gives the exact serialized callee, a member's with
 //! its dispatch receiver, which the target dispatches as it dispatches that source call. A call of
-//! another inline function declines, as does every form body lowering declines. A declined
-//! template leaves the file as it was.
+//! another inline function requires a provider-authenticated primitive binary operation that the
+//! target can emit directly. A declined template leaves the file as it was.
 
 use super::body_lowering::{
     publish_parameter_defaults, BodyLowering, CallLinker, LinkedAccessorCall,
@@ -993,7 +993,13 @@ impl CallLinker for TemplateCalls<'_> {
                 "the provider realizes no declaration of the exact serialized callee".to_owned(),
             )));
         };
-        if realization.callable.inline.can_inline() {
+        // Prepared KLIB bodies can still call inline primitive operators. Their exact provider
+        // declaration carries the operation the backends emit directly, as for a source call.
+        let primitive_operator = realization
+            .callable
+            .compiler_intrinsic
+            .and_then(crate::ir::IrBinOp::of_primitive_operator);
+        if realization.callable.inline.can_inline() && primitive_operator.is_none() {
             return Err(KlibBodyDeclineReason::UnsupportedOperation(
                 "a call of an inline dependency function from an inline template",
             ));
