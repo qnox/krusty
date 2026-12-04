@@ -298,6 +298,13 @@ quirks! {
         kind: Defect,
         platforms: [Jvm],
     }
+    /// An array supplied whole to a callable reference's vararg is spread into a fresh array.
+    CallableReferenceSpreadsWholeVarargInput {
+        since: Some(KotlinVersion::V2_5_0),
+        fixed_in: None,
+        kind: Output,
+        platforms: [],
+    }
     /// An adapted constructor reference records when it packs individual inputs into a vararg.
     ConstructorReferenceReportsVarargConversion {
         since: Some(KotlinVersion::V2_5_0),

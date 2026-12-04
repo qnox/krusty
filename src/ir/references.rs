@@ -308,6 +308,12 @@ impl IrCallableReference {
 }
 
 impl IrFile {
+    /// Whether a callable reference spreads an array supplied whole to its vararg slot.
+    pub(crate) fn callable_reference_spreads_whole_vararg_input(&self) -> bool {
+        self.reference
+            .has(crate::kotlin_version::Quirk::CallableReferenceSpreadsWholeVarargInput)
+    }
+
     /// Build the implementation body of a function-like reference after the frontend has selected
     /// its target and adaptation. Kotlin `Unit` is `void` only at a declared-call boundary; a
     /// `FunctionN.invoke` result is a value and therefore returns the `kotlin.Unit` singleton after
