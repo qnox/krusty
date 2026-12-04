@@ -4,7 +4,7 @@ use crate::types::Ty;
 
 #[test]
 fn converting_a_checked_exhaustive_when_without_else_preserves_its_proof() {
-    let mut ir = crate::fir_lower::tests::lower_single_source(
+    let mut ir = crate::fir_lower::tests::lower_single_source_with_jvm_stdlib(
         "fun select(flag: Boolean): Int = when (flag) { true -> 1; false -> 2 }\n",
         "ExhaustiveWhenConversion",
     );
