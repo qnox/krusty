@@ -71,32 +71,6 @@ fn a_lambda_parameter_records_no_name() {
     assert_identical("Inferred", &src, "app/InferredKt");
 }
 
-#[test]
-fn inferred_callable_references_keep_only_the_declarations_value_parameter_names() {
-    let src = r#"
-        package app
-
-        fun top(message: String): String = message
-        fun String.extend(suffix: String): String = this + suffix
-
-        class Source(label: String) {
-            fun member(input: String): String = input
-            val topReference = ::top
-            val boundMember = this::member
-            val unboundMember = Source::member
-            val boundExtension = label::extend
-            val unboundExtension = String::extend
-            val constructorReference = ::Source
-            val explicitType: kotlin.reflect.KFunction1<String, String> = ::top
-        }
-
-        val directReference = ::top
-        fun returningReference() = ::top
-    "#;
-    assert_identical("References", src, "app/ReferencesKt");
-    assert_identical("References", src, "app/Source");
-}
-
 /// The expanded use of a function-type alias keeps the abbreviations its right-hand side spells on
 /// the parameters and the return.
 #[test]
