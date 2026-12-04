@@ -1,3 +1,4 @@
+// KOTLINC_VERSION: [2.5.0,)
 // JVM_TARGET: 1.8
 // The library compiles its exhaustive whens before the consumer introduces a local implementation
 // of the sealed interface. The local class is permitted by a diagnostic suppression, and the JVM
@@ -33,9 +34,7 @@ fun failure(run: () -> Unit): String? {
     try {
         run()
     } catch (failure: Exception) {
-        val expected = if (KotlinVersion.CURRENT.isAtLeast(2, 5))
-            "No branch matched for subject: later subject"
-        else null
+        val expected = "No branch matched for subject: later subject"
         return if (failure.message == expected) null else "message: ${failure.message}, expected $expected"
     }
     return "expected a failed match"
