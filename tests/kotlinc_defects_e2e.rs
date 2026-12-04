@@ -646,6 +646,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         | Quirk::JvmTargetsEndAt26
         | Quirk::TailrecDotlessCallReportedAtOperator
         | Quirk::TailrecUnitObjectReturnFollowsCall
+        | Quirk::ValueMismatchUsesOuterExpressionSpan
         | Quirk::SuspendLambdaChecksResultInEveryState
         | Quirk::TailrecElvisLeftOperandIsTail
         | Quirk::FragmentSessionIgnoresNonKlibDependency
