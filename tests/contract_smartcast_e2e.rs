@@ -11,6 +11,7 @@
 //! Every form is round-tripped on the JVM; shadowing user declarations must NOT narrow.
 
 use super::common;
+use super::diagnostics_parity_support::unsafe_call_message;
 
 fn run(src: &str) -> Option<String> {
     common::compile_and_run_with_stdlib(src, "Main")
@@ -38,7 +39,7 @@ fun shadowed(runtime: Runtime?) = run {\n\
     assert_eq!(
         diagnostics,
         [
-            "only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'Runtime?'.",
+            unsafe_call_message("Runtime?").as_str(),
         ]
     );
 }

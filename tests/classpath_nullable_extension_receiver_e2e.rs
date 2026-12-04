@@ -1,6 +1,7 @@
 //! Nullable extension receivers decoded from Kotlin metadata.
 
 use super::common;
+use super::diagnostics_parity_support::unsafe_call_message;
 
 #[test]
 fn kotlinc_compiled_nullable_and_unbounded_generic_extensions_accept_nullable_values() {
@@ -44,7 +45,7 @@ fn kotlinc_compiled_explicit_any_bound_rejects_nullable_receiver() {
     .expect("provisioned kotlinc unavailable — run `just kotlinc \"$(just max-version)\"`");
     assert!(
         diagnostics.iter().any(|d| d.contains(
-            "only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'String?'."
+            unsafe_call_message("String?").as_str()
         )),
         "unexpected diagnostics: {diagnostics:?}"
     );

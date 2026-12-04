@@ -2486,12 +2486,25 @@ fun <U : Any> nullableColumn(column: Column<EntityID<U>?>) = column.invariantTab
 "#,
     )];
     let reference_args = common::language_directives::kotlinc_args(sources[0].1);
+    let actual_receivers = if krusty::kotlin_version::environment_release()
+        >= krusty::kotlin_version::KotlinVersion::V2_5_0
+    {
+        [
+            " Actual receiver type is 'Column<EntityID<U (of fun <U : Any> nonNullColumn)>>'.",
+            " Actual receiver type is 'Column<V (of fun <V : EntityID<String>?> boundedColumn)>'.",
+        ]
+    } else {
+        ["", ""]
+    };
+    let candidate = "candidate 'fun <T : Any, E : EntityID<T>> Column<E?>.invariantTable(): T?' is \
+                     inapplicable because of a receiver type mismatch.";
     assert_eq!(
         common::reference_error_blocks(&sources, &reference_args),
-        [
-            "Receiver.kt:6:67: candidate 'fun <T : Any, E : EntityID<T>> Column<E?>.invariantTable(): T?' is inapplicable because of a receiver type mismatch.",
-            "Receiver.kt:7:71: candidate 'fun <T : Any, E : EntityID<T>> Column<E?>.invariantTable(): T?' is inapplicable because of a receiver type mismatch.",
-        ]
+        ["Receiver.kt:6:67", "Receiver.kt:7:71"]
+            .into_iter()
+            .zip(actual_receivers)
+            .map(|(location, actual)| format!("{location}: {candidate}{actual}"))
+            .collect::<Vec<_>>()
     );
     common::assert_error_blocks_match_kotlinc(&sources, &reference_args);
 }

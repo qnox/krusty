@@ -22003,13 +22003,13 @@ fun use() {
                 .map(|diagnostic| diagnostic.msg.as_str())
                 .collect::<Vec<_>>(),
             vec![
-                "Only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'C?'.",
-                "Only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'String?'.",
-                "Only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'String?'.",
-                "Only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'String?'.",
-                "Only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'Holder?'.",
-                "Only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type '(() -> Int)?'.",
-                "Only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'Any?'.",
+                "Unsafe call on receiver of nullable type 'C?'. Consider using a safe call '?.' or non-null asserted call '!!.'.",
+                "Unsafe call on receiver of nullable type 'String?'. Consider using a safe call '?.' or non-null asserted call '!!.'.",
+                "Unsafe call on receiver of nullable type 'String?'. Consider using a safe call '?.' or non-null asserted call '!!.'.",
+                "Unsafe call on receiver of nullable type 'String?'. Consider using a safe call '?.' or non-null asserted call '!!.'.",
+                "Unsafe call on receiver of nullable type 'Holder?'. Consider using a safe call '?.' or non-null asserted call '!!.'.",
+                "Unsafe call on receiver of nullable type '(() -> Int)?'. Consider using a safe call '?.' or non-null asserted call '!!.'.",
+                "Unsafe call on receiver of nullable type 'Any?'. Consider using a safe call '?.' or non-null asserted call '!!.'.",
             ]
         );
         for diagnostic in &diagnostics.diags {
@@ -22048,7 +22048,7 @@ fun use() {
         assert_eq!(diagnostics.diags.len(), 1, "{:?}", diagnostics.diags);
         assert_eq!(
             diagnostics.diags[0].msg,
-            "Only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'String?'."
+            "Unsafe call on receiver of nullable type 'String?'. Consider using a safe call '?.' or non-null asserted call '!!.'."
         );
         assert_eq!(
             &source[diagnostics.diags[0].span.lo as usize..diagnostics.diags[0].span.hi as usize],
@@ -26742,7 +26742,7 @@ impl<'a> Checker<'a> {
                 return Ty::Error;
             }
         }
-        self.record_function_reference_diagnostic(expression, &function);
+        self.record_function_reference_diagnostic(expression, &function, Some(receiver));
         let target = CallableReferenceTarget::Extension {
             callable: Box::new(target),
             stable_declaration: function.stable_declaration,
@@ -43688,6 +43688,7 @@ impl<'a> Checker<'a> {
                     expression,
                     candidate.statement,
                     candidate.signature.ret,
+                    Some(extension_receiver_ty),
                 );
                 self.record_local_function_reference(
                     expression,
@@ -43914,7 +43915,8 @@ impl<'a> Checker<'a> {
                 }
             }
             if let Some(target) = inner_alias_receiver_mismatch {
-                if self.report_inner_alias_receiver_mismatch(expression, name, target) {
+                if self.report_inner_alias_receiver_mismatch(expression, name, target, receiver_ty)
+                {
                     return Some(Ty::Error);
                 }
             }
@@ -44491,6 +44493,7 @@ impl<'a> Checker<'a> {
                         e,
                         candidate.statement,
                         candidate.signature.ret,
+                        Some(extension_receiver),
                     );
                     self.record_local_function_reference(e, &candidate, expected_function, true);
                     let ty = expected_function.map_or_else(

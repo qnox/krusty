@@ -5,6 +5,7 @@
 //! (`returns(true) implies (this@f is Err)`). Round-tripped on the JVM.
 
 use super::common;
+use super::diagnostics_parity_support::unsafe_call_message;
 use super::diagnostics_parity_support::{errors, ObservedError};
 
 fn run(src: &str) -> Option<String> {
@@ -120,17 +121,13 @@ fn implicit_receiver_contract_narrows_only_the_selected_receiver() {
             file: "Receivers.kt".to_string(),
             line: 14,
             column: 52,
-            message: "only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable \
-                      receiver of type 'Left?'."
-                .to_string(),
+            message: unsafe_call_message("Left?"),
         },
         ObservedError {
             file: "Receivers.kt".to_string(),
             line: 18,
             column: 52,
-            message: "only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable \
-                      receiver of type 'Right?'."
-                .to_string(),
+            message: unsafe_call_message("Right?"),
         },
     ];
     let mut krusty = errors(&result.krusty_stderr);

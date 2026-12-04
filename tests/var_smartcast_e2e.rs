@@ -1,6 +1,7 @@
 //! Flow smart casts on local mutable variables.
 
 use super::common;
+use super::diagnostics_parity_support::unsafe_call_message;
 
 fn run(src: &str) -> Option<String> {
     common::compile_and_run_with_stdlib(src, "Main")
@@ -192,7 +193,7 @@ fn var_reassignment_in_nested_branch_kills_smart_cast() {
 }\n";
     assert_diagnostics(
         diags(SRC),
-        &["only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'String?'."],
+        &[unsafe_call_message("String?").as_str()],
     );
 }
 
@@ -241,7 +242,7 @@ fn closure_mutated_var_else_branch_reports_nothing_nullable_receiver() {
 }\n";
     assert_diagnostics(
         diags(SRC),
-        &["only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'Nothing?'."],
+        &[unsafe_call_message("Nothing?").as_str()],
     );
 }
 
@@ -277,7 +278,7 @@ fn inline_lambda_write_after_check_kills_smart_cast() {
 }\n";
     assert_diagnostics(
         diags_stdlib(SRC),
-        &["only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'String?'."],
+        &[unsafe_call_message("String?").as_str()],
     );
 }
 
@@ -293,7 +294,7 @@ fn same_rung_null_write_reports_nothing_nullable_receiver() {
 }\n";
     assert_diagnostics(
         diags(SRC),
-        &["only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'Nothing?'."],
+        &[unsafe_call_message("Nothing?").as_str()],
     );
 }
 
@@ -316,8 +317,8 @@ fn same_rung_null_write_reports_nothing_nullable_receiver_for_calls() {
     assert_diagnostics(
         diags_stdlib(SRC),
         &[
-            "only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'Nothing?'.",
-            "only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'Nothing?'.",
+            unsafe_call_message("Nothing?").as_str(),
+            unsafe_call_message("Nothing?").as_str(),
         ],
     );
 }
@@ -366,7 +367,7 @@ fun f(c: Boolean, x: Box?): Int {\n\
 }\n";
     assert_diagnostics(
         diags(SRC),
-        &["only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'Box?'."],
+        &[unsafe_call_message("Box?").as_str()],
     );
     same_rejection("one_sided_assignment", SRC);
 }
@@ -381,7 +382,7 @@ fun f(c: Boolean): Int {\n\
 }\n";
     assert_diagnostics(
         diags(SRC),
-        &["only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'Box?'."],
+        &[unsafe_call_message("Box?").as_str()],
     );
     same_rejection("null_write_on_one_edge", SRC);
 }
@@ -544,7 +545,7 @@ fn nullable_receiver_extension_call_reports_unsafe_call() {
 }\n";
     assert_diagnostics(
         diags_stdlib(SRC),
-        &["only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'String?'."],
+        &[unsafe_call_message("String?").as_str()],
     );
 }
 
@@ -652,8 +653,7 @@ fun stable(input: CharSequence?): Int =
         column,
         message: message.to_owned(),
     };
-    const UNSAFE: &str =
-        "only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'CharSequence?'.";
+    let unsafe_call = unsafe_call_message("CharSequence?");
     assert_eq!(
         common::compiler_errors(&result.reference_stderr),
         [
@@ -662,8 +662,8 @@ fun stable(input: CharSequence?): Int =
                 45,
                 "unresolved reference 'length' on receiver of type 'Any?'."
             ),
-            expected(12, 44, UNSAFE),
-            expected(20, 44, UNSAFE),
+            expected(12, 44, &unsafe_call),
+            expected(20, 44, &unsafe_call),
         ]
     );
 }

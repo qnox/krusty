@@ -8,6 +8,7 @@
 //! template with its first letter lowered.
 
 use crate::diag::{names, NamedMessage};
+use crate::kotlin_version::KotlinVersion;
 
 /// `NO_ACTUAL_FOR_EXPECT`, from IR actualization (`IrActualizationErrors`): it quotes the
 /// declaration and the module and ends in a full stop.
@@ -46,12 +47,19 @@ pub fn expected_delegated_property() -> &'static str {
 
 /// `UNRESOLVED_REFERENCE_WRONG_RECEIVER`: the one candidate a call or reference names, rejected
 /// by its receiver type alone.
-pub fn unresolved_reference_wrong_receiver(candidate: &str) -> NamedMessage {
+pub fn unresolved_reference_wrong_receiver(
+    candidate: &str,
+    actual_receiver: &str,
+    release: KotlinVersion,
+) -> NamedMessage {
+    let mut message =
+        format!("Candidate '{candidate}' is inapplicable because of a receiver type mismatch.");
+    if release >= KotlinVersion::V2_5_0 {
+        message.push_str(&format!(" Actual receiver type is '{actual_receiver}'."));
+    }
     NamedMessage {
         name: names::UNRESOLVED_REFERENCE_WRONG_RECEIVER,
-        message: format!(
-            "Candidate '{candidate}' is inapplicable because of a receiver type mismatch."
-        ),
+        message,
     }
 }
 
@@ -191,14 +199,57 @@ pub fn conflicting_overloads<S: AsRef<str>>(
 }
 
 /// `UNSAFE_CALL`: a member that exists only on the non-null type, called on a nullable receiver.
-pub fn unsafe_call(receiver: &str) -> NamedMessage {
-    NamedMessage {
-        name: names::UNSAFE_CALL,
-        message: format!(
+pub fn unsafe_call(receiver: &str, release: KotlinVersion) -> NamedMessage {
+    let message = if release >= KotlinVersion::V2_5_0 {
+        format!(
+            "Unsafe call on receiver of nullable type '{receiver}'. Consider using a safe call \
+             '?.' or non-null asserted call '!!.'."
+        )
+    } else {
+        format!(
             "Only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver \
              of type '{receiver}'."
-        ),
+        )
+    };
+    NamedMessage {
+        name: names::UNSAFE_CALL,
+        message,
     }
+}
+
+/// `UNSAFE_IMPLICIT_INVOKE_CALL`: invoking a nullable function value without a null check.
+pub fn unsafe_implicit_invoke_call(receiver: &str, release: KotlinVersion) -> NamedMessage {
+    let message = if release >= KotlinVersion::V2_5_0 {
+        format!(
+            "Unsafe implicit 'invoke' call on receiver of nullable type '{receiver}'. Consider \
+             using a safe call '?.invoke' or non-null asserted call '!!()'."
+        )
+    } else {
+        format!(
+            "Reference has a nullable type '{receiver}'. Use explicit '?.invoke' to make a \
+             function-like call instead."
+        )
+    };
+    NamedMessage {
+        name: names::UNSAFE_IMPLICIT_INVOKE_CALL,
+        message,
+    }
+}
+
+#[test]
+fn unsafe_call_wording_matches_each_supported_release() {
+    let legacy = unsafe_call("String?", KotlinVersion::V2_4_21);
+    let current = unsafe_call("String?", KotlinVersion::V2_5_0);
+    assert_eq!(legacy.name, names::UNSAFE_CALL);
+    assert_eq!(current.name, names::UNSAFE_CALL);
+    assert_eq!(
+        legacy.message,
+        "Only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'String?'."
+    );
+    assert_eq!(
+        current.message,
+        "Unsafe call on receiver of nullable type 'String?'. Consider using a safe call '?.' or non-null asserted call '!!.'."
+    );
 }
 
 /// `UNRESOLVED_IMPORT`: an import path segment that names nothing. kotlinc renders it as it renders

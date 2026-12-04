@@ -176,6 +176,7 @@ impl Checker<'_> {
         expression: ExprId,
         name: &str,
         target: Ty,
+        receiver: Ty,
     ) -> bool {
         let Some(internal) = target.kotlin_class_internal() else {
             return false;
@@ -195,10 +196,11 @@ impl Checker<'_> {
         }
         self.diags.report_error(
             self.member_name_span(expression, name),
-            crate::diagnostic_wording::unresolved_reference_wrong_receiver(&format!(
-                "constructor({parameters}): {}",
-                target.source_name()
-            )),
+            crate::diagnostic_wording::unresolved_reference_wrong_receiver(
+                &format!("constructor({parameters}): {}", target.source_name()),
+                &self.diagnostic_type_name(receiver, &[receiver]),
+                self.file.language.reference.release(),
+            ),
         );
         true
     }

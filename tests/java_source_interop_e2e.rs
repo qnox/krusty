@@ -2,6 +2,7 @@
 //! krusty's classpath, and run the Java and Kotlin outputs together.
 
 use super::common;
+use super::diagnostics_parity_support::unsafe_call_message;
 use super::diagnostics_parity_support::{errors, ObservedError};
 
 /// javac_compile alone: one Java class in, its `.class` bytes out.
@@ -115,7 +116,7 @@ fun box(): String {
     assert_eq!(result.as_deref(), Some("OKnull"));
     assert_eq!(
         nullable_diagnostics,
-        ["only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'Box<String>?'."]
+        [unsafe_call_message("Box<String>?").as_str()]
     );
 }
 

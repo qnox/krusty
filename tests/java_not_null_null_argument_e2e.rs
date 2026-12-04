@@ -8,6 +8,7 @@
 //! package-private static the arguments do not fit reports only the argument, as kotlinc does.
 
 use super::common;
+use super::diagnostics_parity_support::unsafe_call_message;
 
 const NOT_NULL_DECLARATION: &str = "package org.jetbrains.annotations;\n\
     import java.lang.annotation.*;\n\
@@ -152,7 +153,7 @@ fn assert_null_argument_diagnostics(annotation: &str) {
         (
             34,
             59,
-            "only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'String?'.",
+            &unsafe_call_message("String?"),
         ),
         (
             36,

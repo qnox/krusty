@@ -100,3 +100,27 @@ pub(super) fn assert_error_parity(cases: &[&str]) {
     }
     assert!(mismatches.is_empty(), "{}", mismatches.join("\n\n"));
 }
+
+/// The selected kotlinc's CLI wording for an unsafe call, with the receiver type already rendered.
+pub(super) fn unsafe_call_sentence(receiver: &str) -> String {
+    if krusty::kotlin_version::environment_release()
+        >= krusty::kotlin_version::KotlinVersion::V2_5_0
+    {
+        format!(
+            "Unsafe call on receiver of nullable type '{receiver}'. Consider using a safe call \
+             '?.' or non-null asserted call '!!.'."
+        )
+    } else {
+        format!(
+            "Only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver \
+             of type '{receiver}'."
+        )
+    }
+}
+
+pub(super) fn unsafe_call_message(receiver: &str) -> String {
+    let message = unsafe_call_sentence(receiver);
+    let mut characters = message.chars();
+    let first = characters.next().expect("a diagnostic has text");
+    format!("{}{}", first.to_ascii_lowercase(), characters.as_str())
+}

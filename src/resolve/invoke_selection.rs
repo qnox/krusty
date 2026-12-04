@@ -1310,12 +1310,12 @@ impl Checker<'_> {
                     self.invoke_receiver_flow_ty(scope, receiver, receiver_ty),
                 ) =>
             {
-                self.diags.error(
+                let receiver = self.diagnostic_type_name(receiver_ty, &[receiver_ty]);
+                self.diags.report_error(
                     span,
-                    format!(
-                        "reference has a nullable type '{}'. Use explicit '?.invoke' to make a \
-                         function-like call instead.",
-                        self.diagnostic_type_name(receiver_ty, &[receiver_ty])
+                    crate::diagnostic_wording::unsafe_implicit_invoke_call(
+                        &receiver,
+                        self.file.language.reference.release(),
                     ),
                 );
                 return InvokeResolution::Selected(Ty::Error);

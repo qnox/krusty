@@ -59,8 +59,13 @@ pub(crate) fn unresolved_member_message(
 impl Checker<'_> {
     pub(super) fn report_nullable_receiver(&mut self, span: Span, receiver: Ty) {
         let receiver = self.diagnostic_type_name(receiver, &[receiver]);
-        self.diags
-            .report_error(span, crate::diagnostic_wording::unsafe_call(&receiver));
+        self.diags.report_error(
+            span,
+            crate::diagnostic_wording::unsafe_call(
+                &receiver,
+                self.file.language.reference.release(),
+            ),
+        );
     }
 
     pub(super) fn call_callee_name_span(&self, call: ExprId) -> Span {

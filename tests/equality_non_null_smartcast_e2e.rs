@@ -2,6 +2,7 @@
 //! nothing when `b` may be null (kotlinc rejects the dereference there).
 
 use super::common;
+use super::diagnostics_parity_support::unsafe_call_message;
 
 fn diags(src: &str) -> Vec<String> {
     let stdlib = common::stdlib_jar();
@@ -25,7 +26,7 @@ fn equality_with_nullable_operand_proves_nothing() {
     assert_eq!(
         diags(SRC),
         vec![
-            "only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'String?'."
+            unsafe_call_message("String?").as_str()
         ]
     );
 }
@@ -36,7 +37,7 @@ fn inequality_does_not_smart_cast_the_then_branch() {
     assert_eq!(
         diags(SRC),
         vec![
-            "only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'String?'."
+            unsafe_call_message("String?").as_str()
         ]
     );
 }

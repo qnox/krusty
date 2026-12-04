@@ -6,6 +6,7 @@
 //! receiver that admits null still applies; a member extension on `Any` does not.
 
 use super::common;
+use super::diagnostics_parity_support::unsafe_call_message;
 use super::diagnostics_parity_support::{complete_errors, ObservedError};
 
 const REJECTED: &str = "\
@@ -61,9 +62,7 @@ fn member_on_nullable_bounded_type_parameter_receiver_is_unsafe_call() {
         file: "nullableBoundReceiver.kt".to_string(),
         line,
         column,
-        message: format!(
-            "only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type '{receiver}'."
-        ),
+        message: unsafe_call_message(receiver),
     }
     };
     let pinned = [

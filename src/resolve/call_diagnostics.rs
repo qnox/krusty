@@ -989,6 +989,8 @@ impl Checker<'_> {
             ) {
                 Some(candidate) => crate::diagnostic_wording::unresolved_reference_wrong_receiver(
                     &self.receiver_mismatch_candidate_display(name, &candidate),
+                    &self.diagnostic_type_name(constraints.receiver, &[constraints.receiver]),
+                    self.file.language.reference.release(),
                 )
                 .into(),
                 None => self
@@ -1278,7 +1280,11 @@ impl Checker<'_> {
         let display = self.receiver_mismatch_candidate_display(name, candidate);
         self.diags.report_error(
             self.call_callee_name_span(call),
-            crate::diagnostic_wording::unresolved_reference_wrong_receiver(&display),
+            crate::diagnostic_wording::unresolved_reference_wrong_receiver(
+                &display,
+                &self.diagnostic_type_name(constraints.receiver, &[constraints.receiver]),
+                self.file.language.reference.release(),
+            ),
         );
 
         // Although the candidate is inapplicable, kotlinc retains its inferred result for the

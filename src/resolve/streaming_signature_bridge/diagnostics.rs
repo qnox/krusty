@@ -302,7 +302,10 @@ impl ProductionSignatureSemantics<'_> {
                 scope.owner,
                 file,
                 Span::new(span.lo.saturating_sub(1), span.lo),
-                crate::diagnostic_wording::unsafe_call(&receiver.source_name()),
+                crate::diagnostic_wording::unsafe_call(
+                    &receiver.source_name(),
+                    self.table.reference().release(),
+                ),
             ),
             _ => self.record_unresolved_member(scope, origin, receiver, spelling),
         }

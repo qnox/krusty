@@ -150,13 +150,7 @@ pub(super) fn reject_unsafe_implicit_receiver_member(
     let Some(receiver) = nullable_receiver else {
         return false;
     };
-    let rendered = checker.diagnostic_type_name(receiver, &[receiver]);
-    checker.diags.error(
-        checker.span(expression),
-        format!(
-            "only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type '{rendered}'."
-        ),
-    );
+    checker.report_nullable_receiver(checker.span(expression), receiver);
     true
 }
 

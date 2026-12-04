@@ -4,6 +4,7 @@
 //! the JVM.
 
 use super::common;
+use super::diagnostics_parity_support::unsafe_call_message;
 
 fn run(src: &str) -> Option<String> {
     common::compile_and_run_with_stdlib(src, "Main")
@@ -653,7 +654,7 @@ class C(val value: String?) {
     assert_eq!(diagnostics.len(), 1);
     assert_eq!(
         diagnostics,
-        ["only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'String?'."]
+        [unsafe_call_message("String?").as_str()]
     );
 }
 

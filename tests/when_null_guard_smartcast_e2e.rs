@@ -1,6 +1,7 @@
 //! False-branch narrowings from subjectless `when` arms apply to later conditions and bodies.
 
 use super::common;
+use super::diagnostics_parity_support::unsafe_call_message;
 
 fn run(src: &str) -> Option<String> {
     common::compile_and_run_with_stdlib(src, "Main")
@@ -141,8 +142,8 @@ fun box(): String = \"OK\"\n";
     assert_eq!(
         common::front_end_diagnostics_with_stdlib(SRC),
         [
-            "only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'String?'.",
-            "only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'String?'."
+            unsafe_call_message("String?").as_str(),
+            unsafe_call_message("String?").as_str()
         ]
     );
 }

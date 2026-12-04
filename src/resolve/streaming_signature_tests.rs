@@ -6275,7 +6275,7 @@ fun conditional(r: Runtime?, flag: Boolean) = run {
                 None,
                 crate::diag::Severity::Error,
                 crate::diag::DiagnosticKind::Compiler,
-                "Only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'Runtime?'.",
+                "Unsafe call on receiver of nullable type 'Runtime?'. Consider using a safe call '?.' or non-null asserted call '!!.'.",
                 None,
             ),
         ],

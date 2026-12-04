@@ -219,7 +219,7 @@ fn symbolic_getter_inference_keeps_merged_nullable_constructor_binding() {
     assert!(
         diagnostics
             .iter()
-            .any(|message| message.contains("only safe") || message.contains("nullable receiver")),
+            .any(|message| message.contains("only safe") || message.contains("unsafe call on receiver") || message.contains("nullable receiver")),
         "{diagnostics:?}"
     );
     assert!(
@@ -248,7 +248,7 @@ fn constructor_inference_merges_bare_and_nested_type_parameter_occurrences() {
     }
     assert!(
         diagnostics.iter().any(|message| {
-            message.contains("only safe")
+            message.contains("only safe") || message.contains("unsafe call on receiver")
                 || message.contains("nullable receiver")
                 || message.contains("unresolved reference")
         }),
@@ -407,7 +407,7 @@ fn non_null_top_level_extension_property_rejects_nullable_receiver() {
     }
     assert!(
         diagnostics.iter().any(|message| {
-            message.contains("only safe")
+            message.contains("only safe") || message.contains("unsafe call on receiver")
                 || message.contains("nullable receiver")
                 || message.contains("unresolved reference")
         }),
@@ -428,7 +428,7 @@ fn inferred_nullable_constructor_type_is_retained_for_member_reads() {
     assert!(
         unsafe_diagnostics
             .iter()
-            .any(|message| message.contains("only safe")
+            .any(|message| message.contains("only safe") || message.contains("unsafe call on receiver")
                 || message.contains("nullable receiver")
                 || message.contains("unresolved reference")),
         "{unsafe_member}: {unsafe_diagnostics:?}"
