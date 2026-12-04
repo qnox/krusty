@@ -1596,10 +1596,19 @@ fn interface_storage_initializers_use_the_interfaces_private_call_bridges() {
     assert_eq!(expected, "OK", "kotlinc ran both storage initializers");
     assert_eq!(actual, expected);
     for class in ["I", "I$$PrivateFields1", "I$$PrivateFields2"] {
+        let krusty = build.krusty_class(class);
+        let reference = build.reference_class(class);
         assert_eq!(
-            common::member_table(&build.krusty_class(class)),
-            common::member_table(&build.reference_class(class)),
+            common::member_table(&krusty),
+            common::member_table(&reference),
             "{class}: kotlinc's member table"
+        );
+        let krusty = krusty::jvm::classreader::parse_class(&krusty).expect("Krusty class metadata");
+        let reference =
+            krusty::jvm::classreader::parse_class(&reference).expect("kotlinc class metadata");
+        assert_eq!(
+            krusty.inner_classes, reference.inner_classes,
+            "{class}: kotlinc's InnerClasses entries"
         );
     }
 }
