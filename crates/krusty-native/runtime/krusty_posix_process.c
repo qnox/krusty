@@ -244,6 +244,31 @@ int clock_gettime(int clock, void *time) {
     return (int)kt_posix_result(kt_syscall(KT_SYS_CLOCK_GETTIME, clock, (long)time, 0, 0, 0, 0));
 }
 
+/* Kotlin/Native binds these exact entries through the standard library's GCUnsafeCall metadata. */
+static kt_long kt_clock_nanoseconds(int clock) {
+    long now[2];
+    if (clock_gettime(clock, now) != 0) {
+        return 0;
+    }
+    return (kt_long)((uint64_t)now[0] * 1000000000 + (uint64_t)now[1]);
+}
+
+kt_long Kotlin_system_getSteadyTimeNanos(void) {
+    return kt_clock_nanoseconds(1 /* CLOCK_MONOTONIC */);
+}
+
+kt_long Kotlin_system_getSteadyTimeMicros(void) {
+    return Kotlin_system_getSteadyTimeNanos() / 1000;
+}
+
+kt_long Kotlin_system_getSteadyTimeMillis(void) {
+    return Kotlin_system_getSteadyTimeNanos() / 1000000;
+}
+
+kt_long Kotlin_system_getSystemTimeNanos(void) {
+    return kt_clock_nanoseconds(0 /* CLOCK_REALTIME */);
+}
+
 long time(long *into) {
     long now[2];
     kt_syscall(KT_SYS_CLOCK_GETTIME, 0 /* CLOCK_REALTIME */, (long)now, 0, 0, 0, 0);
