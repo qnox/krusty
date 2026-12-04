@@ -105,16 +105,29 @@ pub(super) fn signature_links<'a>(
         .into_iter()
         .filter(|(_, modules)| modules.len() > 1)
         .filter_map(|(signature, modules)| {
-            let placed = modules
-                .into_iter()
-                .filter_map(|module| Some((*position.get(module)?, module)));
-            let won = match winner {
-                Winner::First => placed.min(),
-                Winner::Last => placed.max(),
-            }?;
-            Some((signature, won.1.to_owned()))
+            Some((
+                signature,
+                winning_module(&position, winner, modules)?.to_owned(),
+            ))
         })
         .collect()
+}
+
+/// The `winner` among `modules` by their position in a link order; a module the order does not
+/// place cannot win.
+pub(super) fn winning_module<'a>(
+    position: &HashMap<&str, usize>,
+    winner: Winner,
+    modules: impl IntoIterator<Item = &'a str>,
+) -> Option<&'a str> {
+    let placed = modules
+        .into_iter()
+        .filter_map(|module| Some((*position.get(module)?, module)));
+    match winner {
+        Winner::First => placed.min(),
+        Winner::Last => placed.max(),
+    }
+    .map(|(_, module)| module)
 }
 
 #[cfg(test)]
