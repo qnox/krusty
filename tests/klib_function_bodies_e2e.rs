@@ -382,7 +382,6 @@ fn kotlinc_native_keeps_krusty_written_functions_private_to_their_file() {
 #[test]
 fn kotlinc_native_reads_and_runs_nested_inlining_in_a_krusty_written_file() {
     let source = r#"
-// LANGUAGE: +IrCrossModuleInlinerBeforeKlibSerialization
 @file:Suppress("NOTHING_TO_INLINE")
 package fixtures
 

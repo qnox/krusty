@@ -103,7 +103,7 @@ pub struct CheckedIrFile<'a> {
     /// copied from their provider at this boundary so emission need not ask the provider about one
     /// again.
     pub callables: CheckedBackendCallables,
-    /// The source enables Kotlin's cross-module inlining phase before KLIB serialization.
+    /// The source enables Kotlin's intra-module inlining phase before KLIB serialization.
     pub(crate) klib_first_stage_inlining: bool,
     /// Exact KLIB declaration identities exported by this source module, keyed by the common-IR
     /// callable that realizes each declaration. A dependency-metadata sink records these before a

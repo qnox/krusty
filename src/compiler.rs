@@ -491,7 +491,7 @@ fn emit_analyzed_into<B: Backend>(
                 dispatched_classes: &dispatched_classes,
                 appends_char_sequences_by_index: backend.appends_char_sequences_by_index(),
                 klib_first_stage_inlining: features
-                    .has("IrCrossModuleInlinerBeforeKlibSerialization"),
+                    .has("IrIntraModuleInlinerBeforeKlibSerialization"),
             },
             diags,
         ) else {
