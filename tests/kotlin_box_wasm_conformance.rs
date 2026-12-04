@@ -2302,7 +2302,7 @@ fn wasm_links_a_library_s_varargs_and_arrays_from_its_klib() {
 #[test]
 fn wasm_links_a_library_s_enum_constant_reads_from_its_klib() {
     expect_wasm_klib_route(
-        include_str!("klib_writer_programs/libraryEnumEntryReads.kt"),
+        include_str!("box_regressions/multimodule/libraryEnumEntryReads.kt"),
         "wasmLibraryEnumEntryReads",
     );
 }

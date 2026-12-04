@@ -21,7 +21,7 @@ const CLASS_FORMS_PROGRAM: &str = include_str!("box_regressions/multimodule/libr
 const TYPE_ALIASES: &str = include_str!("box_regressions/multimodule/libraryTypeAliases.kt");
 const TOP_LEVEL_PROPERTIES: &str =
     include_str!("box_regressions/multimodule/libraryTopLevelProperties.kt");
-const ENUM_ENTRY_READS: &str = include_str!("klib_writer_programs/libraryEnumEntryReads.kt");
+const ENUM_ENTRY_READS: &str = include_str!("box_regressions/multimodule/libraryEnumEntryReads.kt");
 const LOOPS: &str = include_str!("box_regressions/multimodule/libraryLoopBodies.kt");
 const TRIES: &str = include_str!("box_regressions/multimodule/libraryTryBodies.kt");
 const LAMBDAS: &str = include_str!("box_regressions/multimodule/libraryLambdaBodies.kt");
