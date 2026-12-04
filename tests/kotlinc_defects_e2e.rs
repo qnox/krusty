@@ -622,6 +622,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         | Quirk::TailrecUnitObjectReturnFollowsCall
         | Quirk::SuspendLambdaChecksResultInEveryState
         | Quirk::TailrecElvisLeftOperandIsTail
+        | Quirk::CallableReferenceSpreadsWholeVarargInput
         | Quirk::FragmentSessionIgnoresNonKlibDependency
         | Quirk::FragmentSessionLacksJvmStandardLibrary
         | Quirk::ReturnValueCheckerHasNoDefaultMode

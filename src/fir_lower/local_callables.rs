@@ -675,6 +675,11 @@ impl BodyLowering<'_> {
                 .collect::<Vec<_>>();
             &identity_arguments
         };
+        let vararg_parameter = self
+            .ir
+            .declared_parameters(realization.function)
+            .vararg
+            .map(|vararg| u32::try_from(vararg.index).expect("too many local parameters"));
         let mut arguments = Vec::with_capacity(adapted_arguments.len());
         for (parameter, argument) in adapted_arguments.iter().enumerate() {
             let parameter = u32::try_from(parameter).expect("too many local parameters");
@@ -702,11 +707,14 @@ impl BodyLowering<'_> {
                             .checked_add(*source)
                             .expect("adapted reference parameter overflow"),
                     ));
-                    crate::ir::IrCheckedArgument::Expression {
+                    let value = self.coerce_to_declared(value, actual, declared);
+                    super::checked_arguments::reference_argument(
+                        self.ir,
                         parameter,
-                        value: self.coerce_to_declared(value, actual, declared),
-                        context: Default::default(),
-                    }
+                        value,
+                        actual,
+                        vararg_parameter,
+                    )
                 }
                 crate::fir::FirAdaptedReferenceArgument::Context => {
                     if parameter as usize >= context_count {
