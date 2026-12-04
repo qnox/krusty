@@ -173,6 +173,15 @@ quirks! {
         kind: Output,
         platforms: [],
     }
+    /// A class literal of an unresolved classifier in an annotation argument also earns
+    /// `ANNOTATION_ARGUMENT_MUST_BE_CONST` after its `UNRESOLVED_REFERENCE`; from 2.5 the
+    /// resolution error is its only diagnostic.
+    UnresolvedClassLiteralArgumentMustBeConst {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [],
+    }
     /// Kotlin/Native throws its integer divide-by-zero exception without a message.
     NativeIntegerDivisionByZeroHasNoMessage {
         since: None,

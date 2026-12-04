@@ -3,6 +3,7 @@
 //! annotation.
 
 use super::*;
+use crate::kotlin_version::Quirk;
 
 /// The diagnostic one non-constant annotation argument earns (kotlinc's `ConstantArgumentKind`).
 #[derive(Clone, Copy)]
@@ -172,6 +173,14 @@ impl Checker<'_> {
             if name == "class" {
                 if !self.class_literal_targets.contains_key(&leaf) {
                     let kind = if self.expr_types[receiver.0 as usize] == Ty::Error {
+                        if !self
+                            .file
+                            .language
+                            .reference
+                            .has(Quirk::UnresolvedClassLiteralArgumentMustBeConst)
+                        {
+                            return Some(NonConstantArgument::ResolutionError);
+                        }
                         NonConstantArgument::NotConst
                     } else {
                         NonConstantArgument::NotKClassLiteral
