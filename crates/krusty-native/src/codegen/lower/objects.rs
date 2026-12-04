@@ -1792,6 +1792,8 @@ impl<'a> FileLowering<'a> {
     /// collection. The slot is assigned before the constructor runs, so the root exists before
     /// anything the constructor allocates.
     fn define_singleton_getter(&mut self, class: ClassId) -> Result<(), Unsupported> {
+        // The activation byte follows the reference in both a global and kt_thread_object_slot.
+        const ACTIVATING: i32 = 8;
         let (slot, getter) = self.classes[class as usize]
             .singleton
             .expect("declared as an object");
@@ -1804,7 +1806,7 @@ impl<'a> FileLowering<'a> {
         })?;
         let size = self.model.layout(class).instance_size;
         let mut description = DataDescription::new();
-        description.define_zeroinit(8);
+        description.define_zeroinit(ACTIVATING as usize + 1);
         description.set_align(8);
         self.module
             .define_data(slot, &description)
@@ -1835,6 +1837,13 @@ impl<'a> FileLowering<'a> {
                 candidate.companion_class == Some(self.ir.classes[class as usize].fq_name_id())
                     && !model::is_enum(candidate)
             })
+            .filter(|&owner| {
+                !self.ir.classes[owner]
+                    .activation
+                    .native
+                    .before_companion
+                    .is_empty()
+            })
             .map(|owner| owner as ClassId);
 
         // A `ThreadLocal` object keeps one instance on every thread, in the slot the runtime gives
@@ -1861,26 +1870,42 @@ impl<'a> FileLowering<'a> {
                 .builder
                 .ins()
                 .load(types::I64, trusted(), slot_address, 0);
-            let is_null = body.is_null(current);
+            let mut can_construct = body.is_null(current);
+            if owner.is_some() {
+                let activating =
+                    body.builder
+                        .ins()
+                        .load(types::I8, trusted(), slot_address, ACTIVATING);
+                let zero = body.builder.ins().iconst(types::I8, 0);
+                let idle = body.builder.ins().icmp(IntCC::Equal, activating, zero);
+                can_construct = body.builder.ins().band(can_construct, idle);
+            }
             let construct = body.builder.create_block();
             let done = body.builder.create_block();
-            body.builder.ins().brif(is_null, construct, &[], done, &[]);
+            body.builder
+                .ins()
+                .brif(can_construct, construct, &[], done, &[]);
 
             body.continue_in(construct);
-            // Initializing the owner may reach this getter and build the instance; that one stands.
+            // An owner initializer can reach this getter before the slot is published.
+            // Its recursive read sees the same slot while the outer activation proceeds.
             if let Some(owner) = owner {
-                body.activate_class(owner, |triggers| &triggers.before_companion)?;
-                if body.terminated {
-                    return Ok(());
-                }
-                let current = body
-                    .builder
+                let one = body.builder.ins().iconst(types::I8, 1);
+                body.builder
                     .ins()
-                    .load(types::I64, trusted(), slot_address, 0);
-                let is_null = body.is_null(current);
-                let build = body.builder.create_block();
-                body.builder.ins().brif(is_null, build, &[], done, &[]);
-                body.continue_in(build);
+                    .store(trusted(), one, slot_address, ACTIVATING);
+                let mut clear = |body: &mut BodyLowering<'_, '_, '_>| {
+                    let zero = body.builder.ins().iconst(types::I8, 0);
+                    body.builder
+                        .ins()
+                        .store(trusted(), zero, slot_address, ACTIVATING);
+                    Ok(())
+                };
+                body.undone_on_failure(
+                    &mut |body| body.activate_class(owner, |triggers| &triggers.before_companion),
+                    &mut clear,
+                )?;
+                clear(body)?;
             }
             if !per_thread {
                 body.runtime_call("kt_gc_add_global_root", &[any()], Ty::Unit, &[slot_address])?;
