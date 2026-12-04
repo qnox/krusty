@@ -608,7 +608,7 @@ impl Checker<'_> {
                 self.expect_assignable(
                     property.property.ty,
                     value_ty,
-                    self.value_diagnostic_span(value, value_ty),
+                    self.written_value_mismatch_span(value, value_ty),
                     "assignment",
                 );
                 self.stmt_lowers

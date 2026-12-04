@@ -469,7 +469,7 @@ impl Checker<'_> {
                     self.expect_assignable(
                         declared,
                         actual,
-                        self.value_diagnostic_span(init, actual),
+                        self.written_value_mismatch_span(init, actual),
                         "property initializer",
                     );
                 }

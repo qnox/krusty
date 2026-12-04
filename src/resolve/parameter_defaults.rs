@@ -83,7 +83,7 @@ impl Checker<'_> {
         self.expect_assignable(
             expected,
             actual,
-            self.value_diagnostic_span(expression, actual),
+            self.written_value_mismatch_span(expression, actual),
             "default argument",
         );
     }

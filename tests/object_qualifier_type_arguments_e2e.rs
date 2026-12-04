@@ -5,13 +5,12 @@
 //! is always the error.
 
 use super::common;
+use super::diagnostics_parity_support::{forbid_useless_type_arguments, useless_type_arguments_deprecation};
 
-const FORBID: &str = "-XXLanguage:+ForbidUselessTypeArgumentsIn25";
 const MESSAGE: &str = "object access cannot have explicit type arguments.";
-const DEPRECATION: &str = "This will become an error in language version 2.5. See https://youtrack.jetbrains.com/issue/KTLC-390.";
 
 fn warning(location: &str) -> String {
-    format!("{location}: {MESSAGE} {DEPRECATION}")
+    format!("{location}: {MESSAGE} {}", useless_type_arguments_deprecation())
 }
 
 fn error(location: &str) -> String {
@@ -110,7 +109,7 @@ fn boolean_operators_after_type_arguments_preserve_the_qualifier_access() {
             "BooleanOperators.kt",
             "val and = Unit<Any> && true\nval or = Unit<Any> || false\n",
         )],
-        &[FORBID],
+        &[forbid_useless_type_arguments()],
         &[
             "BooleanOperators.kt:1:11: condition type mismatch: inferred type is 'Unit' but 'Boolean' was expected.".to_string(),
             error("BooleanOperators.kt:1:15"),
@@ -144,7 +143,7 @@ fn unit_access_through_type_arguments_is_deprecated() {
 fn forbidden_unit_access_through_type_arguments_is_an_error() {
     let mut errors = UNIT_LOCATIONS.map(error).to_vec();
     errors.push(error("Units.kt:9:13"));
-    assert_matches_kotlinc(&[("Units.kt", UNITS)], &[FORBID], &errors, &[]);
+    assert_matches_kotlinc(&[("Units.kt", UNITS)], &[forbid_useless_type_arguments()], &errors, &[]);
 }
 
 const OBJECTS: &str = "\
@@ -225,7 +224,7 @@ fn forbidden_object_access_through_type_arguments_is_an_error() {
             ("DependencyAlias.kt", DEPENDENCY_ALIAS),
             ("Objects.kt", OBJECTS),
         ],
-        &[FORBID],
+        &[forbid_useless_type_arguments()],
         &[
             "Objects.kt:24:18",
             "Objects.kt:25:19",
@@ -263,7 +262,7 @@ val qualified = dep.MyUnitT<Any>
 ";
     assert_eq!(
         common::front_end_diagnostics_located(source, &[common::stdlib_jar()], None),
-        [format!("5:28: warning: {MESSAGE} {DEPRECATION}")]
+        [format!("5:28: warning: {MESSAGE} {}", useless_type_arguments_deprecation())]
     );
 }
 
@@ -297,7 +296,7 @@ val j = TUnit<Nothing>
 val k = TObj<Int, Int>
 ";
     let expected = ["16:19", "17:21", "18:26", "19:13", "20:14", "21:13"]
-        .map(|location| format!("{location}: warning: {MESSAGE} {DEPRECATION}"));
+        .map(|location| format!("{location}: warning: {MESSAGE} {}", useless_type_arguments_deprecation()));
     assert_eq!(
         common::front_end_diagnostics_located(source, &[common::stdlib_jar()], None),
         expected

@@ -196,7 +196,7 @@ impl Checker<'_> {
                 self.expect_assignable(
                     pty,
                     vt,
-                    self.value_diagnostic_span(value, vt),
+                    self.written_value_mismatch_span(value, vt),
                     "assignment",
                 );
                 let owner = callable.owner;
@@ -309,7 +309,7 @@ impl Checker<'_> {
         self.expect_assignable(
             ty,
             site.value_ty,
-            self.value_diagnostic_span(site.value, site.value_ty),
+            self.written_value_mismatch_span(site.value, site.value_ty),
             "assignment",
         );
         if is_var || deferred_constructor_write {
@@ -403,7 +403,7 @@ impl Checker<'_> {
         self.expect_assignable(
             property.ty,
             site.value_ty,
-            self.value_diagnostic_span(site.value, site.value_ty),
+            self.written_value_mismatch_span(site.value, site.value_ty),
             "assignment",
         );
         self.stmt_lowers.insert(
@@ -443,7 +443,7 @@ impl Checker<'_> {
         self.expect_assignable(
             property.ty,
             site.value_ty,
-            self.value_diagnostic_span(site.value, site.value_ty),
+            self.written_value_mismatch_span(site.value, site.value_ty),
             "assignment",
         );
         let context_args = if property.context_count == 0 {

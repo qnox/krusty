@@ -13567,7 +13567,7 @@ impl<'a> Checker<'a> {
                     self.expect_assignable(
                         d,
                         actual,
-                        self.value_diagnostic_span(init, actual),
+                        self.written_value_mismatch_span(init, actual),
                         "initializer",
                     );
                 }
@@ -13955,7 +13955,12 @@ impl<'a> Checker<'a> {
             self.narrow_platform_value(expected, value, PlatformNarrowing::Declaration);
         }
         if let Some((receiver, owner, ty, enum_entry_property)) = deferred_property {
-            self.expect_assignable(ty, vt, self.value_diagnostic_span(value, vt), "assignment");
+            self.expect_assignable(
+                ty,
+                vt,
+                self.written_value_mismatch_span(value, vt),
+                "assignment",
+            );
             if enum_entry_property.is_some() && scoped.is_some_and(|local| !local.is_var) {
                 self.report_val_reassignment(self.assignment_target_span(s));
                 return;
@@ -14006,7 +14011,12 @@ impl<'a> Checker<'a> {
         // `field = …` inside a setter writes the backing field.
         if name == "field" && local.is_none() && self.field_ty.is_some() {
             let fty = self.field_ty.unwrap();
-            self.expect_assignable(fty, vt, self.value_diagnostic_span(value, vt), "assignment");
+            self.expect_assignable(
+                fty,
+                vt,
+                self.written_value_mismatch_span(value, vt),
+                "assignment",
+            );
             let receiver = self.field_receiver(scope);
             if let Some(receiver) = receiver {
                 self.mark_extension_receiver_stmt_used(s, receiver);
@@ -14027,7 +14037,7 @@ impl<'a> Checker<'a> {
                     self.expect_assignable(
                         lty,
                         vt,
-                        self.value_diagnostic_span(value, vt),
+                        self.written_value_mismatch_span(value, vt),
                         "assignment",
                     );
                     // A live write replaces the prior flow fact or clears it when storage-wide or
@@ -14127,7 +14137,7 @@ impl<'a> Checker<'a> {
                             self.expect_assignable(
                                 resolution.property_ty,
                                 vt,
-                                self.value_diagnostic_span(value, vt),
+                                self.written_value_mismatch_span(value, vt),
                                 "assignment",
                             );
                             self.record_implicit_property_write(
@@ -14142,7 +14152,7 @@ impl<'a> Checker<'a> {
                             self.expect_assignable(
                                 property.property.ty,
                                 vt,
-                                self.value_diagnostic_span(value, vt),
+                                self.written_value_mismatch_span(value, vt),
                                 "assignment",
                             );
                             self.stmt_lowers
@@ -14153,7 +14163,7 @@ impl<'a> Checker<'a> {
                             self.expect_assignable(
                                 property.ty,
                                 vt,
-                                self.value_diagnostic_span(value, vt),
+                                self.written_value_mismatch_span(value, vt),
                                 "assignment",
                             );
                         }
@@ -14249,7 +14259,7 @@ impl<'a> Checker<'a> {
                 self.expect_assignable(
                     expected,
                     actual,
-                    self.value_diagnostic_span(value, actual),
+                    self.written_value_mismatch_span(value, actual),
                     "assignment",
                 );
                 self.stmt_lowers.insert(
@@ -14301,7 +14311,7 @@ impl<'a> Checker<'a> {
                 self.expect_assignable(
                     property.ty,
                     value_ty,
-                    self.value_diagnostic_span(value, value_ty),
+                    self.written_value_mismatch_span(value, value_ty),
                     "assignment",
                 );
                 self.stmt_lowers.insert(
@@ -14497,7 +14507,7 @@ impl<'a> Checker<'a> {
             self.expect_assignable(
                 property.ty,
                 value_ty,
-                self.value_diagnostic_span(value, value_ty),
+                self.written_value_mismatch_span(value, value_ty),
                 "assignment",
             );
             self.stmt_lowers.insert(
@@ -33936,7 +33946,7 @@ impl<'a> Checker<'a> {
                                 nominal,
                                 declared,
                             );
-                            let sp = self.value_diagnostic_span(init, it);
+                            let sp = self.written_value_mismatch_span(init, it);
                             self.narrow_platform_value(
                                 declared,
                                 init,
@@ -35303,7 +35313,7 @@ impl<'a> Checker<'a> {
                             self.expect_assignable(
                                 declared,
                                 it,
-                                self.value_diagnostic_span(init, it),
+                                self.written_value_mismatch_span(init, it),
                                 "property initializer",
                             );
                         }

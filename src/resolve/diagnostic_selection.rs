@@ -57,6 +57,29 @@ pub(crate) fn unresolved_member_message(
 }
 
 impl Checker<'_> {
+    /// The span for a value that does not match its initializer or assignment type. Kotlin 2.5
+    /// selects a call's callee or a short reference in the written value when one is available.
+    pub(super) fn written_value_mismatch_span(&self, value: ExprId, actual: Ty) -> Span {
+        let fallback = self.value_diagnostic_span(value, actual);
+        if actual == Ty::Null
+            || self.file.language.reference.release() < crate::kotlin_version::KotlinVersion::V2_5_0
+            || self
+                .file
+                .parenthesized_expression_spans
+                .contains_key(&value.0)
+        {
+            return fallback;
+        }
+        match self.file.expr(value) {
+            Expr::Call { .. } => self.call_callee_name_span(value),
+            Expr::Member { name, .. }
+            | Expr::SafeCall { name, .. }
+            | Expr::CallableRef { name, .. } => self.member_name_span(value, name),
+            Expr::Name(_) | Expr::AnnotationArrayLiteral(_) => self.span(value),
+            _ => fallback,
+        }
+    }
+
     pub(super) fn report_nullable_receiver(&mut self, span: Span, receiver: Ty) {
         let receiver = self.diagnostic_type_name(receiver, &[receiver]);
         self.diags.report_error(

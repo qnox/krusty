@@ -54,6 +54,9 @@ fn named_diagnostics_render_their_names_like_kotlinc() {
     let named_return = format!(
         "{location}:1:5: warning: [NO_EXPLICIT_RETURN_TYPE_IN_API_MODE_WARNING] Return type must be specified in explicit API mode."
     );
+    let default_language = krusty::language_version::LanguageVersion::default_for(
+        krusty::kotlin_version::environment_release(),
+    );
     let cases = vec![
         Case {
             tag: "names-hidden-by-default",
@@ -102,7 +105,7 @@ fn named_diagnostics_render_their_names_like_kotlinc() {
             ],
             code: 0,
             diagnostics: vec![
-                "warning: [REDUNDANT_CLI_ARG] The argument '-Xcontext-parameters' is redundant for the current language version 2.4.".to_string(),
+                format!("warning: [REDUNDANT_CLI_ARG] The argument '-Xcontext-parameters' is redundant for the current language version {default_language}."),
                 named_visibility.clone(),
                 named_return.clone(),
             ],
