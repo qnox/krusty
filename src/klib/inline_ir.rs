@@ -68,6 +68,10 @@ impl DeclarationSignatures {
         self.functions.get(&function)
     }
 
+    pub(super) fn functions(&self) -> impl Iterator<Item = FunId> + '_ {
+        self.functions.keys().copied()
+    }
+
     pub(super) fn record_prepared(&mut self, function: FunId, signature: KlibPublicIdSignature) {
         let previous = self.prepared.insert(function, signature);
         assert!(

@@ -376,9 +376,16 @@ impl KlibBackend {
                     .insert(*callable, (signature.clone(), declared.dispatch_receiver));
             }
         }
-        let dependency_inline_bodies = file
-            .klib_dependency_inline_bodies
-            .as_deref()
+        let checked_dependencies = file.klib_dependency_inline_bodies.and_then(|prepare| {
+            let roots = super::dependency_inline_bodies::serialized_roots(
+                ir,
+                &classes,
+                &package_exports.declarations,
+            );
+            prepare(ir, &roots)
+        });
+        let dependency_inline_bodies = checked_dependencies
+            .as_ref()
             .map(super::dependency_inline_bodies::DependencyInlineBodies::new);
         let facts = super::inline_ir::BodyFacts {
             callables: &file.callables,

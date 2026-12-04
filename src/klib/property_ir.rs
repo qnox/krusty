@@ -15,7 +15,7 @@ use super::inline_ir::{
     BodyFacts, Component, DeclarationSignatures, FileWriter, PreparedFunction, PreparedParameter,
 };
 use super::ir_tables::{lattice, symbol, FIELD_SYMBOL, PROPERTY_SYMBOL};
-use crate::ir::{IrFile, IrLocalPropertyLayout, IrPackageProperty, IrStaticAccessor};
+use crate::ir::{IrFile, IrLocalPropertyLayout, IrPackageProperty, IrStatic, IrStaticAccessor};
 use crate::libraries::KlibDeclarationSignature;
 use crate::metadata::id_signature::{KlibAccessorIdSignature, KlibPublicIdSignature};
 use crate::metadata::protobuf::Pb;
@@ -240,13 +240,11 @@ pub(super) fn package_properties(
         .collect()
 }
 
-fn package_property(
-    ir: &IrFile,
-    file_name: &str,
+/// A top-level property's storage when its declaration and accessors are supported by this writer.
+pub(super) fn package_property_storage<'a>(
+    ir: &'a IrFile,
     property: &IrPackageProperty,
-    scope: &BodyScope<'_>,
-    facts: &BodyFacts<'_>,
-) -> Option<PreparedProperty> {
+) -> Option<&'a IrStatic> {
     let modifiers = &property.modifiers;
     if modifiers.declared_getter
         || modifiers.declared_setter
@@ -287,6 +285,17 @@ fn package_property(
     {
         return None;
     }
+    Some(storage)
+}
+
+fn package_property(
+    ir: &IrFile,
+    file_name: &str,
+    property: &IrPackageProperty,
+    scope: &BodyScope<'_>,
+    facts: &BodyFacts<'_>,
+) -> Option<PreparedProperty> {
+    let storage = package_property_storage(ir, property)?;
     let (body, expression) = expression_body(scope, storage.init?)?;
     let accessor = |setter: bool| -> Option<KlibAccessorIdSignature> {
         let operation = if setter {

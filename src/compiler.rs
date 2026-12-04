@@ -240,6 +240,10 @@ fn emit_analyzed_into<B: Backend>(
         source_map: &source_map,
         sources: &observed_sources,
     });
+    let dependency_platform = symbols.shared_semantic_platform();
+    let prepare_dependency_bodies = |file: &crate::ir::IrFile, roots: &[crate::ir::ExprId]| {
+        dependency_inline_serialization::for_roots(file, roots, dependency_platform.as_ref())
+    };
     let mut retained = target_emission::RetainedFiles::default();
     for (raw_source, source) in reparse_sources.iter().enumerate() {
         // Java declaration headers participated in Pass 1 through the platform provider. Java
@@ -506,9 +510,7 @@ fn emit_analyzed_into<B: Backend>(
             && features.has("IrCrossModuleInlinerBeforeKlibSerialization")
             && (writes_target_klib_ir || writes_dependency_klib_ir)
         {
-            file.klib_dependency_inline_bodies =
-                dependency_inline_serialization::for_source(&file.ir, symbols.semantic_platform())
-                    .map(Box::new);
+            file.klib_dependency_inline_bodies = Some(&prepare_dependency_bodies);
         }
         before_target(&mut file, diags);
         if !writes_target_klib_ir {

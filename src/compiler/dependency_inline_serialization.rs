@@ -5,41 +5,32 @@ use crate::backend::{
 };
 use crate::fir::ExternalCallableId;
 use crate::fx_hash::{HashMap, HashSet};
-use crate::ir::{Callee, FunId, IrExpr, IrFile};
+use crate::ir::{Callee, ExprId, FunId, IrExpr, IrFile};
 use crate::klib_lowering::{lower_inline_template, TemplateCallees};
-use crate::libraries::{ExternalCallableRealization, KlibDependencyCallable, SemanticPlatform};
+use crate::libraries::{
+    DependencyBodyFacts, ExternalCallableRealization, KlibDependencyCallable, SemanticPlatform,
+};
+use crate::types::Ty;
 
-pub(super) fn for_source(
+pub(super) fn for_roots(
     file: &IrFile,
+    roots: &[ExprId],
     platform: &dyn SemanticPlatform,
 ) -> Option<CheckedDependencyInlineBodies> {
     let facts = platform.klib_dependency_body_facts()?;
     let mut ir = IrFile::default();
     let mut templates = HashMap::default();
     let mut visited = HashSet::default();
-    let mut candidates = called_dependencies(&file.exprs).collect::<Vec<_>>();
+    let mut candidates = Vec::new();
     let mut generated_calls = HashMap::default();
-    for (array, signature) in file
-        .exprs
-        .iter()
-        .filter_map(|expression| match expression {
-            IrExpr::Vararg { array_type, .. } => {
-                crate::libraries::primitive_klib_array_factory_signature(*array_type)
-                    .map(|signature| (*array_type, signature))
-            }
-            _ => None,
-        })
-        .collect::<HashSet<_>>()
-    {
-        let Some(declaration) = facts.bodies().platform_function(&signature, platform) else {
-            continue;
-        };
-        let Some((identity, _)) = platform.external_callable_by_dependency(&declaration) else {
-            continue;
-        };
-        generated_calls.insert(array, identity);
-        candidates.push(identity);
-    }
+    queue_dependencies(
+        file,
+        roots,
+        platform,
+        facts,
+        &mut candidates,
+        &mut generated_calls,
+    );
     while let Some(identity) = candidates.pop() {
         if !visited.insert(identity) {
             continue;
@@ -54,7 +45,6 @@ pub(super) fn for_source(
         else {
             continue;
         };
-        let previous = ir.exprs.len();
         let Some(function) = lower(
             &mut ir,
             &selected,
@@ -74,7 +64,20 @@ pub(super) fn for_source(
                 first_relevant_line_index: source.first_relevant_line_index,
             },
         );
-        candidates.extend(called_dependencies(&ir.exprs[previous..]));
+        if let Some(root) = ir
+            .functions
+            .get(function as usize)
+            .and_then(|function| function.body)
+        {
+            queue_dependencies(
+                &ir,
+                &[root],
+                platform,
+                facts,
+                &mut candidates,
+                &mut generated_calls,
+            );
+        }
     }
     if templates.is_empty() {
         return None;
@@ -88,27 +91,95 @@ pub(super) fn for_source(
     })
 }
 
-fn called_dependencies(expressions: &[IrExpr]) -> impl Iterator<Item = ExternalCallableId> + '_ {
-    expressions
-        .iter()
-        .filter_map(|expression| match expression {
+fn queue_dependencies(
+    ir: &IrFile,
+    roots: &[ExprId],
+    platform: &dyn SemanticPlatform,
+    facts: DependencyBodyFacts<'_>,
+    candidates: &mut Vec<ExternalCallableId>,
+    generated_calls: &mut HashMap<Ty, ExternalCallableId>,
+) {
+    for expression in serialized_expressions(ir, roots) {
+        match ir.expr(expression) {
             IrExpr::Call {
                 callee,
                 dispatch_receiver: None,
                 ..
-            } => match callee.as_ref() {
-                Callee::External {
+            } => {
+                if let Callee::External {
                     target,
                     default_provider: None,
                     extension_receiver_parameter: None,
                     substitutions,
                     defaults,
                     ..
-                } if substitutions.is_empty() && defaults.is_empty() => Some(*target),
-                _ => None,
-            },
-            _ => None,
-        })
+                } = callee.as_ref()
+                {
+                    if substitutions.is_empty() && defaults.is_empty() {
+                        candidates.push(*target);
+                    }
+                }
+            }
+            IrExpr::Vararg { array_type, .. } if !generated_calls.contains_key(array_type) => {
+                let Some(signature) =
+                    crate::libraries::primitive_klib_array_factory_signature(*array_type)
+                else {
+                    continue;
+                };
+                let Some(declaration) = facts.bodies().platform_function(&signature, platform)
+                else {
+                    continue;
+                };
+                let Some((identity, _)) = platform.external_callable_by_dependency(&declaration)
+                else {
+                    continue;
+                };
+                generated_calls.insert(*array_type, identity);
+                candidates.push(identity);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The writer emits a lambda's implementation body, not its separate cloning-only template.
+fn serialized_expressions(ir: &IrFile, roots: &[ExprId]) -> Vec<ExprId> {
+    let mut visited = HashSet::default();
+    let mut pending = roots.to_vec();
+    let mut expressions = Vec::new();
+    while let Some(expression) = pending.pop() {
+        if !visited.insert(expression) {
+            continue;
+        }
+        expressions.push(expression);
+        match ir.expr(expression) {
+            IrExpr::Lambda {
+                impl_fn,
+                captures,
+                sam,
+                ..
+            } => {
+                pending.extend(captures);
+                if sam.is_none() {
+                    pending.extend(
+                        ir.functions
+                            .get(*impl_fn as usize)
+                            .and_then(|function| function.body),
+                    );
+                }
+            }
+            IrExpr::CallableReference(reference) => {
+                crate::ir::for_each_child(&ir.exprs, expression, &mut |child| pending.push(child));
+                pending.extend(
+                    ir.functions
+                        .get(reference.adapter as usize)
+                        .and_then(|function| function.body),
+                );
+            }
+            _ => crate::ir::for_each_child(&ir.exprs, expression, &mut |child| pending.push(child)),
+        }
+    }
+    expressions
 }
 
 fn lower(
@@ -142,4 +213,38 @@ fn lower(
             );
         })
         .ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ir::IrFunction;
+
+    #[test]
+    fn walks_the_serialized_lambda_body_and_skips_cloning_only_and_orphan_nodes() {
+        let mut ir = IrFile::default();
+        let captured = ir.add_expr(IrExpr::UnitInstance);
+        let implementation = ir.add_expr(IrExpr::UnitInstance);
+        let inline_template = ir.add_expr(IrExpr::UnitInstance);
+        ir.add_expr(IrExpr::UnitInstance);
+        ir.functions.push(IrFunction {
+            name: "lambda".to_owned(),
+            params: vec![Ty::Unit],
+            ret: Ty::Unit,
+            body: Some(implementation),
+            is_static: true,
+            dispatch_receiver: None,
+            param_checks: Vec::new(),
+        });
+        let lambda = ir.add_expr(IrExpr::Lambda {
+            impl_fn: 0,
+            arity: 0,
+            captures: vec![captured],
+            sam: None,
+            inline_body: Some(inline_template),
+        });
+
+        let reached = serialized_expressions(&ir, &[lambda]);
+        assert_eq!(reached, [lambda, implementation, captured]);
+    }
 }

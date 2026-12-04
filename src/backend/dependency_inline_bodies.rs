@@ -2,10 +2,15 @@
 
 use crate::fir::ExternalCallableId;
 use crate::fx_hash::HashMap;
-use crate::ir::{FunId, IrFile};
+use crate::ir::{ExprId, FunId, IrFile};
 use crate::types::Ty;
 
 use super::CheckedBackendCallables;
+
+/// A metadata writer supplies the roots it serializes. Compiler orchestration prepares the
+/// selected dependency bodies from its checked platform input.
+pub(crate) type PrepareDependencyInlineBodies<'a> =
+    dyn Fn(&IrFile, &[ExprId]) -> Option<CheckedDependencyInlineBodies> + 'a;
 
 /// The selected copies use a separate arena from the file being serialized. Adding them does
 /// not introduce declarations into the caller's metadata or alter its executable IR.
