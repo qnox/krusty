@@ -37998,7 +37998,6 @@ impl<'a> Checker<'a> {
         });
         let t = self.completed_call_result(e, t, expected);
         expression_finalization::finalize(self, scope, e, t);
-        self.finish_return_value_check(e, t);
         self.active_lexical_policies.truncate(policy_depth);
         self.expectation_frames.pop();
         self.expr_depth -= 1;

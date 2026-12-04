@@ -467,15 +467,14 @@ impl JvmLibraries {
             // included; the representation pass filters it through the actual value-class inventory. The old
             // `value_class_ret` projection necessarily returned `None` for the ambiguous Object/Object
             // shape and lost the one fact capable of resolving that ambiguity.
-            let declared_ret = (!ret_metadata.nullable)
-                .then_some(
-                    meta.declared_ret
-                        .or_else(|| ret_metadata.class.map(Ty::non_null)),
-                )
-                .flatten();
+            let declared_ret = meta
+                .declared_ret
+                .or_else(|| ret_metadata.class.map(Ty::non_null))
+                .filter(|_| !ret_metadata.nullable);
             let mut callable = LibraryCallable {
                 declaration_owner: Some(SemanticCallableOwner::Package(pkg)),
                 annotations: meta.annotations.clone(),
+                return_value_status: meta.return_value_status,
                 inline: inline_kind,
                 suspend,
                 default_call: is_default,
@@ -534,7 +533,7 @@ impl JvmLibraries {
                     deprecated_hidden: false,
                     inherited_by_delegation: false,
                     signature_polymorphic: false,
-                    return_value_status: None,
+                    return_value_status: meta.return_value_status,
                     realizes_kotlin_property: false,
                 },
                 ..FunctionInfo::plain(kind, None, callable)
@@ -574,6 +573,7 @@ impl JvmLibraries {
             callable.suspend = builtin.is_suspend;
             callable.source_receiver = builtin.generic_sig.receiver;
             callable.generic_sig = Some(Box::new(builtin.generic_sig.clone()));
+            callable.return_value_status = Some(builtin.return_value_status);
             callable.reified_type_parameter_ordinals = builtin
                 .reified_type_parameter_ordinals
                 .clone()
@@ -620,7 +620,7 @@ impl JvmLibraries {
                 deprecated_hidden: false,
                 inherited_by_delegation: false,
                 signature_polymorphic: false,
-                return_value_status: None,
+                return_value_status: Some(builtin.return_value_status),
                 realizes_kotlin_property: false,
             };
             function.callable.annotations = builtin.annotations;

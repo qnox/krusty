@@ -42,15 +42,38 @@ fn checking<'a>(arguments: &[&'a str]) -> Vec<&'a str> {
 /// Compile `source` with both compilers under `arguments`; both must exit alike and report the same
 /// diagnostics.
 fn assert_like_kotlinc(source: &str, arguments: &[&str]) {
+    assert_with_dependency_like_kotlinc(source, arguments, None);
+}
+
+fn assert_with_dependency_like_kotlinc(source: &str, arguments: &[&str], dependency: Option<&str>) {
     let arguments = checking(arguments);
     let arguments = arguments.as_slice();
     let work = common::scratch_dir().expect("allocate a scratch directory");
     let path = |name: &str| -> PathBuf { work.join(name) };
     let text = |path: &Path| path.to_string_lossy().into_owned();
+    let dependency = dependency.map(|dependency| {
+        std::fs::write(path("Api.kt"), dependency).expect("write the dependency source");
+        let jar = text(&path("dependency.jar"));
+        let (code, stderr) = common::kotlinc_server::kotlinc_compile_for_release(
+            &release(),
+            &[
+                text(&path("Api.kt")),
+                "-Xreturn-value-checker=check".into(),
+                "-d".into(),
+                jar.clone(),
+            ],
+        )
+        .expect("the reference kotlinc is available");
+        assert_eq!(code, 0, "kotlinc compiles the dependency: {stderr}");
+        jar
+    });
     std::fs::write(path("Source.kt"), source).expect("write the source");
     let command_line = |output: &str| {
         let mut command_line = vec![text(&path("Source.kt")), "-d".into(), text(&path(output))];
         command_line.extend(arguments.iter().map(|argument| argument.to_string()));
+        if let Some(dependency) = &dependency {
+            command_line.extend(["-classpath".to_string(), dependency.clone()]);
+        }
         command_line
     };
     let (kotlinc_code, kotlinc_stderr) =
@@ -76,6 +99,27 @@ fn assert_like_kotlinc(source: &str, arguments: &[&str]) {
         arguments,
     );
     let _ = std::fs::remove_dir_all(work);
+}
+
+#[test]
+fn a_dependency_keeps_the_return_value_policy_of_its_declaring_file() {
+    assert_with_dependency_like_kotlinc(
+        "import example.ignored
+import example.required
+fun useLibrary() {
+    required()
+    ignored()
+}",
+        &[],
+        Some(
+            "@file:MustUseReturnValues
+package example
+fun required(): String = \"value\"
+@IgnorableReturnValue
+fun ignored(): String = \"value\"
+",
+        ),
+    );
 }
 
 const SCOPES: &str = "\

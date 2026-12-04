@@ -2,7 +2,7 @@
 
 use crate::language_version::LanguageVersion;
 use crate::libraries::{CallSig, ReturnInfo};
-use crate::types::{Ty, TypeName, Visibility};
+use crate::types::{ReturnValueStatus, Ty, TypeName, Visibility};
 
 use super::value_class_erasure::{value_class_param_types, value_class_return_type};
 use super::{
@@ -53,6 +53,8 @@ pub struct MetadataCallFacts {
     /// which annotations affect resolution/emission; the classpath layer only records their
     /// qualified identities.
     pub annotations: Vec<TypeName>,
+    /// The selected Kotlin declaration's return-value checking policy.
+    pub return_value_status: Option<ReturnValueStatus>,
     /// The callable's declared contract, decoded from `@Metadata` (`None` when it has none).
     pub contract: Option<std::sync::Arc<crate::contracts::Contract>>,
     /// Leading context parameters (supplied implicitly by the caller, not positionally).
@@ -105,6 +107,7 @@ impl MetadataCallFacts {
             is_operator: false,
             is_infix: false,
             annotations: Vec::new(),
+            return_value_status: None,
             contract: None,
             context_count: 0,
             deprecated_hidden: false,
@@ -165,6 +168,7 @@ pub(super) fn for_callable(
         is_operator: callable.is_operator(),
         is_infix: callable.is_infix(),
         annotations: callable.annotations.clone(),
+        return_value_status: Some(callable.return_value_status),
         contract: callable.contract.clone(),
         context_count: callable.context_count(),
         deprecated_hidden: callable.deprecated_hidden(),
