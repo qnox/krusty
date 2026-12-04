@@ -189,6 +189,15 @@ quirks! {
         kind: PlatformBehavior,
         platforms: [WasmJs, WasmWasi],
     }
+    /// Optimization inside a body folds floating-point operations with a NaN input or result.
+    /// From 2.5 it leaves those operations for run time. Compile-time constant declarations
+    /// still use the frontend's constant evaluation.
+    FloatingPointNaNOperationsAreFolded {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [],
+    }
     /// The JVM optimizer's constant-condition elimination leaves a `goto` that carries a known
     /// `int` to an `if<cond>` jumping there, instead of sending it straight to the branch that
     /// constant takes: a materialized Boolean is tested again (`iconst_1; goto L; …; L: ifne`).

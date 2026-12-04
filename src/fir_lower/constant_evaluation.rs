@@ -36,6 +36,16 @@ pub(super) struct EvaluatedConstant {
     pub(super) ty: Ty,
 }
 
+impl EvaluatedConstant {
+    fn is_nan(&self) -> bool {
+        match self.value {
+            FirConstant::Float(value) => value.is_nan(),
+            FirConstant::Double(value) => value.is_nan(),
+            _ => false,
+        }
+    }
+}
+
 /// One argument of a folded string concatenation.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum TemplateRun {
@@ -60,6 +70,7 @@ pub(super) struct ConstantEvaluation {
     temporaries: HashSet<FirExprId>,
     depth: u32,
     text: ConstantText,
+    fold_nan_operations: bool,
 }
 
 /// Which constants folding renders as text. A constant it does not render stays a value that the
@@ -91,12 +102,13 @@ impl ConstantText {
 const STACK_CHECK_INTERVAL: u32 = 64;
 
 impl ConstantEvaluation {
-    pub(super) fn new(text: ConstantText) -> Self {
+    pub(super) fn new(text: ConstantText, fold_nan_operations: bool) -> Self {
         Self {
             values: HashMap::default(),
             temporaries: HashSet::default(),
             depth: 0,
             text,
+            fold_nan_operations,
         }
     }
 
@@ -153,8 +165,8 @@ impl ConstantEvaluation {
         let FirConversionKind::NumericConversion { to } = conversion.kind else {
             return None;
         };
-        let constant = self.evaluate(body, expression)?;
-        let converted = convert(constant, conversion)?;
+        let constant = self.evaluate_operand(body, expression)?;
+        let converted = self.folded_operation(convert(constant, conversion))?;
         (converted.ty == to.get().canonical_semantic()).then_some(converted)
     }
 
@@ -265,6 +277,28 @@ impl ConstantEvaluation {
         value
     }
 
+    fn folded_operation(&self, value: Option<EvaluatedConstant>) -> Option<EvaluatedConstant> {
+        value.filter(|value| self.fold_nan_operations || !value.is_nan())
+    }
+
+    fn numeric_operands_are_foldable(
+        &self,
+        receiver: &EvaluatedConstant,
+        arguments: &[EvaluatedConstant],
+    ) -> bool {
+        self.fold_nan_operations
+            || (!receiver.is_nan() && !arguments.iter().any(EvaluatedConstant::is_nan))
+    }
+
+    fn evaluate_operand(
+        &mut self,
+        body: &FirBody,
+        expression: FirExprId,
+    ) -> Option<EvaluatedConstant> {
+        let value = self.evaluate(body, expression);
+        self.folded_operation(value)
+    }
+
     fn compute(&mut self, body: &FirBody, expression: FirExprId) -> Option<EvaluatedConstant> {
         let node = body.expr(expression)?;
         let ty = node.ty.get().canonical_semantic();
@@ -278,12 +312,12 @@ impl ConstantEvaluation {
                 },
             }),
             FirExprKind::ImplicitConversion { value, conversion } => {
-                let value = self.evaluate(body, *value)?;
-                convert(value, *conversion)
+                let value = self.evaluate_operand(body, *value)?;
+                self.folded_operation(convert(value, *conversion))
             }
             FirExprKind::Unary { operation, operand } => {
-                let operand = self.evaluate(body, *operand)?;
-                unary(*operation, operand, ty)
+                let operand = self.evaluate_operand(body, *operand)?;
+                self.folded_operation(unary(*operation, operand, ty))
             }
             FirExprKind::Equality {
                 operation,
@@ -297,9 +331,9 @@ impl ConstantEvaluation {
                 rhs,
                 ..
             } => {
-                let lhs = self.evaluate(body, *lhs)?;
-                let rhs = self.evaluate(body, *rhs)?;
-                binary(*operation, lhs, rhs, ty, self.text)
+                let lhs = self.evaluate_operand(body, *lhs)?;
+                let rhs = self.evaluate_operand(body, *rhs)?;
+                self.folded_operation(binary(*operation, lhs, rhs, ty, self.text))
             }
             FirExprKind::StringTemplate(parts) => {
                 let mut text = KtStringBuf::new();
@@ -351,7 +385,12 @@ impl ConstantEvaluation {
         match &call.target {
             FirCallTarget::Intrinsic { operation, .. } => {
                 let (receiver, arguments) = self.call_operands(body, call)?;
-                intrinsic(operation, receiver, &arguments, self.text)
+                if matches!(operation, FirIntrinsic::PrimitiveCompare { .. })
+                    && !self.numeric_operands_are_foldable(&receiver, &arguments)
+                {
+                    return None;
+                }
+                self.folded_operation(intrinsic(operation, receiver, &arguments, self.text))
             }
             // A declaration marked `@IntrinsicConstEvaluation` that is not a compiler
             // intrinsic is an override of one of `Any`'s or `Comparable`'s operations on a
@@ -367,13 +406,23 @@ impl ConstantEvaluation {
             } => {
                 let (receiver, arguments) = self.call_operands(body, call)?;
                 match semantic_role {
-                    Some(role) => declared_operation(
-                        *role,
-                        receiver,
-                        &arguments,
-                        result.get().canonical_semantic().non_null(),
-                        self.text,
-                    ),
+                    Some(role) => {
+                        if matches!(
+                            role,
+                            SemanticCallRole::IntrinsicConstNumeric(_)
+                                | SemanticCallRole::KotlinAnyEquals
+                        ) && !self.numeric_operands_are_foldable(&receiver, &arguments)
+                        {
+                            return None;
+                        }
+                        self.folded_operation(declared_operation(
+                            *role,
+                            receiver,
+                            &arguments,
+                            result.get().canonical_semantic().non_null(),
+                            self.text,
+                        ))
+                    }
                     None if overridden_declarations.iter().any(is_comparable_compare_to) => {
                         unsigned_compare(&receiver, &arguments)
                     }
