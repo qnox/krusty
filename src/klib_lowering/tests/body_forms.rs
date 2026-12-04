@@ -1238,6 +1238,8 @@ fn an_implicit_cast_to_the_value_nullable_type_is_the_widening_coercion() {
 
 #[test]
 fn an_implicit_cast_of_a_nullable_value_to_a_non_null_supertype() {
+    use crate::ir::{IrExpr, IrTypeOp};
+
     let demo = demo(&[("f", &[T::NullableString], T::Any)], |_, body| {
         let value = body.param(0);
         let cast = body.type_operator(KlibIrTypeOperator::ImplicitCast, value, T::Any);
