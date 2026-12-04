@@ -109,7 +109,7 @@ impl Translation<'_, '_> {
             ty,
             name: ir.fn_source_names.get(&function)?.clone(),
             overridden_class: "kotlin/reflect/KFunction",
-            reflection_target: Some(CallTarget::Public(signature.clone())),
+            reflection_target: Some(signature.clone()),
             origin: None,
         })
     }

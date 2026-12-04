@@ -362,7 +362,11 @@ impl KlibBackend {
                 .signatures
                 .get(function)
                 .is_some_and(|generic| !generic.type_params.is_empty());
-            if let (Some((signature, _)), Some(declared), false) = (
+            if let (
+                Some((super::body_tree::CallTarget::Public(signature), _)),
+                Some(declared),
+                false,
+            ) = (
                 package_exports.declarations.get(*function),
                 ir.functions.get(*function as usize),
                 generic,
@@ -653,9 +657,6 @@ fn package_exports(
     let mut exports = DependencyExportSignatures::default();
     let mut declarations = super::inline_ir::DeclarationSignatures::default();
     for (source, declaration) in ir.package_functions.iter().zip(&decoded.functions) {
-        if source.visibility == crate::types::Visibility::Private {
-            continue;
-        }
         let signature = match package_function_signature(container, declaration) {
             Ok(signature) => signature,
             Err(error) => {
@@ -666,6 +667,10 @@ fn package_exports(
                 return None;
             }
         };
+        if source.visibility == crate::types::Visibility::Private {
+            declarations.record_file_private(source.function, signature);
+            continue;
+        }
         declarations.record(source.function, signature.clone(), None);
         if declaration.is_inline {
             match super::prepared_inline::prepared_signature(
