@@ -119,6 +119,10 @@ pub struct FileLanguagePolicy {
     /// Exact per-compilation warning text for that transition. Releases before the diagnostic split
     /// leave this absent and report the construct as an ordinary error.
     pub inapplicable_operator_modifier_warning: Option<String>,
+    /// `+ForbidNonTopLevelEagerInitialization`: invalid uses of `@EagerInitialization` are errors.
+    pub forbid_non_top_level_eager_initialization: bool,
+    /// The migration warning for invalid uses, when it exists in the selected release.
+    pub inapplicable_eager_initialization_warning: Option<String>,
     /// `+NormalizeNaNValuesInConstContext`: every NaN a compile-time constant evaluates to is the
     /// canonical NaN of its type, whatever sign and payload the arithmetic produced.
     pub normalize_nan_in_const_context: bool,

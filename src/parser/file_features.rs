@@ -88,6 +88,12 @@ pub(super) fn apply_file_features(file: &mut File, features: &LangFeatures) {
         "ForbidOperatorEqualsInEnumEntriesAndAnonymousObjects",
         "'operator' modifier is not applicable to function: must override 'equals()' in Any.",
     );
+    file.language.forbid_non_top_level_eager_initialization =
+        features.has("ForbidNonTopLevelEagerInitialization");
+    file.language.inapplicable_eager_initialization_warning = features.deprecation_warning_message(
+        "ForbidNonTopLevelEagerInitialization",
+        crate::diagnostic_wording::INAPPLICABLE_EAGER_INITIALIZATION,
+    );
     file.language.custom_equals_in_value_classes = features.has("CustomEqualsInValueClasses");
     file.language.normalize_nan_in_const_context = features.has("NormalizeNaNValuesInConstContext");
     file.language.no_when_branch_matched_with_subject =
