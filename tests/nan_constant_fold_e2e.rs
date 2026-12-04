@@ -36,3 +36,41 @@ fn a_nan_result_is_folded_like_the_selected_kotlinc_release() {
     );
     assert_eq!(method_instructions(&built.krusty, member), reference);
 }
+
+#[test]
+fn a_nan_operand_is_folded_like_the_selected_kotlinc_release() {
+    let source = r#"const val folded = Double.NaN.toInt()
+fun compare(): Int = 0.toByte().compareTo(Float.NaN)
+fun convert(): Int = Double.NaN.toInt()
+fun equal(): Boolean = Double.NaN == Double.NaN
+fun boxed(): Boolean = Double.NaN.equals(Double.NaN)
+fun less(): Boolean = Double.NaN < 0.0
+fun text(): String = "n=" + Double.NaN
+"#;
+    let built = compare_with_kotlinc_plugin(
+        "NanOperandFold",
+        source,
+        "NanOperandFoldKt",
+        &[common::stdlib_jar()],
+        "17",
+        &[],
+    )
+    .expect("reference kotlinc and javap are required");
+    for (result, member) in [
+        ("int", "compare"),
+        ("int", "convert"),
+        ("boolean", "equal"),
+        ("boolean", "boxed"),
+        ("boolean", "less"),
+        ("java.lang.String", "text"),
+    ] {
+        let signature = format!("public static final {result} {member}();");
+        let reference = method_instructions(&built.reference, &signature);
+        assert!(!reference.is_empty(), "kotlinc emits {member}");
+        assert_eq!(
+            method_instructions(&built.krusty, &signature),
+            reference,
+            "{member}"
+        );
+    }
+}
