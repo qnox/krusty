@@ -479,7 +479,8 @@ annotation class I(val i: Int)
 /// language feature flag.
 #[test]
 fn string_text_functions_are_constants_with_intrinsic_const_evaluation() {
-    let src = "import kotlin.text.trim as strip
+    let src = "import kotlin.text.trim
+import kotlin.text.trim as strip
 annotation class A(val s: String)
 annotation class Many(vararg val s: String)
 const val base = \" Ab \"

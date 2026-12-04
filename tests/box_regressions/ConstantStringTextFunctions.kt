@@ -2,6 +2,7 @@
 // kotlinc evaluates `uppercase`, `lowercase`, `trim`, `trimStart`, `trimEnd`, `trimIndent` and
 // `trimMargin` over constant strings, so each is a constant in a `const val` initializer and in
 // an annotation argument, and they compose with each other, with templates and with `+`.
+import kotlin.text.trim
 import kotlin.text.trim as strip
 
 annotation class Tag(val value: String)
