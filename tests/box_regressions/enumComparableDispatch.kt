@@ -13,5 +13,11 @@ fun box(): String {
     if (sign(order(Letter.A, Letter.C)) != -1) return "fail comparable less"
     if (sign(order(Letter.C, Letter.B)) != 1) return "fail comparable greater"
     if (order(Letter.B, Letter.B) != 0) return "fail comparable equal"
+    if (sign(order(CharCategory.UPPERCASE_LETTER, CharCategory.LOWERCASE_LETTER)) != -1) {
+        return "fail dependency comparable less"
+    }
+    if (order(CharCategory.UPPERCASE_LETTER, CharCategory.UPPERCASE_LETTER) != 0) {
+        return "fail dependency comparable equal"
+    }
     return "OK"
 }
