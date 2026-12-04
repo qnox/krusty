@@ -468,20 +468,12 @@ impl ClassWriter {
             return None;
         }
         let entry = expand_slots(&entry);
-        let mandatory_only = if self
-            .optimizer_quirks
-            .has(crate::kotlin_version::Quirk::JvmMandatoryOptimizationUsesInlineCopyName)
-        {
-            source.name.ends_with(crate::jvm::names::FOR_INLINE_SUFFIX)
-        } else {
-            stage == BodyStage::KeptForInlining
-        };
         let context = PassContext {
             value_classes: &*self.value_classes,
             quirks: self.optimizer_quirks,
             parameter_slots: u16::try_from(entry.len()).ok()?,
             post_coroutine: stage == BodyStage::Transformed,
-            mandatory_only,
+            kept_for_inlining: stage == BodyStage::KeptForInlining,
         };
         let removed_locals = match pipeline::optimize(&mut node, &context) {
             Outcome::Changed { removed_locals } => removed_locals,
