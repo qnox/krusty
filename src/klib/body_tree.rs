@@ -98,6 +98,17 @@ impl FunctionBody {
         })
     }
 
+    /// Whether this body still names a function through the enclosing file's symbol.
+    pub(super) fn has_file_private_reference(&self) -> bool {
+        self.exprs.iter().any(|expr| match &expr.kind {
+            BodyKind::Call { target, .. } => matches!(target, CallTarget::FilePrivate(_)),
+            BodyKind::Lambda(lambda) => {
+                matches!(lambda.reflection_target, Some(CallTarget::FilePrivate(_)))
+            }
+            _ => false,
+        })
+    }
+
     fn ty(&self, id: BodyExprId) -> Ty {
         self.expr(id).ty
     }
@@ -140,6 +151,8 @@ pub(super) fn module_signature(
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum CallTarget {
     Public(KlibPublicIdSignature),
+    /// A declaration in the enclosing IR file, signed beneath that file's identity.
+    FilePrivate(KlibPublicIdSignature),
     Accessor(KlibAccessorIdSignature),
     /// A function another file of this module may declare, by its checked identity, and the
     /// class a member call's receiver has. It is written as the signature the declaring file
@@ -1240,10 +1253,7 @@ impl Translation<'_, '_> {
                 if receiver.is_some() != dispatch_receiver.is_some() {
                     return None;
                 }
-                (
-                    CallTarget::Public(signature.clone()),
-                    ir.functions.get(*function as usize)?.ret,
-                )
+                (signature.clone(), ir.functions.get(*function as usize)?.ret)
             }
             Callee::External {
                 target,
@@ -1426,7 +1436,7 @@ impl Translation<'_, '_> {
         let owner = match &target {
             CallTarget::Public(signature) => signature,
             CallTarget::Accessor(signature) => signature.property(),
-            CallTarget::Module { .. } => return None,
+            CallTarget::FilePrivate(_) | CallTarget::Module { .. } => return None,
         };
         let declared_here = owner.package() == class.package()
             && owner.declaration().segments().split_last()?.1 == class.declaration().segments();
@@ -1436,7 +1446,7 @@ impl Translation<'_, '_> {
         Some(match target {
             CallTarget::Public(signature) => CallTarget::Public(signature.as_member_of(class)?),
             CallTarget::Accessor(signature) => CallTarget::Accessor(signature.as_member_of(class)?),
-            CallTarget::Module { .. } => return None,
+            CallTarget::FilePrivate(_) | CallTarget::Module { .. } => return None,
         })
     }
 

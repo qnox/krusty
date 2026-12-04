@@ -35,6 +35,8 @@ const SOURCE_FORMS: &str = include_str!("box_regressions/multimodule/librarySour
 const CONCATENATION_FORMS: &str =
     include_str!("box_regressions/multimodule/libraryConcatenationForms.kt");
 const MULTIPLE_FILES: &str = include_str!("box_regressions/multimodule/libraryMultipleFiles.kt");
+const FILE_PRIVATE_FUNCTIONS: &str =
+    include_str!("box_regressions/multimodule/libraryFilePrivateFunctions.kt");
 const DEFAULT_ARGUMENTS: &str =
     include_str!("box_regressions/multimodule/libraryDefaultArguments.kt");
 
@@ -366,6 +368,11 @@ fn kotlinc_reads_a_krusty_written_library_of_several_files_as_it_writes_it() {
 #[test]
 fn kotlinc_native_runs_a_program_against_a_krusty_written_library_of_several_files() {
     kotlinc_native_runs(MULTIPLE_FILES, "multiple-files");
+}
+
+#[test]
+fn kotlinc_native_keeps_krusty_written_functions_private_to_their_file() {
+    kotlinc_native_runs(FILE_PRIVATE_FUNCTIONS, "file-private-functions");
 }
 
 #[test]

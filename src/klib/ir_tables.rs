@@ -183,6 +183,11 @@ impl IrTables {
     pub(super) fn target_signature(&mut self, target: &super::body_tree::CallTarget) -> u32 {
         match target {
             super::body_tree::CallTarget::Public(signature) => self.public_signature(signature),
+            super::body_tree::CallTarget::FilePrivate(signature) => {
+                let file = self.file_signature();
+                let declaration = self.public_signature(signature);
+                self.composite_signature(file, declaration)
+            }
             super::body_tree::CallTarget::Accessor(signature) => self.accessor_signature(signature),
             super::body_tree::CallTarget::Module { function, receiver } => {
                 let module = std::rc::Rc::clone(&self.module);

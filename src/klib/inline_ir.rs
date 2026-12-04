@@ -27,7 +27,7 @@ const PREPARED_PREFIX: &str = "default/ir_inlinable_functions/";
 /// `@InlineOnly` template that deliberately has no standalone target realization.
 #[derive(Default)]
 pub(super) struct DeclarationSignatures {
-    functions: HashMap<FunId, (KlibPublicIdSignature, Option<Ty>)>,
+    functions: HashMap<FunId, (CallTarget, Option<Ty>)>,
     /// The identity of each inline function's prepared copy, signed from the copy's own shape.
     prepared: HashMap<FunId, KlibPublicIdSignature>,
     /// The default accessors of the private member properties this file declares. No other
@@ -45,16 +45,26 @@ impl DeclarationSignatures {
         signature: KlibPublicIdSignature,
         member_receiver: Option<Ty>,
     ) {
-        let previous = self
-            .functions
-            .insert(function, (signature, member_receiver));
+        self.record_target(function, CallTarget::Public(signature), member_receiver);
+    }
+
+    pub(super) fn record_file_private(
+        &mut self,
+        function: FunId,
+        signature: KlibPublicIdSignature,
+    ) {
+        self.record_target(function, CallTarget::FilePrivate(signature), None);
+    }
+
+    fn record_target(&mut self, function: FunId, target: CallTarget, member_receiver: Option<Ty>) {
+        let previous = self.functions.insert(function, (target, member_receiver));
         assert!(
             previous.is_none(),
             "one function has one KLIB declaration identity"
         );
     }
 
-    pub(super) fn get(&self, function: FunId) -> Option<&(KlibPublicIdSignature, Option<Ty>)> {
+    pub(super) fn get(&self, function: FunId) -> Option<&(CallTarget, Option<Ty>)> {
         self.functions.get(&function)
     }
 
@@ -233,18 +243,18 @@ pub(super) fn collect(
         functions.push(prepared);
     }
     for package_function in &ir.package_functions {
-        if package_function.inline {
+        let function = package_function.function;
+        if package_function.inline
+            && !matches!(
+                declarations.get(function),
+                Some((CallTarget::FilePrivate(_), _))
+            )
+        {
             continue;
         }
-        if let Some(prepared) = prepared_function(
-            ir,
-            file_name,
-            declarations,
-            facts,
-            package_function.function,
-            false,
-            &[],
-        ) {
+        if let Some(prepared) =
+            prepared_function(ir, file_name, declarations, facts, function, false, &[])
+        {
             functions.push(prepared);
         }
     }
@@ -306,7 +316,7 @@ pub(super) fn prepared_function(
         .cloned()
         .collect::<Vec<_>>();
     // An inline function also owns a prepared copy, signed from the copy's own shape.
-    let prepared = if inline {
+    let mut prepared = if inline {
         let erasures = super::prepared_inline::erasures(&generic.type_params)?;
         Some(Box::new(PreparedCopy {
             signature: declarations.prepared(function)?.clone(),
@@ -384,6 +394,19 @@ pub(super) fn prepared_function(
             })
         })
         .collect::<Option<Vec<_>>>()?;
+    // The prepared component moves the body out of its original file. A file-scoped reference
+    // needs an accessor before a copy can move there; the ordinary declaration remains valid.
+    if prepared.is_some()
+        && (body
+            .as_ref()
+            .is_some_and(FunctionBody::has_file_private_reference)
+            || parameters.iter().any(|parameter| {
+                matches!(&parameter.default, Some(ParameterDefault::Expression(body, _))
+                    if body.has_file_private_reference())
+            }))
+    {
+        prepared = None;
+    }
     if ir
         .declared_param_defaults(function)
         .is_some_and(|defaults| defaults.len() != parameters.len())
@@ -435,7 +458,7 @@ pub(super) fn prepared_function(
     let flags = crate::metadata::declaration_flags::function_flags(ir, function, declaration)
         | u64::from(inline_only);
     Some(PreparedFunction {
-        signature: CallTarget::Public(signature.clone()),
+        signature: signature.clone(),
         name: ir.fn_source_names.get(&function)?.clone(),
         origin: "DEFINED",
         file_name: file_name.to_owned(),
@@ -493,7 +516,7 @@ fn overridden_members(
         let signature = match edge.overridden {
             crate::fir::ResolvedFunctionOverrideTarget::Module(callable) => {
                 let overridden = *ir.checked_callable_functions.get(&callable)?;
-                let (signature, Some(_)) = declarations.get(overridden)? else {
+                let (CallTarget::Public(signature), Some(_)) = declarations.get(overridden)? else {
                     return None;
                 };
                 signature.clone()

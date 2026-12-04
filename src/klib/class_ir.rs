@@ -581,7 +581,7 @@ fn nullary_constructor(class: &KlibPublicIdSignature) -> KlibPublicIdSignature {
 fn public(target: CallTarget) -> Option<KlibPublicIdSignature> {
     match target {
         CallTarget::Public(signature) => Some(signature),
-        CallTarget::Accessor(_) | CallTarget::Module { .. } => None,
+        CallTarget::Accessor(_) | CallTarget::FilePrivate(_) | CallTarget::Module { .. } => None,
     }
 }
 
@@ -746,7 +746,9 @@ fn overridden_accessors(
             };
             match target {
                 CallTarget::Accessor(signature) => Some(signature),
-                CallTarget::Public(_) | CallTarget::Module { .. } => None,
+                CallTarget::Public(_) | CallTarget::FilePrivate(_) | CallTarget::Module { .. } => {
+                    None
+                }
             }
         };
         let names = super::inline_ir::inherited_names(ir, facts, class, edge.overridden_owner)?;
