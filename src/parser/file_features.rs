@@ -15,6 +15,17 @@ pub(super) fn apply_file_features(file: &mut File, features: &LangFeatures) {
     file.language.explicit_context_arguments = features.has("ExplicitContextArguments");
     file.language.callable_references_to_contextual =
         features.has("CallableReferencesToContextual");
+    file.language.contextual_reference_requires_opt_in = features
+        .table()
+        .get("CallableReferencesToContextual")
+        .and_then(|feature| feature.flag.as_deref())
+        .map(|flag| {
+            format!(
+                "The feature 'callable reference to declarations with context parameters' is \
+                 experimental and should be enabled explicitly. This can be done by supplying the \
+                 compiler argument '{flag}', but note that no stability guarantees are provided.."
+            )
+        });
     file.language.references_to_synthetic_java_properties =
         features.has("ReferencesToSyntheticJavaProperties");
     file.language.proper_field_access_behind_kotlin_property =
