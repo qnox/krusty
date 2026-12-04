@@ -75,6 +75,77 @@ fn an_interface_companion_anonymous_object_reads_the_instance() {
 }
 
 #[test]
+fn interface_companion_initializers_follow_backing_storage() {
+    let portable = include_str!("box_regressions/interfaceCompanionInitializerOwnership.kt");
+    expect_box_same_as_kotlinc(portable, "InterfaceCompanionInitializerOwnership");
+    for class in [
+        "Computed",
+        "Computed$Companion",
+        "Stored",
+        "Stored$Companion",
+        "Constants",
+        "Constants$Companion",
+    ] {
+        assert_same_static_initializer("InterfaceCompanionInitializerOwnership", portable, class);
+    }
+}
+
+#[test]
+fn a_fieldless_interface_companion_initializer_publishes_before_running_local_objects() {
+    let portable = include_str!("box_regressions/interfaceCompanionInitializerOwnership.kt");
+    let pair = compare_with_kotlinc_plugin(
+        "InterfaceCompanionInitializerOwnership",
+        portable,
+        "Fieldless$Companion$1",
+        &[common::stdlib_jar()],
+        "17",
+        &[],
+    )
+    .expect("initializer's anonymous object");
+    assert_eq!(
+        method_instructions(&pair.krusty, "toString();"),
+        method_instructions(&pair.reference, "toString();")
+    );
+    for disassembly in [&pair.krusty, &pair.reference] {
+        let (_, owner) = disassembly
+            .lines()
+            .find(|line| line.starts_with("EnclosingMethod:"))
+            .and_then(|line| line.rsplit_once("//"))
+            .expect("anonymous object enclosing class");
+        assert_eq!(owner.trim(), "Fieldless");
+    }
+}
+
+#[test]
+fn hoisted_interface_companion_stores_remain_interleaved_with_init_blocks() {
+    // PLATFORM-SPECIFIC: @JvmField controls the JVM field owner.
+    let source = r#"
+fun note(value: String): Int = value.length
+
+interface Hoisted {
+    companion object {
+        @JvmField val first = note("first")
+        init { note("middle") }
+        @JvmField val second = note("second")
+    }
+}
+"#;
+    for class in ["Hoisted", "Hoisted$Companion"] {
+        assert_same_static_initializer("InterfaceCompanionJvmFieldInit", source, class);
+    }
+}
+
+fn assert_same_static_initializer(stem: &str, source: &str, class: &str) {
+    let pair = compare_with_kotlinc_plugin(stem, source, class, &[common::stdlib_jar()], "17", &[])
+        .unwrap_or_else(|| panic!("{class} did not compile"));
+    assert_eq!(
+        method_instructions(&pair.krusty, "static {};"),
+        method_instructions(&pair.reference, "static {};"),
+        "{class}.<clinit>"
+    );
+}
+
+#[test]
 fn the_anonymous_object_loads_the_companion_instance_field() {
     let cp = [common::stdlib_jar()];
     for class in [
