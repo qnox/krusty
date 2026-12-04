@@ -1,69 +1,54 @@
-// TARGET_BACKEND: JVM_IR
-// PLATFORM-SPECIFIC: the program relies on JVM classfile replacement. The JVM loader overlays
-// `m1`'s `S` and `K` with `m12`'s while `m2` stays compiled against the older hierarchy, so a
-// sealed interface gains a subclass after `m2` was compiled. Native links `m12`, `m2` and the
-// transitive `m1` as distinct libraries, which declares `pkg/S` twice, and its module model has
-// no replacement operation; a wasm link has none either.
-// An exhaustive subject `when` without an `else`, compiled against a sealed interface that gains a
-// subclass before the program runs, throws `NoWhenBranchMatchedException`. From the 2.5
-// API (`NoWhenBranchMatchedExceptionWithMessage`, since API 2.5) the failure passes the subject to
-// `kotlin.internal.throwNoWhenBranchMatchedException`, whose message names it; before, the
-// exception has no message. The stdlib the program runs against is that API.
-// MODULE: m1
-// FILE: m1.kt
-package pkg
+// JVM_TARGET: 1.8
+// The library compiles its exhaustive whens before the consumer introduces a local implementation
+// of the sealed interface. The local class is permitted by a diagnostic suppression, and the JVM
+// target keeps the interface open at runtime so all lanes can exercise the fallback.
+// MODULE: library
+// FILE: library.kt
+package fixture
 
-sealed interface S
-class K : S
+sealed interface Input
+class Original : Input
 
-// MODULE: m12
-// FILE: m1.kt
-package pkg
-
-sealed interface S
-class K : S
-class K2 : S {
-    override fun toString(): String = "K2"
+fun sealedValue(input: Input): String = when (input) {
+    is Original -> "original"
 }
 
-// MODULE: m2(m1)
-// FILE: m2.kt
-package pkg
-
-fun sealedValue(s: S): String = when (s) {
-    is K -> "K"
-}
-
-fun boundStatement(s: S, out: Array<String>) {
-    when (val subject = s) {
-        is K -> out[0] = subject.toString()
+fun boundStatement(input: Input, out: Array<String>) {
+    when (val subject = input) {
+        is Original -> out[0] = subject.toString()
     }
 }
 
-fun booleanValue(b: Boolean?): Int = when (b) {
+fun booleanValue(input: Boolean?): Int = when (input) {
     true -> 1
     false -> 2
     null -> 3
 }
 
-// MODULE: m3(m12, m2)
+// MODULE: consumer(library)
 // FILE: box.kt
-package pkg
+package fixture
 
-fun failure(subject: String, run: () -> Unit): String? {
+fun failure(run: () -> Unit): String? {
     try {
         run()
-    } catch (e: Exception) {
-        val expected = if (KotlinVersion.CURRENT.isAtLeast(2, 5)) "No branch matched for subject: $subject" else null
-        return if (e.message == expected) null else "$subject: message ${e.message}, expected $expected"
+    } catch (failure: NoWhenBranchMatchedException) {
+        val expected = if (KotlinVersion.CURRENT.isAtLeast(2, 5))
+            "No branch matched for subject: later subject"
+        else null
+        return if (failure.message == expected) null else "message: ${failure.message}, expected $expected"
     }
-    return "$subject: no exception"
+    return "expected a failed match"
 }
 
+@Suppress("SEALED_SUPERTYPE_IN_LOCAL_CLASS")
 fun box(): String {
-    if (sealedValue(K()) != "K") return "sealed K"
+    if (sealedValue(Original()) != "original") return "known subject did not match"
     if (booleanValue(null) != 3) return "boolean null"
-    failure("K2") { sealedValue(K2()) }?.let { return it }
-    failure("K2") { boundStatement(K2(), arrayOf("")) }?.let { return it }
+    val later = object : Input {
+        override fun toString(): String = "later subject"
+    }
+    failure { sealedValue(later) }?.let { return it }
+    failure { boundStatement(later, arrayOf("")) }?.let { return it }
     return "OK"
 }
