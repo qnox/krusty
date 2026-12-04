@@ -469,6 +469,12 @@ impl CallableRegistry {
                         // during both dependency prewalking and body emission.
                         continue;
                     }
+                    if super::lower::function_values::is_function_value_invocation(
+                        ir, callables, expression,
+                    ) {
+                        // A function value's invocation is the protocol call emission makes.
+                        continue;
+                    }
                     if super::lower::any_members::call_member(ir, callables, expression).is_some() {
                         // `kotlin.Any`'s members, and the declarations overriding them, are
                         // realized through the receiver's own representation.

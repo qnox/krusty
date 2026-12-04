@@ -734,7 +734,15 @@ impl<'a> FileLowering<'a> {
                 .function_carriers(PlanKey::Callable(callable))
                 .map(|(parameters, result)| (parameters.to_vec(), result))
                 .ok_or("a functional interface method with no module-wide carriers")?,
-            None => (target.declared_parameters.clone(), target.declared_result),
+            None => {
+                // The interface is itself a suspend function type: its one `invoke` takes the
+                // caller's continuation after the declared parameters, as a suspend lambda's does.
+                let mut parameters = target.declared_parameters.clone();
+                if target.suspend {
+                    parameters.push(any());
+                }
+                (parameters, target.declared_result)
+            }
         };
         let mut signature = vec![any()];
         signature.extend(parameters.iter().copied());
@@ -843,6 +851,30 @@ impl<'a> FileLowering<'a> {
             for descriptor in self.dependency_interface_memberships(interface, &local_interfaces)? {
                 if !interfaces.contains(&descriptor) {
                     interfaces.push(descriptor);
+                }
+            }
+        }
+        // `KType.interfaces` is flat, so an object that is itself a function value names the
+        // markers an `is` against its function type asks about, as a plain lambda does: the
+        // physical `FunctionN`, bare `Function`, and a suspend function's source arity.
+        if object.function_invoke {
+            let physical = parameters.len();
+            if physical <= 22 {
+                for marker in [
+                    format!("kt_type_function{physical}"),
+                    "kt_type_function".into(),
+                ] {
+                    let marker = self.import_data(&marker)?;
+                    if !interfaces.contains(&marker) {
+                        interfaces.push(marker);
+                    }
+                }
+                if target.suspend && physical > 0 {
+                    let marker =
+                        self.import_data(&format!("kt_type_suspend_function{}", physical - 1))?;
+                    if !interfaces.contains(&marker) {
+                        interfaces.push(marker);
+                    }
                 }
             }
         }

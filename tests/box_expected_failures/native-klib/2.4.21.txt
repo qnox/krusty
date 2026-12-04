@@ -246,8 +246,6 @@ fir/kt68806.kt
 fir/multipleDefaultsFalsePositiveDelegation.kt
 fir/sourceBinarySource.kt
 fullValueClasses/construction.kt
-funInterface/kt77685-sam.kt
-funInterface/kt77685.kt
 funInterface/multimodule.kt
 functions/bigArity/instanceOfCallableReference.kt
 functions/bigArity/subclass.kt
@@ -401,7 +399,6 @@ reified/callableReferenceInlinedFun.kt
 reified/callableReferenceInlinedFunFromOtherModule.kt
 reified/reifiedIntersectionTypeArgumentCrossModule.kt
 sam/constructors/sameWrapperClass2.kt
-sam/funInterfaceExtendsSuspendFunction.kt
 sam/funInterfaceExtendsSuspendFunction2.kt
 sam/kt59858.kt
 sam/kt64116.kt
