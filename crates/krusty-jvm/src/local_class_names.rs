@@ -258,9 +258,9 @@ pub(crate) fn realize_copied_lambda_class_names(
     ir.lambda_class_names.extend(lambdas);
 }
 
-/// A callable reference generated in a lifted lambda has the lambda's lifted declaration name
-/// in its qualified sort key. Its classfile name still uses the source lambda's nominal class.
-pub(crate) fn realize_lifted_reference_paths(ir: &mut IrFile) {
+/// Classes declared in a lifted lambda sort under its lifted declaration name. Their classfile
+/// names still use the source lambda's nominal name.
+pub(crate) fn realize_lifted_declaration_paths(ir: &mut IrFile) {
     let mut lifted = HashMap::<TypeName, Option<&str>>::default();
     for (&function, &class) in &ir.lambda_class_names {
         let name = ir.lifted_names.get(&function).map(String::as_str);
@@ -273,20 +273,24 @@ pub(crate) fn realize_lifted_reference_paths(ir: &mut IrFile) {
             })
             .or_insert(name);
     }
-    for (&expression, provenance) in &ir.callable_reference_provenance {
-        let lambda_count = provenance
-            .parents
+    let mut local_classes = ir
+        .local_class_name_provenance
+        .iter()
+        .map(|(&class, provenance)| (ir.classes[class as usize].fq_name, provenance))
+        .collect::<Vec<_>>();
+    // A local owner's path is a strict prefix of its member's path. Update the owners before
+    // using their paths for nested declarations and callable references.
+    local_classes.sort_by_key(|(class, _)| ir.declaration_paths.get(class).map_or(0, String::len));
+    let references =
+        ir.callable_reference_provenance
             .iter()
-            .filter(|parent| **parent == EnclosingDeclaration::Lambda)
-            .count();
-        if lambda_count == 0 {
-            continue;
-        }
-        let Some(&class) = ir.callable_reference_names.get(&expression) else {
-            continue;
-        };
-        // The naming table also carries lambda classes. Only replace the path of a reference,
-        // whose source expression may already have turned into a constructor call or singleton.
+            .filter_map(|(expression, provenance)| {
+                Some((*ir.callable_reference_names.get(expression)?, provenance))
+            });
+    let mut updated = HashMap::<TypeName, String>::default();
+    for (class, provenance) in local_classes.into_iter().chain(references) {
+        // The source naming table also carries lambda classes. A lambda's own name is resolved
+        // separately from the declarations in its body.
         if lifted.contains_key(&class) {
             continue;
         }
@@ -301,20 +305,30 @@ pub(crate) fn realize_lifted_reference_paths(ir: &mut IrFile) {
         .take_while(|&owner| Some(owner) != lexical_owner)
         .filter_map(|owner| lifted.get(&owner).copied())
         .collect::<Vec<_>>();
-        if names.len() != lambda_count || names.iter().all(Option::is_none) {
+        let lambda_count = provenance
+            .parents
+            .iter()
+            .filter(|parent| **parent == EnclosingDeclaration::Lambda)
+            .count();
+        if names.len() != lambda_count {
+            names.clear();
+        }
+        let updated_owner = lexical_owner.and_then(|owner| updated.get(&owner));
+        if updated_owner.is_none() && names.iter().all(Option::is_none) {
             continue;
         }
-        names.reverse();
-        let Some(path) = ir.declaration_paths.get_mut(&class) else {
+        let Some(path) = ir.declaration_paths.get(&class) else {
             continue;
         };
         let mut lexical_tail = String::new();
         push_declaration_tail(&mut lexical_tail, provenance, std::iter::empty());
         if let Some(owner) = path.strip_suffix(&lexical_tail) {
-            path.truncate(owner.len());
-            push_declaration_tail(path, provenance, names.into_iter());
+            let mut path = updated_owner.map_or_else(|| owner.to_owned(), String::clone);
+            push_declaration_tail(&mut path, provenance, names.into_iter().rev());
+            updated.insert(class, path);
         }
     }
+    ir.declaration_paths.extend(updated);
 }
 
 /// The class a source callable reference at `expression` compiles to, as [`realize`] named it.
