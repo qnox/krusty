@@ -24,7 +24,9 @@
 use std::path::Path;
 
 use krusty::compilation_target::CompilationTarget;
-use krusty::kotlin_version::{KotlincPlatform, Quirk, QuirkKind, ReferenceProfile};
+use krusty::kotlin_version::{
+    environment_release, KotlinVersion, KotlincPlatform, Quirk, QuirkKind, ReferenceProfile,
+};
 
 use super::common;
 
@@ -433,7 +435,16 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             source: CLASS_INITIALIZATION_ORDER,
             java: &[],
             separate_fragments: false,
-            with_defect: Outcome::Answer("aDB".to_string()),
+            // With Kotlin 2.5's CompanionBlocks, Native still evaluates constructor arguments
+            // first, then activates supertypes before the class itself.
+            with_defect: Outcome::Answer(
+                if environment_release() >= KotlinVersion::V2_5_0 {
+                    "aBD"
+                } else {
+                    "aDB"
+                }
+                .to_string(),
+            ),
             fixed: Outcome::Answer("BDa".to_string()),
             wasm: None,
             otherwise: &[],
@@ -702,7 +713,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
 
 /// Every defect, with what the reference release gives for its program.
 fn defects() -> Vec<(Quirk, Defect, Outcome)> {
-    let release = ReferenceProfile::of_release(krusty::kotlin_version::environment_release());
+    let release = ReferenceProfile::of_release(environment_release());
     Quirk::ALL
         .iter()
         .filter_map(|&quirk| {
@@ -738,7 +749,7 @@ fn every_fixable_quirk_and_only_one_has_a_program() {
 /// elsewhere.
 #[test]
 fn kotlinc_has_each_defect_in_the_releases_the_table_names() {
-    let release = ReferenceProfile::of_release(krusty::kotlin_version::environment_release());
+    let release = ReferenceProfile::of_release(environment_release());
     for (quirk, defect, reference) in defects() {
         for &platform in quirk.platforms() {
             let wasm = matches!(
@@ -761,7 +772,7 @@ fn kotlinc_has_each_defect_in_the_releases_the_table_names() {
                     outcome,
                     reference,
                     "{quirk:?} on {platform:?} kotlinc {}",
-                    krusty::kotlin_version::environment_release()
+                    environment_release()
                 );
             }
         }
@@ -782,7 +793,7 @@ fn krusty_reproduces_each_defect_by_default() {
 /// The flag of the quirk's kind fixes it, alone or naming it; the other kind's flag does not.
 #[test]
 fn the_flag_of_each_quirks_kind_fixes_it() {
-    let release = ReferenceProfile::of_release(krusty::kotlin_version::environment_release());
+    let release = ReferenceProfile::of_release(environment_release());
     for (quirk, defect, reference) in defects() {
         let flag = quirk
             .kind()
@@ -893,11 +904,10 @@ fn kotlinc_outcome(platform: KotlincPlatform, defect: &Defect) -> Option<Outcome
             })
         }
         KotlincPlatform::Native => {
-            common::kotlin_native_box_run_with(source, &language_arguments(source)).map(|run| {
-                match run {
-                    common::NativeBoxRun::Answer(answer) => Outcome::Answer(answer),
-                    common::NativeBoxRun::Signal(signal) => Outcome::Signal(signal),
-                }
+            let arguments = common::language_directives::kotlinc_args(source);
+            common::kotlin_native_box_run_with(source, &arguments).map(|run| match run {
+                common::NativeBoxRun::Answer(answer) => Outcome::Answer(answer),
+                common::NativeBoxRun::Signal(signal) => Outcome::Signal(signal),
             })
         }
         // The Wasm lane's own test links a module graph's program from kotlinc-wasm's KLIBs.
@@ -941,7 +951,7 @@ fn kotlinc_wasm_outcome(target: CompilationTarget, source: &str) -> Option<Outco
             .expect("write the Kotlin/Wasm fixture");
         vec![path]
     };
-    let arguments = language_arguments(source);
+    let arguments = common::language_directives::kotlinc_args(source);
     let run = if arguments.is_empty() {
         crate::reference_wasm_program::run_wasm_reference_program(target, &work, &paths)
     } else {
@@ -989,8 +999,7 @@ fn java_classes(defect: &Defect) -> Option<std::path::PathBuf> {
     Some(classes)
 }
 
-/// The `-XXLanguage` arguments of `source`'s `// LANGUAGE:` directives, which every compiler of
-/// the program is given.
+/// The source directive spellings that the Krusty CLI accepts for either release.
 fn language_arguments(source: &str) -> Vec<String> {
     source
         .lines()
@@ -1257,7 +1266,7 @@ fn kotlinc_native_cannot_actualize_a_platform_class_over_a_fragment_library_clas
     ) else {
         return;
     };
-    let has_defect = ReferenceProfile::of_release(krusty::kotlin_version::environment_release())
+    let has_defect = ReferenceProfile::of_release(environment_release())
         .has(Quirk::SeparateKmpCompilationCannotActualizeAFragmentLibraryClass);
     assert_eq!(
         outcome,
