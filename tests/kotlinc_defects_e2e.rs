@@ -640,6 +640,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             otherwise: &[],
         }),
         Quirk::ParcelizeCreatorIsLastDeclaration
+        | Quirk::ScriptUsesExperimentalTemplate
         | Quirk::DeprecationWarningLinkEndsTheSentence
         | Quirk::CompanionFieldLeadsFieldTable
         | Quirk::NotNullOperatorDropsIntersectionApproximation
