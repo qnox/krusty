@@ -172,6 +172,13 @@ quirks! {
         kind: Output,
         platforms: [Jvm],
     }
+    /// A bound script property reference stores the script in a typed outer-instance field.
+    ScriptPropertyReferenceUsesTypedReceiver {
+        since: Some(KotlinVersion::V2_5_0),
+        fixed_in: None,
+        kind: Output,
+        platforms: [Jvm],
+    }
     /// A deprecation warning ends with `See https://youtrack.jetbrains.com/issue/KT-1.`; from 2.5
     /// the link is labelled and ends the message: `See: https://youtrack.jetbrains.com/issue/KT-1`.
     DeprecationWarningLinkEndsTheSentence {

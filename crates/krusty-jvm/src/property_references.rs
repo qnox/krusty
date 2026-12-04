@@ -442,6 +442,20 @@ fn is_script_class(ir: &IrFile, owner: TypeName) -> bool {
         .any(|class| class.is_script && class.fq_name == owner)
 }
 
+/// A Kotlin 2.5 script property reference captures the script as its own typed outer field.
+pub(crate) fn script_receiver_capture(ir: &IrFile, property: &PropRef) -> Option<TypeName> {
+    if !property.bound
+        || !ir
+            .reference
+            .has(krusty::kotlin_version::Quirk::ScriptPropertyReferenceUsesTypedReceiver)
+    {
+        return None;
+    }
+    property
+        .owner_internal
+        .filter(|&owner| is_script_class(ir, owner))
+}
+
 /// Choose each class's `$$delegatedProperties` for the delegated operands [`realize`] found, once
 /// dependency calls and companion storage are realized: an operand an inline operator never reads
 /// is `null` instead and takes no slot. Waiting for companion storage makes the owner's complete
@@ -1343,10 +1357,15 @@ fn carrier_expression(
             field: "INSTANCE",
         },
         (contexts, receiver) => {
+            let receiver_type = ir.classes[class as usize]
+                .prop_ref
+                .as_ref()
+                .and_then(|property| script_receiver_capture(ir, property))
+                .map_or(any, Ty::obj_name);
             let (args, ctor_params) = contexts
                 .into_iter()
                 .map(|contexts| (contexts, Ty::array(any)))
-                .chain(receiver.map(|receiver| (receiver, any)))
+                .chain(receiver.map(|receiver| (receiver, receiver_type)))
                 .unzip();
             IrExpr::New {
                 internal,
