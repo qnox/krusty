@@ -13,6 +13,7 @@
 //! are only spelled once the table is complete: a frame's operands are recorded after its marker.
 
 use std::borrow::Cow;
+use std::ops::Range;
 
 use super::line_numbers::interleave_dropped_lines;
 use super::local_variables::LocalEntryPlacement;
@@ -20,6 +21,13 @@ use super::{ClassWriter, CodeBuilder};
 use crate::jvm::inliner::{inline_scopes, InlineScopes};
 
 pub(super) type LocalEntry = (u16, Option<u16>, u16, String, String);
+
+#[derive(Clone, Default)]
+pub(super) struct EmittedInlineScopes {
+    numbered: Vec<InlineScopeFrame>,
+    open_local_ranges: Vec<(usize, u16)>,
+    local_ranges: Vec<(Range<usize>, u16)>,
+}
 
 /// One inline frame the method's body expands.
 #[derive(Clone, Debug)]
@@ -58,17 +66,45 @@ impl InlineScopeFrame {
 
 impl CodeBuilder {
     pub fn inline_scope_frames(&self) -> &[InlineScopeFrame] {
-        &self.inline_scope_frames
+        &self.inline_scopes.numbered
     }
 
     pub fn register_inline_scope_frame(&mut self, frame: InlineScopeFrame) {
-        self.inline_scope_frames.push(frame);
+        self.inline_scopes.numbered.push(frame);
     }
 
     pub fn inline_scope_frame_mut(&mut self, id: u64) -> Option<&mut InlineScopeFrame> {
-        self.inline_scope_frames
+        self.inline_scopes
+            .numbered
             .iter_mut()
             .find(|frame| frame.id == id)
+    }
+
+    /// Save the open inline-local ranges at entry to an emitter's lexical scope.
+    pub fn inline_local_scope_depth(&self) -> usize {
+        self.inline_scopes.open_local_ranges.len()
+    }
+
+    /// Start a spliced lambda's own slots after its operands and frame marker.
+    pub fn open_inline_local_range(&mut self, first_local: u16) {
+        self.inline_scopes
+            .open_local_ranges
+            .push((self.bytes.len(), first_local));
+    }
+
+    /// Close the inline-local ranges opened inside the lexical scope, innermost first.
+    pub fn close_inline_local_ranges(&mut self, depth: usize) {
+        let scopes = &mut self.inline_scopes;
+        for (start, first_local) in scopes.open_local_ranges.drain(depth..).rev() {
+            let end = self.bytes.len();
+            if start < end {
+                scopes.local_ranges.push((start..end, first_local));
+            }
+        }
+    }
+
+    pub(super) fn inline_local_ranges(&self) -> &[(Range<usize>, u16)] {
+        &self.inline_scopes.local_ranges
     }
 
     /// Where the marker of `frame` starts, once it is recorded.
@@ -84,7 +120,7 @@ impl CodeBuilder {
 
     /// The recorded locals, named as the method's table names them.
     pub fn named_local_entries(&self) -> Cow<'_, [LocalEntry]> {
-        if self.inline_scope_frames.is_empty() {
+        if self.inline_scope_frames().is_empty() {
             return Cow::Borrowed(&self.local_entries);
         }
         let names = Naming::new(self).names();
@@ -160,7 +196,7 @@ struct Naming<'c> {
 impl<'c> Naming<'c> {
     fn new(code: &'c CodeBuilder) -> Self {
         let markers = code
-            .inline_scope_frames
+            .inline_scope_frames()
             .iter()
             .map(|frame| {
                 code.local_entry_placements.iter().position(|placement| {
@@ -180,7 +216,7 @@ impl<'c> Naming<'c> {
     }
 
     fn frames(&self) -> &'c [InlineScopeFrame] {
-        &self.code.inline_scope_frames
+        self.code.inline_scope_frames()
     }
 
     fn frame(&self, id: u64) -> Option<usize> {

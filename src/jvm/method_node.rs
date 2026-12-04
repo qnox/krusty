@@ -29,6 +29,7 @@ pub use assemble::{
     encode_instruction, AssembleError, AssembledCode, AssembledLocal, ConstantSink,
 };
 pub use flow::LabelPositions;
+pub(crate) use nodes::InlineLocalRange;
 pub use nodes::{Constant, Handle, Insn, LabelId, LocalVariable, MethodNode, Node, TryCatchBlock};
 pub use pool::{ConstantPoolView, PoolEntry};
 pub use read::{CodeAttribute, MalformedCode};

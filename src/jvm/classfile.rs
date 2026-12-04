@@ -1968,9 +1968,9 @@ pub struct CodeBuilder {
     /// Semantic inline-frame placement parallel to `local_entries`. This never reaches the class
     /// file; it makes table order independent of which lexical scope happens to close first.
     local_entry_placements: Vec<local_variables::LocalEntryPlacement>,
-    /// The inline frames whose locals the table names by inline scope number; empty unless the
-    /// method numbers its scopes.
-    inline_scope_frames: Vec<inline_scope_frames::InlineScopeFrame>,
+    /// Inline scope numbering and the bytecode ranges of spliced lambda bodies.
+    /// Their locals are laid out when the method node is prepared.
+    inline_scopes: inline_scope_frames::EmittedInlineScopes,
     /// Offset of the implicit void return appended by declared-function emission. Ordinary
     /// `ret_void` calls intentionally do not populate it.
     implicit_void_return_pc: Option<u16>,
@@ -2040,7 +2040,7 @@ impl CodeBuilder {
             dropped_inlined_lines: Vec::new(),
             local_entries: Vec::new(),
             local_entry_placements: Vec::new(),
-            inline_scope_frames: Vec::new(),
+            inline_scopes: Default::default(),
             implicit_void_return_pc: None,
             dead: false,
             kept_for_inlining: false,
