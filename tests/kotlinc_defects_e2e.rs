@@ -623,6 +623,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         | Quirk::SuspendLambdaChecksResultInEveryState
         | Quirk::TailrecElvisLeftOperandIsTail
         | Quirk::FragmentSessionIgnoresNonKlibDependency
+        | Quirk::SerializationMetadataIncludesSealedPropertyOrder
         | Quirk::FragmentSessionLacksJvmStandardLibrary
         | Quirk::ReturnValueCheckerHasNoDefaultMode
         | Quirk::FeaturePreReleaseBoundIsInclusive
