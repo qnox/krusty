@@ -190,7 +190,7 @@ pub(super) fn lower_file(
         property_registry.prepare_accessor_properties(ir, module)?;
     let mut signatures = Vec::with_capacity(ir.functions.len());
     for (id, function) in ir.functions.iter().enumerate() {
-        if ir.inline_only_fns.contains(&(id as FunId)) {
+        if !super::emits_function(ir, id as FunId) {
             signatures.push(None);
             continue;
         }
@@ -201,10 +201,7 @@ pub(super) fn lower_file(
             signatures.push(Some(super::classes::method_type(module, ir, id as FunId)?));
             continue;
         }
-        if function.body.is_none()
-            && !ir.host_imports.contains_key(&(id as FunId))
-            && !ir.target_operations.contains_key(&(id as FunId))
-        {
+        if function.body.is_none() && !ir.host_imports.contains_key(&(id as FunId)) {
             return Err(format!("the bodiless function `{}`", function.name));
         }
         let params = function
@@ -318,14 +315,11 @@ pub(super) fn lower_file(
     local_delegates::define(&context, module, runtime)?;
     for (id, function) in ir.functions.iter().enumerate() {
         let (Some(index), Some(signature)) = (indices[id], signatures[id]) else {
-            if !ir.inline_only_fns.contains(&(id as FunId)) {
+            if super::emits_function(ir, id as FunId) {
                 return Err("an emitted function without a Wasm declaration".to_string());
             }
             continue;
         };
-        if ir.target_operations.contains_key(&(id as FunId)) {
-            continue;
-        }
         if let Some(import) = ir.host_imports.get(&(id as FunId)) {
             host_imports::host_import(module, ir, id as FunId, index, signature, import)?;
             continue;

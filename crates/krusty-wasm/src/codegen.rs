@@ -540,6 +540,11 @@ const COUNTED_LOOPS: krusty::backend::counted_loops::CountedLoopPolicy =
         until_steps: krusty::backend::counted_loops::UntilSteps::Built,
     };
 
+/// A call-site operation and an inline template have no stand-alone Wasm function.
+fn emits_function(ir: &krusty::ir::IrFile, function: krusty::ir::FunId) -> bool {
+    !ir.inline_only_fns.contains(&function) && !ir.target_operations.contains_key(&function)
+}
+
 /// `Unit`'s value is the runtime's own, as a source reference of it is. Every enum constant is
 /// laid out with the runtime's `kotlin.Enum` base, so its members are too.
 fn represents_dependency_classifier(classifier: krusty::backend::DependencyClassifier) -> bool {

@@ -134,10 +134,9 @@ impl CallableRegistry {
     }
 
     /// Declare every emitted function defined by `ir`, reusing an index reserved by an earlier
-    /// cross-file call, or `linked` to an instance ([`Self::link_instances`]). Every checked callable identity that realizes the same `FunId` binds to
-    /// that index, and so does every identity a default-argument entry is published under. An
-    /// inline-only function is a cloning template, not a declaration, and therefore receives no
-    /// Wasm index and binds no callable identity.
+    /// cross-file call or linked to an instance by [`Self::link_instances`]. All callable and
+    /// default-argument entry identities for the same `FunId` bind to one index.
+    /// Inline templates and target operations expand at their call sites and bind no Wasm index.
     pub(super) fn declare_file(
         &mut self,
         ir: &IrFile,
@@ -165,10 +164,7 @@ impl CallableRegistry {
             .zip(default_identities)
             .enumerate()
             .map(|(function, (targets, default_targets))| {
-                if ir
-                    .inline_only_fns
-                    .contains(&(function as krusty::ir::FunId))
-                {
+                if !super::emits_function(ir, function as krusty::ir::FunId) {
                     if targets.iter().any(|target| {
                         self.module
                             .get(target)
