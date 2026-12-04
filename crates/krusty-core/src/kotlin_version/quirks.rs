@@ -570,6 +570,14 @@ quirks! {
         kind: Defect,
         platforms: [Jvm],
     }
+    /// A regenerated class keeps the original `InnerClasses` name of its copied nested singleton.
+    /// Kotlin 2.5 records the regenerated singleton's name.
+    InlineObjectInnerClassKeepsOriginalSingletonName {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [Jvm],
+    }
     /// A Kotlin/Native program keeps one declaration of each signature that several of its
     /// libraries serialize, the one of the last library in its library order (each `-library` in
     /// order, after those of its dependencies not already listed), and links every reference to
