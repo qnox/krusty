@@ -166,7 +166,7 @@ enum MachineRebuild {
 enum PreparedMethod {
     Copied(ClassMethod),
     Transformed(ClassMethod),
-    SuspendLambda(ClassMethod, ContinuationMachine),
+    SuspendLambda(ClassMethod, Box<ContinuationMachine>),
 }
 
 /// The regenerated class.
@@ -584,7 +584,7 @@ pub fn regenerate(
                     &regeneration.call_site.source,
                 )?;
                 method.code = Some(body);
-                prepared_methods.push(PreparedMethod::SuspendLambda(method, machine));
+                prepared_methods.push(PreparedMethod::SuspendLambda(method, Box::new(machine)));
                 continue;
             }
             MachineRebuild::Named { original, copy } => (original, copy),
