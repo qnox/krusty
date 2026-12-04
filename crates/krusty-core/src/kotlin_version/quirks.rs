@@ -437,9 +437,10 @@ quirks! {
     /// `-Xfragment-dependency`: `NoSuchElementException: Key Module <platform> is missing in the
     /// map` (KT-89466). The fragments compiled together, as kotlinc's own Native box runner does,
     /// build the program, and so does a library only another library of the fragment reaches.
+    /// From 2.5, separate compilation also builds this program.
     SeparateKmpCompilationCannotActualizeAFragmentLibraryClass {
         since: None,
-        fixed_in: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
         kind: Defect,
         platforms: [Native],
     }
