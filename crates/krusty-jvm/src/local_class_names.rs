@@ -73,7 +73,7 @@ fn declaration_path(
                     Some(outer)
                         if class.is_companion
                             && static_initializer
-                            && !outer_is_interface(ir, outer) =>
+                            && !interface_companion_keeps_initializer(ir, outer, owner) =>
                     {
                         qualified_name(outer)
                     }
@@ -138,12 +138,12 @@ fn push_declaration_name<'a>(
     }
 }
 
-/// Whether `outer` is an interface or annotation class of this file. Its companion keeps its static
-/// state, so the companion's initializers run in its own `<clinit>`.
-fn outer_is_interface(ir: &IrFile, outer: TypeName) -> bool {
-    ir.classes
-        .iter()
-        .any(|class| class.fq_name == outer && (class.is_interface || class.is_annotation))
+fn interface_companion_keeps_initializer(ir: &IrFile, outer: TypeName, companion: ClassId) -> bool {
+    ir.class_id_by_name(outer).is_some_and(|id| {
+        let outer = &ir.classes[id as usize];
+        (outer.is_interface || outer.is_annotation)
+            && !crate::companion::outer_runs_source_companion_initializer(ir, outer, companion)
+    })
 }
 
 /// Record kotlinc's `fqNameWhenAvailable` of `class`, which the backend generates as a direct
