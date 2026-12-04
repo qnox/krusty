@@ -34,6 +34,14 @@ impl VariableLiveness {
 /// `analyzeLiveness`: one frame per node, iterated to a fixed point in reverse node order.
 pub(crate) fn analyze_liveness(method: &MethodNode) -> Vec<VariableLiveness> {
     let graph = ControlFlowGraph::build(method, true);
+    analyze_liveness_with_graph(method, &graph)
+}
+
+/// Analyze liveness using the method's existing exception-aware control-flow graph.
+pub(crate) fn analyze_liveness_with_graph(
+    method: &MethodNode,
+    graph: &ControlFlowGraph,
+) -> Vec<VariableLiveness> {
     let max_locals = usize::from(method.max_locals);
     let mut frames = vec![VariableLiveness::new(max_locals); method.nodes.len()];
     loop {
