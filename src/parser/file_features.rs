@@ -8,6 +8,9 @@ use crate::features::LangFeatures;
 /// Pass-2 unit can resolve the same source under different language rules than Pass 1.
 pub(super) fn apply_file_features(file: &mut File, features: &LangFeatures) {
     file.language.reference = features.reference();
+    file.language.prohibit_var_in_js_module_file = features.has("ProhibitVarInJsModuleFile");
+    file.language.js_module_var_warning =
+        features.deprecation_warning_format("ProhibitVarInJsModuleFile");
     file.language.assertions = features.assertions();
     file.language.explicit_context_arguments = features.has("ExplicitContextArguments");
     file.language.callable_references_to_contextual =

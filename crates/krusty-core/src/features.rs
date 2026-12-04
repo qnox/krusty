@@ -287,6 +287,7 @@ const MODELED_FEATURES: &[&str] = &[
     "PreciseSimplificationToFlexibleLowerConstraint",
     "PrioritizedEnumEntries",
     "ProhibitIntersectionReifiedTypeParameter",
+    "ProhibitVarInJsModuleFile",
     "PropertyParamAnnotationDefaultTargetMode",
     "ReportDeprecatedCompanionInDelegation",
     "ReportDeprecationsOfClassifiersInImplicitInvokes",
