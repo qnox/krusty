@@ -453,7 +453,7 @@ fn function_semantic_parameter_types(
     identities: &[IrParameterIdentity],
     physical_types: &[krusty::types::Ty],
 ) -> Vec<krusty::types::Ty> {
-    let declared = ir
+    let before_lowering = ir
         .vc_declared_sigs
         .get(&function)
         .map(|(_, params, _)| params.as_slice())
@@ -461,24 +461,37 @@ fn function_semantic_parameter_types(
             ir.suspend_declared_sigs
                 .get(&function)
                 .map(|(params, _)| params.as_slice())
-        })
-        .or_else(|| {
-            ir.signatures
-                .get(&function)
-                .map(|signature| signature.params.as_slice())
-        })
+        });
+    let source = ir
+        .signatures
+        .get(&function)
+        .map(|signature| signature.params.as_slice())
         .or_else(|| {
             ir.member_semantic_sigs
                 .get(&function)
                 .map(|(params, _)| params.as_slice())
         });
+    // A lifted callable's saved pre-lowering signature includes its leading captures. The
+    // context ordinal is relative to the declaration's own inputs, as in a source signature.
+    let capture_prefix = identities
+        .iter()
+        .take_while(|identity| {
+            matches!(
+                identity.role,
+                IrParameterRole::CapturedValue { .. } | IrParameterRole::CapturedReceiver { .. }
+            )
+        })
+        .count();
+    let declared = before_lowering
+        .map(|params| (params, capture_prefix))
+        .or_else(|| source.map(|params| (params, 0)));
     identities
         .iter()
         .enumerate()
         .map(|(index, identity)| match identity.role {
             IrParameterRole::AnonymousContextParameter { ordinal } => match declared {
-                Some(params) => *params
-                    .get(ordinal as usize)
+                Some((params, prefix)) => *params
+                    .get(prefix + ordinal as usize)
                     .expect("an anonymous context parameter retains its declared semantic type"),
                 // These maps are installed only when a representation pass changes a declaration
                 // parameter. Without one, the function's physical list is still the checked common-
@@ -1323,6 +1336,45 @@ mod tests {
                 Some("$context-Wrapped".to_string()),
                 Some("value".to_string()),
             ])
+        );
+    }
+
+    #[test]
+    fn lifted_context_labels_skip_captures_in_saved_signatures() {
+        use krusty::types::Ty;
+
+        let mut ir = IrFile::default();
+        let function = ir.add_fun(IrFunction {
+            name: "lifted".into(),
+            params: vec![Ty::String, Ty::Int],
+            ret: Ty::Unit,
+            body: None,
+            is_static: true,
+            dispatch_receiver: None,
+            param_checks: vec![None; 2],
+        });
+        let identities = [
+            IrParameterIdentity::captured_receiver(0),
+            IrParameterIdentity::anonymous_context_parameter(0),
+        ];
+        let physical = [Ty::String, Ty::Int];
+        let capture = Ty::obj("demo/Capture");
+        let context = Ty::obj("demo/Context");
+        let declared = vec![capture, context];
+
+        ir.vc_declared_sigs
+            .insert(function, ("lifted".into(), declared.clone(), Ty::Unit));
+        assert_eq!(
+            function_semantic_parameter_types(&ir, function, &identities, &physical),
+            vec![Ty::String, context]
+        );
+
+        ir.vc_declared_sigs.remove(&function);
+        ir.suspend_declared_sigs
+            .insert(function, (declared, Ty::Unit));
+        assert_eq!(
+            function_semantic_parameter_types(&ir, function, &identities, &physical),
+            vec![Ty::String, context]
         );
     }
 
