@@ -29,9 +29,9 @@ fn source_ledger(stderr: &[u8], source: &str) -> Vec<String> {
 
 #[test]
 fn named_diagnostics_render_their_names_like_kotlinc() {
-    struct Case {
+    struct Case<'a> {
         tag: &'static str,
-        arguments: &'static [&'static str],
+        arguments: &'a [&'static str],
         code: i32,
         diagnostics: Vec<String>,
     }
@@ -57,6 +57,20 @@ fn named_diagnostics_render_their_names_like_kotlinc() {
     let default_language = krusty::language_version::LanguageVersion::default_for(
         krusty::kotlin_version::environment_release(),
     );
+    let (pre_release_argument, pre_release_feature) =
+        if default_language >= krusty::language_version::LanguageVersion::V2_5 {
+            ("-XXLanguage:+FullValueClasses", "FullValueClasses")
+        } else {
+            (
+                "-XXLanguage:+CompanionBlocksAndExtensions",
+                "CompanionBlocksAndExtensions",
+            )
+        };
+    let pre_release_arguments = [
+        pre_release_argument,
+        "-Xwarning-level=COMPILER_ARGUMENTS_WARNING:disabled",
+        "-Xrender-internal-diagnostic-names",
+    ];
     let cases = vec![
         Case {
             tag: "names-hidden-by-default",
@@ -149,23 +163,17 @@ fn named_diagnostics_render_their_names_like_kotlinc() {
         },
         Case {
             tag: "no-level-reaches-the-pre-release-warning",
-            arguments: &[
-                "-XXLanguage:+CompanionBlocksAndExtensions",
-                "-Xwarning-level=COMPILER_ARGUMENTS_WARNING:disabled",
-                "-Xrender-internal-diagnostic-names",
-            ],
+            arguments: &pre_release_arguments,
             code: 0,
-            diagnostics: [
-                "warning: ATTENTION!",
-                "This build uses unsafe internal compiler arguments:",
-                "-XXLanguage:+CompanionBlocksAndExtensions",
-                "This mode is not recommended for production use,",
-                "as no stability/compatibility guarantees are given on",
-                "compiler or generated code. Use it at your own risk!",
-                "warning: [COMPILER_ARGUMENTS_WARNING] Following manually enabled features will force generation of pre-release binaries: CompanionBlocksAndExtensions",
-            ]
-            .map(str::to_string)
-            .to_vec(),
+            diagnostics: vec![
+                "warning: ATTENTION!".into(),
+                "This build uses unsafe internal compiler arguments:".into(),
+                pre_release_argument.into(),
+                "This mode is not recommended for production use,".into(),
+                "as no stability/compatibility guarantees are given on".into(),
+                "compiler or generated code. Use it at your own risk!".into(),
+                format!("warning: [COMPILER_ARGUMENTS_WARNING] Following manually enabled features will force generation of pre-release binaries: {pre_release_feature}"),
+            ],
         },
     ];
 
@@ -231,17 +239,22 @@ fn named_errors_render_their_names_like_kotlinc() {
     struct Case<'a> {
         file: &'static str,
         source: &'static str,
-        arguments: &'static [&'static str],
+        arguments: &'a [&'static str],
         diagnostics: &'a [&'a str],
     }
 
     let unsafe_call = super::diagnostics_parity_support::unsafe_call_sentence("String?");
-    let receiver_suffix = if krusty::kotlin_version::environment_release()
-        >= krusty::kotlin_version::KotlinVersion::V2_5_0
-    {
+    let stable_2_5 = krusty::kotlin_version::environment_release()
+        >= krusty::kotlin_version::KotlinVersion::V2_5_0;
+    let receiver_suffix = if stable_2_5 {
         " Actual receiver type is 'String'."
     } else {
         ""
+    };
+    let (deprecated, update, experimental, stable, full_value_class_flag) = if stable_2_5 {
+        ("2.2", "2.3", "2.6", "2.5", "-Xfull-value-classes")
+    } else {
+        ("2.1", "2.2", "2.5", "2.4", "-XXLanguage:+FullValueClasses")
     };
     let cases = [
         Case {
@@ -420,10 +433,10 @@ fun f(): Int {
 }
 value class V(val a: Int, val b: Int)
 ",
-            arguments: &[],
+            arguments: &["-language-version", "2.4"],
             diagnostics: &[
                 "Unsupported.kt:2:9: error: [UNSUPPORTED_FEATURE] The feature \"name based destructuring\" is only available since language version 2.5",
-                "Unsupported.kt:5:1: error: [UNSUPPORTED_FEATURE] The feature \"full value classes\" is experimental and should be enabled explicitly. This can be done by supplying the compiler argument '-XXLanguage:+FullValueClasses', but note that no stability guarantees are provided.",
+                &format!("Unsupported.kt:5:1: error: [UNSUPPORTED_FEATURE] The feature \"full value classes\" is experimental and should be enabled explicitly. This can be done by supplying the compiler argument '{full_value_class_flag}', but note that no stability guarantees are provided."),
             ],
         },
         // A context-parameter clause under a language version before the feature's.
@@ -433,9 +446,9 @@ value class V(val a: Int, val b: Int)
 context(a: String)
 fun f(): String = a
 ",
-            arguments: &["-language-version", "2.1"],
+            arguments: &["-language-version", deprecated],
             diagnostics: &[
-                "warning: [DEPRECATED_LANGUAGE_VERSION] Language version 2.1 is deprecated and its support will be removed in a future version of Kotlin. Update the version to 2.2.",
+                &format!("warning: [DEPRECATED_LANGUAGE_VERSION] Language version {deprecated} is deprecated and its support will be removed in a future version of Kotlin. Update the version to {update}."),
                 "ContextOff.kt:1:1: error: [UNSUPPORTED_FEATURE] The feature \"context parameters\" is only available since language version 2.4",
             ],
         },
@@ -593,9 +606,9 @@ inline fun <reified T> c3() = T<Int>::class
 fun s() = java.lang.Integer<Int>.MAX_VALUE
 fun p() = (kotlin).collections.listOf(1)
 ",
-            arguments: &["-language-version", "2.5"],
+            arguments: &["-language-version", experimental],
             diagnostics: &[
-                "warning: [EXPERIMENTAL_LANGUAGE_VERSION] Language version 2.5 is experimental, there are no backwards compatibility guarantees for new language and library features. Use the stable version 2.4 instead.",
+                &format!("warning: [EXPERIMENTAL_LANGUAGE_VERSION] Language version {experimental} is experimental, there are no backwards compatibility guarantees for new language and library features. Use the stable version {stable} instead."),
                 "Forbidden.kt:3:12: error: [CLASS_LITERAL_LHS_NOT_A_CLASS] Only classes are allowed on the left-hand side of a class literal.",
                 "Forbidden.kt:4:15: error: [WRONG_NUMBER_OF_TYPE_ARGUMENTS] One type argument expected for 'typealias Two<T> = String'.",
                 "Forbidden.kt:5:32: error: [TYPE_ARGUMENTS_NOT_ALLOWED] Type arguments are not allowed for type parameters.",

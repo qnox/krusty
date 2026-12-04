@@ -1,7 +1,7 @@
 //! Name-based `[a, b]` destructuring (`// LANGUAGE: +NameBasedDestructuring`, kotlinc's
-//! `-Xname-based-destructuring`). A drop-in accepts it only when the feature is enabled. Without the
-//! flag kotlinc still parses the brackets and reports that the feature is available since language
-//! version 2.5, and every later declaration in the file stays in scope. Both `[a, b]` and `(a, b)`
+//! `-Xname-based-destructuring`). Before language version 2.5 the syntax needs the explicit flag.
+//! On those language levels, ungated brackets still parse and later declarations stay in scope.
+//! Both `[a, b]` and `(a, b)`
 //! desugar to the same positional `componentN` calls (proven byte-identical against kotlinc), so the
 //! compiled-and-run result is "OK".
 
@@ -34,6 +34,10 @@ fn name_based_destructuring_runs_when_enabled() {
     assert_eq!(run(FOR_AND_VAL), "OK");
 }
 
+fn assert_brackets_require_language_2_5(sources: &[(&str, &str)]) {
+    common::assert_errors_match_kotlinc(sources, &["-language-version".into(), "2.4".into()]);
+}
+
 const VAR_CAPTURED: &str = r#"
 // LANGUAGE: +NameBasedDestructuring
 class A {
@@ -56,17 +60,14 @@ fn var_component_captured_and_mutated_in_lambda() {
 }
 
 #[test]
-fn name_based_destructuring_rejected_without_flag() {
-    // Same source WITHOUT the `// LANGUAGE:` directive: krusty must reject `[a, b]` (compile fails →
-    // `None`), exactly as default-flags kotlinc does. A `Some` here would mean we wrongly accepted it.
+fn name_based_destructuring_is_enabled_by_default_from_2_5() {
     let src = FOR_AND_VAL.replace("// LANGUAGE: +NameBasedDestructuring\n", "");
-    // Only meaningful when the toolchain is present (otherwise both branches skip).
-    let stdlib = common::stdlib_jar();
-    let jdk = common::jdk_modules();
-    assert!(
-        common::compile_in_process(&src, "Nb", &[stdlib], Some(jdk.as_path()),).is_none(),
-        "krusty accepted `[a, b]` destructuring without +NameBasedDestructuring"
-    );
+    if krusty::kotlin_version::environment_release() >= krusty::kotlin_version::KotlinVersion::V2_5_0
+    {
+        common::expect_box_same_as_kotlinc(&src, "Nb");
+    } else {
+        assert_brackets_require_language_2_5(&[("Nb.kt", &src)]);
+    }
 }
 
 // --- Short-form name-based renaming (`val (a = prop) = src`) → a by-name property read. ---
@@ -281,7 +282,7 @@ fun box(): String {
     return if (result == 0) "OK" else "fail"
 }
 "#;
-    common::assert_errors_match_kotlinc(&[("Main.kt", SRC)], &[]);
+    assert_brackets_require_language_2_5(&[("Main.kt", SRC)]);
 }
 
 /// A local `val` bracket pattern without the feature is one language-version error. The
@@ -298,7 +299,7 @@ fun box(): String {
     return if (x + y == 3) "OK" else "fail"
 }
 "#;
-    common::assert_errors_match_kotlinc(&[("Main.kt", SRC)], &[]);
+    assert_brackets_require_language_2_5(&[("Main.kt", SRC)]);
 }
 
 /// `val (x = a)` without the short-form feature is the experimental diagnostic on `=`. The entry
@@ -374,7 +375,7 @@ fun box(): String {
     return if (read(C()) == 3) "OK" else "fail"
 }
 "#;
-    common::assert_errors_match_kotlinc(&[("Main.kt", SRC)], &[]);
+    assert_brackets_require_language_2_5(&[("Main.kt", SRC)]);
 }
 
 /// The same gate must not drop the file from the module. Another file still sees the class and
@@ -421,7 +422,7 @@ fun box(): String {
     return if (built.description.value == 7 && hash() == 0) "OK" else "fail"
 }
 "#;
-    common::assert_errors_match_kotlinc(&[("Lib.kt", LIB), ("Use.kt", USE)], &[]);
+    assert_brackets_require_language_2_5(&[("Lib.kt", LIB), ("Use.kt", USE)]);
 }
 
 /// The type written on a whole destructured lambda parameter (`(a, b): P ->`, `[a, b]: P ->`) is
