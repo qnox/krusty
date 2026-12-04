@@ -1,7 +1,6 @@
 //! Resolver-backed evaluation of compact signature expressions.
 
 use super::super::callable_reference_selection as reference_selection;
-use super::super::reference_context_arguments::bound_reference_contexts;
 use super::callable_references::AppliedSourceAlias;
 use super::classifier_associated::ClassifierCallee;
 use super::constructor_results::selected_sam_constructor_result;
@@ -2451,16 +2450,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                     (parameters, selected.callable.ret)
                 }
             };
-        let contexts =
-            bound_reference_contexts(binds_contexts, selected.context_count).min(parameters.len());
-        crate::fir::ResolvedTy::new(Ty::fun_with_shape(
-            parameters[contexts..].to_vec(),
-            result,
-            selected.context_count - contexts,
-            selected.is_extension(),
-            selected.callable.suspend,
-        ))
-        .map_err(|_| Self::failure())
+        self.inferred_function_reference_type(&selected, parameters, result, binds_contexts)
     }
 
     fn select_bound_callable_reference(
