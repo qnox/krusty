@@ -364,6 +364,15 @@ impl ActiveSourceDeclarations {
             providers,
             parser_classifier_identities,
         )?;
+        active.bind_default_providers(index, mappings)?;
+        Ok(active)
+    }
+
+    fn bind_default_providers(
+        &mut self,
+        index: &ResolvedModuleIndex,
+        mappings: &[super::DefaultArgumentProvider],
+    ) -> Result<(), ActiveSourceBindingError> {
         // These aliases exist only while checking bounded Pass-1 defaults. Actualization replaces a
         // declaration and therefore redirects the structurally paired lexical owner chain. An
         // inherited override borrows the provider's syntax for target-owned FIR. Walking that
@@ -379,7 +388,7 @@ impl ActiveSourceDeclarations {
                     let mut provider = Some(work.provider);
                     let mut target = Some(work.target);
                     while let (Some(provider_id), Some(target_id)) = (provider, target) {
-                        alias_default_binding(&mut active, index, provider_id, target_id, true)?;
+                        alias_default_binding(self, index, provider_id, target_id, true)?;
                         provider = index
                             .declaration_anchor(provider_id)
                             .and_then(|anchor| anchor.owner);
@@ -392,11 +401,11 @@ impl ActiveSourceDeclarations {
                     }
                 }
                 super::DefaultArgumentRelation::InheritedOverride => {
-                    alias_default_binding(&mut active, index, work.provider, work.target, false)?;
+                    alias_default_binding(self, index, work.provider, work.target, false)?;
                 }
             }
         }
-        Ok(active)
+        Ok(())
     }
 
     fn bind_selected(
@@ -1551,5 +1560,50 @@ fn fun_body_root(body: &FunBody) -> Option<crate::ast::ExprId> {
     match body {
         FunBody::Expr(root) | FunBody::Block(root) => Some(*root),
         FunBody::None => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fir::{DeclarationAnchor, DefaultArgumentProvider, DefaultArgumentRelation};
+
+    #[test]
+    fn inherited_defaults_borrow_syntax_without_rebinding_the_provider() {
+        let source = SourceFileId::from_raw(0);
+        let mut declarations = DeclarationIds::default();
+        let mut callable = |sibling| {
+            declarations.intern(DeclarationAnchor {
+                source,
+                range: Span::new(sibling, sibling + 1),
+                owner: None,
+                kind: DeclarationKind::Function,
+                sibling,
+            })
+        };
+        let provider = callable(0);
+        let target = callable(1);
+        let mut index = ResolvedModuleIndex::default();
+        index.publish_declarations(declarations);
+
+        let declaration = ActiveDeclarationRef::Function(DeclId(0));
+        let mut active = ActiveSourceDeclarations {
+            declarations: [(provider, declaration)].into_iter().collect(),
+            parser_declarations: vec![Some(provider)],
+            by_binding: [(declaration, vec![provider])].into_iter().collect(),
+        };
+        active
+            .bind_default_providers(
+                &index,
+                &[DefaultArgumentProvider {
+                    target,
+                    provider,
+                    relation: DefaultArgumentRelation::InheritedOverride,
+                    parameters: Box::new([true]),
+                }],
+            )
+            .expect("the override borrows its inherited default expression");
+        assert!(active.same_parser_declaration(provider, target));
+        assert_eq!(active.canonical_bound(declaration, &index), Some(provider));
     }
 }
