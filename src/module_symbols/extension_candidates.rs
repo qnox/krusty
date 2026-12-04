@@ -8,7 +8,7 @@ use crate::frontend::Signature;
 use crate::libraries::{
     Callables, FnKind, FunctionInfo, FunctionSet, Origin, PropKind, PropertyInfo, PropertySet,
 };
-use crate::symbol_source::SymbolNamespace;
+use crate::symbol_source::{SymbolNamespace, SymbolSource};
 use crate::types::{stored_value_ty, type_name, Ty};
 
 pub(super) struct ExtensionCandidates {
