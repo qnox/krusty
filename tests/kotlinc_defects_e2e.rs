@@ -424,12 +424,14 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             otherwise: &[],
         }),
         Quirk::WasmKeepsDefaultFieldInitializers => Some(Defect {
-            platforms: &[Platform::WasmJs, Platform::WasmWasi],
-            fixed_on: &[Platform::Jvm, Platform::Native],
+            fixed_on: &[KotlincPlatform::Jvm, KotlincPlatform::Native],
             source: DEFAULT_FIELD_INITIALIZERS,
             java: &[],
+            separate_fragments: false,
             with_defect: Outcome::Answer("0 null".to_string()),
             fixed: Outcome::Answer("4 set".to_string()),
+            wasm: None,
+            otherwise: &[],
         }),
         Quirk::WasmClassInitializesInItsConstructor => Some(Defect {
             fixed_on: &[KotlincPlatform::Jvm],
