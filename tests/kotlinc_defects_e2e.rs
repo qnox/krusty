@@ -675,7 +675,8 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         | Quirk::StringLengthIsFoldedInBodies
         | Quirk::FeaturePreReleaseBoundIsInclusive
         | Quirk::ConstantGotoNotThreadedToComparison
-        | Quirk::NanResultFoldedToConstant => None,
+        | Quirk::NanResultFoldedToConstant
+        | Quirk::NanOperandFoldedToConstant => None,
     }
 }
 
