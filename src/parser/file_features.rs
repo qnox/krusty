@@ -287,11 +287,11 @@ mod tests {
         };
         assert_eq!(policy(KotlinVersion::V2_4_21, LanguageVersion::V2_4), None);
         assert_eq!(
-            policy(KotlinVersion::V2_5_0_RC2, LanguageVersion::V2_5),
+            policy(KotlinVersion::V2_5_0, LanguageVersion::V2_5),
             Some(false)
         );
         assert_eq!(
-            policy(KotlinVersion::V2_5_0_RC2, LanguageVersion::V2_6),
+            policy(KotlinVersion::V2_5_0, LanguageVersion::V2_6),
             Some(true)
         );
     }
@@ -299,7 +299,7 @@ mod tests {
     #[test]
     fn progressive_enforces_a_nested_positional_java_annotation_argument_at_language_2_5() {
         let mut features = LangFeatures::for_release(
-            KotlinVersion::V2_5_0_RC2,
+            KotlinVersion::V2_5_0,
             LanguageVersion::V2_5,
             LanguageVersion::V2_5,
         );
@@ -335,7 +335,7 @@ mod tests {
             let mut file = File::default();
             apply_file_features(
                 &mut file,
-                &LangFeatures::for_release(KotlinVersion::V2_5_0_RC2, language, language),
+                &LangFeatures::for_release(KotlinVersion::V2_5_0, language, language),
             );
             assert_eq!(
                 file.language
@@ -383,7 +383,7 @@ mod tests {
         apply_file_features(
             &mut before,
             &LangFeatures::for_release(
-                KotlinVersion::V2_5_0_RC2,
+                KotlinVersion::V2_5_0,
                 LanguageVersion::V2_5,
                 LanguageVersion::V2_5,
             ),
@@ -401,7 +401,7 @@ mod tests {
         apply_file_features(
             &mut at_since,
             &LangFeatures::for_release(
-                KotlinVersion::V2_5_0_RC2,
+                KotlinVersion::V2_5_0,
                 LanguageVersion::V2_6,
                 LanguageVersion::V2_6,
             ),

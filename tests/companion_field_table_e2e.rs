@@ -88,7 +88,7 @@ fn the_field_table_leads_with_the_companion_before_2_5() {
 
 #[test]
 fn the_field_table_is_in_program_order_from_2_5() {
-    let release = KotlinVersion::V2_5_0_RC2;
+    let release = KotlinVersion::V2_5_0;
     let tables = krusty_tables(release);
     assert_eq!(tables, kotlinc_tables(release));
     let middle = tables

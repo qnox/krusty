@@ -29,7 +29,7 @@ macro_rules! releases {
 
 releases! {
     V2_4_21 => "2.4.21",
-    V2_5_0_RC2 => "2.5.0-RC2",
+    V2_5_0 => "2.5.0",
 }
 
 /// Features later releases split or renamed, by the older feature that stands for them.
@@ -455,7 +455,7 @@ mod tests {
     /// A diagnostic worded `See: <url>` names the issue without a closing period.
     #[test]
     fn a_labelled_deprecation_warning_names_the_issue_without_a_period() {
-        let table = FeatureTable::for_version(KotlinVersion::V2_5_0_RC2).unwrap();
+        let table = FeatureTable::for_version(KotlinVersion::V2_5_0).unwrap();
         let feature = table.get("ForbidJavaClassPropertyReferences").unwrap();
         assert_eq!(
             feature
@@ -513,7 +513,7 @@ mod tests {
 
     #[test]
     fn an_older_feature_a_release_split_names_every_part() {
-        let table = FeatureTable::for_version(KotlinVersion::V2_5_0_RC2).unwrap();
+        let table = FeatureTable::for_version(KotlinVersion::V2_5_0).unwrap();
         assert_eq!(
             table.language_arguments("+CompanionBlocksAndExtensions"),
             [

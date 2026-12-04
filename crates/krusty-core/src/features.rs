@@ -706,8 +706,9 @@ mod tests {
     fn a_release_default_uses_that_releases_latest_stable_language_level() {
         // `UnnamedLocalVariables` is stable since 2.5: a 2.5.0 compiler enables it by default,
         // a 2.4 one does not.
-        assert!(LangFeatures::for_release_default(KotlinVersion::V2_5_0_RC2)
-            .has("UnnamedLocalVariables"));
+        assert!(
+            LangFeatures::for_release_default(KotlinVersion::V2_5_0).has("UnnamedLocalVariables")
+        );
         assert!(
             !LangFeatures::for_release_default(KotlinVersion::V2_4_21).has("UnnamedLocalVariables")
         );

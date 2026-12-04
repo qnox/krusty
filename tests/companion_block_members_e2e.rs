@@ -431,7 +431,7 @@ fn nested_class_block_members_belong_to_the_nested_class() {
 #[test]
 fn class_statics_initialize_in_program_order_on_native_from_2_5() {
     const RELEASE: krusty::kotlin_version::KotlinVersion =
-        krusty::kotlin_version::KotlinVersion::V2_5_0_RC2;
+        krusty::kotlin_version::KotlinVersion::V2_5_0;
     const SRC: &str = include_str!("box_regressions/companionBlockInitializationOrderFrom2_5.kt");
     let build = ReleaseBuild::new(
         "InitializationOrder",
@@ -1485,7 +1485,7 @@ fn hoisted_companion_delegate_initializes_with_its_companion_on_2_5() {
     let build = ReleaseBuild::new(
         "HoistedDelegate",
         SRC,
-        krusty::kotlin_version::KotlinVersion::V2_5_0_RC2,
+        krusty::kotlin_version::KotlinVersion::V2_5_0,
         &["+CompanionBlocks", "+CompanionExtensions"],
     );
     let (expected, actual) = build.box_results();
@@ -1510,7 +1510,7 @@ fn block_and_companion_object_initialization_follow_each_release() {
             include_str!("box_regressions/companionBlockInitializationOrderBefore2_5.kt"),
         ),
         (
-            krusty::kotlin_version::KotlinVersion::V2_5_0_RC2,
+            krusty::kotlin_version::KotlinVersion::V2_5_0,
             &["+CompanionBlocks", "+CompanionExtensions"][..],
             include_str!("box_regressions/companionBlockInitializationOrderFrom2_5.kt"),
         ),
