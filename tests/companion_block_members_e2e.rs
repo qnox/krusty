@@ -34,7 +34,7 @@ fn assert_members_and_metadata_match_kotlinc_on(
             class,
             classpath,
             "17",
-            &["-XXLanguage:+CompanionBlocksAndExtensions".to_string()],
+            &common::language_directives::kotlinc_args(LANGUAGE),
         )
         .expect("reference kotlinc and javap are provisioned");
         assert_eq!(
@@ -322,7 +322,7 @@ fn private_interface_block_property_without_a_getter_is_rejected() {
         }\n";
     common::assert_errors_match_kotlinc(
         &[("Main.kt", SRC)],
-        &["-XXLanguage:+CompanionBlocksAndExtensions".to_string()],
+        &common::language_directives::kotlinc_args(LANGUAGE),
     );
 }
 
@@ -343,7 +343,7 @@ fn private_block_members_are_owned_by_their_class_not_their_file() {
         }\n";
     common::assert_errors_match_kotlinc(
         &[("Main.kt", SRC)],
-        &["-XXLanguage:+CompanionBlocksAndExtensions".to_string()],
+        &common::language_directives::kotlinc_args(LANGUAGE),
     );
 }
 
@@ -361,7 +361,7 @@ fn private_block_member_access_uses_the_declaring_class_lexical_boundary() {
         }\n";
     common::assert_errors_match_kotlinc(
         &[("Main.kt", SRC)],
-        &["-XXLanguage:+CompanionBlocksAndExtensions".to_string()],
+        &common::language_directives::kotlinc_args(LANGUAGE),
     );
 }
 
@@ -373,7 +373,7 @@ fn private_block_members_are_not_visible_from_another_file() {
         fun illegal(): String = Secret.hidden()\n";
     common::assert_errors_match_kotlinc(
         &[("Secret.kt", DECLARATION), ("Use.kt", USE)],
-        &["-XXLanguage:+CompanionBlocksAndExtensions".to_string()],
+        &common::language_directives::kotlinc_args(LANGUAGE),
     );
 }
 
@@ -387,7 +387,7 @@ fn kotlin_classifier_scope_does_not_inherit_companion_block_members() {
         fun invalid(): String { return Child.marker() }\n";
     common::assert_errors_match_kotlinc(
         &[("Main.kt", SRC)],
-        &["-XXLanguage:+CompanionBlocksAndExtensions".to_string()],
+        &common::language_directives::kotlinc_args(LANGUAGE),
     );
 }
 
@@ -777,7 +777,7 @@ fn companion_extension_has_no_value_receiver() {
         companion fun C.g() = m()\n";
     common::assert_errors_match_kotlinc(
         &[("Main.kt", SRC)],
-        &["-XXLanguage:+CompanionBlocksAndExtensions".to_string()],
+        &common::language_directives::kotlinc_args(LANGUAGE),
     );
 }
 
@@ -803,14 +803,14 @@ fn kotlinc_resolves_block_members_from_krusty_metadata() {
     }
     let main = dir.join("Main.kt");
     std::fs::write(&main, MAIN).expect("write main");
-    let args = [
+    let mut args = common::language_directives::kotlinc_args(LANGUAGE);
+    args.extend([
         "-d".to_string(),
         dir.join("out").to_string_lossy().into_owned(),
-        "-XXLanguage:+CompanionBlocksAndExtensions".to_string(),
         "-cp".to_string(),
         lib.to_string_lossy().into_owned(),
         main.to_string_lossy().into_owned(),
-    ];
+    ]);
     let Some((code, stderr)) = common::kotlinc_compile(&args) else {
         return;
     };
@@ -993,7 +993,7 @@ fn associated_declarations_are_not_members_of_instances() {
         }\n";
     common::assert_errors_match_kotlinc(
         &[("Main.kt", SRC)],
-        &["-XXLanguage:+CompanionBlocksAndExtensions".to_string()],
+        &common::language_directives::kotlinc_args(LANGUAGE),
     );
 }
 
@@ -1036,7 +1036,7 @@ fn library_internal_block_property_is_invisible_outside_its_module() {
     let result = common::compiler_diagnostics_with_reference_args(
         &[("Main.kt", &main)],
         &classpath,
-        &["-XXLanguage:+CompanionBlocksAndExtensions".to_string()],
+        &common::language_directives::kotlinc_args(LANGUAGE),
     );
     common::expect_identical_rejection(&result, "internal library block property");
     assert_eq!(
@@ -1087,7 +1087,7 @@ fn static_scope_reference_without_an_expected_type_is_ambiguous() {
         }\n";
     common::assert_error_blocks_match_kotlinc(
         &[("Main.kt", SRC)],
-        &["-XXLanguage:+CompanionBlocksAndExtensions".to_string()],
+        &common::language_directives::kotlinc_args(LANGUAGE),
     );
 }
 
@@ -1116,7 +1116,7 @@ fn qualified_overloaded_block_function_reference_has_one_ambiguity() {
         fun ref() = C::f\n";
     common::assert_error_blocks_match_kotlinc(
         &[("Main.kt", SRC)],
-        &["-XXLanguage:+CompanionBlocksAndExtensions".to_string()],
+        &common::language_directives::kotlinc_args(LANGUAGE),
     );
 }
 
@@ -1314,13 +1314,9 @@ fn a_companion_block_member_reference_rejects_type_arguments_in_its_qualifier() 
         \x20       Test<Int>.GInner<Int>::foo\n\
         \x20   }\n\
         }\n";
-    common::assert_errors_match_kotlinc(
-        &[("Main.kt", SRC)],
-        &[
-            "-XXLanguage:+CompanionBlocksAndExtensions".to_string(),
-            "-XXLanguage:+ProperSupportOfInnerClassesInCallableReferenceLHS".to_string(),
-        ],
-    );
+    let mut args = common::language_directives::kotlinc_args(LANGUAGE);
+    args.push("-XXLanguage:+ProperSupportOfInnerClassesInCallableReferenceLHS".to_string());
+    common::assert_errors_match_kotlinc(&[("Main.kt", SRC)], &args);
 }
 
 /// One program compiled by a Kotlin release's kotlinc and by krusty pinned to that release, each
