@@ -187,6 +187,14 @@ impl Emitter<'_> {
         };
         if op == IrTypeOp::ImplicitCoercion {
             self.mark_intrinsic_instruction(expression, code);
+            // In a generated invocation, loading a captured primitive has no call-site position.
+            // The first instruction owned by its argument is the boxing for the erased slot.
+            if self.ir.jvm_storage_coercions.contains(&arg)
+                && physical_arg.is_jvm_scalar()
+                && ir_ty_to_jvm(&stored_value_ty(type_operand)).is_reference()
+            {
+                self.mark_dispatch_line(expression, code);
+            }
         }
         if matches!(op, IrTypeOp::Cast | IrTypeOp::CastNonNull)
             && semantic_arg.non_null().is_reference_array()
@@ -878,6 +886,7 @@ impl Emitter<'_> {
                 // An erased call result keeps its widening: that boundary reads the callee's
                 // `Object` result straight into the consumer.
                 type_operand.is_nullable()
+                    && !self.ir.jvm_storage_coercions.contains(&expression)
                     && !self.ir.declaration_result_coercions.contains(&expression)
                     && self.erased_reference_result(arg).is_none()
                     && !self
