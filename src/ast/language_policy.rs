@@ -11,6 +11,10 @@ pub struct FileLanguagePolicy {
     /// What this file's compilation reproduces of kotlinc: its reference release and the quirks of
     /// it the compilation fixes.
     pub reference: crate::kotlin_version::ReferenceProfile,
+    /// `+ProhibitVarInJsModuleFile` makes invalid mutable JS module imports an error.
+    pub prohibit_var_in_js_module_file: bool,
+    /// The release's warning format before the prohibition takes effect.
+    pub js_module_var_warning: Option<crate::features::DeprecationWarningFormat>,
     /// `+CallableReferencesToContextual`: a reference to a declaration with context parameters
     /// selects those arguments from the reference site and exposes only the value parameters.
     pub callable_references_to_contextual: bool,

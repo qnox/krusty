@@ -8,6 +8,7 @@
 
 use super::annotation_host_kind::AnnotationHostKind;
 use super::*;
+use crate::compilation_target::CompilationTarget;
 pub(crate) use crate::lexical_policy::LexicalPolicy;
 use crate::types::PropertyAnnotationSite;
 
@@ -18,7 +19,7 @@ use crate::types::PropertyAnnotationSite;
 pub(crate) fn publish_file_annotations(
     files: &[File],
     symbols: &SymbolTable,
-    target: crate::compilation_target::CompilationTarget,
+    target: CompilationTarget,
     index: &mut crate::fir::ResolvedModuleIndex,
     diags: &mut DiagSink,
 ) {
@@ -54,7 +55,8 @@ pub(crate) fn publish_file_annotations(
                 })
             })
             .collect::<Box<[_]>>();
-        if target == crate::compilation_target::CompilationTarget::Jvm
+        check_js_module_vars(&mut checker, target, &applications, &policies, diags);
+        if target == CompilationTarget::Jvm
             && applications.iter().any(|application| {
                 application.annotation == crate::types::type_name("kotlin/jvm/JvmMultifileClass")
             })
@@ -87,6 +89,78 @@ pub(crate) fn publish_file_annotations(
             },
         );
     }
+}
+
+/// JS and Wasm/JS have different admissible file annotations for mutable imports. Check their
+/// resolved identities while the annotation publication pass still has every property header.
+fn check_js_module_vars(
+    checker: &mut Checker<'_>,
+    target: CompilationTarget,
+    applications: &[crate::types::ResolvedAnnotation],
+    file_policies: &[LexicalPolicy],
+    diags: &mut DiagSink,
+) {
+    let file = checker.file;
+    let Some(warning) = &file.language.js_module_var_warning else {
+        return;
+    };
+    let has = |annotation| {
+        let annotation = crate::types::type_name(annotation);
+        applications
+            .iter()
+            .any(|applied| applied.annotation == annotation)
+    };
+    let message = match target {
+        CompilationTarget::Js if has("kotlin/js/JsModule") || has("kotlin/js/JsNonModule") => {
+            "'var' declarations are prohibited in files annotated with '@JsModule' or \
+             '@JsNonModule'. Use 'val' instead."
+        }
+        CompilationTarget::WasmJs if has("kotlin/js/JsModule") && !has("kotlin/js/JsQualifier") => {
+            "'var' declarations are prohibited in files annotated with '@JsModule' without \
+             '@JsQualifier'. Instead, use 'val' or add '@JsQualifier'."
+        }
+        _ => return,
+    };
+    let forbidden = file.language.prohibit_var_in_js_module_file;
+    let (name, message) = if forbidden {
+        (
+            crate::diag::names::JS_MODULE_PROHIBITED_ON_VAR_IN_MODULE_FILE_ERROR,
+            message.to_owned(),
+        )
+    } else {
+        (
+            crate::diag::names::JS_MODULE_PROHIBITED_ON_VAR_IN_MODULE_FILE_WARNING,
+            warning.message(message),
+        )
+    };
+    let depth = checker.active_lexical_policies.len();
+    checker
+        .active_lexical_policies
+        .extend_from_slice(file_policies);
+    for &declaration in &file.decls {
+        let Decl::Property(property) = file.decl(declaration) else {
+            continue;
+        };
+        if !property.is_var || property.is_companion_block_member {
+            continue;
+        }
+        let property_depth = checker.push_declaration_policies(
+            &CheckerScope::root(),
+            &property.annotations,
+            &property.annotation_args,
+        );
+        if !checker.suppresses_diagnostic(name.as_str()) {
+            diags.set_file(checker.file_index);
+            let span = Span::new(property.span.lo, property.span.lo + 3);
+            if forbidden {
+                diags.error_named(span, name, message.clone());
+            } else {
+                diags.warning_named(span, name, message.clone());
+            }
+        }
+        checker.active_lexical_policies.truncate(property_depth);
+    }
+    checker.active_lexical_policies.truncate(depth);
 }
 
 impl Checker<'_> {
