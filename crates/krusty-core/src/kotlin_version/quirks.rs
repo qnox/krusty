@@ -606,6 +606,7 @@ quirks! {
         since: None,
         fixed_in: Some(KotlinVersion::V2_5_0),
         kind: Defect,
+        platforms: [WasmJs, WasmWasi],
     }
 }
 
