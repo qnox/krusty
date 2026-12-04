@@ -16,6 +16,12 @@ pub enum IrDeclarationlessVisibility {
 }
 
 impl IrFile {
+    /// Whether this release publishes the serializer's property order for sealed classes.
+    pub(crate) fn publishes_sealed_serialization_property_order(&self) -> bool {
+        self.reference
+            .has(crate::kotlin_version::Quirk::SerializationMetadataIncludesSealedPropertyOrder)
+    }
+
     /// Record that `function` is a method of `class`. Specialization copies this edge instead of
     /// scanning every class method list to rediscover it.
     pub fn note_class_method(&mut self, class: u32, function: super::FunId) {

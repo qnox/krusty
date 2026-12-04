@@ -652,6 +652,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         | Quirk::TailrecElvisLeftOperandIsTail
         | Quirk::CallableReferenceSpreadsWholeVarargInput
         | Quirk::FragmentSessionIgnoresNonKlibDependency
+        | Quirk::SerializationMetadataIncludesSealedPropertyOrder
         | Quirk::FragmentSessionLacksJvmStandardLibrary
         | Quirk::DefinitelyNonNullTypeHasVersionRequirement
         | Quirk::UnresolvedClassLiteralArgumentMustBeConst

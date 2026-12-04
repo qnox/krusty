@@ -700,6 +700,13 @@ quirks! {
         kind: Defect,
         platforms: [WasmJs, WasmWasi],
     }
+    /// The serialization plugin includes sealed classes in its published property order.
+    SerializationMetadataIncludesSealedPropertyOrder {
+        since: Some(KotlinVersion::V2_5_0),
+        fixed_in: None,
+        kind: Output,
+        platforms: [],
+    }
 }
 
 const WORD_BITS: usize = u64::BITS as usize;
