@@ -16,9 +16,6 @@ capturedVarsOptimization/capturedValInLambdaInitializedOutside.kt
 capturedVarsOptimization/returnValueOfArrayConstructor.kt
 checkcast/kt53465.kt
 companion/inlineFunctionObjectCompanionPropertyAccess.kt
-constants/comparisonFalse.kt
-constants/comparisonTrue.kt
-constants/floatingPoints.kt
 constants/inlineUnsignedIntConstant.kt
 constructors/localPrimaryDefaults.kt
 coroutines/crossinlineSuspendContinuation_1_3.kt
