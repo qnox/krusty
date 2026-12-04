@@ -70,7 +70,7 @@ impl KlibIntrinsicFacts {
 
     /// Each file-private intrinsic's file-local identity with the public identity its metadata
     /// declares it under.
-    pub(in crate::klib_libraries) fn file_private_identities(
+    pub(in super::super) fn file_private_identities(
         &self,
     ) -> impl Iterator<Item = (&KlibDependencyCallable, &KlibDependencyCallable)> {
         self.file_private.iter()
@@ -137,7 +137,7 @@ fn authenticate_declared_ir(
 
 /// Whether `declaration` carries the stdlib's Wasm instruction annotation, the evidence a
 /// private top-level function is a compiler operation worth signing for publication.
-pub(in crate::klib_libraries) fn is_wasm_operation(declaration: &KotlinFunction) -> bool {
+pub(in super::super) fn is_wasm_operation(declaration: &KotlinFunction) -> bool {
     declaration
         .annotation_applications
         .iter()
