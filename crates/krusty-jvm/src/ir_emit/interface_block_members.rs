@@ -6,6 +6,36 @@ use super::member_schedule::{source_ordered_members, SourceOrderedMember};
 use super::static_fields::{self, ClassInitializerStep, StaticAccessor};
 use super::*;
 
+/// The statics an interface's `<clinit>` stores itself: the ones it owns that do not live in its
+/// storage classes, with an initializer to run.
+pub(super) fn clinit_statics<'ir>(
+    ir: &'ir IrFile,
+    fq_name: &str,
+) -> Vec<(u32, &'ir krusty::ir::IrStatic, krusty::ir::ExprId)> {
+    ir.statics
+        .iter()
+        .enumerate()
+        .filter(|(index, s)| {
+            s.owner_matches(fq_name)
+                && !companion_blocks::in_interface_storage_class(ir, *index as u32)
+        })
+        .filter_map(|(index, s)| Some((index as u32, s, static_fields::clinit_initializer(ir, s)?)))
+        .collect()
+}
+
+/// Whether the interface itself has initialization to run.
+pub(super) fn needs_clinit(
+    ir: &IrFile,
+    class: &IrClass,
+    has_statics: bool,
+    has_delegated_property_array: bool,
+) -> bool {
+    class.companion_class.is_some()
+        || has_statics
+        || has_delegated_property_array
+        || companion_blocks::has_interface_storage(ir, class)
+}
+
 /// Emit an interface `<clinit>`'s stores and companion steps in the order a class uses: the block
 /// properties written before the companion object are stored before `$$INSTANCE` is read, which is
 /// what runs the companion's own initializer. An interface companion keeps that body on the
@@ -26,7 +56,23 @@ pub(super) fn emit_clinit_steps(
     for step in static_fields::class_initializer_steps(ir, &statics) {
         match step {
             ClassInitializerStep::ConstructCompanion => {
+                // The storage classes of the stored block properties initialize around the
+                // companion object, by where those properties are written.
+                companion_blocks::emit_interface_storage_initialization(
+                    ir,
+                    c,
+                    companion_blocks::StorageGroup::BeforeCompanion,
+                    emitter.cw,
+                    clinit,
+                );
                 emit_companion_init(emitter.cw, clinit, fq_name, c);
+                companion_blocks::emit_interface_storage_initialization(
+                    ir,
+                    c,
+                    companion_blocks::StorageGroup::AfterCompanion,
+                    emitter.cw,
+                    clinit,
+                );
             }
             ClassInitializerStep::CompanionBody => {
                 if let Some(body) = companion_initializer {
