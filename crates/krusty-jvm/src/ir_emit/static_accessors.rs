@@ -267,6 +267,20 @@ pub(super) fn emission_contexts(
     contexts
 }
 
+/// Whether a private static field needs its interface or class's bridge from this emitted class.
+pub(super) fn routes_through_field_accessor(
+    ir: &IrFile,
+    storage: crate::private_static_access::BridgedStorage,
+    context: Option<StaticOwner>,
+    export_private: bool,
+) -> bool {
+    export_private
+        || context.is_none_or(|context| {
+            context != storage.owner
+                && !super::companion_blocks::in_storage_holder(ir, storage.index, context)
+        })
+}
+
 /// Whether code reaches a private static `function` through its owner's accessor: another class
 /// needs access, and an inline declaration's delegated helper exports the same boundary to copies.
 pub(super) fn routes_through_accessor(
@@ -1091,10 +1105,17 @@ impl Walk<'_> {
                 }
                 // A private field read inside an inline template is copied into other classes,
                 // so the template calls the accessor even when this class owns the field.
-                StaticAccessor::Getter(_)
-                | StaticAccessor::Setter(_)
-                | StaticAccessor::FieldGetter { .. }
-                | StaticAccessor::FieldSetter { .. } => context != owner || export_private,
+                StaticAccessor::Getter(index) | StaticAccessor::Setter(index) => {
+                    routes_through_field_accessor(
+                        ir,
+                        crate::private_static_access::BridgedStorage { index, owner },
+                        Some(context),
+                        export_private,
+                    )
+                }
+                StaticAccessor::FieldGetter { .. } | StaticAccessor::FieldSetter { .. } => {
+                    context != owner || export_private
+                }
                 // The outer class reads and writes its own field; every other class, the companion
                 // included, uses the bridge.
                 StaticAccessor::HoistedGetter(_) | StaticAccessor::HoistedSetter(_) => {

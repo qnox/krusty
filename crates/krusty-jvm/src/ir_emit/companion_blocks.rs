@@ -211,6 +211,15 @@ fn interface_storage_owner(class: &IrClass, group: StorageGroup) -> StaticOwner 
     )))
 }
 
+/// A storage holder accesses its own backing fields directly. Other holders and classes still
+/// use the interface's accessor when Kotlin's declaration visibility requires one.
+pub(super) fn in_storage_holder(ir: &IrFile, index: u32, context: StaticOwner) -> bool {
+    in_interface_storage_class(ir, index)
+        && owning_interface(ir, index).is_some_and(|class| {
+            interface_storage_owner(class, storage_group(ir, class, index)) == context
+        })
+}
+
 fn storage_initializers<'a>(
     ir: &'a IrFile,
     storage: &'a [u32],

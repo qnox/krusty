@@ -1334,7 +1334,14 @@ impl Emitter<'_> {
         // re-enter it: the read is inside that getter.
         if let Some(storage) = crate::private_static_access::bridged_getter_read(self.ir, i, expr)
             .or_else(|| crate::private_static_access::declared_backing_getter(self.ir, i))
-            .filter(|storage| self.static_owner != Some(storage.owner) || self.export_private_calls)
+            .filter(|&storage| {
+                static_accessors::routes_through_field_accessor(
+                    self.ir,
+                    storage,
+                    self.static_owner,
+                    self.export_private_calls,
+                )
+            })
         {
             let m = static_accessors::static_methodref(
                 self.cw,
@@ -1561,7 +1568,14 @@ impl Emitter<'_> {
         // from another class, goes through its owner's accessor.
         if let Some(storage) = crate::private_static_access::bridged_setter(self.ir, index)
             .or_else(|| crate::private_static_access::declared_backing_setter(self.ir, index))
-            .filter(|storage| self.static_owner != Some(storage.owner) || self.export_private_calls)
+            .filter(|&storage| {
+                static_accessors::routes_through_field_accessor(
+                    self.ir,
+                    storage,
+                    self.static_owner,
+                    self.export_private_calls,
+                )
+            })
         {
             let m = static_accessors::static_methodref(
                 self.cw,

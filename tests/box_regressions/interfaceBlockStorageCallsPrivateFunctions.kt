@@ -3,15 +3,16 @@
 interface I {
     companion {
         private fun prefix() = "O"
-        val first = prefix()
+        private val seed = prefix()
+        val first = seed
     }
 
     companion object {}
 
     companion {
         private fun suffix() = "K"
-        val second = suffix()
+        val second = seed + suffix()
     }
 }
 
-fun box(): String = I.first + I.second
+fun box(): String = if (I.first == "O" && I.second == "OK") "OK" else "${I.first}:${I.second}"
