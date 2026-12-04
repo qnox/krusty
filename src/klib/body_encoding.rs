@@ -245,6 +245,10 @@ impl<'t> BodyEncoder<'t> {
                 operation.field_varint(1, self.tables.class_symbol(*class));
                 17
             }
+            BodyKind::GetEnumValue { classifier, name } => {
+                operation.field_varint(1, self.tables.enum_entry_symbol(*classifier, name));
+                20
+            }
             BodyKind::ConstructorCall {
                 target,
                 constructor_type_arguments,
