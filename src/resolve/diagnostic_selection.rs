@@ -58,6 +58,19 @@ pub(crate) fn unresolved_member_message(
 }
 
 impl Checker<'_> {
+    pub(super) fn wrong_receiver_diagnostic(
+        &self,
+        candidate: &str,
+        actual_receiver: Ty,
+    ) -> crate::diag::NamedMessage {
+        let receiver = self.diagnostic_type_name(actual_receiver.approximate_captures(), &[]);
+        crate::diagnostic_wording::unresolved_reference_wrong_receiver(
+            self.file.language.reference,
+            candidate,
+            &receiver,
+        )
+    }
+
     /// Choose the diagnostic span of an incompatible initializer, assignment or default value.
     pub(super) fn value_diagnostic_span(&self, value: ExprId, actual: Ty) -> Span {
         if actual == Ty::Null {

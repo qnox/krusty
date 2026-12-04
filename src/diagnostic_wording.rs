@@ -49,14 +49,22 @@ pub fn expected_delegated_property() -> &'static str {
     "'expect' property cannot be delegated."
 }
 
-/// `UNRESOLVED_REFERENCE_WRONG_RECEIVER`: the one candidate a call or reference names, rejected
-/// by its receiver type alone.
-pub fn unresolved_reference_wrong_receiver(candidate: &str) -> NamedMessage {
+/// `UNRESOLVED_REFERENCE_WRONG_RECEIVER`: a candidate rejected by its receiver type alone.
+/// Kotlin 2.5 also names the actual receiver type.
+pub fn unresolved_reference_wrong_receiver(
+    reference: ReferenceProfile,
+    candidate: &str,
+    actual_receiver: &str,
+) -> NamedMessage {
+    let mut message =
+        format!("Candidate '{candidate}' is inapplicable because of a receiver type mismatch.");
+    if reference.at_least(KotlinVersion::V2_5_0) {
+        use std::fmt::Write as _;
+        let _ = write!(message, " Actual receiver type is '{actual_receiver}'.");
+    }
     NamedMessage {
         name: names::UNRESOLVED_REFERENCE_WRONG_RECEIVER,
-        message: format!(
-            "Candidate '{candidate}' is inapplicable because of a receiver type mismatch."
-        ),
+        message,
     }
 }
 
