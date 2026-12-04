@@ -142,6 +142,15 @@ pub(super) fn in_interface_storage_class(ir: &IrFile, index: u32) -> bool {
         && !storage.is_const
         && !ir.is_jvm_field_static(index)
         && owning_interface(ir, index).is_some()
+        && !field_stays_in_interface(ir)
+}
+
+/// Whether the reproduced release keeps an interface's block-property fields in the interface
+/// itself, as private statics, instead of its storage classes
+/// ([`krusty::kotlin_version::Quirk::InterfaceBlockPropertyFieldIsPrivateStatic`]).
+pub(super) fn field_stays_in_interface(ir: &IrFile) -> bool {
+    ir.reference
+        .has(krusty::kotlin_version::Quirk::InterfaceBlockPropertyFieldIsPrivateStatic)
 }
 
 /// The storage class `group` of interface `interface`'s block properties.
