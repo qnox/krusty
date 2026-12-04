@@ -675,14 +675,16 @@ fn a_property_newer_than_the_api_is_not_a_candidate() {
             .properties()
             .to_vec()
     };
-    let at_default = published(&libraries);
-    let readable = at_default
+    let before_introduction = published(&libraries.with_api_version(LanguageVersion::V2_4));
+    let readable = before_introduction
         .iter()
         .filter(|property| property.readable())
         .collect::<Vec<_>>();
     assert_eq!(readable.len(), 1);
     assert_eq!(readable[0].receiver, Some(Ty::obj("kotlin/CharSequence")));
-    assert!(at_default.iter().any(|property| property.deprecated_hidden));
+    assert!(before_introduction
+        .iter()
+        .any(|property| property.deprecated_hidden));
 
     let admitted = libraries.with_api_version(LanguageVersion::V2_5);
     assert!(published(&admitted)
