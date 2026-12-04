@@ -54,6 +54,13 @@ pub(super) fn record(index: &ResolvedModuleIndex, ir: &mut IrFile) {
         };
     }
     let ir_companion_blocks = ir.companion_blocks_enabled;
+    let wasm_sequence = SequenceRule {
+        program_order: wasm,
+        interface_companions: !profile.has_on(
+            Quirk::WasmSkipsSuperinterfaceCompanionsWithoutBlockStatics,
+            KotlincPlatform::WasmJs,
+        ),
+    };
     for class in &mut ir.classes {
         let native_steps = activation(
             index,
@@ -63,14 +70,7 @@ pub(super) fn record(index: &ResolvedModuleIndex, ir: &mut IrFile) {
                 interface_companions: true,
             },
         );
-        let steps = activation(
-            index,
-            class.fq_name,
-            SequenceRule {
-                program_order: wasm,
-                interface_companions: false,
-            },
-        );
+        let steps = activation(index, class.fq_name, wasm_sequence);
         class.activation = IrClassActivation {
             native: native_triggers(profile, ir_companion_blocks, class.fq_name, &native_steps),
             wasm: wasm_triggers(profile, class.fq_name, &steps),
@@ -200,8 +200,7 @@ struct SequenceRule {
     /// Block properties and the companion object run in program order ([`Quirk::ClassStaticsInitializeBeforeCompanionBody`]).
     program_order: bool,
     /// A superinterface with a default member and a companion object is initialized with its
-    /// subclass even when it has no block property. kotlinc-native does, as the JVM does; the Wasm
-    /// order is measured separately.
+    /// subclass even when it has no block property. Kotlin/Wasm 2.4 requires a stored property.
     interface_companions: bool,
 }
 
@@ -539,5 +538,16 @@ mod tests {
         let profile = ReferenceProfile::of_release(KotlinVersion::newest());
         assert!(profile.has(Quirk::NativeClassInitializesAlone));
         assert!(profile.has(Quirk::WasmClassInitializesInItsConstructor));
+    }
+
+    #[test]
+    fn wasm_superinterface_companions_follow_the_selected_release() {
+        let legacy = ReferenceProfile::of_release(KotlinVersion::V2_4_21);
+        let stable = ReferenceProfile::of_release(KotlinVersion::V2_5_0);
+        let skips = Quirk::WasmSkipsSuperinterfaceCompanionsWithoutBlockStatics;
+        for platform in [KotlincPlatform::WasmJs, KotlincPlatform::WasmWasi] {
+            assert!(legacy.has_on(skips, platform));
+            assert!(!stable.has_on(skips, platform));
+        }
     }
 }
