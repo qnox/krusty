@@ -1023,6 +1023,8 @@ mod tests {
             "indy",
             "--x_sam_conversions",
             "indy",
+            "--kotlinc-arg",
+            "-Xkotlin-reference-version=2.4.21",
             "--progressive",
             "--warn",
             "off",
