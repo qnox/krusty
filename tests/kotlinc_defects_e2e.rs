@@ -609,6 +609,8 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             otherwise: &[],
         }),
         Quirk::ParcelizeCreatorIsLastDeclaration
+        | Quirk::FloatingPointNaNOperationsAreFolded
+        | Quirk::IndexedUpdateSplicesIntoEnclosingBlock
         | Quirk::CompanionFieldLeadsFieldTable
         | Quirk::NotNullOperatorDropsIntersectionApproximation
         | Quirk::JvmTargetsEndAt26
