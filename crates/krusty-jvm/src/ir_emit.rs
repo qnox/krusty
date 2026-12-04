@@ -4353,9 +4353,7 @@ struct Emitter<'a> {
     suspend_lambda_parameter_reads: HashSet<krusty::ir::ExprId>,
     /// Invocations and block-value coercions whose consumer takes the erased `Object` as it is.
     erased_results: HashSet<krusty::ir::ExprId>,
-    /// Signature-polymorphic calls being emitted as statements, which the JVM resolves against a
-    /// `void` result.
-    discarded_polymorphic_calls: HashSet<krusty::ir::ExprId>,
+    polymorphic_results: discarding::PolymorphicResults,
     /// Values held boxed in an erased slot whose semantic type is this built-in primitive: an
     /// inlined type-parameter value (`b.also { }`). A read unboxes the value.
     boxed_scalar_values: HashMap<u32, Ty>,
@@ -4543,7 +4541,7 @@ impl<'a> Emitter<'a> {
             transformed_suspensions: Default::default(),
             suspend_lambda_parameter_reads: HashSet::default(),
             erased_results: HashSet::default(),
-            discarded_polymorphic_calls: HashSet::default(),
+            polymorphic_results: Default::default(),
             boxed_scalar_values: inline_body_emission::collect_boxed_scalar_values(
                 ir,
                 roots.iter().copied(),
