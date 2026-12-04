@@ -71,15 +71,16 @@ pub(super) struct ConstantEvaluation {
     depth: u32,
     text: ConstantText,
     fold_nan_operations: bool,
+    fold_string_length: bool,
 }
 
 /// Which constants folding renders as text. A constant it does not render stays a value that the
 /// target converts to text at run time, and every operation over that text stays a run-time one.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) struct ConstantText {
+struct ConstantText {
     /// Whether a `Float` or `Double` constant is rendered (see
     /// [`crate::ir::IrFile::floating_point_text_at_run_time`]).
-    pub(super) floating_point: bool,
+    floating_point: bool,
 }
 
 impl ConstantText {
@@ -102,13 +103,30 @@ impl ConstantText {
 const STACK_CHECK_INTERVAL: u32 = 64;
 
 impl ConstantEvaluation {
-    pub(super) fn new(text: ConstantText, fold_nan_operations: bool) -> Self {
+    pub(super) fn for_body(ir: &crate::ir::IrFile) -> Self {
+        use crate::kotlin_version::Quirk;
+
+        Self::new(
+            !ir.floating_point_text_at_run_time,
+            ir.reference.has(Quirk::FloatingPointNaNOperationsAreFolded),
+            ir.fold_string_length_in_bodies,
+        )
+    }
+
+    pub(super) fn for_const_initializer() -> Self {
+        Self::new(true, true, true)
+    }
+
+    fn new(floating_point_text: bool, fold_nan_operations: bool, fold_string_length: bool) -> Self {
         Self {
             values: HashMap::default(),
             temporaries: HashSet::default(),
             depth: 0,
-            text,
+            text: ConstantText {
+                floating_point: floating_point_text,
+            },
             fold_nan_operations,
+            fold_string_length,
         }
     }
 
@@ -476,7 +494,7 @@ impl ConstantEvaluation {
                 };
                 Some(string(KtString::from(name.as_ref())))
             }
-            SemanticCallRole::KotlinStringLength => {
+            SemanticCallRole::KotlinStringLength if self.fold_string_length => {
                 let receiver = self.converted(body, receiver.value, receiver.conversion)?;
                 Some(EvaluatedConstant {
                     value: FirConstant::Int(crate::fir::constant_string_length(&receiver.value)?),

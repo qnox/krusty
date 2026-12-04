@@ -138,7 +138,7 @@ impl Body<'_> {
             reflection_owner: reference.reflection_owner,
             arity: function.params.len(),
             adapted: reference.is_adapted(),
-            adaptation_flags: reference.adaptation_flags(self.ir.reference),
+            adaptation_flags: reference.adaptation_flags(),
         })
     }
 }

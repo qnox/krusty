@@ -238,10 +238,13 @@ impl IrCallableReference {
     }
 
     /// The conversion bits an adapted reference reports: vararg (1), suspend (2) and Unit (4).
-    pub fn adaptation_flags(&self, profile: crate::kotlin_version::ReferenceProfile) -> u8 {
-        let reports_vararg = !self.constructs()
-            || profile
-                .has(crate::kotlin_version::Quirk::ConstructorReferenceReportsVarargConversion);
+    pub fn adaptation_flags(&self) -> u8 {
+        self.adaptation_flags_with_constructor_vararg(false)
+    }
+
+    /// Conversion bits for a target that can also report constructor vararg packing.
+    pub fn adaptation_flags_with_constructor_vararg(&self, reports_constructor_vararg: bool) -> u8 {
+        let reports_vararg = !self.constructs() || reports_constructor_vararg;
         let mut flags = u8::from(self.suspend_conversion()) << 1;
         if let Some(adaptation) = self.adaptation.as_deref() {
             let vararg_conversion = adaptation.vararg_conversion() && reports_vararg;

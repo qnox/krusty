@@ -198,6 +198,14 @@ quirks! {
         kind: Output,
         platforms: [],
     }
+    /// Optimization on JVM, JS and WASI folds a string constant's `length` property in a body.
+    /// From 2.5 the property is read at run time. `const val` initializers still fold it.
+    StringLengthIsFoldedInBodies {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [Jvm, WasmWasi],
+    }
     /// The FIR builder splices an indexed increment or decrement's lowered statements into its
     /// enclosing block. Kotlin 2.5 keeps the update in its own block with its own source range.
     IndexedUpdateSplicesIntoEnclosingBlock {
@@ -340,6 +348,22 @@ quirks! {
         since: None,
         fixed_in: Some(KotlinVersion::new(2, 5, 0)),
         kind: Defect,
+        platforms: [Jvm],
+    }
+    /// A regenerated class keeps the original `InnerClasses` name of its copied nested singleton.
+    /// Kotlin 2.5 records the regenerated singleton's name.
+    InlineObjectInnerClassKeepsOriginalSingletonName {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [Jvm],
+    }
+    /// An inlined ordinary callable reference captures its bound receiver as `$receiver`.
+    /// From 2.5 it uses `receiver`, matching inlined suspend callable references.
+    InlineCallableReferenceReceiverHasDollarPrefix {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
         platforms: [Jvm],
     }
     /// A class's `Companion` field leads its field table, before the instance fields, and the

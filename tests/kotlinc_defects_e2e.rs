@@ -610,6 +610,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         }),
         Quirk::ParcelizeCreatorIsLastDeclaration
         | Quirk::FloatingPointNaNOperationsAreFolded
+        | Quirk::StringLengthIsFoldedInBodies
         | Quirk::IndexedUpdateSplicesIntoEnclosingBlock
         | Quirk::ConstructorReferenceReportsVarargConversion
         | Quirk::OpenValueClassMetadataOmitsImplicitAnyMembers
@@ -617,6 +618,8 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         | Quirk::NotNullOperatorDropsIntersectionApproximation
         | Quirk::JvmTargetsEndAt26
         | Quirk::InlineObjectDeclaredFieldsLeadConstructor
+        | Quirk::InlineObjectInnerClassKeepsOriginalSingletonName
+        | Quirk::InlineCallableReferenceReceiverHasDollarPrefix
         | Quirk::BoundFunctionReferenceNumbersReceiver
         | Quirk::LambdaContextParametersOmittedFromLocals
         | Quirk::TailrecDotlessCallReportedAtOperator
