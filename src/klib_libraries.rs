@@ -275,22 +275,15 @@ impl SymbolSource for KlibLibraries {
         identity: crate::fir::ExternalCallableId,
     ) -> Option<crate::libraries::ExternalCallableRealization> {
         let mut realization = self.identities.realization(identity)?;
-        // The checker bound the declaration it sees, and the inventory holds the class it bound.
-        // The program's link then decides which library's declaration of that signature the
-        // call reaches, and the class contract names that library.
-        let bound = realization.dependency_callable.clone();
-        realization.dependency_callable = bound.map(|identity| self.bodies.linked(identity));
-        if let Some((owner, class)) = self
-            .identities
-            .realization(identity)?
-            .dependency_callable
-            .as_ref()
-            .and_then(|identity| self.inventory.dependency_declaring_class(identity))
-        {
+        let Some(bound) = realization.dependency_callable.as_ref() else {
+            return Some(realization);
+        };
+        let linked = self.bodies.linked(bound.clone());
+        // The class and its callable signatures link independently. The selected callable's
+        // header must be authenticated against the class that serializes it.
+        if let Some((owner, class)) = self.inventory.dependency_declaring_class(bound) {
             realization.klib_body_class_contract = Some(crate::libraries::KlibBodyClassContract {
-                module: self
-                    .bodies
-                    .linked_class_module(class.module.as_deref()?, &class.signature),
+                module: linked.module.clone(),
                 signature: class.signature.clone(),
                 classifier: owner,
                 parameters: class.type_parameters.klib_body_parameters(),
@@ -302,6 +295,7 @@ impl SymbolSource for KlibLibraries {
                 primary_constructor: class.primary_constructor.clone(),
             });
         }
+        realization.dependency_callable = Some(linked);
         Some(realization)
     }
 

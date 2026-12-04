@@ -13,8 +13,10 @@ use crate::libraries::{
     PropertyInfo, PropertyReadStability, TypeKind,
 };
 use crate::metadata::id_signature::{KlibAccessorIdSignature, KlibPublicIdSignature};
-use crate::metadata::klib_ir::tree::{KlibIrArena, KlibIrMember};
-use crate::metadata::klib_ir::{read_declaration_trees, KlibIrSignature};
+use crate::metadata::klib_ir::tree::{KlibIrArena, KlibIrClass, KlibIrMember};
+use crate::metadata::klib_ir::{
+    read_declaration_trees, KlibIrDeclarationTree, KlibIrModuleTrees, KlibIrSignature,
+};
 use crate::metadata::semantic::{
     parse_package_fragment_checked, KotlinClass, KotlinConstructor, KotlinModality, KotlinTypeAlias,
 };
@@ -659,6 +661,60 @@ fn an_enum_class_links_its_implicit_members_by_identity() {
         assert_eq!(linked, external);
         assert_eq!(realization.dependency_callable, Some(identity));
     }
+}
+
+#[test]
+fn a_member_header_stays_with_its_serialized_declaration_when_its_class_links_elsewhere() {
+    let archive = fixture_archive();
+    let metadata = KlibLibraries::from_named_packages("signatures", fixture_packages(&archive))
+        .expect("fixture metadata");
+    let class = identity("Singleton");
+    let signature = KlibPublicIdSignature::classifier(class);
+    let original = read_declaration_trees(&archive).expect("fixture IR");
+    let (_, original_class) = original
+        .classes_with_signature(&KlibIrSignature::Public(signature))
+        .next()
+        .expect("the fixture class");
+    let mut arena = KlibIrArena::default();
+    let empty_class = arena.push_class(KlibIrClass {
+        base: original_class.base.clone(),
+        name: original_class.name.clone(),
+        this_receiver: None,
+        type_parameters: Vec::new(),
+        supertypes: Vec::new(),
+        members: Vec::new(),
+        value_class_representation: None,
+        sealed_subclasses: Vec::new(),
+    });
+    let replacement = KlibIrModuleTrees::from_trees(vec![KlibIrDeclarationTree {
+        arena,
+        declaration: KlibIrMember::Class(empty_class),
+    }])
+    .expect("replacement IR");
+    let bodies = KlibDeclarationBodies::from_body_libraries(vec![
+        KlibBodyLibrary::new("signatures".to_owned(), [], original),
+        KlibBodyLibrary::new("replacement".to_owned(), [], replacement),
+    ])
+    .expect("distinct modules")
+    .linked_by(KlibSignatureLink::LastLibrary);
+    let libraries = KlibLibraries::over_with_bodies(metadata.inventory, bodies);
+    let nominal_class = libraries
+        .klib_body_class_contract(class)
+        .expect("class contract");
+    assert_eq!(nominal_class.module, "replacement");
+
+    let shape = classifier(&libraries, "Singleton");
+    let function = single_function(&shape, "ping");
+    let record = realization(&libraries, function.callable.external_identity);
+    let callable = record.klib_body_callable().expect("serialized callable");
+    assert_eq!(callable.identity().module, "signatures");
+    let contract = callable.class_contract().expect("declaring class contract");
+    assert_eq!(contract.module, callable.identity().module);
+    assert!(libraries
+        .declaration_bodies()
+        .class_member_header(callable.identity(), &contract.signature, None)
+        .expect("a unique exact class member")
+        .is_some());
 }
 
 /// The actual `Box` of the native fragment is the only `Box` metadata declares; the common
