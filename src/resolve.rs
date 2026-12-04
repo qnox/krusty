@@ -23384,6 +23384,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         field_receiver_identity: None,
         expr_lowers: selected_external_members::SelectionTable::new(&selected_external_members),
         selected_callable_reference_diagnostics: HashMap::default(),
+        selected_callable_reference_parameters: HashMap::default(),
         resolved_sam_conversions: selected_external_members::SelectionTable::new(
             &selected_external_members,
         ),
@@ -25419,6 +25420,8 @@ struct Checker<'a> {
     expr_lowers: selected_external_members::SelectionTable<ExprId, ExprLowering>,
     selected_callable_reference_diagnostics:
         HashMap<ExprId, callable_reference_publication::SelectedReferenceDiagnostic>,
+    selected_callable_reference_parameters:
+        HashMap<ExprId, Box<[crate::fir::ResolvedParameterIdentity]>>,
     resolved_sam_conversions:
         selected_external_members::SelectionTable<ExprId, ResolvedSamConversion>,
     inferred_fun_rets: HashMap<(u32, u32), Ty>,
@@ -43262,11 +43265,8 @@ impl<'a> Checker<'a> {
         receiver: Option<ExprId>,
         name: String,
     ) -> Ty {
-        self.selected_callable_reference_diagnostics.remove(&e);
-        self.callable_reference_types.remove(&e);
-        // Reflection classifiers inherit one callable
-        // signature in metadata. Overload selection consumes that semantic signature; the original
-        // nominal expectation remains below to determine the expression's reflection API type.
+        self.clear_callable_reference_publication(e);
+        // Selection uses the inherited callable signature of a reflection classifier.
         let selection_expected = expected.and_then(|expected| match expected.non_null() {
             function if function.is_fun() => Some(function),
             _ => {
