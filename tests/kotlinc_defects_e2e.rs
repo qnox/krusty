@@ -637,6 +637,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             ),
             fixed: Outcome::Answer("OK".to_string()),
             wasm: None,
+            otherwise: &[],
         }),
         Quirk::ParcelizeCreatorIsLastDeclaration
         | Quirk::DeprecationWarningLinkEndsTheSentence
