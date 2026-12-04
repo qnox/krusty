@@ -168,12 +168,8 @@ pub(super) fn function_locals(
     types: &[krusty::types::Ty],
 ) -> Option<Vec<Option<String>>> {
     let identities = ir.function_parameter_identities(function)?;
-    let anonymous = if anonymous_context_locals(ir, function) {
-        let semantic_types = function_semantic_parameter_types(ir, function, identities, types);
-        disambiguated_anonymous_context_labels(identities, &semantic_types)
-    } else {
-        vec![None; identities.len()]
-    };
+    let anonymous = anonymous_context_local_names(ir, function, types)
+        .unwrap_or_else(|| vec![None; identities.len()]);
     Some(
         identities
             .iter()
@@ -239,14 +235,36 @@ pub(super) fn property_annotation_marker_locals(
     )
 }
 
-/// kotlinc names an anonymous context parameter by its generated label in the IR itself, so the
-/// label is also its local-variable name. A lambda literal's own context-function parameter
-/// stays unnamed in the method's `LocalVariableTable` at every version: the label is only the
-/// null-check message.
-fn anonymous_context_locals(ir: &IrFile, function: u32) -> bool {
-    ir.lambda_origins
-        .get(&function)
-        .is_none_or(|origin| origin.form != IrLambdaForm::Literal)
+/// Context parameter labels are declaration-derived and shared by emitted and inlined methods.
+pub(super) fn anonymous_context_local_names(
+    ir: &IrFile,
+    function: u32,
+    types: &[krusty::types::Ty],
+) -> Option<Vec<Option<String>>> {
+    if ir
+        .reference
+        .has(krusty::kotlin_version::Quirk::LambdaContextParametersOmittedFromLocals)
+        && ir
+            .lambda_origins
+            .get(&function)
+            .is_some_and(|origin| origin.form == IrLambdaForm::Literal)
+    {
+        return None;
+    }
+    let identities = ir.function_parameter_identities(function)?;
+    if !identities.iter().any(|identity| {
+        matches!(
+            identity.role,
+            IrParameterRole::AnonymousContextParameter { .. }
+        )
+    }) {
+        return None;
+    }
+    let semantic_types = function_semantic_parameter_types(ir, function, identities, types);
+    Some(disambiguated_anonymous_context_labels(
+        identities,
+        &semantic_types,
+    ))
 }
 
 /// kotlinc's spelling of the extension receiver of a value class's interface entry. The entry is a
@@ -1019,7 +1037,7 @@ mod tests {
     }
 
     #[test]
-    fn a_lambda_literal_quotes_its_context_parameter_without_a_local_row() {
+    fn a_lambda_literal_quotes_its_context_parameter_and_names_its_local_from_2_5() {
         let receiver = krusty::types::Ty::obj("Receiver");
         let mut ir = IrFile::default();
         let function = ir.add_fun(IrFunction {
@@ -1052,14 +1070,22 @@ mod tests {
                 class_provenance: None,
             },
         );
-        assert_eq!(
-            function_locals(&ir, function, &[receiver]),
-            Some(vec![None])
-        );
-        assert_eq!(
-            function_assertions(&ir, function, &[receiver]),
-            Some(vec![Some("$context-Receiver".to_string())])
-        );
+        use krusty::kotlin_version::{KotlinVersion, ReferenceProfile};
+        let label = Some("$context-Receiver".to_string());
+        for (release, local) in [
+            (KotlinVersion::V2_4_21, None),
+            (KotlinVersion::V2_5_0, label.clone()),
+        ] {
+            ir.reference = ReferenceProfile::of_release(release);
+            assert_eq!(
+                function_locals(&ir, function, &[receiver]),
+                Some(vec![local])
+            );
+            assert_eq!(
+                function_assertions(&ir, function, &[receiver]),
+                Some(vec![label.clone()])
+            );
+        }
 
         let mut declared = IrFile::default();
         let declared_function = declared.add_fun(IrFunction {

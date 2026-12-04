@@ -230,6 +230,14 @@ quirks! {
         kind: Output,
         platforms: [],
     }
+    /// Lambda literals leave their anonymous context parameters out of the local-variable table.
+    /// From 2.5 Kotlin uses the generated context label in both literal and inlined bodies.
+    LambdaContextParametersOmittedFromLocals {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [],
+    }
     /// `-Xreturn-value-checker` takes only `disable`, `check` and `full`; from 2.5 it also takes
     /// `default`, which leaves the mode to the language version.
     ReturnValueCheckerHasNoDefaultMode {

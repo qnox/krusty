@@ -614,6 +614,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         | Quirk::JvmTargetsEndAt26
         | Quirk::InlineObjectDeclaredFieldsLeadConstructor
         | Quirk::BoundFunctionReferenceNumbersReceiver
+        | Quirk::LambdaContextParametersOmittedFromLocals
         | Quirk::TailrecDotlessCallReportedAtOperator
         | Quirk::TailrecUnitObjectReturnFollowsCall
         | Quirk::SuspendLambdaChecksResultInEveryState
