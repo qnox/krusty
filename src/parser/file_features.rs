@@ -101,9 +101,12 @@ pub(super) fn apply_file_features(file: &mut File, features: &LangFeatures) {
     file.language
         .forbid_upper_bounds_violation_on_type_operator_and_parameter_bounds =
         features.has("ForbidUpperBoundsViolationOnTypeOperatorAndParameterBounds");
-    file.language.forbid_useless_type_arguments = features.has("ForbidUselessTypeArgumentsIn25");
+    let useless_type_arguments = features
+        .table()
+        .spellings_in_release("ForbidUselessTypeArgumentsIn25")[0];
+    file.language.forbid_useless_type_arguments = features.has(useless_type_arguments);
     file.language.useless_type_arguments_warning_format =
-        features.deprecation_warning_format("ForbidUselessTypeArgumentsIn25");
+        features.deprecation_warning_format(useless_type_arguments);
     file.language.forbid_package_qualifier_forms =
         features.has("ForbidAnnotationsTypeArgumentsAndParenthesesForPackageQualifier");
     file.language.parenthesized_package_qualifier_warning = features.deprecation_warning_message(
@@ -115,12 +118,12 @@ pub(super) fn apply_file_features(file: &mut File, features: &LangFeatures) {
         crate::features::deprecation_cycle_messages::PACKAGE_QUALIFIER_TYPE_ARGUMENTS,
     );
     file.language.type_arguments_not_allowed_warning = features.deprecation_warning_message(
-        "ForbidUselessTypeArgumentsIn25",
+        useless_type_arguments,
         "Type arguments are not allowed when static member is accessed.",
     );
     file.language
         .explicit_type_arguments_in_property_access_warning = features.deprecation_warning_message(
-        "ForbidUselessTypeArgumentsIn25",
+        useless_type_arguments,
         "Object access cannot have explicit type arguments.",
     );
     file.language.forbid_java_class_property_references =
@@ -371,6 +374,30 @@ mod tests {
                 .positional_java_annotation_call_argument_warning,
             None
         );
+    }
+
+    #[test]
+    fn useless_type_arguments_follow_the_feature_spelling_of_the_release() {
+        for (release, language, feature) in [
+            (
+                KotlinVersion::V2_4_21,
+                LanguageVersion::V2_4,
+                "ForbidUselessTypeArgumentsIn25",
+            ),
+            (
+                KotlinVersion::V2_5_0,
+                LanguageVersion::V2_5,
+                "ForbidUselessTypeArgumentsIn26",
+            ),
+        ] {
+            let mut features = LangFeatures::for_release(release, language, language);
+            let mut file = File::default();
+            apply_file_features(&mut file, &features);
+            assert!(!file.language.forbid_useless_type_arguments, "{release}");
+            features.enable(feature);
+            apply_file_features(&mut file, &features);
+            assert!(file.language.forbid_useless_type_arguments, "{release}");
+        }
     }
 
     #[test]

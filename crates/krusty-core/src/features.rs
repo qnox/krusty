@@ -267,6 +267,7 @@ const MODELED_FEATURES: &[&str] = &[
     "ForbidOperatorEqualsInEnumEntriesAndAnonymousObjects",
     "ForbidUpperBoundsViolationOnTypeOperatorAndParameterBounds",
     "ForbidUselessTypeArgumentsIn25",
+    "ForbidUselessTypeArgumentsIn26",
     "ForbidValueClassRecursionViaTypeParameters",
     "FullValueClasses",
     "ImplicitSignedToUnsignedIntegerConversion",
