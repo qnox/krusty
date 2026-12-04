@@ -69,6 +69,7 @@ struct BoundContexts<'a> {
 
 impl BoundContexts<'_> {
     /// Push each context from `this.boundContextArguments`, cast or unboxed to its declared type.
+    /// A nullable value-class context's bound `null` reaches its (nullable) carrier unchanged.
     fn emit(&self, cw: &mut ClassWriter, code: &mut CodeBuilder) {
         for (index, ty) in self.types.iter().enumerate() {
             code.aload(0);
@@ -78,13 +79,20 @@ impl BoundContexts<'_> {
             code.array_load(0x32, 1);
             emit_object_as(cw, code, *ty);
             if let Some((value_class, carrier)) = self.carrier_of(index) {
-                let owner = value_class.render();
-                let unbox = cw.methodref(
-                    &owner,
-                    "unbox-impl",
-                    &format!("(){}", type_descriptor(ir_ty_to_jvm(&carrier))),
+                property_reference_values::value_class_boundary_conversion(
+                    cw,
+                    code,
+                    ty.is_nullable(),
+                    |cw, code| {
+                        let owner = value_class.render();
+                        let unbox = cw.methodref(
+                            &owner,
+                            "unbox-impl",
+                            &format!("(){}", type_descriptor(ir_ty_to_jvm(&carrier))),
+                        );
+                        code.invokevirtual(unbox, 0, slot_words(ir_ty_to_jvm(&carrier)) as i32);
+                    },
                 );
-                code.invokevirtual(unbox, 0, slot_words(ir_ty_to_jvm(&carrier)) as i32);
             }
         }
     }
