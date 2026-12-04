@@ -32,7 +32,7 @@ mod finally_markers;
 mod functional_arguments;
 pub(crate) mod inline_scopes;
 mod lambda_expansion;
-mod local_sorter;
+pub(crate) mod local_sorter;
 mod name_generator;
 mod object_regeneration;
 mod parameters;

@@ -1,0 +1,250 @@
+//! Give a structurally spliced lambda the slot order of the JVM inliner's method node.
+//!
+//! The caller already owns every slot below the lambda's recorded frame boundary. Its body uses
+//! the same first-visit sorter as a compiled lambda. An exit that transfers a live local to the
+//! caller, or a debug local that straddles the boundary, keeps the shared slot layout.
+
+use std::collections::BTreeSet;
+use std::ops::Range;
+
+use super::analysis::{analyze_liveness, ControlFlowGraph};
+use super::insn_list::EditableMethod;
+use crate::jvm::inliner::local_sorter::{instruction_slot, local_width, Sorter};
+use crate::jvm::method_node::{InlineLocalRange, Insn, LabelId, MethodNode, Node};
+
+struct Positions {
+    labels: Vec<usize>,
+    instructions: Vec<usize>,
+}
+
+impl Positions {
+    fn new(method: &MethodNode) -> Self {
+        let mut labels = vec![usize::MAX; method.label_count()];
+        let mut instruction = 0;
+        let instructions = method
+            .nodes
+            .iter()
+            .enumerate()
+            .map(|(index, node)| match node {
+                Node::Label(label) => {
+                    labels[label.index()] = index;
+                    instruction
+                }
+                Node::Insn(_) => {
+                    let position = instruction;
+                    instruction += 1;
+                    position
+                }
+                Node::Line { .. } => instruction,
+            })
+            .collect();
+        Self {
+            labels,
+            instructions,
+        }
+    }
+
+    fn nodes(&self, start: LabelId, end: LabelId) -> Range<usize> {
+        self.labels[start.index()]..self.labels[end.index()]
+    }
+
+    fn instructions(&self, nodes: Range<usize>) -> Range<usize> {
+        self.instructions[nodes.start]..self.instructions[nodes.end]
+    }
+}
+
+struct Remap {
+    instructions: Vec<(usize, Insn)>,
+    locals: Vec<(usize, u16)>,
+    max_locals: u16,
+}
+
+fn record_moved(moved: &mut BTreeSet<u16>, from: u16, to: u16, width: u16) {
+    moved.extend(from..from + width);
+    moved.extend(to..to + width);
+}
+
+fn remap_range(
+    method: &MethodNode,
+    positions: &Positions,
+    scope: InlineLocalRange,
+) -> Option<Remap> {
+    let nodes = positions.nodes(scope.start, scope.end);
+    let body = positions.instructions(nodes.clone());
+    let mut sorter = Sorter::new(scope.first_local);
+    let mut moved = BTreeSet::new();
+    let mut instructions = Vec::new();
+    for (offset, node) in method.nodes[nodes.clone()].iter().enumerate() {
+        let Node::Insn(original) = node else { continue };
+        let mut changed = original.clone();
+        let Some((slot, width)) = instruction_slot(&mut changed) else {
+            continue;
+        };
+        let mapped = sorter.remap(*slot, width)?;
+        if mapped != *slot {
+            record_moved(&mut moved, *slot, mapped, width);
+            *slot = mapped;
+            instructions.push((nodes.start + offset, changed));
+        }
+    }
+
+    let mut locals = Vec::new();
+    let mut shared = BTreeSet::new();
+    for (index, local) in method.local_variables.iter().enumerate() {
+        let range = positions.instructions(positions.nodes(local.start, local.end));
+        let width = local_width(local);
+        if body.start <= range.start && range.end <= body.end {
+            let mapped = sorter.remap(local.slot, width)?;
+            if mapped != local.slot {
+                record_moved(&mut moved, local.slot, mapped, width);
+                locals.push((index, mapped));
+            }
+        } else if range.start < body.end && body.start < range.end {
+            shared.extend(local.slot..local.slot.checked_add(width)?);
+        }
+    }
+    if moved.is_empty() || !moved.is_disjoint(&shared) {
+        return None;
+    }
+    let flow = ControlFlowGraph::build(method, true);
+    let liveness = analyze_liveness(method);
+    for index in 0..method.nodes.len() {
+        for &successor in flow.successors(index) {
+            if nodes.contains(&index) != nodes.contains(&successor)
+                && moved
+                    .iter()
+                    .any(|slot| liveness[successor].is_alive(usize::from(*slot)))
+            {
+                return None;
+            }
+        }
+    }
+    Some(Remap {
+        instructions,
+        locals,
+        max_locals: sorter.max_locals(),
+    })
+}
+
+/// Apply the ranges in close order. An inner lambda's laid-out slots become inputs to the outer
+/// lambda's sorter, as when the inliner inserts its node before visiting the enclosing body.
+fn sort_ranges(method: &mut MethodNode) -> (bool, BTreeSet<LabelId>) {
+    let ranges = std::mem::take(&mut method.inline_local_ranges);
+    if ranges.is_empty() {
+        return (false, BTreeSet::new());
+    }
+    let positions = Positions::new(method);
+    let mut boundaries = BTreeSet::new();
+    let mut changed = false;
+    for scope in ranges {
+        boundaries.extend([scope.start, scope.end]);
+        let Some(remap) = remap_range(method, &positions, scope) else {
+            continue;
+        };
+        for (index, instruction) in remap.instructions {
+            method.nodes[index] = Node::Insn(instruction);
+        }
+        for (index, slot) in remap.locals {
+            method.local_variables[index].slot = slot;
+        }
+        method.max_locals = method.max_locals.max(remap.max_locals);
+        changed = true;
+    }
+    (changed, boundaries)
+}
+
+pub(crate) fn sort_scoped_locals(method: &mut MethodNode) -> bool {
+    let (changed, boundaries) = sort_ranges(method);
+    if !boundaries.is_empty() {
+        method
+            .nodes
+            .retain(|node| !matches!(node, Node::Label(label) if boundaries.contains(label)));
+    }
+    changed
+}
+
+/// FixStack has materialized its reservations. Preserve the editable node identities, including
+/// the anchors already owned by the coroutine transformer.
+pub(super) fn sort_after_fix_stack(body: &mut EditableMethod) {
+    if body.method.inline_local_ranges.is_empty() {
+        return;
+    }
+    let mut method = body.snapshot();
+    let (changed, boundaries) = sort_ranges(&mut method);
+    body.method.inline_local_ranges.clear();
+    for (id, node) in body.insns.ids().into_iter().zip(method.nodes) {
+        if matches!(&node, Node::Label(label) if boundaries.contains(label)) {
+            body.insns.remove(id);
+        } else if changed && *body.insns.node(id) != node {
+            body.insns.set(id, node);
+        }
+    }
+    body.method.local_variables = method.local_variables;
+    body.method.max_locals = method.max_locals;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::jvm::method_node::LocalVariable;
+
+    fn var(op: u8, slot: u16) -> Node {
+        Node::Insn(Insn::Var { op, slot })
+    }
+
+    fn two_locals() -> MethodNode {
+        let mut method = MethodNode::new(0x0008, "f", "(I)V");
+        let (start, local, end) = (method.new_label(), method.new_label(), method.new_label());
+        let debug_end = method.new_label();
+        method.max_locals = 3;
+        method.inline_local_ranges.push(InlineLocalRange {
+            start,
+            end,
+            first_local: 1,
+        });
+        method.nodes = vec![
+            Node::Label(start),
+            var(0x15, 0),
+            var(0x36, 2),
+            var(0x15, 2),
+            var(0x36, 1),
+            Node::Label(local),
+            var(0x15, 1),
+            Node::Insn(Insn::Op(0x57)),
+            Node::Label(debug_end),
+            Node::Label(end),
+        ];
+        method.local_variables.push(LocalVariable {
+            name: "result".into(),
+            desc: "I".into(),
+            start: local,
+            end: debug_end,
+            slot: 1,
+        });
+        method
+    }
+
+    #[test]
+    fn a_frame_keeps_caller_slots_and_sorts_its_own_slots() {
+        let mut method = two_locals();
+        method.nodes.push(Node::Insn(Insn::Op(0xb1)));
+        assert!(sort_scoped_locals(&mut method));
+        assert_eq!(method.nodes[0], var(0x15, 0));
+        assert_eq!(method.nodes[1], var(0x36, 1));
+        assert_eq!(method.nodes[3], var(0x36, 2));
+        assert_eq!(method.local_variables[0].slot, 2);
+    }
+
+    #[test]
+    fn a_local_read_after_the_scope_keeps_the_shared_layout() {
+        let mut method = two_locals();
+        method.nodes.extend([
+            var(0x15, 2),
+            Node::Insn(Insn::Op(0x57)),
+            Node::Insn(Insn::Op(0xb1)),
+        ]);
+        assert!(!sort_scoped_locals(&mut method));
+        assert_eq!(method.nodes[1], var(0x36, 2));
+        assert_eq!(method.local_variables[0].slot, 1);
+    }
+}
