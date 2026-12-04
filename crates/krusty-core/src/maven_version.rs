@@ -1,5 +1,5 @@
-//! Maven's version order (`org.apache.maven.artifact.versioning.ComparableVersion`), which the
-//! toolchain uses wherever it compares versions: `1.0-alpha` < `1.0-rc1` < `1.0` < `1.0-sp`, and
+//! Maven's version order (`org.apache.maven.artifact.versioning.ComparableVersion`), used for dependency versions
+//! and versioned Kotlin declarations: `1.0-alpha` < `1.0-rc1` < `1.0` < `1.0-sp`, and
 //! numbers compare as numbers.
 
 use std::cmp::Ordering;
@@ -20,6 +20,12 @@ enum Item {
 /// A parsed version, ordered as Maven orders versions.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ComparableVersion(Vec<Item>);
+
+#[derive(Clone, Copy)]
+enum MissingListComparison {
+    AllItems,
+    FirstItem,
+}
 
 fn qualifier(value: &str) -> String {
     match QUALIFIERS.iter().position(|known| *known == value) {
@@ -76,7 +82,7 @@ fn compare_ints(a: &str, b: &str) -> Ordering {
 }
 
 /// `item.compareTo(null)`.
-fn compare_to_none(item: &Item) -> Ordering {
+fn compare_to_none(item: &Item, missing_list: MissingListComparison) -> Ordering {
     match item {
         Item::Int(digits) => {
             if digits == "0" {
@@ -86,16 +92,21 @@ fn compare_to_none(item: &Item) -> Ordering {
             }
         }
         Item::String(value) => qualifier(value).as_str().cmp(RELEASE),
-        // The whole list, not only its first item (MNG-6964): `0.8.0-0.6` is above `0.8.0`.
-        Item::List(items) => items
-            .iter()
-            .map(compare_to_none)
-            .find(|result| *result != Ordering::Equal)
-            .unwrap_or(Ordering::Equal),
+        Item::List(items) => {
+            let items = match missing_list {
+                MissingListComparison::AllItems => items.as_slice(),
+                MissingListComparison::FirstItem => &items[..items.len().min(1)],
+            };
+            items
+                .iter()
+                .map(|item| compare_to_none(item, missing_list))
+                .find(|result| *result != Ordering::Equal)
+                .unwrap_or(Ordering::Equal)
+        }
     }
 }
 
-fn compare(a: &Item, b: &Item) -> Ordering {
+fn compare(a: &Item, b: &Item, missing_list: MissingListComparison) -> Ordering {
     match (a, b) {
         (Item::Int(a), Item::Int(b)) => compare_ints(a, b),
         (Item::Int(_), _) => Ordering::Greater,
@@ -104,18 +115,18 @@ fn compare(a: &Item, b: &Item) -> Ordering {
         (Item::String(_), Item::List(_)) => Ordering::Less,
         (Item::List(_), Item::Int(_)) => Ordering::Less,
         (Item::List(_), Item::String(_)) => Ordering::Greater,
-        (Item::List(a), Item::List(b)) => compare_lists(a, b),
+        (Item::List(a), Item::List(b)) => compare_lists(a, b, missing_list),
     }
 }
 
-fn compare_lists(a: &[Item], b: &[Item]) -> Ordering {
+fn compare_lists(a: &[Item], b: &[Item], missing_list: MissingListComparison) -> Ordering {
     let length = a.len().max(b.len());
     for index in 0..length {
         let result = match (a.get(index), b.get(index)) {
             (None, None) => Ordering::Equal,
-            (None, Some(right)) => compare_to_none(right).reverse(),
-            (Some(left), None) => compare_to_none(left),
-            (Some(left), Some(right)) => compare(left, right),
+            (None, Some(right)) => compare_to_none(right, missing_list).reverse(),
+            (Some(left), None) => compare_to_none(left, missing_list),
+            (Some(left), Some(right)) => compare(left, right, missing_list),
         };
         if result != Ordering::Equal {
             return result;
@@ -125,6 +136,12 @@ fn compare_lists(a: &[Item], b: &[Item]) -> Ordering {
 }
 
 impl ComparableVersion {
+    /// Kotlin's vendored `MavenComparableVersion` predates MNG-6964 and consults the first
+    /// item of a nested list when the other version has no item at that position.
+    pub fn cmp_as_kotlinc(&self, other: &Self) -> Ordering {
+        compare_lists(&self.0, &other.0, MissingListComparison::FirstItem)
+    }
+
     pub fn new(version: &str) -> Self {
         let version = version.to_lowercase();
         let characters: Vec<char> = version.chars().collect();
@@ -202,7 +219,7 @@ impl PartialOrd for ComparableVersion {
 
 impl Ord for ComparableVersion {
     fn cmp(&self, other: &Self) -> Ordering {
-        compare_lists(&self.0, &other.0)
+        compare_lists(&self.0, &other.0, MissingListComparison::AllItems)
     }
 }
 
@@ -248,6 +265,10 @@ mod tests {
     #[test]
     fn a_qualifier_list_is_compared_past_its_leading_zero() {
         assert_order(&["0.8.0", "0.8.0-0.6.x-compat", "0.8.1"]);
+        assert_order(&["1", "1-0.1", "2"]);
+        assert!(ComparableVersion::new("1")
+            .cmp_as_kotlinc(&ComparableVersion::new("1-0.1"))
+            .is_eq());
     }
 
     #[test]

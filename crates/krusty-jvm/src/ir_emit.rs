@@ -2472,17 +2472,7 @@ fn emit_class(
     for member in after_primary {
         emit_scheduled_member(&member_emission, member, &mut cw);
     }
-    jvm_overloads::emit_class_overloads(
-        ir,
-        c,
-        jvm_overloads::PrimaryOverloads {
-            access: ctor_access,
-            owner: &fq_name,
-        },
-        &overload_sites,
-        &mut cw,
-        env,
-    );
+    jvm_overloads::emit_class_overloads(ir, c, ctor_access, &overload_sites, facade, &mut cw, env);
     // kotlinc writes the no-argument constructor an all-default primary constructor gets before
     // the lambdas it lifts for the class: local functions precede it, lambdas follow it.
     let default_constructor_slot = member_schedule::default_constructor_slot(ir, &lifted);
@@ -3344,17 +3334,7 @@ fn emit_enum_class(
         Some(&format!("()Lkotlin/enums/EnumEntries<L{fq};>;")),
     );
     // `@JvmOverloads` follows the synthesized members: kotlinc's enum lowering runs before it.
-    jvm_overloads::emit_class_overloads(
-        ir,
-        c,
-        jvm_overloads::PrimaryOverloads {
-            access: 0x0002,
-            owner: &fq,
-        },
-        &overload_sites,
-        &mut cw,
-        env,
-    );
+    jvm_overloads::emit_class_overloads(ir, c, 0x0002, &overload_sites, facade, &mut cw, env);
     emit_members(&mut cw, &schedule.local_functions);
     cw.reserve_method_name("$values");
     // $values(): build the backing array — `new E[n]` filled with each entry constant (kotlinc factors

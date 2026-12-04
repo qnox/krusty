@@ -63,6 +63,7 @@ mod constructors;
 mod default_arguments;
 mod endless_loops;
 mod enum_switch_whens;
+pub mod version_overloads;
 pub use enum_switch_whens::EnumSwitchWhen;
 mod declared_hierarchy;
 mod emitted_body_roots;
