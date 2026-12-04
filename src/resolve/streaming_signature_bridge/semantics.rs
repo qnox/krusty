@@ -2453,14 +2453,24 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
             };
         let contexts =
             bound_reference_contexts(binds_contexts, selected.context_count).min(parameters.len());
-        crate::fir::ResolvedTy::new(Ty::fun_with_shape(
+        let function = Ty::fun_with_shape(
             parameters[contexts..].to_vec(),
             result,
             selected.context_count - contexts,
             selected.is_extension(),
             selected.callable.suspend,
-        ))
-        .map_err(|_| Self::failure())
+        );
+        // Binding context arguments keeps the standalone reference reflective. A property's
+        // inferred type must agree with the reference's independently checked expression type.
+        let published = if contexts > 0 {
+            self.table
+                .libraries
+                .function_reference_type(function)
+                .unwrap_or(function)
+        } else {
+            function
+        };
+        crate::fir::ResolvedTy::new(published).map_err(|_| Self::failure())
     }
 
     fn select_bound_callable_reference(

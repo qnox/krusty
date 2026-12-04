@@ -597,8 +597,13 @@ fn stored_captures(
         .iter()
         .enumerate()
         .map(|(field, capture)| {
+            let constructor_value = is_value_capture(capture)
+                || matches!(
+                    capture.receiver,
+                    Some(crate::fir::FirCapturedReceiver::Context { .. })
+                );
             class.is_data
-                || !is_value_capture(capture)
+                || !constructor_value
                 || capture.storage_ty.is_some()
                 || capture.shared_cell
                 || u32::try_from(field).is_ok_and(|field| stored.contains(&field))

@@ -1901,7 +1901,7 @@ impl BodyFirChecker<'_> {
             self.class_receiver_binding_at(selected_depth)
         };
         if let Some(binding) = captured_binding {
-            let kind = self.class_storage_read_kind(binding, origin)?;
+            let kind = self.enclosing_receiver_capture_read(binding, origin, selected)?;
             let value = self.body.add_expr(FirExpr {
                 origin,
                 ty: selected_ty,
@@ -2006,7 +2006,7 @@ impl BodyFirChecker<'_> {
             capture_identity: None,
             lexical_binding: None,
         };
-        let kind = self.class_storage_read_kind(binding, origin)?;
+        let kind = self.enclosing_receiver_capture_read(binding, origin, selected)?;
         let value = self.body.add_expr(FirExpr {
             origin,
             ty: selected_ty,
@@ -2016,6 +2016,22 @@ impl BodyFirChecker<'_> {
             value,
             conversion: None,
         }))
+    }
+
+    /// A context parameter read during construction takes its captured constructor argument, as
+    /// an explicitly named context binding does. A later body reads the captured field instead.
+    fn enclosing_receiver_capture_read(
+        &mut self,
+        binding: ClassCaptureBinding,
+        origin: OriginId,
+        selected: &crate::resolve::ImplicitReceiverSelection,
+    ) -> Result<FirExprKind, BodyCheckFailure> {
+        if selected.context_parameter {
+            if let Some(read) = self.constructor_parameter_capture_read(binding) {
+                return Ok(read);
+            }
+        }
+        self.class_storage_read_kind(binding, origin)
     }
 
     pub(super) fn local_class_statement(
