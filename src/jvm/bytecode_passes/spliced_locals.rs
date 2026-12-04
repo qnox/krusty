@@ -7,10 +7,11 @@
 use std::collections::BTreeSet;
 use std::ops::Range;
 
-use super::analysis::{analyze_liveness, ControlFlowGraph};
+use super::analysis::{analyze_liveness_with_graph, ControlFlowGraph, VariableLiveness};
 use super::insn_list::EditableMethod;
+use super::optimization_limits::fits_optimization;
 use crate::jvm::inliner::local_sorter::{instruction_slot, local_width, Sorter};
-use crate::jvm::method_node::{InlineLocalRange, Insn, LabelId, MethodNode, Node};
+use crate::jvm::method_node::{Insn, LabelId, MethodNode, Node};
 
 struct Positions {
     labels: Vec<usize>,
@@ -59,6 +60,11 @@ struct Remap {
     max_locals: u16,
 }
 
+struct BoundaryLiveness {
+    flow: ControlFlowGraph,
+    frames: Vec<VariableLiveness>,
+}
+
 fn record_moved(moved: &mut BTreeSet<u16>, from: u16, to: u16, width: u16) {
     moved.extend(from..from + width);
     moved.extend(to..to + width);
@@ -67,11 +73,12 @@ fn record_moved(moved: &mut BTreeSet<u16>, from: u16, to: u16, width: u16) {
 fn remap_range(
     method: &MethodNode,
     positions: &Positions,
-    scope: InlineLocalRange,
+    nodes: Range<usize>,
+    first_local: u16,
+    liveness: &mut Option<BoundaryLiveness>,
 ) -> Option<Remap> {
-    let nodes = positions.nodes(scope.start, scope.end);
     let body = positions.instructions(nodes.clone());
-    let mut sorter = Sorter::new(scope.first_local);
+    let mut sorter = Sorter::new(first_local);
     let mut moved = BTreeSet::new();
     let mut instructions = Vec::new();
     for (offset, node) in method.nodes[nodes.clone()].iter().enumerate() {
@@ -106,14 +113,17 @@ fn remap_range(
     if moved.is_empty() || !moved.is_disjoint(&shared) {
         return None;
     }
-    let flow = ControlFlowGraph::build(method, true);
-    let liveness = analyze_liveness(method);
+    let BoundaryLiveness { flow, frames } = liveness.get_or_insert_with(|| {
+        let flow = ControlFlowGraph::build(method, true);
+        let frames = analyze_liveness_with_graph(method, &flow);
+        BoundaryLiveness { flow, frames }
+    });
     for index in 0..method.nodes.len() {
         for &successor in flow.successors(index) {
             if nodes.contains(&index) != nodes.contains(&successor)
                 && moved
                     .iter()
-                    .any(|slot| liveness[successor].is_alive(usize::from(*slot)))
+                    .any(|slot| frames[successor].is_alive(usize::from(*slot)))
             {
                 return None;
             }
@@ -133,12 +143,34 @@ fn sort_ranges(method: &mut MethodNode) -> (bool, BTreeSet<LabelId>) {
     if ranges.is_empty() {
         return (false, BTreeSet::new());
     }
+    let boundaries = ranges
+        .iter()
+        .flat_map(|scope| [scope.start, scope.end])
+        .collect();
+    if !fits_optimization(method) {
+        return (false, boundaries);
+    }
     let positions = Positions::new(method);
-    let mut boundaries = BTreeSet::new();
-    let mut changed = false;
+    let mut liveness = None;
+    let mut applied: Vec<Range<usize>> = Vec::new();
     for scope in ranges {
-        boundaries.extend([scope.start, scope.end]);
-        let Some(remap) = remap_range(method, &positions, scope) else {
+        let nodes = positions.nodes(scope.start, scope.end);
+        // A remap preserves the live slots on every edge through its boundary. The original
+        // frames therefore still answer boundary queries for disjoint or enclosing scopes.
+        if applied.iter().any(|previous| {
+            let overlaps = nodes.start < previous.end && previous.start < nodes.end;
+            let encloses = nodes.start <= previous.start && previous.end <= nodes.end;
+            overlaps && !encloses
+        }) {
+            continue;
+        }
+        let Some(remap) = remap_range(
+            method,
+            &positions,
+            nodes.clone(),
+            scope.first_local,
+            &mut liveness,
+        ) else {
             continue;
         };
         for (index, instruction) in remap.instructions {
@@ -148,9 +180,9 @@ fn sort_ranges(method: &mut MethodNode) -> (bool, BTreeSet<LabelId>) {
             method.local_variables[index].slot = slot;
         }
         method.max_locals = method.max_locals.max(remap.max_locals);
-        changed = true;
+        applied.push(nodes);
     }
-    (changed, boundaries)
+    (!applied.is_empty(), boundaries)
 }
 
 pub(crate) fn sort_scoped_locals(method: &mut MethodNode) -> bool {
@@ -186,7 +218,7 @@ pub(super) fn sort_after_fix_stack(body: &mut EditableMethod) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::jvm::method_node::LocalVariable;
+    use crate::jvm::method_node::{InlineLocalRange, LocalVariable};
 
     fn var(op: u8, slot: u16) -> Node {
         Node::Insn(Insn::Var { op, slot })
@@ -243,6 +275,19 @@ mod tests {
             Node::Insn(Insn::Op(0x57)),
             Node::Insn(Insn::Op(0xb1)),
         ]);
+        assert!(!sort_scoped_locals(&mut method));
+        assert_eq!(method.nodes[1], var(0x36, 2));
+        assert_eq!(method.local_variables[0].slot, 1);
+    }
+
+    #[test]
+    fn a_method_past_the_analysis_limit_keeps_its_layout() {
+        let mut method = two_locals();
+        method.max_locals = u16::MAX;
+        method
+            .nodes
+            .extend(std::iter::repeat_n(Node::Insn(Insn::Op(0x00)), 1_000));
+        method.nodes.push(Node::Insn(Insn::Op(0xb1)));
         assert!(!sort_scoped_locals(&mut method));
         assert_eq!(method.nodes[1], var(0x36, 2));
         assert_eq!(method.local_variables[0].slot, 1);
