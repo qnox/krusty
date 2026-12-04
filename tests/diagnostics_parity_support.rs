@@ -100,3 +100,25 @@ pub(super) fn assert_error_parity(cases: &[&str]) {
     }
     assert!(mismatches.is_empty(), "{}", mismatches.join("\n\n"));
 }
+
+/// The Kotlin release's public language switch for prohibiting unused qualifier type arguments.
+pub(super) fn forbid_useless_type_arguments() -> &'static str {
+    if krusty::kotlin_version::environment_release()
+        >= krusty::kotlin_version::KotlinVersion::V2_5_0
+    {
+        "-XXLanguage:+ForbidUselessTypeArgumentsIn26"
+    } else {
+        "-XXLanguage:+ForbidUselessTypeArgumentsIn25"
+    }
+}
+
+/// The warning suffix used until unused qualifier type arguments become an error.
+pub(super) fn useless_type_arguments_deprecation() -> &'static str {
+    if krusty::kotlin_version::environment_release()
+        >= krusty::kotlin_version::KotlinVersion::V2_5_0
+    {
+        "This will become an error in language version 2.6. See: https://youtrack.jetbrains.com/issue/KTLC-390"
+    } else {
+        "This will become an error in language version 2.5. See https://youtrack.jetbrains.com/issue/KTLC-390."
+    }
+}
