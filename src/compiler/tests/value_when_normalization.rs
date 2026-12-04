@@ -20,10 +20,16 @@ fn converting_a_checked_exhaustive_when_without_else_preserves_its_proof() {
         unreachable!();
     };
     let original_branches = branches.clone();
-    assert_eq!(original_branches.len(), 2);
-    assert!(original_branches
+    let subject_failure = crate::features::Session::default()
+        .features()
+        .has("NoWhenBranchMatchedExceptionWithMessage");
+    assert_eq!(original_branches.len(), 2 + usize::from(subject_failure));
+    assert!(original_branches[..2]
         .iter()
         .all(|(condition, _)| condition.is_some()));
+    if subject_failure {
+        assert!(original_branches[2].0.is_none());
+    }
     assert_eq!(ir.whens.exhaustive.get(&original), Some(&Ty::Int));
     let result = Ty::nullable(Ty::Int);
     let conversion = ir.add_expr(IrExpr::type_op(
@@ -45,12 +51,15 @@ fn converting_a_checked_exhaustive_when_without_else_preserves_its_proof() {
         branches.iter().zip(&original_branches)
     {
         assert_eq!(condition, original_condition);
-        assert!(condition.is_some(), "normalization must not invent an else");
         let (original_stmts, original_value) = match ir.expr(*original_body) {
             IrExpr::Block {
                 stmts,
                 value: Some(value),
             } => (stmts.clone(), *value),
+            IrExpr::Block { value: None, .. } => {
+                assert_eq!(body, original_body, "the divergent branch is preserved");
+                continue;
+            }
             _ => (Vec::new(), *original_body),
         };
         let (stmts, value) = match ir.expr(*body) {
