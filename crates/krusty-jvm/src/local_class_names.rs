@@ -84,9 +84,18 @@ fn declaration_path(
         Some(IrLocalClassOwner::External(owner)) => qualified_name(owner),
         None => qualified_name(provenance.source.facade(facade)),
     };
+    push_declaration_tail(&mut path, provenance, std::iter::empty());
+    path
+}
+
+fn push_declaration_tail<'a>(
+    path: &mut String,
+    provenance: &IrLocalClassNameProvenance,
+    mut lambda_names: impl Iterator<Item = Option<&'a str>>,
+) {
     for parent in provenance.parents.iter() {
         path.push('.');
-        push_declaration_name(&mut path, parent);
+        push_declaration_name(path, parent, &mut lambda_names);
     }
     path.push('.');
     match provenance.ordinal {
@@ -98,12 +107,15 @@ fn declaration_path(
                 .expect("a named local class carries its source name"),
         ),
     }
-    path
 }
 
 /// The name kotlinc's IR gives an enclosing declaration: the JVM method a role lowers into
-/// (`<init>`, `<clinit>`, `<get-x>`), `<anonymous>` for a lambda, or the source name.
-fn push_declaration_name(path: &mut String, declaration: &EnclosingDeclaration) {
+/// (`<init>`, `<clinit>`, `<get-x>`), the lambda’s lifted name or `<anonymous>`, or the source name.
+fn push_declaration_name<'a>(
+    path: &mut String,
+    declaration: &EnclosingDeclaration,
+    lambda_names: &mut impl Iterator<Item = Option<&'a str>>,
+) {
     match declaration {
         EnclosingDeclaration::Function(name) | EnclosingDeclaration::EnumEntry(name) => {
             path.push_str(name)
@@ -118,7 +130,9 @@ fn push_declaration_name(path: &mut String, declaration: &EnclosingDeclaration) 
             path.push_str(property);
             path.push('>');
         }
-        EnclosingDeclaration::Lambda => path.push_str("<anonymous>"),
+        EnclosingDeclaration::Lambda => {
+            path.push_str(lambda_names.next().flatten().unwrap_or("<anonymous>"));
+        }
         EnclosingDeclaration::InstanceInitializer => path.push_str("<init>"),
         EnclosingDeclaration::StaticInitializer => path.push_str("<clinit>"),
     }
@@ -242,6 +256,65 @@ pub(crate) fn realize_copied_lambda_class_names(
         })
         .collect::<Vec<_>>();
     ir.lambda_class_names.extend(lambdas);
+}
+
+/// A callable reference generated in a lifted lambda has the lambda's lifted declaration name
+/// in its qualified sort key. Its classfile name still uses the source lambda's nominal class.
+pub(crate) fn realize_lifted_reference_paths(ir: &mut IrFile) {
+    let mut lifted = HashMap::<TypeName, Option<&str>>::default();
+    for (&function, &class) in &ir.lambda_class_names {
+        let name = ir.lifted_names.get(&function).map(String::as_str);
+        lifted
+            .entry(class)
+            .and_modify(|previous| {
+                if *previous != name {
+                    *previous = None;
+                }
+            })
+            .or_insert(name);
+    }
+    for (&expression, provenance) in &ir.callable_reference_provenance {
+        let lambda_count = provenance
+            .parents
+            .iter()
+            .filter(|parent| **parent == EnclosingDeclaration::Lambda)
+            .count();
+        if lambda_count == 0 {
+            continue;
+        }
+        let Some(&class) = ir.callable_reference_names.get(&expression) else {
+            continue;
+        };
+        // The naming table also carries lambda classes. Only replace the path of a reference,
+        // whose source expression may already have turned into a constructor call or singleton.
+        if lifted.contains_key(&class) {
+            continue;
+        }
+        let lexical_owner = match provenance.lexical_owner {
+            Some(IrLocalClassOwner::Class(owner)) => Some(ir.classes[owner as usize].fq_name),
+            Some(IrLocalClassOwner::External(owner)) => Some(owner),
+            None => None,
+        };
+        let mut names = std::iter::successors(class.exact_nested_owner(), |owner| {
+            owner.exact_nested_owner()
+        })
+        .take_while(|&owner| Some(owner) != lexical_owner)
+        .filter_map(|owner| lifted.get(&owner).copied())
+        .collect::<Vec<_>>();
+        if names.len() != lambda_count || names.iter().all(Option::is_none) {
+            continue;
+        }
+        names.reverse();
+        let Some(path) = ir.declaration_paths.get_mut(&class) else {
+            continue;
+        };
+        let mut lexical_tail = String::new();
+        push_declaration_tail(&mut lexical_tail, provenance, std::iter::empty());
+        if let Some(owner) = path.strip_suffix(&lexical_tail) {
+            path.truncate(owner.len());
+            push_declaration_tail(path, provenance, names.into_iter());
+        }
+    }
 }
 
 /// The class a source callable reference at `expression` compiles to, as [`realize`] named it.
