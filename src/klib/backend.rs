@@ -279,6 +279,7 @@ impl KlibBackend {
             .map(|(record, (secondary, nested))| {
                 record.tail(
                     ClassTailOptions {
+                        reference: ir.reference,
                         param_assertions: false,
                         annotations_in_metadata: self.annotations_in_metadata,
                         annotation_defaults_in_metadata,

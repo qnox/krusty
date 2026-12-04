@@ -84,7 +84,7 @@ pub(crate) fn package_fragment_with_classifier_applications(
     if let Some(approximate) = intersection_approximation {
         st = st.with_intersection_approximation(approximate);
     }
-    let mut requirements = VersionRequirementTable::default();
+    let mut requirements = VersionRequirementTable::for_reference(reference);
     let mut contract_types = ContractTypeTable::default();
     let mut package_message = Pb::new();
     st.open_type_table();

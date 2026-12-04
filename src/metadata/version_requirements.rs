@@ -4,6 +4,7 @@
 //! order of their first use, as kotlinc's `MutableVersionRequirementTable` does.
 
 use super::protobuf::Pb;
+use crate::kotlin_version::{KotlinVersion, ReferenceProfile};
 
 /// `ProtoBuf.VersionRequirement.VersionKind`. `LanguageVersion` is the proto default and omitted.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -127,9 +128,24 @@ pub fn needs_inline_parameter_null_check(
 #[derive(Default)]
 pub struct VersionRequirementTable {
     entries: Vec<VersionRequirement>,
+    omit_definitely_non_null: bool,
 }
 
 impl VersionRequirementTable {
+    pub(crate) fn for_reference(reference: ReferenceProfile) -> Self {
+        Self {
+            // Kotlin 2.5 keeps the type flag and drops its Kotlin 1.7 requirement.
+            omit_definitely_non_null: reference.release() >= KotlinVersion::V2_5_0,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn write_definitely_non_null(&mut self, declaration: &mut Pb, present: bool) {
+        if present && !self.omit_definitely_non_null {
+            declaration.field_varint(31, self.index(DEFINITELY_NON_NULL_TYPE));
+        }
+    }
+
     /// The table index of `requirement`, appending it on first use.
     pub fn index(&mut self, requirement: VersionRequirement) -> u64 {
         let index = match self.entries.iter().position(|&entry| entry == requirement) {

@@ -4,7 +4,7 @@
 
 use super::version_requirements::{
     needs_definitely_non_null_type, needs_inline_parameter_null_check,
-    spelling_contains_definitely_non_null_type, VersionRequirementTable, DEFINITELY_NON_NULL_TYPE,
+    spelling_contains_definitely_non_null_type, VersionRequirementTable,
     INLINE_PARAMETER_NULL_CHECK,
 };
 use crate::kotlin_version::{Quirk, ReferenceProfile};
@@ -759,9 +759,7 @@ fn function_pb(
     if needs_inline_parameter_null_check(flags, f.has_function_typed_parameter, param_assertions) {
         p.field_varint(31, requirements.index(INLINE_PARAMETER_NULL_CHECK));
     }
-    if needs_definitely_non_null_type(&f.spellings) {
-        p.field_varint(31, requirements.index(DEFINITELY_NON_NULL_TYPE));
-    }
+    requirements.write_definitely_non_null(&mut p, needs_definitely_non_null_type(&f.spellings));
     // The declared contract (Function.contract = 32) — `returns(…) implies …` / `callsInPlace`
     // effects a separate compilation applies at call sites.
     if let Some(contract) = &f.contract {
@@ -961,9 +959,10 @@ pub(crate) fn type_alias_pb(
     st.put_type(&mut p, 4, 5, &underlying); // TypeAlias.underlying_type(_id) = 4 / 5
     let expanded = type_pb_declared(st, alias.expansion, &alias.expansion_spelling, &tps);
     st.put_type(&mut p, 6, 7, &expanded); // TypeAlias.expanded_type(_id) = 6 / 7
-    if spelling_contains_definitely_non_null_type(&alias.expansion_spelling) {
-        p.field_varint(31, requirements.index(DEFINITELY_NON_NULL_TYPE));
-    }
+    requirements.write_definitely_non_null(
+        &mut p,
+        spelling_contains_definitely_non_null_type(&alias.expansion_spelling),
+    );
     p
 }
 
@@ -1197,9 +1196,7 @@ fn property_pb(
     if let Some(setter_flags) = words.setter {
         p.field_varint(8, setter_flags); // Property.setter_flags = 8
     }
-    if needs_definitely_non_null_type(&m.spellings) {
-        p.field_varint(31, requirements.index(DEFINITELY_NON_NULL_TYPE));
-    }
+    requirements.write_definitely_non_null(&mut p, needs_definitely_non_null_type(&m.spellings));
     if !st.is_klib() {
         jvm_property_signature(st, &mut p, m);
     }
@@ -1318,6 +1315,7 @@ pub(crate) struct MemberTables<'a> {
 /// The Kotlin declaration schema selected for a package's metadata.
 #[derive(Clone, Copy)]
 pub struct PackageMetadataFormat {
+    reference: ReferenceProfile,
     annotations_in_metadata: bool,
     legacy_companion_extension: bool,
 }
@@ -1325,6 +1323,7 @@ pub struct PackageMetadataFormat {
 impl PackageMetadataFormat {
     pub fn new(annotations_in_metadata: bool, reference: ReferenceProfile) -> Self {
         Self {
+            reference,
             annotations_in_metadata,
             legacy_companion_extension: reference
                 .has(Quirk::CompanionExtensionMetadataUsesStaticFlag),
@@ -1350,6 +1349,7 @@ pub(crate) fn write_package_members(
     let PackageMetadataFormat {
         annotations_in_metadata,
         legacy_companion_extension,
+        ..
     } = format;
     let mut build_order: Vec<(usize, PackageMember)> = members
         .functions
@@ -1457,7 +1457,7 @@ pub fn build_package_with_intersection_approximation(
         lookups.intersection_approximation,
         lookups.classifier_applications,
     );
-    let mut requirements = VersionRequirementTable::default();
+    let mut requirements = VersionRequirementTable::for_reference(format.reference);
     let mut contract_types = ContractTypeTable::default();
     let mut package = Pb::new();
     write_package_members(
