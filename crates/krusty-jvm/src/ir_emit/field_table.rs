@@ -35,15 +35,20 @@ impl<'ir> FieldTable<'ir> {
             cw.add_field_late_leading(field, None, Some("Lorg/jetbrains/annotations/NotNull;"));
             return Self(None);
         }
-        let order = ir
-            .class_id_by_name(companion)
-            .and_then(|companion| ir.class_source_order(companion))
-            .unwrap_or_else(|| {
-                panic!(
-                    "the companion `{}` of `{fq_name}` has no recorded source position",
-                    companion.render()
-                )
-            });
+        let companion_id = ir.class_id_by_name(companion).unwrap_or_else(|| {
+            panic!(
+                "the companion `{}` of `{fq_name}` has no class declaration",
+                companion.render()
+            )
+        });
+        // A synthesized companion is appended to the owner's declarations. Its inventory position
+        // is anchored on the owner for declaration lookup, not a written property boundary.
+        let order = if ir.class_diagnostic_span(companion_id).is_some() {
+            ir.class_source_order(companion_id)
+                .expect("a written companion retains its source order")
+        } else {
+            u32::MAX
+        };
         Self(Some(ProgramOrderStatics::new(
             ir, c, fq_name, companion, order,
         )))
