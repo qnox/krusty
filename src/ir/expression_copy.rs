@@ -216,6 +216,7 @@ fn expression_facts(ir: &mut IrFile, source: ExprId, target: ExprId, action: Exp
         recursive_type_of: _,
         wraps_tail_call_continuations: _,
         reference: _,
+        source_language: _,
         floating_point_text_at_run_time: _,
         null_receiver_is_unchecked: _,
         file_annotations: _,

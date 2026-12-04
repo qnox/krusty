@@ -275,6 +275,7 @@ fn emit_analyzed_into<B: Backend>(
         ir.recursive_type_of = features.has("JvmSupportRecursiveTypeOf");
         ir.wraps_tail_call_continuations = features.has("WrapContinuationForTailCallFunctions");
         ir.reference = features.reference();
+        ir.source_language = features.language_version();
         ir.record_floating_point_text(target);
         ir.source_debug =
             crate::ir::SourceDebug::from_map(&source_map, source_id, &source_line_counts);
