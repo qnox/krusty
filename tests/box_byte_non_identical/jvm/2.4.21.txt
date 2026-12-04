@@ -178,11 +178,8 @@ callableReference/function/extensionInDelegatedSam.kt
 callableReference/function/extensionPassedToDelegatedSam.kt
 callableReference/function/genericCallableReferenceWithReifiedTypeParam.kt
 callableReference/function/innerClassConstructorWithTwoReceivers.kt
-callableReference/function/innerConstructorFromTopLevelNoArgs.kt
-callableReference/function/innerConstructorFromTopLevelOneStringArg.kt
 callableReference/function/kt32462.kt
 callableReference/function/local/enumExtendsTrait.kt
-callableReference/function/local/extensionToLocalClass.kt
 callableReference/function/local/extensionWithClosure.kt
 callableReference/function/local/localLocal.kt
 callableReference/function/nestedExtensionInSAMInterface.kt
@@ -1739,7 +1736,6 @@ regressions/arrayListThroughCollectionInterfaces.kt
 regressions/arrayListValueMembers.kt
 regressions/arrayLiteralSpread.kt
 regressions/atomicCompareExchange.kt
-regressions/callableReferenceToImplicitReceiverUnitCoercion.kt
 regressions/captureStorageDefaultMetadata.kt
 regressions/closureWriteConformingSmartCast.kt
 regressions/closureWriteConformingSmartCastStringBuilder.kt
