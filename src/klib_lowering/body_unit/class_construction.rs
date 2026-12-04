@@ -337,7 +337,15 @@ impl<'u, 's> Linker<'u, 's> {
         else {
             return Ok(());
         };
-        self.materialize_class(ir, &delegation.target, delegation.target_selected)?;
+        if let Some(selected) = delegation.target_selected {
+            self.materialize_class(ir, &delegation.target, selected)?;
+        } else {
+            self.materialize_declared_instances(
+                ir,
+                &delegation.target,
+                delegation.header.contract,
+            )?;
+        }
         let class = *self.classes.get(&delegation.target).ok_or_else(|| {
             KlibBodyDeclineReason::SignatureMismatch(
                 "an admitted delegation target materialized no class".to_owned(),

@@ -357,7 +357,7 @@ enum PendingInitialization<'a> {
     },
     /// The arguments of each constant of a materialized enum class, in declaration order, which
     /// lower to the constants' own rather than to the function's body.
-    EnumEntries(Vec<Vec<crate::metadata::klib_ir::tree::KlibIrExprId>>),
+    EnumEntries(Vec<super::enum_classes::EnumEntryInitialization>),
 }
 
 /// The declaration of a body this unit emits, and for a value class member, its class.
@@ -987,19 +987,10 @@ impl DependencyBodyUnit {
                 KlibBodyDeclineReason::CalleeDeclined(decline) => *decline,
                 reason => KlibBodyDecline::new(body.identity.declaration.clone(), reason),
             };
-            if let Some((class, PendingInitialization::EnumEntries(arguments))) =
-                &body.initialization
+            if linker
+                .lower_enum_entry_arguments(&mut self.ir, &self.builtins, &body)
+                .map_err(declined)?
             {
-                BodyLowering::new(
-                    body.arena,
-                    function,
-                    &body.header,
-                    &self.builtins,
-                    &mut self.ir,
-                    &mut linker,
-                )
-                .enum_entry_arguments(*class, arguments)
-                .map_err(declined)?;
                 continue;
             }
             // The secondary constructor a class initialization materialized, which carries its

@@ -98,19 +98,26 @@ impl<'a> BodyLowering<'a> {
     pub(in super::super) fn enum_entry_arguments(
         mut self,
         class: ClassId,
-        entries: &[Vec<crate::metadata::klib_ir::tree::KlibIrExprId>],
+        entries: &[(crate::ir::IrConstructorTarget, &[KlibIrExprId])],
     ) -> Lowered<()> {
-        let parameters = self.ir.classes[class as usize]
-            .ctor_args
-            .iter()
-            .map(|parameter| parameter.ty)
-            .collect::<Vec<_>>();
         if entries.len() != self.ir.classes[class as usize].enum_entries.len() {
             return Err(mismatch(
                 "an enum's entry frame disagrees with its materialized constants",
             ));
         }
-        for (ordinal, arguments) in entries.iter().enumerate() {
+        for (ordinal, &(constructor, arguments)) in entries.iter().enumerate() {
+            let owner = &self.ir.classes[class as usize];
+            let parameters = if constructor.primary() {
+                owner
+                    .ctor_args
+                    .iter()
+                    .map(|parameter| parameter.ty)
+                    .collect()
+            } else {
+                owner.secondary_ctors[constructor.ordinal as usize - 1]
+                    .params
+                    .clone()
+            };
             if arguments.len() != parameters.len() {
                 return Err(mismatch(
                     "an enum constant passes another number of arguments than its constructor takes",
@@ -123,7 +130,8 @@ impl<'a> BodyLowering<'a> {
                 .collect::<Lowered<Vec<_>>>()?;
             let entry = &mut self.ir.classes[class as usize].enum_entries[ordinal];
             entry.args = arguments;
-            entry.constructor_parameter_types.clone_from(&parameters);
+            entry.constructor = constructor;
+            entry.constructor_parameter_types = parameters;
         }
         Ok(())
     }
