@@ -83,7 +83,9 @@ impl Emitter<'_> {
     /// Emit `node`, the expression `e`, leaving the value of its Kotlin type: a call whose callee
     /// returns the wrapper of its primitive result is unboxed.
     pub(super) fn emit_value_node(&mut self, e: ExprId, node: &IrExpr, code: &mut CodeBuilder) {
-        if self.unit_polymorphic_values.contains(&e) && !self.discarded_polymorphic_calls.contains(&e) {
+        if self.unit_polymorphic_values.contains(&e)
+            && !self.discarded_polymorphic_calls.contains(&e)
+        {
             self.discarded_polymorphic_calls.insert(e);
             self.emit_physical_value_node(e, node, code);
             self.discarded_polymorphic_calls.remove(&e);
