@@ -708,6 +708,14 @@ quirks! {
         kind: PlatformBehavior,
         platforms: [Native],
     }
+    /// An inlined ordinary callable reference captures its bound receiver as `$receiver`.
+    /// From 2.5 it uses `receiver`, matching inlined suspend callable references.
+    InlineCallableReferenceReceiverHasDollarPrefix {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [Jvm],
+    }
     /// A call `name { ... }` or `receiver.name { ... }` whose callee is a property reached through
     /// the invoke convention does not report two equally specific extension properties of that
     /// name as ambiguous: it binds the first of them in import order and takes the lambda's
