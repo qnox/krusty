@@ -127,6 +127,37 @@ fn delegated_script_properties_have_no_dispatch_receiver_like_kotlinc() {
 }
 
 #[test]
+fn a_mutable_script_property_reference_captures_the_script_like_kotlinc() {
+    let classes = common::classes_against_kotlinc_module(&[(
+        "receiver.kts",
+        "var value = \"O\"\n\
+         val reference = ::value\n\
+         reference.set(reference.get() + \"K\")\n\
+         check(value == \"OK\")\n",
+    )]);
+    let receiver_shape = |bytes: &[u8]| {
+        let carrier =
+            krusty::jvm::classreader::parse_class(bytes).expect("reference carrier class");
+        let fields = carrier
+            .fields
+            .into_iter()
+            .map(|field| (field.name, field.descriptor))
+            .collect::<Vec<_>>();
+        let constructor = carrier
+            .methods
+            .into_iter()
+            .find(|method| method.name == "<init>")
+            .expect("reference carrier constructor");
+        (fields, constructor.descriptor)
+    };
+    let name = "Receiver$reference$1";
+    assert_eq!(
+        receiver_shape(&classes.krusty[name]),
+        receiver_shape(&classes.reference[name]),
+    );
+}
+
+#[test]
 fn the_script_starts_at_its_file_header_like_kotlinc() {
     assert_script_matches_kotlin(
         "packaged.kts",
