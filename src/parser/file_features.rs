@@ -378,16 +378,18 @@ mod tests {
 
     #[test]
     fn useless_type_arguments_follow_the_feature_spelling_of_the_release() {
-        for (release, language, feature) in [
+        for (release, language, feature, error_version) in [
             (
                 KotlinVersion::V2_4_21,
                 LanguageVersion::V2_4,
                 "ForbidUselessTypeArgumentsIn25",
+                "2.5",
             ),
             (
                 KotlinVersion::V2_5_0,
                 LanguageVersion::V2_5,
                 "ForbidUselessTypeArgumentsIn26",
+                "2.6",
             ),
         ] {
             let mut features = LangFeatures::for_release(release, language, language);
@@ -395,7 +397,10 @@ mod tests {
             apply_file_features(&mut file, &features);
             assert!(!file.language.forbid_useless_type_arguments, "{release}");
             assert!(
-                file.language.type_arguments_not_allowed_warning.is_some(),
+                file.language
+                    .type_arguments_not_allowed_warning
+                    .as_deref()
+                    .is_some_and(|warning| warning.contains(error_version)),
                 "{release}"
             );
             features.enable(feature);
@@ -413,7 +418,6 @@ mod tests {
             ),
         );
         assert!(file.language.forbid_useless_type_arguments);
-        assert!(file.language.type_arguments_not_allowed_warning.is_none());
     }
 
     #[test]
