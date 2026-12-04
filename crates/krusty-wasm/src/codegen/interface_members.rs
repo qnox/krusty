@@ -1112,12 +1112,26 @@ impl FileRecorder<'_, '_, '_> {
                                     }),
                             })
                     }
+                };
+                match slot {
+                    Some(slot) if self.slot_is_abstract(slot) => return Ok(None),
+                    Some(slot) => (self.slot_function(slot)?, Some(slot)),
+                    None => {
+                        // A runtime-owned superclass has no class table to inherit. Its
+                        // materialized member still takes the receiver and can implement the
+                        // interface directly, as a default method does.
+                        let function = function
+                            .filter(|&function| {
+                                ir.functions[function as usize]
+                                    .dispatch_receiver
+                                    .is_some_and(super::represents_dependency_classifier)
+                            })
+                            .ok_or_else(|| {
+                                self.declined("a dependency's interface member with no slot")
+                            })?;
+                        (self.slot_entry(&Slot::Function(function))?, None)
+                    }
                 }
-                .ok_or_else(|| self.declined("a dependency's interface member with no slot"))?;
-                if self.slot_is_abstract(slot) {
-                    return Ok(None);
-                }
-                (self.slot_function(slot)?, Some(slot))
             }
         };
         let declared = member_signature(declaration.0, declaration.1)?;
