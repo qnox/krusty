@@ -101,8 +101,8 @@ impl Emitter<'_> {
                     self.emit_statement_block(expression, stmts.clone(), *value, code);
                     return;
                 }
-                // A discarded `try` runs its branches as statements, as a discarded `when` does,
-                // but still holds the result temporary its type gives it.
+                // A typed `try` still materializes its protected result. The enclosing statement
+                // discards that join, and the optimizer can then remove dead stores.
                 IrExpr::Try {
                     body,
                     catches,
@@ -115,7 +115,9 @@ impl Emitter<'_> {
                         finally: *finally,
                         result: *result,
                     };
-                    self.emit_try(expression, parts, true, code);
+                    self.with_unit_polymorphic_results(expression, |emitter| {
+                        emitter.emit_try(expression, parts, true, code);
+                    });
                     return;
                 }
                 IrExpr::Block {
@@ -270,6 +272,51 @@ impl Emitter<'_> {
 }
 
 impl Emitter<'_> {
+    /// Kotlin's polymorphic signature lowering propagates a discarded result through its
+    /// contributing expressions. A typed branch join still receives `Unit` from a void call.
+    fn with_unit_polymorphic_results(&mut self, expression: u32, emit: impl FnOnce(&mut Self)) {
+        let mut pending = vec![expression];
+        let mut added = Vec::new();
+        let mut visited = krusty::fx_hash::HashSet::default();
+        while let Some(expression) = pending.pop() {
+            if !visited.insert(expression) {
+                continue;
+            }
+            match self.ir.expr(expression) {
+                IrExpr::Call { .. }
+                    if self
+                        .default_call_operands
+                        .has_polymorphic_object_result(expression)
+                        && self.unit_polymorphic_values.insert(expression) =>
+                {
+                    added.push(expression);
+                }
+                IrExpr::TypeOp {
+                    op: krusty::ir::IrTypeOp::ImplicitCoercion,
+                    arg,
+                    ..
+                } => {
+                    pending.push(*arg);
+                }
+                IrExpr::Block { stmts, value } => {
+                    pending.extend(value.or_else(|| stmts.last().copied()));
+                }
+                IrExpr::When { branches, .. } => {
+                    pending.extend(branches.iter().map(|(_, branch)| *branch));
+                }
+                IrExpr::Try { body, catches, .. } => {
+                    pending.push(*body);
+                    pending.extend(catches.iter().map(|catch| catch.body));
+                }
+                _ => {}
+            }
+        }
+        emit(self);
+        for expression in added {
+            self.unit_polymorphic_values.remove(&expression);
+        }
+    }
+
     /// Whether the value of `expression` is, however nested in blocks, branches, and `try`s, that
     /// of a signature-polymorphic call with an `Object` result.
     pub(super) fn ends_in_polymorphic_call(&self, expression: u32) -> bool {
