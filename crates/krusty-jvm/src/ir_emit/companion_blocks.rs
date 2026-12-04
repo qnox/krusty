@@ -9,6 +9,7 @@
 
 use super::*;
 use krusty::ir::IrStaticAccessor;
+use krusty::jvm::classfile::InnerClassSpec;
 use krusty::jvm::names::type_descriptor;
 use krusty::metadata::class_builder::{JvmFieldSignature, JvmPropertySignature};
 
@@ -158,6 +159,19 @@ fn interface_storage_class(interface: &str, group: StorageGroup) -> String {
     format!("{interface}$$PrivateFields{}", group.number())
 }
 
+fn interface_storage_inner_class(
+    interface: &str,
+    holder: &str,
+    group: StorageGroup,
+) -> InnerClassSpec {
+    InnerClassSpec {
+        inner: holder.to_owned(),
+        outer: Some(interface.to_owned()),
+        name: Some(format!("$PrivateFields{}", group.number())),
+        access: 0x101a, // PRIVATE | STATIC | FINAL | SYNTHETIC
+    }
+}
+
 /// The storage group of interface `class`'s stored block property `index`.
 fn storage_group(ir: &IrFile, class: &IrClass, index: u32) -> StorageGroup {
     let companion_order = class
@@ -285,17 +299,24 @@ pub(super) fn accessor_methodref(
 /// Emit interface `class`'s block-property storage classes (see [`StorageGroup`]): for each
 /// group, one package-private static field per stored property, a `<clinit>` that runs their
 /// initializers in declaration order, and the empty `init()` the interface's own `<clinit>`
-/// calls. Returns each class's name and bytes.
+/// calls. Register each nested class on the interface and return its name and bytes.
 pub(super) fn emit_interface_storage_classes(
     ir: &IrFile,
     class: &IrClass,
+    writer: &mut ClassWriter,
     facade: &str,
     env: &EmitEnv,
     opts: &EmitOptions,
 ) -> Vec<(String, Vec<u8>)> {
+    let interface = class.fq_name();
     StorageGroup::ALL
         .iter()
-        .filter_map(|&group| emit_interface_storage_class(ir, class, group, facade, env, opts))
+        .filter_map(|&group| {
+            let (holder, bytes) =
+                emit_interface_storage_class(ir, class, group, facade, env, opts)?;
+            writer.add_inner_class(interface_storage_inner_class(&interface, &holder, group));
+            Some((holder, bytes))
+        })
         .collect()
 }
 
@@ -322,6 +343,7 @@ fn emit_interface_storage_class(
     cw.add_method(0x1019, INTERFACE_STORAGE_INIT, "()V", &init); // PUBLIC | STATIC | FINAL | SYNTHETIC
     let initializers = storage_initializers(ir, &storage).collect::<Vec<_>>();
     if !initializers.is_empty() {
+        cw.seed_utf8("<clinit>");
         let mut e = Emitter::new(
             ir,
             &mut cw,
@@ -367,6 +389,7 @@ fn emit_interface_storage_class(
     }
     let xi = synthetic_class_xi(super::metadata_policy::SYNTHETIC_PRIVATE);
     cw.set_kotlin_metadata(3, opts.metadata_stamp(), xi, &[], &[]);
+    cw.add_inner_class(interface_storage_inner_class(&interface, &holder, group));
     Some((holder, env.run.finish_class(cw)))
 }
 

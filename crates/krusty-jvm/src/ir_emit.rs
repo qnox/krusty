@@ -2945,7 +2945,7 @@ fn emit_interface_class(
     }
     emit_jvm_interface_companion_surface(ir, c, facade, env, &mut cw);
     extra.extend(companion_blocks::emit_interface_storage_classes(
-        ir, c, facade, env, opts,
+        ir, c, &mut cw, facade, env, opts,
     ));
     // An interface is a VIEW of the same `IrClass` every other kind is — compute its `@Metadata` (and
     // therefore its debug tables/annotations) through the shared path, exactly like `emit_class`.
