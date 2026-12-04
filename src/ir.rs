@@ -1620,7 +1620,8 @@ pub struct IrFile {
     class_source_orders: crate::fx_hash::HashMap<ClassId, u32>,
     /// Exact source declaration span for each source classifier. This survives the bounded parser
     /// unit only for diagnostics classified after representation selection.
-    class_diagnostic_spans: crate::fx_hash::HashMap<ClassId, crate::diag::Span>,
+    class_diagnostic_spans:
+        crate::fx_hash::HashMap<ClassId, class_declaration_facts::ClassDiagnosticSpans>,
     /// Stable `(classifier declaration, interface-delegation ordinal)` to its generated storage
     /// field. Common lowering predeclares this source-ordered layout once and both checked
     /// constructor initializers and forwarding-plan materialization consume the exact coordinate.
