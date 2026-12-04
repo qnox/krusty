@@ -319,8 +319,8 @@ mod tests {
                 .as_deref(),
             Some(
                 "Type arguments are not allowed when static member is accessed. This will become \
-                 an error in language version 2.6. See \
-                 https://youtrack.jetbrains.com/issue/KTLC-390."
+                 an error in language version 2.6. See: \
+                 https://youtrack.jetbrains.com/issue/KTLC-390"
             )
         );
 

@@ -40,6 +40,7 @@ class WarningP {
 const OUTER_IMPORTED: &str = "-XXLanguage:+ReportDeprecationsOfOuterImportedClasses";
 const IMPLICIT_INVOKE: &str = "-XXLanguage:+ReportDeprecationsOfClassifiersInImplicitInvokes";
 const COMPANION: &str = "-XXLanguage:+ReportDeprecatedCompanionInDelegation";
+const BEFORE_MIGRATION: &[&str] = &["-language-version", "2.4"];
 
 fn dependency() -> PathBuf {
     common::kotlinc_library(DEPENDENCY).expect("reference kotlinc builds the dependency")
@@ -70,8 +71,21 @@ fn assert_matches_kotlinc(
     let reference_errors = render(&common::compiler_errors(&result.reference_stderr));
     let krusty_warnings = render(&common::compiler_warnings(&krusty_output));
     let reference_warnings = render(&common::compiler_warnings(&result.reference_stderr));
-    assert_eq!(reference_errors, errors, "kotlinc errors");
-    assert_eq!(reference_warnings, warnings, "kotlinc warnings");
+    let labels_diagnostic_links = krusty::kotlin_version::environment_release()
+        >= krusty::kotlin_version::KotlinVersion::V2_5_0;
+    let expected = |diagnostics: &[&str]| {
+        diagnostics
+            .iter()
+            .map(|&diagnostic| match diagnostic.split_once(" See https://") {
+                Some((message, link)) if labels_diagnostic_links => {
+                    format!("{message} See: https://{}", link.trim_end_matches('.'))
+                }
+                _ => diagnostic.to_owned(),
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(reference_errors, expected(errors), "kotlinc errors");
+    assert_eq!(reference_warnings, expected(warnings), "kotlinc warnings");
     assert_eq!(krusty_errors, reference_errors, "errors\n{krusty_output}");
     assert_eq!(
         krusty_warnings, reference_warnings,
@@ -96,7 +110,7 @@ fun use() = f()
     assert_matches_kotlinc(
         &[("Use.kt", source)],
         &[common::stdlib_jar(), dependency()],
-        &[],
+        BEFORE_MIGRATION,
         &[],
         &[
             &format!("Use.kt:1:8: {b}"),
@@ -137,7 +151,7 @@ fn file_suppression_uses_published_policy_but_does_not_hide_migration_warning() 
             "@file:Suppress(\"DEPRECATION\", \"DEPRECATION_ERROR\")\n\nimport lib.A.B.X\n",
         )],
         &[common::stdlib_jar(), dependency()],
-        &[],
+        BEFORE_MIGRATION,
         &[],
         &[
             "Use.kt:3:8: 'class A : Any' is deprecated. dep a. This will become an error in language version 2.5. See https://youtrack.jetbrains.com/issue/KTLC-397.",
@@ -186,12 +200,12 @@ const ORDINARY_WARNINGS_IN_MIGRATING_POSITIONS: &[&str] = &[
 ];
 
 #[test]
-fn migrating_positions_follow_the_selected_releases_exact_diagnostics() {
+fn migrating_positions_report_exact_warnings_in_language_version_2_4() {
     let warnings: &[&str] = MIGRATION_WARNINGS;
     assert_matches_kotlinc(
         &[("Use.kt", MIGRATING_USES)],
         &[common::stdlib_jar(), dependency()],
-        &[],
+        BEFORE_MIGRATION,
         &[],
         warnings,
     );
@@ -248,10 +262,11 @@ fn named_warning_policy_controls_deprecation_error_migration_period() {
     ];
     let classpath = [common::stdlib_jar(), dependency()];
     for case in cases {
+        let arguments = [BEFORE_MIGRATION, case.arguments].concat();
         assert_matches_kotlinc(
             &[("Use.kt", MIGRATING_USES)],
             &classpath,
-            case.arguments,
+            &arguments,
             case.errors,
             case.warnings,
         );
@@ -271,7 +286,7 @@ fun use() = Factory()
     assert_matches_kotlinc(
         &[("Use.kt", source)],
         &[common::stdlib_jar()],
-        &[],
+        BEFORE_MIGRATION,
         &[],
         warnings,
     );
@@ -321,7 +336,7 @@ fun use() {
     assert_matches_kotlinc(
         &[("Use.kt", source)],
         &[common::stdlib_jar(), dependency()],
-        &[],
+        BEFORE_MIGRATION,
         &[],
         warnings,
     );
@@ -357,10 +372,17 @@ fun use() {
 
 #[test]
 fn completed_migrations_restore_declared_error_levels() {
+    let arguments: &[&str] = if krusty::kotlin_version::environment_release()
+        >= krusty::kotlin_version::KotlinVersion::V2_5_0
+    {
+        &[]
+    } else {
+        &[OUTER_IMPORTED, IMPLICIT_INVOKE, COMPANION]
+    };
     assert_matches_kotlinc(
         &[("Use.kt", MIGRATING_USES)],
         &[common::stdlib_jar(), dependency()],
-        &[OUTER_IMPORTED, IMPLICIT_INVOKE, COMPANION],
+        arguments,
         &[
             "Use.kt:1:8: 'class A : Any' is deprecated. dep a.",
             "Use.kt:10:5: 'object O : Any' is deprecated. dep o.",
@@ -375,7 +397,7 @@ fn qualified_companion_assignment_keeps_the_written_target_span() {
     assert_matches_kotlinc(
         &[("Use.kt", "fun use() {\n    lib.P += 1\n}\n")],
         &[common::stdlib_jar(), dependency()],
-        &[],
+        BEFORE_MIGRATION,
         &[],
         &[
             "Use.kt:2:9: 'companion object Companion : Any' is deprecated. dep companion. This will become an error in language version 2.5. See https://youtrack.jetbrains.com/issue/KTLC-408.",

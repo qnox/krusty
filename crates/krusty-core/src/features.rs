@@ -475,9 +475,13 @@ impl LangFeatures {
     /// The release-owned formatting policy for a deprecation diagnostic whose leading message is
     /// only known when the checker has selected the declaration involved.
     pub fn deprecation_warning_format(&self, feature: &str) -> Option<DeprecationWarningFormat> {
-        self.table()
-            .get(feature)
-            .map(LanguageFeature::deprecation_warning_format)
+        if self.release() >= KotlinVersion::V2_5_0 {
+            self.labelled_deprecation_warning_format(feature)
+        } else {
+            self.table()
+                .get(feature)
+                .map(LanguageFeature::deprecation_warning_format)
+        }
     }
 
     /// The explicitly set features and their states, by name.
@@ -1021,14 +1025,17 @@ mod tests {
         const FEATURE: &str = "ForbidValueClassRecursionViaTypeParameters";
         const MESSAGE: &str = "value class cannot be recursive.";
         for release in KotlinVersion::supported() {
+            let issue = if release >= KotlinVersion::V2_5_0 {
+                "See: https://youtrack.jetbrains.com/issue/KT-85848"
+            } else {
+                "See https://youtrack.jetbrains.com/issue/KT-85848."
+            };
             assert_eq!(
                 LangFeatures::for_release(release, LanguageVersion::V2_4, LanguageVersion::V2_4)
                     .deprecation_warning_message(FEATURE, MESSAGE),
-                Some(
-                    "value class cannot be recursive. This will become an error in language \
-                     version 2.5. See https://youtrack.jetbrains.com/issue/KT-85848."
-                        .to_string()
-                ),
+                Some(format!(
+                    "{MESSAGE} This will become an error in language version 2.5. {issue}"
+                )),
                 "{release}"
             );
         }
