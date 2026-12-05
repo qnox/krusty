@@ -5,6 +5,7 @@
 //! receiver callable collection, member-extension selection, applicability, and generic inference.
 
 use super::*;
+use crate::fir::ResolvedDelegateDispatchName;
 use crate::kotlin_version::{KotlinVersion, ReferenceProfile};
 use crate::types::TyKind;
 
@@ -89,7 +90,7 @@ pub(crate) struct DelegateConventionSite {
     pub(crate) by_span: Span,
     pub(crate) dispatch_receiver: Option<Ty>,
     pub(crate) extension_receiver: Option<Ty>,
-    pub(crate) dispatch_diagnostic_name: Option<DelegateDispatchDiagnosticName>,
+    pub(crate) dispatch_diagnostic_name: Option<ResolvedDelegateDispatchName>,
     pub(crate) is_var: bool,
     /// Written property type. An error-typed convention argument is rendered from this syntax,
     /// including type arguments a flat name cannot carry.
@@ -101,12 +102,6 @@ pub(crate) struct DelegateConventionSite {
     pub(crate) written_extension_receiver: Option<crate::ast::TypeRef>,
     /// Kotlinc spelling of `written_extension_receiver` after its leaves have been classified.
     pub(crate) failed_extension_display: Option<String>,
-}
-
-#[derive(Clone)]
-pub(crate) enum DelegateDispatchDiagnosticName {
-    Source(Box<str>),
-    Anonymous,
 }
 
 pub(crate) fn written_property_type(
@@ -266,8 +261,8 @@ impl DelegateConventionSite {
     fn property_reference_dispatch_ty(&self, ty: Ty) -> String {
         debug_assert_eq!(self.dispatch_receiver, Some(ty));
         match &self.dispatch_diagnostic_name {
-            Some(DelegateDispatchDiagnosticName::Source(name)) => name.to_string(),
-            Some(DelegateDispatchDiagnosticName::Anonymous) => {
+            Some(ResolvedDelegateDispatchName::Source(name)) => name.to_string(),
+            Some(ResolvedDelegateDispatchName::Anonymous) => {
                 if self.reference.at_least(KotlinVersion::V2_5_0) {
                     "<anonymous>".to_string()
                 } else {
@@ -302,8 +297,8 @@ impl DelegateConventionSite {
         if let Some(dispatch) = self.dispatch_receiver {
             debug_assert_eq!(dispatch, ty);
             match &self.dispatch_diagnostic_name {
-                Some(DelegateDispatchDiagnosticName::Source(name)) => return name.to_string(),
-                Some(DelegateDispatchDiagnosticName::Anonymous) => {
+                Some(ResolvedDelegateDispatchName::Source(name)) => return name.to_string(),
+                Some(ResolvedDelegateDispatchName::Anonymous) => {
                     return "<anonymous>".to_string();
                 }
                 None => panic!("a delegate dispatch diagnostic must retain its source kind"),
