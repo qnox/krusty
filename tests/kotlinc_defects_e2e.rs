@@ -689,6 +689,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         | Quirk::InlineObjectDeclaredFieldsLeadConstructor
         | Quirk::NotNullOperatorDropsIntersectionApproximation
         | Quirk::OpenValueClassMetadataOmitsImplicitAnyMembers
+        | Quirk::NullableInstanceOfTestsNonNullFirst
         | Quirk::JvmTargetsEndAt26
         | Quirk::MissingIntersectionMemberOmitsReceiver
         | Quirk::JvmClashPointsToClassName
