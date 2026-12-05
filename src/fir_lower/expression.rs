@@ -61,18 +61,16 @@ impl BodyLowering<'_> {
         // kotlinc folds an intrinsic-const operation over constants before any other lowering, so
         // the whole operation becomes its value.
         let folded = self.constants.fold(self.body, expression_id);
-        // A conversion or range construction that realizes an inline call in place ends that
-        // inlined call.
-        let ends_inlined_call = folded.is_none()
-            && match &expression.kind {
-                FirExprKind::ImplicitConversion { conversion, .. } => {
-                    self.body.is_inlined_call_conversion(conversion.origin)
-                }
-                FirExprKind::Range {
-                    ends_inlined_call, ..
-                } => *ends_inlined_call,
-                _ => false,
-            };
+        // Preserve the selected inline call's origin even when the operation folds to a literal.
+        let ends_inlined_call = match &expression.kind {
+            FirExprKind::ImplicitConversion { conversion, .. } => {
+                self.body.is_inlined_call_conversion(conversion.origin)
+            }
+            FirExprKind::Range {
+                ends_inlined_call, ..
+            } => *ends_inlined_call,
+            _ => false,
+        };
         // kotlinc then flattens nested concatenations into one, merging each run of constant
         // arguments into one `String` constant.
         let concatenation = folded
