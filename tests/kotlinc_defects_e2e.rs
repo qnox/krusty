@@ -695,6 +695,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         | Quirk::NullableInstanceOfTestsNonNullFirst
         | Quirk::JvmTargetsEndAt26
         | Quirk::MissingIntersectionMemberOmitsReceiver
+        | Quirk::JvmFacadeClashPointsToPackageDirective
         | Quirk::JvmClashPointsToClassName
         | Quirk::JvmSourceClashPointsToDeclarationStart
         | Quirk::CompanionExtensionMetadataUsesStaticFlag

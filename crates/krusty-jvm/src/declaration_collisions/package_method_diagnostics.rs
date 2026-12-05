@@ -380,7 +380,12 @@ fn declaration_span(ir: &IrFile, declaration: Declaration) -> Span {
             property, setter, ..
         } => property_accessor_span(ir, property, setter),
         Declaration::PropertyAnnotationMarker { .. } | Declaration::InPlaceDelegate { .. } => {
-            Span::new(0, 0)
+            let package_directive = ir
+                .reference
+                .has(krusty::kotlin_version::Quirk::JvmFacadeClashPointsToPackageDirective)
+                .then_some(ir.package_keyword_span)
+                .flatten();
+            package_directive.unwrap_or_else(|| Span::new(0, 0))
         }
     }
 }

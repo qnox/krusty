@@ -349,7 +349,7 @@ fn package_delegate_method_clashes_with_a_companion_extension_default_accessor()
 }
 
 /// Generated methods live in an internal map, but platform-clash diagnostics follow their
-/// properties' stable source order when several generated declarations share the file-start span.
+/// properties' source order when several generated declarations share the facade header span.
 #[test]
 fn package_delegate_method_clashes_keep_source_order() {
     const SOURCE: &str = "package store\n\
@@ -358,11 +358,11 @@ fn package_delegate_method_clashes_keep_source_order() {
         \n\
         operator fun Unit.getValue(thisRef: Any?, property: KProperty<*>): Int = 1\n\
         \n\
-        val first: Int by Unit\n\
-        fun `getFirst$delegate`(): Any? = Unit\n\
+        val z: Int by Unit\n\
+        fun `getZ$delegate`(): Any? = Unit\n\
         \n\
-        val second: Int by Unit\n\
-        fun `getSecond$delegate`(): Any? = Unit\n";
+        val a: Int by Unit\n\
+        fun `getA$delegate`(): Any? = Unit\n";
     let result = common::compiler_diagnostics(
         &[("PackageDelegateMethodClashOrder.kt", SOURCE)],
         &[common::stdlib_jar()],
