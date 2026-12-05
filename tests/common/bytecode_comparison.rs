@@ -1003,7 +1003,7 @@ fn classes_against_kotlinc_lib_request(
     let inputs = super::common_core::byte_dump::class_dump_inputs(
         src,
         &target,
-        &[],
+        &kotlinc_extra,
         std::slice::from_ref(&library),
     );
     let reference = super::common_core::byte_dump::kotlinc_class_tree(
