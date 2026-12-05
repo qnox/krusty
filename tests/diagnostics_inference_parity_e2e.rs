@@ -2,7 +2,7 @@
 
 use super::common;
 use super::diagnostics_parity_support::{
-    errors, first_error, ObservedError, RECURSIVE_INFERENCE_MESSAGE,
+    errors, expected_unsafe_call, first_error, ObservedError, RECURSIVE_INFERENCE_MESSAGE,
 };
 
 #[test]
@@ -444,7 +444,7 @@ fn subjectless_when_fallthrough_diagnostics_match_kotlinc() {
             file: "WhenFallthrough.kt".to_string(),
             line: 2,
             column: 15,
-            message: "only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'String?'.".to_string(),
+            message: expected_unsafe_call("String?"),
         },
         ObservedError {
             file: "WhenFallthrough.kt".to_string(),
