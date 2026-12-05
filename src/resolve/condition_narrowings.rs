@@ -76,8 +76,8 @@ impl Checker<'_> {
         declined: &mut Vec<(String, Ty)>,
     ) {
         // `!cond` flips the branch facts: the narrowings of `cond`-false hold when `!cond` is true
-        // (and vice versa). Recursing with a flipped `truth` also yields De Morgan for `!(a && b)` /
-        // `!(a || b)` through the combine rule below.
+        // (and vice versa). `!(a || b)` then becomes the combine rule below. `!(a && b)` is the
+        // disjunction `!a || !b`, whose facts are the common supertype of the two sides.
         if let Expr::Unary {
             op: UnOp::Not,
             operand,
@@ -114,6 +114,14 @@ impl Checker<'_> {
                     return;
                 }
             }
+            // `a && b` false is `!a || !b`, and `a || b` true is `a || b`. Each side proves its
+            // own type; a path both sides name is their common supertype (`null` or `Header` is
+            // `Header?`). A path only one side names is not definite.
+            let disjoins = (!truth && op == BinOp::And) || (truth && op == BinOp::Or);
+            if disjoins {
+                self.collect_disjunction_narrowings(scope, lhs, rhs, truth, out);
+                return;
+            }
             let combines = (truth && op == BinOp::And) || (!truth && op == BinOp::Or);
             if combines {
                 self.collect_condition_narrowings(scope, lhs, truth, out, declined);
@@ -126,4 +134,74 @@ impl Checker<'_> {
         out.extend(self.smartcast_narrowings(scope, cond, !truth, declined));
         self.as_cast_narrowings(scope, cond, out);
     }
+
+    /// Facts that hold when either `lhs` or `rhs` has truth `truth`.
+    ///
+    /// Both sides must prove the same path. Their common supertype is the fact: `e == null`
+    /// proves `Nothing?` and `e is Header` proves `Header`, so `e` is `Header?`. One side
+    /// staying silent leaves the path unproved. Incomparable proofs on one side are not folded
+    /// into a wider type.
+    fn collect_disjunction_narrowings(
+        &self,
+        scope: &CheckerScope<'_>,
+        lhs: ExprId,
+        rhs: ExprId,
+        truth: bool,
+        out: &mut Vec<(NarrowPath, Ty)>,
+    ) {
+        let (left, _) = self.condition_narrowings(scope, lhs, truth);
+        let (right, _) = self.condition_narrowings(scope, rhs, truth);
+        let mut paths = Vec::new();
+        for (path, _) in left.iter().chain(right.iter()) {
+            if !paths.iter().any(|seen: &NarrowPath| seen == path) {
+                paths.push(path.clone());
+            }
+        }
+        for path in paths {
+            let Some(left_ty) = one_proven_type(self, proven_types(&left, &path)) else {
+                continue;
+            };
+            let Some(right_ty) = one_proven_type(self, proven_types(&right, &path)) else {
+                continue;
+            };
+            let Some(joined) = self.semantic_common_supertype(left_ty, right_ty) else {
+                continue;
+            };
+            let Some(stable) = self.stable_path_ty(scope, &path, self.span(lhs)) else {
+                continue;
+            };
+            if joined == stable || joined == Ty::Error || joined.mentions_pending() {
+                continue;
+            }
+            if !self.receiver_is_assignable(joined, stable) {
+                continue;
+            }
+            out.push((path, joined));
+        }
+    }
+}
+
+fn proven_types(narrowings: &[(NarrowPath, Ty)], path: &NarrowPath) -> Vec<Ty> {
+    narrowings
+        .iter()
+        .filter(|(proven, _)| proven == path)
+        .map(|(_, ty)| *ty)
+        .collect()
+}
+
+/// The single type a disjunct proves, or the most specific when every other proof contains it.
+fn one_proven_type(checker: &Checker<'_>, types: Vec<Ty>) -> Option<Ty> {
+    let mut chosen: Option<Ty> = None;
+    for ty in types {
+        if ty == Ty::Error || ty.mentions_pending() {
+            return None;
+        }
+        chosen = Some(match chosen {
+            None => ty,
+            Some(current) if checker.receiver_is_assignable(current, ty) => current,
+            Some(current) if checker.receiver_is_assignable(ty, current) => ty,
+            Some(_) => return None,
+        });
+    }
+    chosen
 }
