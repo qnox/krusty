@@ -1880,6 +1880,9 @@ impl<'a> FileLowering<'a> {
                 let idle = body.builder.ins().icmp(IntCC::Equal, activating, zero);
                 can_construct = body.builder.ins().band(can_construct, idle);
             }
+            if let Some(ready) = owner.and_then(|owner| body.companion_statics_idle(owner)) {
+                can_construct = body.builder.ins().band(can_construct, ready);
+            }
             let construct = body.builder.create_block();
             let done = body.builder.create_block();
             body.builder

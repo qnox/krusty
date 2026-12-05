@@ -2067,6 +2067,21 @@ pub(super) fn define_class_functions(
                 krusty::fx_hash::HashMap::default(),
                 Ty::Unit,
             );
+            // A companion's getter is its owner's initialization: the owner's superclasses
+            // initialize first, then the companion's own superclasses, then the companion. The
+            // owner itself is in progress here, so the companion's chain does not re-enter it.
+            let owner = class
+                .is_companion
+                .then(|| {
+                    ir.classes
+                        .iter()
+                        .position(|owner| owner.companion_class == Some(class.fq_name_id()))
+                })
+                .flatten()
+                .map(|owner| owner as ClassId);
+            if let Some(owner) = owner {
+                body.return_current_companion_during_statics(owner, singleton.global);
+            }
             // A recursive getter returns the same slot. Mark activation before it can call a
             // superclass or superinterface, while that slot is still unpublished.
             if let Some(started) = started {
@@ -2081,18 +2096,6 @@ pub(super) fn define_class_functions(
                     .ref_is_null()
                     .if_(BlockType::Empty);
             }
-            // A companion's getter is its owner's initialization: the owner's superclasses
-            // initialize first, then the companion's own superclasses, then the companion. The
-            // owner itself is in progress here, so the companion's chain does not re-enter it.
-            let owner = class
-                .is_companion
-                .then(|| {
-                    ir.classes
-                        .iter()
-                        .position(|owner| owner.companion_class == Some(class.fq_name_id()))
-                })
-                .flatten()
-                .map(|owner| owner as ClassId);
             for activated in owner.into_iter().chain([id]) {
                 body.activate_class_fully(activated, owner)?;
             }
