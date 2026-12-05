@@ -80,4 +80,5 @@ pub(crate) const EMITTED_CALL_FORMS: crate::metadata::klib_ir::tree::EmittedCall
         converted_closure: closure_forms::converted_closure,
     };
 pub use decline::{KlibBodyDecline, KlibBodyDeclineReason};
+pub(crate) use inline_templates::lower_serialized_inline_template;
 pub use inline_templates::{lower_inline_template, KlibInlineTemplate, TemplateCallees};

@@ -47,7 +47,7 @@ mod host_imports;
 pub(crate) use fake_overrides::emitted_body;
 #[cfg(test)]
 mod initializer_capability_tests;
-mod inline_functions;
+pub(super) mod inline_functions;
 mod local_class;
 mod private_members;
 mod sam_placement;
