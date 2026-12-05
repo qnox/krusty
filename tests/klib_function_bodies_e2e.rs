@@ -636,6 +636,18 @@ fn dependency_inline_copies_preserve_arguments_that_need_no_serialized_cast() {
 }
 
 #[test]
+fn klib_serializes_guarded_receivers_and_elvis_temporary_roles() {
+    let (files, _) = program_sources(include_str!(
+        "box_regressions/multimodule/libraryGuardedReceivers.kt"
+    ));
+    let work = scratch("klib-guarded-receivers");
+    let product = write_library(&work, &files);
+    let reference = kotlinc_library(&work, &files);
+    assert_eq!(dump_ir(&product), dump_ir(&reference));
+    std::fs::remove_dir_all(work).expect("remove the dump directory");
+}
+
+#[test]
 fn kotlinc_reads_krusty_written_default_arguments_as_it_writes_them() {
     assert_kotlinc_dump(DEFAULT_ARGUMENTS, "krusty-default-arguments-dump");
 }
