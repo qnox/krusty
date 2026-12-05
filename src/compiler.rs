@@ -281,7 +281,7 @@ fn emit_analyzed_into<B: Backend>(
             features.table().get("CompanionBlocks").is_some() && features.has("CompanionBlocks");
         ir.reference = features.reference();
         ir.source_language = features.language_version();
-        ir.record_floating_point_text(target);
+        ir.record_body_constant_folding(target);
         ir.source_debug =
             crate::ir::SourceDebug::from_map(&source_map, source_id, &source_line_counts);
         let mut sink = match crate::fir_lower::CommonIrBodySink::new(&index, source_id, &mut ir) {

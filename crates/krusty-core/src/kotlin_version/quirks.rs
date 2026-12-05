@@ -220,6 +220,14 @@ quirks! {
         kind: PlatformBehavior,
         platforms: [WasmJs, WasmWasi],
     }
+    /// JVM, JS and WASI fold a string constant's `length` in an ordinary body before 2.5.
+    /// A `const val` initializer folds it in every release.
+    StringLengthIsFoldedInBodies {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [Jvm, WasmWasi],
+    }
     /// Kotlin/Wasm leaves the text of a `Float` or `Double` constant in a body's string template,
     /// `String.plus` or `toString()` to its run-time `toString`, which prints `1e-5` as `0.00001`
     /// where the JVM's folded text is `1.0E-5`. A `const val` initializer is folded on every

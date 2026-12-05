@@ -664,6 +664,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         | Quirk::LocalVariableAnnotationArgumentIsNotConstant
         | Quirk::ReturnValueCheckerHasNoDefaultMode
         | Quirk::LambdaContextParametersOmittedFromLocals
+        | Quirk::StringLengthIsFoldedInBodies
         | Quirk::FeaturePreReleaseBoundIsInclusive
         | Quirk::ConstantGotoNotThreadedToComparison
         | Quirk::NanResultFoldedToConstant => None,

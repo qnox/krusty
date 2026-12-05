@@ -276,12 +276,7 @@ pub(crate) fn lower_body_with_context(
         .declaration_header(declaration)
         .is_some_and(|header| header.flags.has(crate::fir::DeclarationFlags::CONST))
     {
-        lowering.constants = constant_evaluation::ConstantEvaluation::new(
-            constant_evaluation::ConstantText {
-                floating_point: true,
-            },
-            true,
-        );
+        lowering.constants = constant_evaluation::ConstantEvaluation::for_const_initializer();
     }
     let root_is_default = body.is_default_fragment();
     lowering.expansion_enclosure = root_enclosure(index, lowering.ir, declaration);
@@ -732,12 +727,7 @@ impl<'a> BodyLowering<'a> {
             .and_then(|count| count.checked_add(u32::from(has_extension_receiver)))
             .expect("too many FIR value slots");
         Self {
-            constants: constant_evaluation::ConstantEvaluation::new(
-                constant_evaluation::ConstantText {
-                    floating_point: !ir.floating_point_text_at_run_time,
-                },
-                ir.folds_nan_results(),
-            ),
+            constants: constant_evaluation::ConstantEvaluation::for_body(ir),
             expression_states: vec![LoweringState::Uncomputed; body.expression_count()],
             statement_states: vec![LoweringState::Uncomputed; body.statement_count()],
             body,
