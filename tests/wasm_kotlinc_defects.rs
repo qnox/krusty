@@ -37,8 +37,6 @@ struct WasmDefect {
     source: &'static str,
     observed: Observed,
     targets: &'static [WasmTarget],
-    /// The kotlinc arguments the program needs, which krusty's lane derives from its directives.
-    arguments: &'static [&'static str],
 }
 
 const BOTH: &[WasmTarget] = &[WasmTarget::Js, WasmTarget::Wasi];
@@ -49,77 +47,66 @@ const DEFECTS: &[WasmDefect] = &[
         source: include_str!("box_regressions/invokeCallOnEqualExtensionProperties.kt"),
         observed: Observed::Answer("OK"),
         targets: BOTH,
-        arguments: &[],
     },
     WasmDefect {
         stem: "wasmListAddAllOfItsRange",
         source: include_str!("kotlinc_defects/listAddAllOfItsRange.kt"),
         observed: Observed::Answer("raised [1, 2, 3, null, null]; raised [1, 2, 3, 2, 3]"),
         targets: BOTH,
-        arguments: &[],
     },
     WasmDefect {
         stem: "wasmArrayLiteralSpreadReadWhenFilled",
         source: include_str!("kotlinc_defects/arrayLiteralSpreadReadWhenFilled.kt"),
         observed: Observed::Answer("after, tail"),
         targets: BOTH,
-        arguments: &[],
     },
     WasmDefect {
         stem: "wasmStringCompareToSign",
         source: include_str!("kotlinc_defects/stringCompareToSign.kt"),
         observed: Observed::Answer("-1 1"),
         targets: &[WasmTarget::Js],
-        arguments: &[],
     },
     WasmDefect {
         stem: "wasmStringBuilderReversedRange",
         source: include_str!("kotlinc_defects/stringBuilderReversedRange.kt"),
         observed: Observed::Answer("illegal argument"),
         targets: BOTH,
-        arguments: &[],
     },
     WasmDefect {
         stem: "wasmSuspendFunctionCast",
         source: include_str!("kotlinc_defects/suspendFunctionCast.kt"),
         observed: Observed::Answer("rejected"),
         targets: BOTH,
-        arguments: &[],
     },
     WasmDefect {
         stem: "wasmNullCastToNonNullType",
         source: include_str!("kotlinc_defects/nullCastToNonNullType.kt"),
         observed: Observed::Answer("class cast, class cast, class cast"),
         targets: BOTH,
-        arguments: &[],
     },
     WasmDefect {
         stem: "wasmNullCastToNonNullTypeParameter",
         source: include_str!("kotlinc_defects/nullCastToNonNullTypeParameter.kt"),
         observed: Observed::Answer("accepted"),
         targets: BOTH,
-        arguments: &[],
     },
     WasmDefect {
         stem: "wasmNullReceiverThroughAdapter",
         source: include_str!("kotlinc_defects/nullReceiverThroughAdapter.kt"),
         observed: Observed::Trap,
         targets: BOTH,
-        arguments: &[],
     },
     WasmDefect {
         stem: "wasmLambdaRunInitializesItsFile",
         source: include_str!("kotlinc_defects/lambdaRunInitializesItsFile.kt"),
         observed: Observed::Answer("S;built;initialized;lambda;called;"),
         targets: BOTH,
-        arguments: &[],
     },
     WasmDefect {
         stem: "wasmClassInitializationOrder",
         source: include_str!("kotlinc_defects/classInitializationOrder.kt"),
         observed: Observed::Answer("aBD"),
         targets: BOTH,
-        arguments: &["-XXLanguage:+CompanionBlocksAndExtensions"],
     },
 ];
 
@@ -173,11 +160,7 @@ fn reproduces(defect: &WasmDefect, target: WasmTarget) {
         .unwrap();
         vec![path]
     };
-    let arguments = defect
-        .arguments
-        .iter()
-        .map(|argument| argument.to_string())
-        .collect::<Vec<_>>();
+    let arguments = crate::common::language_directives::kotlinc_args(defect.source);
     let reference = crate::reference_wasm_program::run_wasm_reference_program_with(
         compilation_target(target),
         &work,

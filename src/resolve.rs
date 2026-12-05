@@ -13283,7 +13283,7 @@ impl<'a> Checker<'a> {
                 name,
                 ty,
                 delegate,
-                DelegateConventionSite::local(by_span, is_var),
+                DelegateConventionSite::local(by_span, is_var, self.file.language.reference),
             ),
             Stmt::LocalLateinit { name, ty } => {
                 if self.declared_in_current_scope(scope, &name) {
@@ -35296,7 +35296,12 @@ impl<'a> Checker<'a> {
                         let this_ref = extension_receiver.unwrap_or(owner_ref);
                         let expected_property = checked_declared_property
                             .filter(|ty| !ty.mentions_error() && !ty.mentions_pending());
-                        let mut site = DelegateConventionSite::of(bp, dispatch, extension_receiver);
+                        let mut site = DelegateConventionSite::of(
+                            bp,
+                            dispatch,
+                            extension_receiver,
+                            self.file.language.reference,
+                        );
                         site.dispatch_diagnostic_name = Some(if is_anonymous_object {
                             delegated_properties::DelegateDispatchDiagnosticName::Anonymous
                         } else {

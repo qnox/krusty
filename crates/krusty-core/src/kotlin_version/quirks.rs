@@ -607,13 +607,10 @@ quirks! {
         kind: PlatformBehavior,
         platforms: [Native],
     }
-    /// Kotlin/Wasm initializes a class on entry to its constructor, after the constructor's
-    /// arguments, and a superclass's companion object that has no `companion { }` statics beside
-    /// it initializes after the class's own statics; a static use of the class leaves such a
-    /// companion object alone. KT-84267 already gave companion objects the JVM's superclass-first
-    /// order. The language rule, which the JVM follows, initializes the class before the arguments
-    /// of its construction, with each superclass and its companion object first. A backend quirk,
-    /// which only the Wasm backend tests.
+    /// Kotlin/Wasm initializes the hierarchy on entry to a constructor, after the arguments.
+    /// Kotlin/Wasm 2.4 also defers superclass companions with no block statics on construction
+    /// and skips them on static use. The language rule initializes a class before the arguments
+    /// of its construction, with each superclass and its companion object first.
     WasmClassInitializesInItsConstructor {
         since: None,
         fixed_in: None,

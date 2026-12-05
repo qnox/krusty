@@ -586,6 +586,7 @@ impl ProductionSignatureSemantics<'_> {
     ) -> crate::resolve::delegated_properties::DelegateConventionSite {
         let (dispatch_receiver, extension_receiver) = self.delegate_receivers(site);
         crate::resolve::delegated_properties::DelegateConventionSite {
+            reference: self.table.reference(),
             by_span,
             dispatch_receiver,
             extension_receiver,

@@ -868,7 +868,7 @@ mod tests {
     }
 
     /// A floating box prints its value, so another file boxing one leaves an erased `toString`
-    /// compilable.
+    /// compilable with the standard library that supplies its text formatter.
     #[test]
     fn an_erased_to_string_prints_another_files_floating_box() {
         let show = "fun show(value: Any?): String = value.toString()\n\
@@ -879,7 +879,8 @@ mod tests {
         ] {
             for target in WasmTarget::ALL {
                 for sources in [[show, other], [other, show]] {
-                    let (outputs, diagnostics) = compile_program(target, Entry::Box, &sources);
+                    let (outputs, diagnostics) =
+                        compile_program_with_stdlib(target, Entry::Box, &sources);
                     assert_eq!(diagnostics, Vec::<String>::new(), "{sources:?}");
                     assert!(!outputs.is_empty(), "{sources:?}");
                 }
