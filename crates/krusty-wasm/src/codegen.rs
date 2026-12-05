@@ -68,6 +68,7 @@ impl WasmBackend {
 #[derive(Default)]
 pub struct WasmModule {
     started: Option<Started>,
+    library_floating_point_text: bool,
     /// A file was declined, so the module is incomplete and is never encoded.
     declined: bool,
     /// The function the program starts in, and the file that declares it, once one has.
@@ -88,6 +89,8 @@ pub struct WasmModule {
     /// top-level property access, as kotlinc does; a dependency's file has no such access path
     /// from another dependency's.
     initializers: Vec<u32>,
+    /// Support initializers run before eager source initializers, including deferred support.
+    support_initializers: Vec<u32>,
 }
 
 struct Started {
@@ -186,6 +189,56 @@ impl Backend for WasmBackend {
     /// sequence's `toString` (`crate::char_sequence_appends`).
     fn appends_char_sequences_by_index(&self) -> bool {
         true
+    }
+
+    fn uses_library_floating_point_text(
+        &self,
+        reference: krusty::kotlin_version::ReferenceProfile,
+    ) -> bool {
+        reference.release() >= krusty::kotlin_version::KotlinVersion::V2_5_0
+    }
+
+    fn enable_library_floating_point_text(&self, state: &mut Self::State) {
+        state.library_floating_point_text = true;
+    }
+
+    fn needs_library_floating_point_text(&self, state: &Self::State) -> bool {
+        state
+            .started
+            .as_ref()
+            .is_some_and(|started| started.runtime.needs_library_floating_point_text())
+    }
+
+    fn bind_library_floating_point_text(
+        &self,
+        state: &mut Self::State,
+        text: &krusty::backend::FloatingPointText,
+        diags: &mut krusty::diag::DiagSink,
+    ) {
+        let Some(started) = &mut state.started else {
+            return;
+        };
+        if !started.runtime.needs_library_floating_point_text() {
+            return;
+        }
+        let result = started
+            .callables
+            .dependency_object(text.companion)
+            .ok_or("the selected floating-point formatter did not publish its companion instance")
+            .and_then(|owner| {
+                started.runtime.bind_library_floating_point_text(
+                    &mut started.module,
+                    owner,
+                    started.callables.dependency(&text.float),
+                    started.callables.dependency(&text.double),
+                )
+            });
+        if let Err(message) = result {
+            diags.error(
+                krusty::diag::Span::new(0, 0),
+                format!("internal error: {message}"),
+            );
+        }
     }
 
     fn imports_wasm_functions(&self) -> bool {
@@ -308,9 +361,14 @@ impl Backend for WasmBackend {
         // checks on them.
         file.ir.record_klib_checks();
         let library = library_behavior::of(file.ir.reference);
-        let started = state
-            .started
-            .get_or_insert_with(|| Started::new(self.target, library));
+        let library_floating_point_text = state.library_floating_point_text;
+        let started = state.started.get_or_insert_with(|| {
+            let mut started = Started::new(self.target, library);
+            if library_floating_point_text {
+                started.runtime.enable_library_floating_point_text();
+            }
+            started
+        });
         if started.runtime.library() != library {
             decline(
                 state,
@@ -413,7 +471,14 @@ impl Backend for WasmBackend {
             decline(state, construct);
             return Vec::new();
         }
-        state.initializers.extend(lowered.initializer);
+        match file.kind {
+            krusty::backend::CheckedIrUnitKind::Source => {
+                state.initializers.extend(lowered.initializer);
+            }
+            krusty::backend::CheckedIrUnitKind::DependencySupport => {
+                state.support_initializers.extend(lowered.initializer);
+            }
+        }
         if let Some((function, _)) = selected {
             let entry = match lowered.functions.get(function as usize).copied() {
                 Some(Some(entry)) => entry,
@@ -489,7 +554,7 @@ impl Backend for WasmBackend {
         let ty = started.module.func_type(Vec::new(), Vec::new());
         let mut code = Code::default();
         let mut locals = Vec::new();
-        for initializer in &state.initializers {
+        for initializer in state.support_initializers.iter().chain(&state.initializers) {
             code.call(*initializer);
         }
         if let Some(file) = state.entry_file_initialization {

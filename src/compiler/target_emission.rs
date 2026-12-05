@@ -1,10 +1,11 @@
-//! Target emission of checked source files: the program's dependency support, then each file.
+//! Target emission of checked source files and the program's dependency support.
 //!
 //! A backend that emits library bodies (dependency support) lowers no source file while the
 //! program is still being checked. Each module's checked files wait here, with the module state
 //! their backend view borrows, until the whole program is known, so dependency support is closed
-//! over every file's uses at once. A backend without dependency support lowers each file as soon
-//! as it is checked.
+//! over every file's uses at once. Runtime conversions can reserve links while lowering and
+//! request their selected library bodies afterward. A backend without dependency support lowers
+//! each file as soon as it is checked.
 
 use super::{dependency_body_emission, ArtifactOrigin, TargetEmission};
 use crate::backend::{
@@ -144,6 +145,21 @@ pub(super) fn emit_program<B: Backend>(
         target.state,
         &checked.iter().map(|(_, _, file)| file).collect::<Vec<_>>(),
     );
+    let floating_text = checked.last().and_then(|(_, state, source)| {
+        if !backend.uses_library_floating_point_text(source.ir.reference) {
+            return None;
+        }
+        let text = super::floating_point_text::selected(last.symbols.semantic_platform())?;
+        backend.enable_library_floating_point_text(target.state);
+        let anchor = dependency_body_emission::DependencyAnchor {
+            module_name: &state.module_name,
+            source: source.source,
+            stems: &state.stems,
+            origins: state.source_map.origins(),
+            facts: &state.facts,
+        };
+        Some((anchor, text))
+    });
     let uses = checked
         .iter()
         .map(|(_, state, file)| dependency_body_emission::DependencyUse {
@@ -186,6 +202,27 @@ pub(super) fn emit_program<B: Backend>(
         outputs
             .into_iter()
             .for_each(|artifact| artifacts(ArtifactOrigin::Source(raw_source), artifact));
+    }
+    if let Some((anchor, text)) = floating_text
+        .filter(|_| !diags.has_errors() && backend.needs_library_floating_point_text(target.state))
+    {
+        dependency_body_emission::emit_dependency_roots(
+            dependency_body_emission::DependencyRoots {
+                uses: &[],
+                anchor,
+                runtime: &[&text.realizations[0], &text.realizations[1]],
+            },
+            &last.symbols,
+            backend,
+            target.state,
+            target.dependency_support,
+            diags,
+        )
+        .into_iter()
+        .for_each(|artifact| artifacts(ArtifactOrigin::DependencySupport, artifact));
+        if !diags.has_errors() {
+            backend.bind_library_floating_point_text(target.state, &text.bindings, diags);
+        }
     }
 }
 

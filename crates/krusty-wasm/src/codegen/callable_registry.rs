@@ -16,6 +16,7 @@ use krusty::backend::{
 };
 use krusty::fir::{CallableId, ExternalCallableId, ResolvedFunctionOverrideTarget};
 use krusty::ir::{Callee, ExprId, IrExpr, IrFile, IrSuperCallKind};
+use krusty::types::TypeName;
 
 use super::super::encode::Module;
 use super::lower::Unsupported;
@@ -801,6 +802,11 @@ impl CallableRegistry {
     /// The function an earlier source module published under `identity`.
     pub(super) fn dependency(&self, identity: &KlibDependencyCallable) -> Option<u32> {
         self.dependencies.get(identity).copied()
+    }
+
+    /// The entry that returns the instance of an already emitted dependency object.
+    pub(super) fn dependency_object(&self, classifier: TypeName) -> Option<u32> {
+        self.instances.defined(&InstanceEntry::Object(classifier))
     }
 
     fn module_default_index(&mut self, target: CallableId, wasm: &mut Module) -> u32 {

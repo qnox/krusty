@@ -107,9 +107,6 @@ pub(super) fn emit_dependencies<B: Backend>(
     support_state: &mut DependencySupportState,
     diags: &mut DiagSink,
 ) -> Vec<Artifact> {
-    if !backend.emits_dependency_support() {
-        return Vec::new();
-    }
     let Some(&DependencyUse {
         file: source,
         facts: module_facts,
@@ -118,6 +115,59 @@ pub(super) fn emit_dependencies<B: Backend>(
     else {
         return Vec::new();
     };
+    emit_dependency_roots(
+        DependencyRoots {
+            uses,
+            anchor: DependencyAnchor {
+                module_name: source.module_name,
+                source: source.source,
+                stems: source.stems,
+                origins: source.origins,
+                facts: module_facts,
+            },
+            runtime: &[],
+        },
+        symbols,
+        backend,
+        state,
+        support_state,
+        diags,
+    )
+}
+
+/// Module facts needed to emit a support file after its source files have been consumed.
+pub(super) struct DependencyAnchor<'a> {
+    pub(super) module_name: &'a str,
+    pub(super) source: crate::fir::SourceFileId,
+    pub(super) stems: &'a [String],
+    pub(super) origins: &'a crate::fir::OriginStore,
+    pub(super) facts: &'a BackendModuleFacts,
+}
+
+pub(super) struct DependencyRoots<'a, 'ir> {
+    pub(super) uses: &'a [DependencyUse<'a, 'ir>],
+    pub(super) anchor: DependencyAnchor<'a>,
+    pub(super) runtime: &'a [&'a crate::libraries::ExternalCallableRealization],
+}
+
+/// Emit source-selected roots, or additional exact bodies requested by the target runtime.
+pub(super) fn emit_dependency_roots<B: Backend>(
+    roots: DependencyRoots<'_, '_>,
+    symbols: &PassTwoSymbols,
+    backend: &B,
+    state: &mut B::State,
+    support_state: &mut DependencySupportState,
+    diags: &mut DiagSink,
+) -> Vec<Artifact> {
+    if !backend.emits_dependency_support() {
+        return Vec::new();
+    }
+    let DependencyRoots {
+        uses,
+        anchor,
+        runtime,
+    } = roots;
+    let module_facts = anchor.facts;
     let platform = symbols.semantic_platform();
     let Some(facts) = platform.klib_dependency_body_facts() else {
         return Vec::new();
@@ -137,6 +187,7 @@ pub(super) fn emit_dependencies<B: Backend>(
     let selected = uses
         .iter()
         .flat_map(|use_| use_.file.callables.klib_body_callables())
+        .chain(runtime.iter().filter_map(|root| root.klib_body_callable()))
         .collect::<Vec<_>>();
     let accessors = match accessor_numbering::program_accessors(platform, &selected) {
         Ok(accessors) => accessors,
@@ -285,7 +336,10 @@ pub(super) fn emit_dependencies<B: Backend>(
             _ => Ok(false),
         },
     };
-    let mut ordinary: Vec<crate::libraries::KlibBodyCallable<'_>> = Vec::new();
+    let mut ordinary: Vec<_> = runtime
+        .iter()
+        .filter_map(|root| root.klib_body_callable())
+        .collect();
     for use_ in uses {
         match emitted_roots::ordinary_roots(
             platform,
@@ -360,6 +414,19 @@ pub(super) fn emit_dependencies<B: Backend>(
             && !support_state.in_progress.contains_key(root.identity())
     });
     let mut root_objects: Vec<crate::libraries::KlibBodyClassContract> = Vec::new();
+    for selected in runtime.iter().filter_map(|root| root.klib_body_callable()) {
+        if let Some(class) = selected
+            .class_contract()
+            .filter(|class| class.declares_instances())
+        {
+            if !root_objects
+                .iter()
+                .any(|known| known.classifier == class.classifier)
+            {
+                root_objects.push(class.clone());
+            }
+        }
+    }
     for use_ in uses {
         match emitted_roots::ordinary_root_objects(
             platform,
@@ -938,13 +1005,13 @@ pub(super) fn emit_dependencies<B: Backend>(
         support_state.next_support_unit += 1;
         let support_module = format!(
             "{}$klib_body${}${ordinal}",
-            source.module_name,
-            source.source.raw()
+            anchor.module_name,
+            anchor.source.raw()
         );
         let mut support = CheckedIrFile {
             ir: unit.into_ir(),
             kind: CheckedIrUnitKind::DependencySupport,
-            source: source.source,
+            source: anchor.source,
             classifiers: CheckedBackendClassifiers::new(module_facts, platform),
             callables,
             klib_first_stage_inlining: false,
@@ -952,8 +1019,8 @@ pub(super) fn emit_dependencies<B: Backend>(
             dependency_exports: exports,
             native_plugins: symbols.native_plugins(),
             module_name: &support_module,
-            stems: source.stems,
-            origins: source.origins,
+            stems: anchor.stems,
+            origins: anchor.origins,
         };
 
         // Reserve only identities this concrete unit has already proved it will publish. The
