@@ -749,6 +749,8 @@ pub enum IrExpr {
     EnumEntries {
         classifier: TypeName,
     },
+    /// Run class initialization steps here in a shared initialization body.
+    RunClassActivation(Box<[IrClassActivationStep]>),
     /// One constant of `classifier` being built by [`crate::backend::enums`]: `construction`, a
     /// `New` of the enum or of the constant's body subclass, with `kotlin.Enum`'s `name` and
     /// `ordinal` storage holding these values before any constructor runs. A target owns that
