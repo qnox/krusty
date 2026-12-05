@@ -198,8 +198,13 @@ impl Run {
                 None => false,
             },
             Pass::UnusedLocalSlots => {
+                // Lay out each splice after the transformations have removed its temporary
+                // accesses. A different scope can still use those same slots, so the global
+                // compactor cannot close a gap in just this splice.
+                let sorted = super::spliced_locals::sort_scoped_locals(method);
                 let parameters: BTreeSet<u16> = (0..context.parameter_slots).collect();
-                local_slots::compact(method, &parameters)
+                let compacted = local_slots::compact(method, &parameters);
+                sorted || compacted
             }
         };
         self.changed |= changed;
@@ -315,6 +320,58 @@ mod tests {
                 keeps_nop
             );
         }
+    }
+
+    #[test]
+    fn spliced_locals_are_laid_out_after_dead_accesses_are_removed() {
+        use crate::jvm::method_node::InlineLocalRange;
+        use crate::kotlin_version::{KotlinVersion, ReferenceProfile};
+
+        let mut method = MethodNode::new(0x0009, "f$$forInline", "(II)V");
+        let (start, live, end) = (method.new_label(), method.new_label(), method.new_label());
+        let store = |slot| Insn::Var { op: 0x36, slot };
+        let load = |slot| Insn::Var { op: 0x15, slot };
+        method.max_locals = 6;
+        method.inline_local_ranges.push(InlineLocalRange {
+            start,
+            end,
+            first_local: 2,
+        });
+        method.nodes = vec![
+            Node::Insn(Insn::Op(0x03)),
+            Node::Insn(store(4)),
+            Node::Label(start),
+            Node::Insn(Insn::Jump {
+                op: 0xa7,
+                target: live,
+            }),
+            Node::Insn(Insn::Op(0x03)),
+            Node::Insn(store(4)),
+            Node::Label(live),
+            Node::Insn(Insn::Op(0x03)),
+            Node::Insn(store(5)),
+            Node::Insn(load(5)),
+            Node::Insn(store(2)),
+            Node::Label(end),
+            Node::Insn(Insn::Op(0xb1)),
+        ];
+        let value_classes = ValueClassDescriptors::default();
+        let mut context = context(&value_classes);
+        context.parameter_slots = 2;
+        context.kept_for_inlining = true;
+        context.quirks = ReferenceProfile::of_release(KotlinVersion::V2_5_0);
+        assert!(matches!(
+            optimize(&mut method, &context),
+            Outcome::Changed { .. }
+        ));
+        assert_eq!(
+            method
+                .instructions()
+                .filter(|insn| matches!(insn, Insn::Var { .. }))
+                .cloned()
+                .collect::<Vec<_>>(),
+            [store(4), store(2), load(2), store(3)]
+        );
     }
 
     #[test]
