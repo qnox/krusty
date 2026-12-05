@@ -24,7 +24,7 @@ pub(super) fn selected_sam_constructor_result(
     }
     let target = Ty::obj_args_name(internal, type_arguments);
     let signature = crate::symbol_resolver::semantic_sam_signature(&source, target)?;
-    let fixed = (!type_arguments.is_empty()).then_some(target);
+    let fixed = super::super::explicit_sam_application(!type_arguments.is_empty(), target);
     super::super::select_sam_constructor(&source, signature, fixed, actual).map(|s| s.result)
 }
 

@@ -18,16 +18,38 @@ pub(super) struct SelectedSamConstructor {
     pub signature: SamSignature,
 }
 
-/// Select a SAM construction: validate the operand against `fixed`, the application written type
-/// arguments or an enclosing expected type already determine, or infer the application from it.
+/// A SAM application the caller already fixed. Written type arguments are the constructed type.
+/// An enclosing expected type may be rebuilt from the operand when that operand does not fit.
+pub(super) enum FixedSamTarget {
+    Explicit(Ty),
+    Expected(Ty),
+}
+
+/// Written type arguments fix the constructed type. An empty argument list leaves it to inference.
+pub(super) fn explicit_sam_application(present: bool, target: Ty) -> Option<FixedSamTarget> {
+    present.then_some(FixedSamTarget::Explicit(target))
+}
+
+/// Select a SAM construction: validate the operand against `fixed`, or infer the application from
+/// it. An expectation-derived target that does not fit is inferred again from the classifier's own
+/// formals. Written type arguments are not an expected type, so a failed validation stays failed.
 pub(super) fn select_sam_constructor(
     source: &dyn SymbolSource,
     signature: SamSignature,
-    fixed: Option<Ty>,
+    fixed: Option<FixedSamTarget>,
     actual: Ty,
 ) -> Option<SelectedSamConstructor> {
     match fixed {
-        Some(result) => validate_fixed_application(source, signature, result, actual),
+        Some(FixedSamTarget::Explicit(result)) => {
+            validate_fixed_application(source, signature, result, actual)
+        }
+        Some(FixedSamTarget::Expected(result)) => {
+            validate_fixed_application(source, signature.clone(), result, actual).or_else(|| {
+                // The expected instantiation is already substituted, so it cannot bind the
+                // classifier formal from the written parameter. Infer from the open method.
+                infer_application(source, open_sam_signature(source, &signature)?, actual)
+            })
+        }
         None => infer_application(source, signature, actual),
     }
 }
@@ -63,7 +85,10 @@ fn validate_fixed_application(
         return None;
     };
     let expected = Ty::fun_with_shape(
-        signature.params.clone(),
+        sam_parameter_views(source, &signature, result)
+            .into_iter()
+            .map(|view| view.check)
+            .collect(),
         signature.ret,
         signature.context_count,
         signature.has_receiver,
@@ -79,16 +104,127 @@ fn validate_fixed_application(
         actual_function.suspend,
         expected,
         false,
-        |actual, target| {
+        |sam_parameter, lambda_parameter| {
+            // The parameter keeps the nullability the provider recorded. A platform `T!` accepts
+            // its non-null lower bound; a definite `T?` does not.
             crate::assignable::is_assignable(
                 &crate::assignable::TyCtx::new(),
                 &oracle,
-                actual,
-                target,
+                sam_parameter,
+                lambda_parameter,
             )
         },
     )
     .then_some(SelectedSamConstructor { result, signature })
+}
+
+/// How one SAM parameter is checked, and how that parameter is rendered when the check fails.
+///
+/// `check` is the type the operand must accept. `diagnostic` is the type named in the diagnostic.
+/// They differ when a nullable type argument is still flexible: `String?` applied to `T` accepts
+/// `String`, and the diagnostic still says `String?`.
+pub(super) struct SamParameterView {
+    pub(super) check: Ty,
+    pub(super) diagnostic: Ty,
+}
+
+/// The SAM parameters of `application`, paired with the method's open declaration.
+///
+/// Flexibility belongs to the declared parameter. A Java type parameter (`T` or `T!` on the open
+/// method) stays flexible after substitution, so `String?` applied to `T` still accepts `String`.
+/// A parameter the method itself declares, including `@Nullable String` that happens to equal that
+/// argument, keeps the nullability the provider recorded. Kotlin fun interfaces are not flexible.
+pub(super) fn sam_parameter_views(
+    source: &dyn SymbolSource,
+    signature: &SamSignature,
+    application: Ty,
+) -> Vec<SamParameterView> {
+    let open = open_sam_signature(source, signature);
+    signature
+        .params
+        .iter()
+        .enumerate()
+        .map(|(index, &parameter)| {
+            let declared = open
+                .as_ref()
+                .and_then(|open| open.params.get(index).copied())
+                .unwrap_or(parameter);
+            sam_parameter_view(signature, application, declared, parameter)
+        })
+        .collect()
+}
+
+fn sam_parameter_view(
+    signature: &SamSignature,
+    application: Ty,
+    declared: Ty,
+    parameter: Ty,
+) -> SamParameterView {
+    let argument = (!signature.kotlin_interface)
+        .then_some(declared)
+        .and_then(java_type_parameter_name)
+        .and_then(|name| application_argument(signature, application, name));
+    let Some(argument) = argument else {
+        return SamParameterView {
+            check: parameter,
+            diagnostic: parameter,
+        };
+    };
+    // A nullable argument is still flexible for the check (`String` fits `T = String?`) and is
+    // rendered as that argument. A non-null argument is the platform type (`Int!`).
+    let diagnostic = if argument.is_nullable() {
+        argument
+    } else {
+        Ty::platform_nullable(parameter)
+    };
+    SamParameterView {
+        check: Ty::platform_nullable(parameter),
+        diagnostic,
+    }
+}
+
+/// The type parameter an open Java method parameter is, when the parameter is that occurrence
+/// (`T` or platform `T!`) and not a type that merely mentions it.
+fn java_type_parameter_name(declared: Ty) -> Option<&'static str> {
+    match declared.kind() {
+        TyKind::TyParam(name, _) => Some(name.as_str()),
+        TyKind::PlatformNullable(inner) => inner.ty_param_name(),
+        _ => None,
+    }
+}
+
+fn application_argument(signature: &SamSignature, application: Ty, name: &str) -> Option<Ty> {
+    let index = signature
+        .type_parameters
+        .iter()
+        .position(|parameter| parameter.name == name)?;
+    application.type_args().get(index).copied()
+}
+
+/// The SAM method with the classifier's own formals still open. A raw application would replace
+/// those formals with their bounds, and the expected instantiation already has.
+fn open_sam_signature(source: &dyn SymbolSource, signature: &SamSignature) -> Option<SamSignature> {
+    let classifier = source.classifier(signature.internal)?;
+    let arguments = classifier
+        .type_params
+        .iter()
+        .enumerate()
+        .map(|(index, name)| {
+            let bound = classifier
+                .type_param_bounds
+                .get(index)
+                .and_then(|bounds| bounds.first())
+                .copied()
+                .unwrap_or_else(|| Ty::nullable(Ty::obj("kotlin/Any")));
+            Ty::ty_param(name, bound)
+        })
+        .collect::<Vec<_>>();
+    let target = if arguments.is_empty() {
+        Ty::obj_name(signature.internal)
+    } else {
+        Ty::obj_args_name(signature.internal, &arguments)
+    };
+    crate::symbol_resolver::semantic_sam_signature(source, target)
 }
 
 fn unconstrained_argument(variance: TypeVariance, bounds: &[Ty]) -> Ty {

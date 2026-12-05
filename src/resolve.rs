@@ -561,7 +561,7 @@ use postponed_diagnostics::PostponedDiagnostics;
 use property_read_selection::{PropertyReadAmbiguity, PropertyReadMemberSelection};
 use property_write_selection::PropertyWriteSelection;
 use qualifiers::*;
-use sam_constructors::select_sam_constructor;
+use sam_constructors::{explicit_sam_application, select_sam_constructor};
 pub(crate) use serialization_generated_members::resolve as resolve_serialization_generated_member_statuses;
 use stable_path::StablePathRead;
 #[cfg(any(test, feature = "test-support"))]
@@ -36691,6 +36691,11 @@ impl<'a> Checker<'a> {
         if self.report_uninferred_call_argument(scope, argument, expected, actual) {
             return;
         }
+        // A lambda whose arity differs from the SAM method keeps the function-type diagnostic.
+        // Comparing it with the interface afterwards names the interface instead.
+        if self.sam_function_arity_explains_mismatch(argument, expected, actual) {
+            return;
+        }
         self.expect_call_argument_assignable(Some(scope), expected, actual, self.span(argument));
     }
 
@@ -37804,44 +37809,6 @@ impl<'a> Checker<'a> {
                 })
     }
 
-    fn check_lambda_with_sam_signature_labeled(
-        &mut self,
-        scope: &CheckerScope<'_>,
-        expression: ExprId,
-        signature: &crate::symbol_resolver::SamSignature,
-        label: Option<&str>,
-    ) -> Ty {
-        let params = signature.params.clone();
-        let TyKind::Fun(expected_function) = Ty::fun_with_shape(
-            params.clone(),
-            signature.ret,
-            signature.context_count,
-            signature.has_receiver,
-            signature.suspend,
-        )
-        .kind() else {
-            unreachable!("function shape constructor")
-        };
-        if Self::type_is_lexically_fixed(scope, signature.ret) {
-            return self.check_lambda_with_fixed_function_type_and_params_labeled(
-                scope,
-                expression,
-                expected_function,
-                &params,
-                signature.has_receiver,
-                label,
-            );
-        }
-        self.check_lambda_with_function_type_and_params_labeled(
-            scope,
-            expression,
-            expected_function,
-            &params,
-            signature.has_receiver,
-            label,
-        )
-    }
-
     /// Commit one syntax form against an already-selected SAM declaration. Selection owns the SAM
     /// method shape; lambdas and callable references differ only in how they consume that shape.
     fn check_sam_argument_with_signature_labeled(
@@ -37872,6 +37839,11 @@ impl<'a> Checker<'a> {
 
     fn report_assignability_error(&mut self, expected: Ty, actual: Ty, span: Span, ctx: &str) {
         if expected.mentions_pending() || actual.mentions_pending() {
+            return;
+        }
+        if matches!(ctx, "argument" | "generic argument")
+            && self.report_function_against_sam_arity(expected, actual, span)
+        {
             return;
         }
         if actual.is_nullable()
@@ -46625,6 +46597,15 @@ impl<'a> Checker<'a> {
                     }
                 }
             }
+            self.report_lambda_value_arity_mismatch(sam_argument_fit::LambdaValueArity {
+                expression: e,
+                declared_count: params.len(),
+                named_context_count,
+                bind_types: &bind_types,
+                expected_values: value_types,
+                result: mode.result_constraint,
+                suspend: mode.suspend,
+            });
             let uninferrable = self.note_shaped_lambda(e, bind_types.len());
             if let Some(receiver) = extension_receiver {
                 self.mark_receiver_lambda(e, receiver);
