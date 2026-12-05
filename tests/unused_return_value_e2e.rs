@@ -102,6 +102,65 @@ fn assert_with_dependency_like_kotlinc(source: &str, arguments: &[&str], depende
 }
 
 #[test]
+fn unused_results_follow_metadata_contracts() {
+    if !checker_is_stable() {
+        return;
+    }
+    assert_with_dependency_like_kotlinc(
+        "\
+@file:MustUseReturnValues
+import example.*
+
+fun required(): Int = 7
+fun nullable(): String? = \"x\"
+@IgnorableReturnValue fun optional(): Int = 8
+
+fun cases(branch: Boolean, unknown: () -> Int) {
+    required()
+    forward { required() }
+    forward { optional() }
+    keep(required())
+    keep(optional())
+    required().apply {}
+    optional().apply {}
+    nullable()?.apply {}
+    choose(branch, { required() }, unknown)
+    choose(branch, unknown, { required() })
+    choose(branch, { optional() }, { required() })
+    choose(branch, { optional() }, { optional() })
+    run { branch && error(\"abort\") }
+}
+",
+        &[],
+        Some(
+            "\
+@file:MustUseReturnValues
+package example
+import kotlin.contracts.*
+
+@OptIn(ExperimentalContracts::class)
+inline fun <R> forward(action: () -> R): R {
+    contract { callsInPlace(action, InvocationKind.EXACTLY_ONCE); returnsResultOf(action) }
+    return action()
+}
+
+@OptIn(ExperimentalContracts::class)
+fun <R> keep(value: R): R {
+    contract { returnsParameter(value) }
+    return value
+}
+
+@OptIn(ExperimentalContracts::class)
+inline fun <R> choose(branch: Boolean, left: () -> R, right: () -> R): R {
+    contract { returnsResultOf(left); returnsResultOf(right) }
+    return if (branch) left() else right()
+}
+",
+        ),
+    );
+}
+
+#[test]
 fn a_dependency_keeps_the_return_value_policy_of_its_declaring_file() {
     assert_with_dependency_like_kotlinc(
         "import example.ignored
@@ -408,6 +467,35 @@ fun ordinary(builder: ContractBuilder, block: () -> Unit) {
 
 @MustUseReturnValues
 object Required { fun value(): String = "value" }
+"#,
+        &[],
+    );
+}
+
+#[test]
+fn discarded_results_follow_the_selected_functions_contract() {
+    assert_like_kotlinc(
+        r#"
+@file:MustUseReturnValues
+
+fun required(): Int = 7
+@IgnorableReturnValue fun optional(): Int = 8
+
+fun use(block: () -> Int, choose: Boolean, receiver: String?) {
+    required()
+    run { required() }
+    run { optional() }
+    run { 42 }
+    run(block)
+    run { return@run required() }
+    run { if (choose) return@run optional(); required() }
+    run { when (choose) { true -> required(); false -> optional() } }
+    run { try { optional() } catch (e: Exception) { required() } }
+    run { run { required() } }
+    run(::optional)
+    run(::required)
+    receiver?.run { required() }
+}
 "#,
         &[],
     );
