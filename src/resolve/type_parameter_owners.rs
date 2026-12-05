@@ -622,11 +622,20 @@ impl Checker<'_> {
                 }
                 if let Some(index) = self.resolved_index {
                     if let Some(declaration) = index.classifier_declaration(classifier) {
-                        return index
-                            .local_class_name_provenance(declaration)?
-                            .segments
-                            .last()
-                            .cloned();
+                        let provenance = index.local_class_name_provenance(declaration)?;
+                        if index.declaration_header(declaration).is_some_and(|header| {
+                            header
+                                .flags
+                                .has(crate::fir::DeclarationFlags::ANONYMOUS_OBJECT)
+                        }) {
+                            let package = index.source_package(provenance.source)?;
+                            return Some(if package == TypeName::ROOT {
+                                "<root>.<anonymous>".to_string()
+                            } else {
+                                format!("{}.<anonymous>", package.render().replace('/', "."))
+                            });
+                        }
+                        return provenance.segments.last().cloned();
                     }
                 }
                 // A class the compile can see keeps its simple name. One nothing declares keeps
