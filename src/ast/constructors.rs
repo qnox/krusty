@@ -82,8 +82,27 @@ pub enum CtorDelegation {
 pub struct CtorDelegationCall {
     pub args: Vec<ExprId>,
     pub names: Vec<Option<String>>,
+    /// Source span of each named argument's label, parallel to [`Self::names`]. A positional
+    /// argument and a call that was not written in source have `None`.
+    pub name_spans: Vec<Option<Span>>,
     /// Whether the last argument was written as a SYNTACTIC trailing lambda (`f(1) {}`). A `this(…)` /
     /// `super(…)` delegation can never have one; a constructor CALL can, and the distinction decides
     /// whether that argument may fill a `vararg` slot.
     pub trailing_lambda: bool,
+}
+
+impl CtorDelegationCall {
+    /// A constructor call whose named arguments have no source label spans.
+    pub(crate) fn new(
+        args: Vec<ExprId>,
+        names: Vec<Option<String>>,
+        trailing_lambda: bool,
+    ) -> Self {
+        Self {
+            args,
+            names,
+            name_spans: Vec::new(),
+            trailing_lambda,
+        }
+    }
 }
