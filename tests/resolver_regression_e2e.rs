@@ -273,13 +273,20 @@ val x: MyMap<String, Int> = MapImpl<Char, Char, String>(StrFactory())
 "#;
     let (code, diagnostics) = common::kotlinc_source_result("CtorExpectedContradiction", src);
     assert_eq!(code, 1);
+    let initializer_column = if krusty::kotlin_version::environment_release()
+        >= krusty::kotlin_version::KotlinVersion::V2_5_0
+    {
+        29
+    } else {
+        27
+    };
     assert_eq!(
         reference_errors(&diagnostics),
         [
             ObservedDiagnostic {
                 file: "CtorExpectedContradiction.kt".to_string(),
                 line: 6,
-                column: 27,
+                column: initializer_column,
                 message: "initializer type mismatch: expected 'MyMap<String, Int>', actual 'MapImpl<Char, Char, String>'.".to_string(),
             },
             ObservedDiagnostic {
@@ -1359,10 +1366,11 @@ import a.*
 
 fun use() {
     val reference = ::topLevel
-    reference.get()
+    val before = reference.get()
     reference.set(7)
     val extension = String::extension
-    extension.get("abc")
+    val length = extension.get("abc")
+    check(before == 42 && length == 3L)
 }
 "#;
     let diagnostics =
@@ -1390,11 +1398,15 @@ fn postponed_builder_receiver_selects_member_callable_reference_by_expected_arit
     common::expect_true_e2e(
         "postponed_builder_receiver_selects_member_callable_reference_by_expected_arity",
         r#"
-fun use(value: String?) {
-    buildList {
-        value?.let(::add)
+fun use(value: String?): Boolean {
+    val values = buildList {
+        val added = value?.let(::add)
+        check(added != false)
     }
+    return values.singleOrNull() == value
 }
+
+fun box(): String = if (use("stored") && use(null)) "OK" else "incorrect builder contents"
 "#,
         &[],
     );
@@ -1441,9 +1453,10 @@ fn bound_value_class_extension_property_reference_uses_its_semantic_receiver() {
 val WrappedInt.unwrapped get() = value
 val Wrapped<String>.unwrapped get() = value
 
-fun use() {
-    WrappedInt(42)::unwrapped.get()
-    Wrapped("OK")::unwrapped.get()
+fun box(): String {
+    val number = WrappedInt(42)::unwrapped.get()
+    val text = Wrapped("OK")::unwrapped.get()
+    return if (number == 42) text else "incorrect value class payload"
 }
 "#,
         &[],
@@ -1466,8 +1479,10 @@ class PairWithFixedFirst<First, Second>(val second: Second)
 typealias IntFirst<Second> = PairWithFixedFirst<Int, Second>
 
 fun use(function: (String) -> Int) {
-    function.let(::StringTransform)
-    "value".let(::IntFirst)
+    val transform = function.let(::StringTransform)
+    val pair = "value".let(::IntFirst)
+    check(transform.invoke("test") == function("test"))
+    check(pair.second == "value")
 }
 "#,
     );
