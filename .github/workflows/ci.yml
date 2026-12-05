@@ -73,7 +73,7 @@ jobs:
         run: if command -v just > /dev/null; then echo "found=true" >> "$GITHUB_OUTPUT"; fi
       - &install-just
         if: steps.just-on-path.outputs.found != 'true'
-        uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         with:
           tool: just
       # Only the jobs ready when the run starts: everything after build-tool-bins is placed by its
@@ -178,7 +178,7 @@ jobs:
       # The site's compatibility page reads the quirk table when it is built, and only the pages
       # workflow on master builds the site. Reading the table here rejects an entry the page cannot
       # read before it lands, instead of failing the next deploy.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22.23.5
       - name: the site reads the quirk table
@@ -709,7 +709,7 @@ jobs:
             21.0.13+0.3.1
             25.0.5+0.3.1
       # The Wasm e2e programs run under Node.js, which runs WasmGC without flags from version 22.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22'
       - name: select the maximum Kotlin version
@@ -1211,7 +1211,7 @@ jobs:
       # version 22. Each lane's ratchet fails the step on a regression or an unrecorded pass. Each
       # lane analyzes against its exact wasm-js or wasm-wasi stdlib KLIB before target
       # emission. They remain separate because Kotlin publishes different platform surfaces.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         if: startsWith(matrix.target, 'wasm-')
         with:
           node-version: '22'
@@ -1848,7 +1848,7 @@ jobs:
           name: tool-bins
       # The smoke test generates the registry with the site's Node.js script; the self-hosted image
       # has no Node.js.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22'
       # The smoke test consumes the reference release's own kotlin-stdlib.jar from the kotlinc
@@ -2022,7 +2022,7 @@ jobs:
       - name: publish this validated master commit
         id: tip
         run: scripts/release-publisher.sh check >> "$GITHUB_OUTPUT"
-      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         if: steps.tip.outputs.publish == 'true'
         with:
           tool: just
