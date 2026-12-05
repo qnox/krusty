@@ -7,8 +7,8 @@ mod continuations;
 pub(crate) use continuations::{continuation_class_name, continuation_ordinal, name_continuation};
 
 use krusty::ir::{
-    ClassId, EnclosingDeclaration, IrFile, IrLocalClassNameProvenance, IrLocalClassOwner,
-    IrModuleSource,
+    ClassId, EnclosingDeclaration, IrEnclosure, IrFile, IrLocalClassNameProvenance,
+    IrLocalClassOwner, IrModuleSource,
 };
 use krusty::types::{type_name_nested_child, TypeName};
 
@@ -255,37 +255,38 @@ pub(crate) fn realize_copied_lambda_class_names(
 /// Classes declared in a lifted lambda sort under its lifted declaration name. Their classfile
 /// names still use the source lambda's nominal name.
 pub(crate) fn realize_lifted_declaration_paths(ir: &mut IrFile) {
-    let mut lifted = HashMap::<TypeName, Option<&str>>::default();
-    for (&function, &class) in &ir.lambda_class_names {
-        let name = ir.lifted_names.get(&function).map(String::as_str);
-        lifted
-            .entry(class)
-            .and_modify(|previous| {
-                if *previous != name {
-                    *previous = None;
-                }
-            })
-            .or_insert(name);
-    }
+    let lambda_classes = ir
+        .lambda_class_names
+        .values()
+        .copied()
+        .collect::<krusty::fx_hash::HashSet<_>>();
     let mut local_classes = ir
         .local_class_name_provenance
         .iter()
-        .map(|(&class, provenance)| (ir.classes[class as usize].fq_name, provenance))
+        .map(|(&class, provenance)| {
+            let class = &ir.classes[class as usize];
+            (class.fq_name, provenance, class.enclosure)
+        })
         .collect::<Vec<_>>();
     // A local owner's path is a strict prefix of its member's path. Update the owners before
     // using their paths for nested declarations and callable references.
-    local_classes.sort_by_key(|(class, _)| ir.declaration_paths.get(class).map_or(0, String::len));
+    local_classes
+        .sort_by_key(|(class, _, _)| ir.declaration_paths.get(class).map_or(0, String::len));
     let references =
         ir.callable_reference_provenance
             .iter()
             .filter_map(|(expression, provenance)| {
-                Some((*ir.callable_reference_names.get(expression)?, provenance))
+                Some((
+                    *ir.callable_reference_names.get(expression)?,
+                    provenance,
+                    ir.callable_reference_enclosures.get(expression).copied(),
+                ))
             });
     let mut updated = HashMap::<TypeName, String>::default();
-    for (class, provenance) in local_classes.into_iter().chain(references) {
+    for (class, provenance, enclosure) in local_classes.into_iter().chain(references) {
         // The source naming table also carries lambda classes. A lambda's own name is resolved
         // separately from the declarations in its body.
-        if lifted.contains_key(&class) {
+        if lambda_classes.contains(&class) {
             continue;
         }
         let lexical_owner = match provenance.lexical_owner {
@@ -293,30 +294,9 @@ pub(crate) fn realize_lifted_declaration_paths(ir: &mut IrFile) {
             Some(IrLocalClassOwner::External(owner)) => Some(owner),
             None => None,
         };
-        let names = std::iter::successors(class.exact_nested_owner(), |owner| {
-            owner.exact_nested_owner()
-        })
-        .take_while(|&owner| Some(owner) != lexical_owner)
-        .filter_map(|owner| lifted.get(&owner).copied())
-        .collect::<Vec<_>>();
-        let lambda_positions = provenance
-            .parents
-            .iter()
-            .enumerate()
-            .filter_map(|(position, parent)| {
-                (*parent == EnclosingDeclaration::Lambda).then_some(position)
-            })
-            .collect::<Vec<_>>();
-        let lifted_scope = if names.len() == lambda_positions.len() {
-            names
-                .into_iter()
-                .zip(lambda_positions.into_iter().rev())
-                .find_map(|(name, position)| name.map(|name| (name, position)))
-        } else {
-            None
-        };
+        let parents = realized_parents(ir, &provenance.parents, enclosure);
         let updated_owner = lexical_owner.and_then(|owner| updated.get(&owner));
-        if updated_owner.is_none() && lifted_scope.is_none() {
+        if updated_owner.is_none() && parents.is_none() {
             continue;
         }
         let Some(path) = ir.declaration_paths.get(&class) else {
@@ -326,19 +306,49 @@ pub(crate) fn realize_lifted_declaration_paths(ir: &mut IrFile) {
         push_declaration_tail(&mut lexical_tail, provenance, &provenance.parents);
         if let Some(owner) = path.strip_suffix(&lexical_tail) {
             let mut path = updated_owner.map_or_else(|| owner.to_owned(), String::clone);
-            let mut parents = provenance.parents.as_ref();
-            if let Some((name, position)) = lifted_scope {
-                // A lifted method is a sibling of its former enclosing function. Its name
-                // already includes the enclosing callable sequence.
-                path.push('.');
-                path.push_str(name);
-                parents = &parents[position + 1..];
-            }
-            push_declaration_tail(&mut path, provenance, parents);
+            push_declaration_tail(
+                &mut path,
+                provenance,
+                parents.as_deref().unwrap_or(&provenance.parents),
+            );
             updated.insert(class, path);
         }
     }
     ir.declaration_paths.extend(updated);
+}
+
+/// A lifted function is an immediate member of its class. An inline lambda keeps its enclosing
+/// declaration even after it receives a lifted name.
+fn realized_parents(
+    ir: &IrFile,
+    source: &[EnclosingDeclaration],
+    mut enclosure: Option<IrEnclosure>,
+) -> Option<Vec<EnclosingDeclaration>> {
+    let mut parents = None;
+    let mut first = 0;
+    for (position, declaration) in source.iter().enumerate().rev() {
+        let Some(scope) = enclosure.take() else {
+            break;
+        };
+        let function = match (declaration, scope) {
+            (EnclosingDeclaration::Lambda, IrEnclosure::Lambda(function)) => {
+                enclosure = ir.lambda_enclosures.get(&function).copied();
+                function
+            }
+            (EnclosingDeclaration::Function(_), IrEnclosure::Function(function)) => function,
+            _ => break,
+        };
+        let Some(name) = ir.lifted_names.get(&function) else {
+            continue;
+        };
+        parents.get_or_insert_with(|| source.to_vec())[position] =
+            EnclosingDeclaration::Function(name.clone());
+        if !ir.must_inline_lambdas.contains(&function) {
+            first = position;
+            break;
+        }
+    }
+    parents.map(|parents| parents.into_iter().skip(first).collect())
 }
 
 /// The class a source callable reference at `expression` compiles to, as [`realize`] named it.
