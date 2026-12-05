@@ -538,6 +538,14 @@ impl SemanticPlatform for DependencyPlatform {
         self.platform.dependency_access_policy()
     }
 
+    fn member_read_stability(
+        &self,
+        file: u32,
+        property: &PropertyInfo,
+    ) -> crate::libraries::PropertyReadStability {
+        self.platform.member_read_stability(file, property)
+    }
+
     fn validate_initialization(&self) -> Result<(), crate::libraries::PlatformInitializationError> {
         self.platform.validate_initialization()
     }

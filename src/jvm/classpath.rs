@@ -1300,6 +1300,9 @@ pub struct Classpath {
     /// Compilation-session access policy parallel to `entries`. Declaration metadata caches stay
     /// independent of friendship; only the frontend accessibility query reads these bits.
     friend_entries: Vec<bool>,
+    /// Per-source overrides for separately analyzed fragments. Entries still share the same
+    /// classpath catalog and checked external identities.
+    source_friend_entries: HashMap<u32, std::rc::Rc<[bool]>>,
     snapshot: Vec<Option<EntryStamp>>,
     cache_key: Vec<EntryKey>,
     /// Common-expectation metadata paired with the selected stdlib. Discovery performs filesystem
@@ -1582,6 +1585,7 @@ impl Classpath {
         Classpath {
             entries,
             friend_entries,
+            source_friend_entries: Default::default(),
             snapshot,
             cache_key: cache_key.clone(),
             common_expectation_klib,
