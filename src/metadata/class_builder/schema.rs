@@ -362,9 +362,9 @@ pub struct ClassDeclaration<'a> {
 }
 
 /// The `Class` message for `declaration`, its strings interned into `st` in kotlinc's order.
-pub(crate) fn class_message(
-    st: &mut StringTable<'_>,
-    declaration: &ClassDeclaration<'_>,
+pub(crate) fn class_message<'a>(
+    st: &mut StringTable<'a>,
+    declaration: &ClassDeclaration<'a>,
     carrier: &dyn ClassCarrier,
 ) -> Result<Pb, crate::metadata::class_id::ClassIdError> {
     let &ClassDeclaration {
@@ -381,6 +381,9 @@ pub(crate) fn class_message(
     let companion_name = tail.companion;
     let nested_class_names = tail.nested;
     let annotations_in_metadata = tail.annotations_in_metadata;
+    if tail.declaration_names.is_some() {
+        st.declaration_names = tail.declaration_names;
+    }
     // A KLIB class keeps its types in its own `TypeTable`, referenced by id.
     st.open_type_table();
 

@@ -401,6 +401,9 @@ impl Checker<'_> {
             &parameter.name,
             LexicalValueRole::Parameter(parameter.span),
         );
+        if let Some(local) = self.lookup(scope, &parameter.name) {
+            self.record_parameter_abbreviation(local.flow_identity, parameter, ty);
+        }
         if let Some(bound) = self
             .equality_bound_parameter_ty(scope, parameter)
             .or(inherited_equality_bound)

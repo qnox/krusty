@@ -271,6 +271,7 @@ impl KlibBackend {
                 classifier,
             )
         };
+        let declaration_names = |key| file.classifiers.classifier_declaration_name(key);
         let approximate =
             |ty| crate::metadata::declaration_approximation::approximate(&file.classifiers, ty);
         let tails = records
@@ -287,6 +288,7 @@ impl KlibBackend {
                         intersection: Some(&approximate),
                         classifier_applications: &classifier_application,
                         primary_ctor_annotations: None,
+                        declaration_names: Some(&declaration_names),
                     },
                     secondary,
                     nested,
@@ -339,8 +341,12 @@ impl KlibBackend {
             &declarations,
             self.annotations_in_metadata,
             ir.reference,
-            &classifier_application,
-            Some(&approximate),
+            crate::metadata::MetadataTypeLookups {
+                declaration_names: Some(&declaration_names),
+                intersection_approximation: Some(&approximate),
+                classifier_applications: &classifier_application,
+                ..crate::metadata::MetadataTypeLookups::default()
+            },
         ) {
             Ok(fragment) => fragment,
             Err(error) => {

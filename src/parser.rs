@@ -1220,7 +1220,7 @@ impl<'a> Parser<'a> {
                 }
                 // `typealias Name[<T,...>] = Type`
                 TokenKind::Ident if self.keyword_text("typealias") => {
-                    let declaration = self.parse_type_alias_syntax();
+                    let declaration = self.parse_type_alias_syntax(visibility_of(&mods));
                     if !declaration.type_params.is_empty() {
                         self.file
                             .type_alias_declaration_starts
@@ -1538,9 +1538,8 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// Parse the complete declaration-shaped part of a type alias. Semantic registration differs
-    /// between file, classifier, and local scopes, but no scope is allowed to skip its tokens.
-    fn parse_type_alias_syntax(&mut self) -> crate::ast::TypeAliasDecl {
+    /// Parse a type alias through its target. Each scope registers the declaration itself.
+    fn parse_type_alias_syntax(&mut self, visibility: Visibility) -> crate::ast::TypeAliasDecl {
         let start = self.tok().span;
         self.bump(); // `typealias`
         let name = self.ident_or_error("typealias name");
@@ -1567,6 +1566,7 @@ impl<'a> Parser<'a> {
             span: Span::new(start.lo, end.hi),
             name_span,
             declaration_span: Span::new(declaration_start, end.hi),
+            visibility,
         }
     }
 
@@ -1822,7 +1822,7 @@ impl<'a> Parser<'a> {
                         init_order.push(ClassInit::Block(self.parse_init_block()));
                     }
                     TokenKind::Ident if self.keyword_text("typealias") => {
-                        type_aliases.push(self.parse_type_alias_syntax());
+                        type_aliases.push(self.parse_type_alias_syntax(visibility_of(&mods)));
                     }
                     _ => {
                         self.diags.syntax_error(
@@ -1995,7 +1995,7 @@ impl<'a> Parser<'a> {
                         self.parse_classifier_companion(&name, &emods, &mut companions);
                     }
                     TokenKind::Ident if self.keyword_text("typealias") => {
-                        type_aliases.push(self.parse_type_alias_syntax());
+                        type_aliases.push(self.parse_type_alias_syntax(visibility_of(&emods)));
                     }
                     _ => break,
                 }
@@ -2641,7 +2641,7 @@ impl<'a> Parser<'a> {
                         secondary_ctors.push(self.parse_secondary_constructor(&mods));
                     }
                     TokenKind::Ident if self.keyword_text("typealias") => {
-                        type_aliases.push(self.parse_type_alias_syntax());
+                        type_aliases.push(self.parse_type_alias_syntax(visibility_of(&mods)));
                     }
                     _ => {
                         self.report_member_declaration_expected();
@@ -2994,7 +2994,7 @@ impl<'a> Parser<'a> {
                         body_props.push(p);
                     }
                     TokenKind::Ident if self.keyword_text("typealias") => {
-                        type_aliases.push(self.parse_type_alias_syntax());
+                        type_aliases.push(self.parse_type_alias_syntax(visibility_of(&imods)));
                     }
                     // `interface I { companion object { … } }` — same as a class companion.
                     TokenKind::Ident if self.at_companion_declaration() => {
@@ -3105,7 +3105,7 @@ impl<'a> Parser<'a> {
                     init_order.push(ClassInit::Block(self.parse_init_block()));
                 }
                 TokenKind::Ident if self.keyword_text("typealias") => {
-                    type_aliases.push(self.parse_type_alias_syntax());
+                    type_aliases.push(self.parse_type_alias_syntax(visibility_of(&mods)));
                 }
                 _ => {
                     self.report_member_declaration_expected();
@@ -3253,7 +3253,7 @@ impl<'a> Parser<'a> {
                         let _ = self.parse_nested_type_decl();
                     }
                     TokenKind::Ident if self.keyword_text("typealias") => {
-                        type_aliases.push(self.parse_type_alias_syntax());
+                        type_aliases.push(self.parse_type_alias_syntax(visibility_of(&mods)));
                     }
                     _ => {
                         self.report_member_declaration_expected();

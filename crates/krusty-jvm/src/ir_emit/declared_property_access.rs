@@ -258,7 +258,7 @@ impl Emitter<'_> {
                 ));
             }
             return Some(PropertyAccess::Accessor {
-                is_private: false,
+                is_private: !f.is_static && self.ir.method_visibility(getter).is_private(),
                 owner,
                 name: if class.is_annotation {
                     name.to_string()
@@ -324,7 +324,7 @@ impl Emitter<'_> {
         if let Some(function) = accessor.filter(|_| !direct_field || field.is_none()) {
             let accessor = &self.ir.functions[function as usize];
             return Some(PropertyAccess::Accessor {
-                is_private: false,
+                is_private: !accessor.is_static && self.ir.method_visibility(function).is_private(),
                 owner,
                 name: accessor.name.clone(),
                 descriptor: ir_method_desc(

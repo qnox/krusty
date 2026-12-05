@@ -386,6 +386,8 @@ pub struct ClassTailOptions<'a> {
     /// The primary constructor's annotations in the order the target lists them; the record's own
     /// (source) order when `None`.
     pub primary_ctor_annotations: Option<&'a MetadataAnnotations>,
+    /// Declaration names of the classifiers and type aliases this class's metadata may abbreviate.
+    pub declaration_names: Option<crate::metadata::type_encoder::DeclarationNameLookup<'a>>,
 }
 
 impl ClassDeclarationRecord {
@@ -460,6 +462,7 @@ impl ClassDeclarationRecord {
             is_enum: self.is_enum,
             is_script: self.is_script,
             annotations_in_metadata: options.annotations_in_metadata,
+            declaration_names: options.declaration_names,
         }
     }
 
@@ -1044,6 +1047,7 @@ pub(crate) fn build(ir: &IrFile, c: &IrClass) -> Option<ClassDeclarationRecord> 
             visibility: alias.visibility,
             expansion_spelling: alias.expansion_spelling.clone(),
             decl_order: alias.source_order as usize,
+            nested: true,
         })
         .collect::<Vec<_>>();
     let delegation_properties = member_order::sort_delegation_properties(

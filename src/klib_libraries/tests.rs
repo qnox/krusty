@@ -205,6 +205,7 @@ fn a_package_type_alias_is_published_from_its_metadata_declaration() {
                 visibility: Visibility::Public,
                 expansion_spelling: Default::default(),
                 decl_order: 0,
+                nested: false,
             }],
         },
         &[],

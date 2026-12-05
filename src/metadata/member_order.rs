@@ -1,9 +1,11 @@
 //! The order kotlinc visits a class's members when it serializes `@Metadata`: the source
-//! declarations in declaration order (properties, functions, type aliases and enum entries
-//! interleaved), then the members the compiler generates for a data or value class, then the
-//! members a compiler plugin generates, then the members forwarding to interface delegates
-//! (functions, then properties, each sorted by name). Strings enter `d2` in this order, and each
-//! protobuf list keeps it.
+//! declarations in declaration order (properties, functions and enum entries interleaved), then
+//! the members the compiler generates for a data or value class, then the members a compiler
+//! plugin generates, then the members forwarding to interface delegates (functions, then
+//! properties, each sorted by name), then the type aliases declared in the class. A use site
+//! interns an abbreviation with the member that spells it; the alias record, and therefore its
+//! simple name, is written after every other member and before companion and nested class names.
+//! Strings enter `d2` in this order, and each protobuf list keeps it.
 
 use std::ops::Range;
 
@@ -248,12 +250,19 @@ pub(crate) fn member_order(
                 }),
         );
     }
-    ordered.extend(type_aliases.iter().enumerate().map(|(index, alias)| {
-        (
-            u32::try_from(alias.decl_order).unwrap_or(u32::MAX),
-            ClassMemberOrder::TypeAlias(index),
-        )
-    }));
+    // A class typealias is not interleaved with the declaration it sits beside. kotlinc writes
+    // the alias record after every other member, so its simple name is interned last among them.
+    let mut aliases = type_aliases
+        .iter()
+        .enumerate()
+        .map(|(index, alias)| {
+            (
+                u32::try_from(alias.decl_order).unwrap_or(u32::MAX),
+                ClassMemberOrder::TypeAlias(index),
+            )
+        })
+        .collect::<Vec<_>>();
+    aliases.sort_by_key(|(order, _)| *order);
     ordered.extend(
         c.enum_entries
             .iter()
@@ -305,5 +314,10 @@ pub(crate) fn member_order(
         .collect();
     ordered.extend(delegation);
     ordered.sort_by_key(|(order, _)| *order);
-    ordered.into_iter().map(|(_, member)| member).collect()
+    let mut members = ordered
+        .into_iter()
+        .map(|(_, member)| member)
+        .collect::<Vec<_>>();
+    members.extend(aliases.into_iter().map(|(_, member)| member));
+    members
 }

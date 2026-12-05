@@ -140,6 +140,32 @@ impl SymbolResolver<'_> {
         .map(|selected| selected.selected)
     }
 
+    /// A typealias declared in `owner`'s classifier namespace, completed through `rest`.
+    ///
+    /// Nested classes use the `$` identity and are not returned here. `None` means `owner` declares
+    /// no typealias of that name, so another rung may still bind it. A missing later segment is
+    /// `Err`: the alias already won the root, and the caller must not select a different one.
+    pub(crate) fn declared_nested_alias_path(
+        &self,
+        owner: TypeName,
+        name: &str,
+        rest: &[&str],
+    ) -> Option<Result<CompletedClassifierPath, String>> {
+        let symbols = self.src.symbols(SymbolNamespace::Classifier(owner), name);
+        let classifier = symbols.classifier_name?;
+        let alias =
+            alias_on_selected_classifier(classifier, symbols.classifier_declaration.as_ref())?;
+        Some(
+            self.advance_classifier_path(
+                ClassifierPathPrefix::Classifier(classifier),
+                rest,
+                1,
+                Some(alias),
+            )
+            .map_err(|(_, segment)| segment),
+        )
+    }
+
     /// Advance a qualified classifier path from an already selected first-segment identity.
     /// Failure is final: the caller must not retry another root or reconstruct the path spelling.
     pub(crate) fn classifier_path_from_selected_root(

@@ -12,6 +12,9 @@ use crate::fx_hash::HashMap;
 use crate::spelling::Spelled;
 use crate::types::{Ty, TyKind, TypeName};
 
+mod abbreviations;
+use abbreviations::ValueAbbreviations;
+
 /// The provider-owned flexible occurrences carried by one checked value. Unlike [`Ty`], this is
 /// publication-only provenance: ordinary Kotlin inference must continue to see a selected source
 /// argument as its rigid semantic type.
@@ -579,6 +582,7 @@ impl FlexibleValue {
 /// checked; inferred declarations consume this table instead of reopening their source bodies.
 #[derive(Default)]
 pub(super) struct FlexibleValues {
+    abbreviations: ValueAbbreviations,
     expressions: HashMap<ExprId, FlexibleValue>,
     /// Declaration-owned publication evidence retained for source reads in the same compilation.
     /// The stable declaration identity, not a property spelling, joins the producing body to a
@@ -807,6 +811,7 @@ impl Checker<'_> {
         initializer: ExprId,
         declared: Ty,
     ) {
+        self.record_local_abbreviation(flow_identity, initializer, declared);
         let fact = self.flexible_value(initializer);
         if fact.is_none() {
             self.flexible_values.declarations.remove(&flow_identity);
@@ -863,6 +868,7 @@ impl Checker<'_> {
         local: &super::Local,
         read_ty: Ty,
     ) {
+        self.record_local_read_abbreviation(read, local, read_ty);
         if !matches!(local.origin, super::ReceiverFnValueOrigin::Local)
             || local.ty != local.declared_ty
         {
@@ -960,6 +966,7 @@ impl Checker<'_> {
         value: ExprId,
         without_head: bool,
     ) {
+        self.stage_abbreviation_alias(expression, value);
         let mut fact = self.flexible_value(value);
         if without_head {
             fact = fact.without_head();
@@ -975,22 +982,25 @@ impl Checker<'_> {
         without_head: bool,
     ) {
         let target = joined.non_null().kotlin_class_internal();
-        let mut facts = values
+        let mut values = values
             .into_iter()
             .filter(|value| self.expr_types[value.0 as usize] != Ty::Nothing)
-            .map(|value| {
-                let actual = self.expr_types[value.0 as usize];
-                let fact = self.flexible_value(value);
-                target.map_or(fact.clone(), |target| {
-                    self.flexible_supertype_view(actual, &fact, target)
-                        .filter(|(view, _)| view.non_null() == joined.non_null())
-                        .map_or_else(FlexibleValue::default, |(_, projected)| projected)
-                })
-            });
+            .peekable();
+        let first = values.peek().copied();
+        let mut facts = values.map(|value| {
+            let actual = self.expr_types[value.0 as usize];
+            let fact = self.flexible_value(value);
+            target.map_or(fact.clone(), |target| {
+                self.flexible_supertype_view(actual, &fact, target)
+                    .filter(|(view, _)| view.non_null() == joined.non_null())
+                    .map_or_else(FlexibleValue::default, |(_, projected)| projected)
+            })
+        });
         let mut fact = facts
             .next()
             .map(|first| facts.fold(first, |known, next| known.meet(&next)))
             .unwrap_or_default();
+        self.stage_join_abbreviation(expression, first, joined);
         if without_head {
             fact = fact.without_head();
         }
@@ -1110,6 +1120,7 @@ impl Checker<'_> {
         property: &crate::symbol_resolver::ResolvedMember,
     ) {
         let selected = super::ResolvedCall::Member(property.clone());
+        self.stage_selected_abbreviation(expression, &selected);
         let fact = self.selected_call_flexible_publication(expression, &selected);
         self.stage_flexible_value(expression, fact);
     }
@@ -1239,6 +1250,7 @@ impl Checker<'_> {
     /// selected calls/constructors, local reads, and already-joined value-flow facts. It never
     /// reopens source syntax.
     pub(super) fn record_flexible_value(&mut self, expression: ExprId) {
+        self.record_value_abbreviation(expression);
         let mut fact = if let Some(fact) = self.flexible_values.reads.get(&expression) {
             fact.clone()
         } else if let Some(fact) = self.flexible_values.staged.get(&expression) {
@@ -1271,7 +1283,9 @@ impl Checker<'_> {
         if ty == Ty::Error || ty.mentions_pending() {
             return;
         }
-        let mut result = Spelled::default();
+        let mut result = self
+            .checked_value_abbreviation(value, ty)
+            .unwrap_or_default();
         let fact = self.flexible_value(value);
         if fact.is_none() {
             self.flexible_values
