@@ -68,3 +68,41 @@ fun localOwner() {
         expected
     );
 }
+
+#[test]
+fn atomic_publication_respects_the_reference_releases_enclosing_visibility() {
+    let source = r#"package probe
+
+import kotlinx.atomicfu.atomic
+
+internal class Hidden {
+    class Middle { class Inner { val hidden = atomic(0) } }
+    @PublishedApi internal class PublishedChild { val underHidden = atomic(0) }
+}
+
+@PublishedApi internal class Exported {
+    class Middle { class Inner { val visible = atomic(0) } }
+}
+
+class `Dollar$Parent` {
+    internal class Middle { class Inner { val hidden = atomic(0) } }
+}
+
+val sentinel = atomic(0)
+"#;
+    let plugin = krusty::toolchain::atomicfu_compiler_plugin_jar()
+        .expect("the atomicfu compiler plugin is provisioned");
+    let result = common::compiler_diagnostics_with_shared_args(
+        &[("NestedAtomicVisibility.kt", source)],
+        &[
+            krusty::toolchain::atomicfu_runtime_jar().expect("the atomicfu runtime is provisioned"),
+            common::stdlib_jar(),
+        ],
+        &[format!("-Xplugin={}", plugin.display())],
+    );
+    common::expect_identical_rejection(&result, "nested atomic publication");
+    assert_eq!(
+        common::rendered_error_blocks(&result.krusty_stderr, true),
+        common::rendered_error_blocks(&result.reference_stderr, true)
+    );
+}

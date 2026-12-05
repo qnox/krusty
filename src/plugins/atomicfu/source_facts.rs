@@ -615,14 +615,15 @@ impl Recorder<'_, '_> {
         });
     }
 
-    fn reject_published(&mut self, id: crate::ir::PropertyId) -> bool {
-        let property = &self.ir.checked_properties[&id];
-        if property.is_script_result() {
-            return false;
-        }
-        let published = wk::published_api();
-        let (owner_public, owner_published) = property.class.map_or((true, false), |class| {
-            let class = &self.ir.classes[class as usize];
+    /// Whether a class permits its members to be published outside the module. The 2.4
+    /// checker examines the immediate owner. The 2.5 checker uses the effective visibility of
+    /// that owner, including every classifier that contains it.
+    fn class_exports_atomics(&self, mut class_id: ClassId) -> bool {
+        let effective = self.ir.reference.has(
+            crate::kotlin_version::Quirk::AtomicfuChecksEffectivePropertyVisibility,
+        );
+        loop {
+            let class = &self.ir.classes[class_id as usize];
             let local = matches!(
                 class.declaration_context,
                 Some(
@@ -631,22 +632,43 @@ impl Recorder<'_, '_> {
                 )
             ) || class.is_anonymous_object
                 || class.is_enum_entry;
-            (
-                !local
-                    && self
-                        .ir
-                        .class_visibilities
-                        .get(&class.fq_name_id())
-                        .copied()
-                        .unwrap_or(Visibility::Public)
-                        .is_public_api(),
-                class.applied_annotations.declares(published),
-            )
-        });
-        let public = property.visibility.is_public_api();
-        if !(public && owner_public
-            || (public || property.annotations.contains(&published))
-                && (owner_public || owner_published))
+            let public = !local
+                && self
+                    .ir
+                    .class_visibilities
+                    .get(&class.fq_name_id())
+                    .copied()
+                    .unwrap_or(Visibility::Public)
+                    .is_public_api();
+            if !public && !class.applied_annotations.declares(wk::published_api()) {
+                return false;
+            }
+            if !effective {
+                return true;
+            }
+            let Some(crate::types::ClassifierDeclarationName::Nested { owner, .. }) =
+                &class.declaration_name
+            else {
+                return true;
+            };
+            let Some(parent) = self
+                .ir
+                .classes
+                .iter()
+                .position(|candidate| candidate.fq_name_id() == *owner)
+            else {
+                return false;
+            };
+            class_id = u32::try_from(parent).expect("a class index fits its IR identity");
+        }
+    }
+
+    fn reject_published(&mut self, id: crate::ir::PropertyId) -> bool {
+        let property = &self.ir.checked_properties[&id];
+        if property.is_script_result()
+            || !(property.visibility.is_public_api()
+                || property.annotations.contains(&wk::published_api()))
+            || property.class.is_some_and(|class| !self.class_exports_atomics(class))
         {
             return false;
         }
