@@ -532,7 +532,11 @@ pub(super) fn is_lifted_lambda(ir: &IrFile, function: u32) -> bool {
     ir.lambda_origins.contains_key(&function)
         || ir.lifted_functions.get(&function).is_some_and(|(_, site)| {
             site.path.last().is_some_and(|step| {
-                step.kind == krusty::lifting_provenance::LiftingCallableKind::Lambda
+                matches!(
+                    step.kind,
+                    krusty::lifting_provenance::LiftingCallableKind::Lambda
+                        | krusty::lifting_provenance::LiftingCallableKind::SamReference
+                )
             })
         })
 }

@@ -745,6 +745,12 @@ impl Translation<'_> {
             }
             IrExpr::When { branches, origin } => self.when(expression, branches, *origin),
             IrExpr::TypeOp {
+                op: IrTypeOp::ImplicitCoercion,
+                arg,
+                klib_operand_coercion: true,
+                ..
+            } => self.expr(*arg),
+            IrExpr::TypeOp {
                 op,
                 arg,
                 type_operand,
@@ -1550,16 +1556,16 @@ impl Translation<'_> {
                 return Some(expansion);
             }
         }
-        if let (
-            Callee::External {
-                target: identity,
-                defaults,
-                ..
-            },
-            None,
-        ) = (callee, dispatch_receiver)
+        if let Callee::External {
+            target: identity,
+            defaults,
+            ..
+        } = callee
         {
             if defaults.is_empty() {
+                // Template collection has checked the provider's receiver kind. Both source
+                // extension calls and serialized extension calls now have the receiver in
+                // their evaluated argument list.
                 if let Some(expansion) =
                     self.inline_dependency_call(*identity, &target, &arguments, ty)
                 {

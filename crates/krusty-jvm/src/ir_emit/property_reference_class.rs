@@ -1052,12 +1052,11 @@ fn property_reference_writer(
     opts: &EmitOptions,
 ) -> ClassWriter {
     let mut cw = new_writer(&c.fq_name(), &c.superclass(), opts);
-    // kotlinc makes a class in an inline function's scope public (`inInlineFunctionScope`).
-    let public = if super::enclosure::in_inline_function_scope(ir, c) {
-        0x0001
-    } else {
-        0
-    };
+    let public = u16::from(super::inline_class_is_public(
+        ir,
+        c.enclosure,
+        super::enclosure::in_inline_function_scope(ir, c),
+    ));
     cw.set_access(0x1000 | 0x0010 | 0x0020 | public); // SYNTHETIC | FINAL | SUPER
     if let Some((owner, method)) = class_enclosure(ir, env.override_results, c, facade) {
         match method {
