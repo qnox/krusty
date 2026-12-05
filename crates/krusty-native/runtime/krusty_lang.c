@@ -454,6 +454,10 @@ KT_THROWABLE_TYPE(kt_type_illegal_state_exception, "kotlin.", "IllegalStateExcep
 KT_THROWABLE_TYPE(kt_type_illegal_argument_exception, "kotlin.", "IllegalArgumentException",
                   &kt_type_runtime_exception)
 KT_THROWABLE_TYPE(kt_type_assertion_error, "kotlin.", "AssertionError", &kt_type_error)
+KT_THROWABLE_TYPE(kt_type_exception_in_initializer_error, "kotlin.",
+                  "ExceptionInInitializerError", &kt_type_error)
+KT_THROWABLE_TYPE(kt_type_no_class_def_found_error, "kotlin.",
+                  "NoClassDefFoundError", &kt_type_error)
 KT_THROWABLE_TYPE(kt_type_null_pointer_exception, "kotlin.", "NullPointerException",
                   &kt_type_runtime_exception)
 KT_THROWABLE_TYPE(kt_type_class_cast_exception, "kotlin.", "ClassCastException",
@@ -949,6 +953,17 @@ void kt_throw(KRef thrown) {
 
 /* The in-flight exception, for the check a call site makes and for the clause that matches it. */
 KRef kt_pending_exception(void) { return kt_pending; }
+
+void kt_wrap_class_initialization_failure(void) {
+    KRef cause = kt_pending_exception();
+    if (cause != NULL && !kt_is_instance(cause, &kt_type_error)) {
+        kt_throw(kt_throwable_new_with_cause(&kt_type_exception_in_initializer_error, NULL, cause));
+    }
+}
+
+void kt_throw_failed_class_initialization(KRef message) {
+    kt_throw(kt_throwable_new(&kt_type_no_class_def_found_error, message));
+}
 
 /* A `catch` clause took it: nothing is in flight any more. */
 void kt_clear_pending(void) { kt_pending = NULL; }

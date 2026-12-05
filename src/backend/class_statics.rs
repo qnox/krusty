@@ -25,6 +25,13 @@ pub enum ClassStaticTarget {
     Wasm,
 }
 
+/// Kotlin 2.5 preserves a failed class initializer and reports it on subsequent activation.
+/// Earlier KLIB targets raised the platform's underlying initializer failure.
+pub fn remembers_class_initialization_failure(ir: &IrFile) -> bool {
+    ir.reference
+        .at_least(crate::kotlin_version::KotlinVersion::V2_5_0)
+}
+
 /// The statics one class runs when it is initialized.
 #[derive(Debug)]
 pub struct ClassStatics {

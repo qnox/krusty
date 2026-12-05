@@ -238,6 +238,14 @@ pub(super) fn throwable_descriptor(owner: krusty::types::TypeName) -> Option<&'s
         ),
         ("kotlin/AssertionError", "kt_type_assertion_error"),
         (
+            "kotlin/ExceptionInInitializerError",
+            "kt_type_exception_in_initializer_error",
+        ),
+        (
+            "kotlin/NoClassDefFoundError",
+            "kt_type_no_class_def_found_error",
+        ),
+        (
             "kotlin/NullPointerException",
             "kt_type_null_pointer_exception",
         ),
