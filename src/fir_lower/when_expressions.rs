@@ -165,6 +165,24 @@ impl BodyLowering<'_> {
         let failure = match (subject_failure, subject) {
             (Some(function), Some(slot)) => {
                 let read = self.when_subject_read(slot, subject_expression, subject_variable);
+                // Reaching the fallback of an exhaustive `when` proves the subject is non-null.
+                // Preserve that conversion in the common IR so a serialized body can pass the
+                // nullable subject to the failure function's non-null parameter as kotlinc does.
+                let argument = match function.parameters.as_ref() {
+                    [parameter]
+                        if !parameter.is_nullable()
+                            && self.ir.logical_type(read).is_some_and(Ty::is_nullable) =>
+                    {
+                        let cast = self.ir.add_expr(IrExpr::type_op(
+                            IrTypeOp::ImplicitCoercion,
+                            read,
+                            *parameter,
+                        ));
+                        self.ir.set_logical_type(cast, *parameter);
+                        cast
+                    }
+                    _ => read,
+                };
                 let call = self.ir.add_expr(IrExpr::Call {
                     callee: Box::new(Callee::External {
                         target: function.function,
@@ -177,7 +195,7 @@ impl BodyLowering<'_> {
                         operator: None,
                     }),
                     dispatch_receiver: None,
-                    args: vec![read],
+                    args: vec![argument],
                 });
                 self.ir.set_logical_type(call, function.result);
                 if line != 0 {
