@@ -262,14 +262,20 @@ pub(crate) fn scope_enclosure(
         krusty::ir::IrEnclosure::Classifier(class) => {
             Some((ir.classes[class as usize].fq_name(), None))
         }
-        krusty::ir::IrEnclosure::ClassInitializer(class) => {
-            let class = &ir.classes[class as usize];
+        krusty::ir::IrEnclosure::ClassInitializer(class_id) => {
+            let class = &ir.classes[class_id as usize];
             if class.is_companion {
                 let outer = ir
                     .classes
                     .iter()
                     .find(|outer| outer.companion_class == Some(class.fq_name))?;
-                let holder = if is_jvm_interface(outer) {
+                let holder = if is_jvm_interface(outer)
+                    && !crate::companion::outer_runs_companion_initializer(
+                        ir,
+                        outer,
+                        class_id,
+                        |_| false,
+                    ) {
                     class
                 } else {
                     outer

@@ -37,9 +37,8 @@ pub(super) fn needs_clinit(
 }
 
 /// Emit an interface `<clinit>`'s stores and companion steps in the order a class uses: the block
-/// properties written before the companion object are stored before `$$INSTANCE` is read, which is
-/// what runs the companion's own initializer. An interface companion keeps that body on the
-/// companion object.
+/// properties written before the companion object run before `$$INSTANCE` is read. Those written
+/// after it run after the companion body, wherever that body owns its storage.
 pub(super) fn emit_clinit_steps(
     emitter: &mut Emitter<'_>,
     c: &IrClass,
@@ -66,6 +65,11 @@ pub(super) fn emit_clinit_steps(
                     clinit,
                 );
                 emit_companion_init(emitter.cw, clinit, fq_name, c);
+            }
+            ClassInitializerStep::CompanionBody => {
+                if let Some(body) = companion_initializer {
+                    emitter.emit_companion_clinit_body(c, fq_name, body, clinit, clinit_lines);
+                }
                 companion_blocks::emit_interface_storage_initialization(
                     ir,
                     c,
@@ -73,11 +77,6 @@ pub(super) fn emit_clinit_steps(
                     emitter.cw,
                     clinit,
                 );
-            }
-            ClassInitializerStep::CompanionBody => {
-                if let Some(body) = companion_initializer {
-                    emitter.emit_companion_clinit_body(c, fq_name, body, clinit, clinit_lines);
-                }
             }
             ClassInitializerStep::Store(static_index, s) => {
                 let Some(init) = static_fields::clinit_initializer(ir, s) else {
