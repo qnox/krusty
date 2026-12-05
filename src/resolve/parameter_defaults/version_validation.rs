@@ -14,8 +14,8 @@ impl Checker<'_> {
         flow: ParameterDefaultFlow<'_>,
     ) -> bool {
         let diagnostic = match flow {
-            ParameterDefaultFlow::LocalFunction(span) => Some((
-                span,
+            ParameterDefaultFlow::LocalFunction(function) => Some((
+                function.name_span,
                 names::INVALID_VERSIONING_ON_LOCAL_FUNCTION,
                 "'@IntroducedAt' annotation cannot be used in local functions.",
             )),
@@ -29,7 +29,7 @@ impl Checker<'_> {
             ParameterDefaultFlow::Member(function) => {
                 self.introduced_parameter_member_error(declaration, function)
             }
-            ParameterDefaultFlow::Function => None,
+            ParameterDefaultFlow::Function(_) => None,
         };
         let Some((span, name, message)) = diagnostic else {
             return false;
@@ -127,6 +127,37 @@ impl Checker<'_> {
             }
         }
         true
+    }
+
+    /// Context parameters have no versioned defaults. A local function can independently
+    /// disallow the annotation on its declaration, even when only a context parameter uses it.
+    pub(super) fn exclude_versioned_context_parameters(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        flow: ParameterDefaultFlow<'_>,
+        parameters: &[DeclaredParameter<'_>],
+        versions: &mut [Option<VersionedParameter>],
+    ) {
+        let context_count = match flow {
+            ParameterDefaultFlow::Function(function)
+            | ParameterDefaultFlow::Member(function)
+            | ParameterDefaultFlow::LocalFunction(function) => function.context_count,
+            ParameterDefaultFlow::Constructor { .. } => 0,
+        };
+        for (&parameter, version) in parameters.iter().zip(versions).take(context_count) {
+            let Some(version) = version.take() else {
+                continue;
+            };
+            if !self.signature_defaults_only {
+                self.report_versioned_parameter(
+                    scope,
+                    parameter,
+                    version.annotation,
+                    names::INVALID_VERSIONING_ON_RECEIVER_OR_CONTEXT_PARAMETER_POSITION,
+                    "'@IntroducedAt' annotation cannot be used in receiver or context parameter position.",
+                );
+            }
+        }
     }
 
     pub(super) fn check_introduced_parameter_layout(

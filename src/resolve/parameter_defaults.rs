@@ -75,9 +75,9 @@ fn version_argument(arguments: &[(String, AnnotationValue)]) -> Option<&str> {
 
 #[derive(Clone, Copy)]
 pub(super) enum ParameterDefaultFlow<'a> {
-    Function,
+    Function(&'a crate::ast::FunDecl),
     Member(&'a crate::ast::FunDecl),
-    LocalFunction(crate::diag::Span),
+    LocalFunction(&'a crate::ast::FunDecl),
     Constructor {
         annotation: Option<crate::diag::Span>,
     },
@@ -227,7 +227,7 @@ impl Checker<'_> {
                 },
             )
             .collect::<Vec<_>>();
-        let versions = parameters
+        let mut versions = parameters
             .iter()
             .zip(&identities)
             .enumerate()
@@ -254,7 +254,9 @@ impl Checker<'_> {
                     &parameters,
                     &versions,
                 ));
-        if has_versions && !invalid_owner && !self.signature_defaults_only {
+        self.exclude_versioned_context_parameters(scope, flow, &parameters, &mut versions);
+        let has_value_versions = versions.iter().any(Option::is_some);
+        if has_value_versions && !invalid_owner && !self.signature_defaults_only {
             self.check_introduced_parameter_layout(
                 scope,
                 declaration,
@@ -264,7 +266,7 @@ impl Checker<'_> {
             );
         }
         let versions: Option<Rc<[Option<VersionedParameter>]>> =
-            (has_versions && !invalid_owner).then(|| versions.into());
+            (has_value_versions && !invalid_owner).then(|| versions.into());
         for (position, ((parameter, &ty), identity)) in parameters
             .into_iter()
             .zip(parameter_types)

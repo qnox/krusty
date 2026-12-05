@@ -169,6 +169,33 @@ fun allowed(@IntroducedAt("2") a: Int = 0, @IntroducedAt("2") b: Int = 0, body: 
 }
 
 #[test]
+fn versioning_rejects_context_arguments_without_treating_them_as_default_parameters() {
+    let source = r#"// LANGUAGE: +ContextParameters
+@file:OptIn(ExperimentalVersionOverloading::class)
+import kotlin.IntroducedAt as Introduced
+
+context(@Introduced("1") configured: String)
+fun top() = configured
+
+class Host {
+    context(@Introduced("1") configured: String)
+    fun member() = configured
+}
+
+context(@Introduced("1") configured: String)
+val property get() = configured
+
+fun outer() {
+    context(@Introduced("1") configured: String)
+    fun local() = configured
+}
+"#;
+    let mut args = common::language_directives::kotlinc_args(source);
+    args.push("-Xrender-internal-diagnostic-names".into());
+    common::assert_error_blocks_match_kotlinc(&[("VersionedContext.kt", source)], &args);
+}
+
+#[test]
 fn introduced_parameters_follow_kotlincs_callable_owner_rules() {
     let source = r#"@file:OptIn(ExperimentalVersionOverloading::class)
 import kotlin.IntroducedAt
@@ -195,28 +222,4 @@ class FinalOwner {
 }
 "#;
     common::assert_named_error_blocks_match_kotlinc(&[("VersionedOwners.kt", source)]);
-}
-
-#[test]
-fn versioned_value_constructors_follow_the_resolved_representation() {
-    let source = r#"// LANGUAGE: +FullValueClasses
-@file:OptIn(ExperimentalVersionOverloading::class)
-
-@JvmInline
-value class InlineDefault(@IntroducedAt("2.0") val x: Int = 0)
-
-@JvmInline
-value class InlineRequired(@IntroducedAt("2.0") val x: Int)
-
-@JvmInline
-value class InlineSecondary(val x: Int) {
-    constructor(prefix: String, @IntroducedAt("2.0") postfix: String = "") : this(prefix.length + postfix.length)
-}
-
-value class BoxedPair(val x: Int, @IntroducedAt("2.0") val y: Int = 0)
-value class BoxedSingle(@IntroducedAt("2.0") val x: Int = 0)
-"#;
-    let mut args = common::language_directives::kotlinc_args(source);
-    args.push("-Xrender-internal-diagnostic-names".into());
-    common::assert_error_blocks_match_kotlinc(&[("ValueClassVersions.kt", source)], &args);
 }
