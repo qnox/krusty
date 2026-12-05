@@ -742,7 +742,10 @@ impl JvmLibraries {
         if self.cp.has_source_friend_scopes() {
             self.scoped_property_stability.borrow_mut().insert(
                 (owner, getter.name.clone(), getter.descriptor.clone()),
-                (inside, outside),
+                PropertyStabilityByModule {
+                    within_module: inside,
+                    across_modules: outside,
+                },
             );
         }
         if self.cp.grants_internal_access(owner) {

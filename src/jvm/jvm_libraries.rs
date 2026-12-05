@@ -145,15 +145,15 @@ pub struct JvmLibraries {
     /// Kotlin metadata for selecting a member read's stability in separate friend scopes, keyed
     /// by accessor owner, name and JVM descriptor. The shared property record carries the
     /// compilation-wide answer for ordinary source sets.
-    scoped_property_stability: std::cell::RefCell<
-        crate::fx_hash::HashMap<
-            (TypeName, String, String),
-            (
-                crate::libraries::PropertyReadStability,
-                crate::libraries::PropertyReadStability,
-            ),
-        >,
-    >,
+    scoped_property_stability: std::cell::RefCell<PropertyStabilityByAccessor>,
+}
+
+type PropertyStabilityByAccessor =
+    crate::fx_hash::HashMap<(TypeName, String, String), PropertyStabilityByModule>;
+
+struct PropertyStabilityByModule {
+    within_module: crate::libraries::PropertyReadStability,
+    across_modules: crate::libraries::PropertyReadStability,
 }
 
 /// JVM-only description of a classfile field used to realize an already-normalized Kotlin
@@ -3643,16 +3643,16 @@ impl crate::libraries::SemanticPlatform for JvmLibraries {
             property.getter.name.clone(),
             property.getter.descriptor.clone(),
         );
-        let Some(&(inside, outside)) = stability.get(&accessor) else {
+        let Some(stability) = stability.get(&accessor) else {
             return property.read_stability;
         };
         if self
             .cp
             .grants_internal_access_in(Some(file), property.owner)
         {
-            inside
+            stability.within_module
         } else {
-            outside
+            stability.across_modules
         }
     }
 
