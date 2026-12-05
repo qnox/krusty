@@ -31,12 +31,14 @@ pub const JVM: &str = "construct a subclass=BD; \
     read the abstract superinterface=Q";
 
 pub fn wasm_trace() -> &'static str {
-    use krusty::kotlin_version::KotlinVersion;
+    use krusty::kotlin_version::{environment_release, KotlinVersion, ReleaseRecords};
 
-    super::common::for_reference(&[
+    ReleaseRecords::new(&[
         (KotlinVersion::V2_4_21, WASM_2_4),
         (KotlinVersion::V2_5_0, WASM_2_5),
     ])
+    .get(environment_release())
+    .expect("the selected Kotlin release has a Wasm initialization trace")
 }
 
 /// The trace kotlinc-wasm 2.5.0 produces, on wasm-js and wasm-wasi alike.
