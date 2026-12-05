@@ -37,6 +37,49 @@ class `Lone$Name`
     );
 }
 
+#[test]
+fn nested_alias_parameters_follow_the_enclosing_class_in_klib_metadata() {
+    let source = r#"// LANGUAGE: +NestedTypeAliases
+package aliases
+
+class Outer<OuterFirst, OuterSecond> {
+    inner class Inner<Value>(val value: Value)
+    typealias Nested<Local> = Outer<Int, String>.Inner<Local>
+}
+
+typealias TopLevel<Local> = Outer<Int, String>.Inner<Local>
+"#;
+    let (messages, packages) = written_packages(&[("Aliases", source)])
+        .expect("KLIB class metadata requires the provisioned Native toolchain");
+    assert!(messages.is_empty(), "{messages:?}");
+    let [package] = packages.as_slice() else {
+        panic!("expected one fragment for the alias declarations");
+    };
+    let [nested] = package.classes["aliases/Outer"].type_aliases.as_slice() else {
+        panic!("expected the nested alias in its declaring class");
+    };
+    let [top_level] = package.type_aliases.as_slice() else {
+        panic!("expected the top-level alias in its package");
+    };
+    assert_eq!(nested.name, "Nested");
+    assert_eq!(top_level.name, "TopLevel");
+    assert_eq!(nested.expansion.render(), top_level.expansion.render());
+    for (alias, expected_id) in [(nested, 2), (top_level, 0)] {
+        let [formal] = alias.formals.as_slice() else {
+            panic!("expected one type parameter on {}", alias.name);
+        };
+        assert_eq!(formal.name, "Local");
+        assert_eq!(formal.id.0, expected_id);
+        let KotlinType::Class { args, .. } = &alias.expansion else {
+            panic!("expected {} to expand to its target class", alias.name);
+        };
+        assert!(args.iter().any(|arg| matches!(
+            arg,
+            KotlinType::Param { id, .. } if *id == formal.id
+        )));
+    }
+}
+
 const CLASSES: &str = r#"package shapes
 
 annotation class Marker

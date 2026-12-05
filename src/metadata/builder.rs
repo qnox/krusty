@@ -923,6 +923,7 @@ fn visibility_bits(visibility: crate::types::Visibility) -> u64 {
 pub(crate) fn type_alias_pb(
     st: &mut StringTable<'_>,
     alias: &TypeAliasMeta,
+    first_type_parameter: usize,
     requirements: &mut VersionRequirementTable,
 ) -> Pb {
     let mut p = Pb::new();
@@ -945,7 +946,7 @@ pub(crate) fn type_alias_pb(
     for (index, formal) in alias.formals.iter().enumerate() {
         p.repeated_message(
             3,
-            &encode_type_parameter(st, index, &formal.source_name, false),
+            &encode_type_parameter(st, first_type_parameter + index, &formal.source_name, false),
         );
         // TypeAlias.type_parameter = 3
     }
@@ -1384,7 +1385,7 @@ pub(crate) fn write_package_members(
             ),
             PackageMember::Alias(index) => (
                 &mut alias_pbs[index],
-                type_alias_pb(st, &members.aliases[index], tables.requirements),
+                type_alias_pb(st, &members.aliases[index], 0, tables.requirements),
             ),
         };
         finish(st, member, &mut record);
