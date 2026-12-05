@@ -83,6 +83,7 @@ pub(crate) fn package_fragment_with_classifier_applications(
     intersection_approximation: Option<&dyn Fn(crate::types::Ty) -> Option<crate::types::Ty>>,
 ) -> Result<Vec<u8>, crate::metadata::class_id::ClassIdError> {
     let mut st = StringTable::klib(classifier_applications);
+    st.set_klib_annotation_fields(reference);
     if let Some(approximate) = intersection_approximation {
         st = st.with_intersection_approximation(approximate);
     }
@@ -137,6 +138,7 @@ pub(crate) fn package_fragment_with_classifier_applications(
     let mut class_names = Vec::new();
     for class in classes {
         let carrier = KlibCarrier {
+            legacy_annotation_fields: st.uses_legacy_klib_annotation_fields(),
             source_file: class.in_source_file.then_some(file.file_name.as_str()),
             constants: class.constants,
         };
