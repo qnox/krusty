@@ -196,6 +196,10 @@ pub struct IrCallableReference {
     pub bound_contexts: u32,
     pub bound_receiver: Option<ExprId>,
     pub function_type: Ty,
+    /// The reference's invocation inputs after applying the selected target's parameter contracts
+    /// to flexible inputs. This lists only the adapter's own parameters, excluding captures.
+    /// Empty when no target-specific refinement was recorded.
+    pub adapter_input_types: Box<[Ty]>,
     pub declaration_parameters: Box<[Ty]>,
     pub declaration_result: Ty,
     pub declaration_suspend: bool,
@@ -206,6 +210,16 @@ pub struct IrCallableReference {
 }
 
 impl IrCallableReference {
+    /// The reference's expected Java function input can be platform-flexible even when the
+    /// selected Kotlin declaration requires a non-null value. Keep that contract in the
+    /// generated adapter's signature without strengthening explicitly nullable inputs.
+    pub(crate) fn apply_adapter_target_type(input: &mut Ty, target: Ty) {
+        if matches!(input.kind(), TyKind::PlatformNullable(_)) && !target.upper_bound_admits_null()
+        {
+            *input = input.platform_lower_bound();
+        }
+    }
+
     /// Whether the reference differs from a plain one to its declaration: it adapts the argument
     /// list, the result, or the suspension. Context arguments bound by themselves are not an
     /// adaptation.
