@@ -410,6 +410,27 @@ impl Body<'_> {
         self.run_activation_steps(&steps, initializing)
     }
 
+    /// A read during the earlier static phase observes the existing companion slot. Let the
+    /// outer activation finish that phase before the getter constructs the companion.
+    pub(super) fn return_current_companion_during_statics(&mut self, owner: ClassId, slot: u32) {
+        let statics = self.class_initializers;
+        if !statics
+            .plan
+            .own_statics_precede_companion(self.ir, owner, ClassStaticTarget::Wasm)
+        {
+            return;
+        }
+        let flag = statics.classes[&owner].flag;
+        self.code
+            .global_get(flag)
+            .i32_const(STATICS_STARTED)
+            .op(EQ32)
+            .if_(BlockType::Empty)
+            .global_get(slot)
+            .return_()
+            .end();
+    }
+
     /// Run the statics of `class` written after its companion object, when its recorded
     /// activation has any: the companion's getter calls this once the companion is constructed.
     pub(super) fn initialize_statics_after_companion_of(
