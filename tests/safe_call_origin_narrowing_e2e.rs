@@ -102,7 +102,7 @@ fn a_branch_local_result_cannot_narrow_an_outer_same_named_binding() {
          fun use(a: Item?, n: String?, flag: Boolean): String? {\n\
          \x20 if (flag) {\n\
          \x20\x20 val n = a?.name\n\
-         \x20\x20 n?.length\n\
+         \x20\x20 check(n?.length == null)\n\
          \x20 }\n\
          \x20 return n?.let { a.name }\n\
          }\n",
