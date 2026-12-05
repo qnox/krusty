@@ -229,7 +229,7 @@ inline fun <T> labelled(text: String, crossinline produce: suspend () -> T): Sou
 /// A regenerated suspend method that converts a function value to a Java interface constructs the
 /// library's SAM wrapper. kotlinc copies the wrapper into the calling class, shared by its inline
 /// calls and taking no number under the copy, while the lambda object beside it is regenerated as
-/// the copy's next object; the copy's own `InnerClasses` row still names the original wrapper.
+/// the copy's next object. The complete comparison includes the wrapper's `InnerClasses` row.
 #[test]
 fn a_sam_wrapper_in_a_regenerated_method_is_copied_like_kotlinc() {
     let classes = common::classes_against_kotlinc_lib(
