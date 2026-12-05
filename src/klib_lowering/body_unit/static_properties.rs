@@ -280,6 +280,7 @@ impl Linker<'_, '_> {
         });
         let header = super::super::function_lowering::initialization_header("initializeFile");
         let initialization = super::super::function_lowering::declare_function(ir, &header);
+        ir.dependency_file_initializers.insert(initialization);
         self.file_initializations
             .insert(file.clone(), initialization);
         let mut steps = Vec::new();
