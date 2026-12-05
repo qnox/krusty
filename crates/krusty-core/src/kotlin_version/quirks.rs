@@ -295,6 +295,14 @@ quirks! {
         kind: Output,
         platforms: [],
     }
+    /// Folding an inline operation to a literal drops its JVM debug-line boundary.
+    /// Kotlin 2.5 preserves the boundary at the folded value.
+    FoldedInlineCallDropsLineBoundary {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [Jvm],
+    }
     /// `-jvm-target` accepts `1.8` and `9` through `26`; `27` and `28` are unknown targets. From
     /// 2.5 kotlinc also accepts `27` and `28`.
     JvmTargetsEndAt26 {
