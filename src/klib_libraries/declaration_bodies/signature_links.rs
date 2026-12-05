@@ -8,9 +8,9 @@
 //! every library body. Kotlin/Native keeps the one of the last library in its library order that
 //! serializes it (kotlinc's `LinkBindsASignatureToTheLastLibraryDeclaringIt` quirk), Kotlin/Wasm
 //! the one of the first library in its input order
-//! (`LinkBindsASignatureToTheFirstLibraryDeclaringIt`); from Kotlin 2.5 Kotlin/Native keeps the
-//! first library in its library order, except for inline functions, which it expands from the
-//! declaration they were bound to (`NativeLinkBindsANonInlineSignatureToTheFirstLibraryDeclaringIt`).
+//! (`LinkBindsASignatureToTheFirstLibraryDeclaringIt`). From Kotlin 2.5 both platforms expand inline
+//! calls from the declaration they were bound to. Native's first-library linker only considers
+//! non-inline winners and uses its dependency order; Wasm's still considers every declaration.
 //! Each backend decides which link its
 //! program uses; the provider names no target and no release.
 
@@ -29,10 +29,22 @@ pub enum KlibSignatureLink {
     /// The declaration of the first library, in the order the program lists its inputs, that
     /// serializes the signature, whatever module the reference was bound to.
     FirstLibrary,
+    /// Like `FirstLibrary`, but inline references keep the declaration they were bound to. An
+    /// ordinary reference can still link to a declaration that happens to be inline.
+    FirstLibraryAfterInlineExpansion,
     /// The declaration of the first library, in kotlinc's library order, that serializes the
     /// signature, whatever module the reference was bound to, except an inline function's: a
     /// reference to one stays with the declaration it was bound to.
     FirstLibraryExceptInline,
+}
+
+impl KlibSignatureLink {
+    pub(super) fn preserves_inline_references(self) -> bool {
+        matches!(
+            self,
+            Self::FirstLibraryAfterInlineExpansion | Self::FirstLibraryExceptInline
+        )
+    }
 }
 
 /// Which of the libraries serializing a signature, in a link order, wins it.
