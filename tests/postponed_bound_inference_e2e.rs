@@ -6,13 +6,15 @@ fn inner_generic_bound_constrains_an_outer_postponed_receiver_type() {
         inline fun <R, C : MutableCollection<in R>> collectInto(
             destination: C,
             transform: (List<String>) -> Iterable<R>,
-        ) {}
+        ) {
+            check(destination.addAll(transform(listOf("OK"))))
+        }
 
         fun box(): String {
             val result = buildSet {
                 collectInto(this) { it }
             }
-            return if (result.isEmpty()) "OK" else "unexpected contents"
+            return result.single()
         }
     "#;
 
@@ -20,6 +22,7 @@ fn inner_generic_bound_constrains_an_outer_postponed_receiver_type() {
     let jdk = common::jdk_modules();
     let diagnostics = common::front_end_diagnostics(source, &[stdlib], Some(jdk.as_path()));
     assert_eq!(diagnostics, Vec::<String>::new());
+    common::expect_box_same_as_kotlinc(source, "PostponedReceiverBound");
 }
 
 #[test]
