@@ -1598,10 +1598,7 @@ impl Body<'_> {
             .referenced_module_properties
             .get(&target)
             .ok_or_else(|| "a cross-file property with no module record".to_string())?;
-        if reference.owner.is_some()
-            || !krusty::backend::receiver_property_accessors::record_parameters(reference)
-                .is_empty()
-        {
+        if !super::super::property_registry::receiverless_storage(reference) {
             return Err("a cross-file property storage with a receiver".to_string());
         }
         if reference.ty != storage.ty || reference.mutable != storage.mutable {
