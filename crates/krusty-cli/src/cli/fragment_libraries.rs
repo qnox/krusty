@@ -246,7 +246,8 @@ mod tests {
             load(
                 &[dependency("common", &stdlib, false)],
                 &[session("common", &["common"])],
-                KotlinVersion::V2_4_21
+                KotlinVersion::V2_4_21,
+                |_| false,
             ),
             FragmentLibraries::default()
         );
@@ -297,7 +298,8 @@ mod tests {
             load(
                 &[dependency("common", &other, true)],
                 &[],
-                KotlinVersion::newest()
+                KotlinVersion::newest(),
+                |_| false,
             ),
             FragmentLibraries {
                 refusals: vec![format!(
