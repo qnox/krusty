@@ -210,8 +210,11 @@ impl Checker<'_> {
         owner: Option<TypeName>,
     ) {
         for (method_index, function) in class.methods.iter().enumerate() {
+            let strict_equals = self.file.language.strict_equality && function.name == "equals";
             if !matches!(function.body, FunBody::None)
-                || !(function.is_operator() || function.name == ASSIGNMENT_CONVENTION)
+                || !(function.is_operator()
+                    || function.name == ASSIGNMENT_CONVENTION
+                    || strict_equals)
             {
                 continue;
             }

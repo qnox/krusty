@@ -341,6 +341,10 @@ class Incompatible : Related, Unrelated {
     override fun equals(@EqualityBound(Unrelated::class) other: Any?): Boolean = true
 }
 
+interface IncompatibleAbstract : Related, Unrelated {
+    override fun equals(@EqualityBound(Unrelated::class) other: Any?): Boolean
+}
+
 class Inherited : Related {
     override fun equals(other: Any?): Boolean = true
 }
