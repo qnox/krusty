@@ -15,7 +15,7 @@ pub(super) struct SelectedReferenceDiagnostic {
 #[derive(Clone, Copy)]
 enum ReferenceConstraintDiagnostic {
     Callable,
-    ExtensionReceiver,
+    ExtensionReceiver(Ty),
 }
 
 impl SelectedReferenceDiagnostic {
@@ -24,13 +24,13 @@ impl SelectedReferenceDiagnostic {
         &self.candidate
     }
 
-    pub(super) fn into_message(self) -> crate::diag::NamedMessage {
+    pub(super) fn into_message(self, checker: &Checker<'_>) -> crate::diag::NamedMessage {
         match self.kind {
             ReferenceConstraintDiagnostic::Callable => {
                 crate::diagnostic_wording::inapplicable_candidate(&self.candidate)
             }
-            ReferenceConstraintDiagnostic::ExtensionReceiver => {
-                crate::diagnostic_wording::unresolved_reference_wrong_receiver(&self.candidate)
+            ReferenceConstraintDiagnostic::ExtensionReceiver(receiver) => {
+                checker.wrong_receiver_diagnostic(&self.candidate, receiver)
             }
         }
     }
@@ -65,6 +65,7 @@ impl Checker<'_> {
         &mut self,
         expression: ExprId,
         function: &crate::libraries::FunctionInfo,
+        receiver: Option<Ty>,
     ) {
         self.selected_callable_reference_parameters.insert(
             expression,
@@ -74,11 +75,16 @@ impl Checker<'_> {
                 .clone()
                 .into_boxed_slice(),
         );
-        let kind = if function.is_extension() {
-            ReferenceConstraintDiagnostic::ExtensionReceiver
-        } else {
-            ReferenceConstraintDiagnostic::Callable
-        };
+        let kind = receiver
+            .or_else(|| {
+                function
+                    .semantic_receiver()
+                    .filter(|_| function.is_extension())
+            })
+            .map_or(
+                ReferenceConstraintDiagnostic::Callable,
+                ReferenceConstraintDiagnostic::ExtensionReceiver,
+            );
         self.publish_reference_diagnostic(
             expression,
             Self::callable_candidate_display(&function.callable.name, function),
@@ -111,6 +117,7 @@ impl Checker<'_> {
         expression: ExprId,
         statement: StmtId,
         ret: Ty,
+        receiver: Option<Ty>,
     ) {
         let Stmt::LocalFun(function) = self.file.stmt(statement) else {
             unreachable!("a selected local function reference retains its declaration")
@@ -131,11 +138,10 @@ impl Checker<'_> {
                 .collect(),
         );
         let candidate = source_function_display(self.file, function, ret);
-        let kind = if function.receiver.is_some() {
-            ReferenceConstraintDiagnostic::ExtensionReceiver
-        } else {
-            ReferenceConstraintDiagnostic::Callable
-        };
+        let kind = receiver.map_or(
+            ReferenceConstraintDiagnostic::Callable,
+            ReferenceConstraintDiagnostic::ExtensionReceiver,
+        );
         self.publish_reference_diagnostic(expression, candidate, kind);
     }
 
@@ -168,7 +174,7 @@ impl Checker<'_> {
                 return Ty::Error;
             }
         }
-        self.record_function_reference_diagnostic(expression, selected);
+        self.record_function_reference_diagnostic(expression, selected, None);
         self.expr_lowers.insert(
             expression,
             ExprLowering::TopLevelFunctionRef(Box::new(ResolvedTopLevelFunctionRef {
@@ -213,7 +219,7 @@ impl Checker<'_> {
                 return Ty::Error;
             }
         };
-        self.record_function_reference_diagnostic(expression, selected);
+        self.record_function_reference_diagnostic(expression, selected, None);
         self.expr_lowers.insert(
             expression,
             ExprLowering::AdaptedRef {
