@@ -40,7 +40,7 @@ pub(super) fn record(index: &ResolvedModuleIndex, ir: &mut IrFile) {
         program_order(KotlincPlatform::WasmJs),
     );
     for position in 0..ir.statics.len() {
-        let deferred = waits_for_its_class(ir, &ir.statics[position]);
+        let deferred = waits_for_its_class(index, ir, position);
         let after = writes_after_companion(index, &ir.statics[position]);
         let phase = |program_order| match (program_order, after) {
             (false, _) => IrStaticPhase::WithCompanion,
@@ -188,20 +188,42 @@ fn own_statics(class: TypeName, steps: &[IrClassActivationStep]) -> Box<[IrClass
         .collect()
 }
 
-/// Whether `declaration`'s initializer runs with its class rather than with the file.
-///
-/// Two initializers cannot tell the difference, so they stay with the file. A `const val`'s is a
-/// compile-time constant. A delegated property's `KProperty` metadata is a property reference: one
-/// emitted object per property with no state of its own, the same value however early it is asked
-/// for. A static with no initializer has nothing to run.
-fn waits_for_its_class(ir: &IrFile, declaration: &IrStatic) -> bool {
-    declaration.owner.is_some()
-        && !declaration.is_const
-        && declaration.init.is_some_and(|init| {
-            !matches!(
-                ir.expr(init),
-                IrExpr::Checked(checked)
-                    if matches!(&**checked, IrCheckedOperation::PropertyReference { .. })
+/// Whether storage and its initializer belong to the owning class's static phase.
+fn waits_for_its_class(index: &ResolvedModuleIndex, ir: &IrFile, position: usize) -> bool {
+    let declaration = &ir.statics[position];
+    let Some(owner) = declaration.owner else {
+        return false;
+    };
+    if declaration.is_const {
+        return false;
+    }
+    // A delegate's KProperty object has no state of its own and remains file-owned.
+    match declaration.init {
+        Some(init) => !matches!(
+            ir.expr(init),
+            IrExpr::Checked(checked)
+                if matches!(&**checked, IrCheckedOperation::PropertyReference { .. })
+        ),
+        // Storage without an initializer still triggers the class on access. Keeping the slot
+        // in that phase also registers it as a Native GC root before the first assignment.
+        None => {
+            ir.companion_blocks.is_storage(position as u32)
+                && records_default_block_storage(index, owner)
+        }
+    }
+}
+
+/// Classes and interfaces have a static phase. Enum, object, and value-class storage participates
+/// in those declarations' separate initialization.
+fn records_default_block_storage(index: &ResolvedModuleIndex, classifier: TypeName) -> bool {
+    index
+        .classifier_declaration(classifier)
+        .is_some_and(|class| {
+            !flags(index, class).has(
+                DeclarationFlags::ENUM
+                    | DeclarationFlags::SINGLETON
+                    | DeclarationFlags::VALUE
+                    | DeclarationFlags::VALUE_KEYWORD,
             )
         })
 }
@@ -314,7 +336,7 @@ fn writes_statics_after(
     index
         .companion_block_properties(classifier)
         .iter()
-        .filter(|&&property| runs_with_class(index, property))
+        .filter(|&&property| runs_with_class(index, classifier, property))
         .filter_map(|&property| source_order(index, property))
         .any(|order| order > companion_order)
 }
@@ -356,15 +378,20 @@ fn has_class_statics(index: &ResolvedModuleIndex, classifier: TypeName) -> bool 
     index
         .companion_block_properties(classifier)
         .iter()
-        .any(|&property| runs_with_class(index, property))
+        .any(|&property| runs_with_class(index, classifier, property))
 }
 
-/// Whether a block property's initializer runs with its class: it has an initializer or a
-/// delegate that is not a compile-time constant.
-fn runs_with_class(index: &ResolvedModuleIndex, property: DeclarationId) -> bool {
+/// Whether a block property owns storage in the class's static phase.
+fn runs_with_class(
+    index: &ResolvedModuleIndex,
+    classifier: TypeName,
+    property: DeclarationId,
+) -> bool {
     let flags = flags(index, property);
-    (flags.has(DeclarationFlags::HAS_INITIALIZER) || flags.has(DeclarationFlags::DELEGATED))
-        && !flags.has(DeclarationFlags::CONST)
+    !flags.has(DeclarationFlags::CONST)
+        && (flags.has(DeclarationFlags::HAS_INITIALIZER | DeclarationFlags::DELEGATED)
+            || (flags.has(DeclarationFlags::LATEINIT)
+                && records_default_block_storage(index, classifier)))
 }
 
 /// Whether `interface` declares a member function or property that is not abstract.
