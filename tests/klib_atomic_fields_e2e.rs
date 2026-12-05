@@ -22,45 +22,45 @@ import kotlin.concurrent.atomics.*
 
 fun ints(a: AtomicInt): Int {
     a.store(1)
-    a.exchange(2)
-    a.compareAndSet(2, 3)
-    a.compareAndExchange(3, 4)
-    a.fetchAndAdd(5)
+    if (a.exchange(2) != 1) return -1
+    if (!a.compareAndSet(2, 3)) return -1
+    if (a.compareAndExchange(3, 4) != 3) return -1
+    if (a.fetchAndAdd(5) != 4) return -1
     if (a.toString() != a.load().toString()) return -1
     return a.load()
 }
 
 fun longs(a: AtomicLong): Long {
     a.store(1L)
-    a.exchange(2L)
-    a.compareAndSet(2L, 3L)
-    a.compareAndExchange(3L, 4L)
-    a.fetchAndAdd(5L)
+    if (a.exchange(2L) != 1L) return -1L
+    if (!a.compareAndSet(2L, 3L)) return -1L
+    if (a.compareAndExchange(3L, 4L) != 3L) return -1L
+    if (a.fetchAndAdd(5L) != 4L) return -1L
     return a.load()
 }
 
 fun booleans(a: AtomicBoolean): Boolean {
     a.store(true)
-    a.exchange(false)
-    a.compareAndSet(false, true)
-    a.compareAndExchange(true, false)
+    if (!a.exchange(false)) return true
+    if (!a.compareAndSet(false, true)) return true
+    if (!a.compareAndExchange(true, false)) return true
     return a.load()
 }
 
 fun references(a: AtomicReference<String>): String {
     a.store(\"y\")
-    a.exchange(\"z\")
-    a.compareAndSet(\"z\", \"w\")
-    a.compareAndExchange(\"w\", \"v\")
+    if (a.exchange(\"z\") != \"y\") return \"exchange\"
+    if (!a.compareAndSet(\"z\", \"w\")) return \"compareAndSet\"
+    if (a.compareAndExchange(\"w\", \"v\") != \"w\") return \"compareAndExchange\"
     if (a.toString() != a.load()) return \"toString\"
     return a.load()
 }
 
 fun box(): String {
-    references(AtomicReference(\"x\"))
-    ints(AtomicInt(0))
-    longs(AtomicLong(0L))
-    booleans(AtomicBoolean(false))
+    if (references(AtomicReference(\"x\")) != \"v\") return \"references\"
+    if (ints(AtomicInt(0)) != 9) return \"ints\"
+    if (longs(AtomicLong(0L)) != 9L) return \"longs\"
+    if (booleans(AtomicBoolean(false))) return \"booleans\"
     return \"OK\"
 }
 ";
@@ -300,34 +300,34 @@ import kotlin.concurrent.atomics.*
 
 fun ints(a: AtomicIntArray): Int {
     a.storeAt(0, 1)
-    a.exchangeAt(0, 2)
-    a.compareAndSetAt(0, 2, 3)
-    a.compareAndExchangeAt(0, 3, 4)
-    a.fetchAndAddAt(0, 5)
+    if (a.exchangeAt(0, 2) != 1) return -1
+    if (!a.compareAndSetAt(0, 2, 3)) return -1
+    if (a.compareAndExchangeAt(0, 3, 4) != 3) return -1
+    if (a.fetchAndAddAt(0, 5) != 4) return -1
     return a.loadAt(0) + a.size
 }
 
 fun longs(a: AtomicLongArray): Long {
     a.storeAt(0, 1L)
-    a.exchangeAt(0, 2L)
-    a.compareAndSetAt(0, 2L, 3L)
-    a.compareAndExchangeAt(0, 3L, 4L)
-    a.fetchAndAddAt(0, 5L)
+    if (a.exchangeAt(0, 2L) != 1L) return -1L
+    if (!a.compareAndSetAt(0, 2L, 3L)) return -1L
+    if (a.compareAndExchangeAt(0, 3L, 4L) != 3L) return -1L
+    if (a.fetchAndAddAt(0, 5L) != 4L) return -1L
     return a.loadAt(0)
 }
 
 fun references(a: AtomicArray<String>): String {
     a.storeAt(0, \"y\")
-    a.exchangeAt(0, \"z\")
-    a.compareAndSetAt(0, \"z\", \"w\")
-    a.compareAndExchangeAt(0, \"w\", \"v\")
+    if (a.exchangeAt(0, \"z\") != \"y\") return \"exchangeAt\"
+    if (!a.compareAndSetAt(0, \"z\", \"w\")) return \"compareAndSetAt\"
+    if (a.compareAndExchangeAt(0, \"w\", \"v\") != \"w\") return \"compareAndExchangeAt\"
     return a.loadAt(0)
 }
 
 fun box(): String {
-    ints(AtomicIntArray(intArrayOf(0)))
-    longs(AtomicLongArray(1))
-    references(AtomicArray(arrayOf(\"x\")))
+    if (ints(AtomicIntArray(intArrayOf(0))) != 10) return \"ints\"
+    if (longs(AtomicLongArray(1)) != 9L) return \"longs\"
+    if (references(AtomicArray(arrayOf(\"x\"))) != \"v\") return \"references\"
     return \"OK\"
 }
 ";
