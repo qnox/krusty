@@ -94,7 +94,7 @@ fn straight_line_intrinsic(operation: &IrIntrinsic) -> bool {
             | IrIntrinsic::StringLength
             | IrIntrinsic::EnumOrdinal
             | IrIntrinsic::EnumName
-            | IrIntrinsic::NullableAnyToString
+            | IrIntrinsic::NullableAnyToString { .. }
             | IrIntrinsic::PrimitiveCompare { .. }
             | IrIntrinsic::UnsignedCompare { .. }
             | IrIntrinsic::UnsignedToString { .. }

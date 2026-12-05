@@ -146,7 +146,7 @@ impl Body<'_> {
                 self.unsigned_string_of(receiver, source)
             }
             // `Any?.toString()` is the string a template makes of its operand.
-            IrIntrinsic::NullableAnyToString => {
+            IrIntrinsic::NullableAnyToString { .. } => {
                 let value = match (receiver, args) {
                     (None, [value]) => *value,
                     (Some(value), []) => value,

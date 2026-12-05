@@ -103,22 +103,41 @@ fn queue_dependencies(
         match ir.expr(expression) {
             IrExpr::Call {
                 callee,
-                dispatch_receiver: None,
+                dispatch_receiver,
                 ..
-            } => {
-                if let Callee::External {
+            } => match callee.as_ref() {
+                Callee::External {
                     target,
                     default_provider: None,
                     extension_receiver_parameter: None,
                     substitutions,
                     defaults,
                     ..
-                } = callee.as_ref()
+                } if dispatch_receiver.is_none()
+                    && substitutions.is_empty()
+                    && defaults.is_empty() =>
                 {
-                    if substitutions.is_empty() && defaults.is_empty() {
-                        candidates.push(*target);
-                    }
+                    candidates.push(*target)
                 }
+                Callee::Intrinsic {
+                    operation:
+                        crate::ir::IrIntrinsic::NullableAnyToString {
+                            inline_dependency: Some(identity),
+                        },
+                    ..
+                } => candidates.push(*identity),
+                _ => {}
+            },
+            IrExpr::StringConcat(_, crate::ir::IrConcatForm::Source(steps)) => {
+                candidates.extend(steps.iter().filter_map(|step| match step {
+                    crate::ir::IrConcatStep::Plus {
+                        inline_dependency, ..
+                    }
+                    | crate::ir::IrConcatStep::NullableToString { inline_dependency } => {
+                        *inline_dependency
+                    }
+                    _ => None,
+                }));
             }
             IrExpr::Vararg { array_type, .. } if !generated_calls.contains_key(array_type) => {
                 let Some(signature) =
