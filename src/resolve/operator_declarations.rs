@@ -281,6 +281,29 @@ impl Checker<'_> {
             .operator_span
             .expect("an operator function must retain its modifier span");
         match function.name.as_str() {
+            "set" => {
+                let parameters = &function.params[function.context_count..];
+                let has_receiver = function.receiver.is_some()
+                    || matches!(site, OperatorDeclarationSite::Member(..))
+                        && !function.is_companion_block_member();
+                let reason = if !has_receiver {
+                    "must be a member or an extension function"
+                } else if parameters.len() < 2 {
+                    "must have at least 2 value parameters"
+                } else if parameters
+                    .last()
+                    .is_some_and(|parameter| parameter.default.is_some() || parameter.is_vararg)
+                {
+                    "last parameter must not have a default value or be a vararg"
+                } else {
+                    return;
+                };
+                self.diags.error_named(
+                    operator,
+                    crate::diag::names::INAPPLICABLE_OPERATOR_MODIFIER,
+                    format!("'operator' modifier is not applicable to function: {reason}."),
+                );
+            }
             "hasNext" if !matches!(ret.canonical_semantic(), Ty::Boolean | Ty::Error) => {
                 self.diags.error(
                     operator,
