@@ -1957,6 +1957,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 type_operand,
                 erased,
                 klib,
+                ..
             } => {
                 if matches!(
                     op,
