@@ -32,7 +32,7 @@ impl Checker<'_> {
             _ => self.synthetic_vararg_elements(argument),
         };
         if let Some(elements) = elements {
-            for element in elements.to_vec() {
+            for &element in elements {
                 self.report_required_enum_argument(element, expected);
             }
             return;
@@ -49,14 +49,17 @@ impl Checker<'_> {
             return;
         }
 
-        let imported = (!qualified)
-            .then(|| self.resolver().nearest_scope_level_values(written))
-            .unwrap_or_default()
-            .into_iter()
-            .find_map(|value| match value {
-                ScopedValue::EnumEntry { owner, name } if owner == expected => Some(name),
-                _ => None,
-            });
+        let imported = if qualified {
+            None
+        } else {
+            self.resolver()
+                .nearest_scope_level_values(written)
+                .into_iter()
+                .find_map(|value| match value {
+                    ScopedValue::EnumEntry { owner, name } if owner == expected => Some(name),
+                    _ => None,
+                })
+        };
         let guessed = imported.or_else(|| {
             self.classifier_has_enum_entry(expected, written)
                 .then(|| written.to_owned())

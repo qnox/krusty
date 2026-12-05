@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 use super::{Classpath, Entry, JarId, PackageNode, PackageTree};
 use crate::name_tree::{NameId, NameTree};
-use crate::types::{TypeName, existing_type_name_in, type_name};
+use crate::types::{existing_type_name_in, type_name, TypeName};
 
 impl Classpath {
     /// The named JDK module declaring `internal` when that module does not export the classifier's

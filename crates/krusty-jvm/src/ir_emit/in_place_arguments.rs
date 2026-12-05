@@ -261,7 +261,7 @@ fn evaluates_without_local_writes(ir: &IrFile, expression: u32, shape: &dyn Emit
 
 #[cfg(test)]
 mod tests {
-    use super::{EmittedShape, arguments_movable};
+    use super::{arguments_movable, EmittedShape};
     use krusty::ir::{IrBinOp, IrExpr, IrFile};
 
     /// Every construction, invoke and equality is plain: only the operator's own emission is in
