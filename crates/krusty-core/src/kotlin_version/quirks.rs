@@ -771,6 +771,13 @@ quirks! {
         kind: PlatformBehavior,
         platforms: [Native],
     }
+    /// An adapted constructor reference records when it packs individual inputs into a vararg.
+    ConstructorReferenceReportsVarargConversion {
+        since: Some(KotlinVersion::V2_5_0),
+        fixed_in: None,
+        kind: Output,
+        platforms: [Jvm],
+    }
     /// An inlined ordinary callable reference captures its bound receiver as `$receiver`.
     /// From 2.5 it uses `receiver`, matching inlined suspend callable references.
     InlineCallableReferenceReceiverHasDollarPrefix {
