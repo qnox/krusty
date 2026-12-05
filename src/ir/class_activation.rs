@@ -13,6 +13,8 @@ use super::TypeName;
 /// initializes, which may be declared in another file of the module.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum IrClassActivationStep {
+    /// Reject further activation after this classifier has recorded an initialization failure.
+    CheckFailure(TypeName),
     /// Run the classifier's own deferred statics, in declaration order, at most once. From Kotlin
     /// 2.5 that is the ones written before its `companion object`; earlier releases run them all
     /// here.
