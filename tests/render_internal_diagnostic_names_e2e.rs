@@ -660,3 +660,45 @@ fun p() = (kotlin).collections.listOf(1)
     }
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn written_value_mismatches_on_literals_point_to_the_equals_sign() {
+    let source = "\
+import kotlin.reflect.KClass
+class A
+class B
+val reference: KClass<B> = A::class
+fun assign() {
+    var value = object {}
+    value = object {}
+}
+";
+    let result = common::compiler_diagnostics_with_shared_args(
+        &[("WrittenForms.kt", source)],
+        &[common::stdlib_jar(), common::jdk_modules()],
+        &["-Xrender-internal-diagnostic-names".to_owned()],
+    );
+    let sites = |output: &str| {
+        common::compiler_errors(output)
+            .into_iter()
+            .map(|error| {
+                let (name, _) = error.message.split_once(']').expect("named diagnostic");
+                (error.line, error.column, format!("{name}]"))
+            })
+            .collect::<Vec<_>>()
+    };
+    let expected = vec![
+        (4, 26, "[INITIALIZER_TYPE_MISMATCH]".to_owned()),
+        (7, 11, "[ASSIGNMENT_TYPE_MISMATCH]".to_owned()),
+    ];
+    assert_eq!(result.reference_code, 1);
+    assert_eq!(result.krusty_code, 1);
+    assert_eq!(sites(&result.reference_stderr), expected);
+    assert_eq!(
+        sites(&format!(
+            "{}\n{}",
+            result.krusty_stderr, result.krusty_stdout
+        )),
+        expected
+    );
+}
