@@ -19,7 +19,7 @@ impl Emitter<'_> {
         frame: u64,
         parent: Option<u64>,
         defaulted: Option<(bool, krusty::ir::ExprId)>,
-        default_body_scope: Option<i32>,
+        default_body: Option<(i32, Option<u16>)>,
         code: &mut CodeBuilder,
     ) {
         if self.inline_scopes.is_none() {
@@ -59,10 +59,13 @@ impl Emitter<'_> {
         // A callee inlined with defaults runs them inside its frame, so the last line mark is the
         // callee's own: kotlinc records the call's line, or none once the defaults numbered an
         // inline call of their own.
-        let call_site_line = match defaulted {
-            Some((true, _)) => None,
-            Some((false, default)) => self.outermost_inline_call_line(default).or(call_site_line),
-            None => call_site_line,
+        let call_site_line = match (default_body, defaulted) {
+            (Some((_, Some(line))), _) => Some(line),
+            (_, Some((true, _))) => None,
+            (_, Some((false, default))) => {
+                self.outermost_inline_call_line(default).or(call_site_line)
+            }
+            _ => call_site_line,
         };
         code.register_inline_scope_frame(
             InlineScopeFrame {
@@ -71,7 +74,7 @@ impl Emitter<'_> {
                 parent,
                 unit,
                 call_site_line,
-                scope: default_body_scope.unwrap_or(0),
+                scope: default_body.map_or(0, |(scope, _)| scope),
                 count: 0,
             },
             self.ir.reference,

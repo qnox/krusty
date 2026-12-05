@@ -19,10 +19,14 @@ impl Emitter<'_> {
             .open
             .pop_if(|frame| frame.block_depth == self.block_depth);
         let default = pending.as_ref().and_then(|frame| frame.default);
-        let default_body_scope = pending.as_ref().and_then(|frame| frame.default_body_scope);
+        let default_body = pending.as_ref().and_then(|frame| {
+            frame
+                .default_body_scope
+                .map(|scope| (scope, frame.default_call_line))
+        });
         // Earlier numbered tables omit the outer call line when a default used a scope first.
         let defaults_numbered_scopes = default.is_some()
-            && default_body_scope.is_none()
+            && default_body.is_none()
             && pending
                 .as_ref()
                 .and_then(|frame| frame.scopes_numbered)
@@ -79,7 +83,7 @@ impl Emitter<'_> {
             frame,
             parent,
             default.map(|default| (defaults_numbered_scopes, default)),
-            default_body_scope,
+            default_body,
             code,
         );
         // Operands are evaluated and opened before the frame marker, but semantically belong to

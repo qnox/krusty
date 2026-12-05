@@ -129,6 +129,8 @@ fun lambda() = { value: AtomicInt -> 0 }
 fun anonymous() = fun(value: AtomicInt): Int { return 0 }
 context(bound: AtomicInt)
 fun contextual() {}
+
+fun anonymousContext() = context(atomic: AtomicInt, ordinary: String) fun() {}
 "#;
     let plugin = krusty::toolchain::atomicfu_compiler_plugin_jar()
         .expect("the atomicfu compiler plugin is provisioned");
@@ -142,7 +144,7 @@ fun contextual() {}
     );
     let (exit, errors) = common::for_reference(&[
         (KotlinVersion::V2_4_21, (0, 0)),
-        (KotlinVersion::V2_5_0, (1, 10)),
+        (KotlinVersion::V2_5_0, (1, 11)),
     ]);
     assert_eq!(result.reference_code, exit, "{}", result.reference_stderr);
     assert_eq!(result.krusty_code, exit, "{}", result.krusty_stderr);
