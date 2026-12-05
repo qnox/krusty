@@ -126,7 +126,7 @@ impl Checker<'_> {
 
     /// Source elements packed by a vararg array operation (`arrayOf`, an array literal), in their
     /// own order.
-    fn synthetic_vararg_elements(&self, argument: ExprId) -> Option<&[ExprId]> {
+    pub(super) fn synthetic_vararg_elements(&self, argument: ExprId) -> Option<&[ExprId]> {
         use crate::synthetics::SyntheticKind;
         let Expr::Call { args, .. } = self.file.expr(argument) else {
             return None;

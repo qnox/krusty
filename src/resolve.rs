@@ -2826,6 +2826,7 @@ pub enum ExprLowering {
     AssociatedPropertyRead {
         stable_declaration: Option<crate::fir::DeclarationId>,
         external_identity: Option<crate::fir::ExternalPropertyId>,
+        mutable: bool,
         /// A receiver-less source spelling can still select a property dispatched on a companion
         /// singleton. This is the semantic value receiver; a backend chooses its storage.
         singleton_dispatch: Option<SingletonValue>,
@@ -5315,6 +5316,7 @@ impl<'a> Checker<'a> {
             ExprLowering::AssociatedPropertyRead {
                 stable_declaration: property.property.stable_declaration,
                 external_identity: None,
+                mutable: false,
                 singleton_dispatch: None,
                 owner: property.property.owner,
                 name: name.to_string(),
