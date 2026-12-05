@@ -78,10 +78,6 @@ closures/captureInSuperConstructorCall/kt4174a.kt
 closures/closuresAsSingleton.kt
 collectionLiterals/stdlibSequence.kt
 collections/clashWithInternalMapMethod.kt
-companionBlocksAndExtensions/initializersBlocksAndEnum.kt
-companionBlocksAndExtensions/initializersBlocksAndEnumTriggeredByBlock.kt
-companionBlocksAndExtensions/initializersEnumImplementingInterface.kt
-companionBlocksAndExtensions/initializersEnumImplementingInterfaceWithDefaultMember.kt
 constants/kt9532.kt
 contracts/referenceToGenericInDeserializedContract.kt
 controlStructures/breakContinueInExpressions/breakInLoopConditions.kt
@@ -181,10 +177,7 @@ elvis/primitive.kt
 enum/defaultCtor/constructorWithVararg.kt
 enum/defaultCtor/entryClassConstructorWithVarargs.kt
 enum/defaultCtor/noPrimaryConstructor.kt
-enum/enumCompanionInit.kt
 enum/enumEntriesNameClashes.kt
-enum/enumNestedObjectInit.kt
-enum/enumNestedObjectInitCrossModule.kt
 enum/sortEnumEntries.kt
 evaluate/ubyteOperations.kt
 evaluate/ushortOperations.kt

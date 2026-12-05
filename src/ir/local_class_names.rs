@@ -688,6 +688,18 @@ fn remap_expression(expression: &mut IrExpr, names: &IdentityRemap<'_>) {
         | IrExpr::EnumEntriesList { classifier, .. }
         | IrExpr::NoSuchEnumConstant { classifier, .. }
         | IrExpr::EnumSwitchKey { classifier, .. } => name(classifier, names),
+        IrExpr::RunClassActivation(steps) => {
+            use super::IrClassActivationStep;
+            for step in steps.iter_mut() {
+                let classifier = match step {
+                    IrClassActivationStep::OwnStatics(classifier)
+                    | IrClassActivationStep::OwnStaticsAfterCompanion(classifier)
+                    | IrClassActivationStep::Companion(classifier)
+                    | IrClassActivationStep::Dependency(classifier) => classifier,
+                };
+                name(classifier, names);
+            }
+        }
         IrExpr::EnumAllocation {
             classifier,
             instance,

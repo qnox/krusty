@@ -2083,6 +2083,12 @@ pub(super) fn define_class_functions(
             if let Some(owner) = owner {
                 body.return_current_companion_during_statics(owner, singleton.global);
             }
+            // A direct use of an enum's companion first runs the enum's guarded initializer.
+            // That initializer reaches this getter again after constructing the constants.
+            let owner = match owner {
+                Some(owner) if body.run_enum_initializer(owner)? => None,
+                owner => owner,
+            };
             // A recursive getter returns the same slot. Mark activation before it can call a
             // superclass or superinterface, while that slot is still unpublished.
             if let Some(started) = started {
