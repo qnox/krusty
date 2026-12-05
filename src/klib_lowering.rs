@@ -41,6 +41,7 @@ mod object_instances;
 mod plugin_function;
 mod primitive_calls;
 mod private_signature_classes;
+mod program_redeclarations;
 mod receiver_members;
 mod same_library_class;
 mod site_containers;
@@ -62,6 +63,7 @@ pub(crate) use indices_bounds::bound_member as indices_bound_member;
 pub(crate) use intercepted_continuation::expansion_member;
 pub use plugin_function::module_function_signature;
 pub use plugin_function::{klib_function, ExternalCallees, KlibFunction};
+pub use program_redeclarations::ProgramRedeclarations;
 pub(crate) use receiver_members::{emits_represented_final_member, is_receiver_member};
 
 /// The classifier a serialized object symbol names, when its signature names a class.

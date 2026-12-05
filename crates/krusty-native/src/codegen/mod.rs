@@ -658,7 +658,7 @@ impl Backend for CraneliftBackend {
         );
         instance_reads.extend(krusty::backend::instance_links::link_constructor_reads(
             &file.ir,
-            file.module_name,
+            file.program_module_name,
             file.classifiers.module(),
             &mut state.instances,
             || {
@@ -687,6 +687,7 @@ impl Backend for CraneliftBackend {
                 module_facts: file.classifiers.module(),
                 source: file.source,
                 module_name: file.module_name,
+                program_module_name: file.program_module_name,
                 unit_kind: file.kind,
                 dependency_exports: &dependency_exports,
                 dependency_signatures: &file.dependency_exports,

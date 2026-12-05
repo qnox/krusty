@@ -833,8 +833,10 @@ impl<'a> FileLowering<'a> {
             .ok_or("an interface default with no module-wide carriers")?;
         let mut params = vec![any()];
         params.extend_from_slice(parameters);
-        let symbol =
-            super::super::super::symbols::module_function_symbol(self.module_name, callable);
+        let symbol = super::super::super::symbols::module_function_symbol(
+            self.program_module_name,
+            callable,
+        );
         self.import(&symbol, &params, result)
     }
 
@@ -2784,7 +2786,7 @@ impl BodyLowering<'_, '_, '_> {
             );
         }
         let instance = krusty::backend::instance_links::InstanceEntry::Constructor {
-            module: self.file.module_name.into(),
+            module: self.file.program_module_name.into(),
             declaration: constructor,
         };
         let Some(symbol) = self.file.dependency_instances.get(&instance) else {

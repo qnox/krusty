@@ -124,8 +124,10 @@ impl<'a> FileLowering<'a> {
                 .classifier(name)
                 .is_some_and(|fact| fact.source)
             {
-                let symbol =
-                    super::super::super::symbols::module_descriptor_symbol(self.module_name, name);
+                let symbol = super::super::super::symbols::module_descriptor_symbol(
+                    self.program_module_name,
+                    name,
+                );
                 return self.import_data(&symbol).map(Some);
             }
         }
