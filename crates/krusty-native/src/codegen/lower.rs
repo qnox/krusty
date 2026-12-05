@@ -2406,13 +2406,11 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             IrExpr::Checked(ref checked_op)
                 if let IrCheckedOperation::AtomicField {
                     operation,
-                    receiver,
-                    class,
-                    index,
+                    storage,
                     operands,
                 } = &**checked_op =>
             {
-                self.atomic_field(*operation, *receiver, *class, *index, operands)
+                self.atomic_field(*operation, *storage, operands)
             }
             IrExpr::Checked(ref checked_op)
                 if let IrCheckedOperation::AtomicArrayElement {

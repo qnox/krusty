@@ -273,6 +273,8 @@ pub(super) fn prepare_common_ir(
     if !file.ir.suspend_funs.is_empty() && file.ir.coroutine_runtime.is_none() {
         file.ir.coroutine_runtime = coroutine_runtime;
     }
+    crate::backend::source_atomic_fields::realize_source_atomic_fields(&mut file.ir, provider)
+        .map_err(crate::backend::CommonIrPreparationError::Invariant)?;
     if preparation.property_reference_values {
         crate::backend::property_reference_values::realize(&mut file.ir);
     }

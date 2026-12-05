@@ -2935,7 +2935,7 @@ pub use generated_members::{
     IrGeneratedFunctionPublication, IrGeneratedMemberPublication,
 };
 mod checked_operation;
-pub use checked_operation::IrCheckedOperation;
+pub use checked_operation::{IrAtomicFieldStorage, IrCheckedOperation};
 mod construction_entries;
 mod exported_entries;
 mod function_parameters;
