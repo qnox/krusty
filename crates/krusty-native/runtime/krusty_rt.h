@@ -937,9 +937,8 @@ KRef kt_string_substring_from(KRef self, kt_int start);
    kotlinc-native's library (`KT_LIBRARY_STRING_ORDER_IS_SIGN`). */
 kt_int kt_string_compare_to(KRef a, KRef b);
 
-/* The behaviours of kotlinc-native's standard library that differ from the JVM's, one bit each.
-   A program reproduces all of them unless its entry passes the ones it keeps to
-   `kt_runtime_library_quirks` before anything else runs; each names its `Quirk`. */
+/* The selected kotlinc-native stdlib behaviours, one bit each. A generated program sets them
+   before initialization. Standalone runtime users start with KT_DEFAULT_LIBRARY_QUIRKS. */
 enum {
     /* `Quirk::StringCompareToAnswersOnlyTheSign`. */
     KT_LIBRARY_STRING_ORDER_IS_SIGN = 1,
@@ -947,6 +946,8 @@ enum {
     KT_LIBRARY_BUILDER_REVERSED_RANGE_IS_ILLEGAL_ARGUMENT = 2,
     /* `Quirk::FunctionReferenceEqualityAsksItsReceiver`. */
     KT_LIBRARY_REFERENCE_EQUALITY_ASKS_RECEIVER = 4,
+    /* The integral ranges inherit progression equality and hashing from Kotlin 2.5. */
+    KT_LIBRARY_RANGES_USE_PROGRESSION_MEMBERS = 8,
 };
 
 /* The library behaviours `kt_runtime_library_quirks` set. */
