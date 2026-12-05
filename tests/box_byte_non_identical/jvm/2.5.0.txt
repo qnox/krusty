@@ -118,11 +118,9 @@ callableReference/adaptedReferences/contextPropertyWithSam.kt
 callableReference/adaptedReferences/contextTypeWithSam.kt
 callableReference/adaptedReferences/defaultAfterVararg.kt
 callableReference/adaptedReferences/extensionFunctionAdaptedReferences.kt
-callableReference/adaptedReferences/extensionFunctionAnonymous.kt
 callableReference/adaptedReferences/extensionFunctionWithPassedSupertype.kt
 callableReference/adaptedReferences/extensionInSamWithPassedSupertype.kt
 callableReference/adaptedReferences/extensionPropertyWithAnonymousContextFun.kt
-callableReference/adaptedReferences/extensionPropertyWithAnonymousExtensionFun.kt
 callableReference/adaptedReferences/genericVarargArrayAgainstTypeVariable.kt
 callableReference/adaptedReferences/genericVarargArrayAgainstTypeVariableArrays.kt
 callableReference/adaptedReferences/genericVarargArrayAgainstTypeVariableBoundaries.kt
@@ -200,7 +198,6 @@ callableReference/kt49526a.kt
 callableReference/property/extensionPropertyInDelegatedSam.kt
 callableReference/property/extensionPropertyInSamInterface.kt
 callableReference/property/extensionPropertyPassedToDelegatedSam.kt
-callableReference/property/extensionPropertyReferenceWithExplicitType.kt
 callableReference/property/extensionPropertyWithExtensionType.kt
 callableReference/property/inEnum.kt
 callableReference/property/invokePropertyReference.kt
@@ -878,7 +875,6 @@ extensionFunctions/defaultMethodInterfaceCallExtensionSuper.kt
 extensionFunctions/executionOrder.kt
 extensionFunctions/extensionFunctionAsAnExpression.kt
 extensionFunctions/extensionFunctionAsAnExpressionWithNestedType.kt
-extensionFunctions/extensionFunctionAsAnonymous.kt
 extensionFunctions/extensionReceiverIsNotInlined.kt
 extensionFunctions/kt1953.kt
 extensionFunctions/kt23675.kt
@@ -886,8 +882,6 @@ extensionFunctions/kt3298.kt
 extensionFunctions/kt4228.kt
 extensionFunctions/kt5467.kt
 extensionProperties/extensionPropertyWithAnonymoesExtensionWithALabel.kt
-extensionProperties/extensionPropertyWithAnonymousExtensionFun.kt
-extensionProperties/extensionPropertyWithAnonymousExtensionFunWithTypeParam.kt
 extensionProperties/extensionPropertyWithExtensionNestedType.kt
 extensionProperties/extensionPropertyWithInline.kt
 extensionProperties/genericContextOverride.kt
@@ -956,7 +950,6 @@ functions/defaultargs6.kt
 functions/delegatedPropertyWithMultipleOverriddens_generics.kt
 functions/functionExpression/functionExpression.kt
 functions/functionExpression/functionLiteralExpression.kt
-functions/functionExpression/underscoreParameters.kt
 functions/functionNtoString.kt
 functions/invoke/castFunctionToExtension.kt
 functions/invoke/implicitInvokeInCompanionObjectWithFunctionalArgument.kt
@@ -1025,14 +1018,10 @@ inference/pcla/issues/kt66272.kt
 inference/pcla/issues/kt74819e.kt
 inference/pcla/issues/kt76058.kt
 inference/pcla/memberScope.kt
-inference/pcla/oneParameter/oneTypeVariable/oneTypeInfoOrigin/AnonymousFunctionArgumentAndBuildeeParameter.kt
-inference/pcla/oneParameter/oneTypeVariable/oneTypeInfoOrigin/AnonymousFunctionArgumentAndBuildeeReceiver.kt
 inference/pcla/oneParameter/oneTypeVariable/oneTypeInfoOrigin/sourceSinkFeedContexts/InsideAnonymousObject.kt
 inference/pcla/oneParameter/oneTypeVariable/oneTypeInfoOrigin/sourceSinkFeedContexts/InsideLocalClass.kt
 inference/pcla/oneParameter/oneTypeVariable/oneTypeInfoOrigin/sourceSinkFeedContexts/ThroughDelegatedLocalVariableMaterializeCase.kt
 inference/pcla/oneParameter/oneTypeVariable/oneTypeInfoOrigin/targetTypes/EnclosingEnumerationEntryType.kt
-inference/pcla/oneParameter/oneTypeVariable/oneTypeInfoOrigin/targetTypes/FunctionWithParameterToUnit.kt
-inference/pcla/oneParameter/oneTypeVariable/oneTypeInfoOrigin/targetTypes/FunctionWithReceiverToUnit.kt
 inference/pcla/oneParameter/oneTypeVariable/oneTypeInfoOrigin/targetTypes/GenericLocalClassWithLeakingTypeParameter.kt
 inference/pcla/oneParameter/oneTypeVariable/oneTypeInfoOrigin/targetTypes/NullableNothing.kt
 inference/pcla/pclaRootIsTrySyntheticCall.kt
@@ -1068,7 +1057,6 @@ inline/inline21.kt
 inline/inline26.kt
 inline/inline5.kt
 inline/inlineCallInsideStringTemplate.kt
-inline/inlineInInlineWithLambdaPrivate.kt
 inline/iteratorOnInlineFunctionResult.kt
 inline/kt67024.kt
 inline/kt67866.kt
@@ -1418,9 +1406,7 @@ multiplatform/k2/basic/expectActualCallableReference.kt
 multiplatform/k2/basic/expectActualOverloads.kt
 multiplatform/k2/basic/expectActualTypealias.kt
 multiplatform/k2/basic/expectActualTypealiasCoercion.kt
-multiplatform/k2/basic/extensionFunctionAsAnonymous.kt
 multiplatform/k2/basic/extensionFunctionInDelegatedSam.kt
-multiplatform/k2/basic/extensionPropertyWithAnonymousExtension.kt
 multiplatform/k2/basic/intersectionOverrideInCommonModule.kt
 multiplatform/k2/basic/intersectionOverrideWithDefaultParameterInCommonModule.kt
 multiplatform/k2/basic/kt-56329.kt
@@ -1841,7 +1827,6 @@ regressions/crossFileInlineWhenMapping.kt
 regressions/crossinlineReferenceToPrivateFunctionAcrossModules.kt
 regressions/dataClassEqualsAndHashCode.kt
 regressions/dataClassInRegularFunctionWithTypeParameters.kt
-regressions/declarationColonOnNextLine.kt
 regressions/deepInnerClassInEnumEntryClass2.kt
 regressions/delegatedBuiltinInterfaceMembers.kt
 regressions/dependencyMemberExtensionPropertyCarrier.kt
@@ -1873,7 +1858,6 @@ regressions/inlineDefaultLambdaCapturedByClosure.kt
 regressions/inlineDefaultStubRun.kt
 regressions/inlineJvmStaticDefaultStub.kt
 regressions/inlineLibraryFunctionReference.kt
-regressions/inlineMemberDefaultWhenMapping.kt
 regressions/inlineObjectRegeneratesNestedObjectWithSuperArgument.kt
 regressions/inlinePropertyReferenceIdentity.kt
 regressions/inlinedLibraryErrorInsideTry.kt
@@ -1972,7 +1956,6 @@ regressions/suspendLambdaInlinedObjectCrossinline.kt
 regressions/suspendLambdaLabeledReturn.kt
 regressions/suspendReferenceResumesSharedLocals.kt
 regressions/suspendStateMachineResumesLocalsAndFailure.kt
-regressions/topLevelDefaultWhenMapping.kt
 regressions/unitLambdaLabeledReturn.kt
 regressions/unitValueMembers.kt
 regressions/unitValuesAndToString.kt
