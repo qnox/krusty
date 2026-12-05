@@ -1116,7 +1116,6 @@ compiler/testData/diagnostics/tests/versionOverload/nonOptionalParameter.kt
 compiler/testData/diagnostics/tests/versionOverload/openMember.kt
 compiler/testData/diagnostics/tests/versionOverload/optionalBeforeNonOptional.kt
 compiler/testData/diagnostics/tests/versionOverload/overrideMember.kt
-compiler/testData/diagnostics/tests/versionOverload/propertySetterParameter.kt
 compiler/testData/diagnostics/tests/versionOverload/vararg.kt
 compiler/testData/diagnostics/tests/visibility/javaInterfaceFieldDirectAccess.kt
 compiler/testData/diagnostics/tests/visibility/kt63434.kt
