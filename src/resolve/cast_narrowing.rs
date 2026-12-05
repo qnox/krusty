@@ -40,7 +40,7 @@ impl Checker<'_> {
             safe_cast,
             |parameter| match parameter.kind() {
                 TyKind::TyParam(identity, _) | TyKind::Var(identity, _) => scope
-                    .map_tparam_identity(identity, |_, reified| reified)
+                    .map_tparam_identity(identity, |_, _, reified| reified)
                     .unwrap_or(false),
                 _ => false,
             },

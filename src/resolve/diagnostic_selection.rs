@@ -4,8 +4,10 @@
 //! the checked receiver affect the reference compiler's diagnostic wording.
 
 use super::*;
-use crate::kotlin_version::Quirk;
-use crate::types::TyKind;
+use crate::fir::{DeclarationId, HeaderDeclarationKind, SignatureScope};
+use crate::kotlin_version::{KotlinVersion, Quirk, ReferenceProfile};
+use crate::symbol_source::SymbolSource;
+use crate::types::{TyKind, TyParamName};
 
 /// `FUNCTION_EXPECTED` when `name` is a zero-argument member function used as a value.
 /// A property of the same name is selected before this probe.
@@ -21,34 +23,47 @@ pub(crate) fn function_expected_message(
 
 /// The missing-member diagnostic for a signature lookup: a zero-argument function used as a
 /// value asks for the call, and every other miss is the ordinary unresolved reference.
-pub(crate) fn missing_member_message(
+pub(super) fn missing_member_message(
     resolver: &crate::symbol_resolver::SymbolResolver<'_>,
+    context: &streaming_signature_bridge::ProductionSignatureSemantics<'_>,
+    scope: crate::fir::SignatureScope,
     receiver: Ty,
     name: &str,
 ) -> crate::diag::NamedMessage {
     if let Some(message) = function_expected_message(resolver, receiver, name) {
         return message;
     }
-    unresolved_member_message(
+    missing_member_with_parameter(
         name,
         receiver,
         resolver.receiver_has_hidden_deprecated_member(receiver, name),
+        || signature_receiver_type(context, scope, receiver),
     )
 }
 
 /// `UNRESOLVED_REFERENCE` for a member looked up on an explicit receiver. A smart cast names the
 /// narrowed type, a safe call the non-null one, a platform type its Kotlin spelling, and the null
-/// literal `Nothing?`. Type parameters and failed types have no reportable receiver type.
+/// literal `Nothing?`. Kotlin 2.5 names the declared upper bounds of a type-parameter receiver.
 pub(crate) fn unresolved_member_message(
     name: &str,
     receiver: Ty,
     hidden_deprecated: bool,
 ) -> crate::diag::NamedMessage {
+    missing_member_with_parameter(name, receiver, hidden_deprecated, || None)
+}
+
+fn missing_member_with_parameter(
+    name: &str,
+    receiver: Ty,
+    hidden_deprecated: bool,
+    parameter_type: impl FnOnce() -> Option<String>,
+) -> crate::diag::NamedMessage {
     if hidden_deprecated {
         return crate::diagnostic_wording::unresolved_reference(name);
     }
     let rendered = match receiver.kind() {
-        TyKind::Error | TyKind::Pending | TyKind::TyParam(..) | TyKind::Var(..) => None,
+        _ if receiver_type_parameter(receiver).is_some() => parameter_type(),
+        TyKind::Error | TyKind::Pending | TyKind::Var(..) => None,
         TyKind::Nullable(inner) if inner.is_ty_param() => None,
         TyKind::Null => Some("Nothing?".to_string()),
         TyKind::PlatformNullable(inner) => Some(inner.source_name()),
@@ -57,7 +72,257 @@ pub(crate) fn unresolved_member_message(
     crate::diagnostic_wording::unresolved_reference_on(name, rendered.as_deref())
 }
 
+pub(super) fn receiver_type_parameter(receiver: Ty) -> Option<(TyParamName, Ty)> {
+    match receiver.non_null().kind() {
+        TyKind::TyParam(parameter, bound) => Some((parameter, bound)),
+        TyKind::DefinitelyNotNull(inner) => receiver_type_parameter(inner),
+        _ => None,
+    }
+}
+
+fn reports_type_parameter_receiver(reference: ReferenceProfile, receiver: Ty) -> bool {
+    reference.at_least(KotlinVersion::V2_5_0) && receiver_type_parameter(receiver).is_some()
+}
+
+/// Render the written bounds in order. An unbounded parameter has the implicit nullable top type.
+fn render_declared_bounds(
+    bounds: &[Ty],
+    fallback: Ty,
+    render: impl Fn(Ty, &[Ty]) -> String,
+) -> String {
+    let bounds = if bounds.is_empty() {
+        std::slice::from_ref(&fallback)
+    } else {
+        bounds
+    };
+    bounds
+        .iter()
+        .map(|&bound| render(bound, bounds))
+        .collect::<Vec<_>>()
+        .join(" & ")
+}
+
+fn signature_receiver_type(
+    context: &streaming_signature_bridge::ProductionSignatureSemantics<'_>,
+    scope: SignatureScope,
+    receiver: Ty,
+) -> Option<String> {
+    if !reports_type_parameter_receiver(context.table.reference(), receiver) {
+        return None;
+    }
+    let (parameter, occurrence_bound) = receiver_type_parameter(receiver)?;
+    let mut declared = context.table.type_parameter_bounds(parameter.as_str());
+    let declaration = signature_parameter_declaration(context, scope, parameter.as_str());
+    if let Some((owner, ordinal)) = declaration {
+        if let Some(&count) = signature_written_bound_counts(context, owner).get(ordinal) {
+            declared.truncate(count);
+        }
+    }
+    let lexical_bound = context
+        .with_signature_type_scope(scope, |lexical| {
+            lexical
+                .map_tparam_identity(parameter, |ty, _, _| ty.ty_param_bound())
+                .flatten()
+        })
+        .ok()
+        .flatten();
+    if declaration.is_none() && lexical_bound.is_none() {
+        return None;
+    }
+    let module = crate::module_symbols::ModuleSymbols::for_file(context.table, scope.source.raw());
+    let type_parameter = |identity: &str| {
+        let name = crate::types::type_parameter_source_name(identity);
+        match signature_type_parameter_owner(context, scope, &module, identity) {
+            Some(owner) => format!("{name} (of {owner})"),
+            None => name.to_owned(),
+        }
+    };
+    Some(render_declared_bounds(
+        &declared,
+        lexical_bound.unwrap_or(occurrence_bound),
+        |bound, bounds| bound.source_name_with_type_parameter_in(bounds, &type_parameter),
+    ))
+}
+
+fn signature_parameter_declaration(
+    context: &streaming_signature_bridge::ProductionSignatureSemantics<'_>,
+    scope: SignatureScope,
+    identity: &str,
+) -> Option<(DeclarationId, usize)> {
+    std::iter::successors(Some(scope.owner), |&owner| {
+        context.headers.declarations.anchor(owner)?.owner
+    })
+    .find_map(|owner| {
+        let ordinal = match context.headers.syntax.declaration(owner)?.kind {
+            HeaderDeclarationKind::Classifier { .. } => context
+                .classifier_signature(owner)?
+                .type_params()
+                .iter()
+                .position(|formal| formal == identity),
+            HeaderDeclarationKind::Callable { .. } => context
+                .callable_signature(owner)?
+                .generic_sig
+                .as_ref()?
+                .formals
+                .iter()
+                .position(|formal| formal.as_str() == identity),
+            HeaderDeclarationKind::Property { .. } => context
+                .property_type_parameters(owner)?
+                .formals
+                .iter()
+                .position(|formal| formal.as_str() == identity),
+            _ => None,
+        }?;
+        Some((owner, ordinal))
+    })
+}
+
+/// Signature constraint inventories put written bounds first and append inherited constraints.
+fn signature_written_bound_counts(
+    context: &streaming_signature_bridge::ProductionSignatureSemantics<'_>,
+    owner: DeclarationId,
+) -> Vec<usize> {
+    let syntax = &context.headers.syntax;
+    let Some(header) = syntax.declaration(owner) else {
+        return Vec::new();
+    };
+    let (parameters, bounds) = match header.kind {
+        HeaderDeclarationKind::Classifier {
+            type_parameters,
+            bounds,
+            ..
+        }
+        | HeaderDeclarationKind::Callable {
+            type_parameters,
+            bounds,
+            ..
+        }
+        | HeaderDeclarationKind::Property {
+            type_parameters,
+            bounds,
+            ..
+        } => (
+            syntax.type_parameters(type_parameters),
+            syntax.bounds(bounds),
+        ),
+        _ => return Vec::new(),
+    };
+    parameters
+        .iter()
+        .map(|parameter| {
+            bounds
+                .iter()
+                .filter(|bound| bound.parameter == parameter.name)
+                .count()
+        })
+        .collect()
+}
+
+fn signature_type_parameter_owner(
+    context: &streaming_signature_bridge::ProductionSignatureSemantics<'_>,
+    scope: SignatureScope,
+    source: &dyn SymbolSource,
+    identity: &str,
+) -> Option<String> {
+    let (owner, _) = signature_parameter_declaration(context, scope, identity)?;
+    let counts = signature_written_bound_counts(context, owner);
+    let restrict_bounds = |bounds: &[Vec<Ty>]| {
+        let mut written = bounds.to_vec();
+        for (bounds, &count) in written.iter_mut().zip(&counts) {
+            bounds.truncate(count);
+        }
+        written
+    };
+    let kind = context.headers.syntax.declaration(owner)?.kind;
+    if matches!(kind, HeaderDeclarationKind::Classifier { .. }) {
+        let internal = context.classifier_signature(owner)?.internal;
+        let classifier = source.classifier(internal)?;
+        return Some(
+            type_parameter_owners::classifier_type_parameter_owner_with_bounds(
+                source,
+                internal,
+                &classifier,
+                &restrict_bounds(classifier.type_param_bounds()),
+            ),
+        );
+    }
+    let name = context
+        .headers
+        .lookup_names
+        .get(context.headers.stub(owner)?.lookup_name?)?;
+    let render = |kind, formals: &[TyParamName], bounds: &[Vec<Ty>]| {
+        let formals = formals.iter().map(ToString::to_string).collect::<Vec<_>>();
+        let formals = declaration_rendering::type_parameter_owner_formals(
+            source,
+            &formals,
+            &restrict_bounds(bounds),
+            &[],
+        );
+        let receiver =
+            context
+                .declaration_extension_receiver(owner)
+                .map_or_else(String::new, |receiver| {
+                    format!(
+                        "{}.",
+                        declaration_rendering::readable_type(source, receiver)
+                    )
+                });
+        Some(format!("{kind} <{formals}> {receiver}{name}"))
+    };
+    match kind {
+        HeaderDeclarationKind::Callable { .. } => {
+            let signature = context.callable_signature(owner)?.generic_sig.as_ref()?;
+            render("fun", &signature.formals, &signature.formal_bounds)
+        }
+        HeaderDeclarationKind::Property { mutable, .. } => {
+            let parameters = context.property_type_parameters(owner)?;
+            render(
+                if mutable { "var" } else { "val" },
+                &parameters.formals,
+                &parameters.bounds,
+            )
+        }
+        _ => None,
+    }
+}
+
 impl Checker<'_> {
+    pub(super) fn unresolved_member_on_type(
+        &self,
+        scope: &CheckerScope<'_>,
+        name: &str,
+        receiver: Ty,
+        hidden_deprecated: bool,
+    ) -> crate::diag::NamedMessage {
+        missing_member_with_parameter(name, receiver, hidden_deprecated, || {
+            self.body_receiver_type(scope, receiver)
+        })
+    }
+
+    fn body_receiver_type(&self, scope: &CheckerScope<'_>, receiver: Ty) -> Option<String> {
+        if !reports_type_parameter_receiver(self.file.language.reference, receiver) {
+            return None;
+        }
+        let (parameter, occurrence_bound) = receiver_type_parameter(receiver)?;
+        let identity = parameter.as_str();
+        let written = self.lexical_type_parameter_bounds.written(identity);
+        let lexical_bound = scope
+            .map_tparam_identity(parameter, |ty, _, _| ty.ty_param_bound())
+            .flatten();
+        // An unsolved callable formal can leak into an argument being checked. The formal's
+        // upper bound is useful for lookup, but the missing member has no settled receiver type.
+        if written.is_none() && lexical_bound.is_none() {
+            return None;
+        }
+        let declared = written.unwrap_or_else(|| self.declared_tparam_bounds(identity));
+        let fallback = lexical_bound.unwrap_or(occurrence_bound);
+        Some(render_declared_bounds(
+            &declared,
+            fallback,
+            |bound, context| self.diagnostic_type_name(bound, context),
+        ))
+    }
+
     pub(super) fn wrong_receiver_diagnostic(
         &self,
         candidate: &str,
@@ -196,7 +461,7 @@ impl Checker<'_> {
         {
             crate::diagnostic_wording::unresolved_reference(name)
         } else {
-            unresolved_member_message(name, receiver_ty, hidden_deprecated)
+            self.unresolved_member_on_type(scope, name, receiver_ty, hidden_deprecated)
         }
     }
 }
