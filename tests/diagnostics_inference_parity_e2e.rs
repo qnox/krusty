@@ -885,7 +885,10 @@ fn conditional_inference_diagnostics_match_kotlinc_exactly() {
         ObservedError {
             file: "ElvisLeftBound.kt".to_string(),
             line: 4,
-            column: 17,
+            column: common::for_reference(&[
+                (krusty::kotlin_version::KotlinVersion::V2_4_21, 17),
+                (krusty::kotlin_version::KotlinVersion::V2_5_0, 19),
+            ]),
             message: "initializer type mismatch: expected 'Int', actual 'String'.".to_string(),
         },
         ObservedError {
@@ -1119,7 +1122,10 @@ fn distinct_type_parameters_are_not_assignable_to_each_other() {
         ObservedError {
             file: "DistinctTypeParameters.kt".to_string(),
             line: 2,
-            column: 14,
+            column: common::for_reference(&[
+                (krusty::kotlin_version::KotlinVersion::V2_4_21, 14),
+                (krusty::kotlin_version::KotlinVersion::V2_5_0, 16),
+            ]),
             message: "initializer type mismatch: expected 'R (of fun <T, R> initialize)', actual \
                       'T (of fun <T, R> initialize)'."
                 .to_string(),
