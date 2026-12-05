@@ -14809,7 +14809,7 @@ impl<'a> Checker<'a> {
                 f.params.iter().map(DeclaredParameter::from),
                 &semantic_params,
                 None,
-                ParameterDefaultFlow::Function,
+                ParameterDefaultFlow::LocalFunction(f.name_span),
             );
         }
 
@@ -34533,7 +34533,9 @@ impl<'a> Checker<'a> {
                             stable_classifier_header,
                             Some(sc_index),
                         ),
-                        ParameterDefaultFlow::Constructor,
+                        ParameterDefaultFlow::Constructor {
+                            annotation: cl.is_annotation().then_some(sc.signature_span),
+                        },
                     );
                 });
                 if self.signature_defaults_only && !default_owned_class {
@@ -34692,7 +34694,12 @@ impl<'a> Checker<'a> {
                         cl.props.iter().map(DeclaredParameter::from),
                         &source_primary_params,
                         checker.default_constructor_declaration(stable_classifier_header, None),
-                        ParameterDefaultFlow::Constructor,
+                        ParameterDefaultFlow::Constructor {
+                            annotation: cl.is_annotation().then_some(
+                                cl.primary_constructor_signature_span
+                                    .unwrap_or(cl.name_span),
+                            ),
+                        },
                     );
                 });
                 self.active_lexical_policies

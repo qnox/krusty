@@ -449,7 +449,7 @@ impl Checker<'_> {
                 f.params.iter().map(DeclaredParameter::from),
                 &parameter_types,
                 stable_declaration,
-                ParameterDefaultFlow::Function,
+                ParameterDefaultFlow::Member(f),
             );
             let params_scope = scope.parameter_child();
             let scope = &params_scope;
