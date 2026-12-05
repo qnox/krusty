@@ -1,9 +1,9 @@
 //! Upper-only inference can retain an empty intersection as a low-priority candidate.
 
 use crate::symbol_source::SymbolSource;
-use crate::types::{Ty, TyKind, TyParamName};
+use crate::types::{ty_subst_keep_unbound_closed, Ty, TyKind, TyParamName};
 
-use super::{resolution_subtype, ty_subst_keep_unbound, GSigBinds};
+use super::{resolution_subtype, GSigBinds};
 
 pub(crate) struct InferredEmptyIntersection {
     pub formal: TyParamName,
@@ -46,7 +46,7 @@ pub(crate) fn inferred_empty_intersections(
             let declared = signature.formal_bounds.get(index)?;
             let bounds = declared
                 .iter()
-                .map(|&bound| ty_subst_keep_unbound(bound, bindings))
+                .map(|&bound| ty_subst_keep_unbound_closed(bound, bindings))
                 .filter(|bound| !bound.is_semantic_top())
                 .collect::<Vec<_>>();
             if bounds.is_empty() || bounds.iter().any(|bound| bound.mentions_ty_param()) {
