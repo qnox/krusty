@@ -1677,22 +1677,19 @@ impl BodyLowering<'_> {
         let value = expression;
         if let Some(FirConversionKind::Sam(sam)) = conversion.map(|conversion| conversion.kind) {
             let recorded = self.body.sam_conversion(sam);
-            let projected = recorded.is_some_and(|conversion| {
-                conversion
-                    .contravariant_parameters
-                    .iter()
-                    .any(|parameter| *parameter)
-            });
-            let unit_method = recorded.is_some_and(|conversion| {
-                !conversion.suspend && conversion.declared_result.get() == crate::types::Ty::Unit
+            let direct_unit_method = recorded.is_some_and(|conversion| {
+                !conversion.suspend
+                    && conversion.declared_result.get() == Ty::Unit
+                    && self
+                        .ir
+                        .sam_uses_direct_lambda(&conversion.contravariant_parameters)
             });
             let literal = self
                 .body
                 .expr(value)
                 .is_some_and(|operand| matches!(operand.kind, FirExprKind::Lambda { .. }));
-            // An `in`-projected SAM types the literal as a Kotlin function (`Unit` return) and
-            // adapts that value. A direct SAM implements the void method itself.
-            if unit_method && literal && !projected {
+            // A direct SAM literal implements the method itself and uses its result convention.
+            if direct_unit_method && literal {
                 self.unit_method_lambda = Some(value);
             }
         }
@@ -1890,7 +1887,9 @@ impl BodyLowering<'_> {
                 if !project_adapter {
                     self.fold_sam_converted_reference(&conversion, expression);
                 }
-                if (!project_adapter || self.ir.projected_sam_uses_direct_lambda())
+                if self
+                    .ir
+                    .sam_uses_direct_lambda(&conversion.contravariant_parameters)
                     && matches!(
                         self.ir.exprs.get(expression as usize),
                         Some(IrExpr::Lambda { .. })
