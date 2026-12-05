@@ -572,6 +572,22 @@ fn kotlinc_native_reads_and_runs_a_prepared_inline_copy_from_a_dependency() {
 }
 
 #[test]
+fn klib_serializes_guarded_receivers_and_elvis_temporary_roles() {
+    let source = r#"package probes
+
+fun direct(value: Any?): String? = value?.toString()
+fun nested(value: Any?): String = value?.toString() ?: "missing"
+fun chained(value: Any?): Int? = value?.toString()?.hashCode()
+"#;
+    let work = scratch("klib-guarded-receivers");
+    let files = [("GuardedReceivers".to_owned(), source.to_owned())];
+    let product = write_library(&work, &files);
+    let reference = kotlinc_library(&work, &files);
+    assert_eq!(dump_ir(&product), dump_ir(&reference));
+    std::fs::remove_dir_all(work).expect("remove the dump directory");
+}
+
+#[test]
 fn kotlinc_reads_krusty_written_default_arguments_as_it_writes_them() {
     assert_kotlinc_dump(DEFAULT_ARGUMENTS, "krusty-default-arguments-dump");
 }

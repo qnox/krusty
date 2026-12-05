@@ -719,14 +719,27 @@ impl Translation<'_> {
                         _ => Ty::Unit,
                     },
                 };
-                // kotlinc's elvis is a block of the temporary holding its left side and the
-                // `when` testing it.
-                let elvis = value.is_some_and(|value| ir.whens.elvises.contains_key(&value));
+                // The first local of a safe call or Elvis block holds the value its
+                // conditional tests. This role survives a dependency round-trip without lines.
+                let null_check = if ir.safe_calls.contains(&expression) {
+                    Some(("SAFE_CALL", "safe_receiver"))
+                } else if value.is_some_and(|value| ir.whens.elvises.contains_key(&value)) {
+                    Some(("ELVIS", "elvis_lhs"))
+                } else {
+                    None
+                };
+                if let (Some((_, role)), Some(BodyStatement::Variable(variable))) =
+                    (null_check, statements.first_mut())
+                {
+                    if matches!(variable.name, VariableName::Temporary(_)) {
+                        variable.name = VariableName::Temporary(Some(role));
+                    }
+                }
                 self.push(
                     ty,
                     BodyKind::Block {
                         statements,
-                        origin: elvis.then_some("ELVIS"),
+                        origin: null_check.map(|(origin, _)| origin),
                     },
                 )
             }
