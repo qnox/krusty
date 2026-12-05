@@ -58,6 +58,8 @@ pub struct SamSignature {
     pub(crate) default_methods: Vec<SamMethodFrame>,
     /// The interface is a Kotlin declaration, not a Java one.
     pub(crate) kotlin_interface: bool,
+    /// The specializable Java result was a flexible variable before method enhancement.
+    pub(crate) java_result_variable_enhanced: bool,
     /// Provider-normalized semantic identities parallel to `declared_params`.
     pub(crate) parameter_identities: Box<[crate::fir::ResolvedParameterIdentity]>,
     /// The interface's own type parameters, in declaration order, with every declared upper bound
@@ -117,19 +119,11 @@ struct SamCaptureSpecialization<'a> {
 }
 
 impl SamSignature {
-    /// A Java method result whose generic occurrence has a flexible declaration bound, but
-    /// whose conversion signature applies a rigid enhancement to the chosen class argument.
-    pub(crate) fn has_enhanced_java_result_variable(&self) -> bool {
-        !self.kotlin_interface
-            && matches!(self.declared_ret.kind(), TyKind::TyParam(_, bound) if bound.is_platform_nullable())
-            && !self.ret.admits_null()
-    }
-
     /// The synthetic Java SAM constructor's explicit type arguments substitute its own
     /// variables through their flexible result occurrence. A contextual application checks the
     /// inferred result constraint from the functional interface's enhanced signature instead.
     pub(crate) fn for_explicit_constructor(mut self) -> Self {
-        if self.has_enhanced_java_result_variable() {
+        if self.java_result_variable_enhanced {
             self.ret = Ty::platform_nullable(self.ret);
         }
         self
@@ -428,6 +422,9 @@ fn specialized_sam_signature(source: &dyn SymbolSource, target: Ty) -> Option<Sa
         dispatch_methods,
         default_methods,
         kotlin_interface,
+        java_result_variable_enhanced: !kotlin_interface
+            && matches!(declared_result(&sam).kind(), TyKind::TyParam(_, bound) if bound.is_platform_nullable())
+            && !ret.admits_null(),
         parameter_identities,
         type_parameters,
     })

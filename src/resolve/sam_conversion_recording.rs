@@ -65,7 +65,7 @@ impl Checker<'_> {
         };
         let contextual_java_result = explicit_target.is_none()
             && contextual_target.is_some()
-            && signature.has_enhanced_java_result_variable();
+            && signature.java_result_variable_enhanced;
         let signature = if explicit_target.is_some() {
             signature.for_explicit_constructor()
         } else {
@@ -574,6 +574,7 @@ mod tests {
             dispatch_methods: Vec::new(),
             default_methods: Vec::new(),
             kotlin_interface: true,
+            java_result_variable_enhanced: false,
             parameter_identities: Box::new([]),
             type_parameters: Vec::new(),
         }
