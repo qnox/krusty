@@ -546,6 +546,14 @@ quirks! {
         kind: Output,
         platforms: [],
     }
+    /// Through 2.4 a JVM callable reference's adapter can restore its reference line at its
+    /// return. Kotlin 2.5 gives the rich adapter's synthetic return undefined source offsets.
+    JvmCallableReferenceAdapterReturnHasSourceLine {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [Jvm],
+    }
     /// Kotlin/JVM runs only mandatory optimizer passes on methods named `…$$forInline`.
     /// Through 2.4 the exemption follows the inline suspend body origin instead.
     JvmMandatoryOptimizationUsesInlineCopyName {
