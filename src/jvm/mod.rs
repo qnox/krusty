@@ -55,3 +55,9 @@ pub fn kotlin_stdlib_jar() -> Option<std::path::PathBuf> {
 pub fn kotlin_dist_jar(name: &str) -> Option<std::path::PathBuf> {
     crate::toolchain::dist_jar(name)
 }
+
+pub fn kotlin_scripting_common_jar(
+    release: crate::kotlin_version::KotlinVersion,
+) -> Option<std::path::PathBuf> {
+    crate::toolchain::scripting_common_jar(release)
+}

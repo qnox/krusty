@@ -280,6 +280,7 @@ fn script_result_property(initializer: ExprId, span: Span) -> PropDecl {
 /// whose members its body reaches like those of a context receiver, after its own.
 fn script_implicit_receiver(classifier: &str, at: Span) -> Param {
     Param {
+        name_span: None,
         name: String::new(),
         ty: simple_type_ref(classifier, at),
         span: at,

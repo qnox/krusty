@@ -16,6 +16,26 @@ impl IrFile {
     pub fn debug_local_provenance(&self, declaration: ExprId) -> Option<IrDebugLocalProvenance> {
         self.debug_local_provenance.get(&declaration).copied()
     }
+
+    /// The anonymous context argument a spliced literal's local binds.
+    pub(crate) fn inline_context_parameter(
+        &self,
+        implementation: FunId,
+        parameter: u32,
+    ) -> Option<IrDebugLocalProvenance> {
+        let identity = self
+            .function_parameter_identities(implementation)?
+            .get(parameter as usize)?;
+        matches!(
+            identity.role,
+            super::IrParameterRole::AnonymousContextParameter { .. }
+        )
+        .then_some(IrDebugLocalProvenance::InlineLambdaContextParameter {
+            implementation,
+            parameter,
+            depth: 0,
+        })
+    }
 }
 
 /// Backend-neutral origin of a debug-visible local materialized while expanding an inline body.
@@ -38,6 +58,12 @@ pub enum IrDebugLocalProvenance {
     /// is for the inlined callable's OWN locals); `depth` counts the enclosing expansions the
     /// splice was cloned into, each of which adds one suffix, as a lambda frame marker's does.
     InlineLambdaParameter {
+        depth: u32,
+    },
+    /// An unnamed context parameter bound by a spliced lambda's invocation.
+    InlineLambdaContextParameter {
+        implementation: FunId,
+        parameter: u32,
         depth: u32,
     },
     /// A spliced suspend lambda's continuation parameter, bound from the continuation its
@@ -89,6 +115,15 @@ impl IrDebugLocalProvenance {
                 depth: depth.saturating_add(1),
             },
             Self::InlineLambdaParameter { depth } => Self::InlineLambdaParameter {
+                depth: depth.saturating_add(1),
+            },
+            Self::InlineLambdaContextParameter {
+                implementation,
+                parameter,
+                depth,
+            } => Self::InlineLambdaContextParameter {
+                implementation,
+                parameter,
                 depth: depth.saturating_add(1),
             },
             Self::InlineLambdaContinuation { depth } => Self::InlineLambdaContinuation {

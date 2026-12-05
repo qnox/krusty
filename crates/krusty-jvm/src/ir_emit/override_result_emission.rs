@@ -67,7 +67,7 @@ impl Emitter<'_> {
 
     /// `descriptor` of call `e`, naming the wrapper result its callee is declared with.
     pub(super) fn physical_call_descriptor(&self, e: ExprId, descriptor: &str) -> String {
-        if self.discarded_polymorphic_calls.contains(&e) {
+        if self.polymorphic_results.invokes_void(e) {
             let parameters = parse_descriptor_params(descriptor)
                 .unwrap_or_else(|| panic!("a call descriptor is valid: {descriptor}"));
             return method_descriptor(&parameters, Ty::Unit);
@@ -83,6 +83,13 @@ impl Emitter<'_> {
     /// Emit `node`, the expression `e`, leaving the value of its Kotlin type: a call whose callee
     /// returns the wrapper of its primitive result is unboxed.
     pub(super) fn emit_value_node(&mut self, e: ExprId, node: &IrExpr, code: &mut CodeBuilder) {
+        if self.polymorphic_results.needs_unit_value(e) {
+            self.with_void_polymorphic_result(e, |emitter| {
+                emitter.emit_physical_value_node(e, node, code);
+            });
+            self.coerce_reference_on_stack(Ty::Unit, Ty::obj("kotlin/Unit"), code);
+            return;
+        }
         self.emit_physical_value_node(e, node, code);
         if let Some(primitive) = self.boxed_call_result(e) {
             let wrapper = jvm_declared_ty(&Ty::nullable(primitive));

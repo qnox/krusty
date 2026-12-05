@@ -90,6 +90,9 @@ impl DependencySupportState {
 pub(super) struct DependencyUse<'s, 'a> {
     pub(super) file: &'s CheckedIrFile<'a>,
     pub(super) facts: &'s BackendModuleFacts,
+    /// Whether the file is the target program's own source, rather than a unit made of library
+    /// bodies: only values the program holds select the classes its boxes dispatch to.
+    pub(super) is_source: bool,
 }
 
 /// Emit authenticated intrinsic support and concrete ordinary bodies selected by the emitted uses
@@ -104,16 +107,67 @@ pub(super) fn emit_dependencies<B: Backend>(
     support_state: &mut DependencySupportState,
     diags: &mut DiagSink,
 ) -> Vec<Artifact> {
-    if !backend.emits_dependency_support() {
-        return Vec::new();
-    }
     let Some(&DependencyUse {
         file: source,
         facts: module_facts,
+        ..
     }) = uses.last()
     else {
         return Vec::new();
     };
+    emit_dependency_roots(
+        DependencyRoots {
+            uses,
+            anchor: DependencyAnchor {
+                module_name: source.module_name,
+                source: source.source,
+                stems: source.stems,
+                origins: source.origins,
+                facts: module_facts,
+            },
+            runtime: &[],
+        },
+        symbols,
+        backend,
+        state,
+        support_state,
+        diags,
+    )
+}
+
+/// Module facts needed to emit a support file after its source files have been consumed.
+pub(super) struct DependencyAnchor<'a> {
+    pub(super) module_name: &'a str,
+    pub(super) source: crate::fir::SourceFileId,
+    pub(super) stems: &'a [String],
+    pub(super) origins: &'a crate::fir::OriginStore,
+    pub(super) facts: &'a BackendModuleFacts,
+}
+
+pub(super) struct DependencyRoots<'a, 'ir> {
+    pub(super) uses: &'a [DependencyUse<'a, 'ir>],
+    pub(super) anchor: DependencyAnchor<'a>,
+    pub(super) runtime: &'a [&'a crate::libraries::ExternalCallableRealization],
+}
+
+/// Emit source-selected roots, or additional exact bodies requested by the target runtime.
+pub(super) fn emit_dependency_roots<B: Backend>(
+    roots: DependencyRoots<'_, '_>,
+    symbols: &PassTwoSymbols,
+    backend: &B,
+    state: &mut B::State,
+    support_state: &mut DependencySupportState,
+    diags: &mut DiagSink,
+) -> Vec<Artifact> {
+    if !backend.emits_dependency_support() {
+        return Vec::new();
+    }
+    let DependencyRoots {
+        uses,
+        anchor,
+        runtime,
+    } = roots;
+    let module_facts = anchor.facts;
     let platform = symbols.semantic_platform();
     let Some(facts) = platform.klib_dependency_body_facts() else {
         return Vec::new();
@@ -133,6 +187,7 @@ pub(super) fn emit_dependencies<B: Backend>(
     let selected = uses
         .iter()
         .flat_map(|use_| use_.file.callables.klib_body_callables())
+        .chain(runtime.iter().filter_map(|root| root.klib_body_callable()))
         .collect::<Vec<_>>();
     let accessors = match accessor_numbering::program_accessors(platform, &selected) {
         Ok(accessors) => accessors,
@@ -181,11 +236,20 @@ pub(super) fn emit_dependencies<B: Backend>(
     let checked_facts = match uses {
         [only] => only.file.callables.klib_dependency_facts(),
         _ => {
-            program_facts = match crate::resolve::for_checked_klib_bodies(
+            let mut read_objects: Vec<crate::types::TypeName> = Vec::new();
+            for use_ in uses.iter().filter(|use_| use_.is_source) {
+                for class in super::backend_handoff::source_read_objects(&use_.file.ir) {
+                    if !read_objects.contains(&class) {
+                        read_objects.push(class);
+                    }
+                }
+            }
+            program_facts = match crate::resolve::for_checked_klib_bodies_reading(
                 platform,
                 bodies,
                 selected.iter().copied(),
                 &dispatched_classes,
+                &read_objects,
             ) {
                 Ok(facts) => facts,
                 Err(identity) => {
@@ -228,6 +292,9 @@ pub(super) fn emit_dependencies<B: Backend>(
         }
     }
     let target_realizes_intrinsic = |operation| backend.realizes_dependency_intrinsic(operation);
+    let target_realizes_callable = |signature: crate::backend::DependencyCallableSignature<'_>| {
+        backend.realizes_dependency_callable(signature)
+    };
     let getter_classifiers = CheckedBackendClassifiers::new(module_facts, platform);
     let target_realizes_getter = |signature: crate::backend::DependencyGetterSignature<'_>| {
         // The provider's declaration of the owner says which property stores a value class.
@@ -246,6 +313,7 @@ pub(super) fn emit_dependencies<B: Backend>(
     };
     let capabilities = emitted_roots::OrdinaryRootCapabilities {
         realizes_intrinsic: &target_realizes_intrinsic,
+        realizes_callable: &target_realizes_callable,
         realizes_getter: &target_realizes_getter,
         represents_classifier: &target_represents_classifier,
         retains_initializer: &|selected| match support_state.emitted.get(selected.identity()) {
@@ -268,7 +336,10 @@ pub(super) fn emit_dependencies<B: Backend>(
             _ => Ok(false),
         },
     };
-    let mut ordinary: Vec<crate::libraries::KlibBodyCallable<'_>> = Vec::new();
+    let mut ordinary: Vec<_> = runtime
+        .iter()
+        .filter_map(|root| root.klib_body_callable())
+        .collect();
     for use_ in uses {
         match emitted_roots::ordinary_roots(
             platform,
@@ -343,6 +414,19 @@ pub(super) fn emit_dependencies<B: Backend>(
             && !support_state.in_progress.contains_key(root.identity())
     });
     let mut root_objects: Vec<crate::libraries::KlibBodyClassContract> = Vec::new();
+    for selected in runtime.iter().filter_map(|root| root.klib_body_callable()) {
+        if let Some(class) = selected
+            .class_contract()
+            .filter(|class| class.declares_instances())
+        {
+            if !root_objects
+                .iter()
+                .any(|known| known.classifier == class.classifier)
+            {
+                root_objects.push(class.clone());
+            }
+        }
+    }
     for use_ in uses {
         match emitted_roots::ordinary_root_objects(
             platform,
@@ -383,6 +467,39 @@ pub(super) fn emit_dependencies<B: Backend>(
                     .contains_key(&object.classifier)
         })
         .collect::<Vec<_>>();
+    let mut boxed_arrays: Vec<crate::types::TypeName> = Vec::new();
+    if backend.boxes_array_value_classes_by_overrides() {
+        for use_ in uses.iter().filter(|use_| use_.is_source) {
+            for class in super::backend_handoff::source_read_objects(&use_.file.ir)
+                .into_iter()
+                .filter(|&class| {
+                    platform
+                        .klib_body_class_contract(class)
+                        .is_some_and(|contract| contract.is_array_value_class())
+                })
+            {
+                if !boxed_arrays.contains(&class) {
+                    boxed_arrays.push(class);
+                }
+            }
+        }
+    }
+    // The unit selects an unsigned array class the source holds a value of by its primary
+    // constructor, which materializes the class its overrides are emitted with.
+    let array_constructors: Vec<_> = boxed_arrays
+        .iter()
+        .filter_map(|&class| emitted_roots::array_class_primary_constructor(platform, class))
+        .collect();
+    for (_, realization) in &array_constructors {
+        if let Some(root) = realization.klib_body_callable() {
+            if !ordinary
+                .iter()
+                .any(|known| known.identity() == root.identity())
+            {
+                ordinary.push(root);
+            }
+        }
+    }
     let mut dispatched_calls = HashSet::default();
     for use_ in uses {
         match emitted_roots::dispatched_source_calls(use_.file) {
@@ -405,7 +522,12 @@ pub(super) fn emit_dependencies<B: Backend>(
         } else {
             &root_objects
         };
-        if roots.is_empty() && root_objects.is_empty() {
+        let boxed_arrays: &[_] = if requires_intrinsic_link {
+            &[]
+        } else {
+            &boxed_arrays
+        };
+        if roots.is_empty() && root_objects.is_empty() && boxed_arrays.is_empty() {
             continue;
         }
         let Some(mut externals) = rebound_externals(
@@ -435,8 +557,10 @@ pub(super) fn emit_dependencies<B: Backend>(
             target_realizes_bodyless: backend.realizes_bodyless_dependency_support(),
             target_imports_wasm_functions: backend.imports_wasm_functions(),
             target_realizes_intrinsic: &target_realizes_intrinsic,
+            target_realizes_callable: &target_realizes_callable,
             target_realizes_getter: &target_realizes_getter,
             target_represents_classifier: &target_represents_classifier,
+            target_boxes_arrays_by_overrides: backend.boxes_array_value_classes_by_overrides(),
         };
         let closure = match emitted_roots::declarations(
             platform,
@@ -445,6 +569,7 @@ pub(super) fn emit_dependencies<B: Backend>(
             emitted_roots::ClosureRoots {
                 callables: &roots,
                 objects: root_objects,
+                boxed_arrays,
                 dispatched_calls: &dispatched_calls,
             },
             &externals,
@@ -492,8 +617,10 @@ pub(super) fn emit_dependencies<B: Backend>(
             target_realizes_bodyless: backend.realizes_bodyless_dependency_support(),
             target_imports_wasm_functions: backend.imports_wasm_functions(),
             target_realizes_intrinsic: &target_realizes_intrinsic,
+            target_realizes_callable: &target_realizes_callable,
             target_realizes_getter: &target_realizes_getter,
             target_represents_classifier: &target_represents_classifier,
+            target_boxes_arrays_by_overrides: backend.boxes_array_value_classes_by_overrides(),
         };
         if !prepare_bodyless_externals(
             platform,
@@ -878,20 +1005,22 @@ pub(super) fn emit_dependencies<B: Backend>(
         support_state.next_support_unit += 1;
         let support_module = format!(
             "{}$klib_body${}${ordinal}",
-            source.module_name,
-            source.source.raw()
+            anchor.module_name,
+            anchor.source.raw()
         );
         let mut support = CheckedIrFile {
             ir: unit.into_ir(),
             kind: CheckedIrUnitKind::DependencySupport,
-            source: source.source,
+            source: anchor.source,
             classifiers: CheckedBackendClassifiers::new(module_facts, platform),
             callables,
+            klib_first_stage_inlining: false,
+            klib_dependency_inline_bodies: None,
             dependency_exports: exports,
             native_plugins: symbols.native_plugins(),
             module_name: &support_module,
-            stems: source.stems,
-            origins: source.origins,
+            stems: anchor.stems,
+            origins: anchor.origins,
         };
 
         // Reserve only identities this concrete unit has already proved it will publish. The
@@ -959,6 +1088,7 @@ pub(super) fn emit_dependencies<B: Backend>(
             &[DependencyUse {
                 file: &support,
                 facts: module_facts,
+                is_source: false,
             }],
             symbols,
             backend,
@@ -1108,8 +1238,11 @@ struct DependencyLeafCapabilities<'a> {
     /// The target imports an `@WasmImport` declaration from its host.
     target_imports_wasm_functions: bool,
     target_realizes_intrinsic: &'a dyn Fn(crate::libraries::CompilerIntrinsic) -> bool,
+    target_realizes_callable: &'a dyn Fn(crate::libraries::DependencyCallableSignature<'_>) -> bool,
     target_realizes_getter: &'a dyn Fn(crate::backend::DependencyGetterSignature<'_>) -> bool,
     target_represents_classifier: &'a dyn Fn(crate::types::TypeName) -> bool,
+    /// The target dispatches a boxed unsigned array to its class's overrides.
+    target_boxes_arrays_by_overrides: bool,
 }
 
 impl DependencyLeafCapabilities<'_> {
@@ -1143,13 +1276,27 @@ fn prepare_bodyless_externals(
         if !visited.insert(identity.clone()) {
             continue;
         }
-        if externals
+        if let Some(target) = externals
             .get(&identity)
             .and_then(|external| external.constructor_initializer_target())
-            .is_some()
         {
+            let realization = platform.external_callable(target);
+            let Some(declaration) = realization
+                .as_ref()
+                .and_then(|realization| realization.klib_body_callable())
+                .filter(|declaration| declaration.identity() == &identity)
+            else {
+                diags.error(
+                    Span::new(0, 0),
+                    "an emitted initializer lost its exact provider",
+                );
+                return false;
+            };
+            // A later support closure may reach this initializer without selecting its
+            // declaration in source. The retained target authenticates that exact declaration.
             match capabilities
                 .callees
+                .with_declaration(declaration)
                 .authenticates_retained_constructor(&identity, bodies)
             {
                 Ok(true) => continue,
@@ -1168,6 +1315,27 @@ fn prepare_bodyless_externals(
                     return false;
                 }
             }
+        }
+        // A constructor the target implements is a declaration edge. Edges reached while
+        // walking raw library helpers may lack frozen constructor facts, but that does not make
+        // the represented class's serialized implementation executable in this unit.
+        if bodies.function(&identity).is_some_and(|(_, function)| {
+            matches!(
+                function.base.symbol.kind,
+                crate::metadata::klib_ir::KlibIrSymbolKind::Constructor
+            )
+        }) && platform
+            .external_callable_by_dependency(&identity)
+            .is_some_and(|(_, realization)| {
+                realization.klib_body_callable().is_some_and(|selected| {
+                    selected.kind() == crate::libraries::ExternalCallableKind::Constructor
+                        && selected.class_contract().is_some_and(|class| {
+                            (capabilities.target_represents_classifier)(class.classifier)
+                        })
+                })
+            })
+        {
+            continue;
         }
         let constructor = match capabilities
             .callees
@@ -1311,6 +1479,30 @@ fn prepare_bodyless_externals(
                     continue;
                 }
                 Ok(None) => {}
+                Err(reason) => {
+                    diags.error(
+                        Span::new(0, 0),
+                        format!("invalid target KLIB declaration: {reason:?}"),
+                    );
+                    return false;
+                }
+            }
+            match capabilities.callees.target_callable(
+                &callee,
+                bodies,
+                capabilities.target_realizes_callable,
+            ) {
+                Ok(true) => {
+                    let Some(external) = provider_external(platform, &callee, diags) else {
+                        return false;
+                    };
+                    externals.insert(
+                        callee,
+                        EmittedDependencyCallable::target_callable(external.target()),
+                    );
+                    continue;
+                }
+                Ok(false) => {}
                 Err(reason) => {
                     diags.error(
                         Span::new(0, 0),

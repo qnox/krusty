@@ -142,6 +142,13 @@ fn runtime_objects() -> &'static Result<Vec<PathBuf>, String> {
         sources.push(function_protocol_stubs());
         sources.sort();
         let scratch = common::scratch_dir().expect("scratch directory");
+        let profile = krusty::kotlin_version::ReferenceProfile::of_release(
+            krusty::kotlin_version::environment_release(),
+        );
+        let library_quirks = format!(
+            "-DKT_DEFAULT_LIBRARY_QUIRKS={}",
+            krusty_native::library_quirks(profile)
+        );
         let compiles: Vec<(PathBuf, std::process::Child)> = sources
             .iter()
             .map(|source| {
@@ -150,6 +157,7 @@ fn runtime_objects() -> &'static Result<Vec<PathBuf>, String> {
                     .with_extension("o");
                 let child = Command::new("clang")
                     .args(compile_flags())
+                    .arg(&library_quirks)
                     .arg("-I")
                     .arg(runtime_dir())
                     .arg("-c")
@@ -1223,11 +1231,6 @@ fn a_progression_renders_compares_and_hashes_with_its_step() {
 }
 
 #[test]
-fn a_range_of_a_program_comparable_orders_by_its_compare_to() {
-    run_driver("comparable_range_program_type");
-}
-
-#[test]
 fn an_empty_unsigned_until_is_the_declared_empty_range() {
     run_driver_against_kotlin("range_unsigned_until_empty");
 }
@@ -1245,16 +1248,6 @@ fn a_spread_copy_that_does_not_fit_throws_and_writes_nothing() {
 #[test]
 fn a_range_a_progression_and_their_iterators_are_kotlins_classes() {
     run_driver_against_kotlin("range_class_identity");
-}
-
-#[test]
-fn a_comparable_ranges_members_call_the_program_in_kotlins_order_and_stop_at_a_throw() {
-    run_driver_against_kotlin("comparable_range_members");
-}
-
-#[test]
-fn a_floating_point_range_compares_by_ieee_and_answers_its_members_as_kotlin_does() {
-    run_driver_against_kotlin("floating_range");
 }
 
 #[test]

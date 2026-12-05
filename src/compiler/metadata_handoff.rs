@@ -27,22 +27,6 @@ fn published_declaration_spellings(
     }
     let mut spellings = declared.cloned().unwrap_or_default();
     if let Some(inferred) = inferred {
-        // An explicit return keeps the alias it wrote. An inferred return records the abbreviation
-        // of the value it returns; flexible and enhancement marks stay a separate merge.
-        if spellings.ret.alias.is_none() {
-            spellings.ret.alias = inferred.alias;
-            spellings.ret.alias_args = inferred.alias_args.clone();
-            spellings.ret.alias_absorbs_nullability = inferred.alias_absorbs_nullability;
-            if spellings.ret.args.is_empty() {
-                spellings.ret.args = inferred.args.clone();
-            }
-            if spellings.ret.expansion_annotations.is_empty() {
-                spellings
-                    .ret
-                    .expansion_annotations
-                    .clone_from(&inferred.expansion_annotations);
-            }
-        }
         spellings.ret.merge_inferred_publication(inferred);
     }
     Some(spellings)
@@ -144,6 +128,7 @@ pub(super) fn accept_active_debug_metadata(
     active: &ActiveSourceDeclarations,
     ir: &mut IrFile,
 ) {
+    ir.package_keyword_span = file.package_keyword_span;
     for declaration in active.stable_declarations() {
         if let Some((_, classifier)) = active.class(file, declaration) {
             if let Some(class) = ir.checked_classifier_classes.get(&declaration).copied() {
@@ -152,7 +137,7 @@ pub(super) fn accept_active_debug_metadata(
                     .at(classifier.span.lo)
                     .map(|prefix| crate::diag::Span::new(prefix.start.lo, classifier.span.hi))
                     .unwrap_or(classifier.span);
-                ir.record_class_diagnostic_span(class, declaration_span);
+                ir.record_class_diagnostic_spans(class, declaration_span, classifier.name_span);
                 for (entry, source) in ir.classes[class as usize]
                     .enum_entries
                     .iter_mut()
@@ -194,7 +179,12 @@ pub(super) fn accept_active_debug_metadata(
             {
                 ir.function_position_mut(ir_function).decl_line = Some(function.decl_line);
                 ir.function_position_mut(ir_function).signature_line = Some(function.sig_line);
-                ir.function_position_mut(ir_function).signature_offset = Some(function.span.lo);
+                let position = ir.function_position_mut(ir_function);
+                position.signature_offset = Some(function.span.lo);
+                position.declaration_offset = file
+                    .declaration_prefixes
+                    .at(function.span.lo)
+                    .map(|prefix| prefix.declaration_start);
                 if function.body_lines.end != 0 {
                     ir.function_position_mut(ir_function).end_line = Some(function.body_lines.end);
                 }

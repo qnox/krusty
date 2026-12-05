@@ -488,9 +488,14 @@ impl JvmLibraries {
         class_formal_bounds(class.signature.as_deref(), &outer_bounds)
     }
 
+    pub(super) fn semanticize_definitely_not_null(&self, inner: Ty) -> Ty {
+        Ty::from(TyKind::DefinitelyNotNull(self.semanticize_jvm_type(inner)))
+    }
+
     /// Publish a Java method's `Signature` attribute: the declaring class's formal bounds
     /// (`class_bounds`), parameter and return nullability, then the constructor's class type
-    /// parameters when `constructor` is set. The caller decides `<init>` at this provider boundary.
+    /// parameters when `method` names `<init>`. `method` is `(class signature, owner, name,
+    /// descriptor)` for a class that uses Java type semantics.
     pub(super) fn publish_java_member_generic_signature(
         &self,
         signature: Option<&str>,
@@ -498,10 +503,25 @@ impl JvmLibraries {
         parameter_nullability: &[Option<JavaNullability>],
         return_nullability: Option<JavaNullability>,
         argument_qualifiers: &TypeArgumentQualifiers,
-        constructor: Option<(Option<&str>, TypeName, &str)>,
+        method: Option<(Option<&str>, TypeName, &str, &str)>,
     ) -> Option<GenericSig> {
         let mut generic =
             signature.and_then(|signature| parse_member_method_gsig(signature, class_bounds))?;
+        if let Some((_, owner, name, descriptor)) = method {
+            if let Some((parameters, result)) =
+                crate::jvm::mapped_builtin_declarations::enhance_classpath_jdk_signature(
+                    owner,
+                    name,
+                    descriptor,
+                    &generic.params,
+                    generic.ret,
+                )
+            {
+                generic.params = parameters;
+                generic.ret = result;
+                return Some(self.semanticize_jvm_generic_sig(generic));
+            }
+        }
         // A JVM generic signature still distinguishes a boxed Java reference from a Kotlin
         // primitive at this point (`java.lang.Integer` versus `Int`). Apply Java's type-use
         // flexibility while that declaration fact is available. Semanticizing a `FunctionN`
@@ -523,13 +543,15 @@ impl JvmLibraries {
             &argument_qualifiers.result,
         );
         generic = self.semanticize_jvm_generic_sig(generic);
-        if let Some((class_signature, owner, descriptor)) = constructor {
-            generic = self.semanticize_jvm_generic_sig(constructor_inference_signature(
-                class_signature,
-                owner,
-                descriptor,
-                generic,
-            ));
+        if let Some((class_signature, owner, name, descriptor)) = method {
+            if name == "<init>" {
+                generic = self.semanticize_jvm_generic_sig(constructor_inference_signature(
+                    class_signature,
+                    owner,
+                    descriptor,
+                    generic,
+                ));
+            }
         }
         Some(generic)
     }

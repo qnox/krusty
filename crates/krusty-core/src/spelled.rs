@@ -285,16 +285,28 @@ impl Spelled {
 
     /// Merge checker-owned publication attributes into an existing declaration spelling.
     ///
-    /// Aliases, type-use annotations, parameter names, and definitely-non-null spelling belong to
-    /// the written declaration. Flexible upper faces and Java enhancement marks belong to the
-    /// checked inferred value. Joining the sidecars occurrence by occurrence preserves both
+    /// The written declaration retains aliases, type-use annotations, and definitely-non-null
+    /// spelling. Flexible upper faces, Java enhancement, and the exposed names of an inferred
+    /// callable reference come from the checked inferred value. Joining the sidecars preserves both
     /// owners; replacing the declaration spelling wholesale would erase an explicit typealias.
     pub fn merge_inferred_publication(&mut self, inferred: &Spelled) {
+        if self.alias.is_none() && inferred.alias.is_some() {
+            self.alias = inferred.alias;
+            self.alias_args.clone_from(&inferred.alias_args);
+            self.alias_absorbs_nullability = inferred.alias_absorbs_nullability;
+            if self.expansion_annotations.is_empty() {
+                self.expansion_annotations
+                    .clone_from(&inferred.expansion_annotations);
+            }
+        }
         if let Some(upper) = inferred.flexible_upper_bound {
             self.flexible_upper_bound = Some(upper);
         }
         if let Some(upper) = inferred.mutability_upper_bound {
             self.mutability_upper_bound = Some(upper);
+        }
+        if self.parameter_name.is_none() {
+            self.parameter_name.clone_from(&inferred.parameter_name);
         }
         self.enhanced_nullability |= inferred.enhanced_nullability;
         if self.args.len() < inferred.args.len() {
@@ -303,6 +315,35 @@ impl Spelled {
         for (declared, inferred) in self.args.iter_mut().zip(&inferred.args) {
             declared.merge_inferred_publication(inferred);
         }
+    }
+
+    /// The abbreviations a checked value can publish without inheriting type-use attributes
+    /// that belong to its producer's declaration.
+    pub fn inferred_abbreviations(&self) -> Option<Spelled> {
+        let arguments = self
+            .args
+            .iter()
+            .map(Self::inferred_abbreviations)
+            .collect::<Vec<_>>();
+        let has_argument = arguments.iter().any(Option::is_some);
+        if self.alias.is_none() && !has_argument {
+            return None;
+        }
+        Some(Spelled {
+            alias: self.alias,
+            alias_args: self.alias_args.clone(),
+            alias_absorbs_nullability: self.alias_absorbs_nullability,
+            args: if has_argument {
+                arguments
+                    .into_iter()
+                    .map(Option::unwrap_or_default)
+                    .collect()
+            } else {
+                Vec::new()
+            },
+            expansion_annotations: self.expansion_annotations.clone(),
+            ..Spelled::default()
+        })
     }
 
     /// This node's spelling for the type argument at `index`, or the empty spelling when the
@@ -912,6 +953,7 @@ mod tests {
             flexible_upper_bound: Some(Ty::obj("kotlin/collections/List")),
             args: vec![Spelled {
                 enhanced_nullability: true,
+                parameter_name: Some("value".into()),
                 ..Spelled::default()
             }],
             ..Spelled::default()
@@ -923,6 +965,7 @@ mod tests {
         assert_eq!(declared.flexible_upper_bound, inferred.flexible_upper_bound);
         assert_eq!(declared.arg(0).alias, Some(nested_alias));
         assert!(declared.arg(0).enhanced_nullability);
+        assert_eq!(declared.arg(0).parameter_name.as_deref(), Some("value"));
     }
 
     #[test]

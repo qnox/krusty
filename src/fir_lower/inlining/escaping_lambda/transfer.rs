@@ -1616,6 +1616,7 @@ fn type_mentions_anonymous_class(ir: &crate::ir::IrFile, ty: Ty) -> bool {
         | TyKind::StarProjection(inner)
         | TyKind::RawProjection(inner)
         | TyKind::TyParam(_, inner) => type_mentions_anonymous_class(ir, inner),
+        TyKind::Captured(_, bounds) => type_mentions_anonymous_class(ir, bounds.upper),
         TyKind::Intersection(parts) => parts
             .iter()
             .any(|part| type_mentions_anonymous_class(ir, *part)),
@@ -1777,6 +1778,20 @@ fn remap_provenance(
                     implementation,
                 },
             ),
+        crate::ir::IrDebugLocalProvenance::InlineLambdaContextParameter {
+            implementation,
+            parameter,
+            depth,
+        } => replacements
+            .get(&implementation)
+            .copied()
+            .map(|implementation| {
+                crate::ir::IrDebugLocalProvenance::InlineLambdaContextParameter {
+                    implementation,
+                    parameter,
+                    depth,
+                }
+            }),
         crate::ir::IrDebugLocalProvenance::LambdaFrameMarker {
             implementation,
             depth,

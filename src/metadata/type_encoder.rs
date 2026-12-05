@@ -116,6 +116,7 @@ pub type DeclarationNameLookup<'a> =
 /// a type is interned at the moment it is attached, after its arguments.
 #[derive(Default)]
 struct KlibTables {
+    common_annotation_fields: bool,
     qualified_names: Vec<Pb>,
     qualified_index: HashMap<Vec<u8>, u32>,
     /// One table per open container, innermost last.
@@ -270,10 +271,26 @@ impl<'a> StringTable<'a> {
         self.klib.is_some()
     }
 
-    /// The extension field a `Type` carries its annotations in: `JvmProtoBuf.typeAnnotation`
-    /// (100) or `KlibMetadataProtoBuf.typeAnnotation` (170).
+    pub(crate) fn set_klib_annotation_fields(
+        &mut self,
+        reference: crate::kotlin_version::ReferenceProfile,
+    ) {
+        self.klib
+            .as_mut()
+            .expect("only a KLIB table uses the KLIB annotation protocol")
+            .common_annotation_fields =
+            reference.at_least(crate::kotlin_version::KotlinVersion::V2_5_0);
+    }
+
+    pub(crate) fn uses_legacy_klib_annotation_fields(&self) -> bool {
+        self.klib
+            .as_ref()
+            .is_some_and(|tables| !tables.common_annotation_fields)
+    }
+
+    /// The field a type carries its annotations in.
     pub(crate) fn type_annotation_field(&self) -> u32 {
-        if self.is_klib() {
+        if self.uses_legacy_klib_annotation_fields() {
             170
         } else {
             100
@@ -495,18 +512,23 @@ impl<'a> StringTable<'a> {
 
     /// The class id of a type alias. A nested alias keeps a `/` semantic identity, while metadata
     /// names it as a nested declaration (`LOwner$Alias;`) once its declaration name is known.
-    pub fn alias_class_id(&mut self, classifier: TypeName) -> u32 {
+    fn alias_class_id(&mut self, classifier: TypeName) -> Result<u32, TypeEncodeError> {
+        use crate::metadata::class_id::{ClassIdError, ResolvedClassId};
+
         let Some(names) = self.declaration_names else {
-            return self.class_id(classifier);
+            return Ok(self.class_id(classifier));
         };
-        let Ok(resolved) = crate::metadata::class_id::ResolvedClassId::resolve(
-            crate::libraries::ClassifierDeclarationKey::TypeAlias(classifier),
-            &|key| names(key),
-        ) else {
-            return self.class_id(classifier);
-        };
-        self.declaration_class_id(&resolved)
-            .unwrap_or_else(|_| self.class_id(classifier))
+        let alias = crate::libraries::ClassifierDeclarationKey::TypeAlias(classifier);
+        match ResolvedClassId::resolve(alias, &|key| names(key)) {
+            Ok(resolved) => self
+                .declaration_class_id(&resolved)
+                .map_err(|_| TypeEncodeError::MissingClassifier(classifier)),
+            // A standalone classpath alias may arrive without a declaration-name sidecar.
+            Err(ClassIdError::MissingDeclaration(missing)) if missing == alias => {
+                Ok(self.class_id(classifier))
+            }
+            Err(_) => Err(TypeEncodeError::MissingClassifier(classifier)),
+        }
     }
 
     fn anonymous_class_id(&mut self, classifier: TypeName) -> u32 {
@@ -1108,7 +1130,9 @@ fn encode_type_with_parameter(
     match base.kind() {
         // The engine turns an undetermined declaration into a decline before anything is written,
         // so a pending type here is a broken invariant rather than a shape to encode.
-        TyKind::Pending | TyKind::Var(..) => return Err(TypeEncodeError::NotDetermined),
+        TyKind::Pending | TyKind::Var(..) | TyKind::Captured(..) => {
+            return Err(TypeEncodeError::NotDetermined)
+        }
         TyKind::DefinitelyNotNull(inner) => {
             let mut intersection = spelled.clone();
             intersection.definitely_non_null = true;
@@ -1385,7 +1409,7 @@ pub(crate) fn encode_alias_reference(
     };
     // Like every other `Type`, the classifier reference interns BEFORE its arguments — the rule
     // that keeps `d2` in kotlinc's order.
-    let alias_id = strings.alias_class_id(alias);
+    let alias_id = strings.alias_class_id(alias)?;
     let mut message = Pb::new();
     for (ty, argument_spelling) in &spelled.alias_args {
         if ty.is_star_projection() {

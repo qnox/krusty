@@ -4,6 +4,7 @@
 //! order of their first use, as kotlinc's `MutableVersionRequirementTable` does.
 
 use super::protobuf::Pb;
+use crate::kotlin_version::{Quirk, ReferenceProfile};
 
 /// `ProtoBuf.VersionRequirement.VersionKind`. `LanguageVersion` is the proto default and omitted.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -131,9 +132,25 @@ pub fn needs_inline_parameter_null_check(
 #[derive(Default)]
 pub struct VersionRequirementTable {
     entries: Vec<VersionRequirement>,
+    omit_definitely_non_null: bool,
 }
 
 impl VersionRequirementTable {
+    pub(crate) fn for_reference(reference: ReferenceProfile) -> Self {
+        Self {
+            // Kotlin 2.5 keeps the type flag and drops its Kotlin 1.7 requirement.
+            omit_definitely_non_null: !reference
+                .has(Quirk::DefinitelyNonNullTypeHasVersionRequirement),
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn write_definitely_non_null(&mut self, declaration: &mut Pb, present: bool) {
+        if present && !self.omit_definitely_non_null {
+            declaration.field_varint(31, self.index(DEFINITELY_NON_NULL_TYPE));
+        }
+    }
+
     /// The table index of `requirement`, appending it on first use.
     pub fn index(&mut self, requirement: VersionRequirement) -> u64 {
         let index = match self.entries.iter().position(|&entry| entry == requirement) {
@@ -189,12 +206,26 @@ mod tests {
     }
 
     #[test]
-    fn definitely_non_null_uses_the_kotlin_1_7_language_requirement() {
-        let mut table = VersionRequirementTable::default();
-        assert_eq!(table.index(DEFINITELY_NON_NULL_TYPE), 0);
+    fn definitely_non_null_version_requirements_follow_the_reference_release() {
+        use crate::kotlin_version::KotlinVersion;
+
+        let mut table = VersionRequirementTable::for_reference(ReferenceProfile::of_release(
+            KotlinVersion::V2_4_21,
+        ));
+        let mut declaration = Pb::new();
+        table.write_definitely_non_null(&mut declaration, true);
+        assert_eq!(declaration.as_bytes(), [0xf8, 0x01, 0]);
         assert_eq!(
             table.encode().expect("a used table encodes").as_bytes(),
             [0x0a, 0x02, 0x08, 0x39]
         );
+
+        let mut table = VersionRequirementTable::for_reference(ReferenceProfile::of_release(
+            KotlinVersion::V2_5_0,
+        ));
+        let mut declaration = Pb::new();
+        table.write_definitely_non_null(&mut declaration, true);
+        assert!(declaration.as_bytes().is_empty());
+        assert!(table.encode().is_none());
     }
 }

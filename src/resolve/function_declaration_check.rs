@@ -448,6 +448,7 @@ impl Checker<'_> {
                 &defaults_scope,
                 f.params.iter().map(DeclaredParameter::from),
                 &parameter_types,
+                stable_declaration,
                 ParameterDefaultFlow::Function,
             );
             let params_scope = scope.parameter_child();
@@ -553,7 +554,6 @@ impl Checker<'_> {
         if (!self.signature_defaults_only || default_owned_method) && f.ret.is_none() {
             if let (Some(declaration), FunBody::Expr(body)) = (stable_declaration, &f.body) {
                 self.record_inferred_declaration_publication(declaration, *body, self.ret_ty);
-                self.publish_inferred_parameter_abbreviation(declaration, f, *body);
             }
         }
         if infer_ret {
@@ -1015,6 +1015,7 @@ impl Checker<'_> {
                 scope,
                 f.params.iter().map(DeclaredParameter::from),
                 &parameter_types,
+                stable_declaration,
                 ParameterDefaultFlow::Function,
             );
         }
@@ -1077,7 +1078,6 @@ impl Checker<'_> {
         if !self.signature_defaults_only && check_ordinary_body && f.ret.is_none() {
             if let (Some(declaration), FunBody::Expr(body)) = (stable_declaration, &f.body) {
                 self.record_inferred_declaration_publication(declaration, *body, self.ret_ty);
-                self.publish_inferred_parameter_abbreviation(declaration, f, *body);
             }
         }
         if infer_ret {

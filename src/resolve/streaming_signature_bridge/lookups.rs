@@ -453,7 +453,8 @@ impl ProductionSignatureSemantics<'_> {
         let mut unresolved = false;
         let annotations =
             bound_function_type_annotations(self.headers, self.table, scope.source, reference);
-        let leaf = super::super::typeref_leaf(
+        let leaf = self.table.source_type_leaf(
+            scope.source,
             reference,
             &mut |component| match self.signature_type_ref_at_with_site(
                 scope,

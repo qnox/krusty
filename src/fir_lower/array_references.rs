@@ -104,7 +104,7 @@ impl BodyLowering<'_> {
                         if reference.params.get(*source as usize).is_none() {
                             return Err(FirLoweringFailure::UnsupportedIntrinsicCall);
                         }
-                        Ok(self.ir.add_expr(IrExpr::GetValue(*source)))
+                        Ok(whole_reference_array(self.ir, *source, array_type.get()))
                     }
                     [FirAdaptedReferenceArgument::Vararg {
                         values,
@@ -115,10 +115,7 @@ impl BodyLowering<'_> {
                         if reference.params.get(source as usize).is_none() {
                             return Err(FirLoweringFailure::UnsupportedIntrinsicCall);
                         }
-                        // A callable reference exposes a vararg declaration's array parameter as one
-                        // ordinary function parameter. Passing that whole array invokes the selected
-                        // factory with the same backing array; it is not source `*spread` syntax.
-                        Ok(self.ir.add_expr(IrExpr::GetValue(source)))
+                        Ok(whole_reference_array(self.ir, source, array_type.get()))
                     }
                     [FirAdaptedReferenceArgument::Vararg {
                         values,
@@ -156,7 +153,7 @@ impl BodyLowering<'_> {
                 if reference.params.len() != 1 {
                     Err(FirLoweringFailure::UnsupportedIntrinsicCall)
                 } else {
-                    Ok(self.ir.add_expr(IrExpr::GetValue(0)))
+                    Ok(whole_reference_array(self.ir, 0, array_type.get()))
                 }
             } else {
                 if !reference.params.is_empty() {
@@ -215,8 +212,18 @@ impl BodyLowering<'_> {
                 declaration_result: array_type.get(),
                 declaration_suspend: false,
                 adaptation: adaptation.cloned().map(Box::new),
+                adapter_input_types: Box::default(),
                 reflection_owner,
             },
         ))))
+    }
+}
+
+fn whole_reference_array(ir: &mut crate::ir::IrFile, source: u32, array_type: Ty) -> ExprId {
+    let value = ir.add_expr(IrExpr::GetValue(source));
+    if ir.callable_reference_spreads_whole_vararg_input() {
+        super::checked_arguments::vararg_value(ir, array_type, vec![value], vec![true], 0)
+    } else {
+        value
     }
 }

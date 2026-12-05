@@ -156,6 +156,7 @@ pub(super) fn build_class_metadata_with_facts(
     let enum_entries = record.enum_entries();
     let tail = record.tail(
         ClassTailOptions {
+            reference: ir.reference,
             param_assertions: opts.param_assertions,
             // kotlinc's `LanguageFeature.AnnotationsInMetadata` (since language level 2.4): an
             // older source-language level keeps the HAS_ANNOTATIONS flags but writes no records.

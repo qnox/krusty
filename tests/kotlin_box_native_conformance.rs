@@ -842,12 +842,13 @@ fn run_native_against_official_producer(source: &str, stem: &str) {
 // PLATFORM-SPECIFIC: Kotlin/Native's order of class initialization (`class_initialization_order`).
 #[test]
 fn native_class_initialization_follows_kotlin_native() {
-    let source =
-        super::class_initialization_order::program(super::class_initialization_order::NATIVE);
+    let source = super::class_initialization_order::program(
+        super::class_initialization_order::native_trace(),
+    );
     assert_eq!(
         run_native_abi_case(&source, "classInitializationOrder"),
         Outcome::Pass,
-        "each class initializes alone, on entry to its constructor"
+        "Native class initialization follows the selected Kotlin release"
     );
 }
 
@@ -1292,8 +1293,12 @@ fn native_string_comparison_runs_the_whole_portable_program_through_klib() {
 /// Native runs `source`'s main module linked against the KLIB krusty writes for its library
 /// module, after the exact Kotlin compiler runs the whole program.
 fn expect_native_klib_route(source: &str, stem: &str) {
-    super::box_reference_classes::checked_box(source, stem)
+    // The reference compiler runs the program as the JVM lane prepares it, krusty as this lane does.
+    let reference = krusty::conformance::prepare_test_source(source, TestTarget::Jvm);
+    super::box_reference_classes::checked_box(&reference, stem)
         .expect("the exact Kotlin compiler must run the whole library-bodies program");
+    let source = krusty::conformance::prepare_test_source(source, TestTarget::Native);
+    let source = source.as_str();
     let modules = krusty::conformance::split_modules(source).expect("valid module fixture");
     let units = krusty::conformance::module_units(&modules);
     let lane = NativeLane { target: host() };
@@ -1317,6 +1322,54 @@ fn native_links_a_library_s_generic_classes_from_its_klib() {
     expect_native_klib_route(
         include_str!("box_regressions/multimodule/libraryGenericClasses.kt"),
         "nativeLibraryGenericClasses",
+    );
+}
+
+#[test]
+fn native_links_a_library_s_nested_classes_from_its_klib() {
+    expect_native_klib_route(
+        include_str!("box_regressions/multimodule/libraryNestedClasses.kt"),
+        "nativeLibraryNestedClasses",
+    );
+}
+
+#[test]
+fn native_reads_the_standard_library_s_kotlin_version_through_its_klib() {
+    expect_native_klib_route(
+        include_str!("box_regressions/multimodule/kotlinVersionCurrentRead.kt"),
+        "nativeKotlinVersionCurrentRead",
+    );
+}
+
+#[test]
+fn native_links_a_library_s_annotation_classes_from_its_klib() {
+    expect_native_klib_route(
+        include_str!("box_regressions/multimodule/libraryAnnotationClasses.kt"),
+        "nativeLibraryAnnotationClasses",
+    );
+}
+
+#[test]
+fn native_links_a_library_s_sealed_classes_from_its_klib() {
+    expect_native_klib_route(
+        include_str!("box_regressions/multimodule/librarySealedClasses.kt"),
+        "nativeLibrarySealedClasses",
+    );
+}
+
+#[test]
+fn native_links_a_library_s_enum_classes_from_its_klib() {
+    expect_native_klib_route(
+        include_str!("box_regressions/multimodule/libraryEnumClasses.kt"),
+        "nativeLibraryEnumClasses",
+    );
+}
+
+#[test]
+fn native_links_duplicate_library_declarations_from_their_klibs() {
+    expect_native_klib_route(
+        include_str!("box_regressions/multimodule/duplicateLibraryDeclarations.kt"),
+        "nativeDuplicateLibraryDeclarationsKlib",
     );
 }
 
@@ -1369,6 +1422,14 @@ fn native_links_a_library_of_several_files_from_its_klib() {
 }
 
 #[test]
+fn native_links_a_library_s_default_arguments_from_its_klib() {
+    expect_native_klib_route(
+        include_str!("box_regressions/multimodule/libraryDefaultArguments.kt"),
+        "nativeLibraryDefaultArguments",
+    );
+}
+
+#[test]
 fn native_links_a_library_s_loops_from_its_klib() {
     expect_native_klib_route(
         include_str!("box_regressions/multimodule/libraryLoopBodies.kt"),
@@ -1389,6 +1450,14 @@ fn native_links_a_library_s_varargs_and_arrays_from_its_klib() {
     expect_native_klib_route(
         include_str!("box_regressions/multimodule/libraryVarargBodies.kt"),
         "nativeLibraryVarargBodies",
+    );
+}
+
+#[test]
+fn native_links_a_library_s_enum_constant_reads_from_its_klib() {
+    expect_native_klib_route(
+        include_str!("box_regressions/multimodule/libraryEnumEntryReads.kt"),
+        "nativeLibraryEnumEntryReads",
     );
 }
 

@@ -1025,7 +1025,7 @@ impl<'a> Parser<'a> {
     fn parse_file_with_declaration_sink(&mut self, sink: &mut impl FnMut(&mut Parser<'a>)) {
         self.skip_semicolons();
         if self.at(TokenKind::KwPackage) {
-            self.bump();
+            self.file.package_keyword_span = Some(self.bump().span);
             self.file.package = Some(self.parse_qualified_name());
         }
         loop {
@@ -1093,10 +1093,11 @@ impl<'a> Parser<'a> {
                 // A `package` directive may follow file-level annotations (`@file:...`), so also
                 // accept it here (the common case is consumed before the loop).
                 TokenKind::KwPackage => {
-                    self.bump(); // 'package'
+                    let keyword = self.bump().span;
                     let pkg = self.parse_qualified_name();
                     if self.file.package.is_none() && !pkg.is_empty() {
                         self.file.package = Some(pkg);
+                        self.file.package_keyword_span = Some(keyword);
                     }
                 }
                 TokenKind::Ident if self.at_import_directive() => self.parse_import_directive(),
@@ -2829,6 +2830,7 @@ impl<'a> Parser<'a> {
                 } else {
                     Vec::new()
                 };
+                self.record_written_type_span(sup_span, sup_span.lo);
                 let has_primitive_targ = targs.iter().any(|ta| {
                     !ta.nullable()
                         && matches!(
@@ -3337,11 +3339,22 @@ impl<'a> Parser<'a> {
     /// the expression guard never sees it. Past [`EXPR_DEPTH_LIMIT`] the type degrades to an error
     /// type with a diagnostic and an angle-aware balanced skip — degrade, never crash.
     fn parse_type(&mut self) -> TypeRef {
-        self.with_nesting_guard(
+        let start = self.tok().span.lo;
+        let reference = self.with_nesting_guard(
             ParserNesting::Type,
             |_parser, span| simple_type_ref("<error>", span),
             Self::parse_type_inner,
-        )
+        );
+        self.record_written_type_span(reference.span, start);
+        reference
+    }
+
+    fn record_written_type_span(&mut self, anchor: Span, start: u32) {
+        let end = self.t[self.i.saturating_sub(1)].span.hi.max(anchor.hi);
+        let full = Span::new(start, end);
+        if full != anchor {
+            self.file.written_type_spans.insert(anchor, full);
+        }
     }
 
     /// Parse a type, folding a trailing definitely-non-null intersection `T & Any` (the only legal

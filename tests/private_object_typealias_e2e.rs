@@ -1,7 +1,7 @@
 //! A private typealias declared in an object is in scope for uses in that same object.
 //!
-//! kotlinc 2.4.21 accepts the alias at the property type, the function return type, and the
-//! parameter. The comparison is the complete diagnostic list and count, including stdout.
+//! kotlinc accepts the alias at the property type, function return type, and parameter.
+//! The comparison covers the complete diagnostic list and count, including stdout.
 
 use super::common;
 
@@ -21,10 +21,6 @@ fn render(diagnostics: &[common::CompilerError]) -> Vec<String> {
 
 #[test]
 fn private_typealias_in_object_is_visible_to_same_object_uses() {
-    assert_eq!(
-        krusty::kotlin_version::environment_release(),
-        krusty::kotlin_version::KotlinVersion::V2_4_21
-    );
     let result = common::compiler_diagnostics_with_shared_args(
         &[("privateObjectTypealias.kt", SOURCE)],
         &[common::stdlib_jar()],

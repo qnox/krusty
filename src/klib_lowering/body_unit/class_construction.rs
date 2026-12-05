@@ -100,6 +100,13 @@ impl<'u, 's> Linker<'u, 's> {
             .filter(|call| call.materialized)
             .and_then(|call| self.sources.externals.get(&call.constructor))
             .and_then(|external| external.constructor_initializer_target());
+        // A superclass the target lays out itself is constructed by the target from the
+        // dependency constructor the delegation selected, as for a source class extending it.
+        let represented_superclass = plan
+            .superclass
+            .as_ref()
+            .filter(|call| !call.materialized)
+            .and_then(|call| self.sources.callees.reference_target(&call.constructor));
         // A materialized superclass is materialized first, from its own admitted initialization.
         let superclass = match &plan.superclass {
             Some(call) if call.materialized && retained_initializer.is_none() => {
@@ -184,7 +191,7 @@ impl<'u, 's> Linker<'u, 's> {
             ));
             Some(secondaries.len() - 1)
         };
-        if let Some(target) = retained_initializer {
+        if let Some(target) = retained_initializer.or(represented_superclass) {
             let target = crate::ir::IrExternalConstructorTarget::unresolved(target);
             match secondary {
                 Some(ordinal) => {
@@ -330,7 +337,15 @@ impl<'u, 's> Linker<'u, 's> {
         else {
             return Ok(());
         };
-        self.materialize_class(ir, &delegation.target, delegation.target_selected)?;
+        if let Some(selected) = delegation.target_selected {
+            self.materialize_class(ir, &delegation.target, selected)?;
+        } else {
+            self.materialize_declared_instances(
+                ir,
+                &delegation.target,
+                delegation.header.contract,
+            )?;
+        }
         let class = *self.classes.get(&delegation.target).ok_or_else(|| {
             KlibBodyDeclineReason::SignatureMismatch(
                 "an admitted delegation target materialized no class".to_owned(),

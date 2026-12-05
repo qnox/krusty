@@ -78,13 +78,13 @@ impl super::Checker<'_> {
 
 /// A source declaration role, not a parser-arena or checker binding id. Source spans are retained
 /// by inline syntax, just as for receiver declaration roles; slots distinguish declared siblings.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub(crate) struct LexicalValueDeclaration {
     file: u32,
     role: LexicalValueRole,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub(super) enum LexicalValueRole {
     Parameter(Span),
     Statement { declaration: Span, slot: u32 },
@@ -143,6 +143,8 @@ impl Checker<'_> {
                 };
                 assert!(local.lexical_capture_identity.is_some());
                 local.lexical_declaration = Some(declaration);
+                self.receiver_captures
+                    .note_declaration(local.flow_identity, declaration);
                 ScopeBinding::Value(local)
             }),
             Some(0)
@@ -399,6 +401,9 @@ impl Checker<'_> {
             &parameter.name,
             LexicalValueRole::Parameter(parameter.span),
         );
+        if let Some(local) = self.lookup(scope, &parameter.name) {
+            self.record_parameter_abbreviation(local.flow_identity, parameter, ty);
+        }
         if let Some(bound) = self
             .equality_bound_parameter_ty(scope, parameter)
             .or(inherited_equality_bound)

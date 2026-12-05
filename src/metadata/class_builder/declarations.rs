@@ -222,6 +222,7 @@ impl Default for CapturedTypeParameters<'_> {
 }
 
 pub struct ClassTail<'a> {
+    pub reference: crate::kotlin_version::ReferenceProfile,
     /// Checked approximation of a non-denotable intersection at the metadata boundary. The
     /// serializer has no declaration source and must never guess a classifier's variance.
     pub intersection_approximation: Option<&'a dyn Fn(Ty) -> Option<Ty>>,
@@ -327,6 +328,7 @@ static NO_LOCAL_CLASSIFIERS: std::sync::LazyLock<crate::fx_hash::HashSet<TypeNam
 impl Default for ClassTail<'_> {
     fn default() -> Self {
         ClassTail {
+            reference: crate::kotlin_version::ReferenceProfile::default(),
             intersection_approximation: None,
             classifier_applications: crate::metadata::MetadataTypeLookups::default()
                 .classifier_applications,

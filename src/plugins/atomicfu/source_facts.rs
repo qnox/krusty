@@ -540,6 +540,7 @@ pub(super) fn record(
         bound_receivers: HashMap::default(),
         extension_calls: Vec::new(),
     };
+    recorder.value_parameters();
     recorder.declarations();
     recorder.extension_declarations();
     let operations = recorder.operations();
@@ -615,14 +616,13 @@ impl Recorder<'_, '_> {
         });
     }
 
-    fn reject_published(&mut self, id: crate::ir::PropertyId) -> bool {
-        let property = &self.ir.checked_properties[&id];
-        if property.is_script_result() {
-            return false;
-        }
-        let published = wk::published_api();
-        let (owner_public, owner_published) = property.class.map_or((true, false), |class| {
-            let class = &self.ir.classes[class as usize];
+    /// Whether a class permits its members to be published outside the module. The 2.4
+    /// checker examines the immediate owner. The 2.5 checker uses the effective visibility of
+    /// that owner, including every classifier that contains it.
+    fn class_exports_atomics(&self, mut class_id: ClassId) -> bool {
+        let effective = self.ir.atomicfu_checks_effective_property_visibility();
+        loop {
+            let class = &self.ir.classes[class_id as usize];
             let local = matches!(
                 class.declaration_context,
                 Some(
@@ -631,22 +631,45 @@ impl Recorder<'_, '_> {
                 )
             ) || class.is_anonymous_object
                 || class.is_enum_entry;
-            (
-                !local
-                    && self
-                        .ir
-                        .class_visibilities
-                        .get(&class.fq_name_id())
-                        .copied()
-                        .unwrap_or(Visibility::Public)
-                        .is_public_api(),
-                class.applied_annotations.declares(published),
-            )
-        });
-        let public = property.visibility.is_public_api();
-        if !(public && owner_public
-            || (public || property.annotations.contains(&published))
-                && (owner_public || owner_published))
+            let public = !local
+                && self
+                    .ir
+                    .class_visibilities
+                    .get(&class.fq_name_id())
+                    .copied()
+                    .unwrap_or(Visibility::Public)
+                    .is_public_api();
+            if !public && !class.applied_annotations.declares(wk::published_api()) {
+                return false;
+            }
+            if !effective {
+                return true;
+            }
+            let Some(crate::types::ClassifierDeclarationName::Nested { owner, .. }) =
+                &class.declaration_name
+            else {
+                return true;
+            };
+            let Some(parent) = self
+                .ir
+                .classes
+                .iter()
+                .position(|candidate| candidate.fq_name_id() == *owner)
+            else {
+                return false;
+            };
+            class_id = u32::try_from(parent).expect("a class index fits its IR identity");
+        }
+    }
+
+    fn reject_published(&mut self, id: crate::ir::PropertyId) -> bool {
+        let property = &self.ir.checked_properties[&id];
+        if property.is_script_result()
+            || !(property.visibility.is_public_api()
+                || property.annotations.contains(&wk::published_api()))
+            || property
+                .class
+                .is_some_and(|class| !self.class_exports_atomics(class))
         {
             return false;
         }
@@ -680,6 +703,24 @@ refusal: false,
             });
         }
         true
+    }
+
+    fn value_parameters(&mut self) {
+        if !self.ir.atomicfu_checks_value_parameters() {
+            return;
+        }
+        for &(span, ty) in self.source.checked.value_parameters() {
+            if matches!(ty.non_null().kind(), crate::types::TyKind::Obj(class, _) if is_atomic_class(class))
+            {
+                self.rejections.push(PluginRejection {
+                    refusal: false,
+                    span,
+                    message:
+                        "Function parameters with kotlinx.atomicfu.Atomic* types are unsupported."
+                            .into(),
+                });
+            }
+        }
     }
 
     /// Classify every atomic property the file declares.
@@ -875,6 +916,7 @@ refusal: false,
             RuntimeDeclaration::Package(owner)
             | RuntimeDeclaration::PackageExtension(owner)
             | RuntimeDeclaration::Member(owner)
+            | RuntimeDeclaration::MemberGetter(owner)
             | RuntimeDeclaration::Static(owner) => owner,
         };
         if let Some(bound) = self.bound.get(&(owner, function.name)) {

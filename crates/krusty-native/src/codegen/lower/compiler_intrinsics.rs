@@ -393,6 +393,12 @@ impl<'a> BodyLowering<'a, '_, '_> {
                     }
                     _ => return Some(Err("a range membership with malformed operands".into())),
                 };
+                // Only the runtime's own range objects are answered here. A floating-point,
+                // comparable or program range is a class whose `contains` extension body runs as
+                // the library declares it.
+                if !self.is_runtime_range(operands.0) {
+                    return None;
+                }
                 return Some(self.facade_range_contains(operands.0, operands.1));
             }
             Some(
@@ -507,6 +513,30 @@ impl<'a> BodyLowering<'a, '_, '_> {
                     }
                     self.runtime_call(symbol, &params, ret, &arguments)
                 })());
+            }
+            Some(krusty::backend::BackendCompilerIntrinsic::UncheckedArrayGet { array }) => {
+                let (None, [source, index]) = (receiver, args) else {
+                    return Some(Err("an unchecked array read with malformed operands".into()));
+                };
+                if self.checked_type(*source).map(Ty::non_null) != Some(array) {
+                    return Some(Err(
+                        "an unchecked array read of an array of another type".into()
+                    ));
+                }
+                return Some(self.array_get(*source, *index, ret, IndexCheck::Unchecked));
+            }
+            Some(krusty::backend::BackendCompilerIntrinsic::UncheckedArraySet { array }) => {
+                let (None, [target, index, value]) = (receiver, args) else {
+                    return Some(Err(
+                        "an unchecked array store with malformed operands".into()
+                    ));
+                };
+                if self.checked_type(*target).map(Ty::non_null) != Some(array) {
+                    return Some(Err(
+                        "an unchecked array store into an array of another type".into(),
+                    ));
+                }
+                return Some(self.array_set(*target, *index, *value, IndexCheck::Unchecked));
             }
             Some(krusty::backend::BackendCompilerIntrinsic::ArrayCopy { array }) => {
                 let (None, [source, from, destination, to, count]) = (receiver, args) else {
@@ -646,7 +676,9 @@ impl<'a> BodyLowering<'a, '_, '_> {
                 Some(IrIntrinsic::StringLength)
             }
             Some(krusty::backend::BackendCompilerIntrinsic::NullableAnyToString) => {
-                Some(IrIntrinsic::NullableAnyToString)
+                Some(IrIntrinsic::NullableAnyToString {
+                    inline_dependency: None,
+                })
             }
             _ => None,
         };

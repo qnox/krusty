@@ -129,7 +129,7 @@ pub(super) fn method_exports_private_calls(
 /// A JVM class whose code this file emits, with the IR roots of that code.
 pub(super) struct EmissionContext {
     pub(super) owner: StaticOwner,
-    /// The class's index in the file's classes; `None` for the facade.
+    /// The source class represented by this context, if it has an IR declaration.
     pub(super) class: Option<usize>,
     pub(super) roots: Vec<krusty::ir::ExprId>,
     /// The roots among `roots` that run in the class's primary constructor: its initializer
@@ -238,8 +238,12 @@ pub(super) fn emission_contexts(
         roots.extend(
             ir.statics
                 .iter()
-                .filter(|property| property.owner == Some(class.fq_name))
-                .filter_map(|property| property.init),
+                .enumerate()
+                .filter(|&(index, property)| {
+                    property.owner == Some(class.fq_name)
+                        && !super::companion_blocks::in_interface_storage_class(ir, index as u32)
+                })
+                .filter_map(|(_, property)| property.init),
         );
         contexts.push(EmissionContext {
             owner: StaticOwner::Class(class.fq_name),
@@ -247,8 +251,34 @@ pub(super) fn emission_contexts(
             roots,
             initializer_roots,
         });
+        if class.is_interface {
+            contexts.extend(
+                super::companion_blocks::interface_storage_initializer_contexts(ir, class).map(
+                    |(owner, roots)| EmissionContext {
+                        owner,
+                        class: None,
+                        roots,
+                        initializer_roots: Vec::new(),
+                    },
+                ),
+            );
+        }
     }
     contexts
+}
+
+/// Whether a private static field needs its interface or class's bridge from this emitted class.
+pub(super) fn routes_through_field_accessor(
+    ir: &IrFile,
+    storage: crate::private_static_access::BridgedStorage,
+    context: Option<StaticOwner>,
+    export_private: bool,
+) -> bool {
+    export_private
+        || context.is_none_or(|context| {
+            context != storage.owner
+                && !super::companion_blocks::in_storage_holder(ir, storage.index, context)
+        })
 }
 
 /// Whether code reaches a private static `function` through its owner's accessor: another class
@@ -1075,10 +1105,17 @@ impl Walk<'_> {
                 }
                 // A private field read inside an inline template is copied into other classes,
                 // so the template calls the accessor even when this class owns the field.
-                StaticAccessor::Getter(_)
-                | StaticAccessor::Setter(_)
-                | StaticAccessor::FieldGetter { .. }
-                | StaticAccessor::FieldSetter { .. } => context != owner || export_private,
+                StaticAccessor::Getter(index) | StaticAccessor::Setter(index) => {
+                    routes_through_field_accessor(
+                        ir,
+                        crate::private_static_access::BridgedStorage { index, owner },
+                        Some(context),
+                        export_private,
+                    )
+                }
+                StaticAccessor::FieldGetter { .. } | StaticAccessor::FieldSetter { .. } => {
+                    context != owner || export_private
+                }
                 // The outer class reads and writes its own field; every other class, the companion
                 // included, uses the bridge.
                 StaticAccessor::HoistedGetter(_) | StaticAccessor::HoistedSetter(_) => {
@@ -1973,9 +2010,15 @@ impl Accessor<'_> {
         );
     }
 
+    /// The field the bridge reads or writes: on its owner, or for an interface's stored block
+    /// property, on the interface's storage class.
     fn field(&self, index: u32, ty: Ty, cw: &mut ClassWriter) -> u16 {
         cw.fieldref(
-            &self.owner.internal_name(self.facade),
+            &super::companion_blocks::storage_class(
+                self.ir,
+                index,
+                &self.owner.internal_name(self.facade),
+            ),
             self.ir.static_field_jvm_name(index),
             &type_descriptor(ty),
         )
