@@ -22,6 +22,7 @@ pub(crate) fn any_slot(role: Option<crate::types::SemanticCallRole>) -> Option<u
             | crate::types::SemanticCallRole::KotlinCallableReferenceName
             | crate::types::SemanticCallRole::KotlinStringLength
             | crate::types::SemanticCallRole::KotlinStringCompareTo
+            | crate::types::SemanticCallRole::KotlinUnsignedCompareTo
             | crate::types::SemanticCallRole::KotlinEnumName
             | crate::types::SemanticCallRole::KotlinEnumValues
             | crate::types::SemanticCallRole::KotlinEnumValueOf
