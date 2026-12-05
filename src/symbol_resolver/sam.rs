@@ -122,8 +122,8 @@ impl SamSignature {
     /// The synthetic Java SAM constructor's explicit type arguments substitute its own
     /// variables through their flexible result occurrence. A contextual application checks the
     /// inferred result constraint from the functional interface's enhanced signature instead.
-    pub(crate) fn for_explicit_constructor(mut self) -> Self {
-        if self.java_result_variable_enhanced {
+    pub(crate) fn for_constructor_application(mut self, explicitly_typed: bool) -> Self {
+        if explicitly_typed && self.java_result_variable_enhanced {
             self.ret = Ty::platform_nullable(self.ret);
         }
         self

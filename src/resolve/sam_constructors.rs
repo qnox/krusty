@@ -32,27 +32,6 @@ pub(super) fn select_sam_constructor(
     }
 }
 
-/// Select a constructor whose result is being inferred without an enclosing expected type.
-pub(super) fn select_written_sam_constructor_result(
-    source: &dyn SymbolSource,
-    internal: crate::types::TypeName,
-    actual: Ty,
-    type_arguments: &[Ty],
-) -> Option<Ty> {
-    let classifier = source.classifier(internal)?;
-    if !type_arguments.is_empty() && type_arguments.len() != classifier.type_params.len() {
-        return None;
-    }
-    let target = Ty::obj_args_name(internal, type_arguments);
-    let signature = crate::symbol_resolver::semantic_sam_signature(source, target)?;
-    let (signature, fixed) = if type_arguments.is_empty() {
-        (signature, None)
-    } else {
-        (signature.for_explicit_constructor(), Some(target))
-    };
-    select_sam_constructor(source, signature, fixed, actual).map(|selection| selection.result)
-}
-
 /// Validate a SAM operand against an application already fixed by explicit type arguments or an
 /// enclosing expected type. The caller-owned arguments are not inference variables of the SAM
 /// constructor: reopening the classifier formals here would replace dependent lexical parameters

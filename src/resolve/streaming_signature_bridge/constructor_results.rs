@@ -18,12 +18,15 @@ pub(super) fn selected_sam_constructor_result(
         &module as &dyn crate::symbol_source::SymbolSource,
         &*semantics.table.libraries as &dyn crate::symbol_source::SymbolSource,
     ]);
-    super::super::sam_constructors::select_written_sam_constructor_result(
-        &source,
-        internal,
-        actual,
-        type_arguments,
-    )
+    let classifier = crate::symbol_source::SymbolSource::classifier(&source, internal)?;
+    if !type_arguments.is_empty() && type_arguments.len() != classifier.type_params.len() {
+        return None;
+    }
+    let target = Ty::obj_args_name(internal, type_arguments);
+    let signature = crate::symbol_resolver::semantic_sam_signature(&source, target)?;
+    let fixed = (!type_arguments.is_empty()).then_some(target);
+    let signature = signature.for_constructor_application(fixed.is_some());
+    super::super::select_sam_constructor(&source, signature, fixed, actual).map(|s| s.result)
 }
 
 impl ProductionSignatureSemantics<'_> {

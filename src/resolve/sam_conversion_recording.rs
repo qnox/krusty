@@ -66,11 +66,7 @@ impl Checker<'_> {
         let contextual_java_result = explicit_target.is_none()
             && contextual_target.is_some()
             && signature.java_result_variable_enhanced;
-        let signature = if explicit_target.is_some() {
-            signature.for_explicit_constructor()
-        } else {
-            signature
-        };
+        let signature = signature.for_constructor_application(explicit_target.is_some());
         let expected_callable = Ty::fun_with_shape(
             signature.params.clone(),
             signature.ret,
