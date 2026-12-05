@@ -3091,7 +3091,14 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
         } else {
             Ty::out_projection(receiver.non_null())
         };
-        let result = super::super::parameterized_class_literal_type(base, represented);
+        let dnn_reified_parameter = classifier
+            .and_then(|(scope, _)| self.headers.scopes.file(scope.source))
+            .is_some_and(|file| file.dnn_type_for_unbounded_reified_type_parameters);
+        let result = super::super::parameterized_class_literal_type(
+            base,
+            represented,
+            dnn_reified_parameter,
+        );
         crate::fir::ResolvedTy::new(result).map_err(|_| Self::failure())
     }
 
