@@ -1724,6 +1724,59 @@ fn an_inline_declaration_among_non_inline_ones_is_not_redirected() {
     assert_eq!(bodies.linked(callable("inlined")), callable("inlined"));
 }
 
+/// Kotlin/Wasm 2.5 preserves a bound inline call and still lets an inline declaration win an
+/// ordinary call. Reversing the inputs changes only which declaration the ordinary call reaches.
+#[test]
+fn wasm_linking_after_inline_expansion_preserves_the_bound_inline_call() {
+    use crate::klib_libraries::{KlibBodyLibrary, KlibCalleeOrigin, KlibSignatureLink};
+
+    let (fact, _) = coerce_fixture(|parts, arena| parts.stdlib_body(arena));
+    let declaration = fact.dependency_callable.unwrap().declaration;
+    for (first, second) in [("inlined", "plain"), ("plain", "inlined")] {
+        let provider = |module: &str| {
+            let flags = if module == "inlined" {
+                crate::metadata::function_flags::IS_INLINE
+            } else {
+                0
+            };
+            KlibBodyLibrary::new(
+                module.to_owned(),
+                [],
+                function_named_with_flags(&declaration, module, flags),
+            )
+        };
+        let consumer = |name: &str, dependency: &str| {
+            KlibBodyLibrary::new(
+                name.to_owned(),
+                [dependency.to_owned()],
+                KlibIrModuleTrees::default(),
+            )
+        };
+        let bodies = KlibDeclarationBodies::from_body_libraries(vec![
+            consumer("viaPlain", "plain"),
+            consumer("viaInline", "inlined"),
+            provider(first),
+            provider(second),
+        ])
+        .expect("each producer has its own identity")
+        .linked_by(KlibSignatureLink::FirstLibraryAfterInlineExpansion);
+        for (consumer, bound, expected) in [
+            ("viaInline", "inlined", "inlined"),
+            ("viaPlain", "plain", first),
+        ] {
+            let call = KlibDependencyCallable {
+                module: bound.to_owned(),
+                declaration: declaration.clone(),
+            };
+            assert_eq!(bodies.linked(call).module, expected);
+            assert!(matches!(
+                bodies.callee_origin(consumer, &declaration),
+                KlibCalleeOrigin::Exact(origin) if origin.module == expected
+            ));
+        }
+    }
+}
+
 /// Linked as kotlinc-native links a program, both modules' identities reach the one declaration of
 /// the last library declaring the signature, and so does every serialized call of it.
 #[test]
