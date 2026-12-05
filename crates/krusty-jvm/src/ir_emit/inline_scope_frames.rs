@@ -19,6 +19,7 @@ impl Emitter<'_> {
         frame: u64,
         parent: Option<u64>,
         defaulted: Option<(bool, krusty::ir::ExprId)>,
+        default_body_scope: Option<i32>,
         code: &mut CodeBuilder,
     ) {
         if self.inline_scopes.is_none() {
@@ -70,7 +71,7 @@ impl Emitter<'_> {
                 parent,
                 unit,
                 call_site_line,
-                scope: 0,
+                scope: default_body_scope.unwrap_or(0),
                 count: 0,
             },
             self.ir.reference,
@@ -158,9 +159,12 @@ impl Emitter<'_> {
                         .collect(),
                 );
                 for id in callee {
-                    scopes.inlined += 1;
-                    if let Some(scope) = code.inline_scope_frame_mut(id) {
-                        scope.scope = scopes.inlined;
+                    if let Some(frame) = code
+                        .inline_scope_frame_mut(id)
+                        .filter(|frame| frame.scope == 0)
+                    {
+                        scopes.inlined += 1;
+                        frame.scope = scopes.inlined;
                     }
                 }
                 for id in lambdas {

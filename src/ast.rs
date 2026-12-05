@@ -547,6 +547,8 @@ pub struct AnnotatedTypeParameter {
 #[derive(Clone, Debug)]
 pub struct Param {
     pub name: String,
+    /// The token naming this parameter, when written.
+    pub name_span: Option<Span>,
     pub ty: TypeRef,
     /// The whole parameter as written: its annotations and modifiers, name, type and default. This
     /// is the range kotlinc gives the parameter's IR.

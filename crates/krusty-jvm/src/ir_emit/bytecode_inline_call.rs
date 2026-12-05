@@ -1103,8 +1103,20 @@ impl Emitter<'_> {
         let bodies = self.bodies;
         // The body is numbered from the method's scopes so far, its own scope at the call's line
         // (`currentCallSiteLineNumber = lastLineNumber`).
+        let in_default_body = self
+            .copied_frames
+            .open
+            .iter()
+            .any(|frame| frame.default_body_scope.is_some());
+        let marker_line = if in_default_body {
+            // The default body has its own numbered scopes before the stub is inlined. The
+            // nested marker carries the stub's call line after copying into the caller.
+            caller_line.or(outermost_call_line)
+        } else {
+            outermost_call_line.or(caller_line)
+        };
         let mut scopes = self.inline_scopes.take().map(|mut scopes| {
-            scopes.call_site_line = outermost_call_line.or(caller_line).map_or(-1, i32::from);
+            scopes.call_site_line = marker_line.map_or(-1, i32::from);
             scopes
         });
         let mut lines = CallLines {

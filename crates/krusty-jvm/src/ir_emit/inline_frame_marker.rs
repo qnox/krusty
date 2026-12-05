@@ -19,9 +19,10 @@ impl Emitter<'_> {
             .open
             .pop_if(|frame| frame.block_depth == self.block_depth);
         let default = pending.as_ref().and_then(|frame| frame.default);
-        // Under `-Xuse-inline-scopes-numbers` a callee whose defaults ran an inline call of their
-        // own opens its scope with no call-site line.
+        let default_body_scope = pending.as_ref().and_then(|frame| frame.default_body_scope);
+        // Earlier numbered tables omit the outer call line when a default used a scope first.
         let defaults_numbered_scopes = default.is_some()
+            && default_body_scope.is_none()
             && pending
                 .as_ref()
                 .and_then(|frame| frame.scopes_numbered)
@@ -78,6 +79,7 @@ impl Emitter<'_> {
             frame,
             parent,
             default.map(|default| (defaults_numbered_scopes, default)),
+            default_body_scope,
             code,
         );
         // Operands are evaluated and opened before the frame marker, but semantically belong to
