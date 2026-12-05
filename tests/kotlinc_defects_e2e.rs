@@ -688,6 +688,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         | Quirk::BoundFunctionReferenceNumbersReceiver
         | Quirk::TailrecUnitObjectReturnFollowsCall
         | Quirk::ValueMismatchUsesOuterExpressionSpan
+        | Quirk::BoxedValueClassEqualsSuggestsTypedOverload
         | Quirk::SuspendLambdaChecksResultInEveryState
         | Quirk::ConstructorReferenceReportsVarargConversion
         | Quirk::TailrecElvisLeftOperandIsTail
