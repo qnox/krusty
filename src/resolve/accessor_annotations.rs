@@ -42,6 +42,30 @@ impl Checker<'_> {
         self.active_lexical_policies.truncate(policy_depth);
     }
 
+    /// A setter's value is required regardless of where its annotation was written.
+    pub(super) fn check_required_setter_parameter_annotation(
+        &mut self,
+        annotation: &AnnotationRef,
+    ) {
+        let span = annotation.span;
+        let versioned = self
+            .applied_annotations
+            .get(&(span.lo, span.hi))
+            .is_some_and(|applied| {
+                applied
+                    .internal
+                    .matches(super::parameter_defaults::INTRODUCED_AT)
+            });
+        let diagnostic = crate::diag::names::INVALID_VERSIONING_ON_NON_OPTIONAL;
+        if versioned && !self.suppresses_diagnostic(diagnostic.as_str()) {
+            self.diags.error_named(
+                Span::new(annotation.at, annotation.application_end),
+                diagnostic,
+                "'@IntroducedAt' annotation can only be added to parameters with default values.",
+            );
+        }
+    }
+
     fn check_accessor_annotation_site(
         &mut self,
         scope: &CheckerScope<'_>,
@@ -59,6 +83,9 @@ impl Checker<'_> {
             };
             if entry.annotation.property_site.is_some() {
                 continue;
+            }
+            if target == KotlinTarget::ValueParameter {
+                self.check_required_setter_parameter_annotation(&entry.annotation);
             }
             let Some(targets) = self.diagnostic_annotation_targets(classifier) else {
                 continue;
