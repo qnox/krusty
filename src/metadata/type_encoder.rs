@@ -512,25 +512,14 @@ impl<'a> StringTable<'a> {
         self.class_literal(encoded.literal, false)
     }
 
-    /// The class id of a type alias. A nested alias keeps a `/` semantic identity, while metadata
-    /// names it as a nested declaration (`LOwner$Alias;`) once its declaration name is known.
+    /// Serialize the name of the type-alias declaration selected during resolution.
     fn alias_class_id(&mut self, classifier: TypeName) -> Result<u32, TypeEncodeError> {
-        use crate::metadata::class_id::{ClassIdError, ResolvedClassId};
-
-        let Some(names) = self.declaration_names else {
-            return Ok(self.class_id(classifier));
-        };
+        let missing = || TypeEncodeError::MissingClassifier(classifier);
+        let names = self.declaration_names.ok_or_else(missing)?;
         let alias = crate::libraries::ClassifierDeclarationKey::TypeAlias(classifier);
-        match ResolvedClassId::resolve(alias, &|key| names(key)) {
-            Ok(resolved) => self
-                .declaration_class_id(&resolved)
-                .map_err(|_| TypeEncodeError::MissingClassifier(classifier)),
-            // A standalone classpath alias may arrive without a declaration-name sidecar.
-            Err(ClassIdError::MissingDeclaration(missing)) if missing == alias => {
-                Ok(self.class_id(classifier))
-            }
-            Err(_) => Err(TypeEncodeError::MissingClassifier(classifier)),
-        }
+        let resolved = crate::metadata::class_id::ResolvedClassId::resolve(alias, names)
+            .map_err(|_| missing())?;
+        self.declaration_class_id(&resolved).map_err(|_| missing())
     }
 
     fn anonymous_class_id(&mut self, classifier: TypeName) -> u32 {

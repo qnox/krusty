@@ -651,6 +651,34 @@ impl ProductionSignatureSemantics<'_> {
         (selected.map(|selected| selected.classifier), failed_segment)
     }
 
+    fn classifier_path_scope(
+        &self,
+        scope: crate::fir::SignatureScope,
+    ) -> Option<(Vec<crate::types::TypeName>, bool)> {
+        let mut lexical_owners = Vec::new();
+        let mut owner = self
+            .headers
+            .declarations
+            .anchor(scope.owner)
+            .and_then(|anchor| anchor.owner);
+        while let Some(declaration) = owner {
+            let anchor = self.headers.declarations.anchor(declaration)?;
+            if anchor.kind == crate::fir::DeclarationKind::Classifier {
+                if let Some(classifier) = self.classifier_types.get(&declaration).copied() {
+                    lexical_owners.push(classifier);
+                }
+            }
+            owner = anchor.owner;
+        }
+        let header_scope = self.classifier_header_scope_owner(scope.owner).is_some()
+            || self
+                .headers
+                .declarations
+                .anchor(scope.owner)
+                .is_some_and(|anchor| anchor.kind == crate::fir::DeclarationKind::Classifier);
+        Some((lexical_owners, header_scope))
+    }
+
     /// [`Self::qualified_classifier_binding`] with the alias declaration that named the selection.
     /// Only the file/import rung can select through an alias; a lexical classifier names none.
     fn qualified_scoped_classifier_binding(
@@ -665,29 +693,9 @@ impl ProductionSignatureSemantics<'_> {
         let Some(&first) = segments.first() else {
             return (None, Some(spelling.to_string()));
         };
-        let mut lexical_owners = Vec::new();
-        let mut owner = self
-            .headers
-            .declarations
-            .anchor(scope.owner)
-            .and_then(|anchor| anchor.owner);
-        while let Some(declaration) = owner {
-            let Some(anchor) = self.headers.declarations.anchor(declaration) else {
-                return (None, Some(first.to_string()));
-            };
-            if anchor.kind == crate::fir::DeclarationKind::Classifier {
-                if let Some(classifier) = self.classifier_types.get(&declaration).copied() {
-                    lexical_owners.push(classifier);
-                }
-            }
-            owner = anchor.owner;
-        }
-        let header_scope = self.classifier_header_scope_owner(scope.owner).is_some()
-            || self
-                .headers
-                .declarations
-                .anchor(scope.owner)
-                .is_some_and(|anchor| anchor.kind == crate::fir::DeclarationKind::Classifier);
+        let Some((lexical_owners, header_scope)) = self.classifier_path_scope(scope) else {
+            return (None, Some(first.to_string()));
+        };
         // The stable declaration chain is the lexical classifier rung for a body. An enum-entry
         // body has no nominal classifier type, so its nested declarations are found here and
         // precede file/import candidates. A class or constructor header has not entered that body:
@@ -799,34 +807,14 @@ impl ProductionSignatureSemantics<'_> {
                 )),
             );
         };
-        let mut lexical_owners = Vec::new();
-        let mut owner = self
-            .headers
-            .declarations
-            .anchor(scope.owner)
-            .and_then(|anchor| anchor.owner);
-        while let Some(declaration) = owner {
-            let Some(anchor) = self.headers.declarations.anchor(declaration) else {
-                return (
-                    None,
-                    Some(crate::symbol_resolver::ClassifierMiss::Unresolved(
-                        first.to_string(),
-                    )),
-                );
-            };
-            if anchor.kind == crate::fir::DeclarationKind::Classifier {
-                if let Some(classifier) = self.classifier_types.get(&declaration).copied() {
-                    lexical_owners.push(classifier);
-                }
-            }
-            owner = anchor.owner;
-        }
-        let header_scope = self.classifier_header_scope_owner(scope.owner).is_some()
-            || self
-                .headers
-                .declarations
-                .anchor(scope.owner)
-                .is_some_and(|anchor| anchor.kind == crate::fir::DeclarationKind::Classifier);
+        let Some((lexical_owners, header_scope)) = self.classifier_path_scope(scope) else {
+            return (
+                None,
+                Some(crate::symbol_resolver::ClassifierMiss::Unresolved(
+                    first.to_string(),
+                )),
+            );
+        };
         let declaration_nested = (!header_scope)
             .then(|| self.lexically_nested_classifier_at(scope, first, include_scope_owner_body))
             .flatten();
