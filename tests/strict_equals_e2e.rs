@@ -324,3 +324,32 @@ class Allowed: Target {
     args.push("-Xrender-internal-diagnostic-names".into());
     common::assert_error_blocks_match_kotlinc(&[("ExplicitEqualityBound.kt", source)], &args);
 }
+
+#[test]
+fn explicit_equality_bounds_must_narrow_the_overridden_contract() {
+    if !kotlinc_admits_equality_bound() {
+        return;
+    }
+    let source = r#"// LANGUAGE: +StrictEquals
+interface Related {
+    override fun equals(@EqualityBound(Related::class) other: Any?): Boolean
+}
+
+interface Unrelated
+
+class Incompatible : Related, Unrelated {
+    override fun equals(@EqualityBound(Unrelated::class) other: Any?): Boolean = true
+}
+
+class Inherited : Related {
+    override fun equals(other: Any?): Boolean = true
+}
+
+class Narrow : Related {
+    override fun equals(@EqualityBound(Narrow::class) other: Any?): Boolean = true
+}
+"#;
+    let mut args = common::language_directives::kotlinc_args(source);
+    args.push("-Xrender-internal-diagnostic-names".into());
+    common::assert_error_blocks_match_kotlinc(&[("InheritedEqualityBound.kt", source)], &args);
+}
