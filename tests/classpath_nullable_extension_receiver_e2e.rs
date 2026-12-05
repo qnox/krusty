@@ -43,10 +43,5 @@ fn kotlinc_compiled_explicit_any_bound_rejects_nullable_receiver() {
         "import fixture.nonNullGeneric\nfun invalid(value: String?): Int = value.nonNullGeneric()\n",
     )
     .expect("provisioned kotlinc unavailable — run `just kotlinc \"$(just max-version)\"`");
-    assert!(
-        diagnostics
-            .iter()
-            .any(|d| d.contains(&expected_unsafe_call("String?"))),
-        "unexpected diagnostics: {diagnostics:?}"
-    );
+    assert_eq!(diagnostics, [expected_unsafe_call("String?")]);
 }
