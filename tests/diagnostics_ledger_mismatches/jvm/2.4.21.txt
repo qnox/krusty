@@ -5610,9 +5610,7 @@ compiler/testData/diagnostics/tests/versionOverload/nonAscendingVersion.kt
 compiler/testData/diagnostics/tests/versionOverload/nonOptionalParameter.kt
 compiler/testData/diagnostics/tests/versionOverload/openMember.kt
 compiler/testData/diagnostics/tests/versionOverload/optInRequred.kt
-compiler/testData/diagnostics/tests/versionOverload/optionalBeforeNonOptional.kt
 compiler/testData/diagnostics/tests/versionOverload/overrideMember.kt
-compiler/testData/diagnostics/tests/versionOverload/propertySetterParameter.kt
 compiler/testData/diagnostics/tests/versionOverload/tooComplexDefault.kt
 compiler/testData/diagnostics/tests/versionOverload/vararg.kt
 compiler/testData/diagnostics/tests/visibility/abstractInvisibleMemberFromJava.kt
@@ -6439,7 +6437,6 @@ compiler/testData/diagnostics/testsWithStdLib/versionOverloads/multiplatformAnno
 compiler/testData/diagnostics/testsWithStdLib/versionOverloads/multiplatformDefaults.kt
 compiler/testData/diagnostics/testsWithStdLib/versionOverloads/noDefaultExpression.kt
 compiler/testData/diagnostics/testsWithStdLib/versionOverloads/nonAscending.kt
-compiler/testData/diagnostics/testsWithStdLib/versionOverloads/nonOptionalAfterOptional.kt
 compiler/testData/diagnostics/testsWithStdLib/versionOverloads/overridableFunction.kt
 compiler/testData/diagnostics/testsWithStdLib/versionOverloads/withJvmOverloads.kt
 compiler/testData/diagnostics/testsWithStdLib/when/kt10192.kt
