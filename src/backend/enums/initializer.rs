@@ -386,7 +386,7 @@ fn initializer(
     });
     ir.set_logical_type(when, Ty::Unit);
     let mut steps = Vec::new();
-    if crate::backend::class_statics::remembers_class_initialization_failure(ir) {
+    if crate::backend::class_statics::remembers_initialization_failure(ir) {
         use crate::ir::IrClassActivationStep::CheckFailure;
         steps.push(
             ir.add_expr(IrExpr::RunClassActivation(Box::new([CheckFailure(
