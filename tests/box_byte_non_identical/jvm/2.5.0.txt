@@ -1085,7 +1085,6 @@ inline/safeCall.kt
 inline/severalClosures.kt
 inlineArgsInPlace/arrayDequeRemoveAll.kt
 inlineArgsInPlace/kotlinReflect.kt
-inlineArgsInPlace/kt49370.kt
 inlineArgsInPlace/noinlineParameter.kt
 inlineArgsInPlace/suspensionPointInsideArgument.kt
 inlineClass/defaultEquals.kt
@@ -1221,7 +1220,6 @@ inlineClasses/kt25246.kt
 inlineClasses/kt25750.kt
 inlineClasses/kt25750Generic.kt
 inlineClasses/kt25771.kt
-inlineClasses/kt27096.kt
 inlineClasses/kt27096Generic.kt
 inlineClasses/kt27096_enum.kt
 inlineClasses/kt27096_enumGeneric.kt
@@ -2167,10 +2165,8 @@ unitConversion/unitConversionWithKotlinSam.kt
 unitConversion/unitConversionWithSamSubtype.kt
 unsignedTypes/boxedUnsignedEqualsZero.kt
 unsignedTypes/checkBasicUnsignedLiterals.kt
-unsignedTypes/defaultArguments.kt
 unsignedTypes/forEachIndexedInListOfUInts.kt
 unsignedTypes/forInUnsignedDownTo.kt
-unsignedTypes/forInUnsignedProgression.kt
 unsignedTypes/forInUnsignedRange.kt
 unsignedTypes/forInUnsignedRangeLiteral.kt
 unsignedTypes/forInUnsignedRangeWithCoercion.kt
