@@ -14,6 +14,12 @@ fun sealedValue(input: Input): String = when (input) {
     is Original -> "original"
 }
 
+// The nullable subject is checked before the failure call, whose subject parameter is non-null.
+fun nullableSealedValue(input: Input?): String = when (input) {
+    null -> "absent"
+    is Original -> "original"
+}
+
 fun boundStatement(input: Input, out: Array<String>) {
     when (val subject = input) {
         is Original -> out[0] = subject.toString()
@@ -43,11 +49,14 @@ fun failure(run: () -> Unit): String? {
 @Suppress("SEALED_SUPERTYPE_IN_LOCAL_CLASS")
 fun box(): String {
     if (sealedValue(Original()) != "original") return "known subject did not match"
+    if (nullableSealedValue(null) != "absent") return "missing nullable subject did not match"
+    if (nullableSealedValue(Original()) != "original") return "known nullable subject did not match"
     if (booleanValue(null) != 3) return "boolean null"
     val later = object : Input {
         override fun toString(): String = "later subject"
     }
     failure { sealedValue(later) }?.let { return it }
+    failure { nullableSealedValue(later) }?.let { return it }
     failure { boundStatement(later, arrayOf("")) }?.let { return it }
     return "OK"
 }
