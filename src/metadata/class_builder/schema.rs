@@ -1050,6 +1050,12 @@ pub(crate) fn class_message(
     let mut built = 0..;
     let mut prop_msgs: Vec<Option<(usize, Pb)>> = (0..props.len()).map(|_| None).collect();
     let mut func_msgs: Vec<Option<(usize, Pb)>> = (0..methods.len()).map(|_| None).collect();
+    let build_alias = |st: &mut StringTable<'_>,
+                       alias: &crate::metadata::builder::TypeAliasMeta,
+                       requirements: &mut VersionRequirementTable| {
+        let (_, first_own) = class_type_parameters.member(alias.formals.len());
+        crate::metadata::builder::type_alias_pb(st, alias, first_own as usize, requirements)
+    };
     let mut alias_msgs: Vec<Option<(usize, Pb)>> =
         (0..tail.type_aliases.len()).map(|_| None).collect();
     let mut enum_msgs: Vec<Option<Pb>> = (0..enum_entries.len()).map(|_| None).collect();
@@ -1076,11 +1082,7 @@ pub(crate) fn class_message(
             {
                 alias_msgs[index] = Some((
                     built.next().expect("unbounded"),
-                    crate::metadata::builder::type_alias_pb(
-                        st,
-                        &tail.type_aliases[index],
-                        &mut requirements,
-                    ),
+                    build_alias(st, &tail.type_aliases[index], &mut requirements),
                 ));
             }
             ClassMemberOrder::EnumEntry(index)
@@ -1118,7 +1120,7 @@ pub(crate) fn class_message(
         if alias_msgs[index].is_none() {
             alias_msgs[index] = Some((
                 built.next().expect("unbounded"),
-                crate::metadata::builder::type_alias_pb(st, alias, &mut requirements),
+                build_alias(st, alias, &mut requirements),
             ));
         }
     }
