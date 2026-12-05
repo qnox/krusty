@@ -527,33 +527,70 @@ val a11: BB<Int>? = null
 fun f(x: BL<String>): BA<String>? = null
 ";
 
-/// A typealias is checked where it is declared (only its arguments that are neither type
-/// parameters nor carry arguments) and where it is applied: the expansion's own arguments in full,
-/// a nested application only through arguments that are exactly an alias parameter. A violation
-/// is reported at the use-site argument it came from, or else at the alias reference.
+/// Alias applications also check nested classifiers supplied by the expansion. A violation points
+/// to the written argument when available, or to the alias reference.
 #[test]
 fn typealias_declarations_and_applications_are_checked_through_their_expansion() {
-    assert_matches_kotlinc(
-        ALIASES,
-        &[],
-        &[
-            b_violation("4:18", "String"),
-            b_violation("5:22", "String"),
-            b_violation("6:27", "String"),
-            b_violation("11:12", "String"),
-            b_violation("12:14", "String"),
-            b_violation("14:12", "B<String>"),
-            b_violation("14:15", "String"),
-            b_violation("16:11", "String"),
-            b_violation("17:9", "List<Int>"),
-            b_violation("18:9", "B<String>"),
-            b_violation("18:12", "String"),
-            b_violation("19:11", "String"),
-            b_violation("21:10", "B<Int>"),
-            b_violation("22:13", "String"),
-            b_violation("22:26", "String"),
-        ],
+    let release = krusty::kotlin_version::environment_release();
+    let strict = krusty::features::LangFeatures::for_release_default(release)
+        .has("DontIgnoreUpperBoundViolatedOnImplicitArguments");
+    let mut errors = vec![
+        b_violation("4:18", "String"),
+        b_violation("5:22", "String"),
+        b_violation("6:27", "String"),
+        b_violation("11:12", "String"),
+        b_violation("12:14", "String"),
+        b_violation("14:12", "B<String>"),
+        b_violation("14:15", "String"),
+        b_violation("16:11", "String"),
+        b_violation("17:9", "List<Int>"),
+        b_violation("18:9", "B<String>"),
+        b_violation("18:12", "String"),
+        b_violation("19:11", "String"),
+        b_violation("21:10", "B<Int>"),
+        b_violation("22:13", "String"),
+        b_violation("22:26", "String"),
+    ];
+    if strict {
+        errors.insert(7, b_violation("15:9", "String"));
+        errors.insert(5, b_violation("13:9", "String"));
+    }
+    assert_matches_kotlinc(ALIASES, &[], &errors);
+}
+
+#[test]
+fn nested_alias_bounds_follow_the_implicit_argument_feature() {
+    let source = "\
+class B<T : Number>
+typealias Hidden<X> = List<B<List<X>>>
+typealias Projected<X> = List<B<out X>>
+val hidden: Hidden<Int>? = null
+val explicit: Projected<String>? = null
+";
+    let args = [
+        "-Xreport-all-warnings",
+        "-Xrender-internal-diagnostic-names",
+    ]
+    .map(str::to_owned);
+    let result = common::compiler_diagnostics_with_shared_args(
+        &[("Bounds.kt", source)],
+        &[common::stdlib_jar()],
+        &args,
     );
+    let output = format!("{}{}", result.krusty_stderr, result.krusty_stdout);
+    let warnings = common::compiler_warnings(&result.reference_stderr);
+    let errors = common::compiler_errors(&result.reference_stderr);
+    let release = krusty::kotlin_version::environment_release();
+    let strict = krusty::features::LangFeatures::for_release_default(release)
+        .has("DontIgnoreUpperBoundViolatedOnImplicitArguments");
+    assert_eq!(
+        (errors.len(), warnings.len()),
+        if strict { (2, 0) } else { (1, 1) }
+    );
+    assert_eq!(common::compiler_errors(&output), errors, "{output}");
+    assert_eq!(common::compiler_warnings(&output), warnings, "{output}");
+    assert_ne!(result.reference_code, 0);
+    assert_ne!(result.krusty_code, 0);
 }
 
 const STABLE_NESTED_ALIASES: &str = "\
