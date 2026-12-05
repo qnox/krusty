@@ -526,6 +526,8 @@ pub struct AnnotationRef {
     pub at: u32,
     /// The end of the written classifier, including all qualifier segments.
     pub name_end: u32,
+    /// The end of the application, including its argument list when written.
+    pub application_end: u32,
     /// The leading classifier token; resolved identities are keyed by this occurrence.
     pub span: Span,
     /// An explicit property use-site target retained with the semantic annotation occurrence.
