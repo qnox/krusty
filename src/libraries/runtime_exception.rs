@@ -19,10 +19,14 @@ pub enum RuntimeExceptionKind {
     ConcurrentModification,
     UninitializedPropertyAccess,
     NoWhenBranchMatched,
+    Error,
+    Assertion,
+    ExceptionInInitializer,
+    NoClassDefFound,
 }
 
 impl RuntimeExceptionKind {
-    const ALL: [Self; 15] = [
+    const ALL: [Self; 19] = [
         Self::Throwable,
         Self::Exception,
         Self::RuntimeException,
@@ -38,6 +42,10 @@ impl RuntimeExceptionKind {
         Self::ConcurrentModification,
         Self::UninitializedPropertyAccess,
         Self::NoWhenBranchMatched,
+        Self::Error,
+        Self::Assertion,
+        Self::ExceptionInInitializer,
+        Self::NoClassDefFound,
     ];
 
     /// The role whose language-runtime declaration is `classifier`, if any.
@@ -66,6 +74,10 @@ impl RuntimeExceptionKind {
             Self::ConcurrentModification => "kotlin/ConcurrentModificationException",
             Self::UninitializedPropertyAccess => "kotlin/UninitializedPropertyAccessException",
             Self::NoWhenBranchMatched => "kotlin/NoWhenBranchMatchedException",
+            Self::Error => "kotlin/Error",
+            Self::Assertion => "kotlin/AssertionError",
+            Self::ExceptionInInitializer => "kotlin/ExceptionInInitializerError",
+            Self::NoClassDefFound => "kotlin/NoClassDefFoundError",
         })
     }
 }
@@ -102,12 +114,16 @@ mod tests {
             RuntimeExceptionKind::ConcurrentModification => 12,
             RuntimeExceptionKind::UninitializedPropertyAccess => 13,
             RuntimeExceptionKind::NoWhenBranchMatched => 14,
+            RuntimeExceptionKind::Error => 15,
+            RuntimeExceptionKind::Assertion => 16,
+            RuntimeExceptionKind::ExceptionInInitializer => 17,
+            RuntimeExceptionKind::NoClassDefFound => 18,
         };
         let positions: Vec<usize> = RuntimeExceptionKind::ALL
             .into_iter()
             .map(position)
             .collect();
-        assert_eq!(positions, (0..15).collect::<Vec<_>>());
+        assert_eq!(positions, (0..19).collect::<Vec<_>>());
         for kind in RuntimeExceptionKind::ALL {
             assert_eq!(RuntimeExceptionKind::of(kind.classifier()), Some(kind));
         }

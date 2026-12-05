@@ -1840,6 +1840,9 @@ impl<'a> FileLowering<'a> {
         let name = format!("{}.INSTANCE", self.ir.classes[class as usize].fq_name());
         let signature = self.signature_of(&[], any())?;
         self.emit_function(getter, signature, any(), &name, &mut |body, _| {
+            if let Some(owner) = owner {
+                body.check_failed_class_initialization(owner)?;
+            }
             if let Some(initializer) = enclosing_enum {
                 let func_ref = body.func_ref(initializer);
                 body.emit_call(func_ref, &[])?;
@@ -1882,7 +1885,7 @@ impl<'a> FileLowering<'a> {
                 body.builder
                     .ins()
                     .store(trusted(), one, slot_address, ACTIVATING);
-                let mut clear = |body: &mut BodyLowering<'_, '_, '_>| {
+                let clear = |body: &mut BodyLowering<'_, '_, '_>| -> Result<(), Unsupported> {
                     let zero = body.builder.ins().iconst(types::I8, 0);
                     body.builder
                         .ins()
@@ -1891,7 +1894,10 @@ impl<'a> FileLowering<'a> {
                 };
                 body.undone_on_failure(
                     &mut |body| body.activate_class(owner, |triggers| &triggers.before_companion),
-                    &mut clear,
+                    &mut |body| {
+                        clear(body)?;
+                        body.record_class_initialization_failure(owner)
+                    },
                 )?;
                 clear(body)?;
             }
@@ -1905,10 +1911,12 @@ impl<'a> FileLowering<'a> {
             let func_ref = body.func_ref(constructor);
             body.undone_on_failure(
                 &mut |body| body.emit_call(func_ref, &[instance]).map(drop),
-                // The next access constructs it again, and throws again, where Kotlin throws.
                 &mut |body| {
                     let null = body.builder.ins().iconst(types::I64, 0);
                     body.builder.ins().store(trusted(), null, slot_address, 0);
+                    if let Some(owner) = owner {
+                        body.record_class_initialization_failure(owner)?;
+                    }
                     Ok(())
                 },
             )?;

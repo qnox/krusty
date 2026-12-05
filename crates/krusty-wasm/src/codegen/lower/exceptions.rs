@@ -398,7 +398,7 @@ impl Body<'_> {
         self.runtime.exceptions.construct_class_with_cause(
             &mut self.code,
             structure,
-            message,
+            Some(message),
             cause,
             self.runtime.string,
         )?;
@@ -539,6 +539,62 @@ impl Body<'_> {
             &mut self.code,
             structure,
             None,
+            self.runtime.string,
+        )?;
+        self.code.throw(self.runtime.exceptions.tag);
+        Ok(())
+    }
+
+    /// Throw the error for a class whose initializer already failed.
+    pub(super) fn throw_failed_class_initialization(
+        &mut self,
+        owner: &str,
+    ) -> Result<(), Unsupported> {
+        let failure = self.runtime.exception_class(
+            self.module,
+            self.classifiers,
+            RuntimeExceptionKind::NoClassDefFound.classifier(),
+        )?;
+        let message = self.local(ValType::Ref {
+            nullable: true,
+            heap: HeapType::Concrete(self.runtime.string),
+        });
+        self.string_constant(&format!("Could not initialize class {owner}"));
+        self.code.local_set(message);
+        self.runtime.exceptions.construct_class(
+            &mut self.code,
+            failure,
+            Some(message),
+            self.runtime.string,
+        )?;
+        self.code.throw(self.runtime.exceptions.tag);
+        Ok(())
+    }
+
+    /// Propagate the original `Error` or wrap another exception from a first initialization.
+    pub(super) fn throw_class_initializer_cause(&mut self, caught: u32) -> Result<(), Unsupported> {
+        let error = self.runtime.exception_class(
+            self.module,
+            self.classifiers,
+            RuntimeExceptionKind::Error.classifier(),
+        )?;
+        let wrapper = self.runtime.exception_class(
+            self.module,
+            self.classifiers,
+            RuntimeExceptionKind::ExceptionInInitializer.classifier(),
+        )?;
+        self.code
+            .local_get(caught)
+            .ref_test(false, HeapType::Concrete(error))
+            .if_(BlockType::Empty)
+            .local_get(caught)
+            .throw(self.runtime.exceptions.tag)
+            .end();
+        self.runtime.exceptions.construct_class_with_cause(
+            &mut self.code,
+            wrapper,
+            None,
+            caught,
             self.runtime.string,
         )?;
         self.code.throw(self.runtime.exceptions.tag);
