@@ -1275,6 +1275,7 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                             parameter_count: classifier_header.primary_parameters.len(),
                             jvm_inline: has_jvm_inline,
                             final_class: classifier_flags.has(ClassFlags::FINAL),
+                            singleton: c.is_singleton(),
                         }
                         .representation(
                             target,

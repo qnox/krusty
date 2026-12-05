@@ -1173,7 +1173,10 @@ impl<'a> Parser<'a> {
                             .get(self.i + 1)
                             .is_some_and(|t| t.kind == TokenKind::Ident) =>
                 {
-                    let d = self.parse_object();
+                    let value_modifier_span = self.take_value_modifier_span(&mods);
+                    let mut d = self.parse_object();
+                    d.is_value = value_modifier_span.is_some();
+                    d.value_modifier_span = value_modifier_span;
                     self.register_top_level_classifier(d, &mods, decls_before);
                 }
                 // `annotation class Name(...)` — emitted as an interface extending

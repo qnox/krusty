@@ -19,6 +19,8 @@ pub(super) struct ValueClassDeclaration {
     pub(super) parameter_count: usize,
     pub(super) jvm_inline: bool,
     pub(super) final_class: bool,
+    /// `value object`: a singleton has no primary constructor and is a full value class.
+    pub(super) singleton: bool,
 }
 
 /// How the declaration is represented once its shape is checked.
@@ -47,6 +49,8 @@ impl ValueClassDeclaration {
         let Some(parameters) = self.parameters else {
             let missing = if !full_value_classes {
                 "primary constructor is required for value classes."
+            } else if self.singleton {
+                return ValueClassRepresentation::Full;
             } else if jvm_inline {
                 "primary constructor is required for @JvmInline value classes."
             } else if self.final_class {
