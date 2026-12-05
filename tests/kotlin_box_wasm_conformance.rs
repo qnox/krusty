@@ -2192,7 +2192,7 @@ fn wasm_replays_nullable_when_failure_from_a_library_klib() {
 
     if environment_release() >= KotlinVersion::V2_5_0 {
         expect_wasm_klib_route(
-            include_str!("box_regressions/multimodule/whenSubjectNoBranchMatched.kt"),
+            include_str!("box_regressions/multimodule/whenNullableSubjectNoBranchMatched.kt"),
             "wasmNullableWhenFailureKlib",
         );
     }
