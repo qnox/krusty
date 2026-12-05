@@ -69,7 +69,9 @@ pub use lambda_expansion::{Lambda, SourceLines};
 pub use name_generator::ClassNameGenerators;
 pub use object_regeneration::{AnonymousObjects, ObjectLambda, RegeneratedObject};
 pub use parameters::{Binding, Parameter, Parameters};
-pub use preparation::{loads_local_repeatedly, reads_local};
+pub use preparation::{
+    inline_only_body_moves_with_its_arguments, loads_local_repeatedly, reads_local,
+};
 pub use reified::has_reified_markers;
 pub use returns::{is_non_local_return_marker, non_local_return_marker, non_local_return_name};
 
