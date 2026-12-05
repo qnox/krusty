@@ -3,6 +3,8 @@
 use super::{Checker, CheckerScope, QualifierInput, ResolvedQualifier, Ty};
 use crate::ast::{AnnotationRef, Expr, ExprId, Param};
 use crate::diag::{names, Span};
+use crate::fir::{DeclarationId, ResolvedFunctionOverrideTarget, ResolvedParameterIdentity};
+use crate::symbol_source::SymbolSource;
 
 impl Checker<'_> {
     /// Compiler-known equality bound selected by the receiver's semantic `equals` declaration.
@@ -36,6 +38,89 @@ impl Checker<'_> {
             pending.extend(crate::symbol_resolver::direct_supertypes(&source, current));
         }
         None
+    }
+
+    /// An explicit replacement for an inherited equality bound must narrow the contract of every
+    /// resolved member it implements. An unannotated override uses the inherited contract.
+    pub(super) fn check_equality_bound_override(
+        &mut self,
+        declaration: DeclarationId,
+        function: &crate::ast::FunDecl,
+    ) {
+        let diagnostic = names::EQUALITY_BOUND_MISMATCH_ON_INHERITANCE;
+        if !self.file.language.strict_equality
+            || self.signature_defaults_only
+            || diagnostic
+                .severity(self.file.language.reference.release())
+                .is_none()
+            || self.suppresses_diagnostic(diagnostic.as_str())
+        {
+            return;
+        }
+        let Some(index) = self.resolved_index else {
+            return;
+        };
+        let Some(callable) = index.callable_for_declaration(declaration) else {
+            return;
+        };
+        let Some(bound) = index.callable_equality_bound(callable.id) else {
+            return;
+        };
+        let Some(owner) = index
+            .declaration_header(declaration)
+            .and_then(|header| header.owner)
+        else {
+            return;
+        };
+        let bound = self.equality_bound_type(bound.get());
+        let source = self.fed_source();
+        let mismatched = index.function_overrides(owner).iter().find(|edge| {
+            if edge.implementation != ResolvedFunctionOverrideTarget::Module(callable.id) {
+                return false;
+            }
+            let overridden = match edge.overridden {
+                ResolvedFunctionOverrideTarget::Module(callable) => index
+                    .callable_equality_bound(callable)
+                    .map(|bound| bound.get()),
+                ResolvedFunctionOverrideTarget::External(callable) => source
+                    .external_callable(callable)
+                    .and_then(|declaration| declaration.callable.equality_bound),
+            };
+            overridden.is_some_and(|overridden| {
+                !self.receiver_is_assignable(bound, self.equality_bound_type(overridden))
+            })
+        });
+        if let Some(edge) = mismatched {
+            let declaration_text = |owner, parameters: &[ResolvedParameterIdentity], ty, result| {
+                let owner = self.diagnostic_type_name(Ty::obj_name(owner), &[]);
+                let parameter = match parameters.first() {
+                    Some(ResolvedParameterIdentity::Source(name)) => name.as_ref(),
+                    _ => "other",
+                };
+                let parameter_ty = self.diagnostic_type_name(ty, &[ty]);
+                let result = self.diagnostic_type_name(result, &[result]);
+                format!("'fun equals({parameter}: {parameter_ty}): {result}' defined in '{owner}'")
+            };
+            let implementation = declaration_text(
+                edge.implementation_owner,
+                &edge.implementation_parameter_identities,
+                edge.implementation_parameters[0].get(),
+                edge.implementation_result.get(),
+            );
+            let overridden = declaration_text(
+                edge.overridden_owner,
+                &edge.overridden_parameter_identities,
+                edge.declared_parameters[0].get(),
+                edge.declared_result.get(),
+            );
+            self.diags.error_named(
+                function.declaration_span,
+                diagnostic,
+                format!(
+                    "{implementation} clashes with {overridden}: equality bounds are incompatible."
+                ),
+            );
+        }
     }
 
     /// The type a value proven to satisfy `bound` has. A bound names its classifier without type

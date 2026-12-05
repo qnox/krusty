@@ -272,6 +272,11 @@ impl Checker<'_> {
         }
         self.check_assignment_declaration(function, ret, site.call_receiver());
         if let OperatorDeclarationSite::Member(declaration, _) = site {
+            if let Some(declaration) =
+                declaration.filter(|&id| self.selected_any_equals_override(id).is_some())
+            {
+                self.check_equality_bound_override(declaration, function);
+            }
             self.record_operator_of_overload(function, ret, declaration);
         }
         if !function.is_operator() {
