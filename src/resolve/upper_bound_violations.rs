@@ -117,9 +117,26 @@ pub(super) struct UpperBoundViolationState {
     /// A typealias declaration's right-hand side is being checked: an argument that is a type
     /// parameter or carries arguments is checked only through its nested applications.
     alias_declaration: bool,
+    /// The outer written type supplying fallback source for synthesized nested alias arguments.
+    written_source: Option<Span>,
 }
 
 impl Checker<'_> {
+    /// Resolve a written type and retain the root location while walking its arguments.
+    pub(super) fn with_upper_bound_source<R>(
+        &mut self,
+        anchor: Span,
+        resolve: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        if self.upper_bound_violations.written_source.is_some() {
+            return resolve(self);
+        }
+        self.upper_bound_violations.written_source = Some(written_type_span(self.file, anchor));
+        let result = resolve(self);
+        self.upper_bound_violations.written_source = None;
+        result
+    }
+
     /// Check the written arguments of `reference`, which the checker resolved to the classifier
     /// application `resolved`. Arguments nested in `reference` are applications of their own.
     pub(super) fn check_type_reference_bounds(&mut self, reference: &TypeRef, resolved: Ty) {
@@ -200,6 +217,17 @@ impl Checker<'_> {
         resolved: Ty,
         spelled: &Spelled,
     ) {
+        self.with_upper_bound_source(reference.span, |checker| {
+            checker.check_finalized_type_bounds_inner(reference, resolved, spelled);
+        });
+    }
+
+    fn check_finalized_type_bounds_inner(
+        &mut self,
+        reference: &TypeRef,
+        resolved: Ty,
+        spelled: &Spelled,
+    ) {
         if reference.is_star_projection() {
             return;
         }
@@ -225,7 +253,7 @@ impl Checker<'_> {
             }
             // The written arguments of an alias application are applications of their own.
             for (argument, (resolved, spelled)) in reference.targs.iter().zip(&spelled.alias_args) {
-                self.check_finalized_type_bounds(argument, *resolved, spelled);
+                self.check_finalized_type_bounds_inner(argument, *resolved, spelled);
             }
             return;
         }
@@ -236,7 +264,7 @@ impl Checker<'_> {
             let components = shape.params.iter().zip(signature.params.iter().copied());
             let ret = shape.ret.map(|ret| (ret, signature.ret));
             for (index, (component, resolved)) in components.chain(ret).enumerate() {
-                self.check_finalized_type_bounds(component, resolved, spelled.arg(index));
+                self.check_finalized_type_bounds_inner(component, resolved, spelled.arg(index));
             }
             return;
         }
@@ -252,7 +280,7 @@ impl Checker<'_> {
             );
         }
         for (index, (argument, resolved)) in reference.targs.iter().zip(arguments).enumerate() {
-            self.check_finalized_type_bounds(argument, *resolved, spelled.arg(index));
+            self.check_finalized_type_bounds_inner(argument, *resolved, spelled.arg(index));
         }
     }
 
@@ -278,11 +306,16 @@ impl Checker<'_> {
             .map(crate::types::TyParamName::from)
             .zip(resolved.iter().copied())
             .collect::<crate::symbol_resolver::GSigBinds>();
+        let reference = written_type_span(self.file, reference);
         let application = AliasApplication {
             formals,
             bindings: &bindings,
             arguments,
             reference,
+            fallback: self
+                .upper_bound_violations
+                .written_source
+                .unwrap_or(reference),
         };
         self.check_alias_template_bounds(&application, template, true);
     }
@@ -323,7 +356,7 @@ impl Checker<'_> {
                                 }
                                 let (span, site) = match application.formal_argument(*argument) {
                                     Some(written) => (
-                                        type_argument_span(written)?,
+                                        type_argument_span(self.file, written)?,
                                         if outermost {
                                             BoundViolationSite::TypealiasExpansion
                                         } else {
@@ -331,7 +364,11 @@ impl Checker<'_> {
                                         },
                                     ),
                                     None => (
-                                        application.reference,
+                                        if outermost {
+                                            application.reference
+                                        } else {
+                                            application.fallback
+                                        },
                                         if outermost
                                             || self
                                                 .file
@@ -448,7 +485,7 @@ impl Checker<'_> {
             .iter()
             .zip(resolved.iter().copied().chain(std::iter::repeat(Ty::Error)))
             .map(|(argument, resolved)| {
-                BoundArgumentLocation::written(argument).filter(|_| {
+                BoundArgumentLocation::written(self.file, argument).filter(|_| {
                     !self.upper_bound_violations.alias_declaration || is_alias_checked(resolved)
                 })
             })
@@ -511,7 +548,7 @@ impl Checker<'_> {
         let locations = written
             .arguments
             .iter()
-            .map(BoundArgumentLocation::written)
+            .map(|argument| BoundArgumentLocation::written(self.file, argument))
             .collect::<Vec<_>>();
         let formals = bound
             .signature
@@ -1111,8 +1148,8 @@ struct BoundArgumentLocation {
 }
 
 impl BoundArgumentLocation {
-    fn written(argument: &TypeRef) -> Option<Self> {
-        type_argument_span(argument).map(|span| Self {
+    fn written(file: &crate::ast::File, argument: &TypeRef) -> Option<Self> {
+        type_argument_span(file, argument).map(|span| Self {
             span,
             site: BoundViolationSite::Application,
         })
@@ -1127,24 +1164,24 @@ struct BoundedFormal<'a> {
     bounds: &'a [Ty],
 }
 
-/// Where kotlinc reports a violating argument: the written type, or the projection keyword that
-/// starts a projected one. A star projection is never checked.
-fn type_argument_span(argument: &TypeRef) -> Option<Span> {
+fn written_type_span(file: &crate::ast::File, anchor: Span) -> Span {
+    file.written_type_spans
+        .get(&anchor)
+        .copied()
+        .unwrap_or(anchor)
+}
+
+/// Where kotlinc reports a violating argument: the written type, including its projection if any.
+fn type_argument_span(file: &crate::ast::File, argument: &TypeRef) -> Option<Span> {
     if argument.is_star_projection() {
-        None
-    } else if argument.in_projection() {
-        Some(Span::new(
-            argument.span.lo.saturating_sub(3),
-            argument.span.hi,
-        ))
-    } else if argument.out_projection() {
-        Some(Span::new(
-            argument.span.lo.saturating_sub(4),
-            argument.span.hi,
-        ))
-    } else {
-        Some(argument.span)
+        return None;
     }
+    let full = written_type_span(file, argument.span);
+    let start = file
+        .type_projection_spans
+        .get(&argument.span)
+        .map_or(full.lo, |projection| projection.lo);
+    Some(Span::new(start, full.hi))
 }
 
 /// A type the check can decide: resolved and no longer pending inference.
@@ -1199,6 +1236,7 @@ struct AliasApplication<'a> {
     bindings: &'a crate::symbol_resolver::GSigBinds,
     arguments: &'a [TypeRef],
     reference: Span,
+    fallback: Span,
 }
 
 impl AliasApplication<'_> {
