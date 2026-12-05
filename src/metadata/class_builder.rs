@@ -24,12 +24,12 @@ mod schema;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use carrier::AnnotationSite;
 pub use declarations::*;
 pub use jvm::{
     build_class, JvmClassSignatures, JvmConstructorSignature, JvmFieldSignature,
     JvmFunctionSignature, JvmPropertySignature,
 };
-pub(crate) use carrier::AnnotationSite;
 pub(crate) use klib::KlibCarrier;
 pub(crate) use schema::{
     append_param_annotations, class_message, param_annotation_flags, ClassDeclaration,
