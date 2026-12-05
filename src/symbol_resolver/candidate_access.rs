@@ -173,6 +173,20 @@ impl SymbolResolver<'_> {
         self.receiver_callable_inventory(receiver, name).accessible
     }
 
+    /// Whether `receiver.name` denotes a zero-argument member function. A use of that name as a
+    /// value is `FUNCTION_EXPECTED` (`function invocation 'name()' expected`), not an unresolved
+    /// reference. A property of the same name is selected before this probe.
+    pub(crate) fn has_zero_argument_member_function(&self, receiver: Ty, name: &str) -> bool {
+        self.receiver_callables(receiver, name)
+            .functions()
+            .iter()
+            .any(|function| {
+                function.kind == FnKind::Member
+                    && function.callable.params.is_empty()
+                    && !function.flags.deprecated_hidden
+            })
+    }
+
     /// The extensions named `name` at the innermost scope level declaring any, whatever their
     /// receiver, among the levels the file brings into scope itself; default imports never count.
     /// When nothing of that name applies to an explicit receiver, kotlinc reports these as the
@@ -234,7 +248,8 @@ impl SymbolResolver<'_> {
                 || {
                     self.lib
                         .dependency_access_policy()
-                        .internal_callable_accessible(
+                        .internal_callable_accessible_in(
+                            self.access_file,
                             candidate.callable.external_identity,
                             candidate.callable.owner,
                         )

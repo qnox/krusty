@@ -19,7 +19,7 @@
 //! The class-file boundary (`classfile::method_rewrite`) builds the node, supplies the facts only it
 //! has ([`PassContext`]), and lays the result out again.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::optimization_limits::fits_optimization;
 use super::redundant_boxing::{self, ValueClasses};
@@ -111,8 +111,7 @@ pub(crate) struct PassContext<'a> {
     /// temporary may cross the selector's debug-line label even though an ordinary kotlinc
     /// temporary never does.
     pub post_coroutine: bool,
-    /// The body is kept for an inlining caller, suspension markers and all: kotlinc writes it
-    /// without optimizing it, as a method `canBeOptimized` turns away.
+    /// The body retains the suspension markers an inlining caller reads.
     pub kept_for_inlining: bool,
 }
 
@@ -140,6 +139,8 @@ struct Run {
     /// Labels the constant-condition pass retained while deleting unreachable instructions.
     constant_condition_labels: BTreeSet<LabelId>,
     removed_locals: Vec<bool>,
+    /// Where the method's original label nodes were before optimizations made positions coincide.
+    arrival_labels: BTreeMap<LabelId, usize>,
     changed: bool,
 }
 
@@ -187,7 +188,7 @@ impl Run {
             Pass::DeadCode => dead_code::eliminate(method),
             Pass::RedundantGoto => redundant_gotos::remove(method, &self.pinned),
             Pass::RedundantNops => redundant_nops::remove(method),
-            Pass::NegatedJumps => negated_jumps::negate(method, &self.pinned),
+            Pass::NegatedJumps => negated_jumps::negate(method, &self.pinned, &self.arrival_labels),
             Pass::RedundantCheckcastsBeforeAastore => checkcasts_before_aastore::remove(method),
             Pass::FinalDeadCode => match dead_code::eliminate_for_emitting(method) {
                 Some(dead) => {
@@ -197,8 +198,13 @@ impl Run {
                 None => false,
             },
             Pass::UnusedLocalSlots => {
+                // Lay out each splice after the transformations have removed its temporary
+                // accesses. A different scope can still use those same slots, so the global
+                // compactor cannot close a gap in just this splice.
+                let sorted = super::spliced_locals::sort_scoped_locals(method);
                 let parameters: BTreeSet<u16> = (0..context.parameter_slots).collect();
-                local_slots::compact(method, &parameters)
+                let compacted = local_slots::compact(method, &parameters);
+                sorted || compacted
             }
         };
         self.changed |= changed;
@@ -211,10 +217,19 @@ impl Run {
 pub(crate) fn optimize(method: &mut MethodNode, context: &PassContext<'_>) -> Outcome {
     let mut run = Run {
         removed_locals: vec![false; method.local_variables.len()],
+        arrival_labels: negated_jumps::arrival_label_positions(method),
         ..Run::default()
     };
-    let optimizable = !context.kept_for_inlining && fits_optimization(method);
-    if !optimizable && !context.kept_for_inlining {
+    let mandatory_only = if context
+        .quirks
+        .has(crate::kotlin_version::Quirk::JvmMandatoryOptimizationUsesInlineCopyName)
+    {
+        method.name.ends_with(crate::jvm::names::FOR_INLINE_SUFFIX)
+    } else {
+        context.kept_for_inlining
+    };
+    let optimizable = !mandatory_only && fits_optimization(method);
+    if !optimizable && !mandatory_only {
         crate::trace_compiler!(
             "bytecode",
             "{}{} is too large to optimize; only the final dead-code step runs",
@@ -279,6 +294,84 @@ mod tests {
             post_coroutine: false,
             kept_for_inlining: false,
         }
+    }
+
+    #[test]
+    fn mandatory_only_optimization_follows_the_release_rule() {
+        use crate::kotlin_version::{KotlinVersion, ReferenceProfile};
+
+        let value_classes = ValueClassDescriptors::default();
+        let mut context = context(&value_classes);
+        for (release, name, kept_for_inlining, keeps_nop) in [
+            (KotlinVersion::V2_4_21, "f", true, true),
+            (KotlinVersion::V2_4_21, "f$$forInline", false, false),
+            (KotlinVersion::V2_5_0, "f", true, false),
+            (KotlinVersion::V2_5_0, "f$$forInline", false, true),
+        ] {
+            context.quirks = ReferenceProfile::of_release(release);
+            context.kept_for_inlining = kept_for_inlining;
+            let mut method = MethodNode::new(0x0009, name, "()V");
+            method.nodes = vec![Node::Insn(Insn::Op(0x00)), Node::Insn(Insn::Op(0xb1))];
+            assert_ne!(optimize(&mut method, &context), Outcome::Declined);
+            assert_eq!(
+                method
+                    .instructions()
+                    .any(|instruction| *instruction == Insn::Op(0x00)),
+                keeps_nop
+            );
+        }
+    }
+
+    #[test]
+    fn spliced_locals_are_laid_out_after_dead_accesses_are_removed() {
+        use crate::jvm::method_node::InlineLocalRange;
+        use crate::kotlin_version::{KotlinVersion, ReferenceProfile};
+
+        let mut method = MethodNode::new(0x0009, "f$$forInline", "(II)V");
+        let (start, live, end) = (method.new_label(), method.new_label(), method.new_label());
+        let store = |slot| Insn::Var { op: 0x36, slot };
+        let load = |slot| Insn::Var { op: 0x15, slot };
+        method.max_locals = 6;
+        method.inline_local_ranges.push(InlineLocalRange {
+            start,
+            end,
+            first_local: 2,
+        });
+        method.nodes = vec![
+            Node::Insn(Insn::Op(0x03)),
+            Node::Insn(store(4)),
+            Node::Label(start),
+            Node::Insn(Insn::Jump {
+                op: 0xa7,
+                target: live,
+            }),
+            Node::Insn(Insn::Op(0x03)),
+            Node::Insn(store(4)),
+            Node::Label(live),
+            Node::Insn(Insn::Op(0x03)),
+            Node::Insn(store(5)),
+            Node::Insn(load(5)),
+            Node::Insn(store(2)),
+            Node::Label(end),
+            Node::Insn(Insn::Op(0xb1)),
+        ];
+        let value_classes = ValueClassDescriptors::default();
+        let mut context = context(&value_classes);
+        context.parameter_slots = 2;
+        context.kept_for_inlining = true;
+        context.quirks = ReferenceProfile::of_release(KotlinVersion::V2_5_0);
+        assert!(matches!(
+            optimize(&mut method, &context),
+            Outcome::Changed { .. }
+        ));
+        assert_eq!(
+            method
+                .instructions()
+                .filter(|insn| matches!(insn, Insn::Var { .. }))
+                .cloned()
+                .collect::<Vec<_>>(),
+            [store(4), store(2), load(2), store(3)]
+        );
     }
 
     #[test]

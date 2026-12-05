@@ -520,17 +520,16 @@ fn unify_ty_impl(source: Option<&dyn SymbolSource>, sig: Ty, actual: Ty, binds: 
         // where `Context<in R>` is expected binds `R` to `T`.
         TyKind::InProjection(inner) => {
             let contributed = match actual.kind() {
-                TyKind::StarProjection(_) => Ty::Nothing,
+                TyKind::StarProjection(_) | TyKind::Captured(..) => {
+                    actual.contributed_to_in_projection()
+                }
                 _ => actual.projection_inner().unwrap_or(actual),
             };
             unify_ty_impl(source, inner, contributed, binds);
         }
-        TyKind::OutProjection(inner) => unify_ty_impl(
-            source,
-            inner,
-            actual.projection_inner().unwrap_or(actual),
-            binds,
-        ),
+        TyKind::OutProjection(inner) => {
+            unify_ty_impl(source, inner, actual.contributed_to_out_projection(), binds)
+        }
         // The bound carried by a star is a read approximation, not a written generic argument
         // from which call type parameters may be inferred.
         TyKind::StarProjection(_) => {}
@@ -545,6 +544,14 @@ fn unify_ty_impl(source: Option<&dyn SymbolSource>, sig: Ty, actual: Ty, binds: 
             {
                 return;
             }
+            // A variable bound to a type that holds a capture (`T` of `b.checkType {}` for a
+            // `MutableList<Cap>` receiver) is that type read through its projections: only a
+            // capture that is the whole argument is a type of its own for the call to relate.
+            let actual = if actual.mentions_capture() && !actual.non_null().is_captured() {
+                actual.approximate_captures()
+            } else {
+                actual
+            };
             match binds.entry(n) {
                 std::collections::hash_map::Entry::Vacant(entry) => {
                     entry.insert(actual);
@@ -1001,7 +1008,8 @@ fn formal_has_unprojected_expected_occurrence(declared: Ty, expected: Ty, formal
         }
         TyKind::Nullable(declared)
         | TyKind::PlatformNullable(declared)
-        | TyKind::MutabilityFlexible(declared) => {
+        | TyKind::MutabilityFlexible(declared)
+        | TyKind::DefinitelyNotNull(declared) => {
             formal_has_unprojected_expected_occurrence(declared, expected.non_null(), formal)
         }
         TyKind::InProjection(declared) | TyKind::OutProjection(declared) => {
@@ -1188,8 +1196,12 @@ pub(crate) fn formal_variance_in_type(
         }
     }
 
-    // Nullability is orthogonal to variance: `R?` has the same occurrence variance as `R`.
-    // Inspect the normalized shape here as well as in the recursive object/function branches.
+    // Nullability is orthogonal to variance: `R?` and `R & Any` have the same occurrence
+    // variance as `R`. Inspect the normalized shape here as well as in the recursive
+    // object/function branches.
+    if let TyKind::DefinitelyNotNull(inner) = shape.kind() {
+        return formal_variance_in_type(source, inner, formal);
+    }
     if matches!(shape.non_null().kind(), TyKind::TyParam(name, _) | TyKind::Var(name, _) if name == formal)
     {
         return Some(TypeVariance::Out);
@@ -1469,6 +1481,11 @@ pub(super) fn unify_inferred_ty_impl(
                 .unwrap_or(inner);
             unify_inferred_ty_impl(source, inner, actual, binds);
         }
+        // `Optional<T & Any>` expected as `Optional<String>` fixes `T` to `String`. The
+        // intersection does not hide the variable from the expected result.
+        TyKind::DefinitelyNotNull(inner) => {
+            unify_inferred_ty_impl(source, inner, actual.non_null(), binds);
+        }
         _ => {}
     }
 }
@@ -1595,6 +1612,16 @@ pub(crate) fn merge_inferred_lower_bounds_from_symbols(
         .iter()
         .map(|bound| inference_actual(*bound))
         .collect::<Vec<_>>();
+    // Evidence that still mentions an unfixed call variable (`R :> Box<T1>` from `::Box` before
+    // `T1` is known) is not a proper constraint: like kotlinc, the variable is fixed from the
+    // proper evidence alone and the rest is checked against that solution. Joining them would
+    // erase the open variable to its bound (`Box<out Any?>`).
+    let proper = bounds
+        .iter()
+        .copied()
+        .filter(|bound| bound.is_ty_param() || !bound.mentions_open_ty_param(&|_| true))
+        .collect::<Vec<_>>();
+    let bounds = if proper.is_empty() { bounds } else { proper };
     let Some((&first, rest)) = bounds.split_first() else {
         return Ty::Error;
     };
@@ -2082,7 +2109,7 @@ pub(crate) fn infer_generic_return_bindings(
     expected: Ty,
     admits: impl FnMut(Ty, Ty) -> bool,
 ) -> Option<GSigBinds> {
-    infer_generic_return_bindings_impl(None, generic_sig, expected, admits)
+    infer_generic_return_bindings_impl(None, generic_sig, expected.written_face(), admits)
 }
 
 fn infer_generic_return_bindings_impl(
@@ -2214,6 +2241,9 @@ pub(crate) fn infer_generic_return_bindings_from_symbols(
     expected: Ty,
     admits: impl FnMut(Ty, Ty) -> bool,
 ) -> Option<GSigBinds> {
+    // A value fits a capture exactly when it fits the capture's lower bound, so that bound is what
+    // the expectation asks of the produced value.
+    let expected = expected.written_face();
     // A Java collection expectation is mutability-flexible (`(Mutable)Map<K!, V!>!`): a declared
     // read-only result (`emptyMap(): Map<K, V>`) relates through the read-only face.
     let (declared, expected) =

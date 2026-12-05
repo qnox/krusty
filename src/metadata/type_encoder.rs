@@ -106,6 +106,7 @@ pub struct StringTable<'a> {
 /// a type is interned at the moment it is attached, after its arguments.
 #[derive(Default)]
 struct KlibTables {
+    common_annotation_fields: bool,
     qualified_names: Vec<Pb>,
     qualified_index: HashMap<Vec<u8>, u32>,
     /// One table per open container, innermost last.
@@ -259,10 +260,26 @@ impl<'a> StringTable<'a> {
         self.klib.is_some()
     }
 
-    /// The extension field a `Type` carries its annotations in: `JvmProtoBuf.typeAnnotation`
-    /// (100) or `KlibMetadataProtoBuf.typeAnnotation` (170).
+    pub(crate) fn set_klib_annotation_fields(
+        &mut self,
+        reference: crate::kotlin_version::ReferenceProfile,
+    ) {
+        self.klib
+            .as_mut()
+            .expect("only a KLIB table uses the KLIB annotation protocol")
+            .common_annotation_fields =
+            reference.at_least(crate::kotlin_version::KotlinVersion::V2_5_0);
+    }
+
+    pub(crate) fn uses_legacy_klib_annotation_fields(&self) -> bool {
+        self.klib
+            .as_ref()
+            .is_some_and(|tables| !tables.common_annotation_fields)
+    }
+
+    /// The field a type carries its annotations in.
     pub(crate) fn type_annotation_field(&self) -> u32 {
-        if self.is_klib() {
+        if self.uses_legacy_klib_annotation_fields() {
             170
         } else {
             100
@@ -1081,7 +1098,9 @@ fn encode_type_with_parameter(
     match base.kind() {
         // The engine turns an undetermined declaration into a decline before anything is written,
         // so a pending type here is a broken invariant rather than a shape to encode.
-        TyKind::Pending | TyKind::Var(..) => return Err(TypeEncodeError::NotDetermined),
+        TyKind::Pending | TyKind::Var(..) | TyKind::Captured(..) => {
+            return Err(TypeEncodeError::NotDetermined)
+        }
         TyKind::DefinitelyNotNull(inner) => {
             let mut intersection = spelled.clone();
             intersection.definitely_non_null = true;

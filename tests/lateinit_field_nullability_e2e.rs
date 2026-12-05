@@ -112,3 +112,57 @@ fn unannotated_lateinit_fields_still_initialize() {
         Some("OK")
     );
 }
+
+/// A `lateinit` property of a `companion { }` block is a static field, and holds null until it is
+/// assigned like any other `lateinit` backing field.
+const BLOCK_SOURCE: &str = r#"// LANGUAGE: +CompanionBlocks
+class Owner {
+    companion {
+        private lateinit var late: String
+        private val init = initLate()
+        val flag = ::late.isInitialized
+
+        private fun initLate() {
+            Owner.late = "late"
+        }
+    }
+}
+
+fun box(): String = if (Owner.flag) "OK" else "FAIL"
+"#;
+
+#[test]
+fn a_lateinit_companion_block_field_carries_no_nullability_annotation() {
+    let base = std::env::temp_dir().join(format!("krusty_lateinit_block_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&base);
+    let krusty_dir = base.join("krusty");
+    let kotlinc_dir = base.join("kotlinc");
+    fs::create_dir_all(&krusty_dir).unwrap();
+    fs::create_dir_all(&kotlinc_dir).unwrap();
+    let source = base.join("LateBlock.kt");
+    fs::write(&source, BLOCK_SOURCE).unwrap();
+    let mut args = vec![
+        source.to_string_lossy().to_string(),
+        "-d".to_string(),
+        kotlinc_dir.to_string_lossy().to_string(),
+    ];
+    args.extend(common::language_directives::kotlinc_args(BLOCK_SOURCE));
+    let (code, stderr) = common::kotlinc_compile(&args).expect("reference kotlinc is provisioned");
+    assert_eq!(code, 0, "kotlinc rejected the fixture: {stderr}");
+    let classes = common::compile_in_process(
+        BLOCK_SOURCE,
+        "LateBlock",
+        &[common::stdlib_jar()],
+        Some(common::jdk_modules().as_path()),
+    )
+    .expect("krusty failed to compile the fixture");
+    for (internal, bytes) in &classes {
+        fs::write(krusty_dir.join(format!("{internal}.class")), bytes).unwrap();
+    }
+    let expected = field_annotations(&kotlinc_dir, "Owner");
+    assert!(
+        expected.iter().any(|field| field == "late"),
+        "kotlinc declares the unannotated field: {expected:?}"
+    );
+    assert_eq!(field_annotations(&krusty_dir, "Owner"), expected);
+}

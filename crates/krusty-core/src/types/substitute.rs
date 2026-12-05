@@ -110,12 +110,14 @@ where
             preserve_unbound,
             narrowing,
         )),
-        TyKind::PlatformNullable(inner) => Ty::platform_nullable(substitute_type_parameters(
-            inner,
-            lookup,
-            preserve_unbound,
-            narrowing,
-        )),
+        TyKind::PlatformNullable(inner) => {
+            let inner = substitute_type_parameters(inner, lookup, preserve_unbound, narrowing);
+            if ty.spells_enhanced_flexible() {
+                Ty::enhanced_flexible(inner)
+            } else {
+                Ty::platform_nullable(inner)
+            }
+        }
         TyKind::MutabilityFlexible(inner) => Ty::mutability_flexible(substitute_type_parameters(
             inner,
             lookup,

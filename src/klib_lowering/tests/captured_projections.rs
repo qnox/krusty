@@ -848,3 +848,115 @@ fn an_argument_through_a_contravariant_receiver_is_checked_against_the_bound_ins
         .collect::<Vec<_>>();
     assert_eq!(added, [1]);
 }
+
+/// `Comparable<T>.rangeTo(that: T)` answers its private `ComparableRange`, whose members the
+/// stdlib reads through a `ClosedRange<*>` of `T : Comparable<T>`: kotlinc captures the star and
+/// approximates it by that bound, so such a read is a `Comparable<*>`, not the `Any?` of an
+/// unbounded star. The class is private to the library, so only its own materialization knows
+/// that bound.
+#[test]
+fn stdlib_comparable_range_to_reads_the_bound_of_a_starred_range() {
+    let Some(root) = distribution_root() else {
+        return;
+    };
+    let libraries = stdlib(&root);
+    let symbols = libraries.symbols(
+        SymbolNamespace::Package(crate::types::type_name("kotlin/ranges")),
+        "rangeTo",
+    );
+    let helper = symbols
+        .callables
+        .functions()
+        .iter()
+        .find(|function| {
+            function.semantic_receiver().is_some_and(|receiver| {
+                matches!(receiver.kind(), crate::types::TyKind::TyParam(..))
+            })
+        })
+        .expect("`rangeTo` over a comparable receiver");
+    let fact = frozen_function(
+        &libraries,
+        "kotlin/ranges",
+        "rangeTo",
+        helper.semantic_receiver(),
+        helper.semantic_params().as_ref(),
+    );
+    let root = fact.klib_body_callable().expect("signed");
+    // The members the private range's own bodies call, each emitted as the library's body.
+    let called = [
+        ("kotlin/Comparable", "compareTo"),
+        ("kotlin/ranges/ClosedRange", "isEmpty"),
+        ("kotlin/ranges/ClosedRange", "contains"),
+        ("kotlin/ranges/ClosedRange", "start"),
+        ("kotlin/ranges/ClosedRange", "endInclusive"),
+        ("kotlin/Any", "equals"),
+        ("kotlin/Any", "hashCode"),
+        ("kotlin/Any", "toString"),
+        ("kotlin/Int", "plus"),
+        ("kotlin/Int", "times"),
+    ]
+    .map(|(classifier, name)| {
+        let class = libraries.classifier(type_name(classifier)).unwrap();
+        let callables = &class.declared_callables[name];
+        // `Int` declares one `plus` and `times` per operand type; the range's hash adds `Int`s.
+        let functions = callables
+            .functions()
+            .iter()
+            .filter(|function| {
+                classifier != "kotlin/Int" || function.semantic_params().as_ref() == [Ty::Int]
+            })
+            .collect::<Vec<_>>();
+        let identity = match (functions.as_slice(), callables.properties()) {
+            ([function], _) => function.callable.external_identity,
+            (_, [property]) => property.getter.external_identity,
+            _ => panic!("one `{classifier}.{name}`"),
+        }
+        .unwrap();
+        (identity, libraries.external_callable(identity).unwrap())
+    });
+    let leaves = called
+        .iter()
+        .map(|(identity, realization)| {
+            let callable = realization.klib_body_callable().expect("signed");
+            let emitted = if callable.declaration_owner()
+                == Some(crate::types::SemanticCallableOwner::Classifier(
+                    crate::types::wk::any(),
+                )) {
+                // The target lays `Any` out itself: its members dispatch, never lower from a body.
+                super::super::EmittedDependencyCallable::target_member(*identity)
+            } else {
+                super::super::EmittedDependencyCallable::new(*identity, None, None)
+            };
+            (callable.identity().clone(), emitted)
+        })
+        .collect();
+    let declarations = called
+        .iter()
+        .map(|(_, realization)| realization.klib_body_callable().expect("signed"));
+    let oracle = crate::symbol_resolver::SourceOracle(&libraries);
+    // The target lays `Any` out itself, so its members are dispatched, not lowered from a body.
+    let represents_any = |classifier| classifier == crate::types::wk::any();
+    let edges = called
+        .iter()
+        .map(|(_, realization)| realization.klib_body_callable().expect("signed"));
+    let checked = super::checked_backend_klib_facts(crate::ir::CheckedKlibDependencyFacts::new(
+        crate::fx_hash::HashMap::default(),
+        super::non_overriding_edges(edges),
+        None,
+    ));
+    let facts = KlibCalleeFacts::with_declarations([root], declarations)
+        .with_checked_dependency_facts(checked.klib_dependency_facts())
+        .with_type_oracle(&oracle)
+        .with_target_classifiers(&represents_any);
+    let mut unit = DependencyBodyUnit::default();
+    unit.lower_function_with_declarations(
+        root,
+        libraries.declaration_bodies(),
+        &facts,
+        libraries.intrinsic_facts(),
+        &leaves,
+        &libraries,
+    )
+    .unwrap_or_else(|decline| panic!("{decline}"));
+    validated(unit.ir());
+}

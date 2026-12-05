@@ -349,14 +349,6 @@ impl<'a> KlibCalleeFacts<'a> {
         super::type_evidence::satisfies(self.class_type_oracle, parameters, argument, bound)
     }
 
-    pub(super) fn classifier_parameter_bounds(
-        &self,
-        owner: crate::types::TypeName,
-        index: usize,
-    ) -> Vec<crate::types::Ty> {
-        super::type_evidence::classifier_parameter_bounds(self.class_type_oracle, owner, index)
-    }
-
     pub(super) fn same_type(&self, left: crate::types::Ty, right: crate::types::Ty) -> bool {
         super::type_evidence::same_type(self.class_type_oracle, left, right)
     }
@@ -683,6 +675,41 @@ impl<'a> KlibCalleeFacts<'a> {
         Ok(Some(operation))
     }
 
+    /// Authenticate a declaration the target recognizes by its exact declared signature and
+    /// implements without lowering its serialized body.
+    pub(crate) fn target_callable(
+        &self,
+        identity: &KlibDependencyCallable,
+        bodies: &crate::klib_libraries::KlibDeclarationBodies,
+        supports: &dyn Fn(crate::libraries::DependencyCallableSignature<'_>) -> bool,
+    ) -> Result<bool, super::decline::KlibBodyDeclineReason> {
+        use super::decline::KlibBodyDeclineReason;
+        use super::function_lowering::{selected_function_header, HeaderPurpose};
+        let selected = match self.get(identity) {
+            Some(KlibCalleeFact::Ambiguous) => {
+                return Err(KlibBodyDeclineReason::SignatureMismatch(
+                    "conflicting provider contracts for a target declaration".to_owned(),
+                ));
+            }
+            Some(KlibCalleeFact::Selected(callables)) => callables[0],
+            None => return Ok(false),
+        };
+        if !selected.declared_signature().is_some_and(supports) {
+            return Ok(false);
+        }
+        let (arena, declaration) = bodies
+            .function(identity)
+            .ok_or(KlibBodyDeclineReason::Unjoined)?;
+        selected_function_header(
+            selected,
+            HeaderPurpose::External,
+            arena,
+            declaration,
+            Some(bodies),
+        )?;
+        Ok(true)
+    }
+
     pub(crate) fn with_declaration(&self, declaration: KlibBodyCallable<'a>) -> Self {
         let mut facts = self.clone();
         facts.add_declaration(declaration);
@@ -797,6 +824,34 @@ impl<'a> KlibCalleeFacts<'a> {
             }
             Some(KlibCalleeFact::Ambiguous) | None => Ok(None),
         }
+    }
+
+    /// The `suspendCoroutineUninterceptedOrReturn` call shape `identity` is, authenticated against
+    /// its serialized declaration; `None` for any other declaration.
+    pub(super) fn unintercepted_suspension(
+        &self,
+        identity: &KlibDependencyCallable,
+        bodies: &crate::klib_libraries::KlibDeclarationBodies,
+    ) -> Result<
+        Option<super::body_lowering::UninterceptedSuspensionCall>,
+        super::decline::KlibBodyDeclineReason,
+    > {
+        // Two selected declarations prove no intrinsic; the call's own linking reports them.
+        let Some(KlibCalleeFact::Selected(callables)) = self.get(identity) else {
+            return Ok(None);
+        };
+        let selected = callables[0];
+        if super::continuation_intrinsics::unintercepted_suspension(selected).is_none() {
+            return Ok(None);
+        }
+        let (arena, declaration) = bodies
+            .function(identity)
+            .ok_or(super::decline::KlibBodyDeclineReason::Unjoined)?;
+        super::continuation_intrinsics::authenticate_unintercepted_suspension(
+            selected,
+            arena,
+            declaration,
+        )
     }
 
     /// The continuation interception `identity` is, which body lowering expands to the coroutine

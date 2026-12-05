@@ -172,11 +172,12 @@ impl AtomicOperation {
 /// grants intrinsic behavior from a coincidental source name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CompilerIntrinsic {
-    /// An authenticated platform-stdlib exception constructor with no arguments or one `String?`.
-    /// The target owns storage for this exact declaring kind, including the nullable message.
+    /// An authenticated platform-stdlib exception constructor: `()`, `(message: String?)`,
+    /// `(cause: Throwable?)` or `(message: String?, cause: Throwable?)`, which the selected
+    /// declaration's own parameters name. The target owns storage for this exact declaring kind,
+    /// including the nullable message and cause.
     ThrowableConstructor {
         kind: super::RuntimeExceptionKind,
-        message: bool,
     },
     /// The authenticated `Throwable.message: String?` getter, not a same-named user property.
     ThrowableMessage,
@@ -416,6 +417,17 @@ pub enum CompilerIntrinsic {
     /// `@GCUnsafeCall` external without a body). It checks both ranges itself and copies as if
     /// through a temporary buffer, so the two ranges may overlap within one array.
     ArrayCopy {
+        array: crate::types::Ty,
+    },
+    /// Native's runtime read of one element of a specialized primitive array without a bounds
+    /// check (`kotlin.internal.dtoa.intArrayGetUnsafe`, a `@GCUnsafeCall` external without a body).
+    /// The array is the first operand and the index the second; the caller guarantees the index is
+    /// inside the array.
+    UncheckedArrayGet {
+        array: crate::types::Ty,
+    },
+    /// The matching store without a bounds check: the array, the index, then the element.
+    UncheckedArraySet {
         array: crate::types::Ty,
     },
     /// A fully normalized `Result` helper reached from an expanded library inline body.

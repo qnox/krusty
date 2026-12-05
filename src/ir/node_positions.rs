@@ -15,6 +15,14 @@ use std::ops::Range;
 use super::expression_copy::InheritedFacts;
 use super::{ExprId, IrFile};
 
+impl IrFile {
+    /// Whether this release gives an indexed update the source range of its enclosing block.
+    pub(crate) fn splices_indexed_update_into_enclosing_block(&self) -> bool {
+        self.reference
+            .has(crate::kotlin_version::Quirk::IndexedUpdateSplicesIntoEnclosingBlock)
+    }
+}
+
 /// The source lines of one expression node. `None` is a node without that position.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct IrNodePosition {

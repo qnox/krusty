@@ -501,6 +501,7 @@ impl krusty::symbol_source::SymbolSource for StandaloneKotlinSymbols {
         classifier.kind = krusty::libraries::TypeKind::Annotation;
         let identity = krusty::types::type_name("kotlin/Deprecated");
         std::rc::Rc::new(krusty::libraries::ResolvedSymbols {
+            companion_extensions: krusty::libraries::Callables::None,
             classifier_name: Some(identity),
             classifier_declaration: Some(krusty::libraries::ClassifierDeclaration::Ordinary(
                 identity,
@@ -593,10 +594,13 @@ mod tests {
             .any(|(span, ty)| span.lo == call_start && ty == Ty::String));
 
         let kotlin = analyze_standalone_source_inputs(&[SourceInput::kotlin(source)]);
-        assert!(kotlin.files[0]
-            .diagnostics
-            .iter()
-            .any(|diagnostic| diagnostic.msg == "expected a top-level declaration"));
+        assert!(
+            kotlin.files[0]
+                .diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.msg
+                    == "Syntax error: Expecting a top level declaration.")
+        );
     }
 
     #[test]
@@ -1052,10 +1056,10 @@ mod tests {
         let analysis = analyze_standalone_source_set(&[source]);
         let diagnostics = &analysis.files[0].diagnostics;
         assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
-        assert_eq!(
-            diagnostics[0].msg,
-            "Only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'String?'."
-        );
+        let expected =
+            krusty::diagnostic_wording::unsafe_call(Session::default().reference(), "String?");
+        assert_eq!(diagnostics[0].name, Some(expected.name));
+        assert_eq!(diagnostics[0].msg, expected.message);
         assert_eq!(
             &source[diagnostics[0].span.lo as usize..diagnostics[0].span.hi as usize],
             "."

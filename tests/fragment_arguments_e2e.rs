@@ -206,6 +206,26 @@ fn a_refined_common_fragment_compiles_as_kotlinc_does() {
     assert_eq!(compiled.krusty, compiled.kotlinc);
 }
 
+#[test]
+fn an_unmatched_expect_names_its_declaring_fragment_and_compilation_as_kotlinc_does() {
+    let compiled = compile_sources(
+        "expect fun helper(): Int\n",
+        "fun use() = helper()\n",
+        |first, second| {
+            let mut arguments = common_and_jvm(first, second);
+            arguments.extend(["-module-name".to_owned(), "example".to_owned()]);
+            arguments
+        },
+    );
+    let (code, stderr, output) = &compiled.kotlinc;
+    assert_eq!((*code, output.len()), (1, 0), "kotlinc: {stderr}");
+    assert_eq!(
+        common::compiler_errors(&compiled.krusty.1),
+        common::compiler_errors(stderr)
+    );
+    assert_eq!((compiled.krusty.0, compiled.krusty.2.len()), (1, 0));
+}
+
 /// The platform fragment actualizes the common fragment's `expect` declaration, which the common
 /// fragment calls.
 #[test]

@@ -258,7 +258,7 @@ pub(super) struct ClassForm {
     pub(super) secondaries: Vec<u32>,
     pub(super) singleton: Option<Singleton>,
     /// The class as the program's interface dispatch knows it; `None` for a class with no
-    /// instances of its own.
+    /// instances of its own. An unsigned array class's is its runtime array object's.
     pub(super) record: Option<ClassRef>,
 }
 
@@ -340,7 +340,7 @@ impl FileClasses {
     /// has no runtime dispatch record: its entries can be inherited, but are not objects a call
     /// can receive. Each concrete subclass is checked through its own record and entries.
     pub(super) fn has_bodiless_instances(&self, class: ClassId, member: AnyMember) -> bool {
-        self.forms[class as usize].record.is_some()
+        self.forms[class as usize].table.is_some()
             && !self.realized[class as usize][member.slot() as usize]
     }
 
@@ -1158,6 +1158,13 @@ pub(super) fn declare(
             let form = &mut forms[id as usize];
             form.table = Some(module.constant_global(ValType::reference(table_type), init));
             form.record = Some(record);
+        }
+        // An unsigned array class has no ordinary instances, but its runtime object is one: the
+        // object's record is the class's, so the library members and interfaces the class
+        // implements are recorded for the object a call through them receives.
+        if !instantiable {
+            let array = Ty::obj_name(class.fq_name).canonical_semantic();
+            forms[id as usize].record = runtime.unsigned_array_record(module, array);
         }
         entries[id as usize] = functions_here;
         ancestry[id as usize] = ancestors;

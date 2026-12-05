@@ -17,7 +17,7 @@ use super::super::{ClassWriter, MethodInfo};
 use super::RewriteSource;
 use crate::jvm::bytecode::instruction_len;
 use crate::jvm::classreader::{ExcEntry, MethodLocal};
-use crate::jvm::method_node::{CodeAttribute, Insn, LabelId, MethodNode, Node};
+use crate::jvm::method_node::{CodeAttribute, InlineLocalRange, Insn, LabelId, MethodNode, Node};
 
 /// A finished method's body and the label of its implicit `return`, if it has one.
 pub(in crate::jvm::classfile) struct FinishedNode {
@@ -85,15 +85,32 @@ impl ClassWriter {
         });
         let mut builder_labels = builder_labels(&mut node, source, &offsets, code_len);
         open_regions_after_their_lines(&mut node, source, &offsets, code_len, &mut builder_labels);
+        for (range, first_local) in source.builder.inline_local_ranges() {
+            let mut add_boundary = |offset| {
+                let label = node.new_label();
+                builder_labels
+                    .entry(offset)
+                    .or_default()
+                    .push((Node::Label(label), false));
+                label
+            };
+            let start = add_boundary(range.start);
+            let end = add_boundary(range.end);
+            node.inline_local_ranges.push(InlineLocalRange {
+                start,
+                end,
+                first_local: *first_local,
+            });
+        }
 
         // The labels an instruction gets besides the reader's: they stand right after the
         // reader's label there, ahead of its line numbers, as one run of labels does in kotlinc. A
         // label the builder bound only after marking the offset's line stands after that line
         // number instead, as kotlinc's does when it is visited after the `LineNumberNode`.
         let extra = |index: usize, after_line: bool| {
-            let builder = offsets
-                .get(index)
-                .and_then(|offset| builder_labels.get(offset))
+            let offset = offsets.get(index).copied().unwrap_or(code_len);
+            let builder = builder_labels
+                .get(&offset)
                 .into_iter()
                 .flatten()
                 .filter(move |&&(_, after)| after == after_line)

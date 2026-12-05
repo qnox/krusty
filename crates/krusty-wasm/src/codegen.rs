@@ -68,6 +68,7 @@ impl WasmBackend {
 #[derive(Default)]
 pub struct WasmModule {
     started: Option<Started>,
+    library_floating_point_text: bool,
     /// A file was declined, so the module is incomplete and is never encoded.
     declined: bool,
     /// The function the program starts in, and the file that declares it, once one has.
@@ -88,6 +89,8 @@ pub struct WasmModule {
     /// top-level property access, as kotlinc does; a dependency's file has no such access path
     /// from another dependency's.
     initializers: Vec<u32>,
+    /// Support initializers run before eager source initializers, including deferred support.
+    support_initializers: Vec<u32>,
 }
 
 struct Started {
@@ -188,7 +191,60 @@ impl Backend for WasmBackend {
         true
     }
 
+    fn supports_library_floating_point_text(&self) -> bool {
+        true
+    }
+
+    fn enable_library_floating_point_text(&self, state: &mut Self::State) {
+        state.library_floating_point_text = true;
+    }
+
+    fn needs_library_floating_point_text(&self, state: &Self::State) -> bool {
+        state
+            .started
+            .as_ref()
+            .is_some_and(|started| started.runtime.needs_library_floating_point_text())
+    }
+
+    fn bind_library_floating_point_text(
+        &self,
+        state: &mut Self::State,
+        text: &krusty::backend::FloatingPointText,
+        diags: &mut krusty::diag::DiagSink,
+    ) {
+        let Some(started) = &mut state.started else {
+            return;
+        };
+        if !started.runtime.needs_library_floating_point_text() {
+            return;
+        }
+        let result = started
+            .callables
+            .dependency_object(text.companion)
+            .ok_or("the selected floating-point formatter did not publish its companion instance")
+            .and_then(|owner| {
+                started.runtime.bind_library_floating_point_text(
+                    &mut started.module,
+                    owner,
+                    started.callables.dependency(&text.float),
+                    started.callables.dependency(&text.double),
+                )
+            });
+        if let Err(message) = result {
+            diags.error(
+                krusty::diag::Span::new(0, 0),
+                format!("internal error: {message}"),
+            );
+        }
+    }
+
     fn imports_wasm_functions(&self) -> bool {
+        true
+    }
+
+    /// An unsigned array's runtime object is the record of its library class, so its `Collection`
+    /// and `Iterable` members are the class's own overrides.
+    fn boxes_array_value_classes_by_overrides(&self) -> bool {
         true
     }
 
@@ -199,6 +255,15 @@ impl Backend for WasmBackend {
         lower::is_direct_operation(operation)
             || (operation == krusty::backend::BackendCompilerIntrinsic::JsCode
                 && self.target == WasmTarget::Js)
+    }
+
+    /// The stdlib's GC array classes and its `String` seam over them are this target's own array
+    /// and string representation, recognized by their exact declared signatures.
+    fn realizes_dependency_callable(
+        &self,
+        signature: krusty::backend::DependencyCallableSignature<'_>,
+    ) -> bool {
+        lower::array_storage::calls::recognize(signature).is_some()
     }
 
     /// An array classifier's `storage` property is this target's own array storage, and an
@@ -293,9 +358,14 @@ impl Backend for WasmBackend {
         // checks on them.
         file.ir.record_klib_checks();
         let library = library_behavior::of(file.ir.reference);
-        let started = state
-            .started
-            .get_or_insert_with(|| Started::new(self.target, library));
+        let library_floating_point_text = state.library_floating_point_text;
+        let started = state.started.get_or_insert_with(|| {
+            let mut started = Started::new(self.target, library);
+            if library_floating_point_text {
+                started.runtime.enable_library_floating_point_text();
+            }
+            started
+        });
         if started.runtime.library() != library {
             decline(
                 state,
@@ -398,7 +468,14 @@ impl Backend for WasmBackend {
             decline(state, construct);
             return Vec::new();
         }
-        state.initializers.extend(lowered.initializer);
+        match file.kind {
+            krusty::backend::CheckedIrUnitKind::Source => {
+                state.initializers.extend(lowered.initializer);
+            }
+            krusty::backend::CheckedIrUnitKind::DependencySupport => {
+                state.support_initializers.extend(lowered.initializer);
+            }
+        }
         if let Some((function, _)) = selected {
             let entry = match lowered.functions.get(function as usize).copied() {
                 Some(Some(entry)) => entry,
@@ -474,7 +551,7 @@ impl Backend for WasmBackend {
         let ty = started.module.func_type(Vec::new(), Vec::new());
         let mut code = Code::default();
         let mut locals = Vec::new();
-        for initializer in &state.initializers {
+        for initializer in state.support_initializers.iter().chain(&state.initializers) {
             code.call(*initializer);
         }
         if let Some(file) = state.entry_file_initialization {
@@ -791,7 +868,7 @@ mod tests {
     }
 
     /// A floating box prints its value, so another file boxing one leaves an erased `toString`
-    /// compilable.
+    /// compilable with the standard library that supplies its text formatter.
     #[test]
     fn an_erased_to_string_prints_another_files_floating_box() {
         let show = "fun show(value: Any?): String = value.toString()\n\
@@ -802,7 +879,8 @@ mod tests {
         ] {
             for target in WasmTarget::ALL {
                 for sources in [[show, other], [other, show]] {
-                    let (outputs, diagnostics) = compile_program(target, Entry::Box, &sources);
+                    let (outputs, diagnostics) =
+                        compile_program_with_stdlib(target, Entry::Box, &sources);
                     assert_eq!(diagnostics, Vec::<String>::new(), "{sources:?}");
                     assert!(!outputs.is_empty(), "{sources:?}");
                 }

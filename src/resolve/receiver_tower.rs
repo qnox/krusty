@@ -151,12 +151,8 @@ pub(super) fn reject_unsafe_implicit_receiver_member(
         return false;
     };
     let rendered = checker.diagnostic_type_name(receiver, &[receiver]);
-    checker.diags.error(
-        checker.span(expression),
-        format!(
-            "only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type '{rendered}'."
-        ),
-    );
+    let report = crate::diagnostic_wording::unsafe_call(checker.file.language.reference, &rendered);
+    checker.diags.report_error(checker.span(expression), report);
     true
 }
 
@@ -432,6 +428,38 @@ impl ImplicitReceiver {
     }
 }
 
+/// Runtime identity of the implicit receiver selected by semantic resolution.
+///
+/// `ty` is the receiver type used to select the member. `current` is deliberately separate: a
+/// generated subclass can implement the current receiver at runtime (an enum-entry body is checked
+/// as `A` but lowered with `this: A$Entry`). Lowering must load that receiver by identity instead of
+/// repeating a subtype search from the physical scope.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImplicitReceiverSelection {
+    pub ty: Ty,
+    pub current: bool,
+    /// Position in the checker receiver tower, nearest first. Lowering consumes this stable scope
+    /// coordinate instead of searching same-typed receivers again.
+    pub receiver_depth: usize,
+    /// Exact stable classifier declaration for a class-receiver rung. This makes labeled and
+    /// captured enclosing `this` values independent of unrelated receiver-tower rungs.
+    pub classifier: Option<crate::fir::DeclarationId>,
+    /// Exact lexical binding for a context receiver parameter. Ordinary dispatch/extension receivers
+    /// leave this unset and use their receiver coordinate.
+    pub context_binding: Option<ContextBinding>,
+    /// Exact singleton declaration when the selected receiver is a lexical object rather than a
+    /// scoped `this` value. `None` means lowering must materialize the selected scoped receiver.
+    pub singleton: Option<SingletonValue>,
+    /// The selected rung is a context parameter rather than a dispatch, extension or lambda
+    /// receiver. kotlinc reads a context parameter passed as an implicit context argument with no
+    /// source offsets, while it reads a receiver at the call's own.
+    pub context_parameter: bool,
+    /// Declaration identity for a context receiver without a lexical alias.
+    pub(crate) context_receiver_role: Option<ReceiverDeclarationRole>,
+    /// Role-authenticated frame changes, consumed only for construction-site forwards.
+    pub(crate) construction_sites: Vec<constructor_receiver_frames::ConstructorReceiverProjection>,
+}
+
 impl ImplicitReceiverSelection {
     /// Matching selection for a signature-evaluation receiver tower.
     pub(super) fn signature_receiver(ty: Ty) -> Self {
@@ -443,6 +471,7 @@ impl ImplicitReceiverSelection {
             context_binding: None,
             singleton: None,
             context_parameter: false,
+            context_receiver_role: None,
             construction_sites: Vec::new(),
         }
     }

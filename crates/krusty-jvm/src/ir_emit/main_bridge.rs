@@ -25,8 +25,8 @@ impl PendingMainBridge {
         PendingMainBridge(MainBridge::plan(ir, env, facade_functions))
     }
 
-    /// Emit the bridge ahead of `function` when it is the first one without a source position,
-    /// after `preceding` emits what kotlinc generates before it.
+    /// Emit the accumulated facade overloads before the first lifted function, then the bridge
+    /// before the first function without a source position.
     pub(super) fn before_function(
         &mut self,
         ir: &IrFile,
@@ -35,7 +35,12 @@ impl PendingMainBridge {
         cw: &mut ClassWriter,
         preceding: impl FnOnce(&mut ClassWriter),
     ) {
-        if !ir.fn_source_order.contains_key(&function) {
+        if ir.lifted_functions.contains_key(&function) {
+            preceding(cw);
+            if !ir.fn_source_order.contains_key(&function) {
+                self.finish(ir, facade, cw, |_| {});
+            }
+        } else if !ir.fn_source_order.contains_key(&function) {
             self.finish(ir, facade, cw, preceding);
         }
     }

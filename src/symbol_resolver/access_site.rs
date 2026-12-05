@@ -89,7 +89,7 @@ impl<'a> SymbolResolver<'a> {
                     || self
                         .lib
                         .dependency_access_policy()
-                        .internal_classifier_accessible(internal)))
+                        .internal_classifier_accessible_in(self.access_file, internal)))
         {
             return true;
         }
@@ -183,6 +183,6 @@ impl<'a> SymbolResolver<'a> {
 
     /// Source visibility of a package-level or extension property from this access site.
     pub(super) fn property_visible(&self, property: &PropertyInfo) -> bool {
-        self.visibility_suppressed || source_property_visible(self.lib, property)
+        self.visibility_suppressed || source_property_visible(self.lib, self.access_file, property)
     }
 }

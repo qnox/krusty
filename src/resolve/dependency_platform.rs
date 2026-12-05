@@ -508,6 +508,10 @@ impl SymbolSource for DependencyPlatform {
                     source_properties,
                 ),
             ),
+            companion_extensions: crate::libraries::Callables::concat([
+                &primary.companion_extensions,
+                &source.companion_extensions,
+            ]),
             importable_declaration: primary.importable_declaration || source.importable_declaration,
         });
         if !merged.is_empty() {
@@ -532,6 +536,14 @@ impl SemanticPlatform for DependencyPlatform {
 
     fn dependency_access_policy(&self) -> &dyn crate::libraries::DependencyAccessPolicy {
         self.platform.dependency_access_policy()
+    }
+
+    fn member_read_stability(
+        &self,
+        file: u32,
+        property: &PropertyInfo,
+    ) -> crate::libraries::PropertyReadStability {
+        self.platform.member_read_stability(file, property)
     }
 
     fn validate_initialization(&self) -> Result<(), crate::libraries::PlatformInitializationError> {

@@ -4,8 +4,11 @@
 
 use super::metadata_policy::finish_local_synthetic_class;
 use super::{
-    constructor_defaults, emit_return, finish_code, jvm_declared_ty, load, new_writer, slot_words,
-    EmitEnv, EmitOptions,
+    constructor_defaults, emit_return, finish_code, finish_code_sig, jvm_declared_ty, load,
+    new_writer, slot_words, EmitEnv, EmitOptions,
+};
+use krusty::backend::annotation_members::{
+    AnnotationInstancePlan, AnnotationValueComparison, ANNOTATION_MEMBER_HASH_MULTIPLIER,
 };
 use krusty::ir::IrFile;
 use krusty::jvm::classfile::{ClassWriter, CodeBuilder};
@@ -27,6 +30,49 @@ pub(super) fn annotation_interface_member(
         (result != type_descriptor(stored)).then(|| format!("(){result}"))
     });
     (descriptor, signature)
+}
+
+/// Generic `Signature` of the impl constructor, when a parameter carries a type argument the
+/// descriptor erases. kotlinc writes `(Lkotlin/reflect/KClass<*>;)V` for a `KClass<*>` member and
+/// omits the attribute when it would only repeat the descriptor.
+fn annotation_impl_constructor_signature(
+    ir: &IrFile,
+    env: &EmitEnv<'_>,
+    members: &[(String, Ty)],
+    descriptor: &str,
+) -> Option<String> {
+    let formatter = super::signature_formatter::JvmSignatureFormatter::new(ir, env);
+    let mut signature = String::from("(");
+    for (_, ty) in members {
+        signature.push_str(&constructor_parameter_signature(&formatter, *ty)?);
+    }
+    signature.push_str(")V");
+    (signature != descriptor).then_some(signature)
+}
+
+/// One constructor parameter. A `KClass` member keeps its type argument (`Lkotlin/reflect/KClass<*>;`);
+/// every other parameter is already the descriptor, which carries no type argument of its own.
+fn constructor_parameter_signature(
+    formatter: &super::signature_formatter::JvmSignatureFormatter<'_>,
+    ty: Ty,
+) -> Option<String> {
+    use crate::annotation_kclass::{
+        is_annotation_kclass, is_annotation_kclass_array, kclass_argument, KClassArgument,
+    };
+    let (prefix, owner) = if is_annotation_kclass(ty) {
+        ("Lkotlin/reflect/KClass<", ty)
+    } else if is_annotation_kclass_array(ty) {
+        ("[Lkotlin/reflect/KClass<", ty.non_null().array_elem()?)
+    } else {
+        return Some(type_descriptor(ty));
+    };
+    let rendered = match kclass_argument(owner)? {
+        KClassArgument::Star => "*".to_string(),
+        KClassArgument::Projected(argument) => {
+            formatter.ty_at(&argument, super::signature_formatter::Wildcards::Generic)?
+        }
+    };
+    Some(format!("{prefix}{rendered}>;"))
 }
 
 /// The generic `Signature` of the field that stores a `KClass` member: `Class<*>` (`Class<*>[]` for
@@ -138,10 +184,11 @@ pub(super) fn emit_annotation_impl_class(
     let fq = c.fq_name();
     // Semantic member types. A `KClass` member stays `KClass` here: the constructor receives that
     // value. The field and the accessor store `java.lang.Class` instead.
-    let members: Vec<(String, Ty)> = c
-        .fields
+    let plan = AnnotationInstancePlan::of(c);
+    let members: Vec<(String, Ty)> = plan
+        .members
         .iter()
-        .map(|f| (f.name.clone(), jvm_declared_ty(&f.ty)))
+        .map(|member| (member.name.to_owned(), jvm_declared_ty(&member.ty)))
         .collect();
     let stored: Vec<Ty> = members
         .iter()
@@ -185,7 +232,8 @@ pub(super) fn emit_annotation_impl_class(
                 .map(|(_, jt)| type_descriptor(*jt))
                 .collect::<String>()
         );
-        cw.reserve_method_pool("<init>", &desc, None, &[]);
+        let signature = annotation_impl_constructor_signature(ir, env, &members, &desc);
+        cw.reserve_method_pool("<init>", &desc, signature.as_deref(), &[]);
         let mut ctor = CodeBuilder::new(1 + params_words);
         // Every REFERENCE member is guarded at entry, before `super()` — kotlinc's shape, and the
         // same `Intrinsics.checkNotNullParameter` any non-null parameter gets. An annotation member
@@ -247,9 +295,23 @@ pub(super) fn emit_annotation_impl_class(
         // A member typed as a value class hides the constructor like any other constructor taking
         // one: private here, with the `DefaultConstructorMarker` overload emitted after the members.
         if hides_constructor {
-            finish_code::<0x0002>(&mut cw, "<init>", &desc, &mut ctor, ctor_locals);
+            finish_code_sig::<0x0002>(
+                &mut cw,
+                "<init>",
+                &desc,
+                &mut ctor,
+                ctor_locals,
+                signature.as_deref(),
+            );
         } else {
-            finish_code::<0x0001>(&mut cw, "<init>", &desc, &mut ctor, ctor_locals);
+            finish_code_sig::<0x0001>(
+                &mut cw,
+                "<init>",
+                &desc,
+                &mut ctor,
+                ctor_locals,
+                signature.as_deref(),
+            );
         }
         let mut locals = vec![("this".to_string(), format!("L{fq};"), 0)];
         let mut debug_slot = 1u16;
@@ -306,17 +368,10 @@ pub(super) fn emit_annotation_impl_class(
         );
     }
 
-    emit_annotation_equals(env, &mut cw, &fq, iface, &members, &stored);
+    emit_annotation_equals(env, &mut cw, &fq, iface, &members, &stored, &plan);
     let declared = declared_member_types(ir, c, &stored);
-    emit_annotation_hashcode(ir, env, &mut cw, &fq, &stored, &declared, &members);
-    emit_annotation_tostring(
-        &mut cw,
-        &fq,
-        &iface_name.kotlin_qualified_name(),
-        &stored,
-        &declared,
-        &members,
-    );
+    emit_annotation_hashcode(ir, env, &mut cw, &fq, &stored, &declared, &plan);
+    emit_annotation_tostring(&mut cw, &fq, &stored, &declared, &plan);
     // annotationType(): return <iface>.class. LAST, after the `Object` overrides — kotlinc's member
     // order, and the method table is part of the class file, so emitting it beside the member
     // accessors diverged from the reference on every annotation that is instantiated.
@@ -377,6 +432,7 @@ fn emit_annotation_equals(
     iface: &str,
     members: &[(String, Ty)],
     stored: &[Ty],
+    plan: &AnnotationInstancePlan<'_>,
 ) {
     // kotlinc's shape. Three things differ from the obvious encoding, all visible in the class file:
     //
@@ -403,7 +459,7 @@ fn emit_annotation_equals(
     cb.aload(1);
     cb.checkcast(icls);
     cb.astore(2);
-    for ((name, semantic), stored_ty) in members.iter().zip(stored) {
+    for (index, ((name, semantic), stored_ty)) in members.iter().zip(stored).enumerate() {
         let aref =
             cw.interface_methodref(iface, name, &format!("(){}", type_descriptor(*stored_ty)));
         let next = cb.new_label();
@@ -427,13 +483,13 @@ fn emit_annotation_equals(
                 cb.lcmp();
                 cb.ifeq(next);
             }
-            Ty::Float | Ty::Double => {
+            _ if plan.members[index].comparison == AnnotationValueComparison::FloatBits => {
                 let (wrap, pd) = prim_wrapper(*semantic).unwrap();
                 let compare = cw.methodref(wrap, "compare", &format!("({pd}{pd})I"));
                 cb.invokestatic(compare, 2 * slot_words(*semantic) as i32, 1);
                 cb.ifeq(next);
             }
-            _ if semantic.is_array() => {
+            _ if plan.members[index].comparison == AnnotationValueComparison::ArrayContents => {
                 let arr_desc = arrays_param_desc(*semantic);
                 let eq = cw.methodref(
                     "java/util/Arrays",
@@ -493,7 +549,7 @@ fn emit_annotation_hashcode(
     fq: &str,
     stored: &[Ty],
     declared: &[Ty],
-    members: &[(String, Ty)],
+    plan: &AnnotationInstancePlan<'_>,
 ) {
     // kotlinc's shape, instruction for instruction. Two things are deliberate rather than
     // incidental, because both are visible in the class file even though neither changes the value:
@@ -507,15 +563,16 @@ fn emit_annotation_hashcode(
     // adds that into the accumulator (from the second member on) and stores it back. kotlinc names
     // that temporary `result` and gives it a debug row from its first store to the return, which is
     // also what keeps its stores and loads in the method body.
-    let accumulates = members.len() > 1;
+    let accumulates = plan.members.len() > 1;
     let mut result_start = None;
     cw.reserve_method_pool("hashCode", "()I", None, &[]);
     let mut cb = CodeBuilder::new(if accumulates { 2 } else { 1 });
-    for (index, ((name, _), jt)) in members.iter().zip(stored).enumerate() {
+    for (index, (member, jt)) in plan.members.iter().zip(stored).enumerate() {
+        let name = member.name;
         cb.push_string(name, cw);
         let string_hash = cw.methodref("java/lang/String", "hashCode", "()I");
         cb.invokevirtual(string_hash, 0, 1);
-        cb.push_int(127, cw);
+        cb.push_int(ANNOTATION_MEMBER_HASH_MULTIPLIER, cw);
         cb.imul();
         let fref = cw.fieldref(fq, name, &type_descriptor(*jt));
         cb.aload(0);
@@ -529,7 +586,7 @@ fn emit_annotation_hashcode(
                 );
                 cb.invokestatic(hc, slot_words(carrier) as i32, 1);
             }
-            (None, array) if array.is_array() => {
+            (None, array) if member.comparison == AnnotationValueComparison::ArrayContents => {
                 let ad = arrays_param_desc(array);
                 let hc = cw.methodref("java/util/Arrays", "hashCode", &format!("({ad})I"));
                 cb.invokestatic(hc, 1, 1);
@@ -567,7 +624,7 @@ fn emit_annotation_hashcode(
         }
     }
     // An annotation with no members hashes to 0.
-    if members.is_empty() {
+    if plan.members.is_empty() {
         cb.push_int(0, cw);
     }
     cb.ireturn();
@@ -595,16 +652,15 @@ fn emit_annotation_hashcode(
 fn emit_annotation_tostring(
     cw: &mut ClassWriter,
     fq: &str,
-    source_name: &str,
     stored: &[Ty],
     declared: &[Ty],
-    members: &[(String, Ty)],
+    plan: &AnnotationInstancePlan<'_>,
 ) {
     cw.reserve_method_pool("toString", "()Ljava/lang/String;", None, &[]);
     let mut cb = CodeBuilder::new(1);
     // A MEMBERLESS annotation renders to a constant, so kotlinc emits no `StringBuilder` at all.
-    if members.is_empty() {
-        cb.push_string(&format!("@{source_name}()"), cw);
+    if plan.members.is_empty() {
+        cb.push_string(&format!("{})", plan.prefix), cw);
         cb.areturn();
         finish_annotation_tostring(cw, fq, &mut cb);
         return;
@@ -628,20 +684,18 @@ fn emit_annotation_tostring(
         cb.push_string(s, cw);
         cb.invokevirtual(append_str(cw), 1, 1);
     };
-    for (i, ((name, _), jt)) in members.iter().zip(stored).enumerate() {
+    for (i, (member, jt)) in plan.members.iter().zip(stored).enumerate() {
+        let name = member.name;
         // Adjacent literals are ONE `ldc`: the class prefix runs into the first member's name
         // (`"@Mk(v="`), and each later member's separator into its own (`", s="`). kotlinc builds the
         // constant that way, so emitting `"@Mk("` and `"v="` as two appends diverged on every
         // annotation that is instantiated.
-        append_lit(
-            &mut cb,
-            cw,
-            &if i == 0 {
-                format!("@{source_name}({name}=")
-            } else {
-                format!(", {name}=")
-            },
-        );
+        let label = plan.label(i);
+        if i == 0 {
+            append_lit(&mut cb, cw, &format!("{}{label}", plan.prefix));
+        } else {
+            append_lit(&mut cb, cw, &label);
+        }
         let fref = cw.fieldref(fq, name, &type_descriptor(*jt));
         match (unsigned_member_impl(declared[i], *jt), *jt) {
             (Some((owner, carrier)), _) => {
@@ -660,7 +714,7 @@ fn emit_annotation_tostring(
                 );
                 cb.invokevirtual(ap, 1, 1);
             }
-            (None, array) if array.is_array() => {
+            (None, array) if member.comparison == AnnotationValueComparison::ArrayContents => {
                 cb.aload(0);
                 cb.getfield(fref, 1);
                 let ad = arrays_param_desc(array);

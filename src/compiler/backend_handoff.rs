@@ -32,6 +32,7 @@ pub(super) struct ModuleEmission<'a> {
     /// The backend appends a `CharSequence` to a `StringBuilder` through its `length` and `get`
     /// ([`crate::backend::Backend::appends_char_sequences_by_index`]).
     pub appends_char_sequences_by_index: bool,
+    pub klib_first_stage_inlining: bool,
 }
 
 /// Freeze `ir`'s backend view, or report an internal error when a dependency identity the IR holds
@@ -177,6 +178,8 @@ pub(super) fn checked_ir_file<'a>(
         source,
         classifiers,
         callables,
+        klib_first_stage_inlining: module.klib_first_stage_inlining,
+        klib_dependency_inline_bodies: None,
         dependency_exports: Default::default(),
         native_plugins: symbols.native_plugins(),
         module_name: module.module_name,
@@ -185,20 +188,36 @@ pub(super) fn checked_ir_file<'a>(
     })
 }
 
-/// The classifiers of the objects and enums the emitted source reads and does not declare: the
-/// library classes a unit may materialize, whose inherited members dispatch reaches.
-fn source_read_objects(ir: &crate::ir::IrFile) -> Vec<crate::types::TypeName> {
+/// The classifiers of the objects, enums and unsigned arrays the emitted source reads and does not
+/// declare: the library classes a unit may materialize, whose inherited members dispatch reaches.
+/// A value of an unsigned array type is an instance of its library class, so a call through an
+/// interface the class implements reaches the class's overrides, which a target that dispatches a
+/// boxed array to them needs emitted
+/// ([`crate::backend::Backend::boxes_array_value_classes_by_overrides`]).
+pub(super) fn source_read_objects(ir: &crate::ir::IrFile) -> Vec<crate::types::TypeName> {
     let mut objects: Vec<crate::types::TypeName> = Vec::new();
+    let mut note = |classifier: crate::types::TypeName| {
+        if ir.class_id_by_name(classifier).is_none() && !objects.contains(&classifier) {
+            objects.push(classifier);
+        }
+    };
     for expression in crate::ir::emitted_body_roots(ir)
         .into_iter()
         .flat_map(|root| crate::ir::value_namespace_expressions(ir, root))
     {
-        let Some(classifier) = crate::ir::instances_read(ir, expression) else {
-            continue;
-        };
-        if ir.class_id_by_name(classifier).is_none() && !objects.contains(&classifier) {
-            objects.push(classifier);
+        if let Some(classifier) = crate::ir::instances_read(ir, expression) {
+            note(classifier);
         }
+    }
+    // A signature names the class a value of it has, wherever the body only passes it on.
+    for function in &ir.functions {
+        function
+            .params
+            .iter()
+            .copied()
+            .chain([function.ret])
+            .filter_map(crate::ir::unsigned_array_class)
+            .for_each(&mut note);
     }
     objects
 }
@@ -288,7 +307,10 @@ pub(super) fn prepare_common_ir(
     crate::backend::default_arguments::realize(
         &mut file.ir,
         &mut file.callables,
-        |function| file.dependency_exports.callable(function).is_some(),
+        |function| {
+            file.dependency_exports.callable(function).is_some()
+                || file.dependency_exports.is_entry_only(function)
+        },
         |constructor| {
             classifiers.declares_instance(
                 &crate::backend::instance_links::InstanceEntry::Constructor {

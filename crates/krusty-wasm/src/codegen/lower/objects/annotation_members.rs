@@ -11,6 +11,7 @@
 //! * `toString` prints `@Name(first=…, second=…)`, `Name` being the Kotlin qualified name and an
 //!   array member printed by its contents.
 
+use krusty::backend::annotation_members::{AnnotationInstancePlan, AnnotationValueComparison};
 use krusty::backend::class_tables::AnyMember;
 use krusty::ir::ClassId;
 use krusty::types::Ty;
@@ -30,6 +31,7 @@ pub(super) fn define_annotation_members(
 ) -> Result<(), Unsupported> {
     for &(class, member, function, ty) in &classes.annotation_members {
         let declaration = &context.ir.classes[class as usize];
+        let plan = AnnotationInstancePlan::of(declaration);
         let mut parameters = vec![Ty::obj_name(declaration.fq_name)];
         let result = match member {
             AnyMember::Equals => {
@@ -48,9 +50,9 @@ pub(super) fn define_annotation_members(
             result,
         );
         match member {
-            AnyMember::Equals => body.annotation_equals(classes, class)?,
-            AnyMember::HashCode => body.annotation_hash_code(classes, class)?,
-            AnyMember::ToString => body.annotation_to_string(classes, class)?,
+            AnyMember::Equals => body.annotation_equals(classes, class, &plan)?,
+            AnyMember::HashCode => body.annotation_hash_code(classes, class, &plan)?,
+            AnyMember::ToString => body.annotation_to_string(classes, class, &plan)?,
         }
         let (code, locals) = body.finish();
         module.define(function, Function { ty, locals, code });
@@ -58,31 +60,23 @@ pub(super) fn define_annotation_members(
     Ok(())
 }
 
-/// Java's `String.hashCode`, which every target gives a member's name.
-fn name_hash(name: &str) -> i32 {
-    name.encode_utf16().fold(0i32, |hash, unit| {
-        hash.wrapping_mul(31).wrapping_add(i32::from(unit))
-    })
-}
-
 impl Body<'_> {
-    /// Each member of `class` as its Kotlin name, its declared type, and a local holding the value
-    /// read from the instance in parameter local `instance`, which the caller has proven to be of
-    /// the class's struct type.
+    /// Read the planned members into locals from an instance of the class's struct type.
     fn read_annotation_members(
         &mut self,
         classes: &FileClasses,
         class: ClassId,
         instance: u32,
-    ) -> Result<Vec<(String, Ty, u32)>, Unsupported> {
+        plan: &AnnotationInstancePlan<'_>,
+    ) -> Result<Vec<u32>, Unsupported> {
         let ir = self.ir;
         let structure = classes.structure(class);
         let mut members = Vec::new();
-        for (index, field) in ir.classes[class as usize].fields.iter().enumerate() {
-            let value = carrier(field.ty)?.ok_or_else(|| {
+        for (index, member) in plan.members.iter().enumerate() {
+            let value = carrier(member.ty)?.ok_or_else(|| {
                 format!(
                     "an annotation member of `{}` (`{}`)",
-                    super::super::describe(field.ty),
+                    super::super::describe(member.ty),
                     ir.classes[class as usize].fq_name()
                 )
             })?;
@@ -92,7 +86,7 @@ impl Body<'_> {
                 .ref_cast(false, HeapType::Concrete(structure))
                 .struct_get(structure, classes.field(class, index as u32))
                 .local_set(local);
-            members.push((field.name.clone(), field.ty, local));
+            members.push(local);
         }
         Ok(members)
     }
@@ -101,9 +95,10 @@ impl Body<'_> {
         &mut self,
         classes: &FileClasses,
         class: ClassId,
+        plan: &AnnotationInstancePlan<'_>,
     ) -> Result<(), Unsupported> {
         let structure = classes.structure(class);
-        let ours = self.read_annotation_members(classes, class, 0)?;
+        let ours = self.read_annotation_members(classes, class, 0, plan)?;
         self.code
             .block(BlockType::Value(crate::encode::ValType::I32));
         self.code
@@ -114,16 +109,20 @@ impl Body<'_> {
             .i32_const(0)
             .br(1)
             .end();
-        let theirs = self.read_annotation_members(classes, class, 1)?;
-        for ((_, ty, ours), (_, _, theirs)) in ours.into_iter().zip(theirs) {
-            if ty.non_null().is_array() {
+        let theirs = self.read_annotation_members(classes, class, 1, plan)?;
+        for (member, (ours, theirs)) in plan.members.iter().zip(ours.into_iter().zip(theirs)) {
+            if member.comparison == AnnotationValueComparison::ArrayContents {
                 self.generated_array_content_equals(
                     Operand::Local(ours),
                     Operand::Local(theirs),
-                    ty,
+                    member.ty,
                 )?;
             } else {
-                self.generated_property_equals(Operand::Local(ours), Operand::Local(theirs), ty)?;
+                self.generated_property_equals(
+                    Operand::Local(ours),
+                    Operand::Local(theirs),
+                    member.ty,
+                )?;
             }
             self.code
                 .op(EQZ32)
@@ -140,12 +139,13 @@ impl Body<'_> {
         &mut self,
         classes: &FileClasses,
         class: ClassId,
+        plan: &AnnotationInstancePlan<'_>,
     ) -> Result<(), Unsupported> {
-        let members = self.read_annotation_members(classes, class, 0)?;
+        let locals = self.read_annotation_members(classes, class, 0, plan)?;
         self.code.i32_const(0);
-        for (name, ty, local) in members {
-            self.code.i32_const(name_hash(&name).wrapping_mul(127));
-            self.generated_property_hash(Operand::Local(local), ty)?;
+        for (member, local) in plan.members.iter().zip(locals) {
+            self.code.i32_const(member.name_hash_weight());
+            self.generated_property_hash(Operand::Local(local), member.ty)?;
             self.code.op(XOR32).op(ADD32);
         }
         Ok(())
@@ -155,22 +155,19 @@ impl Body<'_> {
         &mut self,
         classes: &FileClasses,
         class: ClassId,
+        plan: &AnnotationInstancePlan<'_>,
     ) -> Result<(), Unsupported> {
-        let members = self.read_annotation_members(classes, class, 0)?;
+        let locals = self.read_annotation_members(classes, class, 0, plan)?;
         let concat = self.runtime.string_concat;
-        let name = self.ir.classes[class as usize]
-            .fq_name_id()
-            .kotlin_qualified_name();
-        self.string_constant(&format!("@{name}("));
-        for (index, (member, ty, local)) in members.into_iter().enumerate() {
-            let separator = if index == 0 { "" } else { ", " };
-            self.string_constant(&format!("{separator}{member}="));
+        self.string_constant(&plan.prefix);
+        for (index, (member, local)) in plan.members.iter().zip(locals).enumerate() {
+            self.string_constant(&plan.label(index));
             self.code.call(concat);
-            if ty.non_null().is_array() {
-                self.generated_array_to_string(Operand::Local(local), ty)?;
+            if member.comparison == AnnotationValueComparison::ArrayContents {
+                self.generated_array_to_string(Operand::Local(local), member.ty)?;
             } else {
                 self.code.local_get(local);
-                self.stacked_string_of(ty)?;
+                self.stacked_string_of(member.ty)?;
             }
             self.code.call(concat);
         }

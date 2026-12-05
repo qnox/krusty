@@ -65,12 +65,16 @@ fn selected_any_equals_override(
 fn value_class_equals_hint(
     index: &crate::fir::ResolvedModuleIndex,
     owner: crate::fir::DeclarationId,
+    reference: crate::kotlin_version::ReferenceProfile,
 ) -> Option<String> {
+    use crate::fir::{DeclarationFlags, DeclarationKind};
+    use crate::kotlin_version::Quirk;
+
     let header = index.declaration_header(owner)?;
-    if header.kind != crate::fir::DeclarationKind::Classifier
-        || !(header.flags.has(crate::fir::DeclarationFlags::VALUE)
-            || header.flags.has(crate::fir::DeclarationFlags::FULL_VALUE))
-    {
+    let inline = header.flags.has(DeclarationFlags::VALUE);
+    let boxed = header.flags.has(DeclarationFlags::FULL_VALUE);
+    let suggests_boxed = reference.has(Quirk::BoxedValueClassEqualsSuggestsTypedOverload);
+    if header.kind != DeclarationKind::Classifier || !(inline || boxed && suggests_boxed) {
         return None;
     }
     let mut rendered = index.declaration_name(owner)?.to_string();
@@ -98,6 +102,7 @@ fn equals_member_facts(
         crate::fir::DeclarationId,
         crate::fir::ResolvedOperatorEqualsOverride,
     >,
+    reference: crate::kotlin_version::ReferenceProfile,
 ) -> EqualsMemberFacts {
     let Some(header) = index.declaration_header(declaration) else {
         return EqualsMemberFacts::default();
@@ -141,7 +146,7 @@ fn equals_member_facts(
         anonymous_owner,
         any_equals_override,
         typed_value_class_equals,
-        value_class_equals_hint: value_class_equals_hint(index, owner),
+        value_class_equals_hint: value_class_equals_hint(index, owner, reference),
     }
 }
 
@@ -295,6 +300,7 @@ impl Checker<'_> {
                                 index,
                                 declaration,
                                 &self.checked_operator_equals_relations,
+                                self.file.language.reference,
                             )
                         },
                     );

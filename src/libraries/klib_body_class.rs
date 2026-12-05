@@ -62,6 +62,25 @@ impl KlibBodyClassContract {
         self.is_value && !modeled.is_builtin_scalar() && !modeled.is_array()
     }
 
+    /// Whether this is an unsigned array class: a value class the type model carries as an array.
+    /// Its boxes are the target's, so a target that realizes them from the class's own overrides
+    /// ([`crate::backend::Backend::boxes_array_value_classes_by_overrides`]) asks for them too.
+    pub(crate) fn is_array_value_class(&self) -> bool {
+        self.is_value
+            && Ty::obj_name(self.classifier)
+                .canonical_semantic()
+                .is_array()
+    }
+
+    /// The dependency identity of this class's primary constructor, by which a unit selects the
+    /// class when the source has no construction or member of it to select it by.
+    pub(crate) fn primary_constructor_dependency(&self) -> Option<super::KlibDependencyCallable> {
+        Some(super::KlibDependencyCallable {
+            module: self.module.clone(),
+            declaration: super::KlibDeclarationSignature::Public(self.primary_constructor.clone()?),
+        })
+    }
+
     /// Whether a support unit emits this class's members as functions of their receiver value,
     /// materializing no class: a final builtin type of the common type model that is not a value
     /// class, whose values the target carries itself, `Array<T>` included. Such a member
@@ -178,5 +197,27 @@ mod tests {
                 "{modality:?}"
             );
         }
+    }
+
+    #[test]
+    fn an_unsigned_array_class_is_the_array_value_class_with_no_unit_box() {
+        let (mut contract, _) = test_fixture::generic_member_declaration();
+        contract.is_value = true;
+        for (name, array, unit_box) in [
+            ("kotlin/UIntArray", true, false),
+            ("kotlin/ULongArray", true, false),
+            ("kotlin/UInt", false, false),
+            ("sample/Box", false, true),
+        ] {
+            contract.classifier = crate::types::type_name(name);
+            assert_eq!(contract.is_array_value_class(), array, "{name}");
+            assert_eq!(contract.has_unit_box(), unit_box, "{name}");
+        }
+        contract.classifier = crate::types::type_name("kotlin/UIntArray");
+        contract.is_value = false;
+        assert!(
+            !contract.is_array_value_class(),
+            "an array class that is not a value class"
+        );
     }
 }

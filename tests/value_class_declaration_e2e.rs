@@ -23,6 +23,8 @@ use super::common::{
     front_end_diagnostics_located_for, reference_outcome, stdlib_jar, CompilerOutcome,
 };
 
+use super::diagnostics_parity_support::full_value_classes_argument;
+
 const EVERY_TARGET: [CompilationTarget; 5] = [
     CompilationTarget::Jvm,
     CompilationTarget::Js,
@@ -217,8 +219,7 @@ fn a_wrong_parameter_count_is_reported_at_the_parameter_list_on_every_target() {
         );
         assert_eq!(
             krusty_errors(target, "value class V(val x: Int, val y: Int)\n"),
-            vec!["V.kt:1:1: the feature \"full value classes\" is experimental and should be enabled explicitly. This can be done by supplying the compiler argument '-XXLanguage:+FullValueClasses', but note that no stability guarantees are provided."
-                .to_string()],
+            vec![format!("V.kt:1:1: the feature \"full value classes\" is experimental and should be enabled explicitly. This can be done by supplying the compiler argument '{}', but note that no stability guarantees are provided.", full_value_classes_argument())],
             "{target:?}"
         );
     }

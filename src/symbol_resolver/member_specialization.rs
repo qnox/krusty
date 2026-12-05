@@ -300,6 +300,15 @@ fn specialize_member_type_with_unbound(
                     *input_projection = Some(InputProjection::Star);
                     Ty::Nothing
                 }
+                // A capture of such a projection admits no value either: the input stays the
+                // capture, so a call may still relate it, and records why nothing fits it.
+                (TypePosition::In, TyKind::Captured(_, bounds)) if bounds.lower == Ty::Nothing => {
+                    *input_projection = Some(match bounds.projection.kind() {
+                        TyKind::StarProjection(_) => InputProjection::Star,
+                        _ => InputProjection::Out,
+                    });
+                    binding
+                }
                 (TypePosition::Out, TyKind::InProjection(_)) => bound,
                 (TypePosition::In, TyKind::InProjection(inner)) => adjusted(inner),
                 // A classifier argument keeps the projection. An occurrence that excludes null
@@ -353,6 +362,17 @@ fn specialize_member_type_with_unbound(
             policy,
             input_projection,
         )),
+        // `T & Any` is one occurrence of `T`: the binding contributes its non-null form
+        // (`String?` becomes `String`), and a still-symbolic binding stays `U & Any`.
+        TyKind::DefinitelyNotNull(inner) => specialize_member_type_with_unbound(
+            source,
+            inner,
+            bindings,
+            position,
+            policy,
+            input_projection,
+        )
+        .contributed_through_nullable_formal(),
         TyKind::PlatformNullable(inner) => {
             let declared = inner;
             let specialized = specialize_member_type_with_unbound(
@@ -522,12 +542,18 @@ fn flexible_argument(declared: Ty, specialized: Ty, type_parameters: BoundTypePa
         }
         (TyKind::TyParam(_, bound) | TyKind::Var(_, bound), _)
             if bound.is_platform_nullable()
-                && specialized.is_reference()
                 && !specialized.is_nullable()
                 && !specialized.is_platform_nullable()
                 && match type_parameters {
-                    BoundTypeParameters::Rigid => !specialized.is_ty_param(),
-                    BoundTypeParameters::Flexible => true,
+                    BoundTypeParameters::Rigid => {
+                        specialized.is_reference() && !specialized.is_ty_param()
+                    }
+                    // A Java type variable is a reference. An explicit primitive argument is
+                    // that variable's boxed platform type (`Box.create<Int>()` is `Box<Int!>!`),
+                    // not the rigid scalar `Int`.
+                    BoundTypeParameters::Flexible => {
+                        specialized.is_reference() || specialized.scalar_value_repr().is_some()
+                    }
                     // A parameter keeps a not-null argument as written; only a nullable one
                     // gains the not-null face.
                     BoundTypeParameters::FlexibleInput => false,
@@ -656,7 +682,7 @@ fn instantiate_declared_slot(
     });
     if !bindings
         .values()
-        .any(|binding| binding.projection_inner().is_some())
+        .any(|binding| binding.projection_inner().is_some() || binding.is_captured())
         && !contains_flexible_variable(ty)
     {
         return match unbound {

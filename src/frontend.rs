@@ -191,7 +191,7 @@ impl From<SourceSetAnalysis> for StreamingSourceSetAnalysis {
         drop(files);
         drop(types);
         drop(parse_errors);
-        let symbols = symbols.into_pass_two_symbols();
+        let symbols = symbols.into_pass_two_symbols(target);
         Self {
             target,
             symbols,
@@ -617,7 +617,9 @@ struct UnmatchedExpectRoots<'a> {
     matched: &'a crate::fx_hash::HashSet<crate::fir::DeclarationId>,
     incompatible: &'a crate::fx_hash::HashSet<crate::fir::DeclarationId>,
     symbols: &'a FrontendSymbols,
-    module_name: &'a str,
+    session: &'a Session,
+    sources: &'a [SourceInput<'a>],
+    target: CompilationTarget,
     silent: bool,
 }
 
@@ -631,7 +633,9 @@ fn report_unmatched_expect_roots(
         matched,
         incompatible,
         symbols,
-        module_name,
+        session,
+        sources,
+        target,
         silent,
     } = context;
     let mut unmatched = headers
@@ -684,23 +688,24 @@ fn report_unmatched_expect_roots(
             );
             continue;
         };
-        // The target is the PLATFORM's name for itself. A constant here would still say `for JVM`
-        // under another backend, so a provider that does not name itself is a broken contract
-        // rather than an invitation to pick one.
-        let Some(target) = symbols.libraries.diagnostic_target_name() else {
-            diags.error(
-                range,
-                format!(
-                    "internal error: the semantic platform did not name itself, so \
-                     {name} cannot be reported as unactualized"
-                ),
-            );
-            continue;
-        };
+        let compilation_module = session.module_name();
+        let declaration_module = sources
+            .get(source)
+            .and_then(|input| input.fragment)
+            .and_then(crate::source::SourceFragment::name)
+            .unwrap_or(compilation_module);
+        let package = headers.sources.get(stub.source).map(|file| file.package);
         diags.error_kind(
             range,
             crate::diag::DiagnosticKind::Actualization,
-            crate::diagnostic_wording::no_actual_for_expect(name, module_name, target),
+            crate::diagnostic_wording::no_actual_for_expect(
+                session.reference(),
+                name,
+                package,
+                declaration_module,
+                compilation_module,
+                target,
+            ),
         );
     }
 }
@@ -1254,7 +1259,6 @@ where
     F: FnOnce(&[File], &mut FrontendSymbols),
 {
     let project_features = session.features();
-    let module_name = session.module_name();
     let AnalysisScope {
         checked_count,
         inferred_count,
@@ -1292,7 +1296,7 @@ where
         let script_definition = source
             .script_definition
             .cloned()
-            .unwrap_or_else(ScriptDefinition::standard)
+            .unwrap_or_else(|| ScriptDefinition::standard_for(features.reference()))
             .on_classpath(|template| {
                 platform
                     .platform
@@ -1652,6 +1656,7 @@ where
         target,
         diags,
     );
+    symbols.record_type_parameter_annotations(&files[..inferred_end]);
     symbols.source_fragments.publish_expect_sources(
         actual_expect_sources,
         aliased_expects,
@@ -1664,7 +1669,9 @@ where
                 matched: &matched_expect_declarations,
                 incompatible: &incompatible_expects,
                 symbols: &symbols,
-                module_name,
+                session,
+                sources,
+                target,
                 silent: expect_bodies_rejected,
             },
             &mut parse_errors,

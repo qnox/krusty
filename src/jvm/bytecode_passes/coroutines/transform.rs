@@ -21,6 +21,7 @@ use super::state_machine::{
     Machine,
 };
 use super::suspension_points::{collect_suspension_points, SuspensionPoint};
+use super::tail_call_stack_trace_entries::{wrap_tail_call_continuations, TailCallFrame};
 use super::tail_calls::{add_coroutine_suspended_checks, all_suspension_points_are_tail_calls};
 use super::uninitialized_stores::process_uninitialized_stores;
 use super::{
@@ -397,6 +398,14 @@ pub(crate) fn transform_named_function(
 
     if all_suspension_points_are_tail_calls(&method, owner, &points)? {
         add_coroutine_suspended_checks(&mut method, &points);
+        if function.wraps_tail_call_continuations {
+            let frame = TailCallFrame {
+                owner,
+                source_file: function.source_file,
+                continuation_slot: completion,
+            };
+            wrap_tail_call_continuations(&mut method, &points, &frame)?;
+        }
         drop_suspension_markers(&mut method);
         drop_unbox_inline_class_markers(&mut method, &points);
         return Ok(Transformed::TailCalls(finish_method(method, owner)?));

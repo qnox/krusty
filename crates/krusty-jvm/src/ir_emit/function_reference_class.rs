@@ -21,6 +21,14 @@ pub(super) fn emit_func_ref_class(
     let fr = c.func_ref.as_ref().unwrap();
     let physical_arity = u8::try_from(fr.param_tys.len())
         .expect("JVM function-reference arity must fit its runtime carrier");
+    let bound_receiver = if ir
+        .reference
+        .has(krusty::kotlin_version::Quirk::BoundFunctionReferenceNumbersReceiver)
+    {
+        "receiver0"
+    } else {
+        "receiver"
+    };
     // Structural adapters name their exact common-IR target. Derive the physical JVM parameters
     // from that declaration so sparse representation facts (notably shared mutable-capture cells)
     // cannot disagree between the helper descriptor and the reference carrier's invoke call.
@@ -60,10 +68,13 @@ pub(super) fn emit_func_ref_class(
         c.superclass()
     };
     // The carrier's generic header: its runtime base class, then the Kotlin function type it
-    // implements (and the suspend marker interface), written as a supertype, without wildcards.
+    // implements (and the suspend marker interface), written as a supertype, without wildcards. A
+    // function type that reduces to its raw class carries no type arguments to record, so the
+    // class has no `Signature`, as in kotlinc.
     let suspend = fr.is_suspend;
     let signature = JvmSignatureFormatter::new(ir, env)
         .ty_at(&fr.function_type, Wildcards::Supertype)
+        .filter(|function| function.contains('<'))
         .map(|function| {
             let marker = if suspend {
                 "Lkotlin/coroutines/jvm/internal/SuspendFunction;"
@@ -84,7 +95,8 @@ pub(super) fn emit_func_ref_class(
         fq.rsplit_once('/').map(|(p, _)| p) != facade.rsplit_once('/').map(|(p, _)| p);
     let inline_reachable = super::enclosure::in_inline_function_scope(ir, c);
     // kotlinc marks every callable-reference carrier ACC_SYNTHETIC.
-    cw.set_access(if cross_package || inline_reachable {
+    let public_class = super::inline_class_is_public(ir, c.enclosure, inline_reachable);
+    cw.set_access(if cross_package || public_class {
         0x1000 | 0x0001 | 0x0010 | 0x0020 // SYNTHETIC | PUBLIC | FINAL | SUPER
     } else {
         0x1000 | 0x0010 | 0x0020 // SYNTHETIC | FINAL | SUPER
@@ -96,6 +108,20 @@ pub(super) fn emit_func_ref_class(
             Some((name, descriptor)) => cw.set_enclosing_method(&owner, &name, &descriptor),
             None => cw.set_enclosing_class(&owner),
         }
+    }
+    // A reference the inline function itself declares is mapped like the lambdas it declares: the
+    // class carries the function's file as its own source map. One nested in a class or lambda
+    // of that function is the outer class's code, already mapped.
+    if matches!(c.enclosure, Some(krusty::ir::IrEnclosure::Function(function)) if ir.inline_fns.contains(&function))
+    {
+        super::enclosure::start_inline_class_source_map(
+            ir,
+            env.override_results,
+            c,
+            None,
+            facade,
+            &mut cw,
+        );
     }
     env.inner_classes.register(&mut cw);
     cw.add_interface(&jvm_function_interface(physical_arity));
@@ -144,47 +170,7 @@ pub(super) fn emit_func_ref_class(
     let target_ret_jvm = jvm_declared_ty(&target_ret_ty);
     let target_returns_void = matches!(target_ret_ty, Ty::Unit | Ty::Nothing);
     let coerce_unit = fr.ret_ty == Ty::Unit && !target_returns_void;
-    // Reflection records the physical target descriptor without an unbound receiver.
-    let mut signature_desc = String::from("(");
-    let reflection_parameters = fr
-        .reflection_target_param_tys
-        .as_deref()
-        .unwrap_or(&target_param_tys);
-    let reflection_first_arg = if fr.reflection_target_param_tys.is_none() {
-        first_arg.max(usize::from(fr.reflection_receiver_parameter))
-    } else {
-        0
-    };
-    for pt in reflection_parameters.iter().skip(reflection_first_arg) {
-        signature_desc.push_str(&ir_type_desc(pt));
-    }
-    signature_desc.push(')');
-    let reflection_target_ret = fr.reflection_target_ret_ty.unwrap_or(fr.target_ret_ty);
-    let signature_ret = if matches!(reflection_target_ret, Ty::Unit | Ty::Nothing) {
-        "V".to_string()
-    } else {
-        type_descriptor(jvm_declared_ty(&reflection_target_ret))
-    };
-    signature_desc.push_str(&signature_ret);
-    // A local function is reflected under the name its lifted function is finally emitted with.
-    let reflection_name = match fr.reflected {
-        krusty::ir::ReflectedCallable::LocalFunction(function) => {
-            ir.functions[function as usize].name.as_str()
-        }
-        _ => fr.reflection_name.as_deref().unwrap_or(&fr.fn_name),
-    };
-    let signature_name = match fr.dispatch {
-        FrDispatch::Static | FrDispatch::StaticBound => reflection_name,
-        FrDispatch::VirtualUnbound | FrDispatch::VirtualBound => mapped_builtin_virtual_name(
-            call_owner_identity.expect("a virtual function reference has a class owner"),
-            reflection_name,
-            &signature_desc,
-        ),
-    };
-    let signature = fr
-        .reflection_signature
-        .clone()
-        .unwrap_or_else(|| format!("{signature_name}{signature_desc}"));
+    let signature = reflected_signature(ir, fr, &target_param_tys, call_owner_identity);
 
     let call_desc = {
         let mut d = String::from("(");
@@ -272,10 +258,13 @@ pub(super) fn emit_func_ref_class(
                 .zip(ctor_capture_descs.iter().map(String::as_str))
                 .collect::<Vec<_>>();
             if fr.bound_contexts > 0 {
-                parameters.push(("boundContextArguments", "[Ljava/lang/Object;"));
+                parameters.push((
+                    function_reference_invoke::CONTEXT_ARGUMENTS_PARAMETER_NAME,
+                    "[Ljava/lang/Object;",
+                ));
             }
             if fr.bound {
-                parameters.push(("receiver0", "Ljava/lang/Object;"));
+                parameters.push((bound_receiver, "Ljava/lang/Object;"));
             }
             function_reference_invoke::reference_constructor_locals(&mut cw, &fq, &parameters)
         });
@@ -332,9 +321,12 @@ pub(super) fn emit_func_ref_class(
         let sup = cw.methodref(&superclass, "<init>", super_descriptor);
         ctor.invokespecial(sup, if fr.bound { 7 } else { 6 }, 0);
         ctor.ret_void();
-        let mut parameters = vec![("boundContextArguments", "[Ljava/lang/Object;")];
+        let mut parameters = vec![(
+            function_reference_invoke::CONTEXT_ARGUMENTS_PARAMETER_NAME,
+            "[Ljava/lang/Object;",
+        )];
         if fr.bound {
-            parameters.push(("receiver0", "Ljava/lang/Object;"));
+            parameters.push((bound_receiver, "Ljava/lang/Object;"));
         }
         let locals =
             function_reference_invoke::reference_constructor_locals(&mut cw, &fq, &parameters);
@@ -366,7 +358,7 @@ pub(super) fn emit_func_ref_class(
         let locals = function_reference_invoke::reference_constructor_locals(
             &mut cw,
             &fq,
-            &[("receiver0", "Ljava/lang/Object;")],
+            &[(bound_receiver, "Ljava/lang/Object;")],
         );
         // The ctor's access mirrors the class's: a PUBLIC synthetic is constructed from other
         // packages by spliced code.
@@ -701,6 +693,103 @@ pub(super) fn emit_func_ref_class(
         add_singleton_instance_field(&mut cw, &fq);
     }
     super::metadata_policy::finish_reference_class(cw, env, ir, c)
+}
+
+/// Leave a new runtime reference carrying `fr`'s identity on the stack, as kotlinc's
+/// `FunctionAdapter.getFunctionDelegate` builds the reference a fun interface conversion wraps:
+/// `new FunctionReferenceImpl(arity, owner.class, name, signature, flags)` (`AdaptedFunctionReference` for an adapted reference).
+pub(super) fn emit_reference_delegate(
+    ir: &IrFile,
+    fr: &krusty::ir::FuncRef,
+    facade: &str,
+    code: &mut CodeBuilder,
+    cw: &mut ClassWriter,
+) {
+    let physical_arity = u8::try_from(fr.param_tys.len())
+        .expect("JVM function-reference arity must fit its runtime carrier");
+    let target_param_tys = fr
+        .local_target
+        .map(|target| jvm_function_params(ir, target))
+        .unwrap_or_else(|| jvm_tys(&fr.target_param_tys));
+    let owner_class = fr.owner_class_or_facade(facade);
+    let owner_class = krusty::jvm::names::array_class_descriptor(&owner_class)
+        .unwrap_or_else(|| krusty::jvm::jvm_class_map::to_jvm_internal(&owner_class).to_string());
+    let signature = reflected_signature(ir, fr, &target_param_tys, fr.call_owner);
+    // The runtime class the carrier would extend, so a delegate equals the same reference stored
+    // as a value.
+    let runtime = if fr.adapted {
+        "kotlin/jvm/internal/AdaptedFunctionReference"
+    } else {
+        "kotlin/jvm/internal/FunctionReferenceImpl"
+    };
+    let class = cw.class_ref(runtime);
+    code.new_obj(class);
+    code.dup();
+    code.push_int(i32::from(physical_arity), cw);
+    push_reflection_owner(code, cw, fr.owner_class, &owner_class);
+    code.push_string(&fr.fn_name, cw);
+    code.push_string(&signature, cw);
+    code.push_int(fr.flags, cw);
+    let constructor = cw.methodref(
+        runtime,
+        "<init>",
+        "(ILjava/lang/Class;Ljava/lang/String;Ljava/lang/String;I)V",
+    );
+    code.invokespecial(constructor, 5, 0);
+}
+
+/// The JVM signature a reference reflects its declaration as (`name(descriptor)result`).
+pub(super) fn reflected_signature(
+    ir: &IrFile,
+    fr: &krusty::ir::FuncRef,
+    target_param_tys: &[Ty],
+    call_owner_identity: Option<krusty::types::TypeName>,
+) -> String {
+    use krusty::ir::FrDispatch;
+    let first_arg = match fr.dispatch {
+        FrDispatch::VirtualUnbound => 1usize,
+        _ => 0,
+    };
+    // Reflection records the physical target descriptor without an unbound receiver.
+    let mut signature_desc = String::from("(");
+    let reflection_parameters = fr
+        .reflection_target_param_tys
+        .as_deref()
+        .unwrap_or(target_param_tys);
+    let reflection_first_arg = if fr.reflection_target_param_tys.is_none() {
+        first_arg.max(usize::from(fr.reflection_receiver_parameter))
+    } else {
+        0
+    };
+    for pt in reflection_parameters.iter().skip(reflection_first_arg) {
+        signature_desc.push_str(&ir_type_desc(pt));
+    }
+    signature_desc.push(')');
+    let reflection_target_ret = fr.reflection_target_ret_ty.unwrap_or(fr.target_ret_ty);
+    let signature_ret = if matches!(reflection_target_ret, Ty::Unit | Ty::Nothing) {
+        "V".to_string()
+    } else {
+        type_descriptor(jvm_declared_ty(&reflection_target_ret))
+    };
+    signature_desc.push_str(&signature_ret);
+    // A local function is reflected under the name its lifted function is finally emitted with.
+    let reflection_name = match fr.reflected {
+        krusty::ir::ReflectedCallable::LocalFunction(function) => {
+            ir.functions[function as usize].name.as_str()
+        }
+        _ => fr.reflection_name.as_deref().unwrap_or(&fr.fn_name),
+    };
+    let signature_name = match fr.dispatch {
+        FrDispatch::Static | FrDispatch::StaticBound => reflection_name,
+        FrDispatch::VirtualUnbound | FrDispatch::VirtualBound => mapped_builtin_virtual_name(
+            call_owner_identity.expect("a virtual function reference has a class owner"),
+            reflection_name,
+            &signature_desc,
+        ),
+    };
+    fr.reflection_signature
+        .clone()
+        .unwrap_or_else(|| format!("{signature_name}{signature_desc}"))
 }
 
 /// Push the `Class` a carrier reflects its declaration's owner as, the way kotlinc's

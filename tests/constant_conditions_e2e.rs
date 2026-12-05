@@ -216,3 +216,37 @@ fn a_materialized_comparison_tested_again_matches_kotlinc() {
         );
     }
 }
+
+/// A negated range membership: `!(x in a..b)` and `x !in array.indices` are kotlinc's `Not` over
+/// the materialized conjunction, which `ifne` tests. From kotlinc 2.5 the elimination sends the
+/// `goto` that carries each known `int` past that test; the jump over the threaded `goto` stays
+/// because the label the threading made is a node of its own, not the label the method arrived
+/// with. Before 2.5 the materialized Boolean is tested again.
+const NEGATED_MEMBERSHIP: &str = include_str!("box_regressions/negatedRangeMembershipValue.kt");
+
+#[test]
+fn a_negated_range_membership_matches_kotlinc() {
+    let built = compare_with_kotlinc_plugin(
+        "NegatedMembership",
+        NEGATED_MEMBERSHIP,
+        "NegatedMembershipKt",
+        &[common::stdlib_jar()],
+        "17",
+        &[],
+    )
+    .expect("reference kotlinc and javap are required");
+    for member in [
+        "boolean outside(int)",
+        "boolean outsideIndices(int[], int)",
+        "boolean notInside(int[], int)",
+        "java.lang.String box()",
+    ] {
+        let reference = method_instructions(&built.reference, member);
+        assert!(!reference.is_empty(), "{member} not found");
+        assert_eq!(
+            method_instructions(&built.krusty, member),
+            reference,
+            "{member}"
+        );
+    }
+}

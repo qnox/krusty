@@ -320,6 +320,12 @@ impl DiagSink {
         self.error_kind(span, DiagnosticKind::Compiler, msg);
     }
 
+    /// Report a grammar error under kotlinc's `SYNTAX`, the name every parser and lexer error of
+    /// its PSI carries. `msg` is the parser's description of what was expected.
+    pub fn syntax_error(&mut self, span: Span, msg: impl Into<String>) {
+        self.error_named(span, names::SYNTAX, msg);
+    }
+
     /// Report a diagnostic that does not fail the compilation.
     pub fn warning(&mut self, span: Span, msg: impl Into<String>) {
         self.push_warning(span, None, msg.into());
@@ -559,15 +565,26 @@ impl DiagSink {
         self.diags[start..].sort_by_key(|diagnostic| (diagnostic.file, diagnostic.span.lo));
     }
 
-    /// Restore deterministic source order after diagnostics from multiple semantic phases have
-    /// been merged. The stable sort preserves production order for diagnostics at the same range.
-    /// Actualization diagnostics keep their production order after all others, as the reference
-    /// compiler reports them from a later phase.
+    /// Restore source order after diagnostics from multiple semantic phases have been merged.
+    /// Kotlinc orders diagnostics at the same range by factory name. If a factory has no name yet,
+    /// keep the range's existing order. Actualization diagnostics keep their later-phase order.
     pub(crate) fn sort_source_order(&mut self) {
-        self.diags.sort_by_key(|diagnostic| match diagnostic.kind {
+        let source_key = |diagnostic: &Diagnostic| match diagnostic.kind {
             DiagnosticKind::Actualization => (1, 0, 0, 0),
             _ => (0, diagnostic.file, diagnostic.span.lo, diagnostic.span.hi),
-        });
+        };
+        self.diags.sort_by_key(source_key);
+        for at_range in self
+            .diags
+            .chunk_by_mut(|left, right| source_key(left) == source_key(right))
+        {
+            if at_range.len() > 1
+                && at_range[0].kind != DiagnosticKind::Actualization
+                && at_range.iter().all(|diagnostic| diagnostic.name.is_some())
+            {
+                at_range.sort_by_key(|diagnostic| diagnostic.name.map(DiagnosticName::as_str));
+            }
+        }
     }
 
     pub fn has_errors(&self) -> bool {
@@ -634,13 +651,19 @@ fn render_one(d: &Diagnostic, path: &str, src: &str, names: DiagnosticNames) -> 
 /// run of carets under its range: one caret per UTF-16 unit of a range that ends on that line, a
 /// single caret for an empty range or one that continues onto later lines. Columns count UTF-16
 /// units, as they do for the `line:column` prefix, and the indent is spaces even under a tab. A
-/// diagnostic on an empty line has no excerpt.
+/// leading U+FEFF is not part of that line. A diagnostic on an empty line has no excerpt.
 fn source_excerpt(src: &str, span: Span) -> String {
-    let lo = char_boundary_at_or_before(src, span.lo as usize);
+    let mut lo = char_boundary_at_or_before(src, span.lo as usize);
     let starts = line_breaks::line_starts(src);
-    let start = starts[starts.partition_point(|&start| start as usize <= lo) - 1] as usize;
+    let mut start = starts[starts.partition_point(|&start| start as usize <= lo) - 1] as usize;
     let end = src[lo..].find(['\n', '\r']).map_or(src.len(), |at| lo + at);
-    if start == end {
+    // kotlinc ignores a leading U+FEFF. The column already excludes it; the excerpt and the
+    // caret indent must too, or the underline sits one visible column too far right.
+    if start == 0 && src.starts_with('\u{feff}') {
+        start += '\u{feff}'.len_utf8();
+        lo = lo.max(start);
+    }
+    if start >= end {
         return String::new();
     }
     let units = |text: &str| text.chars().map(char::len_utf16).sum::<usize>();
@@ -681,7 +704,11 @@ pub fn line_col(src: &str, offset: u32) -> (usize, usize) {
     let off = offset.min(src.len() as u32);
     let starts = line_breaks::line_starts(src);
     let line = starts.partition_point(|&start| start <= off);
-    let text = &src.as_bytes()[starts[line - 1] as usize..off as usize];
+    let mut text = &src.as_bytes()[starts[line - 1] as usize..off as usize];
+    // kotlinc ignores a leading U+FEFF and gives it no column. A mark later in the file is text.
+    if line == 1 && src.starts_with('\u{feff}') {
+        text = text.get('\u{feff}'.len_utf8()..).unwrap_or(&[]);
+    }
     // One column per UTF-16 unit: a continuation byte adds none, and a four-byte sequence (its
     // lead byte is `0xF0..`) is a surrogate pair.
     let col = text
@@ -695,6 +722,33 @@ pub fn line_col(src: &str, offset: u32) -> (usize, usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_excerpt_omits_a_leading_byte_order_mark() {
+        let src = "\u{feff}val top: Any = this\n";
+        let at = '\u{feff}'.len_utf8() as u32 + "val top: Any = ".len() as u32;
+        assert_eq!(
+            rendered(src, at, at + 4),
+            "F.kt:1:16: error: boom\nval top: Any = this\n               ^^^^\n"
+        );
+        let later = "val\n\u{feff}";
+        let offset = u32::try_from(later.find('\u{feff}').expect("mark")).expect("offset");
+        assert_eq!(
+            rendered(later, offset, offset + 3),
+            "F.kt:2:1: error: boom\n\u{feff}\n^\n"
+        );
+    }
+
+    #[test]
+    fn line_col_ignores_a_leading_byte_order_mark() {
+        let src = "\u{feff}val";
+        let bom = '\u{feff}'.len_utf8() as u32;
+        assert_eq!(line_col(src, bom), (1, 1));
+        assert_eq!(line_col(src, bom + 1), (1, 2));
+        let later = "val\n\u{feff}";
+        let offset = u32::try_from(later.find('\u{feff}').expect("mark")).expect("offset");
+        assert_eq!(line_col(later, offset), (2, 1));
+    }
 
     #[test]
     fn line_col_basic() {

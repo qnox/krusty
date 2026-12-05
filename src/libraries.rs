@@ -27,15 +27,18 @@ mod default_value;
 mod dependency_access_policy;
 mod dependency_body_contract;
 mod dependency_body_modifiers;
+mod dependency_callable_signature;
 pub mod function_classifiers;
 mod generic_signature;
 mod inline_body;
 mod inline_kind;
 pub(crate) mod intrinsic_const_numeric;
+pub(crate) mod intrinsic_const_string;
 mod klib_body_accessor;
 mod klib_body_class;
 mod linear_memory;
 mod member_flags;
+mod member_handle;
 mod member_records;
 mod metadata_normalization;
 mod param_flags;
@@ -45,7 +48,9 @@ mod platform_contract;
 mod property_accessor_role;
 mod property_producer;
 mod provider_override;
+mod resolved_symbols;
 mod result_nullability;
+pub use resolved_symbols::{Callables, ResolvedSymbols};
 mod runtime_exception;
 mod sam_application;
 mod scalar_instruction;
@@ -98,6 +103,7 @@ pub(crate) use dependency_body_contract::{
     DependencyBodyProviderRole, DependencyBodyProviderSnapshot, DependencyBodySnapshot,
 };
 pub(crate) use dependency_body_modifiers::KlibBodyDeclarationModifiers;
+pub use dependency_callable_signature::DependencyCallableSignature;
 pub use inline_kind::InlineKind;
 pub use klib_body_accessor::DependencyGetterSignature;
 pub(crate) use klib_body_accessor::{KlibAccessorRole, KlibBodyAccessor};
@@ -122,7 +128,9 @@ use crate::fx_hash::{HashMap, HashSet};
 use crate::types::InlineParameterModifier;
 pub use crate::types::Visibility;
 use crate::types::{SemanticCallRole, SemanticCallableOwner, Ty, TyKind, TypeName, TypeNameList};
-pub(crate) use array_factories::kotlin_array_factory_kind;
+pub(crate) use array_factories::{
+    klib_array_factory_signature, kotlin_array_factory_kind, primitive_klib_array_factory_signature,
+};
 pub(crate) use class_name_property::{realize_class_is_instance, realize_class_name_property};
 pub use compiler_intrinsic::{
     AdjacentDirection, AtomicOperation, CharArrayRange, ClassNameKind, CompilerIntrinsic,
@@ -332,6 +340,8 @@ pub struct LibraryMember {
     /// Annotation class identities declared on this member. Consumers decide which annotations affect
     /// resolution/emission; the library layer only records their qualified identities.
     pub annotations: Vec<crate::types::TypeName>,
+    /// See [`LibraryCallable::annotation_applications`].
+    pub annotation_applications: Vec<crate::types::ResolvedAnnotation>,
     /// See [`LibraryCallable::deprecation`].
     pub deprecation: Option<std::sync::Arc<crate::types::DeprecatedDeclaration>>,
     /// Declared contract effects from metadata.
@@ -471,6 +481,11 @@ pub trait SemanticPlatform: crate::symbol_source::SymbolSource {
     /// Provider-owned policy for exact friend-module access to compiled declarations.
     fn dependency_access_policy(&self) -> &dyn DependencyAccessPolicy {
         dependency_access_policy::closed_dependency_access()
+    }
+
+    /// Stability of an already selected member read in the current source's module scope.
+    fn member_read_stability(&self, _file: u32, property: &PropertyInfo) -> PropertyReadStability {
+        property.read_stability
     }
 
     /// Confirm that every selected dependency was ingested completely before declaration lookup.
@@ -816,6 +831,7 @@ impl LibraryMember {
             call_sig,
             context_count: 0,
             annotations: Vec::new(),
+            annotation_applications: Vec::new(),
             contract: None,
             equality_bound: None,
             return_value_status: None,
@@ -1005,6 +1021,10 @@ pub struct LibraryCallable {
     /// Annotation class identities declared on this callable. Consumers decide which annotations
     /// affect resolution/emission; the library layer only records their qualified identities.
     pub annotations: Vec<crate::types::TypeName>,
+    /// The same annotations as typed applications, arguments included, for the providers that
+    /// decode them. A declaration that is copied rather than inherited (a delegation forwarder)
+    /// carries these; empty where the provider records identities only.
+    pub annotation_applications: Vec<crate::types::ResolvedAnnotation>,
     /// See [`LibraryMember::is_signature_polymorphic`]: the JVM resolves a call to this declaration
     /// against the call site's descriptor.
     pub signature_polymorphic: bool,
@@ -1709,82 +1729,6 @@ impl FunctionInfo {
     pub fn public(&self) -> bool {
         self.visibility.is_public()
     }
-
-    /// Materialize this selected overload as an instance-member emit handle with a caller-chosen logical
-    /// return. Metadata flags that affect emission stay coupled to the selected overload.
-    pub fn member_with_return(&self, ret: Ty) -> LibraryMember {
-        let mut member = LibraryMember::new(
-            self.callable.name.clone(),
-            // Selection has already applied receiver and method type arguments to this Kotlin
-            // parameter shape. The ABI shape remains independently available below.
-            self.selected_semantic_params(),
-            ret,
-            self.callable.descriptor.clone(),
-        );
-        member.physical_params = self.callable.physical_params.clone();
-        member.physical_name = self.callable.physical_name.clone();
-        member.physical_parameter_plan = self.callable.physical_parameter_plan.clone();
-        member.owner = Some(self.callable.owner);
-        member.declaration_owner = self.callable.declaration_owner;
-        member.physical_ret = self.callable.physical_ret;
-        // Preserve the selected declaration's pre-substitution results when a generic `FunctionInfo`
-        // is materialized as an instance-member emit handle. The logical `ret` above is deliberately
-        // caller-specialized: `Factory.invoke(): TokenBox<String>` and `List<TokenBox<String>>.get()`
-        // both specialize to `TokenBox<String>` and physically return `Object`, and only the
-        // declarations say the former hands back an unboxed carrier. Without them every consumer,
-        // the operator-invoke path included, would unbox a real carrier as though it were a box.
-        member.declared_ret = self.callable.declared_ret;
-        member.result_alias = self.callable.result_alias;
-        member.overridden_results = self.callable.overridden_results.clone();
-        member.enhanced_result = self.callable.enhanced_result.clone();
-        member.signature = self.callable.signature.clone();
-        member.default_values = self.default_values.clone();
-        member.default_realization = self.callable.default_realization.clone();
-        member.external_default_provider = self.callable.external_default_provider;
-        member.nonvirtual_realization = self.callable.nonvirtual_realization.clone();
-        member.generic_sig = self.generic_sig.clone();
-        member.declared_params = self.callable.declared_params.clone();
-        member.projected_return_hazard = self.projected_return_hazard;
-        member.inline = self.flags.inline;
-        member.inline_body_plan = self.callable.inline_body_plan.clone();
-        member.reified = self.flags.reified;
-        member.annotations = self.callable.annotations.clone();
-        member.deprecation = self.callable.deprecation.clone();
-        member.visibility = self.visibility;
-        member.set_suspend(self.flags.suspend);
-        member.set_is_operator(self.flags.operator);
-        member.set_is_infix(self.flags.infix);
-        member.set_is_abstract(self.flags.is_abstract);
-        member.set_is_final(self.flags.is_final);
-        member.set_deprecated_hidden(self.flags.deprecated_hidden);
-        member.set_signature_polymorphic(self.flags.signature_polymorphic);
-        member.set_is_classifier_static(self.classifier_static);
-        member.return_value_status = self.flags.return_value_status;
-        // Interface-ness travels with the selected overload for the same reason `suspend` does: it is a
-        // fact about the DECLARATION, and the emit site may have no way to re-derive it (a mapped
-        // builtin's JVM owner has no class file on a JDK-less classpath). Round-tripping the member
-        // through `FunctionInfo` must not lose it, or the call emits `invokevirtual` on an interface.
-        member.set_is_interface(self.callable.owner_is_interface);
-        member.realization = self
-            .callable
-            .compiler_intrinsic
-            .map(MemberRealization::Intrinsic)
-            .unwrap_or(self.callable.member_realization);
-        // Keep source call shape coupled to the selected overload.
-        member.call_sig = self.call_sig.clone();
-        member.context_count = self.context_count;
-        member.contract = self.callable.contract.clone();
-        member.implicit_classifier_callable = self.implicit_classifier_callable;
-        member.plugin_expression = self.callable.plugin_expression;
-        member.external_identity = self.callable.external_identity;
-        member.external_property_identity = self.callable.external_property_identity;
-        member.semantic_role = self.callable.semantic_role;
-        member.overridden_declarations = self.callable.overridden_declarations.clone();
-        member.singleton_dispatch = self.callable.singleton_dispatch.clone();
-        member.stable_declaration = self.stable_declaration;
-        member.source_member = self.source_member;
-        member
-    }
 }
 
 /// Function metadata flags, decoded once from `@Metadata`.
@@ -1822,6 +1766,10 @@ pub struct FnFlags {
     /// See [`LibraryMember::return_value_status`]. A current-module declaration leaves this `None`:
     /// its status is derived from its override edges after they are frozen.
     pub return_value_status: Option<crate::types::ReturnValueStatus>,
+    /// The JVM provider recorded that this member function is the realizing method of the Kotlin
+    /// property published under the same source name. Common candidate selection reads the flag.
+    /// It does not rediscover the link from a platform name or descriptor.
+    pub realizes_kotlin_property: bool,
 }
 
 /// All overloads of one function name applicable to a call — members AND extensions AND top-level, in one
@@ -2104,103 +2052,6 @@ impl PropertyInfo {
 #[derive(Clone, Default)]
 pub struct PropertySet {
     pub overloads: Vec<PropertyInfo>,
-}
-
-/// The callable half of a [`ResolvedSymbols`].
-#[derive(Clone, Default)]
-pub enum Callables {
-    #[default]
-    None,
-    Functions(FunctionSet),
-    Properties(PropertySet),
-    Both {
-        functions: FunctionSet,
-        properties: PropertySet,
-    },
-}
-
-impl Callables {
-    pub fn from_parts(functions: FunctionSet, properties: PropertySet) -> Self {
-        match (
-            functions.overloads.is_empty(),
-            properties.overloads.is_empty(),
-        ) {
-            (true, true) => Self::None,
-            (false, true) => Self::Functions(functions),
-            (true, false) => Self::Properties(properties),
-            (false, false) => Self::Both {
-                functions,
-                properties,
-            },
-        }
-    }
-
-    pub fn into_parts(self) -> (FunctionSet, PropertySet) {
-        match self {
-            Self::None => (FunctionSet::default(), PropertySet::default()),
-            Self::Functions(functions) => (functions, PropertySet::default()),
-            Self::Properties(properties) => (FunctionSet::default(), properties),
-            Self::Both {
-                functions,
-                properties,
-            } => (functions, properties),
-        }
-    }
-
-    pub fn functions(&self) -> &[FunctionInfo] {
-        match self {
-            Self::Functions(functions) | Self::Both { functions, .. } => &functions.overloads,
-            Self::None | Self::Properties(_) => &[],
-        }
-    }
-
-    pub fn properties(&self) -> &[PropertyInfo] {
-        match self {
-            Self::Properties(properties) | Self::Both { properties, .. } => &properties.overloads,
-            Self::None | Self::Functions(_) => &[],
-        }
-    }
-}
-
-/// What a fully-qualified name resolves to in a [`crate::symbol_source::SymbolSource`] — the
-/// platform-neutral namespace record (the spec's top-level memo value). Kotlin has TWO namespaces
-/// (classifier vs callable) and one name can occupy both at once, so this is a RECORD: the `classifier`
-/// (at most one) AND the `callables`. The resolver forms candidate FQNs from the import scope, queries
-/// `resolve_symbols` per fqn, and selects by syntactic position (type → classifier; call → callables ∪
-/// the classifier's constructors, then property-`invoke` fallback; value → property / object).
-#[derive(Clone, Default)]
-pub struct ResolvedSymbols {
-    /// Resolved classifier identity. This is carried by the record instead of reconstructed from the
-    /// queried spelling: a lexical scope may expose `Local` whose declaration identity is
-    /// `pkg/Owner$Local`, and a typealias spelling denotes its target. Providers and scopes therefore
-    /// return exactly the same record and the selection loop does not need an origin-specific branch.
-    pub classifier_name: Option<TypeName>,
-    /// Exact declaration that supplied `classifier_name`, including a typealias's already-decoded
-    /// expansion. Providers record whether the declaration was ordinary or an alias; consumers do
-    /// not infer that semantic fact from identity equality or perform another lookup after
-    /// selection.
-    pub classifier_declaration: Option<ClassifierDeclaration>,
-    /// Shared with the type-name memo, so cloning a record never deep-clones the classifier.
-    pub classifier: Option<std::sync::Arc<LibraryType>>,
-    /// The winning classifier was declared in a `.kotlin_builtins` fragment.
-    ///
-    /// This is part of the classifier facet. A composite keeps the flag of the child that supplied
-    /// the classifier; a later child's builtins declaration does not mark an earlier one.
-    pub builtin_classifier: bool,
-    pub callables: Callables,
-    /// A declaration that is importable but has no classifier or callable candidate, such as a
-    /// primitive typealias or enum entry.
-    pub importable_declaration: bool,
-}
-
-impl ResolvedSymbols {
-    /// Nothing resolves this name (both namespaces empty).
-    pub fn is_empty(&self) -> bool {
-        self.classifier_name.is_none()
-            && self.classifier.is_none()
-            && matches!(self.callables, Callables::None)
-            && !self.importable_declaration
-    }
 }
 
 /// The shape of a library type: enough for the front end to resolve member accesses against it

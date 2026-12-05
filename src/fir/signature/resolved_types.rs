@@ -18,7 +18,9 @@ pub enum UnpublishableType {
 
 impl ResolvedTy {
     pub fn new(ty: Ty) -> Result<Self, UnpublishableType> {
-        let ty = ty.canonical_semantic();
+        // A capture lives only while the member access that made it is checked; what is published
+        // is the projection that reads the same values.
+        let ty = ty.canonical_semantic().approximate_captures();
         if ty.mentions_pending() {
             Err(UnpublishableType::Pending)
         } else if ty.mentions_error() {
