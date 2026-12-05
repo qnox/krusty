@@ -1217,6 +1217,7 @@ impl Emitter<'_> {
             self.mark_expression_line(block, line, code);
             code.nop();
         }
+        let default_call_line = code.current_line();
         let default =
             (dead_branch || is_defaulted_parameter(self.ir, statement)).then_some(statement);
         if default.is_some() {
@@ -1225,12 +1226,31 @@ impl Emitter<'_> {
         if dead_branch {
             self.restate_dead_default_line(statement, code);
         }
+        let scopes_numbered = self.inline_scopes.map(|scopes| scopes.inlined);
+        // Kotlin 2.5 places the default stub's own scope ahead of the scopes the stub already
+        // numbered. Reserve that slot before emitting the defaults, even though its marker
+        // starts only at the real body's first instruction.
+        let default_body_scope = if default.is_some() {
+            self.inline_scopes.as_mut().and_then(|scopes| {
+                (!scopes
+                    .reference
+                    .has(krusty::kotlin_version::Quirk::NumberedInlineRootFollowsBytecodeOrder))
+                .then(|| {
+                    scopes.inlined += 1;
+                    scopes.inlined
+                })
+            })
+        } else {
+            None
+        };
         self.copied_frames.open.push(PendingCopiedFrame {
             block_depth: self.block_depth,
             start: u16::try_from(code.bytes.len()).ok(),
             default,
             enclosing_peak: self.frame.begin_peak(),
-            scopes_numbered: self.inline_scopes.map(|scopes| scopes.inlined),
+            scopes_numbered,
+            default_body_scope,
+            default_call_line,
         });
     }
 
@@ -2718,6 +2738,10 @@ pub(super) struct PendingCopiedFrame {
     /// How many inline scopes the method had numbered when the frame opened, under
     /// `-Xuse-inline-scopes-numbers`: an inline call the defaults ran numbered more.
     pub(super) scopes_numbered: Option<i32>,
+    /// The stub's own scope, reserved before the nested scopes that its defaults number.
+    pub(super) default_body_scope: Option<i32>,
+    /// The stub call's line before copying its first default expression into the caller.
+    pub(super) default_call_line: Option<u16>,
 }
 
 /// What a same-module expansion's frame tracks between its first operand and its marker.

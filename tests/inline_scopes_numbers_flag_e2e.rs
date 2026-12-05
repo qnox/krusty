@@ -103,9 +103,21 @@ fn compile_reference(work: &Path, source: &Path) -> Vec<(String, Vec<u8>)> {
 
 #[test]
 fn the_cli_numbers_inline_scopes_like_kotlinc() {
+    assert_classfiles("InlineScopes.kt", SOURCE);
+}
+
+#[test]
+fn default_scopes_keep_their_own_numbers_and_lines() {
+    assert_classfiles(
+        "MultipleDefaults.kt",
+        include_str!("box_regressions/inlineScopes/MultipleDefaults.kt"),
+    );
+}
+
+fn assert_classfiles(file_name: &str, program: &str) {
     let work = common::scratch_dir().expect("allocate inline scopes fixture");
-    let source = work.join("InlineScopes.kt");
-    std::fs::write(&source, SOURCE).expect("write inline scopes fixture");
+    let source = work.join(file_name);
+    std::fs::write(&source, program).expect("write inline scopes fixture");
     let krusty = compile_krusty(&work, &source);
     let reference = compile_reference(&work, &source);
     let _ = std::fs::remove_dir_all(work);
