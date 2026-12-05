@@ -620,6 +620,12 @@ impl Checker<'_> {
                 }
                 let key = (annotation.span.lo, annotation.span.hi);
                 self.applied_annotations.record(key, applied);
+                if matches!(host, AnnotationApplicationHost::Property { .. })
+                    && annotation.property_site
+                        == Some(crate::types::PropertyAnnotationSite::SetterParameter)
+                {
+                    self.check_required_setter_parameter_annotation(annotation);
+                }
             }
         }
         Some(internal)
