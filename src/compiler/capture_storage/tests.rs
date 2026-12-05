@@ -185,6 +185,7 @@ fn physical_compaction_preserves_other_fields_and_their_side_effects() {
         owner,
         vec![crate::ir::MemberExtProp {
             name: "extension".into(),
+            declaration_span: None,
             diagnostic_span: None,
             getter_diagnostic_span: None,
             setter_diagnostic_span: None,

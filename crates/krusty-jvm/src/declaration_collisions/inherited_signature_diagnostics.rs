@@ -152,7 +152,7 @@ fn declaration_offset(ir: &IrFile, function: &ResolvedSlotFunction) -> Option<u3
         return None;
     };
     let function = *ir.checked_callable_functions.get(&callable)?;
-    ir.function_position(function).signature_offset
+    super::function_clash_offset(ir, function)
 }
 
 /// The JVM method name and descriptor a slot member occupies in the class.

@@ -178,7 +178,12 @@ pub(super) fn accept_active_debug_metadata(
             {
                 ir.function_position_mut(ir_function).decl_line = Some(function.decl_line);
                 ir.function_position_mut(ir_function).signature_line = Some(function.sig_line);
-                ir.function_position_mut(ir_function).signature_offset = Some(function.span.lo);
+                let position = ir.function_position_mut(ir_function);
+                position.signature_offset = Some(function.span.lo);
+                position.declaration_offset = file
+                    .declaration_prefixes
+                    .at(function.span.lo)
+                    .map(|prefix| prefix.declaration_start);
                 if function.body_lines.end != 0 {
                     ir.function_position_mut(ir_function).end_line = Some(function.body_lines.end);
                 }
