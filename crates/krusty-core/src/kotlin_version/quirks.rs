@@ -165,6 +165,13 @@ macro_rules! quirks {
 }
 
 quirks! {
+    /// Atomicfu accepts value parameters whose declared classifier is atomic through Kotlin 2.4.
+    AtomicfuAllowsAtomicValueParameters {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [],
+    }
     /// The JVM scripting compiler uses the experimental script template and supplies its jar.
     ScriptUsesExperimentalTemplate {
         since: Some(KotlinVersion::V2_5_0),

@@ -5,10 +5,45 @@ use super::{
     BodyOwnerId, CallableId, DeclarationId, FirBody, ResolvedCallableHeader, SourceFileId,
 };
 
+type CheckedParameterTypes = crate::fx_hash::HashMap<crate::diag::Span, crate::types::Ty>;
+
+/// Source parameter facts from checking a retained fragment, consumed by the owning source's
+/// plugin handoff. No AST or body-checking state follows them into Pass 2.
+#[derive(Debug, Default)]
+pub(crate) struct RetainedCheckedParameters(
+    crate::fx_hash::HashMap<SourceFileId, CheckedParameterTypes>,
+);
+
+impl RetainedCheckedParameters {
+    pub(crate) fn record(
+        &mut self,
+        source: SourceFileId,
+        types: impl Iterator<Item = (crate::diag::Span, crate::types::Ty)>,
+    ) {
+        let types: CheckedParameterTypes = types.collect();
+        if !types.is_empty() {
+            self.0.entry(source).or_default().extend(types);
+        }
+    }
+
+    pub(crate) fn take(&mut self, source: SourceFileId) -> CheckedParameterTypes {
+        self.0.remove(&source).unwrap_or_default()
+    }
+
+    fn storage_payload_bytes(&self) -> usize {
+        self.0
+            .values()
+            .map(CheckedParameterTypes::len)
+            .sum::<usize>()
+            * std::mem::size_of::<(crate::diag::Span, crate::types::Ty)>()
+    }
+}
+
 /// Persistent checked bodies required by call-site inlining. The only insertion path checks the
 /// resolved declaration header and rejects every ordinary body.
 #[derive(Debug, Default)]
 pub struct InlineBodyStore {
+    pub(crate) checked_parameters: RetainedCheckedParameters,
     bodies: std::collections::BTreeMap<CallableId, FirBody>,
     /// The checked defaults of the retained inline callables. A call from another source expands
     /// them inside the inlined body, after their owning source drained its own default store.
@@ -27,6 +62,7 @@ pub struct InlineBodyStore {
 /// need it even when the declaration body is reparsed later.
 #[derive(Debug, Default)]
 pub struct DefaultArgumentStore {
+    pub(crate) checked_parameters: RetainedCheckedParameters,
     bodies: std::collections::BTreeMap<CallableId, Vec<FirBody>>,
     builtin_implementations: crate::fx_hash::HashMap<
         crate::fir::ExternalCallableId,
@@ -185,6 +221,7 @@ impl InlineBodyStore {
             .map(|body| std::mem::size_of::<CallableId>() + body.storage_payload_bytes())
             .sum::<usize>();
         bodies
+            + self.checked_parameters.storage_payload_bytes()
             + self
                 .defaults
                 .values()
@@ -307,11 +344,13 @@ impl DefaultArgumentStore {
     }
 
     pub fn storage_payload_bytes(&self) -> usize {
-        self.bodies
-            .values()
-            .flatten()
-            .map(|body| std::mem::size_of::<CallableId>() + body.storage_payload_bytes())
-            .sum()
+        self.checked_parameters.storage_payload_bytes()
+            + self
+                .bodies
+                .values()
+                .flatten()
+                .map(|body| std::mem::size_of::<CallableId>() + body.storage_payload_bytes())
+                .sum::<usize>()
     }
 }
 
