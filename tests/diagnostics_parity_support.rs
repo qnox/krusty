@@ -101,6 +101,17 @@ pub(super) fn assert_error_parity(cases: &[&str]) {
     assert!(mismatches.is_empty(), "{}", mismatches.join("\n\n"));
 }
 
+/// The argument recommended by the selected compiler's full-value-class diagnostic.
+pub(super) fn full_value_classes_argument() -> &'static str {
+    use krusty::kotlin_version::{environment_release, KotlinVersion};
+
+    if environment_release() >= KotlinVersion::V2_5_0 {
+        "-Xfull-value-classes"
+    } else {
+        "-XXLanguage:+FullValueClasses"
+    }
+}
+
 /// The Kotlin release's public language switch for prohibiting unused qualifier type arguments.
 pub(super) fn forbid_useless_type_arguments() -> &'static str {
     if krusty::kotlin_version::environment_release()
