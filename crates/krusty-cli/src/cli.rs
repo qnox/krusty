@@ -539,6 +539,12 @@ fn read(
         lifecycle,
         target,
     );
+    // Kotlin 2.5 makes the existing switch a language feature. Either spelling enables the
+    // same numbering, and an explicit switch stays on even if the feature is disabled manually.
+    opts.inline_scopes_numbers |= opts
+        .language_settings
+        .features
+        .has("JvmInlineScopesNumbers");
     // kotlinc reports a repeated source root after the configuration warnings.
     opts.warnings.append(&mut duplicate_roots);
     opts
@@ -1033,10 +1039,34 @@ mod tests {
 
     #[test]
     fn inline_scopes_numbers_is_read_not_refused() {
-        let parsed = parse_args(&["-Xuse-inline-scopes-numbers", "x.kt"]);
-        assert!(parsed.inline_scopes_numbers);
-        assert_eq!(parsed.ignored, Vec::<String>::new());
-        assert!(!parse_args(&["x.kt"]).inline_scopes_numbers);
+        for release in KotlinVersion::supported() {
+            let reference = format!("-Xkotlin-reference-version={release}");
+            let parsed = parse_args(&[&reference, "-Xuse-inline-scopes-numbers", "x.kt"]);
+            assert!(parsed.inline_scopes_numbers);
+            assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+            assert!(parsed.ignored.is_empty(), "{:?}", parsed.ignored);
+            assert!(!parse_args(&[&reference, "x.kt"]).inline_scopes_numbers);
+            if parsed
+                .language_settings
+                .features
+                .table()
+                .get("JvmInlineScopesNumbers")
+                .is_some()
+            {
+                let manual =
+                    parse_args(&[&reference, "-XXLanguage:+JvmInlineScopesNumbers", "x.kt"]);
+                assert!(manual.errors.is_empty(), "{:?}", manual.errors);
+                assert!(manual.inline_scopes_numbers);
+                let combined = parse_args(&[
+                    &reference,
+                    "-Xuse-inline-scopes-numbers",
+                    "-XXLanguage:-JvmInlineScopesNumbers",
+                    "x.kt",
+                ]);
+                assert!(combined.errors.is_empty(), "{:?}", combined.errors);
+                assert!(combined.inline_scopes_numbers);
+            }
+        }
     }
 
     /// Every assertion flag must reach `Options`, not fall through to `ignored`: a missing match arm
