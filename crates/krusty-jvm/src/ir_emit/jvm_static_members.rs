@@ -391,7 +391,12 @@ pub(crate) fn companion_default_accessor_bridge_signature(
         side,
         override_results,
     )?;
-    Some((signature, declared.diagnostic_span.map(|span| span.lo)))
+    let span = crate::declaration_collisions::source_clash_span(
+        ir,
+        declared.diagnostic_span,
+        declared.declaration_span,
+    );
+    Some((signature, span.map(|span| span.lo)))
 }
 
 /// Where a clash of `outer`'s static bridge for companion member `function` is reported: the
@@ -401,7 +406,7 @@ pub(crate) fn companion_bridge_diagnostic_offset(
     outer: &IrClass,
     function: u32,
 ) -> Option<u32> {
-    if let Some(offset) = ir.function_position(function).signature_offset {
+    if let Some(offset) = crate::declaration_collisions::function_clash_offset(ir, function) {
         return Some(offset);
     }
     let companion = &ir.classes[ir.class_id_by_name(outer.companion_class?)? as usize];
@@ -410,7 +415,12 @@ pub(crate) fn companion_bridge_diagnostic_offset(
         PropertyAccessorSide::Getter => property.getter_diagnostic_span,
         PropertyAccessorSide::Setter => property.setter_diagnostic_span,
     };
-    accessor.or(property.diagnostic_span).map(|span| span.lo)
+    let property_span = crate::declaration_collisions::source_clash_span(
+        ir,
+        property.diagnostic_span,
+        property.declaration_span,
+    );
+    accessor.or(property_span).map(|span| span.lo)
 }
 
 /// Emit the static bridges of `outer`'s `@JvmStatic` companion members.
