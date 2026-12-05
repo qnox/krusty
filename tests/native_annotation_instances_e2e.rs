@@ -95,3 +95,18 @@ fn a_nested_annotation_instance_renders_its_qualified_name() {
     expect_box_ok_with_stdlib(source, "NestedAnnotationInstanceToString");
     expect_native_box(source, "NestedAnnotationInstanceToString", "OK");
 }
+
+/// The exact Native reference distinguishes NaN payloads in generated equality and hashes them
+/// alike. The JVM reference canonicalizes the payloads when comparing them.
+#[test]
+fn annotation_and_data_class_float_equality_follow_their_target() {
+    let source = include_str!("fixtures/annotation_float_equality/FloatEquality.kt");
+    let source = format!("{source}\nfun box() = floatingEquality()\n");
+    let stem = "AnnotationFloatPayloads";
+    let native = "false,false,false,false,true,true,false,false";
+    assert_eq!(
+        super::common::expect_box_run_with_stdlib_diverging(&source, stem, native),
+        "true,true,true,true,true,true,false,false",
+    );
+    expect_native_box(&source, stem, native);
+}

@@ -63,28 +63,17 @@ impl FileLowering<'_> {
                         let clif = body.carrier(member.ty).clif().expect("checked above");
                         let mine = body.builder.ins().load(clif, trusted(), left, *offset);
                         let theirs = body.builder.ins().load(clif, trusted(), right, *offset);
-                        let equal = match member.comparison {
-                            AnnotationValueComparison::ArrayContents => body
-                                .runtime_call(
-                                    "kt_array_content_equals",
-                                    &[any(), any()],
-                                    Ty::Boolean,
-                                    &[mine, theirs],
-                                )?
-                                .expect("`kt_array_content_equals` returns a Boolean"),
-                            AnnotationValueComparison::FloatBits => {
-                                let bits = if clif == types::F32 {
-                                    types::I32
-                                } else {
-                                    types::I64
-                                };
-                                let mine = body.canonical_bits_of(mine, bits);
-                                let theirs = body.canonical_bits_of(theirs, bits);
-                                body.builder.ins().icmp(IntCC::Equal, mine, theirs)
-                            }
-                            AnnotationValueComparison::Value => {
-                                body.values_equal(mine, theirs, member.ty)?
-                            }
+                        let equal = if member.comparison == AnnotationValueComparison::ArrayContents
+                        {
+                            body.runtime_call(
+                                "kt_array_content_equals",
+                                &[any(), any()],
+                                Ty::Boolean,
+                                &[mine, theirs],
+                            )?
+                            .expect("`kt_array_content_equals` returns a Boolean")
+                        } else {
+                            body.values_equal(mine, theirs, member.ty)?
                         };
                         let next = body.builder.create_block();
                         body.builder.ins().brif(equal, next, &[], differs, &[]);
