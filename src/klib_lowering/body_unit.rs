@@ -2889,6 +2889,9 @@ impl UnitCheckpoint {
             .retain(|_, index| (*index as usize) < unit.ir.statics.len());
         unit.file_initializations
             .retain(|_, function| *function < first);
+        unit.ir
+            .dependency_file_initializers
+            .retain(|function| *function < first);
         unit.initialized_functions
             .retain(|function| *function < first);
         unit.ir.function_overrides.retain(|owner, _| {
