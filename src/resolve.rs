@@ -161,6 +161,8 @@ mod class_literal_receiver;
 mod class_literal_type_arguments;
 mod class_names_aliases;
 mod explicit_import_selection;
+mod explicit_receiver_postponed;
+mod postponed_lambda_argument;
 pub(crate) use explicit_import_selection::explicit_classifier_selection;
 pub use explicit_import_selection::import_map;
 use explicit_import_selection::{classifier_from_imports, imported_classifier_selection};
@@ -8630,7 +8632,16 @@ impl<'a> Checker<'a> {
                         ),
                     }) == Some(true)
                 });
-                let arg_tys: Vec<Ty> = self.with_lambda_mutation(allow_lambda_mutation, |c| {
+                let mut explicit_receiver =
+                    explicit_receiver_postponed::ExplicitReceiverPostponed::new(
+                        call,
+                        module_lambda_shape
+                            .as_ref()
+                            .and_then(|module| module.postponed.as_ref())
+                            .or(argument_lambda_shape),
+                        call_fn_name.as_deref(),
+                    );
+                let mut arg_tys: Vec<Ty> = self.with_lambda_mutation(allow_lambda_mutation, |c| {
                     args.iter()
                         .enumerate()
                         .map(|(i, &a)| {
@@ -8673,6 +8684,11 @@ impl<'a> Checker<'a> {
                                 }
                             }
                             if matches!(c.file.expr(a), Expr::Lambda { .. }) {
+                                if let Some(checked) =
+                                    explicit_receiver.check_lambda(c, scope, a, i)
+                                {
+                                    return checked;
+                                }
                                 if let Some(pt) = module_lambda_shape
                                     .as_ref()
                                     .and_then(|shape| shape.param_types.get(i))
@@ -8820,6 +8836,11 @@ impl<'a> Checker<'a> {
                                                 TyKind::Fun(signature) if signature.ret == Ty::Unit
                                             )
                                         });
+                                    if let Some(checked) =
+                                        explicit_receiver.check_lambda(c, scope, a, i)
+                                    {
+                                        return checked;
+                                    }
                                     let receiver = ext_lambda_recvs
                                         .as_ref()
                                         .and_then(|recvs| recvs.get(i))
@@ -8896,6 +8917,7 @@ impl<'a> Checker<'a> {
                         })
                         .collect()
                 });
+                explicit_receiver.settle(self, scope, (&name, expected), &mut arg_tys);
                 let arg_kinds = self.call_arg_kinds(scope, args);
                 // Syntax provenance is part of applicability. In particular, an empty lambda's
                 // arity remains postponed and can fit both `Runnable` and a one-argument SAM;
@@ -11088,142 +11110,50 @@ impl<'a> Checker<'a> {
                                         })
                                         .filter(|expected| expected.non_null().is_fun())
                                 });
-                            // Shapes above already substitute every binding this call fixed. Only
-                            // the still-open declaration variables belong to the postponed frame;
-                            // freshening a formal already replaced by an enclosing type parameter
-                            // turns that fixed caller identity back into a callee-owned variable.
-                            let postponed_formals = selected_lambda_formals
-                                .iter()
-                                .filter(|formal| {
-                                    !known_generic_bindings.contains_key((*formal).as_str())
+                            let suspend = selected_lambda_expected
+                                .as_ref()
+                                .and_then(|types| types.get(i))
+                                .copied()
+                                .flatten()
+                                .and_then(|ty| match ty.non_null().kind() {
+                                    TyKind::Fun(signature) => Some(signature.suspend),
+                                    _ => None,
                                 })
-                                .cloned()
-                                .collect::<Vec<_>>();
-                            let fixed = selected_lambda_fixed_expected.as_ref();
-                            let (entered, collect_postponed) =
-                                PostponedCallConstraints::enter_lambda(
-                                    self.postponed_call_site(call, a),
-                                    &mut self.postponed_call_constraints,
-                                    &postponed_formals,
-                                    PostponedLambdaTypes {
+                                .unwrap_or(false);
+                            return self.check_postponed_lambda_argument(
+                                scope,
+                                postponed_lambda_argument::PostponedLambdaArgument {
+                                    call,
+                                    argument: a,
+                                    label: call_fn_name.as_deref(),
+                                    formals: &selected_lambda_formals,
+                                    declared: selected_lambda_shape
+                                        .and_then(|shape| shape.argument_parameters.get(i))
+                                        .copied(),
+                                    types: PostponedLambdaTypes {
                                         parameters: selected_params,
                                         expected: expected_type,
-                                        fixed: fixed
+                                        fixed: selected_lambda_fixed_expected
+                                            .as_ref()
                                             .and_then(|fixed| fixed.get(i))
                                             .copied()
                                             .flatten(),
                                         receiver: recv_i,
                                     },
-                                );
-                            let (selected_params, expected_type, fixed_expected_type, recv_i) = (
-                                entered.parameters,
-                                entered.expected,
-                                entered.fixed,
-                                entered.receiver,
-                            );
-                            self.argument_lambda_inlining.insert(
-                                a,
-                                (selected_inline || selected_shape_inline) && !boxes_captures,
-                            );
-                            let checked = self.with_lambda_mutation(
-                                    selected_inline && !boxes_captures,
-                                    |c| {
-                                        if let Some(TyKind::Fun(signature)) = expected_type.map(|ty| ty.kind()) {
-                                            if fixed_expected_type == expected_type {
-                                                return c.check_lambda_with_fixed_function_type_and_params_labeled(
-                                                    scope,
-                                                    a,
-                                                    signature,
-                                                    &selected_params,
-                                                    recv_i.is_some(),
-                                                    call_fn_name.as_deref(),
-                                                );
-                                            }
-                                            return c
-                                                .check_lambda_with_function_type_and_params_labeled(
-                                                    scope,
-                                                    a,
-                                                    signature,
-                                                    &selected_params,
-                                                    recv_i.is_some(),
-                                                    call_fn_name.as_deref(),
-                                                );
-                                        }
-                                        let context_count =
-                                            context_count_i.min(selected_params.len());
-                                        let contexts = &selected_params[..context_count];
-                                        let value_start =
-                                            context_count + usize::from(recv_i.is_some());
-                                        let values = selected_params
-                                            .get(value_start..)
-                                            .unwrap_or_default();
-                                        let suspend = selected_lambda_expected
-                                            .as_ref()
-                                            .and_then(|types| types.get(i))
-                                            .copied()
-                                            .flatten()
-                                            .and_then(|ty| match ty.non_null().kind() {
-                                                TyKind::Fun(signature) => Some(signature.suspend),
-                                                _ => None,
-                                            })
-                                            .unwrap_or(false);
-                                        crate::trace_compiler!(
-                                            "lambda_apply",
-                                            "call={fname} argument={i} selected_top receiver={recv_i:?} contexts={contexts:?} values={values:?} suspend={suspend}",
-                                        );
-                                        c.check_lambda_with_implicit_receivers_labeled(
-                                            scope,
-                                            a,
-                                            LambdaShape {
-                                                context_types: contexts,
-                                                extension_receiver: recv_i,
-                                                value_types: values, expected_function: None, },
-                                            suspend,
-                                            call_fn_name.as_deref(),
-                                        )
+                                    context_count: context_count_i,
+                                    suspend,
+                                    inlining: postponed_lambda_argument::LambdaInlining {
+                                        argument_inlined: (selected_inline
+                                            || selected_shape_inline)
+                                            && !boxes_captures,
+                                        allows_mutation: selected_inline && !boxes_captures,
                                     },
-                                );
-                            Self::publish_uncontextualized_argument_binding(
-                                &selected_lambda_formals,
-                                selected_lambda_shape
-                                    .and_then(|shape| shape.argument_parameters.get(i))
-                                    .copied(),
-                                checked,
-                                &mut known_generic_bindings,
+                                },
+                                postponed_lambda_argument::PostponedCallState {
+                                    known: &mut known_generic_bindings,
+                                    aggregate: &mut postponed_constraints,
+                                },
                             );
-                            let checked = if collect_postponed {
-                                let inferred = self
-                                    .postponed_call_constraints
-                                    .pop()
-                                    .expect("postponed lambda binding frame");
-                                crate::trace_compiler!(
-                                    "lambda_apply",
-                                    "call={fname} postponed argument={i} lower={:?} upper={:?}",
-                                    inferred.lower,
-                                    inferred.upper,
-                                );
-                                let checked = self.merge_postponed_function_argument(
-                                    a,
-                                    checked,
-                                    &mut postponed_constraints,
-                                    inferred,
-                                );
-                                if let Some(&declared) = selected_lambda_shape
-                                    .and_then(|shape| shape.argument_parameters.get(i))
-                                {
-                                    postponed_constraints.constrain_function_result(
-                                        &self.fed_source(),
-                                        a,
-                                        &postponed_formals,
-                                        declared,
-                                        crate::types::ty_declared_at_call(checked, call_site),
-                                    );
-                                }
-                                checked
-                            } else {
-                                checked
-                            };
-                            return checked;
                         }
                     }
                     // No JVM `Signature` for this callee (a krusty-emitted module) — but `@Metadata`
@@ -11858,92 +11788,31 @@ impl<'a> Checker<'a> {
                         }
                     }
                 }
-                let postponed_solutions = self.refine_postponed_function_arguments(
-                    postponed_constraints::PostponedRefinementSite {
-                        scope,
-                        call_name: &fname,
-                        call_label: call_fn_name.as_deref(),
+                let postponed_solutions = self.settle_postponed_call_arguments(
+                    scope,
+                    postponed_lambda_argument::PostponedCallSettlement {
+                        call,
+                        name: &fname,
+                        label: call_fn_name.as_deref(),
                         arguments: args,
-                        selected_shape: selected_lambda_shape,
+                        shape: selected_lambda_shape,
                         known_signature: known_sig.as_ref(),
                         parameter_by_argument: known_argument_parameters.as_deref(),
+                        declared: known_sig
+                            .as_ref()
+                            .and_then(|signature| signature.generic_sig.as_ref())
+                            .map(|generic| postponed_constraints::DeclaredLambdaParameters {
+                                formals: &generic.formals,
+                                parameters: &generic.params,
+                            }),
+                        expected,
                     },
                     &mut arg_tys,
-                    &mut known_generic_bindings,
-                    &mut postponed_constraints,
+                    postponed_lambda_argument::PostponedCallState {
+                        known: &mut known_generic_bindings,
+                        aggregate: &mut postponed_constraints,
+                    },
                 );
-                if let Some(generic) = known_sig
-                    .as_ref()
-                    .and_then(|signature| signature.generic_sig.as_ref())
-                {
-                    let unresolved = self.unresolved_value_lambda_formals(
-                        scope,
-                        args,
-                        generic,
-                        &postponed_solutions,
-                        &known_generic_bindings,
-                        &postponed_constraints,
-                    );
-                    if !unresolved.open_result_formals.is_empty() {
-                        self.open_lambda_result_call_formals
-                            .insert(call, unresolved.open_result_formals);
-                    }
-                    if !unresolved.formals.is_empty() {
-                        self.unbound_value_lambda_call_formals
-                            .insert(call, unresolved.formals);
-                    }
-                }
-                // Without an expectation this check is a probe: an enclosing call may still bind
-                // the formal and re-check the call, so a member error the finalized recheck could
-                // not answer remains outside the shared sink until the statement commits.
-                let call_expected: Option<Ty> = expected;
-                let deferred_mark = call_expected.is_none().then_some(self.diags.diags.len());
-                for (expression, diagnostic_span, name) in
-                    postponed_constraints.deferred_member_errors.drain(..)
-                {
-                    if self.expr_types[expression.0 as usize] != Ty::Error {
-                        continue;
-                    }
-                    let message = unresolved_reference(&name);
-                    let already_reported = self.postponed_diagnostics.contains(
-                        self.diags,
-                        self.file_index,
-                        diagnostic_span,
-                        &message.message,
-                    );
-                    if !already_reported {
-                        self.diags.report_error(diagnostic_span, message);
-                    }
-                }
-                if let Some(mark) = deferred_mark {
-                    self.postponed_diagnostics
-                        .capture_since(call, self.diags, mark);
-                }
-                let postponed_variable_solutions =
-                    self.postponed_call_variable_solutions(call, &postponed_solutions);
-                let arg_tys = arg_tys
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, argument_ty)| {
-                        let solved = crate::symbol_resolver::ty_subst_keep_unbound(
-                            argument_ty,
-                            &postponed_variable_solutions,
-                        );
-                        // This is the postponed-expression commit point: once the shared call
-                        // constraints solve a lambda's parameter shape, its checked expression type
-                        // must agree with the finalized argument passed to overload selection.
-                        // Leaving the earlier probe in `expr_types` lets the selector resurrect a
-                        // callee-owned inference variable and recheck the body against a stale type.
-                        if solved != argument_ty
-                            && args.get(index).is_some_and(|argument| {
-                                matches!(self.file.expr(*argument), Expr::Lambda { .. })
-                            })
-                        {
-                            self.set(args[index], solved);
-                        }
-                        solved
-                    })
-                    .collect::<Vec<_>>();
                 // Constructor call: `ClassName(args)` (when not shadowed by a local). An unqualified name
                 // that is one of the ENCLOSING class's own nested types resolves to the NESTED class
                 // (Kotlin nested-type scoping), preferred over a same-named top-level — consistent with
@@ -16238,7 +16107,7 @@ fun rejected(owner: Owner) { owner.hidden() }
         );
     }
 
-    fn oks(src: &str) {
+    pub(super) fn oks(src: &str) {
         let (errors, _) = check_with_annotation_fixtures(src, false);
         assert!(
             errors.is_empty(),

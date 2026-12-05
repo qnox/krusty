@@ -1,5 +1,6 @@
 use crate::ast::{Expr, ExprId, File};
 use crate::libraries::{CallSig, SemanticPlatform};
+use crate::symbol_resolver::LambdaCallShape;
 use crate::symbol_source::SymbolSource;
 use crate::types::{Ty, TyKind};
 
@@ -54,6 +55,9 @@ pub(super) struct MemberLambdaShape {
     pub(super) receivers: Vec<Option<Ty>>,
     /// Per argument, whether the selected parameter inlines a lambda into the caller's frame.
     pub(super) inlined: Vec<bool>,
+    /// The same shape as the call's open generic formals see it, for a generic member whose
+    /// lambdas are analyzed before the call is solved.
+    pub(super) postponed: Option<crate::symbol_resolver::LambdaCallShape>,
 }
 
 /// The written arguments of a call whose lambda shapes a member supplies.
@@ -118,7 +122,7 @@ pub(super) fn module_member_lambda_shape(
             )
         })
         .collect::<Vec<_>>();
-    Some(MemberLambdaShape {
+    let mut shape = MemberLambdaShape {
         param_types: indices
             .iter()
             .zip(&packed)
@@ -207,7 +211,74 @@ pub(super) fn module_member_lambda_shape(
                     )
             })
             .collect(),
-    })
+        postponed: None,
+    };
+    shape.postponed = generic_member.map(|plan| {
+        // A plan that does not cover a selected parameter is not a plan for this call. Checking
+        // the lambda on the ordinary path would hide that mismatch.
+        let argument_parameters =
+            postponed_argument_parameters(&plan.method.signature.params, &indices, &packed);
+        LambdaCallShape {
+            generic_formals: plan
+                .method
+                .signature
+                .formals
+                .iter()
+                .filter(|formal| !plan.call_bindings.contains_key(formal.as_str()))
+                .cloned()
+                .collect(),
+            fixed_input_bindings: plan.call_bindings.clone(),
+            argument_parameters,
+            // An argument whose parameter is not function-typed has no lambda inputs.
+            param_types: Some(
+                shape
+                    .param_types
+                    .iter()
+                    .map(|inputs| inputs.clone().unwrap_or_default())
+                    .collect(),
+            ),
+            expected_types: Some(shape.expected_types.clone()),
+            fixed_expected_types: None,
+            receivers: Some(shape.receivers.clone()),
+            // The context parameters of each expected function type; a parameter that is not
+            // function-typed has none.
+            context_counts: Some(
+                shape
+                    .expected_types
+                    .iter()
+                    .map(|expected| match expected.map(|ty| ty.non_null().kind()) {
+                        Some(TyKind::Fun(function)) => function.context_count,
+                        _ => 0,
+                    })
+                    .collect(),
+            ),
+            boxes_captures: Some(shape.inlined.iter().map(|inlined| Some(!inlined)).collect()),
+            inline: shape.inlined.iter().any(|inlined| *inlined),
+        }
+    });
+    Some(shape)
+}
+
+/// Declared parameter types of a generic member plan, in source-argument order.
+///
+/// A missing parameter is an invariant failure. The ordinary lambda path is a different rule, and
+/// it must not run because this plan failed to describe the call that selected it.
+fn postponed_argument_parameters(
+    signature_params: &[Ty],
+    indices: &[usize],
+    packed: &[bool],
+) -> Vec<Ty> {
+    indices
+        .iter()
+        .zip(packed)
+        .map(|(&parameter, &packed)| {
+            let declared = signature_params
+                .get(parameter)
+                .copied()
+                .expect("a generic member plan covers every selected parameter");
+            packed_vararg_element(declared, packed)
+        })
+        .collect()
 }
 
 /// Whether the parameter selected for source argument `argument` inlines a lambda into the
@@ -444,5 +515,19 @@ mod tests {
 
         assert_eq!(expectation(pending, &[]).fixed_result(), None);
         assert_eq!(expectation(error, &[]).fixed_result(), None);
+    }
+
+    #[test]
+    fn a_covering_plan_keeps_each_selected_parameter() {
+        let parameters =
+            postponed_argument_parameters(&[Ty::Int, Ty::String], &[1, 0], &[false, false]);
+
+        assert_eq!(parameters, vec![Ty::String, Ty::Int]);
+    }
+
+    #[test]
+    #[should_panic(expected = "a generic member plan covers every selected parameter")]
+    fn a_plan_that_misses_a_selected_parameter_is_rejected() {
+        postponed_argument_parameters(&[Ty::Int], &[1], &[false]);
     }
 }
