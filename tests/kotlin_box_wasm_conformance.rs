@@ -1938,6 +1938,26 @@ fn wasm_js_kotlin_js_declarations_resolve_without_an_import() {
     assert_eq!(outcome, Outcome::Pass, "{stem} on {}", lane.target.name());
 }
 
+// PLATFORM-SPECIFIC: this links a stdlib body shared by the two Wasm targets. Its dependency on
+// the target's exception constructors must stop where the Wasm runtime implements them.
+#[test]
+fn wasm_links_library_number_conversion_with_runtime_owned_exceptions() {
+    use krusty::kotlin_version::{environment_release, KotlinVersion};
+
+    if environment_release() < KotlinVersion::V2_5_0 {
+        return;
+    }
+    let stem = "wasmLibraryNumberConverter";
+    let source = include_str!("wasm_regressions/libraryNumberConverter.kt");
+    let files = [(format!("{stem}.kt"), source.to_owned())];
+    for target in WasmTarget::ALL {
+        let lane = WasmLane { target };
+        assert!(focused_wasm_lane_available(&lane, stem));
+        let outcome = lane.compile_and_run(&std::env::temp_dir(), stem, &files, source);
+        assert_eq!(outcome, Outcome::Pass, "{stem} on {}", lane.label());
+    }
+}
+
 // PLATFORM-SPECIFIC: `@EagerInitialization` initializes its file when the program starts on
 // Wasm and Native, while the JVM ignores it and initializes the file on first use, so the JVM
 // result is no oracle for this program. The same file runs on Native in
