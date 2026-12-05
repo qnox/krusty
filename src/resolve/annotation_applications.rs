@@ -9,6 +9,7 @@
 
 use super::annotation_host_kind::AnnotationHostKind;
 use super::*;
+use crate::types::PropertyAnnotationSite;
 
 #[derive(Default)]
 pub(super) struct CheckedAnnotationApplications {
