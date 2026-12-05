@@ -915,7 +915,7 @@ impl KlibDeclarationBodies {
         &'a self,
         module: &str,
         signature: &KlibIrSignature,
-    ) -> Option<(&'a [String], &'a KlibIrClass)> {
+    ) -> Option<(&'a [String], Vec<&'a str>, &'a KlibIrClass)> {
         let library = *self.modules.get(module)?;
         self.libraries[library].file_private_class(signature)
     }

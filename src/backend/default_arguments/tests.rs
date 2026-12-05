@@ -542,6 +542,63 @@ fn a_member_entry_takes_the_receiver_and_dispatches_through_the_method() {
 }
 
 #[test]
+fn a_direct_member_call_leaving_a_default_calls_the_members_entry_with_its_receiver() {
+    let mut ir = IrFile::default();
+    let read = ir.add_expr(IrExpr::GetValue(1));
+    let owner = type_name("demo/Part");
+    let function = declare(
+        &mut ir,
+        "grow",
+        vec![Ty::Int],
+        Ty::Int,
+        Some(read),
+        Some(owner),
+    );
+    let class = method_of(&mut ir, "demo/Part", function);
+    let two = int(&mut ir, 2);
+    with_defaults(&mut ir, function, vec![Some(two)]);
+    let receiver = ir.add_expr(IrExpr::GetValue(0));
+    let call = ir.add_expr(IrExpr::Call {
+        callee: Box::new(Callee::LocalWithDefaults {
+            function,
+            defaults: Box::new([0]),
+        }),
+        dispatch_receiver: Some(receiver),
+        args: Vec::new(),
+    });
+    let caller = declare(
+        &mut ir,
+        "caller",
+        vec![Ty::obj_name(owner)],
+        Ty::Int,
+        Some(call),
+        None,
+    );
+
+    realize(
+        &mut ir,
+        &mut CheckedBackendCallables::default(),
+        |_| false,
+        |_| false,
+        &[],
+    );
+
+    let entry = ir.default_entries[&function];
+    assert_eq!(
+        ir.functions[entry as usize].params,
+        vec![Ty::obj_name(owner), Ty::Int, Ty::Int]
+    );
+    assert_eq!(
+        body(&ir, entry),
+        format!(
+            "{{ {}; return $0.method{class}:0($1) }}",
+            fill(2, 1, 1, "2")
+        )
+    );
+    assert_eq!(body(&ir, caller), format!("fun{entry}($0, absent Int, 1)"));
+}
+
+#[test]
 fn overriding_members_do_not_publish_the_inherited_default_provider_twice() {
     let mut ir = IrFile::default();
     let provider = CallableId::from_raw(20);

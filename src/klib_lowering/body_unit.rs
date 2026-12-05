@@ -1026,6 +1026,7 @@ impl DependencyBodyUnit {
                         &self.builtins,
                         &mut self.ir,
                         &mut linker,
+                        local.member_fields(),
                     )
                     .map(|()| lowered)
                 })
@@ -1103,6 +1104,7 @@ impl DependencyBodyUnit {
                             &self.builtins,
                             &mut self.ir,
                             &mut linker,
+                            None,
                         )
                         .map(|()| lowered)
                     }),

@@ -594,16 +594,11 @@ impl<'s> Linker<'_, 's> {
                 "a materialized member has no serialized declaration".to_owned(),
             ));
         };
-        let defaults = declaration
-            .regular_parameters
-            .iter()
-            .map(|parameter| parameter.default_value.is_some())
-            .collect();
         Ok(super::super::same_library_class::linked_member(
             class,
             (registered.function, &registered.formals),
             ir,
-            defaults,
+            super::parameter_defaults(declaration),
         ))
     }
 }

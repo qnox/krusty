@@ -179,23 +179,28 @@ impl KlibIrModuleTrees {
         self.file_local_origins.get(signature)
     }
 
-    /// The package of the top-level class private to its file that this library serializes
-    /// under the file-local `signature`, together with that class. A class local to a body or
-    /// nested in another class is not one.
+    /// The package of the class private to its file that this library serializes under the
+    /// file-local `signature`, the names of the classes it is nested in, outermost first, and
+    /// the class itself. A top-level class has no enclosing names. A class local to a body is
+    /// not one.
     pub(crate) fn file_private_class(
         &self,
         signature: &KlibIrSignature,
-    ) -> Option<(&[String], &super::tree::KlibIrClass)> {
+    ) -> Option<(&[String], Vec<&str>, &super::tree::KlibIrClass)> {
         let KlibIrSignature::FileLocal { file, .. } = signature else {
             return None;
         };
         let (tree, class) = *self.local_classes.get(signature)?;
         let tree = &self.trees[tree];
-        if tree.declaration != KlibIrMember::Class(class) {
+        let KlibIrMember::Class(top) = tree.declaration else {
+            return None;
+        };
+        let mut enclosing = Vec::new();
+        if !nested_class_path(&tree.arena, top, class, &mut enclosing) {
             return None;
         }
         let package = self.file_package(*file)?;
-        Some((package, tree.arena.class(class)))
+        Some((package, enclosing, tree.arena.class(class)))
     }
 
     /// The identity the file-private `signature` (`Composite(File, Public)` or
@@ -2031,6 +2036,30 @@ impl<'t, 'a> TreeDecoder<'t, 'a> {
             }
         })
     }
+}
+
+/// Whether `class` is `outer` or a class nested in it through class members, pushing onto
+/// `enclosing` the names of the classes that contain it, outermost first.
+fn nested_class_path<'a>(
+    arena: &'a KlibIrArena,
+    outer: KlibIrClassId,
+    class: KlibIrClassId,
+    enclosing: &mut Vec<&'a str>,
+) -> bool {
+    if outer == class {
+        return true;
+    }
+    let declaration = arena.class(outer);
+    enclosing.push(declaration.name.as_str());
+    for member in &declaration.members {
+        if let KlibIrMember::Class(nested) = member {
+            if nested_class_path(arena, *nested, class, enclosing) {
+                return true;
+            }
+        }
+    }
+    enclosing.pop();
+    false
 }
 
 #[cfg(test)]
