@@ -881,10 +881,9 @@ fn expect_common_session_without_the_standard_library(
     );
 }
 
-/// A class directory a fragment names with `-Xfragment-dependency` is that fragment's JVM
-/// classpath from Kotlin 2.5 and ignored before it; krusty reproduces whichever the release does.
+/// A fragment dependency does not add a class directory to the compilation's classpath.
 #[test]
-fn a_fragment_dependency_on_the_common_fragment_compiles_as_kotlinc_does() {
+fn an_unindexed_fragment_dependency_is_unresolved_as_in_kotlinc() {
     let library = dependency_library();
     let compiled = compile_sources(
         "package p\nfun fromCommon(): Int = dep.shared()\n",
@@ -907,13 +906,42 @@ fn a_fragment_dependency_on_the_common_fragment_compiles_as_kotlinc_does() {
         );
         return;
     }
-    assert_eq!(compiled.kotlinc.0, 0, "kotlinc: {}", compiled.kotlinc.1);
+    assert_eq!(compiled.kotlinc.0, 1, "kotlinc: {}", compiled.kotlinc.1);
     assert_eq!(compiled.krusty, compiled.kotlinc);
 }
 
-/// An `internal` declaration of the dependency is visible only when it is named as a friend.
+/// The JVM class finder uses a matching indexed class directory in both fragments.
 #[test]
-fn a_friend_dependency_shows_internal_declarations_as_kotlinc_does() {
+fn an_indexed_fragment_dependency_compiles_as_in_kotlinc() {
+    let library = dependency_library();
+    let compiled = compile_sources(
+        "package p\nfun fromCommon(): Int = dep.shared()\n",
+        "package p\nfun fromJvm(): Int = dep.shared()\n",
+        |first, second| {
+            let mut arguments = common_and_jvm(first, second);
+            arguments.extend([
+                "-classpath".to_string(),
+                text(&library),
+                format!("-Xfragment-dependency=common:{}", text(&library)),
+                "-Xseparate-kmp-compilation".to_string(),
+            ]);
+            arguments
+        },
+    );
+    if common_session_lacks_the_standard_library() {
+        expect_common_session_without_the_standard_library(
+            &compiled,
+            &[("First.kt", 2, 19, "Int"), ("First.kt", 2, 29, "shared")],
+        );
+    } else {
+        assert_eq!(compiled.kotlinc.0, 0, "kotlinc: {}", compiled.kotlinc.1);
+        assert_eq!(compiled.krusty, compiled.kotlinc);
+    }
+}
+
+/// A friend path also cannot introduce a JVM classpath root.
+#[test]
+fn an_unindexed_friend_dependency_is_unresolved_as_in_kotlinc() {
     let library = dependency_library();
     for flag in ["-Xfragment-dependency", "-Xfragment-friend-dependency"] {
         let compiled = compile_sources(
@@ -937,10 +965,10 @@ fn a_friend_dependency_shows_internal_declarations_as_kotlinc_does() {
     }
 }
 
-/// A dependency of the middle fragment is not visible to the common fragment it refines. krusty
-/// folds the fragments into one compilation, so it refuses rather than let `common` see it.
+/// A fragment dependency absent from the compilation classpath stays unresolved even when a
+/// middle fragment declares it.
 #[test]
-fn a_dependency_hidden_from_a_source_fragment_is_rejected_by_both_compilers() {
+fn an_unindexed_middle_fragment_dependency_is_unresolved_as_in_kotlinc() {
     let library = dependency_library();
     let compiled = compile_sources(
         "package p\nfun fromCommon(): Int = dep.shared()\n",
