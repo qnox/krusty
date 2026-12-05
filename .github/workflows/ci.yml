@@ -1220,11 +1220,11 @@ jobs:
         # Each case also compiles kotlinc's KLIB reference when no recording exists, and each
         # owned regression links and runs kotlinc-wasm's own program as its oracle when no answer
         # is recorded. Only a master push records them, so a pull request that adds or changes
-        # owned programs runs them cold. A cold 2.4.21 wasm-wasi row with every owned oracle took
-        # about 2,550 s on the slowest pool (8,319 of 8,465 cases at 2,460 s), and this budget
-        # keeps a quarter on top of that.
+        # owned programs runs them cold. The first 2.5.0 wasm-js row completed all 9,020 cases
+        # in 2,736 s on a hosted runner. A cold self-hosted run took about 2.1 times as long to
+        # reach 7,100 cases. Allow the estimated 5,750 s with roughly a quarter of headroom.
         env:
-          KRUSTY_NATIVE_CONFORMANCE_TIMEOUT_SECONDS: "3200"
+          KRUSTY_NATIVE_CONFORMANCE_TIMEOUT_SECONDS: "7200"
           KRUSTY_DEPS_CACHE: ${{ github.workspace }}/target/cache/krusty-deps
           KRUSTY_WASM_JS_BYTE_REPORT: ${{ github.workspace }}/wasm-js-byte-equality.txt
           KRUSTY_WASM_WASI_BYTE_REPORT: ${{ github.workspace }}/wasm-wasi-byte-equality.txt

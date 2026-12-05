@@ -87,6 +87,10 @@ pub struct FileLanguagePolicy {
     /// `+PreciseSimplificationToFlexibleLowerConstraint`: `Foo? <: T!` contributes the flexible
     /// non-null face `(Foo .. Foo?)` rather than the rigid nullable `Foo?`.
     pub precise_simplification_to_flexible_lower_constraint: bool,
+    /// An empty intersection warning keeps its candidate in the low-priority applicability level.
+    pub fix_applicability_of_empty_intersection: bool,
+    /// An intersection of incompatible classes is an error when this feature is enabled.
+    pub forbid_inferring_type_variables_into_empty_intersection: bool,
     /// `+AllowEagerSupertypeAccessibilityChecks`: a missing supertype found at a constructor call
     /// (or behind a dispatch receiver already reported) is an error rather than a warning.
     pub allow_eager_supertype_accessibility_checks: bool,

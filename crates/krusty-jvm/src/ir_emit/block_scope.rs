@@ -1227,22 +1227,7 @@ impl Emitter<'_> {
             self.restate_dead_default_line(statement, code);
         }
         let scopes_numbered = self.inline_scopes.map(|scopes| scopes.inlined);
-        // Kotlin 2.5 places the default stub's own scope ahead of the scopes the stub already
-        // numbered. Reserve that slot before emitting the defaults, even though its marker
-        // starts only at the real body's first instruction.
-        let default_body_scope = if default.is_some() {
-            self.inline_scopes.as_mut().and_then(|scopes| {
-                (!scopes
-                    .reference
-                    .has(krusty::kotlin_version::Quirk::NumberedInlineRootFollowsBytecodeOrder))
-                .then(|| {
-                    scopes.inlined += 1;
-                    scopes.inlined
-                })
-            })
-        } else {
-            None
-        };
+        let default_body_scope = default.and_then(|_| self.reserve_default_body_scope(code));
         self.copied_frames.open.push(PendingCopiedFrame {
             block_depth: self.block_depth,
             start: u16::try_from(code.bytes.len()).ok(),

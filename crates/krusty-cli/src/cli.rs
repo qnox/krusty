@@ -544,6 +544,13 @@ fn read(
                     source.clone(),
                     libraries.friends.get(name).cloned().unwrap_or_default(),
                 );
+                if libraries.without_library_provider.contains(name) {
+                    let fragment = opts
+                        .source_fragments
+                        .get_mut(source)
+                        .expect("known source fragment");
+                    *fragment = fragment.without_library_provider();
+                }
             }
         }
         opts.fragment_library_notes = libraries.notes;

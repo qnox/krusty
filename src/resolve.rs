@@ -23280,6 +23280,9 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         active_declarations,
         streamed_cache,
     } = indexes;
+    let libraries = file.fragment.map_or(syms.libraries(), |fragment| {
+        fragment.libraries(syms.libraries())
+    });
     let imports = import_map(file);
     let function_import_scope = resolved_index.map_or_else(
         || {
@@ -23289,15 +23292,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
                     .expect("legacy checking requires Pass-1 symbols"),
             )
         },
-        |index| {
-            streamed_function_import_scope(
-                file,
-                file_index,
-                syms.libraries(),
-                index,
-                streamed_cache,
-            )
-        },
+        |index| streamed_function_import_scope(file, file_index, libraries, index, streamed_cache),
     );
     let import_levels = function_import_scope.classifier_levels().to_vec();
     let selected_external_members = selected_external_members::SelectedExternalMembers::default();
@@ -23305,7 +23300,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         selected_external_members: selected_external_members.clone(),
         file,
         source_package: source_package::identity(file.package.as_deref()),
-        libraries: syms.libraries(),
+        libraries,
         native_plugins: syms.native_plugins(),
         session: syms.session(),
         compilation_id: syms.compilation_id(),
@@ -23418,6 +23413,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         inferred_method_rets: HashMap::default(),
         operator_of_overloads: Vec::new(),
         collection_literal_ambiguities: std::cell::RefCell::default(),
+        inferred_empty_intersection_warnings: std::cell::RefCell::default(),
         unshaped_lambdas: Default::default(),
         inferred_source_member_rets: HashMap::default(),
         inferred_stable_declaration_rets: HashMap::default(),
@@ -24376,6 +24372,14 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
     c.publish_member_declaring_receivers();
     c.report_operator_of_overloads();
     c.report_unshaped_lambda_parameters();
+    for (call, warnings) in c.inferred_empty_intersection_warnings.take() {
+        if c.resolved_calls.contains_key(&call) {
+            let span = c.call_callee_name_span(call);
+            for (name, message) in warnings {
+                c.diags.warning_named(span, name, message);
+            }
+        }
+    }
     let (enhanced_values, contract_descriptions) =
         (c.enhanced_value_heads(), c.contract_description_calls());
     let builtin_implementations = match builtin_implementation::for_checked_unit(&c) {
@@ -24415,6 +24419,7 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
         inferred_method_rets,
         operator_of_overloads: _,
         collection_literal_ambiguities: _,
+        inferred_empty_intersection_warnings: _,
         unshaped_lambdas: _,
         inferred_source_member_rets,
         inferred_stable_declaration_rets,
@@ -25429,6 +25434,9 @@ struct Checker<'a> {
     /// Collection literals passed for a type variable, with the literal-constructing bounds of
     /// that variable, published by the selection that won their call.
     collection_literal_ambiguities: std::cell::RefCell<HashMap<ExprId, Vec<Ty>>>,
+    /// Successful low-priority intersection selections, reported after argument completion.
+    inferred_empty_intersection_warnings:
+        std::cell::RefCell<HashMap<ExprId, Vec<(crate::diag::DiagnosticName, String)>>>,
     unshaped_lambdas: unshaped_lambdas::UnshapedLambdas,
     inferred_source_member_rets: HashMap<crate::libraries::SourceMember, Ty>,
     inferred_stable_declaration_rets: HashMap<crate::fir::DeclarationId, Ty>,

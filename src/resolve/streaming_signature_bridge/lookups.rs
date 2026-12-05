@@ -446,6 +446,13 @@ impl ProductionSignatureSemantics<'_> {
                 base
             });
         }
+        if !self
+            .table
+            .source_fragments
+            .has_library_provider(scope.source.raw())
+        {
+            return None;
+        }
         // Function types (`(A) -> B`, including suspend/receiver/context shapes), builtin spellings
         // and primitive arrays. `typeref_leaf` is the same free function the checker uses; only the
         // component recursion differs, so a component this path cannot resolve refuses the whole

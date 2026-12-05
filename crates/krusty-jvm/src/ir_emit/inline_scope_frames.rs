@@ -12,6 +12,33 @@ use krusty::ir::IrDebugLocalProvenance;
 use krusty::jvm::classfile::inline_scope_frames::{InlineScopeFrame, InlineScopeFrameKind};
 
 impl Emitter<'_> {
+    /// Reserve a Kotlin 2.5 default stub's root scope before its defaults emit numbered scopes.
+    /// The current generator first assigns the enclosing callee scopes whose markers have already
+    /// appeared. Placed lambdas belong to their own generators and are numbered when placed.
+    pub(super) fn reserve_default_body_scope(&mut self, code: &mut CodeBuilder) -> Option<i32> {
+        let scopes = self.inline_scopes.as_mut()?;
+        if scopes
+            .reference
+            .has(krusty::kotlin_version::Quirk::NumberedInlineRootFollowsBytecodeOrder)
+        {
+            return None;
+        }
+        let unit = self.inline_scope_units.last().map(|&(id, _)| id);
+        let pending = code
+            .inline_scope_frames()
+            .iter()
+            .filter(|frame| frame.unit == unit && frame.scope == 0 && !frame.is_placed())
+            .map(|frame| frame.id)
+            .collect::<Vec<_>>();
+        for id in pending {
+            let frame = code.inline_scope_frame_mut(id).expect("registered frame");
+            scopes.inlined += 1;
+            frame.scope = scopes.inlined;
+        }
+        scopes.inlined += 1;
+        Some(scopes.inlined)
+    }
+
     /// Register the frame the marker `declaration` opened in `code`, inside `parent`.
     pub(super) fn open_inline_scope_frame(
         &mut self,

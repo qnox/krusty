@@ -135,3 +135,52 @@ fn assert_classfiles(file_name: &str, program: &str) {
         );
     }
 }
+
+#[test]
+fn a_default_stub_keeps_its_number_inside_a_suspend_inline_frame() {
+    let work = common::scratch_dir().expect("allocate nested inline scopes fixture");
+    let source = work.join("SuspendReview.kt");
+    std::fs::write(
+        &source,
+        "package scopes
+inline fun d(x: Int = 1) = x
+suspend inline fun relay(): Int = d()
+suspend fun test(): Int = relay()
+",
+    )
+    .expect("write nested inline scopes fixture");
+
+    let scopes = |classes: Vec<(String, Vec<u8>)>| {
+        let (_, bytes) = classes
+            .into_iter()
+            .find(|(name, _)| name == "scopes/SuspendReviewKt")
+            .expect("find the caller's class");
+        let bodies = krusty::jvm::classreader::ClassBodies::parse(std::sync::Arc::new(bytes))
+            .expect("parse the caller's class");
+        bodies
+            .method_code(
+                "test",
+                "(Lkotlin/coroutines/Continuation;)Ljava/lang/Object;",
+            )
+            .expect("read the caller's code")
+            .locals
+            .into_iter()
+            .filter_map(|local| {
+                let name = local.name.strip_prefix("$i$f$")?;
+                let (callee, suffix) = name.split_once('\\').expect("numbered scope marker");
+                let scope = suffix
+                    .split('\\')
+                    .next()
+                    .expect("scope number")
+                    .parse::<u32>()
+                    .expect("numeric scope");
+                Some((callee.to_owned(), scope))
+            })
+            .collect::<Vec<_>>()
+    };
+    let krusty = scopes(compile_krusty(&work, &source));
+    let reference = scopes(compile_reference(&work, &source));
+    let _ = std::fs::remove_dir_all(work);
+    assert_eq!(reference, [("d".to_owned(), 2), ("relay".to_owned(), 1)]);
+    assert_eq!(krusty, reference);
+}

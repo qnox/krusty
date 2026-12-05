@@ -6,6 +6,15 @@
 use super::ProductionSignatureSemantics;
 
 impl ProductionSignatureSemantics<'_> {
+    pub(super) fn libraries_in_source(
+        &self,
+        source: crate::fir::SourceFileId,
+    ) -> &dyn crate::libraries::SemanticPlatform {
+        self.table
+            .source_fragments
+            .libraries(source.raw(), self.table.libraries.as_ref())
+    }
+
     pub(super) fn with_resolver<T>(
         &self,
         scope: crate::fir::SignatureScope,
@@ -47,7 +56,7 @@ impl ProductionSignatureSemantics<'_> {
         }
         let type_variables = self.active_postponed_type_variables(scope);
         let resolver = crate::symbol_resolver::SymbolResolver::new_import_scoped_with_module(
-            self.table.libraries.as_ref(),
+            self.libraries_in_source(scope.source),
             &module,
             &imports,
         )
