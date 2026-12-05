@@ -3,6 +3,7 @@
 //! Ordinary calls normally need only selected/none/ambiguous. Diagnostics for conventions need
 //! the exact tied maximal declarations, in provider order, without repeating candidate lookup.
 
+use super::declaration_specificity::fixed_arity_then_fewer_omitted_defaults;
 use super::postponed_lambda_selection::{select_with_postponed_lambda_results, LambdaResults};
 use super::separately_mapped_selection::{select_separately_mapped, SeparatelyMapped};
 use super::*;
@@ -340,15 +341,19 @@ fn prefer_non_vararg(
     let CandidateSelectionWithTies::Ambiguous(candidates) = selection else {
         return selection;
     };
-    let fixed = candidates
+    let fixed = |candidate: &FunctionInfo| candidate.call_sig.vararg_index.is_none();
+    let preferred = candidates
         .iter()
         .copied()
-        .filter(|candidate| candidate.call_sig.vararg_index.is_none())
+        .filter(|&candidate| {
+            !candidates.iter().any(|&other| {
+                fixed_arity_then_fewer_omitted_defaults(fixed(other), 0, fixed(candidate), 0)
+            })
+        })
         .collect::<Vec<_>>();
-    match fixed.len() {
-        0 => CandidateSelectionWithTies::Ambiguous(candidates),
-        1 => CandidateSelectionWithTies::Selected(fixed[0]),
-        _ => CandidateSelectionWithTies::Ambiguous(fixed),
+    match preferred.as_slice() {
+        [only] => CandidateSelectionWithTies::Selected(only),
+        _ => CandidateSelectionWithTies::Ambiguous(preferred),
     }
 }
 

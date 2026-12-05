@@ -73,7 +73,7 @@ pub(crate) use selected_call_instantiation::{
 };
 pub(crate) mod selected_constructor;
 pub(crate) use selected_constructor::SelectedConstructorDeclaration;
-pub(crate) use separately_mapped_selection::{CandidateCall, FamilyArguments};
+pub(crate) use separately_mapped_selection::{CandidateCall, FamilyArguments, MappedDeclaration};
 pub(crate) use top_level_selection::TopLevelSelection;
 mod source_view;
 mod statically_known_subtype;
