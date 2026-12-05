@@ -418,10 +418,14 @@ impl<'t> BodyEncoder<'t> {
         let signature = self.tables.local_signature();
         let target = symbol(signature, RETURNABLE_BLOCK_SYMBOL);
         self.return_blocks.insert(expansion.return_block, target);
+        // The copied body starts its own temporary numbering. Argument expressions belong
+        // to the caller, so they have already consumed any caller temporaries they declare.
+        let caller_temporaries = std::mem::take(&mut self.temporaries);
         let mut inlined_body = Pb::new();
         for statement in &expansion.statements {
             inlined_body.repeated_message(1, &self.statement(body, statement));
         }
+        self.temporaries = caller_temporaries;
         self.return_blocks.remove(&expansion.return_block);
 
         let mut inlined = Pb::new();

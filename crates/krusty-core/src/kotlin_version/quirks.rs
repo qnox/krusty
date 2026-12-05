@@ -554,6 +554,14 @@ quirks! {
         kind: Output,
         platforms: [Jvm],
     }
+    /// Through 2.4, a lifted anonymous function used by invokedynamic omits guards for its own
+    /// non-null parameters. From 2.5 it is an invokedynamic implementation method, like a lambda.
+    JvmAnonymousIndyFunctionSkipsParameterChecks {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [Jvm],
+    }
     /// With `-Xseparate-kmp-compilation`, kotlinc-native crashes actualizing a platform fragment's
     /// class that redeclares a class of a library a common fragment names with
     /// `-Xfragment-dependency`: `NoSuchElementException: Key Module <platform> is missing in the
