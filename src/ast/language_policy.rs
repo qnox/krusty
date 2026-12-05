@@ -50,6 +50,9 @@ pub struct FileLanguagePolicy {
     /// `+BareArrayClassLiteral`: permit builtin `Array` without explicit type arguments on the
     /// left of `::class`; semantic resolution supplies its star projection.
     pub bare_array_class_literal: bool,
+    /// `+DnnTypeForUnboundedReifiedTypeParameters`: a class literal of a reified parameter
+    /// represents its definitely non-null type.
+    pub dnn_type_for_unbounded_reified_type_parameters: bool,
     /// `+ForbidArrayOfNothingInLhsOfClassLiteral`: a class literal of `Array<Nothing>` or
     /// `Array<Nothing?>` is an error rather than a warning.
     pub forbid_array_of_nothing_in_lhs_of_class_literal: bool,

@@ -43992,7 +43992,15 @@ impl<'a> Checker<'a> {
                     }
                     let ty = unbound
                         .or(bound_represented)
-                        .map(|represented| parameterized_class_literal_type(ty, represented))
+                        .map(|represented| {
+                            parameterized_class_literal_type(
+                                ty,
+                                represented,
+                                self.file
+                                    .language
+                                    .dnn_type_for_unbounded_reified_type_parameters,
+                            )
+                        })
                         .unwrap_or(ty);
                     self.expr_lowers
                         .insert(e, ExprLowering::ClassLiteral { unbound });

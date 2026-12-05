@@ -30,7 +30,16 @@ pub(super) fn expected_nested_classifier(
 }
 
 /// Attach the represented classifier to the reflection-class base selected by normal resolution.
-pub(super) fn parameterized_class_literal_type(base: Ty, represented: Ty) -> Ty {
+pub(super) fn parameterized_class_literal_type(
+    base: Ty,
+    represented: Ty,
+    dnn_reified_parameter: bool,
+) -> Ty {
+    let represented = if dnn_reified_parameter {
+        represented.marked_definitely_not_null()
+    } else {
+        represented
+    };
     match base.kind() {
         TyKind::Obj(internal, args) if args.is_empty() => {
             Ty::obj_args_name(internal, &[represented])
