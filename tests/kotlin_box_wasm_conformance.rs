@@ -2191,6 +2191,60 @@ fn wasm_links_a_library_s_sealed_classes_from_its_klib() {
 }
 
 #[test]
+fn wasm_replays_kotlinc_nullable_cast_to_the_when_subject_supertype() {
+    use krusty::kotlin_version::{environment_release, KotlinVersion};
+
+    if environment_release() < KotlinVersion::V2_5_0 {
+        return;
+    }
+    let file = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/box_regressions/multimodule/whenNullableSubjectNoBranchMatched.kt");
+    let source = include_str!("box_regressions/multimodule/whenNullableSubjectNoBranchMatched.kt");
+    let stem = "wasmKotlincNullableWhenSubject";
+    let scratch = crate::box_klib_bytes::Scratch::new().unwrap();
+    for (ordinal, target) in WasmTarget::ALL.into_iter().enumerate() {
+        let lane = WasmLane { target };
+        assert!(focused_wasm_lane_available(&lane, stem));
+        let test_target = lane.test_target();
+        assert_eq!(
+            crate::box_klib_bytes::reference_answer(test_target, &file, source),
+            Ok(crate::box_klib_bytes::ReferenceAnswer::Returned(
+                "OK".into()
+            ))
+        );
+        let library = crate::box_klib_bytes::reference_module_artifacts(
+            test_target,
+            &file,
+            source,
+            "library",
+        )
+        .expect("kotlinc serialized the library");
+        let archive = box_lane::write_dependency_archive(&scratch.0, ordinal, &library).unwrap();
+        let prepared = krusty::conformance::prepare_test_source(source, test_target);
+        let modules = krusty::conformance::split_modules(&prepared).unwrap();
+        let units = krusty::conformance::module_units(&modules);
+        let program = box_lane::compile_klib_program(
+            units.last().expect("consumer module"),
+            box_lane::ModuleDependencies {
+                klibs: &[archive],
+                friends: &[],
+            },
+            &prepared,
+            test_target,
+            &lane.backend(&prepared).unwrap(),
+            DECLINE_PREFIX,
+        )
+        .unwrap_or_else(|error| panic!("{} linking kotlinc's KLIB: {error:?}", target.name()));
+        assert_eq!(
+            lane.run_artifacts(&scratch.0, stem, "kotlinc-klib", &prepared, program),
+            Outcome::Pass,
+            "{} replaying kotlinc's nullable subject",
+            target.name(),
+        );
+    }
+}
+
+#[test]
 fn wasm_links_a_library_s_enum_classes_from_its_klib() {
     expect_wasm_klib_route(
         include_str!("box_regressions/multimodule/libraryEnumClasses.kt"),

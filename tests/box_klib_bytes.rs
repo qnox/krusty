@@ -144,6 +144,25 @@ fn reference_input(
     Ok((source, units))
 }
 
+/// Reuse the exact oracle's serialized entries as an ordinary dependency of a product program.
+pub(super) fn reference_module_artifacts(
+    target: TestTarget,
+    file: &Path,
+    source: &str,
+    module: &str,
+) -> Result<Vec<krusty::backend::Artifact>, String> {
+    let (source, units) = reference_input(target, file, source)?;
+    let (artifacts, _) = reference::compile(target, &source, &units)?;
+    let artifacts: Vec<_> = artifacts
+        .into_iter()
+        .filter_map(|((name, entry), bytes)| (name == module).then_some((entry, bytes)))
+        .collect();
+    if artifacts.is_empty() {
+        return Err(format!("the reference produced no KLIB for {module}"));
+    }
+    Ok(artifacts)
+}
+
 fn units(source: &str, stem: &str, target: TestTarget) -> Result<Vec<ModuleUnit>, String> {
     if krusty::conformance::contains_directive(source, "MODULE") {
         let mut modules = reference::module_blocks(source, target)?;
@@ -198,9 +217,9 @@ struct BuiltModule {
     dependencies: Vec<PathBuf>,
 }
 
-struct Scratch(PathBuf);
+pub(super) struct Scratch(pub(super) PathBuf);
 impl Scratch {
-    fn new() -> Result<Self, String> {
+    pub(super) fn new() -> Result<Self, String> {
         super::common::scratch_dir()
             .map(Self)
             .ok_or_else(|| "cannot allocate KLIB scratch directory".into())

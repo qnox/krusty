@@ -533,8 +533,8 @@ pub fn compile_with_features<B: Backend>(
 /// The KLIB archives one corpus module is analyzed against: its dependency closure, and the
 /// subset of those archives that are friends.
 pub(crate) struct ModuleDependencies<'a> {
-    klibs: &'a [PathBuf],
-    friends: &'a [PathBuf],
+    pub(super) klibs: &'a [PathBuf],
+    pub(super) friends: &'a [PathBuf],
 }
 
 /// Analyze one independently built corpus module against the exact KLIB artifacts of its
@@ -648,7 +648,7 @@ fn diagnostic_outcome(diags: &DiagSink, decline_prefix: &str) -> Option<Outcome>
     first_error(diags, 0).map(|first| Outcome::Frontend(first.msg.clone()))
 }
 
-fn write_dependency_archive(
+pub(super) fn write_dependency_archive(
     root: &Path,
     ordinal: usize,
     artifacts: &[Artifact],
@@ -882,19 +882,41 @@ pub fn compile_modules_from_klibs<B: Backend>(
             })
         });
     }
-    let (analysis, stems, module_imports) = analyze_module(
+    let mut program = compile_klib_program(
         program,
-        "box",
         ModuleDependencies {
             klibs: &dependency_klibs,
             friends: &friend_klibs,
         },
         directive_source,
         target,
-        compilation_target,
+        backend,
+        decline_prefix,
+    )?;
+    native_imports.append(&mut program.native_imports);
+    program.native_imports = native_imports;
+    Ok(program)
+}
+
+/// Lower a program against already-serialized dependencies.
+pub(super) fn compile_klib_program<B: Backend>(
+    program: &krusty::conformance::ModuleUnit,
+    dependencies: ModuleDependencies<'_>,
+    directive_source: &str,
+    target: TestTarget,
+    backend: &B,
+    decline_prefix: &str,
+) -> Result<CompiledProgram, Outcome> {
+    let mut diags = DiagSink::new();
+    let (analysis, stems, native_imports) = analyze_module(
+        program,
+        "box",
+        dependencies,
+        directive_source,
+        target,
+        backend.compilation_target(),
         &mut diags,
     )?;
-    native_imports.extend(module_imports);
     let artifacts = krusty::compiler::emit_analyzed(analysis, &stems, backend, &mut diags);
     if let Some(outcome) = diagnostic_outcome(&diags, decline_prefix) {
         return Err(outcome);
