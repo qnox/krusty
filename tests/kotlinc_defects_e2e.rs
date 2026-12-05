@@ -1269,24 +1269,29 @@ fn kotlinc_native_cannot_actualize_a_platform_class_over_a_fragment_library_clas
     );
 }
 
-/// krusty declines the class by default, naming what kotlinc-native fails on, and links it, as a
-/// release without the defect does, under `-Xfix-kotlinc-defects`.
+/// Match kotlinc-native's default behavior and keep the fix flag working on both releases.
 #[test]
-fn krusty_declines_a_platform_class_over_a_fragment_library_class_unless_the_defect_is_fixed() {
+fn krusty_matches_native_platform_class_actualization_with_and_without_the_fix() {
     let compilation = common::FragmentCompilation::Separate;
     let Some((default, diagnostics)) =
         krusty_native_outcome_and_diagnostics(PLATFORM_CLASS_OVER_LIBRARY_CLASS, compilation, &[])
     else {
         return;
     };
-    assert_eq!(default, Outcome::Rejected);
-    assert_eq!(
-        diagnostics,
-        "<work>/modules/module-0001/source-0001/app-platform.kt:18:1: error: the platform \
-         fragment's class `Single` redeclares one of the library `lib-platform`, which a common \
-         fragment depends on: kotlinc-native cannot actualize it with -Xseparate-kmp-compilation \
-         and fails with `Key Module <app-platform> is missing in the map` (KT-89466)\nobject Single {\n^\n"
-    );
+    let reference = ReferenceProfile::of_release(krusty::kotlin_version::environment_release());
+    if reference.has(Quirk::SeparateKmpCompilationCannotActualizeAFragmentLibraryClass) {
+        assert_eq!(default, Outcome::Rejected);
+        assert_eq!(
+            diagnostics,
+            "<work>/modules/module-0001/source-0001/app-platform.kt:18:1: error: the platform \
+             fragment's class `Single` redeclares one of the library `lib-platform`, which a common \
+             fragment depends on: kotlinc-native cannot actualize it with -Xseparate-kmp-compilation \
+             and fails with `Key Module <app-platform> is missing in the map` (KT-89466)\nobject Single {\n^\n"
+        );
+    } else {
+        assert_eq!(default, Outcome::Answer("OK".to_string()));
+        assert!(diagnostics.is_empty(), "{diagnostics}");
+    }
     assert_eq!(
         krusty_native_outcome(
             PLATFORM_CLASS_OVER_LIBRARY_CLASS,
