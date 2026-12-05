@@ -726,6 +726,7 @@ pub(super) fn finish_language_settings(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use krusty::diag::DiagnosticNames;
 
     #[test]
     fn valhalla_value_classes_need_target_28_and_preview() {
@@ -745,7 +746,7 @@ mod tests {
             opts
         };
         for (target, preview) in [(None, false), (Some("27"), true), (Some("28"), false)] {
-            let opts = configure(target, preview, false);
+            let opts = configure(target, preview, DiagnosticNames::Hidden);
             assert_eq!(
                 opts.configuration_errors,
                 [diagnostic.replacen("Valhalla", "valhalla", 1)]
@@ -753,10 +754,10 @@ mod tests {
             assert!(opts.refusals.is_empty());
         }
         assert_eq!(
-            configure(None, false, true).configuration_errors,
+            configure(None, false, DiagnosticNames::Rendered).configuration_errors,
             [format!("[COMPILER_ARGUMENTS_ERROR] {diagnostic}")]
         );
-        let opts = configure(Some("28"), true, false);
+        let opts = configure(Some("28"), true, DiagnosticNames::Hidden);
         assert!(opts.configuration_errors.is_empty());
         assert_eq!(
             opts.refusals,
