@@ -74,7 +74,9 @@ pub(super) fn record(index: &ResolvedModuleIndex, ir: &mut IrFile) {
         let steps = activation(index, class.fq_name, wasm_sequence);
         class.activation = IrClassActivation {
             native: native_triggers(profile, ir_companion_blocks, class.fq_name, &native_steps),
-            wasm: wasm_triggers(index, profile, class.fq_name, &steps),
+            wasm: wasm_triggers(profile, class.fq_name, &steps, |owner| {
+                has_class_static_initializers(index, owner)
+            }),
             native_steps: native_steps.into_boxed_slice(),
             steps: steps.into_boxed_slice(),
         };
@@ -147,10 +149,10 @@ fn native_triggers(
 }
 
 fn wasm_triggers(
-    index: &ResolvedModuleIndex,
     profile: ReferenceProfile,
     class: TypeName,
     steps: &[IrClassActivationStep],
+    has_initializers: impl Fn(TypeName) -> bool,
 ) -> IrActivationTriggers {
     if !profile.has(Quirk::WasmClassInitializesInItsConstructor) {
         return language_triggers(class, steps);
@@ -160,7 +162,7 @@ fn wasm_triggers(
     }
     let (with_statics, companions): (Vec<_>, Vec<_>) =
         steps.iter().copied().partition(|&step| match step {
-            IrClassActivationStep::Companion(owner) => has_class_static_initializers(index, owner),
+            IrClassActivationStep::Companion(owner) => has_initializers(owner),
             IrClassActivationStep::OwnStatics(_)
             | IrClassActivationStep::OwnStaticsAfterCompanion(_)
             | IrClassActivationStep::Dependency(_) => true,
@@ -491,6 +493,16 @@ mod tests {
         (leaf, steps)
     }
 
+    fn wasm_fixture_triggers(
+        profile: ReferenceProfile,
+        class: TypeName,
+        steps: &[IrClassActivationStep],
+    ) -> IrActivationTriggers {
+        wasm_triggers(profile, class, steps, |owner| {
+            steps.contains(&OwnStatics(owner))
+        })
+    }
+
     #[test]
     fn the_language_rule_initializes_the_whole_class_before_the_arguments() {
         let (class, steps) = leaf();
@@ -502,7 +514,7 @@ mod tests {
             .with_quirk(Quirk::NativeClassInitializesAlone, false)
             .with_quirk(Quirk::WasmClassInitializesInItsConstructor, false);
         assert_eq!(native_triggers(fixed, false, class, &steps), triggers);
-        assert_eq!(wasm_triggers(fixed, class, &steps), triggers);
+        assert_eq!(wasm_fixture_triggers(fixed, class, &steps), triggers);
     }
 
     #[test]
@@ -519,7 +531,7 @@ mod tests {
             [OwnStatics(class), Companion(class)]
         );
         assert_eq!(
-            wasm_triggers(profile, class, &steps),
+            wasm_fixture_triggers(profile, class, &steps),
             language_triggers(class, &steps)
         );
     }
@@ -565,7 +577,7 @@ mod tests {
         let profile = ReferenceProfile::of_release(KotlinVersion::V2_4_21)
             .with_quirk(Quirk::NativeClassInitializesAlone, false)
             .with_quirk(Quirk::WasmClassInitializesInItsConstructor, true);
-        let triggers = wasm_triggers(profile, class, &steps);
+        let triggers = wasm_fixture_triggers(profile, class, &steps);
         let [base, middle] = ["p/Base", "p/Middle"].map(type_name);
         let with_statics = [
             Dependency(type_name("q/Root")),
@@ -586,10 +598,22 @@ mod tests {
     }
 
     #[test]
+    fn kotlin_wasm_2_4_keeps_a_companion_lazy_with_only_default_storage() {
+        let (class, steps) = leaf();
+        let profile = ReferenceProfile::of_release(KotlinVersion::V2_4_21);
+        let triggers = wasm_triggers(profile, class, &steps, |owner| {
+            owner != class && steps.contains(&OwnStatics(owner))
+        });
+        assert!(triggers.on_static_use.contains(&OwnStatics(class)));
+        assert!(!triggers.on_static_use.contains(&Companion(class)));
+        assert!(triggers.on_constructor_entry.contains(&Companion(class)));
+    }
+
+    #[test]
     fn kotlin_wasm_2_5_initializes_the_hierarchy_after_constructor_arguments() {
         let (class, steps) = leaf();
         let profile = ReferenceProfile::of_release(KotlinVersion::V2_5_0);
-        let triggers = wasm_triggers(profile, class, &steps);
+        let triggers = wasm_fixture_triggers(profile, class, &steps);
         assert!(triggers.before_arguments.is_empty());
         assert_eq!(&*triggers.on_constructor_entry, steps.as_slice());
         assert_eq!(&*triggers.on_static_use, steps.as_slice());
