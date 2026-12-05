@@ -20,6 +20,8 @@ pub enum SemanticCallRole {
     KotlinStringLength,
     /// The lexicographic UTF-16 comparison declared by `kotlin.String`.
     KotlinStringCompareTo,
+    /// A stdlib unsigned value class comparing two values of its own type.
+    KotlinUnsignedCompareTo,
     /// The `name` property `kotlin.Enum` declares. A read on a direct entry is that entry's
     /// declaration name, a constant kotlinc evaluates without initializing the enum.
     KotlinEnumName,
