@@ -33,6 +33,8 @@ pub struct InlineScopes {
     pub inlined: i32,
     /// `currentCallSiteLineNumber`: the line of the call whose body is numbered next.
     pub call_site_line: i32,
+    /// The release whose numbering and line attribution this method follows.
+    pub reference: crate::kotlin_version::ReferenceProfile,
 }
 
 /// `JvmAbi.isFakeLocalVariableForInline`.
@@ -157,9 +159,8 @@ pub(crate) fn declaration_site_name(name: &str) -> String {
     }
 }
 
-/// The names of the markers a numbered body declares inside its own scope: every marker but the
-/// first to start, which is the body's own and already has its call site.
-pub(crate) fn nested_markers(node: &MethodNode) -> HashSet<String> {
+/// The names of the markers whose lines still belong to the inlined method's line space.
+pub(crate) fn nested_markers(node: &MethodNode, own_scope: Option<i32>) -> HashSet<String> {
     let label_index = label_indices(node);
     let mut markers: Vec<&LocalVariable> = node
         .local_variables
@@ -167,10 +168,18 @@ pub(crate) fn nested_markers(node: &MethodNode) -> HashSet<String> {
         .filter(|local| is_marker(&local.name))
         .collect();
     markers.sort_by_key(|local| label_index.get(&local.start).copied());
+    let own = own_scope
+        .and_then(|scope| {
+            markers
+                .iter()
+                .position(|marker| scope_number(&marker.name) == Some(scope))
+        })
+        .unwrap_or(0);
     markers
         .into_iter()
-        .skip(1)
-        .map(|local| local.name.clone())
+        .enumerate()
+        .filter(|(index, _)| *index != own)
+        .map(|(_, local)| local.name.clone())
         .collect()
 }
 
@@ -222,10 +231,11 @@ enum Scheme {
 impl InlineScopes {
     /// `addInlineScopesInfo`: number the scopes of `node`, a body about to be inlined into the
     /// method. `regenerating` is a method of an anonymous object being regenerated, whose scopes do
-    /// not count toward the method's.
-    pub(crate) fn number(&mut self, node: &mut MethodNode, regenerating: bool) {
+    /// not count toward the method's. When this release identifies the numbered body's own
+    /// marker explicitly, return its new scope number for line remapping.
+    pub(crate) fn number(&mut self, node: &mut MethodNode, regenerating: bool) -> Option<i32> {
         if node.local_variables.is_empty() {
-            return;
+            return None;
         }
         let unnumbered = node
             .local_variables
@@ -233,15 +243,24 @@ impl InlineScopes {
             .filter(|local| is_marker(&local.name) && !local.name.contains(SEPARATOR))
             .count();
         let scheme = match (regenerating, unnumbered) {
-            (true, 0) => return,
+            (true, 0) => return None,
             (true, _) => Scheme::RegeneratingObject,
             (false, 1) => Scheme::FromScopeNumbers,
             (false, _) => Scheme::FromSuffixes,
         };
+        let own_scope = (scheme == Scheme::FromScopeNumbers && self.identifies_own_marker())
+            .then_some(self.inlined + 1);
         let numbered = self.rename(node, scheme);
         if scheme != Scheme::RegeneratingObject {
             self.inlined += numbered;
         }
+        own_scope
+    }
+
+    fn identifies_own_marker(&self) -> bool {
+        !self
+            .reference
+            .has(crate::kotlin_version::Quirk::NumberedInlineRootFollowsBytecodeOrder)
     }
 
     /// [`Self::number`] for a body known only by its debug tables: `lines` as `(offset, line)` and
@@ -252,7 +271,7 @@ impl InlineScopes {
         locals: &[(u16, u16, String)],
     ) -> Vec<String> {
         let mut node = table_node(lines, locals);
-        self.number(&mut node, false);
+        let _ = self.number(&mut node, false);
         node.local_variables
             .into_iter()
             .map(|local| local.name)
@@ -388,14 +407,20 @@ impl InlineScopes {
         match scheme {
             Scheme::FromScopeNumbers => {
                 let info = scope_info(name);
+                let own = if self.identifies_own_marker() {
+                    scopes[at].scope = info.map_or(1, |info| info.scope + 1);
+                    info.is_none()
+                } else {
+                    scope == 1
+                };
                 scopes[at].nesting = info.map_or(0, |info| info.scope);
-                scopes[at].call_site_line = Some(if scope == 1 {
+                scopes[at].call_site_line = Some(if own {
                     self.call_site_line
                 } else {
                     info.and_then(|info| info.call_site_line).unwrap_or(0)
                 });
                 if lambda {
-                    scopes[at].surrounding_scope = Some(if scope == 1 {
+                    scopes[at].surrounding_scope = Some(if own {
                         0
                     } else {
                         match info.and_then(|info| info.surrounding_scope) {
@@ -548,8 +573,9 @@ mod tests {
         let mut scopes = InlineScopes {
             inlined: 0,
             call_site_line: 2,
+            ..Default::default()
         };
-        scopes.number(&mut node, false);
+        let _ = scopes.number(&mut node, false);
         assert_eq!(
             names(&node),
             [
@@ -567,7 +593,7 @@ mod tests {
         );
         assert_eq!(scopes.inlined, 4);
         assert_eq!(
-            nested_markers(&node),
+            nested_markers(&node, None),
             HashSet::from([
                 "$i$f$twice\\2\\3".to_string(),
                 "$i$a$-twice-LibKt$outer$1\\3\\5\\1".to_string(),
@@ -591,11 +617,50 @@ mod tests {
         let mut scopes = InlineScopes {
             inlined: 4,
             call_site_line: 4,
+            ..Default::default()
         };
-        scopes.number(&mut node, false);
+        let _ = scopes.number(&mut node, false);
         assert_eq!(
             names(&node),
             ["$i$a$-outer-MainKt$box$r$1\\5\\4\\0", "z\\5", "y\\5"]
+        );
+        assert_eq!(scopes.inlined, 5);
+    }
+
+    #[test]
+    fn a_numbered_default_scope_can_start_before_the_methods_own_marker() {
+        let mut node = body(
+            &[],
+            &[
+                (7, 3, "$i$f$defaultValue\\1\\9"),
+                (4, 6, "x\\1"),
+                (14, 3, "$i$f$withDefault"),
+                (2, 15, "a"),
+                (11, 6, "c"),
+            ],
+        );
+        let mut scopes = InlineScopes {
+            inlined: 3,
+            call_site_line: 20,
+            reference: crate::kotlin_version::ReferenceProfile::of_release(
+                crate::kotlin_version::KotlinVersion::V2_5_0,
+            ),
+        };
+        let own_scope = scopes.number(&mut node, false);
+        assert_eq!(own_scope, Some(4));
+        assert_eq!(
+            names(&node),
+            [
+                "$i$f$defaultValue\\5\\9",
+                "x\\5",
+                "$i$f$withDefault\\4\\20",
+                "a\\5",
+                "c\\4",
+            ]
+        );
+        assert_eq!(
+            nested_markers(&node, own_scope),
+            HashSet::from(["$i$f$defaultValue\\5\\9".to_string()])
         );
         assert_eq!(scopes.inlined, 5);
     }

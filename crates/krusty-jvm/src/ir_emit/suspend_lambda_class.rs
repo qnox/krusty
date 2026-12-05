@@ -349,10 +349,12 @@ pub(super) fn emit_suspend_lambda_class(
     let class_signature = class_signature(&formatter, &shape, &supertype_continuation);
     let mut cw = new_writer_generic(&shape.class, Some(&class_signature), SUSPEND_LAMBDA, opts);
     cw.set_signature(&class_signature);
-    // An inline or specialized suspend lambda is public: its body is copied into other packages.
-    // A lambda outside an inline declaration stays package-private.
-    let public = crate::inner_classes::suspend_lambda_is_public(ir, c);
-    let visibility = if public { 0x0001 } else { 0 };
+    let public_constructor = crate::inner_classes::suspend_lambda_has_public_constructor(ir, c);
+    let visibility = u16::from(super::inline_class_is_public(
+        ir,
+        c.enclosure,
+        public_constructor,
+    ));
     cw.set_access(visibility | 0x0010 | 0x0020); // [PUBLIC |] FINAL | SUPER
     if let Some((owner, method)) = class_enclosure(ir, env.override_results, c, facade) {
         match method {
@@ -403,7 +405,7 @@ pub(super) fn emit_suspend_lambda_class(
         &formatter,
         &shape,
         lambda,
-        public,
+        public_constructor,
         env.java_parameters,
     );
     emit_method(

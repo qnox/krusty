@@ -3,10 +3,12 @@
 use crate::types::{Ty, TypeName};
 
 impl super::IrFile {
-    /// Whether this release lowers a projected SAM literal to a single implementation.
-    pub(crate) fn projected_sam_uses_direct_lambda(&self) -> bool {
-        self.reference
-            .has(crate::kotlin_version::Quirk::ProjectedSamUsesDirectLambda)
+    /// Whether a SAM literal implements the method directly in the selected release.
+    pub(crate) fn sam_uses_direct_lambda(&self, contravariant_parameters: &[bool]) -> bool {
+        !contravariant_parameters.contains(&true)
+            || self
+                .reference
+                .has(crate::kotlin_version::Quirk::ProjectedSamUsesDirectLambda)
     }
 }
 

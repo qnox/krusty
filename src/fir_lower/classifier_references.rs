@@ -4,7 +4,7 @@ use crate::fir::{
     FirAdaptedReferenceArgument, FirCallableReferenceBinding, FirClassifierCallable,
     FirReferenceAdaptation, ResolvedTy,
 };
-use crate::ir::{ExprId, IrExpr, IrFunction};
+use crate::ir::{ExprId, IrCallableReference, IrExpr, IrFunction};
 use crate::types::{Ty, TyKind, TypeName};
 
 use super::source_calls::{ExternalConstructorRequest, ModuleConstructorRequest};
@@ -68,6 +68,7 @@ impl BodyLowering<'_> {
         let TyKind::Fun(reference) = reference_ty.non_null().kind() else {
             return Err(failed());
         };
+        let mut adapter_input_types = reference.params.clone();
         let declaration = match target {
             crate::fir::FirConstructorTarget::Module { declaration, .. } => {
                 crate::ir::IrConstructorReferenceDeclaration::Module(
@@ -94,6 +95,10 @@ impl BodyLowering<'_> {
                 .iter()
                 .enumerate()
                 .map(|(parameter, ty)| {
+                    IrCallableReference::apply_adapter_target_type(
+                        &mut adapter_input_types[parameter],
+                        ty.get(),
+                    );
                     let value = self.ir.add_expr(IrExpr::GetValue(parameter as u32));
                     super::checked_arguments::reference_argument(
                         self.ir,
@@ -133,7 +138,7 @@ impl BodyLowering<'_> {
                     classifier,
                     declaration,
                 },
-                function,
+                (function, adapter_input_types.into_boxed_slice()),
                 reference_ty,
                 (
                     self.constructor_reference_signature(target, outer)?,
@@ -157,10 +162,11 @@ impl BodyLowering<'_> {
                 wrapper_parameters.push(outer.get());
                 (Some(self.ir.add_expr(IrExpr::GetValue(0))), 1, 0)
             }
-            (Some(_), FirCallableReferenceBinding::Unbound) if dispatch_receiver.is_none() => {
-                let Some(_) = reference.params.first() else {
+            (Some(outer), FirCallableReferenceBinding::Unbound) if dispatch_receiver.is_none() => {
+                let Some(input) = adapter_input_types.first_mut() else {
                     return Err(failed());
                 };
+                IrCallableReference::apply_adapter_target_type(input, outer.get());
                 (Some(self.ir.add_expr(IrExpr::GetValue(0))), 0, 1)
             }
             (None, FirCallableReferenceBinding::Static | FirCallableReferenceBinding::Unbound)
@@ -186,6 +192,10 @@ impl BodyLowering<'_> {
                         FirAdaptedReferenceArgument::Value(source)
                             if reference.params.get(*source as usize).is_some() =>
                         {
+                            IrCallableReference::apply_adapter_target_type(
+                                &mut adapter_input_types[*source as usize],
+                                parameters[parameter as usize].get(),
+                            );
                             let value = self.ir.add_expr(IrExpr::GetValue(own_start + *source));
                             super::checked_arguments::reference_argument(
                                 self.ir,
@@ -204,10 +214,22 @@ impl BodyLowering<'_> {
                             whole_array,
                             ..
                         } => {
+                            let array_type = parameters[parameter as usize].get();
+                            let input_type = if *whole_array {
+                                Some(array_type)
+                            } else {
+                                array_type.array_read_elem()
+                            };
                             let mut elements = Vec::with_capacity(values.len());
                             for source in values.iter().copied() {
-                                if reference.params.get(source as usize).is_none() {
+                                let Some(input) = adapter_input_types.get_mut(source as usize)
+                                else {
                                     return Err(failed());
+                                };
+                                if let Some(input_type) = input_type {
+                                    IrCallableReference::apply_adapter_target_type(
+                                        input, input_type,
+                                    );
                                 }
                                 elements.push((
                                     self.ir.add_expr(IrExpr::GetValue(own_start + source)),
@@ -216,7 +238,7 @@ impl BodyLowering<'_> {
                             }
                             crate::ir::IrCheckedArgument::Vararg {
                                 parameter,
-                                array_type: parameters[parameter as usize].get(),
+                                array_type,
                                 elements,
                                 source_line: 0,
                             }
@@ -237,6 +259,10 @@ impl BodyLowering<'_> {
                 .map(|(parameter, ty)| {
                     let source = u32::try_from(parameter + identity_source_start)
                         .expect("too many constructor-reference parameters");
+                    IrCallableReference::apply_adapter_target_type(
+                        &mut adapter_input_types[source as usize],
+                        ty.get(),
+                    );
                     let value = self.ir.add_expr(IrExpr::GetValue(own_start + source));
                     super::checked_arguments::reference_argument(
                         self.ir,
@@ -292,7 +318,7 @@ impl BodyLowering<'_> {
                 classifier,
                 declaration,
             },
-            function,
+            (function, adapter_input_types.into_boxed_slice()),
             reference_ty,
             (
                 self.constructor_reference_signature(target, outer)?,
@@ -327,6 +353,7 @@ impl BodyLowering<'_> {
                 declaration_result,
                 declaration_suspend: false,
                 adaptation: None,
+                adapter_input_types: Box::default(),
                 reflection_owner: None,
             },
         )))
@@ -335,12 +362,13 @@ impl BodyLowering<'_> {
     fn structural_constructor_reference(
         &mut self,
         target: crate::ir::IrCallableReferenceTarget,
-        adapter: crate::ir::FunId,
+        adapter: (crate::ir::FunId, Box<[Ty]>),
         function_type: Ty,
         declaration: (Vec<Ty>, Ty),
         capture: Option<ExprId>,
         adaptation: Option<&FirReferenceAdaptation>,
     ) -> ExprId {
+        let (adapter, adapter_input_types) = adapter;
         let (declaration_parameters, declaration_result) = declaration;
         self.ir.add_expr(IrExpr::CallableReference(Box::new(
             crate::ir::IrCallableReference {
@@ -354,6 +382,7 @@ impl BodyLowering<'_> {
                 declaration_result,
                 declaration_suspend: false,
                 adaptation: adaptation.map(|adaptation| Box::new(adaptation.clone())),
+                adapter_input_types,
                 reflection_owner: None,
             },
         )))
