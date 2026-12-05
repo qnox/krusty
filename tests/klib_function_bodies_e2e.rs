@@ -474,6 +474,8 @@ import probes.extend
         &[
             "-library",
             dependency.to_str().expect("UTF-8 dependency path"),
+            "-module-name",
+            "lib",
         ],
         &work.join("oracle"),
     );
