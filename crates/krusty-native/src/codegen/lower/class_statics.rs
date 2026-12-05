@@ -410,7 +410,7 @@ impl BodyLowering<'_, '_, '_> {
         Some(
             self.builder
                 .ins()
-                .icmp_imm(IntCC::NotEqual, state, STATICS_STARTED),
+                .icmp_imm_s(IntCC::NotEqual, state, STATICS_STARTED),
         )
     }
 
