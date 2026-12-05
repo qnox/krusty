@@ -408,18 +408,13 @@ fn kotlinc_native_keeps_krusty_written_functions_private_to_their_file() {
     kotlinc_native_runs(FILE_PRIVATE_FUNCTIONS, "file-private-functions");
 }
 
+const INLINE_EXTENSION_RECEIVERS: &str =
+    include_str!("box_regressions/multimodule/libraryInlineExtensionReceivers.kt");
+
 #[test]
 fn first_stage_inlining_copies_extension_receivers_and_value_arguments_in_order() {
-    let source = r#"package probes
-
-inline fun pair(first: String, second: String): String = "$first:$second"
-inline fun String.extend(first: String, second: String): String = "$this:$first:$second"
-
-fun direct(a: String, b: String): String = pair(a, b)
-fun extension(a: String, b: String, c: String): String = a.extend(b, c)
-"#;
+    let (files, _) = program_sources(INLINE_EXTENSION_RECEIVERS);
     let work = scratch("first-stage-extension-inlining");
-    let files = [("InlineOperands".to_owned(), source.to_owned())];
     let product = write_library(&work, &files);
     let reference = kotlinc_library(&work, &files);
     let names = ["direct", "extension"];
@@ -451,21 +446,15 @@ fn inlined_caller_bodies(library: &Path, names: &[&str]) -> String {
 #[test]
 fn first_stage_inlining_copies_the_checked_extension_receiver_from_a_dependency() {
     let work = scratch("first-stage-dependency-extension");
-    let source = work.join("InlineDependency.kt");
-    std::fs::write(
-        &source,
-        r#"package probes
-inline fun String.extend(first: String, second: String): String = "$this:$first:$second"
-"#,
-    )
-    .expect("write the dependency source");
+    let (library, caller) = program_sources(INLINE_EXTENSION_RECEIVERS);
+    let [(stem, dependency_code)] = library.as_slice() else {
+        panic!("the shared extension library has one source file");
+    };
+    let source = work.join(format!("{stem}.kt"));
+    std::fs::write(&source, dependency_code).expect("write the dependency source");
     let dependency = common::kotlinc_native_library(&[&source], &[], &work.join("dependency"));
 
-    let caller = "package caller
-import probes.extend
-        fun extension(a: String, b: String, c: String): String = a.extend(b, c)
-";
-    let files = [("InlineCaller".to_owned(), caller.to_owned())];
+    let files = [("InlineCaller".to_owned(), caller.clone())];
     let product = write_library_with_dependencies(&work, &files, &[&dependency]);
     let source = work.join("InlineCaller.kt");
     std::fs::write(&source, caller).expect("write the caller source");
