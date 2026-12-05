@@ -699,6 +699,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         | Quirk::TailrecDotlessCallReportedAtOperator
         | Quirk::BoundFunctionReferenceNumbersReceiver
         | Quirk::TailrecUnitObjectReturnFollowsCall
+        | Quirk::NamedArgumentsMoveUnboundCallableReferences
         | Quirk::ValueMismatchUsesOuterExpressionSpan
         | Quirk::BoxedValueClassEqualsSuggestsTypedOverload
         | Quirk::SuspendLambdaChecksResultInEveryState

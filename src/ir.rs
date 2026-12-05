@@ -2679,6 +2679,12 @@ impl IrFile {
             .has(crate::kotlin_version::Quirk::NanResultFoldedToConstant)
     }
 
+    /// Whether unbound callable references can move into parameter order with stable operands.
+    pub(crate) fn moves_unbound_callable_references_when_reordering(&self) -> bool {
+        self.reference
+            .has(crate::kotlin_version::Quirk::NamedArgumentsMoveUnboundCallableReferences)
+    }
+
     /// Whether this file is a Kotlin script, which compiles to its script class.
     pub fn is_script(&self) -> bool {
         self.classes.iter().any(|class| class.is_script)
