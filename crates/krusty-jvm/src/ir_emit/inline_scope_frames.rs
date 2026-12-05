@@ -12,6 +12,33 @@ use krusty::ir::IrDebugLocalProvenance;
 use krusty::jvm::classfile::inline_scope_frames::{InlineScopeFrame, InlineScopeFrameKind};
 
 impl Emitter<'_> {
+    /// Reserve a Kotlin 2.5 default stub's root scope before its defaults emit numbered scopes.
+    /// The current generator first assigns the enclosing callee scopes whose markers have already
+    /// appeared. Placed lambdas belong to their own generators and are numbered when placed.
+    pub(super) fn reserve_default_body_scope(&mut self, code: &mut CodeBuilder) -> Option<i32> {
+        let scopes = self.inline_scopes.as_mut()?;
+        if scopes
+            .reference
+            .has(krusty::kotlin_version::Quirk::NumberedInlineRootFollowsBytecodeOrder)
+        {
+            return None;
+        }
+        let unit = self.inline_scope_units.last().map(|&(id, _)| id);
+        let pending = code
+            .inline_scope_frames()
+            .iter()
+            .filter(|frame| frame.unit == unit && frame.scope == 0 && !frame.is_placed())
+            .map(|frame| frame.id)
+            .collect::<Vec<_>>();
+        for id in pending {
+            let frame = code.inline_scope_frame_mut(id).expect("registered frame");
+            scopes.inlined += 1;
+            frame.scope = scopes.inlined;
+        }
+        scopes.inlined += 1;
+        Some(scopes.inlined)
+    }
+
     /// Register the frame the marker `declaration` opened in `code`, inside `parent`.
     pub(super) fn open_inline_scope_frame(
         &mut self,
@@ -19,6 +46,7 @@ impl Emitter<'_> {
         frame: u64,
         parent: Option<u64>,
         defaulted: Option<(bool, krusty::ir::ExprId)>,
+        default_body: Option<(i32, Option<u16>)>,
         code: &mut CodeBuilder,
     ) {
         if self.inline_scopes.is_none() {
@@ -58,10 +86,13 @@ impl Emitter<'_> {
         // A callee inlined with defaults runs them inside its frame, so the last line mark is the
         // callee's own: kotlinc records the call's line, or none once the defaults numbered an
         // inline call of their own.
-        let call_site_line = match defaulted {
-            Some((true, _)) => None,
-            Some((false, default)) => self.outermost_inline_call_line(default).or(call_site_line),
-            None => call_site_line,
+        let call_site_line = match (default_body, defaulted) {
+            (Some((_, Some(line))), _) => Some(line),
+            (_, Some((true, _))) => None,
+            (_, Some((false, default))) => {
+                self.outermost_inline_call_line(default).or(call_site_line)
+            }
+            _ => call_site_line,
         };
         code.register_inline_scope_frame(
             InlineScopeFrame {
@@ -70,7 +101,7 @@ impl Emitter<'_> {
                 parent,
                 unit,
                 call_site_line,
-                scope: 0,
+                scope: default_body.map_or(0, |(scope, _)| scope),
                 count: 0,
             },
             self.ir.reference,
@@ -158,9 +189,12 @@ impl Emitter<'_> {
                         .collect(),
                 );
                 for id in callee {
-                    scopes.inlined += 1;
-                    if let Some(scope) = code.inline_scope_frame_mut(id) {
-                        scope.scope = scopes.inlined;
+                    if let Some(frame) = code
+                        .inline_scope_frame_mut(id)
+                        .filter(|frame| frame.scope == 0)
+                    {
+                        scopes.inlined += 1;
+                        frame.scope = scopes.inlined;
                     }
                 }
                 for id in lambdas {
