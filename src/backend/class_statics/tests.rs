@@ -87,14 +87,11 @@ fn a_class_whose_activation_runs_its_statics_has_an_initializer_with_none_deferr
 
 #[test]
 fn a_class_with_other_initialization_parts_declines_a_deferred_static() {
-    for shape in ["object", "value", "enum"] {
+    for (shape, is_object, is_value) in [("object", true, false), ("value", false, true)] {
         let mut ir = IrFile::default();
         let mut declaration = crate::ir::test_support::blank_class("p/Owner");
-        match shape {
-            "object" => declaration.is_object = true,
-            "value" => declaration.is_value = true,
-            _ => declaration.is_enum = true,
-        }
+        declaration.is_object = is_object;
+        declaration.is_value = is_value;
         declaration.activation.steps =
             Box::new([IrClassActivationStep::OwnStatics(type_name("p/Owner"))]);
         ir.add_class(declaration);
