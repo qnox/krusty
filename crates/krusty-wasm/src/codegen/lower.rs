@@ -664,6 +664,7 @@ fn expression_type(
         IrExpr::Variable { .. }
         | IrExpr::SetValue { .. }
         | IrExpr::SetStatic { .. }
+        | IrExpr::RunClassActivation(_)
         | IrExpr::SetField { .. }
         | IrExpr::PropertyWrite { .. }
         | IrExpr::While { .. }
@@ -1265,6 +1266,7 @@ impl<'a> Body<'a> {
                     self.guard_lateinit(reference, &name)?;
                 }
             }
+            IrExpr::RunClassActivation(steps) => self.run_activation_steps(&steps, None)?,
             IrExpr::SetStatic { index, value } => {
                 let ty = self.ir.statics[index as usize].ty;
                 self.value(value, ty)?;
