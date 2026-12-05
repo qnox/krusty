@@ -101,6 +101,21 @@ impl Token {
     pub fn text<'a>(&self, src: &'a str) -> &'a str {
         &src[self.span.lo as usize..self.span.hi as usize]
     }
+
+    /// The source span including an escaped identifier's delimiters. Both ends must be
+    /// backticks: in `` `a`b ``, the tick before the bare name belongs to the previous token.
+    pub(crate) fn syntactic_span(self, source: &str) -> Span {
+        let bytes = source.as_bytes();
+        if self.kind == TokenKind::Ident
+            && self.span.lo > 0
+            && bytes.get(self.span.lo as usize - 1) == Some(&b'`')
+            && bytes.get(self.span.hi as usize) == Some(&b'`')
+        {
+            Span::new(self.span.lo - 1, self.span.hi + 1)
+        } else {
+            self.span
+        }
+    }
 }
 
 /// Why the CONTENT between a `Char` literal's quotes is not one Kotlin `Char`.
