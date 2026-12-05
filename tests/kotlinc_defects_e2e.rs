@@ -714,6 +714,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         | Quirk::SerializationMetadataIncludesSealedPropertyOrder
         | Quirk::FragmentSessionLacksJvmStandardLibrary
         | Quirk::DefinitelyNonNullTypeHasVersionRequirement
+        | Quirk::NumberedInlineRootFollowsBytecodeOrder
         | Quirk::InlineCallableReferenceReceiverHasDollarPrefix
         | Quirk::UnresolvedClassLiteralArgumentMustBeConst
         | Quirk::AnnotationArgumentDiagnosedOnWholeExpression

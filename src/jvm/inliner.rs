@@ -155,12 +155,10 @@ pub fn inline(
     } = call;
     let mut node = callee.clone();
     reified::specialize(&mut node, reified_arguments, enum_entries)?;
-    if let Some(scopes) = scopes.as_deref_mut() {
-        scopes.number(&mut node, false);
-    }
-    let numbered_markers = scopes
-        .is_some()
-        .then(|| inline_scopes::nested_markers(&node));
+    let numbered_markers = scopes.as_deref_mut().map(|scopes| {
+        let own_scope = scopes.number(&mut node, false);
+        inline_scopes::nested_markers(&node, own_scope)
+    });
     let mut node = preparation::prepare(&node, inline_only, parameters, scopes.is_some());
     default_lambda::store_captured_values(&mut node, parameters, lambdas)?;
     try_blocks::move_try_starts_to_their_first_instruction(&mut node)?;
