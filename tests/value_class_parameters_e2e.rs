@@ -102,6 +102,14 @@ fn unresolved_value_class_parameter_keeps_the_unresolved_diagnostic() {
 
 #[test]
 fn a_secondary_constructor_body_keeps_its_error_when_the_primary_signature_is_unpublished() {
+    let initializer_column = if environment_release() >= KotlinVersion::V2_5_0 {
+        22
+    } else {
+        20
+    };
+    let initializer = format!(
+        "3:{initializer_column}: initializer type mismatch: expected 'Int', actual 'String'."
+    );
     assert_matches_kotlinc(
         "\
 class Box(val item: Missing) {
@@ -111,10 +119,7 @@ class Box(val item: Missing) {
 }
 ",
         &[],
-        &[
-            "1:21: unresolved reference 'Missing'.",
-            "3:20: initializer type mismatch: expected 'Int', actual 'String'.",
-        ],
+        &["1:21: unresolved reference 'Missing'.", &initializer],
         &[],
     );
 }
