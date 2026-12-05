@@ -393,6 +393,27 @@ impl BodyLowering<'_, '_, '_> {
         Ok(())
     }
 
+    /// A read during the earlier static phase observes the existing companion slot. Let the
+    /// outer activation finish that phase before the getter constructs the companion.
+    pub(super) fn companion_statics_idle(&mut self, owner: ClassId) -> Option<Value> {
+        let statics = &self.file.class_statics;
+        if !statics.plan.own_statics_precede_companion(
+            self.file.ir,
+            owner,
+            ClassStaticTarget::Native,
+        ) {
+            return None;
+        }
+        let flag = statics.initializers[&(owner, StaticsPhase::BeforeCompanion)].flag;
+        let address = self.data_address(flag);
+        let state = self.builder.ins().load(types::I8, trusted(), address, 0);
+        Some(
+            self.builder
+                .ins()
+                .icmp_imm(IntCC::NotEqual, state, STATICS_STARTED),
+        )
+    }
+
     /// The constructor entry of `class`, which a subclass reaches through `super(…)` even when it
     /// was laid out in another file.
     pub(super) fn enter_constructor(&mut self, class: ClassId) -> Result<(), Unsupported> {

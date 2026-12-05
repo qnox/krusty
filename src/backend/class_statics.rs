@@ -133,6 +133,27 @@ impl ClassStaticPlan {
             .is_ok()
     }
 
+    /// Whether this target runs the owner's statics before its companion is published.
+    pub fn own_statics_precede_companion(
+        &self,
+        ir: &IrFile,
+        class: ClassId,
+        target: ClassStaticTarget,
+    ) -> bool {
+        if !self.has_statics(class) {
+            return false;
+        }
+        let owner = &ir.classes[class as usize];
+        let steps = match target {
+            ClassStaticTarget::Native => &owner.activation.native.before_companion,
+            ClassStaticTarget::Wasm => &owner.activation.steps,
+        };
+        steps
+            .iter()
+            .take_while(|&&step| step != IrClassActivationStep::Companion(owner.fq_name))
+            .any(|&step| step == IrClassActivationStep::OwnStatics(owner.fq_name))
+    }
+
     /// The class to activate before static `index` is read or written.
     pub fn access_activation(&self, index: u32) -> Option<ClassId> {
         self.owners.get(&index).copied()
