@@ -413,7 +413,8 @@ impl Checker<'_> {
         // (and its sub-expressions') types are recorded for the lowering of `x$delegate`.
         if let Some(de) = p.delegate.filter(|_| check_ordinary_property_body) {
             let this_ref = recv_ty.unwrap_or(Ty::Null);
-            let mut site = DelegateConventionSite::of(p, None, recv_ty);
+            let mut site =
+                DelegateConventionSite::of(p, None, recv_ty, self.file.language.reference);
             let (dt, _) = self.check_delegate_getvalue(
                 scope,
                 de,
