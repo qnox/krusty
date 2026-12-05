@@ -259,8 +259,8 @@ pub(crate) struct FacadeSlot {
     pub(super) descriptor: String,
     pub(super) order: (String, String, Vec<String>, usize),
     pub(super) rendered: String,
-    /// A `$default` stub, which kotlinc reports only beside a method that is not one.
-    pub(super) default_stub: bool,
+    /// Whether this method makes its slot reportable when it clashes across parts.
+    pub(super) contributes_clash: bool,
 }
 
 /// The package facade methods a multifile facade forwards: the non-private functions, their
@@ -276,6 +276,9 @@ pub(super) fn facade_slots(
         )]
     };
     let mut slots = Vec::new();
+    let reports_default_clashes = ir
+        .reference
+        .at_least(krusty::kotlin_version::KotlinVersion::V2_5_0);
     for ((name, descriptor), members) in signature_groups(ir, override_results)? {
         for declaration in members {
             let forwarded = match declaration {
@@ -307,7 +310,7 @@ pub(super) fn facade_slots(
                     .map_err(|kind| undetermined(declaration, kind))?,
                 rendered: render(ir, declaration)
                     .map_err(|kind| undetermined(declaration, kind))?,
-                default_stub: false,
+                contributes_clash: true,
             });
             if let Declaration::Function(index) = declaration {
                 let function = &ir.package_functions[index];
@@ -316,7 +319,7 @@ pub(super) fn facade_slots(
                     let mut order =
                         function_order(function).map_err(|kind| undetermined(declaration, kind))?;
                     order.0.push_str("$default");
-                    slots.push(FacadeSlot {
+                    let stub = FacadeSlot {
                         name: format!("{name}$default"),
                         descriptor: crate::ir_emit::default_stub_descriptor(
                             ir,
@@ -326,8 +329,14 @@ pub(super) fn facade_slots(
                         order,
                         rendered: render_default_stub(function, ir, masks)
                             .map_err(|kind| undetermined(declaration, kind))?,
-                        default_stub: true,
-                    });
+                        contributes_clash: reports_default_clashes,
+                    };
+                    if reports_default_clashes {
+                        // This release records the generated method before its declaration.
+                        slots.insert(slots.len() - 1, stub);
+                    } else {
+                        slots.push(stub);
+                    }
                 }
             }
         }

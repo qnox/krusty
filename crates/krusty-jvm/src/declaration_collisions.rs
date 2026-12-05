@@ -57,8 +57,8 @@ type SlotGroup<'a> = ((&'a str, &'a str), Vec<(usize, &'a FacadeSlot)>);
 
 /// kotlinc's platform declaration clashes between the parts of one multifile facade, in its
 /// order: a signature that more than one part declares is one module error listing every
-/// declaration. Each part's own clashes are reported where the part is checked. A signature only
-/// `$default` stubs share follows from their functions' clash, so it is not reported again.
+/// declaration. Each part's own clashes are reported where the part is checked. Kotlin 2.4.21
+/// reports a signature shared by default stubs only when a source declaration also declares it.
 pub(crate) fn facade_clashes<'a>(parts: impl IntoIterator<Item = &'a [FacadeSlot]>) -> Vec<String> {
     let mut groups: Vec<SlotGroup<'a>> = Vec::new();
     for (part, slots) in parts.into_iter().enumerate() {
@@ -74,7 +74,7 @@ pub(crate) fn facade_clashes<'a>(parts: impl IntoIterator<Item = &'a [FacadeSlot
         .into_iter()
         .filter(|(_, members)| {
             members.iter().any(|(part, _)| *part != members[0].0)
-                && members.iter().any(|(_, slot)| !slot.default_stub)
+                && members.iter().any(|(_, slot)| slot.contributes_clash)
         })
         .map(|((name, descriptor), mut members)| {
             members.sort_by(|(_, left), (_, right)| left.order.cmp(&right.order));
