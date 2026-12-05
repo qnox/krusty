@@ -151,12 +151,12 @@ pub fn inapplicable_candidate(candidate: &str) -> NamedMessage {
     }
 }
 
-/// Where a type argument outside its bound was found. kotlinc reports the classifier an alias
-/// expands to directly under its own name; every other application keeps the plain name.
+/// Where kotlinc found a type argument outside its bound.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BoundViolationSite {
     Application,
     TypealiasExpansion,
+    ImplicitTypealiasExpansionWarning,
 }
 
 /// `UPPER_BOUND_VIOLATED` or `UPPER_BOUND_VIOLATED_IN_TYPEALIAS_EXPANSION`: a type argument that
@@ -174,10 +174,18 @@ pub fn upper_bound_violated(
             BoundViolationSite::TypealiasExpansion => {
                 names::UPPER_BOUND_VIOLATED_IN_TYPEALIAS_EXPANSION
             }
+            BoundViolationSite::ImplicitTypealiasExpansionWarning => {
+                names::UPPER_BOUND_VIOLATED_IN_TYPEALIAS_EXPANSION_DEPRECATION_WARNING
+            }
         },
         message: format!(
             "Type argument is not within its bounds: type parameter '{parameter}' must be \
-             subtype of '{bound}', but actual: '{actual}'."
+             subtype of '{bound}', but actual: '{actual}'.{}",
+            if site == BoundViolationSite::ImplicitTypealiasExpansionWarning {
+                " This will become an error in future releases."
+            } else {
+                ""
+            }
         ),
     }
 }

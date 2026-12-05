@@ -2272,7 +2272,6 @@ compiler/testData/diagnostics/tests/generics/Projections.kt
 compiler/testData/diagnostics/tests/generics/PseudoRawTypes.kt
 compiler/testData/diagnostics/tests/generics/RawTypeInIsExpression.kt
 compiler/testData/diagnostics/tests/generics/RawTypeInIsPattern.kt
-compiler/testData/diagnostics/tests/generics/RecursiveUpperBoundCheck.kt
 compiler/testData/diagnostics/tests/generics/TypeParameterBounds.kt
 compiler/testData/diagnostics/tests/generics/TypeParametersInTypeParameterBounds.kt
 compiler/testData/diagnostics/tests/generics/argumentsForT.kt
@@ -2497,7 +2496,6 @@ compiler/testData/diagnostics/tests/inference/capturedTypes/captureForPlatformTy
 compiler/testData/diagnostics/tests/inference/capturedTypes/captureFromNullableTypeVariable.kt
 compiler/testData/diagnostics/tests/inference/capturedTypes/captureTypeOnlyOnTopLevel.kt
 compiler/testData/diagnostics/tests/inference/capturedTypes/capturedAssignment.kt
-compiler/testData/diagnostics/tests/inference/capturedTypes/capturedFunctionalType.kt
 compiler/testData/diagnostics/tests/inference/capturedTypes/capturedTypeAndApproximation.kt
 compiler/testData/diagnostics/tests/inference/capturedTypes/capturedTypeSubstitutedIntoOppositeProjection.kt
 compiler/testData/diagnostics/tests/inference/capturedTypes/capturedTypeWithInnerTypealias.kt
@@ -4091,7 +4089,6 @@ compiler/testData/diagnostics/tests/nullableTypes/redundantNullable.kt
 compiler/testData/diagnostics/tests/nullableTypes/redundantNullableInSupertype.kt
 compiler/testData/diagnostics/tests/nullableTypes/safeCallOnTypeWithNullableUpperBound.kt
 compiler/testData/diagnostics/tests/nullableTypes/safeCallOperators.kt
-compiler/testData/diagnostics/tests/nullableTypes/takingNullabilityFromExplicitTypeArgmentsInsteadOfUsingFlexibleTypes.kt
 compiler/testData/diagnostics/tests/nullableTypes/unsafeCallOnOperatorRedCode.kt
 compiler/testData/diagnostics/tests/nullableTypes/uselessElvis.kt
 compiler/testData/diagnostics/tests/numbers/intValuesOutOfRange.kt
@@ -5441,7 +5438,6 @@ compiler/testData/diagnostics/tests/typealias/annotationsOnTypeAliases.kt
 compiler/testData/diagnostics/tests/typealias/boundViolationInTypeAliasConstructor.kt
 compiler/testData/diagnostics/tests/typealias/boundsViolationInDeepTypeAliasExpansion.kt
 compiler/testData/diagnostics/tests/typealias/boundsViolationInTypeAliasExpansion.kt
-compiler/testData/diagnostics/tests/typealias/boundsViolationInTypeAliasRHS.kt
 compiler/testData/diagnostics/tests/typealias/boundsViolationRecursive.kt
 compiler/testData/diagnostics/tests/typealias/callableReferenceWithTypeAliasToObjectLHS.kt
 compiler/testData/diagnostics/tests/typealias/capturingTypeParametersFromOuterClass.kt
