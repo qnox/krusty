@@ -1586,6 +1586,8 @@ pub struct File {
     /// The language-feature decisions the parser derives for this file.
     pub language: FileLanguagePolicy,
     pub package: Option<String>,
+    /// The package directive's keyword, when the file writes a package.
+    pub package_keyword_span: Option<Span>,
     pub is_script: bool,
     /// Common-source role supplied by the source-set driver, not parsed from Kotlin syntax.
     pub is_common: bool,

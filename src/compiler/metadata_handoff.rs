@@ -128,6 +128,7 @@ pub(super) fn accept_active_debug_metadata(
     active: &ActiveSourceDeclarations,
     ir: &mut IrFile,
 ) {
+    ir.package_keyword_span = file.package_keyword_span;
     for declaration in active.stable_declarations() {
         if let Some((_, classifier)) = active.class(file, declaration) {
             if let Some(class) = ir.checked_classifier_classes.get(&declaration).copied() {

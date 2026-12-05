@@ -212,6 +212,7 @@ fn expression_facts(ir: &mut IrFile, source: ExprId, target: ExprId, action: Exp
         // The file, its declarations, classes, functions, statics and lifted callables. None is
         // keyed by an expression, so an expression copy leaves them alone.
         package: _,
+        package_keyword_span: _,
         source_line_count: _,
         source_debug: _,
         recursive_type_of: _,

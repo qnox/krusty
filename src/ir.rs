@@ -1461,6 +1461,8 @@ pub enum InlineLambdaPlacement {
 #[derive(Default)]
 pub struct IrFile {
     pub package: Option<String>,
+    /// Source location of the package keyword, if the file has a package directive.
+    pub package_keyword_span: Option<crate::diag::Span>,
     pub source_line_count: u32,
     /// Every source file in this compilation, so a copied inline body can name the file it came
     /// from. Empty when a test builds an [`IrFile`] without the production compiler.

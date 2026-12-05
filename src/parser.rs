@@ -1025,7 +1025,7 @@ impl<'a> Parser<'a> {
     fn parse_file_with_declaration_sink(&mut self, sink: &mut impl FnMut(&mut Parser<'a>)) {
         self.skip_semicolons();
         if self.at(TokenKind::KwPackage) {
-            self.bump();
+            self.file.package_keyword_span = Some(self.bump().span);
             self.file.package = Some(self.parse_qualified_name());
         }
         loop {
@@ -1093,10 +1093,11 @@ impl<'a> Parser<'a> {
                 // A `package` directive may follow file-level annotations (`@file:...`), so also
                 // accept it here (the common case is consumed before the loop).
                 TokenKind::KwPackage => {
-                    self.bump(); // 'package'
+                    let keyword = self.bump().span;
                     let pkg = self.parse_qualified_name();
                     if self.file.package.is_none() && !pkg.is_empty() {
                         self.file.package = Some(pkg);
+                        self.file.package_keyword_span = Some(keyword);
                     }
                 }
                 TokenKind::Ident if self.at_import_directive() => self.parse_import_directive(),
