@@ -1560,7 +1560,6 @@ compiler/testData/diagnostics/tests/crv/coercions.kt
 compiler/testData/diagnostics/tests/crv/collectionsAndJavaTypes.kt
 compiler/testData/diagnostics/tests/crv/contracts.kt
 compiler/testData/diagnostics/tests/crv/controlFlow.kt
-compiler/testData/diagnostics/tests/crv/enums.kt
 compiler/testData/diagnostics/tests/crv/expectActual/actualizeInheritance.kt
 compiler/testData/diagnostics/tests/crv/expectActual/actualizeInheritanceUnspecified.kt
 compiler/testData/diagnostics/tests/crv/expectActual/actualizeSpecified.kt
