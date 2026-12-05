@@ -296,6 +296,8 @@ const INTERFACE_BLOCK_STORED_PROPERTY: &str = "// LANGUAGE: +CompanionBlocksAndE
 fn defect(quirk: Quirk) -> Option<Defect> {
     match quirk {
         Quirk::InlineObjectInnerClassKeepsOriginalSingletonName => None,
+        // The JVM classfile comparison in char_code_inline_line_e2e checks this debug attribute.
+        Quirk::FoldedInlineCallDropsLineBoundary => None,
         Quirk::NativeIntegerDivisionByZeroHasNoMessage => Some(Defect {
             fixed_on: &[KotlincPlatform::Jvm],
             source: INTEGER_DIVISION_BY_ZERO_MESSAGE,
