@@ -19,7 +19,7 @@ pub(crate) const INAPPLICABLE_EAGER_INITIALIZATION: &str =
 pub fn no_actual_for_expect(
     reference: ReferenceProfile,
     name: &str,
-    package: crate::types::TypeName,
+    package: Option<crate::types::TypeName>,
     declaration_module: &str,
     compilation_module: &str,
     target: crate::compilation_target::CompilationTarget,
@@ -36,11 +36,11 @@ pub fn no_actual_for_expect(
         CompilationTarget::WasmWasi => "wasm-wasi",
     };
     if names_origin {
-        let name = if package == crate::types::TypeName::ROOT {
-            std::borrow::Cow::Borrowed(name)
-        } else {
-            std::borrow::Cow::Owned(format!("{}.{name}", package.render().replace('/', ".")))
-        };
+        let name = package
+            .filter(|&package| package != crate::types::TypeName::ROOT)
+            .map_or(std::borrow::Cow::Borrowed(name), |package| {
+                std::borrow::Cow::Owned(format!("{}.{name}", package.render().replace('/', ".")))
+            });
         format!(
             "the 'expect' declaration '{name}' from '<{declaration_module}> for {platform}' has no \
              'actual' declaration in module '<{compilation_module}> for {platform}'."
