@@ -1,18 +1,20 @@
 //! Conditional branches constrain generic calls whose result type is otherwise unbound.
 
 use super::common;
+use krusty::kotlin_version::{environment_release, KotlinVersion};
 
-fn assert_diagnostics(src: &str, expected: &[(usize, usize, &str)]) {
+fn assert_diagnostics(src: &str, expected: &[(usize, [usize; 2], &str)]) {
     let result = common::compiler_diagnostics(
         &[("Main.kt", src)],
         &[common::stdlib_jar(), common::jdk_modules()],
     );
+    let reference_columns = usize::from(environment_release() >= KotlinVersion::V2_5_0);
     let expected = expected
         .iter()
-        .map(|(line, column, message)| common::CompilerError {
+        .map(|(line, columns, message)| common::CompilerError {
             file: "Main.kt".to_string(),
             line: *line,
-            column: *column,
+            column: columns[reference_columns],
             message: (*message).to_string(),
         })
         .collect::<Vec<_>>();
@@ -35,7 +37,7 @@ fn elvis_right_side_binds_from_non_null_left() {
         SRC,
         &[(
             4,
-            15,
+            [15, 17],
             "initializer type mismatch: expected 'String', actual 'Result<Int>'.",
         )],
     );
@@ -52,7 +54,7 @@ fn if_branches_bind_generic_calls_from_sibling() {
         THEN_CALL,
         &[(
             4,
-            15,
+            [15, 17],
             "initializer type mismatch: expected 'String', actual 'Result<Int>?'.",
         )],
     );
@@ -65,7 +67,7 @@ fn if_branches_bind_generic_calls_from_sibling() {
         ELSE_CALL,
         &[(
             4,
-            15,
+            [15, 17],
             "initializer type mismatch: expected 'String', actual 'Result<Int>?'.",
         )],
     );
@@ -82,7 +84,7 @@ fn when_arms_bind_generic_calls_from_sibling() {
         ELSE_CALL,
         &[(
             4,
-            15,
+            [15, 17],
             "initializer type mismatch: expected 'String', actual 'Result<Int>?'.",
         )],
     );
@@ -95,7 +97,7 @@ fn when_arms_bind_generic_calls_from_sibling() {
         FIRST_ARM_CALL,
         &[(
             4,
-            15,
+            [15, 17],
             "initializer type mismatch: expected 'String', actual 'Result<Int>?'.",
         )],
     );
@@ -111,7 +113,7 @@ fn sibling_recheck_preserves_branch_narrowing() {
         IF_SRC,
         &[(
             3,
-            20,
+            [20, 20],
             "initializer type mismatch: expected 'String', actual 'Int'.",
         )],
     );
@@ -127,7 +129,7 @@ fn sibling_recheck_preserves_branch_narrowing() {
         WHEN_SRC,
         &[(
             3,
-            20,
+            [20, 20],
             "initializer type mismatch: expected 'String', actual 'Int'.",
         )],
     );
@@ -143,7 +145,7 @@ fn empty_list_binds_from_sibling_branch() {
         SRC,
         &[(
             3,
-            15,
+            [15, 17],
             "initializer type mismatch: expected 'String', actual 'List<String>'.",
         )],
     );
