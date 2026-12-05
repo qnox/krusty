@@ -34433,9 +34433,7 @@ impl<'a> Checker<'a> {
                     // There is therefore no source constructor call to select or record here.
                     CtorDelegation::None if cl.is_enum() => {}
                     CtorDelegation::None if cl.primary_ctor_annotations.is_none() => {
-                        let arguments = CtorDelegationCall::new(Vec::new(), Vec::new(), false);
-                        let candidates = c.super_ctor_delegation_candidates(current_owner);
-                        c.select_ctor_delegation(
+                        c.delegate_omitted_superclass(
                             delegation_scope,
                             CtorDelegationSite {
                                 class: d,
@@ -34447,8 +34445,7 @@ impl<'a> Checker<'a> {
                                 class_name: &cl.name,
                                 label: "super",
                             },
-                            &arguments,
-                            candidates,
+                            current_owner,
                         );
                     }
                     CtorDelegation::None => {}
