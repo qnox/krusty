@@ -39,17 +39,9 @@ fn a_nan_result_is_folded_like_the_selected_kotlinc_release() {
 
 #[test]
 fn a_nan_operand_is_folded_like_the_selected_kotlinc_release() {
-    let source = r#"const val folded = Double.NaN.toInt()
-fun compare(): Int = 0.toByte().compareTo(Float.NaN)
-fun convert(): Int = Double.NaN.toInt()
-fun equal(): Boolean = Double.NaN == Double.NaN
-fun boxed(): Boolean = Double.NaN.equals(Double.NaN)
-fun less(): Boolean = Double.NaN < 0.0
-fun text(): String = "n=" + Double.NaN
-"#;
     let built = compare_with_kotlinc_plugin(
         "NanOperandFold",
-        source,
+        include_str!("box_regressions/nanOperandFold.kt"),
         "NanOperandFoldKt",
         &[common::stdlib_jar()],
         "17",
