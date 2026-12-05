@@ -26710,7 +26710,7 @@ impl<'a> Checker<'a> {
                 return Ty::Error;
             }
         }
-        self.record_function_reference_diagnostic(expression, &function);
+        self.record_function_reference_diagnostic(expression, &function, Some(receiver));
         let target = CallableReferenceTarget::Extension {
             callable: Box::new(target),
             stable_declaration: function.stable_declaration,
@@ -43628,10 +43628,8 @@ impl<'a> Checker<'a> {
                     return Some(ty);
                 }
             }
-            // A lexical local extension participates in an unbound `Receiver::name` reference exactly as
-            // it does in a bound `value::name` reference. Its receiver is the leading function parameter;
-            // the local declaration's `Signature` remains the sole callable shape and lowering receives
-            // the already-selected local declaration id.
+            // For an unbound local extension, the receiver is the leading function parameter.
+            // The local signature supplies the callable shape and lowering uses the selected declaration.
             let candidate = match self.selected_local_extension_reference(
                 expression,
                 scope,
@@ -43648,6 +43646,7 @@ impl<'a> Checker<'a> {
                     expression,
                     candidate.statement,
                     candidate.signature.ret,
+                    Some(extension_receiver_ty),
                 );
                 self.record_local_function_reference(
                     expression,
@@ -43874,7 +43873,7 @@ impl<'a> Checker<'a> {
                 }
             }
             if let Some(target) = inner_alias_receiver_mismatch {
-                if self.report_inner_alias_receiver_mismatch(expression, name, target) {
+                if self.report_inner_alias_mismatch(expression, name, target, receiver_ty) {
                     return Some(Ty::Error);
                 }
             }
@@ -44451,6 +44450,7 @@ impl<'a> Checker<'a> {
                         e,
                         candidate.statement,
                         candidate.signature.ret,
+                        Some(extension_receiver),
                     );
                     self.record_local_function_reference(e, &candidate, expected_function, true);
                     let ty = expected_function.map_or_else(

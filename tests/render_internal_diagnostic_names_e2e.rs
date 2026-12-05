@@ -235,6 +235,8 @@ fn named_errors_render_their_names_like_kotlinc() {
 
     let mut unsafe_call = expected_unsafe_call("String?");
     unsafe_call[..1].make_ascii_uppercase();
+    let receiver_suffix =
+        super::diagnostics_parity_support::expected_wrong_receiver_suffix("String");
     let cases = [
         Case {
             file: "Errors.kt",
@@ -552,7 +554,7 @@ fun receiver(): Int { return \"\".ext() }
                 "Bounds.kt:6:17: error: [UPPER_BOUND_VIOLATED] Type argument is not within its bounds: type parameter 'T (of class Box<T : Number>)' must be subtype of 'Number', but actual: 'String'.",
                 "Bounds.kt:8:14: error: [INAPPLICABLE_CANDIDATE] Inapplicable candidate(s): fun <T : Number> f(t: T): T",
                 "Bounds.kt:8:16: error: [UPPER_BOUND_VIOLATED] Type argument is not within its bounds: type parameter 'T (of fun <T : Number> f)' must be subtype of 'Number', but actual: 'String'.",
-                "Bounds.kt:10:33: error: [UNRESOLVED_REFERENCE_WRONG_RECEIVER] Candidate 'fun Int.ext(): Int' is inapplicable because of a receiver type mismatch.",
+                &format!("Bounds.kt:10:33: error: [UNRESOLVED_REFERENCE_WRONG_RECEIVER] Candidate 'fun Int.ext(): Int' is inapplicable because of a receiver type mismatch.{receiver_suffix}"),
             ],
         },
         // A parameter without a default that the call leaves unpassed: source, constructor,

@@ -139,3 +139,14 @@ pub(super) fn expected_unsafe_call(receiver: &str) -> String {
         )
     }
 }
+
+/// Kotlin 2.5 appends the checked receiver type to a wrong-receiver diagnostic.
+pub(super) fn expected_wrong_receiver_suffix(actual: &str) -> String {
+    use krusty::kotlin_version::{environment_release, KotlinVersion};
+
+    if environment_release() >= KotlinVersion::V2_5_0 {
+        format!(" Actual receiver type is '{actual}'.")
+    } else {
+        String::new()
+    }
+}
