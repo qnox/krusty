@@ -19,7 +19,7 @@
 //! The class-file boundary (`classfile::method_rewrite`) builds the node, supplies the facts only it
 //! has ([`PassContext`]), and lays the result out again.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::optimization_limits::fits_optimization;
 use super::redundant_boxing::{self, ValueClasses};
@@ -139,8 +139,8 @@ struct Run {
     /// Labels the constant-condition pass retained while deleting unreachable instructions.
     constant_condition_labels: BTreeSet<LabelId>,
     removed_locals: Vec<bool>,
-    /// The labels the method named when it arrived: kotlinc's list keeps their nodes.
-    arrival_labels: BTreeSet<LabelId>,
+    /// Where the method's original label nodes were before optimizations made positions coincide.
+    arrival_labels: BTreeMap<LabelId, usize>,
     changed: bool,
 }
 
@@ -217,7 +217,7 @@ impl Run {
 pub(crate) fn optimize(method: &mut MethodNode, context: &PassContext<'_>) -> Outcome {
     let mut run = Run {
         removed_locals: vec![false; method.local_variables.len()],
-        arrival_labels: method.referenced_labels(),
+        arrival_labels: negated_jumps::arrival_label_positions(method),
         ..Run::default()
     };
     let mandatory_only = if context
