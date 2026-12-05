@@ -68,12 +68,14 @@ const NATIVE_2_5: &str = "construct a subclass=BD; \
     read the abstract superinterface=Q";
 
 pub fn native_trace() -> &'static str {
-    use krusty::kotlin_version::KotlinVersion;
+    use krusty::kotlin_version::{environment_release, KotlinVersion, ReleaseRecords};
 
-    super::common::for_reference(&[
+    ReleaseRecords::new(&[
         (KotlinVersion::V2_4_21, NATIVE_2_4),
         (KotlinVersion::V2_5_0, NATIVE_2_5),
     ])
+    .get(environment_release())
+    .expect("the selected Kotlin release has a Native initialization trace")
 }
 
 /// The program, answering `OK` when its trace is `expected`.
