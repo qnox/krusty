@@ -967,7 +967,7 @@ pub(crate) fn parse_script(
 
 fn parse_script_tokens(
     src: &str,
-    tokens: &[crate::token::Token],
+    tokens: &[crate::lexer::Token],
     file_stem: Option<&str>,
     definition: &ScriptDefinition,
     features: &LangFeatures,
