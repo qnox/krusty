@@ -235,13 +235,12 @@ quirks! {
         kind: Output,
         platforms: [Jvm, WasmWasi],
     }
-    /// Kotlin/Wasm leaves the text of a `Float` or `Double` constant in a body's string template,
-    /// `String.plus` or `toString()` to its run-time `toString`, which prints `1e-5` as `0.00001`
-    /// where the JVM's folded text is `1.0E-5`. A `const val` initializer is folded on every
-    /// platform.
+    /// Before Kotlin 2.5, Wasm leaves the text of a `Float` or `Double` constant in a body's
+    /// string template, `String.plus` or `toString()` to its runtime. The runtime prints `1e-5`
+    /// as `0.00001` where folded text is `1.0E-5`. Constant initializers fold on every platform.
     WasmFloatingPointTextIsNotConstantFolded {
         since: None,
-        fixed_in: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
         kind: PlatformBehavior,
         platforms: [WasmJs, WasmWasi],
     }

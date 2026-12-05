@@ -1,7 +1,6 @@
-// A string template folds a floating-point constant into the text around it only where that text
-// is the target's own `toString`. kotlinc-wasm leaves it to the run time, where `1e-5` prints
-// `0.00001` rather than the JVM's `1.0E-5`. A `const val` initializer is evaluated by the frontend,
-// which renders it as the JVM does on every target.
+// Every runtime representation renders the same floating-point value as the target's typed
+// toString. Before 2.5 Kotlin/Wasm leaves body constants to the runtime, which renders 1e-5 as
+// 0.00001. The 2.5 formatter and const initializers render it as 1.0E-5.
 
 const val TINY = 1e-5
 const val TINY_TEXT = "$TINY"
@@ -11,6 +10,12 @@ fun runtime(value: Double): String = value.toString()
 
 fun runtime(value: Float): String = value.toString()
 
+fun nullableDouble(value: Double?): String = "$value"
+
+fun nullableFloat(value: Float?): String = "$value"
+
+fun erased(value: Any?): String = value.toString()
+
 fun box(): String {
     val template = "${1e-5}"
     if (template != runtime(1e-5)) return "template: $template"
@@ -18,6 +23,9 @@ fun box(): String {
     if (surrounded != "<" + runtime(1e-5) + ">") return "surrounded: $surrounded"
     val float = "${1e-5f}"
     if (float != runtime(1e-5f)) return "float: $float"
+    if (nullableDouble(1e-5) != template || erased(1e-5) != template) return "boxed Double"
+    if (nullableFloat(1e-5f) != float || erased(1e-5f) != float) return "boxed Float"
+    if (nullableDouble(null) != "null" || nullableFloat(null) != "null") return "null"
     val constant = "$TINY"
     if (constant != runtime(TINY)) return "constant: $constant"
     val product = "${TINY * 2}"
