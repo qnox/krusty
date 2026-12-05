@@ -6393,7 +6393,6 @@ compiler/testData/diagnostics/testsWithStdLib/annotations/jvmDefault/jvmDefaultW
 compiler/testData/diagnostics/testsWithStdLib/annotations/jvmDefault/jvmDefaultWithoutCompatibility/noCompatibility.kt
 compiler/testData/diagnostics/testsWithStdLib/annotations/jvmDefault/jvmDefaults.kt
 compiler/testData/diagnostics/testsWithStdLib/annotations/jvmDefault/jvmDefaultsWithJava.kt
-compiler/testData/diagnostics/testsWithStdLib/annotations/jvmField/inMultiFileFacade.kt
 compiler/testData/diagnostics/testsWithStdLib/annotations/jvmField/interface13.kt
 compiler/testData/diagnostics/testsWithStdLib/annotations/jvmField/jvmFieldApplicability_1_6.kt
 compiler/testData/diagnostics/testsWithStdLib/annotations/jvmOverloads/JvmOverloadWithNoDefaults.kt
