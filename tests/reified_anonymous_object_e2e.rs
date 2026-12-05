@@ -82,23 +82,26 @@ fun box(): String {\n\
 #[test]
 fn inline_anonymous_object_preserves_its_enclosing_reified_parameter() {
     let source = r#"
-        interface I
+        interface I {
+            val selected: kotlin.reflect.KClass<*>
+        }
         class C<T>
 
         private inline fun <reified T> C<T>.f() = object : I {
-            val unused = T::class
+            override val selected = T::class
         }
 
         fun box(): String {
-            val first = C<String>().f()
-            val second = C<String>().f()
-            return if (arrayOf(first, second).size == 2) "OK" else "wrong array size"
+            val values = arrayOf(C<String>().f(), C<Int>().f())
+            return if (values[0].selected == String::class && values[1].selected == Int::class) "OK"
+            else "wrong reified types"
         }
     "#;
 
     let diagnostics = common::checker_diags_with_stdlib(source)
         .expect("the frontend test toolchain must be available");
     assert_eq!(diagnostics, Vec::<String>::new());
+    common::expect_box_same_as_kotlinc(source, "ReifiedAnonymousProperty");
 }
 
 #[test]
