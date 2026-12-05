@@ -275,7 +275,7 @@ mod tests {
         label.decl_order = 2;
         label.annotations = stamp("string-property");
         label.field_annotations = stamp("string-field");
-        let fragment = package_fragment(
+        let fragment = package_fragment_with_classifier_applications(
             &["store"],
             &KlibFileMembers {
                 file_name: "KlibAnnotations.kt".into(),
@@ -289,7 +289,11 @@ mod tests {
             },
             &[],
             true,
-        );
+            ReferenceProfile::of_release(crate::kotlin_version::KotlinVersion::new(2, 4, 21)),
+            crate::metadata::MetadataTypeLookups::default().classifier_applications,
+            None,
+        )
+        .expect("valid Kotlin 2.4 metadata fixture declarations");
         let decoded = crate::metadata::decode::decode_package_fragment(&fragment).unwrap();
         assert_eq!(
             decoded.strings,

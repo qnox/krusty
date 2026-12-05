@@ -111,13 +111,11 @@ bridges/substitutionInSuperClass/delegation.kt
 bridges/test6.kt
 builtinStubMethods/extendJavaClasses/overrideAbstractSetMethod.kt
 callableReference/adaptedReferences/adaptedSecondArgArray.kt
-callableReference/adaptedReferences/contextFunctionAdaptedReferences.kt
 callableReference/adaptedReferences/contextFunctionAnonymous.kt
 callableReference/adaptedReferences/contextFunctionWithPassedSuperType.kt
 callableReference/adaptedReferences/contextPropertyWithSam.kt
 callableReference/adaptedReferences/contextTypeWithSam.kt
 callableReference/adaptedReferences/defaultAfterVararg.kt
-callableReference/adaptedReferences/extensionFunctionAdaptedReferences.kt
 callableReference/adaptedReferences/extensionFunctionWithPassedSupertype.kt
 callableReference/adaptedReferences/extensionInSamWithPassedSupertype.kt
 callableReference/adaptedReferences/extensionPropertyWithAnonymousContextFun.kt
@@ -385,7 +383,6 @@ controlStructures/breakContinueInExpressions/continueInExpr.kt
 controlStructures/breakContinueInExpressions/inlineWithStack.kt
 controlStructures/breakContinueInExpressions/inlinedBreakContinue/continueInTryBlock.kt
 controlStructures/breakContinueInExpressions/inlinedBreakContinue/initializerBlock.kt
-controlStructures/breakContinueInExpressions/inlinedBreakContinue/inlineFunctionWithMultipleParameters.kt
 controlStructures/breakContinueInExpressions/inlinedBreakContinue/lambdaPassedToInlineFunction.kt
 controlStructures/breakContinueInExpressions/innerLoopWithStack.kt
 controlStructures/breakContinueInExpressions/kt16713.kt
@@ -709,7 +706,6 @@ defaultArguments/private/memberFunction.kt
 defaultArguments/suspendLambdaInTailrecDefault.kt
 delegatedProperty/DelegationByFunctionWithEnumUpperBound.kt
 delegatedProperty/beforeDeclarationContainerOptimization.kt
-delegatedProperty/callableReferenceAsSecondArgumentOfDelegate.kt
 delegatedProperty/delegateToCastReceiver.kt
 delegatedProperty/delegateToFailingCastReceiver.kt
 delegatedProperty/delegateToSmartCastReceiver.kt
@@ -1060,7 +1056,6 @@ inline/inlineCallInsideStringTemplate.kt
 inline/iteratorOnInlineFunctionResult.kt
 inline/kt67024.kt
 inline/kt67866.kt
-inline/kt69041.kt
 inline/kt85104.kt
 inline/lambdaInDefaultValue.kt
 inline/lateinitProperty.kt
@@ -1561,13 +1556,10 @@ ranges/contains/inComparableRange.kt
 ranges/contains/inCustomObjectRange.kt
 ranges/contains/inFloatingPointRangeWithNaNBound.kt
 ranges/contains/inPrimitiveRange.kt
-ranges/contains/longInLongRangeWithPossibleOverflow.kt
 ranges/contains/smartCastOnBothEnds.kt
 ranges/contains/smartCastOnBothEndsGeneric.kt
 ranges/contains/uintInUByteRangeWithPossibleOverflow.kt
-ranges/contains/uintInUIntRangeWithPossibleOverflow.kt
 ranges/contains/uintInUShortRangeWithPossibleOverflow.kt
-ranges/contains/ulongInULongRangeWithPossibleOverflow.kt
 ranges/evaluationOrder/stepped/forInDownTo/forInDownToReversedStep.kt
 ranges/evaluationOrder/stepped/forInDownTo/forInDownToStepReversedStep.kt
 ranges/evaluationOrder/stepped/forInRangeLiteral/forInRangeLiteralReversedStepReversedStep.kt
@@ -1850,7 +1842,6 @@ regressions/immediateLambdaEscapingOperands.kt
 regressions/implicitItContext.kt
 regressions/inaccessibleOperatorRanksBelowResolved.kt
 regressions/inlineCallsInInitializerLambda.kt
-regressions/inlineCompiledNestedObjects.kt
 regressions/inlineCompiledSuspendObjects.kt
 regressions/inlineDefaultCallsFilePrivate.kt
 regressions/inlineDefaultEvaluatesNestedInlineCall.kt
@@ -1983,7 +1974,6 @@ reified/catchParameter/tryCatchReifiedType.kt
 reified/copyToArray.kt
 reified/kt16445.kt
 reified/kt36237.kt
-reified/kt39256_privateInlineWithAnonymousObject.kt
 reified/lambdaNameClash.kt
 reified/recursiveNewArray.kt
 reified/reifiedIntersectionType.kt

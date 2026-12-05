@@ -2687,6 +2687,12 @@ impl IrFile {
             .has(crate::kotlin_version::Quirk::NamedArgumentsMoveUnboundCallableReferences)
     }
 
+    /// Whether atomicfu checks every enclosing classifier when it checks a property's visibility.
+    pub(crate) fn atomicfu_checks_effective_property_visibility(&self) -> bool {
+        self.reference
+            .has(crate::kotlin_version::Quirk::AtomicfuChecksEffectivePropertyVisibility)
+    }
+
     /// Whether this file is a Kotlin script, which compiles to its script class.
     pub fn is_script(&self) -> bool {
         self.classes.iter().any(|class| class.is_script)

@@ -633,6 +633,8 @@ fn dependency_inline_copies_preserve_arguments_that_need_no_serialized_cast() {
         &[
             "-library",
             dependency.to_str().expect("UTF-8 dependency path"),
+            "-module-name",
+            "lib",
         ],
         &work.join("oracle"),
     );
