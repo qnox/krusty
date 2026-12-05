@@ -2013,7 +2013,7 @@ impl<'s> CallLinker for Linker<'_, 's> {
                     .and_then(|selected| selected.generic_signature())
                     .map(|signature| signature.formal_bounds.clone()),
                 class_type_parameters,
-                parameter_defaults: Vec::new(),
+                parameter_defaults: parameter_defaults(declaration),
                 edge: if emitted.is_target_member() {
                     self.external_member_edge(&identity)
                         .map_err(callee_declined)?
