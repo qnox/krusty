@@ -409,6 +409,44 @@ fn kotlinc_native_keeps_krusty_written_functions_private_to_their_file() {
 }
 
 #[test]
+fn first_stage_inlining_copies_extension_receivers_and_value_arguments_in_order() {
+    let source = r#"package probes
+
+inline fun pair(first: String, second: String): String = "$first:$second"
+inline fun String.extend(first: String, second: String): String = "$this:$first:$second"
+
+fun direct(a: String, b: String): String = pair(a, b)
+fun extension(a: String, b: String, c: String): String = a.extend(b, c)
+"#;
+    let work = scratch("first-stage-extension-inlining");
+    let files = [("InlineOperands".to_owned(), source.to_owned())];
+    let product = write_library(&work, &files);
+    let reference = kotlinc_library(&work, &files);
+    let caller_bodies = |library| {
+        functions(&dump_ir(library), &["direct", "extension"])
+            .lines()
+            .map(
+                |line| match line.split_once("inlinedFunctionFileEntry: FILE_ENTRY path:") {
+                    Some((indent, source)) => {
+                        let file = std::path::Path::new(source).file_name().unwrap();
+                        format!(
+                            "{indent}inlinedFunctionFileEntry: FILE_ENTRY path:{}",
+                            file.to_string_lossy()
+                        )
+                    }
+                    None => line.to_owned(),
+                },
+            )
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let expected = caller_bodies(&reference);
+    assert_eq!(expected.matches("origin=INLINE_ARGS_CONTAINER").count(), 2);
+    assert_eq!(caller_bodies(&product), expected);
+    std::fs::remove_dir_all(work).expect("remove the dump directory");
+}
+
+#[test]
 fn kotlinc_native_reads_and_runs_nested_inlining_in_a_krusty_written_file() {
     let (library_files, main_source) = program_sources(include_str!(
         "box_regressions/multimodule/librarySameFileNestedInlining.kt"
