@@ -198,10 +198,10 @@ fn friend_classpath_grants_internal_top_level_property_visibility() {
 #[test]
 fn separate_source_scopes_do_not_inherit_the_platforms_friend_paths() {
     use krusty::compiler::check_frontend_only;
-    use krusty::diag::{DiagSink, DiagnosticNames, Severity, line_col};
-    use krusty::frontend::{PlatformProvider, SourceInput, analyze_source_set_streaming};
+    use krusty::diag::{line_col, DiagSink, DiagnosticNames, Severity};
+    use krusty::frontend::{analyze_source_set_streaming, PlatformProvider, SourceInput};
     use krusty::jvm::{classpath::Classpath, jvm_libraries::JvmLibraries};
-    use krusty::kotlin_version::{KotlinVersion, environment_release};
+    use krusty::kotlin_version::{environment_release, KotlinVersion};
 
     let fixture = Fixture::new();
     let mut paths = fixture.classpath.clone();
