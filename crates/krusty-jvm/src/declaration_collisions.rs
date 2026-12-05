@@ -28,7 +28,11 @@ fn class_clash_span(ir: &IrFile, class: krusty::ir::ClassId) -> Option<Span> {
 }
 
 /// Kotlin 2.5 reports a clash at the start of the written declaration.
-pub(crate) fn source_clash_span(ir: &IrFile, keyword: Option<Span>, declaration: Option<Span>) -> Option<Span> {
+pub(crate) fn source_clash_span(
+    ir: &IrFile,
+    keyword: Option<Span>,
+    declaration: Option<Span>,
+) -> Option<Span> {
     if ir
         .reference
         .has(krusty::kotlin_version::Quirk::JvmSourceClashPointsToDeclarationStart)
@@ -665,11 +669,8 @@ fn report_platform_declaration_clashes(
                     crate::ir_emit::PropertyAccessorSide::Setter,
                 ),
             ] {
-                let property_span = source_clash_span(
-                    ir,
-                    property.diagnostic_span,
-                    property.declaration_span,
-                );
+                let property_span =
+                    source_clash_span(ir, property.diagnostic_span, property.declaration_span);
                 let Some(offset) = span.or(property_span).map(|span| span.lo) else {
                     continue;
                 };
@@ -719,11 +720,8 @@ fn report_platform_declaration_clashes(
                     if ir.function_position(function).signature_offset.is_some() {
                         continue;
                     }
-                    let property_span = source_clash_span(
-                        ir,
-                        property.diagnostic_span,
-                        property.declaration_span,
-                    );
+                    let property_span =
+                        source_clash_span(ir, property.diagnostic_span, property.declaration_span);
                     let Some(offset) = span.or(property_span).map(|span| span.lo) else {
                         continue;
                     };
@@ -754,11 +752,8 @@ fn report_platform_declaration_clashes(
                 if ir.function_position(function).signature_offset.is_some() {
                     continue;
                 }
-                let property_span = source_clash_span(
-                    ir,
-                    property.diagnostic_span,
-                    property.declaration_span,
-                );
+                let property_span =
+                    source_clash_span(ir, property.diagnostic_span, property.declaration_span);
                 let Some(offset) = span.or(property_span).map(|span| span.lo) else {
                     continue;
                 };
@@ -1776,7 +1771,7 @@ fn qualified_type_name(ty: krusty::types::Ty) -> Result<String, UndeterminedDiag
         TyKind::RawProjection(inner) => qualified_type_name(inner)?,
         TyKind::Error => return Err(UndeterminedDiagnosticType::Error),
         TyKind::Pending | TyKind::Var(..) | TyKind::Captured(..) => {
-            return Err(UndeterminedDiagnosticType::Pending)
+            return Err(UndeterminedDiagnosticType::Pending);
         }
     })
 }
