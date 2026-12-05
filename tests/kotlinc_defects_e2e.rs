@@ -367,6 +367,8 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             wasm: None,
             otherwise: &[],
         }),
+        // The JVM classfile comparison in char_code_inline_line_e2e checks this debug attribute.
+        Quirk::FoldedInlineCallDropsLineBoundary => None,
         Quirk::ContextArgumentEvaluatedBeforeExtensionReceiver => Some(Defect {
             fixed_on: &[],
             source: CONTEXT_ARGUMENT_ORDER,
