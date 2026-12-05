@@ -350,6 +350,14 @@ quirks! {
         kind: Output,
         platforms: [],
     }
+    /// The first marker in bytecode order gets scope one when inlining a numbered method.
+    /// From 2.5 it is the method's unnumbered marker (KT-88995).
+    NumberedInlineRootFollowsBytecodeOrder {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [Jvm],
+    }
     /// `-Xreturn-value-checker` takes only `disable`, `check` and `full`; from 2.5 it also takes
     /// `default`, which leaves the mode to the language version.
     ReturnValueCheckerHasNoDefaultMode {

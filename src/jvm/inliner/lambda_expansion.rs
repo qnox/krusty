@@ -509,8 +509,8 @@ impl Expansion<'_> {
                     Ok(line) => lines.map(line).map_or(-1, i32::from),
                 };
                 let node = node.get_or_insert_with(|| self.lambda.node.clone());
-                scopes.number(node, false);
-                let markers = inline_scopes::nested_markers(node);
+                let own_scope = scopes.number(node, false);
+                let markers = inline_scopes::nested_markers(node, own_scope);
                 (&*node, Some(markers))
             }
             None => (&self.lambda.node, None),

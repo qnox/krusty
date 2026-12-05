@@ -63,17 +63,25 @@ impl Emitter<'_> {
             Some((false, default)) => self.outermost_inline_call_line(default).or(call_site_line),
             None => call_site_line,
         };
-        code.register_inline_scope_frame(InlineScopeFrame {
-            id: frame,
-            kind,
-            parent,
-            unit,
-            call_site_line,
-            scope: 0,
-            count: 0,
-        });
+        code.register_inline_scope_frame(
+            InlineScopeFrame {
+                id: frame,
+                kind,
+                parent,
+                unit,
+                call_site_line,
+                scope: 0,
+                count: 0,
+            },
+            self.ir.reference,
+        );
         if placed {
-            let caller = self.inline_scopes.replace(Default::default());
+            let caller = self
+                .inline_scopes
+                .replace(krusty::jvm::inliner::InlineScopes {
+                    reference: self.ir.reference,
+                    ..Default::default()
+                });
             self.inline_scope_units.push((frame, caller));
         }
     }
