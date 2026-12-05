@@ -644,6 +644,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         | Quirk::ScriptUsesExperimentalTemplate
         | Quirk::JvmMandatoryOptimizationUsesInlineCopyName
         | Quirk::DeprecationWarningLinkEndsTheSentence
+        | Quirk::ProjectedSamUsesDirectLambda
         | Quirk::CompanionFieldLeadsFieldTable
         | Quirk::InlineObjectDeclaredFieldsLeadConstructor
         | Quirk::NotNullOperatorDropsIntersectionApproximation

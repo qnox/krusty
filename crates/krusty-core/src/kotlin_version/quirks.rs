@@ -347,6 +347,13 @@ quirks! {
         kind: Output,
         platforms: [],
     }
+    /// Lambda literals implement contravariantly projected SAM methods directly.
+    ProjectedSamUsesDirectLambda {
+        since: Some(KotlinVersion::V2_5_0),
+        fixed_in: None,
+        kind: Output,
+        platforms: [Jvm],
+    }
     /// An explicit context argument of a contextual extension call is evaluated before the
     /// extension receiver, in the order the parameters are passed, although it is written after it.
     /// From 2.5 kotlinc evaluates operands in the order they are written.
