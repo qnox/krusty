@@ -363,6 +363,13 @@ quirks! {
         kind: Defect,
         platforms: [Jvm],
     }
+    /// Generated and inherited JVM signature clashes point to the owning classifier's name.
+    JvmClashPointsToClassName {
+        since: Some(KotlinVersion::V2_5_0),
+        fixed_in: None,
+        kind: Output,
+        platforms: [Jvm],
+    }
     /// kotlinc's Parcelize plugin appends the `CREATOR` field to the parcelized class, after its
     /// other declarations: it follows the class's own fields and initializes after the companion
     /// object. From 2.5 it inserts `CREATOR` before every declaration, so it leads the field table

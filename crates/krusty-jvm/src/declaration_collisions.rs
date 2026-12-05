@@ -15,6 +15,18 @@ mod property_marker_diagnostics;
 
 pub(crate) use package_method_diagnostics::FacadeSlot;
 
+/// Kotlin 2.5 reports a JVM signature clash of a generated or inherited member at the class name.
+fn class_clash_span(ir: &IrFile, class: krusty::ir::ClassId) -> Option<Span> {
+    if ir
+        .reference
+        .has(krusty::kotlin_version::Quirk::JvmClashPointsToClassName)
+    {
+        ir.class_name_span(class)
+    } else {
+        ir.class_diagnostic_span(class)
+    }
+}
+
 /// The methods `ir`'s multifile part leaves its facade to forward, with their declarations.
 pub(crate) fn facade_slots(
     ir: &IrFile,
@@ -150,7 +162,7 @@ fn report_delegated_property_array_clashes(
                 continue;
             };
             let (Some(class_span), Some(property_span)) = (
-                ir.class_diagnostic_span(class_id as u32),
+                class_clash_span(ir, class_id as u32),
                 property.diagnostic_span,
             ) else {
                 continue;
@@ -215,8 +227,7 @@ fn report_jvm_field_companion_alias_clashes(ir: &IrFile, diags: &mut DiagSink) -
             let message = format!(
                 "platform declaration clash: The following declarations have the same JVM signature ({name}{descriptor}):\n    {declaration}\n    {declaration}"
             );
-            let class_span = ir
-                .class_diagnostic_span(class_id as u32)
+            let class_span = class_clash_span(ir, class_id as u32)
                 .expect("a source class with a companion retains its exact diagnostic span");
             clashes.push((class_span.lo, message.clone()));
             let span = property
@@ -514,10 +525,7 @@ fn report_platform_declaration_clashes(
                     function: method,
                 }
             } else if ir.is_data_class_member(class.fq_name_id(), method) {
-                let Some(offset) = ir
-                    .class_diagnostic_span(class_id as u32)
-                    .map(|span| span.lo)
-                else {
+                let Some(offset) = class_clash_span(ir, class_id as u32).map(|span| span.lo) else {
                     continue;
                 };
                 MemberMethodDeclaration::GeneratedDataMember {
@@ -526,9 +534,7 @@ fn report_platform_declaration_clashes(
                 }
             } else if let Some(&getter) = delegate_getters.get(&method) {
                 MemberMethodDeclaration::InPlaceDelegate {
-                    offset: ir
-                        .class_diagnostic_span(class_id as u32)
-                        .map_or(0, |span| span.lo),
+                    offset: class_clash_span(ir, class_id as u32).map_or(0, |span| span.lo),
                     function: method,
                     source_order: ir.fn_source_order.get(&getter).copied().unwrap_or(u32::MAX),
                 }
@@ -541,9 +547,7 @@ fn report_platform_declaration_clashes(
                 // `local_function_diagnostics`.
                 continue;
             } else if ir.interface_delegation_forwarders.contains(&method) {
-                let offset = ir
-                    .class_diagnostic_span(class_id as u32)
-                    .map_or(0, |span| span.lo);
+                let offset = class_clash_span(ir, class_id as u32).map_or(0, |span| span.lo);
                 if let Some((property, setter)) = property_accessor_declaration(ir, class, method) {
                     MemberMethodDeclaration::PropertyAccessor {
                         offset,
@@ -563,9 +567,7 @@ fn report_platform_declaration_clashes(
                 // for diagnostics; the group key already carries the descriptor selected by the
                 // backend from their function identity.
                 MemberMethodDeclaration::GeneratedMethod {
-                    offset: ir
-                        .class_diagnostic_span(class_id as u32)
-                        .map_or(0, |span| span.lo),
+                    offset: class_clash_span(ir, class_id as u32).map_or(0, |span| span.lo),
                 }
             };
             let descriptor = crate::ir_emit::function_descriptor(ir, override_results, method);
@@ -739,8 +741,7 @@ fn report_platform_declaration_clashes(
             if owner != class.fq_name_id() {
                 continue;
             }
-            let class_offset = ir
-                .class_diagnostic_span(class_id as u32)
+            let class_offset = class_clash_span(ir, class_id as u32)
                 .expect("a source class with an annotation marker retains its diagnostic span")
                 .lo;
             let function = &ir.functions[marker as usize];
