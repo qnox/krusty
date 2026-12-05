@@ -18,6 +18,7 @@ mod external_modifier_targets;
 mod header_validation;
 mod inline_preparation;
 mod library_classifiers;
+mod literal_spacing;
 mod local_class_names;
 pub(crate) use local_class_names::{
     settle_generated_class_names, ReferenceNameReads, ResolvedNamingFacts,
@@ -928,24 +929,27 @@ fn parse_source_kind(
     script_definition: &ScriptDefinition,
     features: &LangFeatures,
     diags: &mut DiagSink,
-) -> File {
+) -> (File, Vec<literal_spacing::SpacingError>) {
     if source.kind == SourceKind::Java {
-        return File::default();
+        return (File::default(), Vec::new());
     }
-    match source.kind {
+    let tokens = crate::lexer::lex(source.text, diags);
+    let file = match source.kind {
         SourceKind::Kotlin => {
-            let tokens = crate::lexer::lex(source.text, diags);
             crate::parser::parse_with_features(source.text, &tokens, diags, features)
         }
-        SourceKind::KotlinScript => parse_script(
+        SourceKind::KotlinScript => parse_script_tokens(
             source.text,
+            &tokens,
             source.file_stem,
             script_definition,
             features,
             diags,
         ),
         SourceKind::Java => unreachable!(),
-    }
+    };
+    let spacing = literal_spacing::collect(source.text, &tokens, features.reference().release());
+    (file, spacing)
 }
 
 /// Parse a Kotlin script as its script class. kotlinc names that class after the file, so a script
@@ -958,14 +962,25 @@ pub(crate) fn parse_script(
     diags: &mut DiagSink,
 ) -> File {
     let tokens = crate::lexer::lex(src, diags);
+    parse_script_tokens(src, &tokens, file_stem, definition, features, diags)
+}
+
+fn parse_script_tokens(
+    src: &str,
+    tokens: &[crate::token::Token],
+    file_stem: Option<&str>,
+    definition: &ScriptDefinition,
+    features: &LangFeatures,
+    diags: &mut DiagSink,
+) -> File {
     let Some(file_stem) = file_stem else {
         diags.error(
-            crate::diag::Span::new(0, 0),
+            Span::new(0, 0),
             "internal error: a Kotlin script needs its file name",
         );
         return File::default();
     };
-    crate::parser::parse_script_with_features(src, &tokens, diags, features, file_stem, definition)
+    crate::parser::parse_script_with_features(src, tokens, diags, features, file_stem, definition)
 }
 
 /// Tokenize only source names and the separators needed to interpret their declaration/reference
@@ -1317,7 +1332,7 @@ where
             released_before_collection: false,
         });
         let diagnostics_before = diags.diags.len();
-        let mut file = parse_source_kind(source, &script_definition, &features, diags);
+        let (mut file, spacing) = parse_source_kind(source, &script_definition, &features, diags);
         let parser_error = source.kind != SourceKind::Java
             && diags.diags[diagnostics_before..]
                 .iter()
@@ -1368,6 +1383,11 @@ where
         parse_errors.push(parse_error);
         syntax_errors.push(parser_error);
         header_validation::validate_after_parsing(&file, &features, parser_error, diags);
+        // Spacing diagnostics leave a complete syntax tree. Continue checking it so the same
+        // source can also report its independent frontend diagnostics.
+        for error in spacing {
+            diags.error_named(error.span, error.name, error.message);
+        }
         diags.sort_source_order_from(diagnostics_before);
         let extracted = pass1_builder.add_source(
             index,

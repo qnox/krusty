@@ -866,15 +866,7 @@ impl<'a> Parser<'a> {
     /// therefore ask this before reading the spelling as a keyword: `` `continue` `` is the
     /// Kubernetes pagination parameter, not a jump.
     fn token_is_escaped_ident(&self, token: Token) -> bool {
-        if token.kind != TokenKind::Ident || token.span.lo == 0 {
-            return false;
-        }
-        // BOTH backticks, as `syntactic_ident_span` requires: in `` `a`b ``, the bare `b` is
-        // byte-preceded by the PREVIOUS name's closing backtick, and treating it as escaped would
-        // stop a real keyword from being read as one.
-        let bytes = self.src.as_bytes();
-        bytes.get(token.span.lo as usize - 1) == Some(&b'`')
-            && bytes.get(token.span.hi as usize) == Some(&b'`')
+        token.syntactic_span(self.src) != token.span
     }
     fn escaped_ident(&self) -> bool {
         self.token_is_escaped_ident(self.t[self.i])
@@ -950,23 +942,6 @@ impl<'a> Parser<'a> {
     }
     fn eat_span(&mut self, k: TokenKind) -> Option<Span> {
         self.at(k).then(|| self.bump().span)
-    }
-    /// The lexer exposes an identifier's decoded-content span. Extend it to the raw syntactic token for
-    /// backticked identifiers while the parser still has source access; no source string is retained.
-    fn syntactic_ident_span(&self, token: Token) -> Span {
-        let bytes = self.src.as_bytes();
-        let lo = token.span.lo as usize;
-        let hi = token.span.hi as usize;
-        if token.kind == TokenKind::Ident
-            && lo > 0
-            && hi < bytes.len()
-            && bytes[lo - 1] == b'`'
-            && bytes[hi] == b'`'
-        {
-            Span::new(token.span.lo - 1, token.span.hi + 1)
-        } else {
-            token.span
-        }
     }
     fn expect(&mut self, k: TokenKind, what: &str) -> bool {
         if self.eat(k) {
@@ -2276,7 +2251,7 @@ impl<'a> Parser<'a> {
         self.skip_semicolons();
         while !self.at(TokenKind::RParen) && !self.at(TokenKind::Eof) {
             if self.at_named_arg() {
-                let name_span = self.syntactic_ident_span(self.tok());
+                let name_span = self.tok().syntactic_span(self.src);
                 let n = self.text().to_string();
                 self.bump(); // name
                 self.bump(); // '='
