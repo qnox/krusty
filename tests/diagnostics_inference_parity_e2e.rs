@@ -762,19 +762,39 @@ fn where_constraint_subject_diagnostic_matches_kotlinc() {
 }
 
 #[test]
-fn callable_reference_bound_failure_is_inference_error() {
-    let diagnostics = common::front_end_diagnostics(
-        "interface Bound\n\
-         fun foo(x: Int, y: Char = 'K'): String = \"\"\n\
-         fun <T : Bound, U> hold(f: (T) -> U): U = hold(f)\n\
-         fun bad(): String = hold(::foo)",
-        &[],
-        None,
-    );
-    assert_eq!(
-        diagnostics,
-        ["cannot infer type for type parameter 'T'. Specify it explicitly."]
-    );
+fn callable_reference_bound_inference_matches_kotlinc() {
+    use krusty::kotlin_version::KotlinVersion;
+
+    let source = r#"interface Bound
+fun foo(x: Int, y: Char = 'K'): String = ""
+fun <T : Bound, U> hold(f: (T) -> U): U = hold(f)
+fun bad(): String = hold(::foo)
+"#;
+    let result =
+        common::compiler_diagnostics(&[("CallableBound.kt", source)], &[common::stdlib_jar()]);
+    let code = common::for_reference(&[(KotlinVersion::V2_4_21, 1), (KotlinVersion::V2_5_0, 0)]);
+    assert_eq!(result.reference_code, code, "{}", result.reference_stderr);
+    assert_eq!(result.krusty_code, code, "{}", result.krusty_stderr);
+    if code == 0 {
+        assert!(result.reference_stderr.contains(
+            "type argument for type parameter 'T' has possible incompatible upper bounds: Bound, Int (final class and interface)."
+        ));
+        assert_eq!(result.krusty_stderr, result.reference_stderr);
+    } else {
+        common::expect_identical_rejection(
+            &result,
+            "callable reference with an incompatible bound",
+        );
+        assert_eq!(
+            errors(&result.reference_stderr),
+            [ObservedError {
+                file: "CallableBound.kt".into(),
+                line: 4,
+                column: 21,
+                message: "cannot infer type for type parameter 'T'. Specify it explicitly.".into(),
+            }]
+        );
+    }
 }
 
 #[test]
