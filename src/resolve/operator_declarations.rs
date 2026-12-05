@@ -239,6 +239,16 @@ impl Checker<'_> {
                 Some(receiver) => Some(self.type_ref_ty_silent(scope, receiver)),
                 None => owner.map(Ty::obj_name),
             };
+            if strict_equals {
+                let bound_owner = declaration
+                    .and_then(|declaration| self.selected_any_equals_override(declaration))
+                    .and(owner.map(Ty::obj_name));
+                for parameter in &function.params {
+                    self.with_parameter_policies(scope, parameter.into(), |checker| {
+                        checker.check_explicit_equality_bound(scope, parameter, bound_owner);
+                    });
+                }
+            }
             self.check_operator_declaration(
                 function,
                 ret,

@@ -337,6 +337,10 @@ interface Related {
 
 interface Unrelated
 
+interface InvalidOwner {
+    override fun equals(@EqualityBound(Unrelated::class) other: Any?): Boolean
+}
+
 class Incompatible : Related, Unrelated {
     override fun equals(@EqualityBound(Unrelated::class) other: Any?): Boolean = true
 }
