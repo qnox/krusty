@@ -74,7 +74,7 @@ pub(super) fn record(index: &ResolvedModuleIndex, ir: &mut IrFile) {
         let steps = activation(index, class.fq_name, wasm_sequence);
         class.activation = IrClassActivation {
             native: native_triggers(profile, ir_companion_blocks, class.fq_name, &native_steps),
-            wasm: wasm_triggers(profile, class.fq_name, &steps),
+            wasm: wasm_triggers(index, profile, class.fq_name, &steps),
             native_steps: native_steps.into_boxed_slice(),
             steps: steps.into_boxed_slice(),
         };
@@ -147,6 +147,7 @@ fn native_triggers(
 }
 
 fn wasm_triggers(
+    index: &ResolvedModuleIndex,
     profile: ReferenceProfile,
     class: TypeName,
     steps: &[IrClassActivationStep],
@@ -159,9 +160,7 @@ fn wasm_triggers(
     }
     let (with_statics, companions): (Vec<_>, Vec<_>) =
         steps.iter().copied().partition(|&step| match step {
-            IrClassActivationStep::Companion(owner) => {
-                steps.contains(&IrClassActivationStep::OwnStatics(owner))
-            }
+            IrClassActivationStep::Companion(owner) => has_class_static_initializers(index, owner),
             IrClassActivationStep::OwnStatics(_)
             | IrClassActivationStep::OwnStaticsAfterCompanion(_)
             | IrClassActivationStep::Dependency(_) => true,
@@ -363,8 +362,10 @@ fn enumerate_superinterface(
     let initializes = index
         .classifier_identity(interface)
         .is_some_and(|classifier| {
-            has_class_statics(index, classifier)
-                || (rule.interface_companions && companion_of(index, interface).is_some())
+            has_class_static_initializers(index, classifier)
+                || (rule.interface_companions
+                    && (has_class_statics(index, classifier)
+                        || companion_of(index, interface).is_some()))
         })
         && declares_non_abstract_member(index, interface);
     if initializes && !order.contains(&interface) {
@@ -388,10 +389,22 @@ fn runs_with_class(
     property: DeclarationId,
 ) -> bool {
     let flags = flags(index, property);
+    initializes_with_class(flags)
+        || (flags.has(DeclarationFlags::LATEINIT)
+            && records_default_block_storage(index, classifier))
+}
+
+/// In Kotlin/Wasm 2.4, storage at its default value does not make the companion eager.
+fn has_class_static_initializers(index: &ResolvedModuleIndex, classifier: TypeName) -> bool {
+    index
+        .companion_block_properties(classifier)
+        .iter()
+        .any(|&property| initializes_with_class(flags(index, property)))
+}
+
+fn initializes_with_class(flags: DeclarationFlags) -> bool {
     !flags.has(DeclarationFlags::CONST)
-        && (flags.has(DeclarationFlags::HAS_INITIALIZER | DeclarationFlags::DELEGATED)
-            || (flags.has(DeclarationFlags::LATEINIT)
-                && records_default_block_storage(index, classifier)))
+        && flags.has(DeclarationFlags::HAS_INITIALIZER | DeclarationFlags::DELEGATED)
 }
 
 /// Whether `interface` declares a member function or property that is not abstract.
