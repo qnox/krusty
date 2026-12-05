@@ -1569,6 +1569,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 value,
             } => self.field_write(receiver, class, index, value)?,
             IrExpr::SetStatic { index, value } => self.static_write(index, value)?,
+            IrExpr::RunClassActivation(steps) => self.run_activation_steps(&steps)?,
             IrExpr::Checked(ref checked_op)
                 if let IrCheckedOperation::PropertyWrite {
                     target,

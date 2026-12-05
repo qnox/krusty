@@ -322,8 +322,22 @@ impl BodyLowering<'_, '_, '_> {
         class: ClassId,
         steps: fn(&krusty::ir::IrActivationTriggers) -> &[IrClassActivationStep],
     ) -> Result<(), Unsupported> {
+        if let Some(initializer) = self.file.ir.enum_initializers().get(&class) {
+            let function = self.file.functions[*initializer as usize]
+                .ok_or("an enum initializer without an emitted body")?;
+            let function = self.func_ref(function);
+            self.emit_call(function, &[])?;
+            return Ok(());
+        }
         let steps = steps(&self.file.ir.classes[class as usize].activation.native).to_vec();
-        for step in steps {
+        self.run_activation_steps(&steps)
+    }
+
+    pub(super) fn run_activation_steps(
+        &mut self,
+        steps: &[IrClassActivationStep],
+    ) -> Result<(), Unsupported> {
+        for &step in steps {
             match step {
                 IrClassActivationStep::OwnStatics(owner) => {
                     self.run_class_statics(owner, StaticsPhase::BeforeCompanion)?

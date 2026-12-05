@@ -73,7 +73,13 @@ pub(super) fn record(index: &ResolvedModuleIndex, ir: &mut IrFile) {
         );
         let steps = activation(index, class.fq_name, wasm_sequence);
         class.activation = IrClassActivation {
-            native: native_triggers(profile, ir_companion_blocks, class.fq_name, &native_steps),
+            native: native_triggers(
+                profile,
+                ir_companion_blocks,
+                class.is_enum,
+                class.fq_name,
+                &native_steps,
+            ),
             wasm: wasm_triggers(index, profile, class.fq_name, &steps),
             native_steps: native_steps.into_boxed_slice(),
             steps: steps.into_boxed_slice(),
@@ -112,15 +118,16 @@ fn hierarchy_on_constructor_entry(
 fn native_triggers(
     profile: ReferenceProfile,
     companion_blocks: bool,
+    enum_class: bool,
     class: TypeName,
     steps: &[IrClassActivationStep],
 ) -> IrActivationTriggers {
     if !profile.has(Quirk::NativeClassInitializesAlone) {
         return language_triggers(class, steps);
     }
-    if companion_blocks {
-        // With `CompanionBlocks` kotlinc-native initializes a class as the language rule does,
-        // supertypes first, but still on entry to its constructor, after the arguments.
+    if companion_blocks && (!enum_class || profile.at_least(KotlinVersion::V2_5_0)) {
+        // With `CompanionBlocks` kotlinc-native initializes supertypes before the class,
+        // on constructor entry after arguments. The enum initializer gains this rule in 2.5.
         return hierarchy_on_constructor_entry(class, steps);
     }
     // The constructor initializes the class's companion object itself, so entering it runs only
@@ -212,15 +219,14 @@ fn waits_for_its_class(index: &ResolvedModuleIndex, ir: &IrFile, position: usize
     }
 }
 
-/// Classes and interfaces have a static phase. Enum, object, and value-class storage participates
+/// Classes, interfaces, and enums have a static phase. Object and value-class storage participates
 /// in those declarations' separate initialization.
 fn records_default_block_storage(index: &ResolvedModuleIndex, classifier: TypeName) -> bool {
     index
         .classifier_declaration(classifier)
         .is_some_and(|class| {
             !flags(index, class).has(
-                DeclarationFlags::ENUM
-                    | DeclarationFlags::SINGLETON
+                DeclarationFlags::SINGLETON
                     | DeclarationFlags::VALUE
                     | DeclarationFlags::VALUE_KEYWORD,
             )
@@ -291,8 +297,8 @@ fn own_steps(
     if has_class_statics(index, classifier) {
         steps.push(IrClassActivationStep::OwnStatics(classifier));
     }
-    let companion = companion_of(index, declaration);
-    if companion.is_some() {
+    let companion = index.companion_declaration(declaration);
+    if companion_of(index, declaration).is_some() {
         steps.push(IrClassActivationStep::Companion(classifier));
     }
     if let (true, Some(companion)) = (program_order, companion) {
@@ -317,7 +323,7 @@ fn writes_after_companion(index: &ResolvedModuleIndex, declaration: &IrStatic) -
     declaration
         .owner
         .and_then(|owner| index.classifier_declaration(owner))
-        .and_then(|owner| companion_of(index, owner))
+        .and_then(|owner| index.companion_declaration(owner))
         .and_then(|companion| source_order(index, companion))
         .is_some_and(|order| declaration.source_order > order)
 }
