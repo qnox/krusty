@@ -30,8 +30,8 @@ fn unresolved_member() {
     assert_matches_kotlinc("Member.kt", "fun f(x: String): Int = x.missing\n");
 }
 
-/// A classifier qualifier and a type-parameter value are not class-like receiver values, so no
-/// release names a receiver type for them.
+/// A classifier qualifier has no receiver type in the report. Kotlin 2.5 displays the upper
+/// bound of a type-parameter receiver.
 #[test]
 fn unresolved_member_of_a_qualifier_or_type_parameter() {
     assert_matches_kotlinc(
@@ -41,6 +41,31 @@ fn unresolved_member_of_a_qualifier_or_type_parameter() {
          fun a(): Int = Limits.MISSING\n\
          fun b(): Int = Obj.MISSING\n\
          fun <T> c(t: T) { t.missing }\n",
+    );
+}
+
+#[test]
+fn an_unresolved_type_parameter_receiver_uses_its_declared_bounds() {
+    assert_matches_kotlinc(
+        "Bounds.kt",
+        r#"interface Bound<X>
+interface Other
+class Host<S : Bound<String>, T : S> {
+    fun inferred(value: T) = value.missing
+    fun <U : Bound<S>> nested(value: U) = value.missing
+}
+fun <T> inferredPlain(value: T) = value.missing
+fun <U, T : U> inferredIndirect(value: T) = value.missing
+fun <T> inferredIntersection(value: T) where T : Bound<Int>, T : Other = value.missing
+fun <T : Bound<Int>?> nullableBound(value: T) { value?.missing }
+fun <T> definite(value: T & Any) { value.missing() }
+fun <T : Bound<Int>> written(value: T) { value.missing = 1 }
+fun <T : Bound<Int>> writeNullable(value: T?) { value?.missing = 1 }
+fun <T : Bound<Int>, U : T> local(x: U) {
+    fun <V : U> inner(value: V) { value.missing }
+    x.missing
+}
+"#,
     );
 }
 
