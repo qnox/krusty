@@ -85,7 +85,6 @@ casts/asForConstants.kt
 casts/asToNothing.kt
 casts/kt65197.kt
 casts/kt73931.kt
-casts/kt89267.kt
 casts/mutableCollections/asWithMutable.kt
 casts/mutableCollections/isWithMutable.kt
 casts/mutableCollections/reifiedAsWithMutable.kt

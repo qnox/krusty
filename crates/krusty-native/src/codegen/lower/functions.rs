@@ -1036,10 +1036,19 @@ impl<'a> FileLowering<'a> {
                 );
             }
             for (index, ty) in parameters[captures.offsets.len()..].iter().enumerate() {
+                // The caller passes whatever the function type's erased parameter holds, so the
+                // body's declared type is checked at this boundary, as the JVM's bridge does: a
+                // value of another class raises `ClassCastException` here, not a fault in the body.
+                let passed = body.check_erased_value(
+                    params[index + 1],
+                    *ty,
+                    super::type_checks::ErasureOwner {
+                        function: Some(impl_fn),
+                        class: None,
+                    },
+                )?;
                 // A `Unit` parameter is passed as the `Unit` instance, in a reference slot.
-                let Some(value) =
-                    body.convert(params[index + 1], Some(any()), parameter_slot(*ty))?
-                else {
+                let Some(value) = body.convert(passed, Some(any()), parameter_slot(*ty))? else {
                     return Err("a `Unit` lambda parameter".into());
                 };
                 arguments.push(value);
