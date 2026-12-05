@@ -4,6 +4,10 @@
 use std::fs;
 use std::process::Command;
 
+use krusty::features::LangFeatures;
+use krusty::kotlin_version::KotlinVersion;
+use krusty::language_version::LanguageVersion;
+
 use super::common;
 use super::diagnostics_parity_support::expected_unsafe_call;
 
@@ -55,6 +59,7 @@ fn named_diagnostics_render_their_names_like_kotlinc() {
     let named_return = format!(
         "{location}:1:5: warning: [NO_EXPLICIT_RETURN_TYPE_IN_API_MODE_WARNING] Return type must be specified in explicit API mode."
     );
+    let language_version = LangFeatures::from_environment().language_version();
     let cases = vec![
         Case {
             tag: "names-hidden-by-default",
@@ -103,7 +108,7 @@ fn named_diagnostics_render_their_names_like_kotlinc() {
             ],
             code: 0,
             diagnostics: vec![
-                "warning: [REDUNDANT_CLI_ARG] The argument '-Xcontext-parameters' is redundant for the current language version 2.4.".to_string(),
+                format!("warning: [REDUNDANT_CLI_ARG] The argument '-Xcontext-parameters' is redundant for the current language version {language_version}."),
                 named_visibility.clone(),
                 named_return.clone(),
             ],
@@ -148,7 +153,7 @@ fn named_diagnostics_render_their_names_like_kotlinc() {
         Case {
             tag: "no-level-reaches-the-pre-release-warning",
             arguments: &[
-                "-XXLanguage:+CompanionBlocksAndExtensions",
+                "-XXLanguage:+FullValueClasses",
                 "-Xwarning-level=COMPILER_ARGUMENTS_WARNING:disabled",
                 "-Xrender-internal-diagnostic-names",
             ],
@@ -156,11 +161,11 @@ fn named_diagnostics_render_their_names_like_kotlinc() {
             diagnostics: [
                 "warning: ATTENTION!",
                 "This build uses unsafe internal compiler arguments:",
-                "-XXLanguage:+CompanionBlocksAndExtensions",
+                "-XXLanguage:+FullValueClasses",
                 "This mode is not recommended for production use,",
                 "as no stability/compatibility guarantees are given on",
                 "compiler or generated code. Use it at your own risk!",
-                "warning: [COMPILER_ARGUMENTS_WARNING] Following manually enabled features will force generation of pre-release binaries: CompanionBlocksAndExtensions",
+                "warning: [COMPILER_ARGUMENTS_WARNING] Following manually enabled features will force generation of pre-release binaries: FullValueClasses",
             ]
             .map(str::to_string)
             .to_vec(),
@@ -229,7 +234,7 @@ fn named_errors_render_their_names_like_kotlinc() {
     struct Case<'a> {
         file: &'static str,
         source: &'static str,
-        arguments: &'static [&'static str],
+        arguments: &'a [&'static str],
         diagnostics: &'a [&'a str],
     }
 
@@ -237,6 +242,40 @@ fn named_errors_render_their_names_like_kotlinc() {
     unsafe_call[..1].make_ascii_uppercase();
     let receiver_suffix =
         super::diagnostics_parity_support::expected_wrong_receiver_suffix("String");
+    let features = LangFeatures::from_environment();
+    let kotlin_2_5 = features.reference().at_least(KotlinVersion::V2_5_0);
+    let full_value_classes_flag = if kotlin_2_5 {
+        "-Xfull-value-classes"
+    } else {
+        "-XXLanguage:+FullValueClasses"
+    };
+    let full_value_classes = format!(
+        "Unsupported.kt:5:1: error: [UNSUPPORTED_FEATURE] The feature \"full value classes\" is experimental and should be enabled explicitly. This can be done by supplying the compiler argument '{full_value_classes_flag}', but note that no stability guarantees are provided."
+    );
+    let mut unsupported = Vec::new();
+    if features.language_version() < LanguageVersion::V2_5 {
+        unsupported.push("Unsupported.kt:2:9: error: [UNSUPPORTED_FEATURE] The feature \"name based destructuring\" is only available since language version 2.5");
+    }
+    unsupported.push(&full_value_classes);
+    let (deprecated, replacement) = if kotlin_2_5 {
+        ("2.2", "2.3")
+    } else {
+        ("2.1", "2.2")
+    };
+    let deprecation = format!(
+        "warning: [DEPRECATED_LANGUAGE_VERSION] Language version {deprecated} is deprecated and its support will be removed in a future version of Kotlin. Update the version to {replacement}."
+    );
+    let mut forbidden = Vec::new();
+    if !kotlin_2_5 {
+        forbidden.extend([
+            "warning: [EXPERIMENTAL_LANGUAGE_VERSION] Language version 2.5 is experimental, there are no backwards compatibility guarantees for new language and library features. Use the stable version 2.4 instead.",
+            "Forbidden.kt:3:12: error: [CLASS_LITERAL_LHS_NOT_A_CLASS] Only classes are allowed on the left-hand side of a class literal.",
+            "Forbidden.kt:4:15: error: [WRONG_NUMBER_OF_TYPE_ARGUMENTS] One type argument expected for 'typealias Two<T> = String'.",
+            "Forbidden.kt:5:32: error: [TYPE_ARGUMENTS_NOT_ALLOWED] Type arguments are not allowed for type parameters.",
+            "Forbidden.kt:6:28: error: [TYPE_ARGUMENTS_NOT_ALLOWED] Type arguments are not allowed when static member is accessed.",
+        ]);
+    }
+    forbidden.push("Forbidden.kt:7:11: error: [PARENTHESIZED_PACKAGE_QUALIFIER_ERROR] Wrapping package qualifiers in parentheses is not allowed.");
     let cases = [
         Case {
             file: "Errors.kt",
@@ -415,10 +454,7 @@ fun f(): Int {
 value class V(val a: Int, val b: Int)
 ",
             arguments: &[],
-            diagnostics: &[
-                "Unsupported.kt:2:9: error: [UNSUPPORTED_FEATURE] The feature \"name based destructuring\" is only available since language version 2.5",
-                "Unsupported.kt:5:1: error: [UNSUPPORTED_FEATURE] The feature \"full value classes\" is experimental and should be enabled explicitly. This can be done by supplying the compiler argument '-XXLanguage:+FullValueClasses', but note that no stability guarantees are provided.",
-            ],
+            diagnostics: &unsupported,
         },
         // A context-parameter clause under a language version before the feature's.
         Case {
@@ -427,9 +463,9 @@ value class V(val a: Int, val b: Int)
 context(a: String)
 fun f(): String = a
 ",
-            arguments: &["-language-version", "2.1"],
+            arguments: &["-language-version", deprecated],
             diagnostics: &[
-                "warning: [DEPRECATED_LANGUAGE_VERSION] Language version 2.1 is deprecated and its support will be removed in a future version of Kotlin. Update the version to 2.2.",
+                &deprecation,
                 "ContextOff.kt:1:1: error: [UNSUPPORTED_FEATURE] The feature \"context parameters\" is only available since language version 2.4",
             ],
         },
@@ -588,14 +624,7 @@ fun s() = java.lang.Integer<Int>.MAX_VALUE
 fun p() = (kotlin).collections.listOf(1)
 ",
             arguments: &["-language-version", "2.5"],
-            diagnostics: &[
-                "warning: [EXPERIMENTAL_LANGUAGE_VERSION] Language version 2.5 is experimental, there are no backwards compatibility guarantees for new language and library features. Use the stable version 2.4 instead.",
-                "Forbidden.kt:3:12: error: [CLASS_LITERAL_LHS_NOT_A_CLASS] Only classes are allowed on the left-hand side of a class literal.",
-                "Forbidden.kt:4:15: error: [WRONG_NUMBER_OF_TYPE_ARGUMENTS] One type argument expected for 'typealias Two<T> = String'.",
-                "Forbidden.kt:5:32: error: [TYPE_ARGUMENTS_NOT_ALLOWED] Type arguments are not allowed for type parameters.",
-                "Forbidden.kt:6:28: error: [TYPE_ARGUMENTS_NOT_ALLOWED] Type arguments are not allowed when static member is accessed.",
-                "Forbidden.kt:7:11: error: [PARENTHESIZED_PACKAGE_QUALIFIER_ERROR] Wrapping package qualifiers in parentheses is not allowed.",
-            ],
+            diagnostics: &forbidden,
         },
     ];
 
