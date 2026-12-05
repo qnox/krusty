@@ -486,8 +486,11 @@ pub(super) fn split_around_primary_constructor<'a>(
 /// so every declared member precedes those. `LocalDeclarationsLowering` then appends the lifted
 /// local functions, `EnumClassLowering` appends `$values`, and the indy lambdas' methods come last of
 /// the lowered members. Plugin-generated members (`_init_$_anonymous_`, `access$…`) follow them.
+/// A member a frontend plugin declares is generated after the enum's own `values`/`valueOf`/
+/// `entries`, so it follows those and precedes the lifted local functions.
 pub(super) struct EnumMemberSchedule {
     pub(super) declared: Vec<u32>,
+    pub(super) frontend_generated: Vec<u32>,
     pub(super) local_functions: Vec<u32>,
     pub(super) lambdas: Vec<u32>,
     pub(super) plugin_generated: Vec<u32>,
@@ -498,6 +501,12 @@ pub(super) fn enum_member_schedule(ir: &IrFile, class: &IrClass) -> EnumMemberSc
         .methods
         .iter()
         .partition(|function| ir.synthetic_methods.contains(function));
+    let (frontend_generated, members): (Vec<u32>, Vec<u32>) =
+        members.into_iter().partition(|function| {
+            ir.plugin_declaration_functions
+                .values()
+                .any(|generated| generated.contains(function))
+        });
     let (mut lifted, declared): (Vec<u32>, Vec<u32>) = members
         .into_iter()
         .partition(|function| ir.lifted_functions.contains_key(function));
@@ -507,6 +516,7 @@ pub(super) fn enum_member_schedule(ir: &IrFile, class: &IrClass) -> EnumMemberSc
         .partition(|function| is_lifted_lambda(ir, *function));
     EnumMemberSchedule {
         declared,
+        frontend_generated,
         local_functions,
         lambdas,
         plugin_generated,

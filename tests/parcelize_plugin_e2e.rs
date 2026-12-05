@@ -391,6 +391,56 @@ fn parcelized_objects_match_kotlinc_and_round_trip() {
     assert_same_classes_and_box(&reference, &krusty, &runtime);
 }
 
+const ENUMS: &str = r#"package demo
+
+import android.os.Parcel
+import android.os.Parcelable
+import kotlinx.parcelize.Parcelize
+
+@Parcelize
+enum class Level : Parcelable { Low, High }
+
+@Parcelize
+enum class Mode(val code: Int) : Parcelable {
+    Fast(1),
+    Slow(2) {
+        override fun label() = "slow"
+    };
+
+    open fun label() = "mode"
+}
+
+fun box(): String {
+    val parcel = Parcel.obtain()
+    Level.High.writeToParcel(parcel, 0)
+    Mode.Slow.writeToParcel(parcel, 0)
+    parcel.setDataPosition(0)
+    @Suppress("UNCHECKED_CAST")
+    val level = Level::class.java.getField("CREATOR").get(null) as Parcelable.Creator<Level>
+    @Suppress("UNCHECKED_CAST")
+    val mode = Mode::class.java.getField("CREATOR").get(null) as Parcelable.Creator<Mode>
+    if (level.createFromParcel(parcel) !== Level.High) return "level"
+    if (mode.createFromParcel(parcel) !== Mode.Slow) return "mode"
+    return "OK"
+}
+"#;
+
+/// A parcelized `enum class` writes its constant's name and reads it back through `valueOf`, with
+/// the same members, `CREATOR` and `Creator` as kotlinc; constructor parameters and entries with
+/// bodies do not change that.
+#[test]
+fn parcelized_enums_match_kotlinc_and_round_trip() {
+    let fixture = PluginFixture::new("parcelize-enums");
+    let sources = [("Enums.kt", ENUMS)];
+    let switches = parcelize_switches();
+    let classpath = android_classpath();
+    let reference = fixture.kotlinc("main", &sources, &classpath, &switches);
+    let krusty = fixture.krusty("main", &sources, &classpath, &switches);
+    let mut runtime = classpath;
+    runtime.push(common::stdlib_jar());
+    assert_same_classes_and_box(&reference, &krusty, &runtime);
+}
+
 const UNSUPPORTED: &str = r#"package demo
 
 import android.os.Parcelable
@@ -400,7 +450,7 @@ import kotlinx.parcelize.Parcelize
 class Tags(val tags: List<String>) : Parcelable
 
 @Parcelize
-enum class Level : Parcelable { Low }
+interface Marker : Parcelable
 "#;
 
 /// A class the port does not cover yet is refused with a diagnostic naming it, never compiled
@@ -421,9 +471,9 @@ fn unsupported_parcelized_classes_are_refused() {
          class Tags(val tags: List<String>) : Parcelable\n\
          ^\n\
          <fixture>/main/src/Tags.kt:10:1: error: krusty's Parcelize compiler plugin does not \
-         support a parcelized enum, interface or value class yet; compile this module \
+         support a parcelized interface, annotation or value class yet; compile this module \
          with kotlinc\n\
-         enum class Level : Parcelable { Low }\n\
+         interface Marker : Parcelable\n\
          ^\n"
     );
 }
