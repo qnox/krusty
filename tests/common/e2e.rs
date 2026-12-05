@@ -334,32 +334,54 @@ pub fn assert_same_cli_diagnostic_stream(
     scratch: &std::path::Path,
     arguments: &[&str],
 ) {
-    let path = scratch.to_string_lossy();
-    // krusty writes a file under its working directory relative to it, as kotlinc does, while the
-    // reference compiler server runs elsewhere and writes the absolute path.
-    let relative = std::env::current_dir()
-        .ok()
-        .and_then(|cwd| {
-            scratch
-                .strip_prefix(cwd)
-                .ok()
-                .map(|p| p.to_string_lossy().into_owned())
-        })
-        .filter(|relative| !relative.is_empty());
-    let normalize = |stderr: &str| {
-        let stderr = stderr
-            .replace("\r\n", "\n")
-            .replace(path.as_ref(), "<work>");
-        match &relative {
-            Some(relative) => stderr.replace(relative.as_str(), "<work>"),
-            None => stderr,
-        }
-    };
-    let actual = normalize(&String::from_utf8_lossy(&krusty.stderr));
+    let actual = normalize_cli_diagnostic_stream(&String::from_utf8_lossy(&krusty.stderr), scratch);
+    let reference = normalize_cli_diagnostic_stream(reference_stderr, scratch);
     assert_eq!(
         (krusty.status.code(), actual.as_str()),
-        (Some(reference_code), normalize(reference_stderr).as_str()),
+        (Some(reference_code), reference.as_str()),
         "{arguments:?}"
+    );
+}
+
+/// Compare the complete compiler stream independently of how the fixture path was written.
+fn normalize_cli_diagnostic_stream(stderr: &str, scratch: &std::path::Path) -> String {
+    let cwd = std::env::current_dir().expect("compiler fixture working directory");
+    let absolute = cwd.join(scratch);
+    let relative = absolute
+        .strip_prefix(&cwd)
+        .ok()
+        .filter(|path| !path.as_os_str().is_empty());
+    let stderr = stderr
+        .replace("\r\n", "\n")
+        .replace(absolute.to_string_lossy().as_ref(), "<work>");
+    match relative {
+        Some(path) => stderr.replace(path.to_string_lossy().as_ref(), "<work>"),
+        None => stderr,
+    }
+}
+
+#[test]
+fn cli_diagnostic_stream_accepts_both_forms_of_the_fixture_path() {
+    let scratch = std::path::Path::new("target/scratch/diagnostic-normalization");
+    let absolute = std::env::current_dir().unwrap().join(scratch);
+    let diagnostic =
+        "/Case.kt:4:21: warning: diagnostic text\nfun bad() = call()\n            ^^^^\n";
+    let expected = format!("<work>{diagnostic}");
+    assert_eq!(
+        normalize_cli_diagnostic_stream(&format!("{}{diagnostic}", scratch.display()), scratch),
+        expected
+    );
+    assert_eq!(
+        normalize_cli_diagnostic_stream(&format!("{}{diagnostic}", absolute.display()), &absolute),
+        expected
+    );
+    assert_eq!(
+        normalize_cli_diagnostic_stream(&format!("{}{diagnostic}", absolute.display()), scratch),
+        expected
+    );
+    assert_eq!(
+        normalize_cli_diagnostic_stream(&format!("{}{diagnostic}", scratch.display()), &absolute),
+        expected
     );
 }
 
@@ -369,6 +391,18 @@ pub struct CompilerDiagnosticResult {
     pub krusty_stderr: String,
     pub reference_code: i32,
     pub reference_stderr: String,
+    scratch: PathBuf,
+}
+
+impl CompilerDiagnosticResult {
+    /// Compare both diagnostic streams, including source excerpts, carets, and emission order.
+    pub fn assert_identical_stderr(&self, fixture: &str) {
+        assert_eq!(
+            normalize_cli_diagnostic_stream(&self.krusty_stderr, &self.scratch),
+            normalize_cli_diagnostic_stream(&self.reference_stderr, &self.scratch),
+            "{fixture}"
+        );
+    }
 }
 
 /// Compile named sources with krusty and kotlinc and retain their diagnostic streams.
@@ -479,6 +513,7 @@ fn compiler_diagnostics_with_args(
         krusty_stderr,
         reference_code,
         reference_stderr,
+        scratch: work.clone(),
     };
     let _ = std::fs::remove_dir_all(work);
     result

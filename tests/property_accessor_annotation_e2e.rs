@@ -1096,3 +1096,54 @@ object Properties { var FUNCTION = AnnotationTarget.FUNCTION }
 "#;
     common::assert_named_error_blocks_match_kotlinc(&[("RequiredEnumArguments.kt", source)]);
 }
+
+#[test]
+fn introduced_at_requires_a_default_for_setter_parameters() {
+    const SOURCE: &str = r#"
+@file:OptIn(ExperimentalVersionOverloading::class)
+
+import kotlin.IntroducedAt as Since
+
+var top: Int = 0
+    set(@Since("1") value) { field = value }
+
+class Subject {
+    var member: Int = 0
+        set(@Since(version = "1") value) { field = value }
+
+    @setparam:Since("1")
+    var targeted = 0
+
+    @Suppress("INVALID_VERSIONING_ON_NON_OPTIONAL")
+    var suppressed: Int = 0
+        set(@Since("1") value) { field = value }
+
+    var setterScope = 0
+        @Suppress("INVALID_VERSIONING_ON_NON_OPTIONAL")
+        set(@Since("1") value) { field = value }
+
+    var parameterScope = 0
+        set(@Suppress("INVALID_VERSIONING_ON_NON_OPTIONAL") @Since("1") value) { field = value }
+
+    @set:Suppress("INVALID_VERSIONING_ON_NON_OPTIONAL")
+    @setparam:Since("1")
+    var targetedSetterScope = 0
+
+    @setparam:Suppress("INVALID_VERSIONING_ON_NON_OPTIONAL")
+    @setparam:Since("1")
+    var targetedParameterScope = 0
+}
+
+class ConstructorProperty(@setparam:Since("1") var value: Int)
+"#;
+    let result = common::compiler_diagnostics_with_shared_args(
+        &[("VersionedSetterParameters.kt", SOURCE)],
+        &[common::stdlib_jar()],
+        &["-Xrender-internal-diagnostic-names".to_string()],
+    );
+    let reference = common::compiler_errors(&result.reference_stderr);
+    let output = format!("{}{}", result.krusty_stderr, result.krusty_stdout);
+    assert_eq!(reference.len(), 4, "{}", result.reference_stderr);
+    assert_eq!(common::compiler_errors(&output), reference, "{output}");
+    assert_ne!(result.krusty_code, 0);
+}
