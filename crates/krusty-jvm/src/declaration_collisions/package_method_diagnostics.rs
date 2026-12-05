@@ -307,9 +307,8 @@ pub(super) fn facade_slots(
                     };
                     !visibility.is_private()
                 }
-                Declaration::PropertyAnnotationMarker { .. } | Declaration::InPlaceDelegate { .. } => {
-                    false
-                }
+                Declaration::PropertyAnnotationMarker { .. }
+                | Declaration::InPlaceDelegate { .. } => false,
             };
             if !forwarded {
                 continue;

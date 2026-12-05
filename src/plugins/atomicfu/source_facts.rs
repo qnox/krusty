@@ -619,9 +619,10 @@ impl Recorder<'_, '_> {
     /// checker examines the immediate owner. The 2.5 checker uses the effective visibility of
     /// that owner, including every classifier that contains it.
     fn class_exports_atomics(&self, mut class_id: ClassId) -> bool {
-        let effective = self.ir.reference.has(
-            crate::kotlin_version::Quirk::AtomicfuChecksEffectivePropertyVisibility,
-        );
+        let effective = self
+            .ir
+            .reference
+            .has(crate::kotlin_version::Quirk::AtomicfuChecksEffectivePropertyVisibility);
         loop {
             let class = &self.ir.classes[class_id as usize];
             let local = matches!(
@@ -668,7 +669,9 @@ impl Recorder<'_, '_> {
         if property.is_script_result()
             || !(property.visibility.is_public_api()
                 || property.annotations.contains(&wk::published_api()))
-            || property.class.is_some_and(|class| !self.class_exports_atomics(class))
+            || property
+                .class
+                .is_some_and(|class| !self.class_exports_atomics(class))
         {
             return false;
         }
