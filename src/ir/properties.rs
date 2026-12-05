@@ -339,6 +339,8 @@ pub enum IrPropertyOrigin {
 pub struct IrProperty {
     pub name: String,
     pub origin: IrPropertyOrigin,
+    /// Written declaration including annotations and modifiers. Generated properties have no span.
+    pub declaration_span: Option<crate::diag::Span>,
     /// Exact source property span for a representation-dependent declaration diagnostic. Generated
     /// properties have no source declaration and leave this absent.
     pub diagnostic_span: Option<crate::diag::Span>,
@@ -424,6 +426,7 @@ impl IrProperty {
         Self {
             name,
             origin: IrPropertyOrigin::Declaration,
+            declaration_span: None,
             diagnostic_span: None,
             getter_diagnostic_span: None,
             setter_diagnostic_span: None,
