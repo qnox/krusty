@@ -12,6 +12,7 @@ use super::Unsupported;
 pub(super) struct JsCodeFunction {
     pub(super) code: String,
     pub(super) crossings: Vec<Crossing>,
+    pub(super) dependency_initializer: Option<FunId>,
 }
 
 /// The JavaScript function `function` is, when its body is one `js(code)` call that it returns or
@@ -25,7 +26,8 @@ pub(super) fn js_code_function(
     let Some(root) = declaration.body else {
         return Ok(None);
     };
-    let Some((code, returns_the_call)) = body_code(ir, callables, root) else {
+    let Some((code, returns_the_call, dependency_initializer)) = body_code(ir, callables, root)
+    else {
         return Ok(None);
     };
     if declaration.dispatch_receiver.is_some() {
@@ -59,21 +61,41 @@ pub(super) fn js_code_function(
     Ok(Some(JsCodeFunction {
         code: arrow_function(&parameters, &code, returns_the_call),
         crossings,
+        dependency_initializer,
     }))
 }
 
 /// The constant `code` of a body that is exactly `return js(code)` or `js(code)`, and whether it
-/// returns the call.
+/// returns the call. A generated dependency file prologue travels separately to the wrapper.
 fn body_code(
     ir: &IrFile,
     callables: &CheckedBackendCallables,
     root: ExprId,
-) -> Option<(String, bool)> {
-    // Common lowering keeps the block of the body and the block it was written as.
+) -> Option<(String, bool, Option<FunId>)> {
+    // Common lowering keeps both the callable scope and the written block.
     let mut statement = root;
+    let mut dependency_initializer = None;
     while let IrExpr::Block { stmts, value } = ir.expr(statement) {
         statement = match (stmts.as_slice(), value) {
             ([statement], None) | ([], Some(statement)) => *statement,
+            ([first, statement], None) if dependency_initializer.is_none() => {
+                let IrExpr::Call {
+                    callee,
+                    dispatch_receiver: None,
+                    args,
+                } = ir.expr(*first)
+                else {
+                    return None;
+                };
+                let Callee::Local(initializer) = &**callee else {
+                    return None;
+                };
+                if !args.is_empty() || !ir.dependency_file_initializers.contains(initializer) {
+                    return None;
+                }
+                dependency_initializer = Some(*initializer);
+                *statement
+            }
             _ => return None,
         };
     }
@@ -112,6 +134,7 @@ fn body_code(
     Some((
         String::from_utf16_lossy(&code.units().collect::<Vec<_>>()),
         returns_the_call,
+        dependency_initializer,
     ))
 }
 
