@@ -231,6 +231,20 @@ pub(super) fn classifier_type_parameter_owner(
     classifier: TypeName,
     declaration: &LibraryType,
 ) -> String {
+    classifier_type_parameter_owner_with_bounds(
+        source,
+        classifier,
+        declaration,
+        declaration.type_param_bounds(),
+    )
+}
+
+pub(super) fn classifier_type_parameter_owner_with_bounds(
+    source: &dyn SymbolSource,
+    classifier: TypeName,
+    declaration: &LibraryType,
+    bounds: &[Vec<Ty>],
+) -> String {
     let keyword = if declaration.is_annotation() {
         "annotation class"
     } else if declaration.is_interface() {
@@ -240,13 +254,13 @@ pub(super) fn classifier_type_parameter_owner(
     };
     let own = declaration.own_type_parameter_count;
     assert!(
-        own <= declaration.type_params().len() && own <= declaration.type_param_bounds().len(),
+        own <= declaration.type_params().len() && own <= bounds.len(),
         "classifier-owned formals and bounds must contain the declared own prefix"
     );
     let formals = super::declaration_rendering::type_parameter_owner_formals(
         source,
         &declaration.type_params()[..own],
-        &declaration.type_param_bounds()[..own],
+        &bounds[..own],
         declaration.type_param_variances(),
     );
     format!("{keyword} {}<{formals}>", classifier.nested_segment_ref())

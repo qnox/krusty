@@ -304,27 +304,18 @@ impl ProductionSignatureSemantics<'_> {
                 Span::new(span.lo.saturating_sub(1), span.lo),
                 diagnostic_wording::unsafe_call(self.table.reference(), &receiver.source_name()),
             ),
-            _ => self.record_unresolved_member(scope, origin, receiver, spelling),
-        }
-    }
-
-    pub(super) fn record_unresolved_member(
-        &self,
-        scope: crate::fir::SignatureScope,
-        origin: crate::fir::OriginId,
-        receiver: Ty,
-        spelling: &str,
-    ) -> crate::fir::DiagnosticId {
-        let report = match self.with_resolver(scope, |resolver| {
-            Some(
-                crate::resolve::diagnostic_selection::missing_member_message(
-                    resolver, receiver, spelling,
+            _ => self
+                .with_resolver(scope, |resolver| {
+                    Some(
+                        crate::resolve::diagnostic_selection::missing_member_message(
+                            resolver, self, scope, receiver, spelling,
+                        ),
+                    )
+                })
+                .map_or_else(
+                    |diagnostic| diagnostic,
+                    |report| self.record_source_diagnostic(scope.owner, origin, report),
                 ),
-            )
-        }) {
-            Ok(report) => report,
-            Err(diagnostic) => return diagnostic,
-        };
-        self.record_source_diagnostic(scope.owner, origin, report)
+        }
     }
 }
