@@ -210,8 +210,11 @@ impl Checker<'_> {
         owner: Option<TypeName>,
     ) {
         for (method_index, function) in class.methods.iter().enumerate() {
+            let strict_equals = self.file.language.strict_equality && function.name == "equals";
             if !matches!(function.body, FunBody::None)
-                || !(function.is_operator() || function.name == ASSIGNMENT_CONVENTION)
+                || !(function.is_operator()
+                    || function.name == ASSIGNMENT_CONVENTION
+                    || strict_equals)
             {
                 continue;
             }
@@ -236,6 +239,16 @@ impl Checker<'_> {
                 Some(receiver) => Some(self.type_ref_ty_silent(scope, receiver)),
                 None => owner.map(Ty::obj_name),
             };
+            if strict_equals {
+                let bound_owner = declaration
+                    .and_then(|declaration| self.selected_any_equals_override(declaration))
+                    .and(owner.map(Ty::obj_name));
+                for parameter in &function.params {
+                    self.with_parameter_policies(scope, parameter.into(), |checker| {
+                        checker.check_explicit_equality_bound(scope, parameter, bound_owner);
+                    });
+                }
+            }
             self.check_operator_declaration(
                 function,
                 ret,
@@ -272,6 +285,11 @@ impl Checker<'_> {
         }
         self.check_assignment_declaration(function, ret, site.call_receiver());
         if let OperatorDeclarationSite::Member(declaration, _) = site {
+            if let Some(declaration) =
+                declaration.filter(|&id| self.selected_any_equals_override(id).is_some())
+            {
+                self.check_equality_bound_override(declaration, function);
+            }
             self.record_operator_of_overload(function, ret, declaration);
         }
         if !function.is_operator() {
