@@ -667,6 +667,7 @@ fn remap_expression(expression: &mut IrExpr, names: &IdentityRemap<'_>) {
             }
             reference.function_type = ty(reference.function_type, names);
             tys(&mut reference.declaration_parameters, names);
+            tys(&mut reference.adapter_input_types, names);
             reference.declaration_result = ty(reference.declaration_result, names);
             if let Some(adaptation) = &mut reference.adaptation {
                 reference_adaptation(adaptation, names);
@@ -2090,6 +2091,7 @@ mod tests {
                 result_type: resolved(source_ty),
                 suspend_conversion: false,
             })),
+            adapter_input_types: Box::default(),
             reflection_owner: Some(source),
         }));
         remap_expression(&mut callable, &IdentityRemap::classifiers(&names));

@@ -10,6 +10,8 @@ use krusty::ir::{ExprId, FrDispatch, FuncRef, IrClass, IrExpr, IrFile};
 use krusty::jvm::classpath::ExternalCallableKind;
 use krusty::types::{type_name, Ty, TyKind};
 
+mod projected_sam;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum FunctionReferenceRealizationTarget {
     External(ExternalCallableId),
@@ -279,6 +281,7 @@ impl OwnInvokeParameters {
                         matches!(declared.kind(), TyKind::PlatformNullable(_))
                     })
                 });
+                let ty = reference.adapter_input_types.get(index).unwrap_or(ty);
                 (!signature.suspend
                     && !platform_parameter
                     && ty.is_reference()
@@ -1321,6 +1324,7 @@ pub(super) fn realize(
     }
     let mut spliced_getters = super::property_references::SplicedGetters::default();
     let fused = fusable_conversions(ir);
+    let projected = projected_sam::conversions(ir);
     let mut fused_delegates = FunInterfaceDelegates::default();
     let mut carriers = krusty::fx_hash::HashMap::default();
     for raw in 0..expression_count {
@@ -1373,6 +1377,11 @@ pub(super) fn realize(
             continue;
         }
         let adapter_owner = adapter_owners.get(&reference.adapter).copied();
+        if let Some(&conversion) = projected.get(&(raw as ExprId)).filter(|_| sole) {
+            if projected_sam::realize(ir, callables, raw as ExprId, conversion, &reference) {
+                continue;
+            }
+        }
         if let Some(&conversion) = fused.get(&raw).filter(|_| sole) {
             let template = ir.reference_as_lambda_implementation(raw as ExprId);
             let (internal, func_ref) = realize_adapter_reference(
@@ -1583,6 +1592,7 @@ mod tests {
             declaration_result: signature.ret,
             declaration_suspend,
             adaptation: None,
+            adapter_input_types: Box::default(),
             reflection_owner: None,
         };
         own_invoke_realizable(&ir, &reference)
