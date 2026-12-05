@@ -102,8 +102,12 @@ impl Checker<'_> {
             self.set(*argument, expected_callable)
         } else {
             let checked = self.expr_types[argument.0 as usize];
+            let recheck_result = contextual_java_result
+                || (explicit_target.is_some()
+                    && signature.java_result_variable_enhanced
+                    && self.postponed_diagnostics.was_captured(*argument));
             self.expression_function_type(scope, *argument, checked)
-                .filter(|function| *function == expected_callable)
+                .filter(|function| !recheck_result && *function == expected_callable)
                 .unwrap_or_else(|| {
                     self.check_sam_constructor_operand(
                         scope,

@@ -681,6 +681,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         Quirk::ParcelizeCreatorIsLastDeclaration
         | Quirk::ScriptUsesExperimentalTemplate
         | Quirk::JvmMandatoryOptimizationUsesInlineCopyName
+        | Quirk::JvmCallableReferenceAdapterReturnHasSourceLine
         | Quirk::JvmPrivateInlineScopePublishesGeneratedClass
         | Quirk::JvmAnonymousIndyFunctionSkipsParameterChecks
         | Quirk::ScriptPropertyReferenceUsesTypedReceiver
@@ -694,7 +695,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         | Quirk::JvmTargetsEndAt26
         | Quirk::MissingIntersectionMemberOmitsReceiver
         | Quirk::JvmClashPointsToClassName
-        | Quirk::JvmFieldClashPointsToDeclarationStart
+        | Quirk::JvmSourceClashPointsToDeclarationStart
         | Quirk::CompanionExtensionMetadataUsesStaticFlag
         | Quirk::TailrecDotlessCallReportedAtOperator
         | Quirk::BoundFunctionReferenceNumbersReceiver
@@ -711,6 +712,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         | Quirk::SerializationMetadataIncludesSealedPropertyOrder
         | Quirk::FragmentSessionLacksJvmStandardLibrary
         | Quirk::DefinitelyNonNullTypeHasVersionRequirement
+        | Quirk::NumberedInlineRootFollowsBytecodeOrder
         | Quirk::InlineCallableReferenceReceiverHasDollarPrefix
         | Quirk::UnresolvedClassLiteralArgumentMustBeConst
         | Quirk::AnnotationArgumentDiagnosedOnWholeExpression

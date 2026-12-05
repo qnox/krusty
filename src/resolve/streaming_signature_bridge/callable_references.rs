@@ -630,7 +630,7 @@ impl super::super::access_control::SourceMemberSite for SignatureMemberSite<'_, 
             .table
             .libraries
             .dependency_access_policy()
-            .internal_callable_accessible(callable, owner)
+            .internal_callable_accessible_in(Some(self.scope.source.raw()), callable, owner)
     }
 
     fn access_classes(&self) -> Vec<crate::types::TypeName> {

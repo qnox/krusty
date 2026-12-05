@@ -6,6 +6,7 @@
 //! is the standard library's own common one; any other KLIB would need its declarations read, which
 //! krusty does not do for a JVM compilation, so it is refused rather than left to resolve nothing.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use krusty::jvm::fragment_library::{classify_fragment_library, FragmentLibraryKind};
@@ -24,8 +25,8 @@ pub(super) struct FragmentLibraries {
     pub(super) notes: Vec<String>,
     /// Libraries that are the JVM classpath of a common fragment.
     pub(super) classpath: Vec<PathBuf>,
-    /// The entries of `classpath` named as friends, whose `internal` declarations are visible.
-    pub(super) friends: Vec<PathBuf>,
+    /// Friend roots visible only to the common fragment that named them.
+    pub(super) friends: BTreeMap<String, Vec<PathBuf>>,
     /// KLIBs krusty cannot read declarations from.
     pub(super) refusals: Vec<String>,
 }
@@ -74,8 +75,11 @@ pub(super) fn load(
                     if !loaded.classpath.iter().any(|seen| seen == path) {
                         loaded.classpath.push(path.to_path_buf());
                     }
-                    if library.friend && !loaded.friends.iter().any(|seen| seen == path) {
-                        loaded.friends.push(path.to_path_buf());
+                    if library.friend {
+                        let friends = loaded.friends.entry(library.fragment.clone()).or_default();
+                        if !friends.iter().any(|seen| seen == path) {
+                            friends.push(path.to_path_buf());
+                        }
                     }
                 }
             }
@@ -194,7 +198,7 @@ mod tests {
             FragmentLibraries {
                 notes: notes.clone(),
                 classpath: vec![directory, jar, friend.clone()],
-                friends: vec![friend],
+                friends: BTreeMap::from([("common".to_string(), vec![friend])]),
                 refusals: Vec::new(),
             }
         );

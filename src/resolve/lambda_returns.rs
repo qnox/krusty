@@ -541,24 +541,8 @@ impl Checker<'_> {
                 } else {
                     inferred
                 };
-                let produced_value = if produced == Ty::Null {
-                    Ty::nullable(Ty::Nothing)
-                } else {
-                    produced
-                };
-                if self.lambda_returns.contextual_java_sam_constructor == Some(lambda)
-                    && produced_value.is_nullable()
-                    && !expected.admits_null()
-                    && self.receiver_is_assignable(produced_value.non_null(), expected)
-                {
-                    if let Some(report) = self.argument_mismatch_message(expected, produced_value) {
-                        let result =
-                            super::conditional_branch::branch_value_expression(self.file, body);
-                        self.diags.report_error(self.span(result), report);
-                    }
-                } else {
-                    self.expect_lambda_result(body, expected, produced);
-                }
+                let result = super::conditional_branch::branch_value_expression(self.file, body);
+                self.expect_lambda_value(lambda, result, expected, produced);
                 // A lambda whose every result is `Unit` (a statement tail such as an assignment or
                 // a declaration, an `else`-less `if`, a `Unit` call) returns `Unit` itself, a
                 // subtype of the expected function type, as kotlinc infers it.
@@ -589,6 +573,32 @@ impl Checker<'_> {
                 Ty::intersection(&fact.parts)
             }
             _ => inferred,
+        }
+    }
+
+    /// Apply a selected lambda's result constraint to a tail expression or labelled exit.
+    pub(super) fn expect_lambda_value(
+        &mut self,
+        lambda: ExprId,
+        value: ExprId,
+        expected: Ty,
+        actual: Ty,
+    ) {
+        let produced = if actual == Ty::Null {
+            Ty::nullable(Ty::Nothing)
+        } else {
+            actual
+        };
+        if self.lambda_returns.contextual_java_sam_constructor == Some(lambda)
+            && produced.is_nullable()
+            && !expected.admits_null()
+            && self.receiver_is_assignable(produced.non_null(), expected)
+        {
+            if let Some(report) = self.argument_mismatch_message(expected, produced) {
+                self.diags.report_error(self.span(value), report);
+            }
+        } else {
+            self.expect_assignable(expected, actual, self.span(value), "return");
         }
     }
 

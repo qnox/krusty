@@ -350,6 +350,14 @@ quirks! {
         kind: Output,
         platforms: [],
     }
+    /// The first marker in bytecode order gets scope one when inlining a numbered method.
+    /// From 2.5 it is the method's unnumbered marker (KT-88995).
+    NumberedInlineRootFollowsBytecodeOrder {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [Jvm],
+    }
     /// `-Xreturn-value-checker` takes only `disable`, `check` and `full`; from 2.5 it also takes
     /// `default`, which leaves the mode to the language version.
     ReturnValueCheckerHasNoDefaultMode {
@@ -423,9 +431,9 @@ quirks! {
         kind: Output,
         platforms: [Jvm],
     }
-    /// A JVM signature clash on a source field points to the start of its property declaration,
+    /// A JVM signature clash on a written declaration points to its start,
     /// including annotations and modifiers.
-    JvmFieldClashPointsToDeclarationStart {
+    JvmSourceClashPointsToDeclarationStart {
         since: Some(KotlinVersion::V2_5_0),
         fixed_in: None,
         kind: Output,
@@ -522,6 +530,14 @@ quirks! {
         fixed_in: Some(KotlinVersion::V2_5_0),
         kind: Output,
         platforms: [],
+    }
+    /// Through 2.4 a JVM callable reference's adapter can restore its reference line at its
+    /// return. Kotlin 2.5 gives the rich adapter's synthetic return undefined source offsets.
+    JvmCallableReferenceAdapterReturnHasSourceLine {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [Jvm],
     }
     /// Kotlin/JVM runs only mandatory optimizer passes on methods named `…$$forInline`.
     /// Through 2.4 the exemption follows the inline suspend body origin instead.

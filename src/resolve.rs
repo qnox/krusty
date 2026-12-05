@@ -10778,13 +10778,23 @@ impl<'a> Checker<'a> {
                         .and_then(|internal| self.resolved_type_name(internal))
                         .is_some_and(|classifier| !classifier.constructors.is_empty());
                 let known_sam_signatures = std::cell::RefCell::new(vec![None; args.len()]);
-                let postpone_raw_sam_lambda = expected.is_none()
-                    && self.postponed_argument_depth != 0
-                    && matches!(args, [argument] if matches!(self.file.expr(*argument), Expr::Lambda { .. }))
-                    && bare_constructor_classifier.is_some_and(|internal| {
-                        self.semantic_sam_signature(Ty::obj_name(internal))
-                            .is_some()
-                    });
+                let sam_lambda = matches!(args, [argument] if matches!(self.file.expr(*argument), Expr::Lambda { .. }));
+                let fixed_sam_result = expected
+                    .and_then(|ty| ty.non_null().obj_internal())
+                    .is_some_and(|internal| Some(internal) == bare_constructor_classifier)
+                    || self.file.call_type_args.contains_key(&call.0);
+                let postpone_unbound_input =
+                    expected.is_none() && self.postponed_argument_depth != 0;
+                let sam_probe = (sam_lambda && (fixed_sam_result || postpone_unbound_input))
+                    .then(|| {
+                        self.semantic_sam_signature(Ty::obj_name(bare_constructor_classifier?))
+                    })
+                    .flatten();
+                let postpone_raw_sam_lambda = postpone_unbound_input && sam_probe.is_some();
+                // The synthetic candidate probes the operand over the classifier's formal type.
+                // A selected Java SAM application can give that result a different constraint.
+                let capture_sam_probe = fixed_sam_result
+                    && sam_probe.is_some_and(|sam| sam.java_result_variable_enhanced);
                 // A lambda argument is CONTEXTUAL: a constructor parameter's expectation may mention
                 // the constructed class's type parameters, and the concrete arguments are what bind
                 // them. Where that is the case, type the non-lambda arguments first so those
@@ -10809,6 +10819,7 @@ impl<'a> Checker<'a> {
                     };
                 let typed_args = std::cell::RefCell::new(vec![Ty::Error; args.len()]);
                 let mut callable_reference_constraints = invariant_expected_result_constraints;
+                let sam_probe_mark = capture_sam_probe.then_some(self.diags.diags.len());
                 let type_argument = |i: usize, a: ExprId| -> Ty {
                     if let Some(declared) = constructor_expectations.as_ref().and_then(|plan| {
                         plan.symbolic[i].or_else(|| plan.params[i].map(|(ty, _)| ty))
@@ -11821,6 +11832,10 @@ impl<'a> Checker<'a> {
                         let ty = type_argument(index, args[index]);
                         typed_args.borrow_mut()[index] = ty;
                     }
+                }
+                if let Some(mark) = sam_probe_mark {
+                    self.postponed_diagnostics
+                        .capture_since(args[0], self.diags, mark);
                 }
                 let mut arg_tys: Vec<Ty> = typed_args.into_inner();
                 // Callable references are typed after the ordinary arguments because they need the

@@ -2,6 +2,7 @@
 //! top-level functions. Schema/field numbers per `core/metadata/src/metadata.proto`; builtin type
 //! names use `predefinedIndex` into `JvmNameResolverBase.PREDEFINED_STRINGS` (see METADATA_NOTES.md).
 
+use super::class_builder::AnnotationSite;
 use super::version_requirements::{
     needs_definitely_non_null_type, needs_inline_parameter_null_check,
     spelling_contains_definitely_non_null_type, VersionRequirementTable,
@@ -710,7 +711,8 @@ fn function_pb(
             }
         }
         // ValueParameter.annotation = 7, or `KlibMetadataProtoBuf.parameterAnnotation` = 170.
-        let annotation_field = if st.is_klib() { 170 } else { 7 };
+        let annotation_field =
+            AnnotationSite::ValueParameter.field(st.uses_legacy_klib_annotation_fields());
         crate::metadata::class_builder::append_param_annotations(
             st,
             &mut vp,
@@ -755,7 +757,7 @@ fn function_pb(
     // keeps the `HAS_ANNOTATIONS` bit above and writes nothing here.
     if annotations_in_metadata {
         // Function.annotation = 12, or `KlibMetadataProtoBuf.functionAnnotation` = 170.
-        let field = if st.is_klib() { 170 } else { 12 };
+        let field = AnnotationSite::Function.field(st.uses_legacy_klib_annotation_fields());
         for annotation in f.annotations.records() {
             p.repeated_message(field, &annotation_pb(st, annotation));
         }
@@ -1086,7 +1088,8 @@ fn property_pb(
         let ty = type_pb_declared(st, m.ty, &m.spellings.ret, &setter_tps);
         st.put_type(&mut parameter, 3, 5, &ty); // ValueParameter.type(_id) = 3 / 5
                                                 // ValueParameter.annotation = 7, or `KlibMetadataProtoBuf.parameterAnnotation` = 170.
-        let annotation_field = if st.is_klib() { 170 } else { 7 };
+        let annotation_field =
+            AnnotationSite::ValueParameter.field(st.uses_legacy_klib_annotation_fields());
         crate::metadata::class_builder::append_param_annotations(
             st,
             &mut parameter,
@@ -1219,19 +1222,22 @@ fn property_pb(
                 .collect::<Vec<_>>()
         });
         // Accessor strings intern first, but the property's own records serialize first.
-        let property_field = if st.is_klib() { 170 } else { 14 };
+        let property_field =
+            AnnotationSite::Property.field(st.uses_legacy_klib_annotation_fields());
         for annotation in m.annotations.records() {
             p.repeated_message(property_field, &annotation_pb(st, annotation));
         }
         // Property.getter_annotation / setter_annotation = 15 / 16, or the KLIB extensions
         // `propertyGetterAnnotation` / `propertySetterAnnotation` = 177 / 178.
-        let fields = if st.is_klib() { [177, 178] } else { [15, 16] };
+        let fields = [AnnotationSite::Getter, AnnotationSite::Setter]
+            .map(|site| site.field(st.uses_legacy_klib_annotation_fields()));
         for (field, records) in fields.into_iter().zip(records) {
             for annotation in records {
                 p.repeated_message(field, &annotation);
             }
         }
-        let backing_field = if st.is_klib() { 181 } else { 34 };
+        let backing_field =
+            AnnotationSite::BackingField.field(st.uses_legacy_klib_annotation_fields());
         for annotation in m.field_annotations.records() {
             p.repeated_message(backing_field, &annotation_pb(st, annotation));
         }

@@ -4543,7 +4543,10 @@ impl<'a> Emitter<'a> {
             string_concat: env.string_concat,
             inline_scopes: env
                 .inline_scopes_numbers
-                .then(krusty::jvm::inliner::InlineScopes::default),
+                .then(|| krusty::jvm::inliner::InlineScopes {
+                    reference: ir.reference,
+                    ..Default::default()
+                }),
             inline_scope_units: Vec::new(),
             return_finalizers: Vec::new(),
             protected_regions: Vec::new(),

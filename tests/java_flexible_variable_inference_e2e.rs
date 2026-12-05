@@ -307,6 +307,28 @@ fn the_precise_simplification_switch_follows_the_reference_feature_catalog() {
 }
 
 #[test]
+fn a_java_sam_constructor_checks_explicit_and_contextual_results_at_the_value() {
+    let source = r#"import java.util.function.Supplier
+fun check(maybe: String?, unknown: Int?) {
+    Supplier<String> { null }
+    Supplier<String> { maybe }
+    Supplier<String> { unknown }
+    val a: Supplier<String> = Supplier { null }
+    val b: Supplier<String> = Supplier { maybe }
+    val c: Supplier<String> = Supplier { unknown }
+    Supplier<String> { return@Supplier null }
+    val d: Supplier<String> = Supplier { return@Supplier maybe }
+}
+"#;
+    let result = common::compiler_diagnostics(&[("Tails.kt", source)], &[common::stdlib_jar()]);
+    common::expect_identical_rejection(&result, "explicit and contextual Java SAM results");
+    assert_eq!(
+        common::rendered_error_blocks(&result.krusty_stderr, true),
+        common::rendered_error_blocks(&result.reference_stderr, true)
+    );
+}
+
+#[test]
 fn nullable_argument_result_publishes_a_rigid_nullable_element_like_kotlinc() {
     common::assert_classes_identical_to_kotlinc_jdk(
         "NullableElement",
