@@ -228,9 +228,15 @@ pub fn inline_only_body_moves_with_its_arguments(callee: &MethodNode) -> bool {
     let mut body = callee.clone();
     body.local_variables.clear();
     remove_fake_variable_initializations(&mut body);
-    let writes_local = body
-        .instructions()
-        .any(|insn| matches!(insn, Insn::Var { op: 0x36..=0x3a, .. } | Insn::Iinc { .. }));
+    let writes_local = body.instructions().any(|insn| {
+        matches!(
+            insn,
+            Insn::Var {
+                op: 0x36..=0x3a,
+                ..
+            } | Insn::Iinc { .. }
+        )
+    });
     !writes_local
 }
 

@@ -199,9 +199,9 @@ fn friend_classpath_grants_internal_top_level_property_visibility() {
 fn separate_source_scopes_do_not_inherit_the_platforms_friend_paths() {
     use krusty::compiler::check_frontend_only;
     use krusty::diag::{DiagSink, DiagnosticNames, Severity, line_col};
-    use krusty::kotlin_version::{KotlinVersion, environment_release};
-    use krusty::frontend::{analyze_source_set_streaming, PlatformProvider, SourceInput};
+    use krusty::frontend::{PlatformProvider, SourceInput, analyze_source_set_streaming};
     use krusty::jvm::{classpath::Classpath, jvm_libraries::JvmLibraries};
+    use krusty::kotlin_version::{KotlinVersion, environment_release};
 
     let fixture = Fixture::new();
     let mut paths = fixture.classpath.clone();
@@ -249,7 +249,11 @@ fn separate_source_scopes_do_not_inherit_the_platforms_friend_paths() {
         observed,
         [
             (0, (1, 27), "cannot access 'lib.Hidden': it is internal"),
-            (0, (2, 30), "cannot access 'hiddenFun': it is private in its file"),
+            (
+                0,
+                (2, 30),
+                "cannot access 'hiddenFun': it is private in its file"
+            ),
             (0, (3, 34), "unresolved reference 'hiddenProperty'."),
             (0, (5, 43), unsafe_call),
         ]
@@ -280,9 +284,8 @@ fn separate_source_scopes_do_not_inherit_the_platforms_friend_paths() {
         format!("-Xfragment-dependency=common:{dependency}"),
     ];
     let release = KotlinVersion::V2_5_0.to_string();
-    let (status, stderr) =
-        common::kotlinc_server::kotlinc_compile_for_release(&release, &args)
-            .expect("run the separate compilation reference");
+    let (status, stderr) = common::kotlinc_server::kotlinc_compile_for_release(&release, &args)
+        .expect("run the separate compilation reference");
     assert_eq!(status, 1, "{stderr}");
     let observed = reference_diagnostics(&stderr, "error");
     let expected = [
@@ -301,13 +304,14 @@ fn separate_source_scopes_do_not_inherit_the_platforms_friend_paths() {
     assert_eq!(observed, expected);
     *args.last_mut().expect("the common dependency argument") =
         format!("-Xfragment-friend-dependency=common:{dependency}");
-    let (status, stderr) =
-        common::kotlinc_server::kotlinc_compile_for_release(&release, &args)
-            .expect("run the separate friend compilation reference");
+    let (status, stderr) = common::kotlinc_server::kotlinc_compile_for_release(&release, &args)
+        .expect("run the separate friend compilation reference");
     assert_eq!(status, 0, "{stderr}");
     assert_eq!(
         stderr.trim(),
-        format!("info: KLIB loader: Not a Kotlin library, or a library with invalid format: {dependency}"),
+        format!(
+            "info: KLIB loader: Not a Kotlin library, or a library with invalid format: {dependency}"
+        ),
     );
     let _ = std::fs::remove_dir_all(work);
 }

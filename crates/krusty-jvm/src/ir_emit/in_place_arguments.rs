@@ -71,7 +71,10 @@ impl EmittedShape for Emitter<'_> {
                 Callee::Local(function) | Callee::ClassStatic { function, .. } => {
                     !self.ir.suspend_funs.contains(function)
                 }
-                Callee::Static { inline: InlineKind::None, .. } => true,
+                Callee::Static {
+                    inline: InlineKind::None,
+                    ..
+                } => true,
                 Callee::Static {
                     owner,
                     name,
@@ -115,7 +118,7 @@ impl EmittedShape for Emitter<'_> {
                         .is_some_and(|body| {
                             krusty::jvm::inliner::inline_only_body_moves_with_its_arguments(&body)
                         })
-                },
+                }
                 // A sibling file's function is one `invokestatic`, and a member of a sibling-file
                 // or classpath class one `invokevirtual`/`invokeinterface` (or the `invokestatic`
                 // of a `@JvmStatic` or access bridge) over its sequenced operands.
@@ -258,7 +261,7 @@ fn evaluates_without_local_writes(ir: &IrFile, expression: u32, shape: &dyn Emit
 
 #[cfg(test)]
 mod tests {
-    use super::{arguments_movable, EmittedShape};
+    use super::{EmittedShape, arguments_movable};
     use krusty::ir::{IrBinOp, IrExpr, IrFile};
 
     /// Every construction, invoke and equality is plain: only the operator's own emission is in

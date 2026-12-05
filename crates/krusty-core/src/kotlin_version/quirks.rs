@@ -400,6 +400,14 @@ quirks! {
         kind: Output,
         platforms: [Jvm],
     }
+    /// When a Java dependency is missing from an intersection type, a subsequent unresolved
+    /// member omits that receiver from the message. Kotlin 2.5 retains the intersection.
+    MissingIntersectionMemberOmitsReceiver {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [Jvm],
+    }
     /// Generated and inherited JVM signature clashes point to the owning classifier's name.
     JvmClashPointsToClassName {
         since: Some(KotlinVersion::V2_5_0),

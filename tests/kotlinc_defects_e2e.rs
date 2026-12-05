@@ -690,6 +690,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         | Quirk::OpenValueClassMetadataOmitsImplicitAnyMembers
         | Quirk::JvmTargetsEndAt26
         | Quirk::JvmFacadeClashPointsToPackageDirective
+        | Quirk::MissingIntersectionMemberOmitsReceiver
         | Quirk::JvmClashPointsToClassName
         | Quirk::JvmSourceClashPointsToDeclarationStart
         | Quirk::CompanionExtensionMetadataUsesStaticFlag
