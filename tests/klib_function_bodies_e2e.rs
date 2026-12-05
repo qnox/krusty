@@ -422,27 +422,71 @@ fun extension(a: String, b: String, c: String): String = a.extend(b, c)
     let files = [("InlineOperands".to_owned(), source.to_owned())];
     let product = write_library(&work, &files);
     let reference = kotlinc_library(&work, &files);
-    let caller_bodies = |library| {
-        functions(&dump_ir(library), &["direct", "extension"])
-            .lines()
-            .map(
-                |line| match line.split_once("inlinedFunctionFileEntry: FILE_ENTRY path:") {
-                    Some((indent, source)) => {
-                        let file = std::path::Path::new(source).file_name().unwrap();
-                        format!(
-                            "{indent}inlinedFunctionFileEntry: FILE_ENTRY path:{}",
-                            file.to_string_lossy()
-                        )
-                    }
-                    None => line.to_owned(),
-                },
-            )
-            .collect::<Vec<_>>()
-            .join("\n")
-    };
-    let expected = caller_bodies(&reference);
+    let names = ["direct", "extension"];
+    let expected = inlined_caller_bodies(&reference, &names);
     assert_eq!(expected.matches("origin=INLINE_ARGS_CONTAINER").count(), 2);
-    assert_eq!(caller_bodies(&product), expected);
+    assert_eq!(inlined_caller_bodies(&product, &names), expected);
+    std::fs::remove_dir_all(work).expect("remove the dump directory");
+}
+
+fn inlined_caller_bodies(library: &Path, names: &[&str]) -> String {
+    functions(&dump_ir(library), names)
+        .lines()
+        .map(
+            |line| match line.split_once("inlinedFunctionFileEntry: FILE_ENTRY path:") {
+                Some((indent, source)) => {
+                    let file = std::path::Path::new(source).file_name().unwrap();
+                    format!(
+                        "{indent}inlinedFunctionFileEntry: FILE_ENTRY path:{}",
+                        file.to_string_lossy()
+                    )
+                }
+                None => line.to_owned(),
+            },
+        )
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[test]
+fn first_stage_inlining_copies_the_checked_extension_receiver_from_a_dependency() {
+    let work = scratch("first-stage-dependency-extension");
+    let source = work.join("InlineDependency.kt");
+    std::fs::write(
+        &source,
+        r#"package probes
+inline fun String.extend(first: String, second: String): String = "$this:$first:$second"
+"#,
+    )
+    .expect("write the dependency source");
+    let dependency = common::kotlinc_native_library(&[&source], &[], &work.join("dependency"));
+
+    let caller = "package caller
+import probes.extend
+        fun extension(a: String, b: String, c: String): String = a.extend(b, c)
+";
+    let files = [("InlineCaller".to_owned(), caller.to_owned())];
+    let product = write_library_with_dependencies(&work, &files, &[&dependency]);
+    let source = work.join("InlineCaller.kt");
+    std::fs::write(&source, caller).expect("write the caller source");
+    let reference = common::kotlinc_native_library(
+        &[&source],
+        &[
+            "-library",
+            dependency.to_str().expect("UTF-8 dependency path"),
+        ],
+        &work.join("oracle"),
+    );
+    let names = ["extension"];
+    let expected = inlined_caller_bodies(&reference, &names);
+    let release = krusty::kotlin_version::environment_release();
+    let cross_module_inlining = krusty::features::LangFeatures::for_release_default(release)
+        .has("IrCrossModuleInlinerBeforeKlibSerialization");
+    assert_eq!(
+        expected.matches("origin=INLINE_ARGS_CONTAINER").count(),
+        usize::from(cross_module_inlining),
+    );
+    assert_eq!(inlined_caller_bodies(&product, &names), expected);
     std::fs::remove_dir_all(work).expect("remove the dump directory");
 }
 

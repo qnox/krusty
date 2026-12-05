@@ -109,7 +109,6 @@ fn queue_dependencies(
                 if let Callee::External {
                     target,
                     default_provider: None,
-                    extension_receiver_parameter: None,
                     substitutions,
                     defaults,
                     ..
