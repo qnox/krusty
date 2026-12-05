@@ -693,6 +693,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         | Quirk::OpenValueClassMetadataOmitsImplicitAnyMembers
         | Quirk::JvmTargetsEndAt26
         | Quirk::JvmClashPointsToClassName
+        | Quirk::JvmFieldClashPointsToDeclarationStart
         | Quirk::CompanionExtensionMetadataUsesStaticFlag
         | Quirk::TailrecDotlessCallReportedAtOperator
         | Quirk::BoundFunctionReferenceNumbersReceiver
