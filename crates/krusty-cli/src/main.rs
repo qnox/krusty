@@ -721,8 +721,13 @@ fn configuration_report(opts: &cli::Options) -> Result<String, String> {
 pub fn compile(opts: &cli::Options) -> Result<usize, CompileError> {
     let report = configuration_report(opts)?;
     eprint!("{report}");
-    for note in &opts.fragment_library_notes {
-        eprintln!("info: {note}");
+    let report_fragment_notes = || {
+        for note in &opts.fragment_library_notes {
+            eprintln!("info: {note}");
+        }
+    };
+    if opts.report_all_warnings {
+        report_fragment_notes();
     }
 
     let version = match opts.kotlin_reference_version {
@@ -773,11 +778,23 @@ pub fn compile(opts: &cli::Options) -> Result<usize, CompileError> {
             .collect::<String>()
             .into());
     }
-    let cp = std::rc::Rc::new(Classpath::new_with_friend_paths_and_jdk_release(
-        effective_classpath,
-        opts.friend_paths.clone(),
-        inputs.ct_sym_release(),
-    ));
+    let source_friend_paths = opts
+        .sources
+        .iter()
+        .enumerate()
+        .filter_map(|(index, source)| {
+            opts.source_friend_paths
+                .get(source)
+                .map(|paths| (index as u32, paths.clone()))
+        });
+    let cp = std::rc::Rc::new(
+        Classpath::new_with_friend_paths_and_jdk_release(
+            effective_classpath,
+            opts.friend_paths.clone(),
+            inputs.ct_sym_release(),
+        )
+        .with_source_friend_paths(source_friend_paths),
+    );
     // Construction is fallible: a corrupt selected dependency remains a terminal frontend
     // diagnostic and never becomes a queryable provider with an empty symbol index.
     let libraries = JvmLibraries::new(cp.clone()).map(|libraries| {
@@ -918,6 +935,9 @@ pub fn compile(opts: &cli::Options) -> Result<usize, CompileError> {
         report.push_str("error: warnings found and -Werror specified\n");
         report.push_str(&diags.render_all(&rendered, opts.diagnostic_names));
         return Err(report.into());
+    }
+    if !opts.report_all_warnings {
+        report_fragment_notes();
     }
     eprint!("{}", diags.render_all(&rendered, opts.diagnostic_names));
 

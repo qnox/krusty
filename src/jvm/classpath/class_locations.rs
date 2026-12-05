@@ -3,11 +3,25 @@
 //! These operations bridge resolved classifier identities to classpath storage locations. Complete
 //! catalogs answer without reading class bytes; incomplete entries retain the byte-verified path.
 
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 
 use super::{Classpath, Entry, JarId, PackageNode, PackageTree};
 use crate::name_tree::{NameId, NameTree};
 use crate::types::{existing_type_name_in, type_name, TypeName};
+
+fn absolute_classpath_root(path: &Path) -> Option<PathBuf> {
+    let mut root = PathBuf::new();
+    for segment in std::path::absolute(path).ok()?.components() {
+        match segment {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                root.pop();
+            }
+            _ => root.push(segment.as_os_str()),
+        }
+    }
+    Some(root)
+}
 
 impl Classpath {
     /// The named JDK module declaring `internal` when that module does not export the classifier's
@@ -33,21 +47,70 @@ impl Classpath {
     /// A complete catalog already records that entry, so the check does not render the classifier
     /// or open its class bytes. An incomplete catalog still reads the entry to confirm ownership.
     pub fn grants_internal_access(&self, internal: TypeName) -> bool {
+        self.grants_internal_access_in(None, internal)
+    }
+
+    pub(crate) fn grants_internal_access_in(&self, file: Option<u32>, internal: TypeName) -> bool {
+        let friend_entries = file
+            .and_then(|file| {
+                self.source_friend_entries
+                    .get(&file)
+                    .map(std::rc::Rc::as_ref)
+            })
+            .unwrap_or(&self.friend_entries);
         let spelling = crate::jvm::names::classfile_internal_name_of(internal);
         if self.stub_overlay_contains_classifier(internal) {
             return false;
         }
         let tree = self.package_tree();
         if let Some(index) = tree.first_jar_for_spelling(spelling) {
-            return self.friend_entries.get(index).copied().unwrap_or(false);
+            return friend_entries.get(index).copied().unwrap_or(false);
         }
         if tree.catalog_complete() {
             return false;
         }
         self.physical_class_entry(spelling)
-            .and_then(|(index, _)| self.friend_entries.get(index))
+            .and_then(|(index, _)| friend_entries.get(index))
             .copied()
             .unwrap_or(false)
+    }
+
+    pub(crate) fn has_source_friend_scopes(&self) -> bool {
+        !self.source_friend_entries.is_empty()
+    }
+
+    /// Give each separately analyzed source its own friend roots. An empty list is a separate
+    /// scope with no friends, and repeated paths refer to the same indexed classpath entry.
+    pub fn with_source_friend_paths(
+        mut self,
+        paths: impl IntoIterator<Item = (u32, Vec<PathBuf>)>,
+    ) -> Self {
+        let mut scopes = std::collections::HashMap::<_, std::rc::Rc<[bool]>>::new();
+        let indexed = std::cell::OnceCell::new();
+        self.source_friend_entries = paths
+            .into_iter()
+            .map(|(source, paths)| {
+                let entries = scopes.entry(paths).or_insert_with_key(|paths| {
+                    let roots = paths
+                        .iter()
+                        .filter_map(|path| absolute_classpath_root(path))
+                        .collect::<std::collections::HashSet<_>>();
+                    indexed
+                        .get_or_init(|| {
+                            self.entries
+                                .iter()
+                                .map(|entry| absolute_classpath_root(entry.path()))
+                                .collect::<Vec<_>>()
+                        })
+                        .iter()
+                        .map(|entry| entry.as_ref().is_some_and(|path| roots.contains(path)))
+                        .collect::<Vec<_>>()
+                        .into()
+                });
+                (source, entries.clone())
+            })
+            .collect();
+        self
     }
 
     /// Existence of an already-interned classifier. A complete catalog answers from the physical

@@ -679,6 +679,7 @@ impl JvmLibraries {
             setter.context_count = context_count;
             Some(setter)
         });
+        let read_stability = self.module_read_stability(mp, owner, &getter);
         let mut property = PropertyInfo {
             stores_backing_field: false,
             return_value_status: Some(mp.return_value_status),
@@ -721,7 +722,7 @@ impl JvmLibraries {
             setter_declaration: None,
             source_member: None,
             producer: crate::libraries::PropertyProducer::KotlinAccessor,
-            read_stability: self.module_read_stability(mp, owner),
+            read_stability,
         };
         self.publish_kotlin_property_deprecation(Some(&mut property), mp);
         Some(property)
@@ -734,12 +735,20 @@ impl JvmLibraries {
         &self,
         mp: &super::metadata::MetaProp,
         owner: TypeName,
+        getter: &LibraryCallable,
     ) -> crate::libraries::PropertyReadStability {
+        let inside = mp.read_stability;
+        let outside = inside.across_modules(mp.is_value_class_component);
+        if self.cp.has_source_friend_scopes() {
+            self.scoped_property_stability.borrow_mut().insert(
+                (owner, getter.name.clone(), getter.descriptor.clone()),
+                (inside, outside),
+            );
+        }
         if self.cp.grants_internal_access(owner) {
-            mp.read_stability
+            inside
         } else {
-            mp.read_stability
-                .across_modules(mp.is_value_class_component)
+            outside
         }
     }
 }

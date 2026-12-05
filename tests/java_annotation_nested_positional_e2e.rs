@@ -91,13 +91,48 @@ fn a_positional_argument_of_a_top_level_java_annotation_is_an_error_without_the_
 /// argument alone even when the feature is enabled by name.
 #[test]
 fn enabling_the_unknown_feature_leaves_a_nested_positional_argument_alone() {
-    assert_nested_like_kotlinc(
-        KotlinVersion::V2_4_21,
-        &["-XXLanguage:+EnforceMissingNamedArgumentsOnJavaAnnotation"],
-        &[],
-        0,
-        0,
+    let release = KotlinVersion::V2_4_21.to_string();
+    let stdlib = common::kotlinc_server::kotlinc_lib_for_release(&release)
+        .expect("the reference release's libraries are available")
+        .join("kotlin-stdlib.jar");
+    let work = common::scratch_dir().expect("allocate a scratch directory");
+    let consumer = work.join("Use.kt");
+    std::fs::write(&consumer, NESTED).expect("write the consumer");
+    let classpath = std::env::join_paths([library(), stdlib]).expect("join the fixture classpath");
+    let args = [
+        consumer.to_string_lossy().into_owned(),
+        "-cp".to_owned(),
+        classpath.to_string_lossy().into_owned(),
+        "-no-reflect".to_owned(),
+        "-no-stdlib".to_owned(),
+        "-XXLanguage:+EnforceMissingNamedArgumentsOnJavaAnnotation".to_owned(),
+    ];
+    let mut reference_args = args.to_vec();
+    reference_args.extend([
+        "-d".to_owned(),
+        work.join("kotlinc").to_string_lossy().into_owned(),
+    ]);
+    let (reference_code, reference_stderr) =
+        common::kotlinc_server::kotlinc_compile_for_release(&release, &reference_args)
+            .expect("Kotlin 2.4 reference compiler");
+    let output_directory = work.join("krusty");
+    let krusty = std::process::Command::new(common::krusty_binary())
+        .env(krusty::kotlin_version::REFERENCE_VERSION_VARIABLE, &release)
+        .args(&args)
+        .arg("-d")
+        .arg(&output_directory)
+        .output()
+        .expect("run the Krusty CLI with the unknown feature");
+    let krusty_stderr = String::from_utf8_lossy(&krusty.stderr);
+    assert_eq!(reference_code, 0, "{reference_stderr}");
+    assert!(krusty.status.success(), "{krusty_stderr}");
+    assert_eq!(
+        reference_stderr.trim(),
+        "warning: unknown language feature 'EnforceMissingNamedArgumentsOnJavaAnnotation' in passed internal argument '-XXLanguage:+EnforceMissingNamedArgumentsOnJavaAnnotation'"
     );
+    assert_eq!(krusty_stderr.trim(), reference_stderr.trim());
+    assert!(output_directory.join("Nested.class").is_file());
+    let _ = std::fs::remove_dir_all(work);
 }
 
 /// Compile `NESTED` against the same release and standard library in both compilers. Compare all

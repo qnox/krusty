@@ -11,6 +11,7 @@ const LIB: &str = "package lib\n\
                    internal fun hiddenFun(value: Int): Int = value\n\
                    private fun hiddenPrivate(value: Int): Int = value\n\
                    class Visible(val value: Int) {\n\
+                       val optional: String? = value.toString()\n\
                        internal val hiddenValue: Int = value\n\
                        internal fun hiddenMember(other: Int): Int = value + other\n\
                    }\n\
@@ -192,6 +193,67 @@ fn friend_classpath_grants_internal_top_level_property_visibility() {
         ["unresolved reference 'hiddenProperty'."]
     );
     assert_eq!(fixture.friend_diagnostics(source), Vec::<String>::new());
+}
+
+#[test]
+fn separate_source_scopes_do_not_inherit_the_platforms_friend_paths() {
+    use krusty::compiler::check_frontend_only;
+    use krusty::diag::{DiagSink, Severity};
+    use krusty::frontend::{analyze_source_set_streaming, PlatformProvider, SourceInput};
+    use krusty::jvm::{classpath::Classpath, jvm_libraries::JvmLibraries};
+
+    let fixture = Fixture::new();
+    let mut paths = fixture.classpath.clone();
+    paths.extend(fixture.jdk.iter().cloned());
+    let friend = fixture.friend_output.clone();
+    let classpath = Classpath::new_with_friend_paths(paths, vec![friend.clone()])
+        .with_source_friend_paths([(0, Vec::new()), (1, vec![friend])]);
+    let libraries = JvmLibraries::new(std::rc::Rc::new(classpath)).expect("JVM provider");
+    let sources = ["blocked", "friend", "platform"].map(|name| {
+        format!(
+            "fun {name}Class(): Int = lib.Hidden(1).value\n\
+             fun {name}Call(): Int = lib.hiddenFun(2)\n\
+             fun {name}Property(): Int = lib.hiddenProperty\n\
+             fun {name}Smart(value: lib.Visible): Int =\n\
+                 if (value.optional != null) value.optional.length else 0\n"
+        )
+    });
+    let inputs = sources.each_ref().map(|source| SourceInput::kotlin(source));
+    let mut diagnostics = DiagSink::new();
+    let analysis = analyze_source_set_streaming(
+        &inputs,
+        PlatformProvider::jvm(Box::new(libraries)),
+        &krusty::features::Session::default(),
+        &mut diagnostics,
+    );
+    let _ = check_frontend_only(analysis, &mut diagnostics);
+    let denied = diagnostics
+        .diags
+        .iter()
+        .filter(|diagnostic| diagnostic.severity == Severity::Error)
+        .collect::<Vec<_>>();
+    assert!(!denied.is_empty());
+    assert!(
+        denied.iter().all(|diagnostic| diagnostic.file == 0),
+        "{denied:?}"
+    );
+    for symbol in ["Hidden", "hiddenFun", "hiddenProperty"] {
+        assert!(
+            denied
+                .iter()
+                .any(|diagnostic| diagnostic.msg.contains(symbol)),
+            "{denied:?}"
+        );
+    }
+    let smart_cast_read = sources[0]
+        .find("value.optional.length")
+        .expect("smart cast read");
+    assert!(
+        denied
+            .iter()
+            .any(|diagnostic| diagnostic.span.lo as usize >= smart_cast_read),
+        "{denied:?}"
+    );
 }
 
 #[test]

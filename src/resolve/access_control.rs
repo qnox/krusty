@@ -148,7 +148,7 @@ impl SourceMemberSite for Checker<'_> {
     ) -> bool {
         self.libraries
             .dependency_access_policy()
-            .internal_callable_accessible(callable, owner)
+            .internal_callable_accessible_in(Some(self.file_index), callable, owner)
     }
 
     fn access_classes(&self) -> Vec<TypeName> {
@@ -262,7 +262,8 @@ impl<'a> Checker<'a> {
             || {
                 self.libraries
                     .dependency_access_policy()
-                    .internal_callable_accessible(
+                    .internal_callable_accessible_in(
+                        Some(self.file_index),
                         candidate.callable.external_identity,
                         candidate.callable.owner,
                     )
