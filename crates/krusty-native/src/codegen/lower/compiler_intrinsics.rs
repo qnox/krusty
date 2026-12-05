@@ -676,7 +676,9 @@ impl<'a> BodyLowering<'a, '_, '_> {
                 Some(IrIntrinsic::StringLength)
             }
             Some(krusty::backend::BackendCompilerIntrinsic::NullableAnyToString) => {
-                Some(IrIntrinsic::NullableAnyToString)
+                Some(IrIntrinsic::NullableAnyToString {
+                    inline_dependency: None,
+                })
             }
             _ => None,
         };

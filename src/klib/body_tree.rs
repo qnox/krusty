@@ -1291,6 +1291,7 @@ impl Translation<'_> {
                 IrConcatStep::Plus {
                     operator,
                     nullable_receiver,
+                    inline_dependency,
                 } => {
                     let appended = values.pop()?;
                     let receiver = values.pop()?;
@@ -1306,14 +1307,20 @@ impl Translation<'_> {
                         }
                         string_plus()?
                     };
-                    let origin = operator.then_some("PLUS");
-                    self.push(Ty::String, call(target, vec![receiver, appended], origin))?
+                    self.string_operation(
+                        target,
+                        vec![receiver, appended],
+                        operator.then_some("PLUS"),
+                        *inline_dependency,
+                    )?
                 }
-                IrConcatStep::NullableToString => {
+                IrConcatStep::NullableToString { inline_dependency } => {
                     let receiver = values.pop()?;
-                    self.push(
-                        Ty::String,
-                        call(nullable_any_to_string()?, vec![receiver], None),
+                    self.string_operation(
+                        nullable_any_to_string()?,
+                        vec![receiver],
+                        None,
+                        *inline_dependency,
                     )?
                 }
             };
@@ -1323,6 +1330,22 @@ impl Translation<'_> {
             [value] => Some(*value),
             _ => None,
         }
+    }
+
+    /// Serialize a string operation using the dependency selected before concatenation lowering.
+    fn string_operation(
+        &mut self,
+        target: CallTarget,
+        arguments: Vec<BodyExprId>,
+        origin: Option<&'static str>,
+        inline_dependency: Option<crate::fir::ExternalCallableId>,
+    ) -> Option<BodyExprId> {
+        if let Some(expansion) = inline_dependency.and_then(|identity| {
+            self.inline_dependency_call(identity, &target, &arguments, Ty::String)
+        }) {
+            return Some(expansion);
+        }
+        self.push(Ty::String, call(target, arguments, origin))
     }
 
     /// The builtin relation `op` over two operands of one type.
@@ -1348,6 +1371,25 @@ impl Translation<'_> {
         dispatch_receiver: Option<ExprId>,
         args: &[ExprId],
     ) -> Option<BodyExprId> {
+        if let Callee::Intrinsic {
+            operation:
+                IrIntrinsic::NullableAnyToString {
+                    inline_dependency: Some(identity),
+                },
+            ..
+        } = callee
+        {
+            if !args.is_empty() {
+                return None;
+            }
+            let receiver = self.expr(dispatch_receiver?)?;
+            return self.string_operation(
+                nullable_any_to_string()?,
+                vec![receiver],
+                None,
+                Some(*identity),
+            );
+        }
         let ir = self.scope.ir;
         let mut local = false;
         // The parameter types of the callee, which an omitted argument's place takes.

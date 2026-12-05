@@ -160,7 +160,7 @@ impl BodyLowering<'_, '_, '_> {
                 };
                 self.enum_member(krusty::backend::enums::BaseMember::Name, receiver)
             }
-            IrIntrinsic::NullableAnyToString => {
+            IrIntrinsic::NullableAnyToString { .. } => {
                 let Some(receiver) = receiver else {
                     return Err("a malformed `toString`".into());
                 };
