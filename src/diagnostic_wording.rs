@@ -14,11 +14,12 @@ use crate::kotlin_version::{KotlinVersion, ReferenceProfile};
 pub(crate) const INAPPLICABLE_EAGER_INITIALIZATION: &str =
     "'@EagerInitialization' is only applicable to a top-level property with an initializer.";
 
-/// `NO_ACTUAL_FOR_EXPECT` from IR actualization. Kotlin 2.5 names the declaring fragment
-/// and the compilation module separately, and uses one display name for both Wasm targets.
+/// `NO_ACTUAL_FOR_EXPECT` from IR actualization. Kotlin 2.5 qualifies the declaration name,
+/// names the two modules separately, and uses one display name for both Wasm targets.
 pub fn no_actual_for_expect(
     reference: ReferenceProfile,
     name: &str,
+    package: crate::types::TypeName,
     declaration_module: &str,
     compilation_module: &str,
     target: crate::compilation_target::CompilationTarget,
@@ -35,6 +36,11 @@ pub fn no_actual_for_expect(
         CompilationTarget::WasmWasi => "wasm-wasi",
     };
     if names_origin {
+        let name = if package == crate::types::TypeName::ROOT {
+            std::borrow::Cow::Borrowed(name)
+        } else {
+            std::borrow::Cow::Owned(format!("{}.{name}", package.render().replace('/', ".")))
+        };
         format!(
             "the 'expect' declaration '{name}' from '<{declaration_module}> for {platform}' has no \
              'actual' declaration in module '<{compilation_module}> for {platform}'."
