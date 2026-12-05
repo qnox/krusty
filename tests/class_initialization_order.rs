@@ -31,8 +31,33 @@ pub const JVM: &str = "construct a subclass=BD; \
     construct a class with superinterfaces=IC; \
     read the abstract superinterface=Q";
 
+pub fn wasm_trace() -> &'static str {
+    use krusty::kotlin_version::{environment_release, KotlinVersion, ReleaseRecords};
+
+    ReleaseRecords::new(&[
+        (KotlinVersion::V2_4_21, WASM_2_4),
+        (KotlinVersion::V2_5_0, WASM_2_5),
+    ])
+    .get(environment_release())
+    .expect("the selected Kotlin release has a Wasm initialization trace")
+}
+
+/// The trace kotlinc-wasm 2.5.0 produces, on wasm-js and wasm-wasi alike.
+const WASM_2_5: &str = "construct a subclass=BD; \
+    construct the subclass of a class with a companion object=WH; \
+    read the subclass of a class with a companion object=wh; \
+    read the subclass of a class with statics and a companion object=SPTU; \
+    then construct it=; \
+    read a class whose grandparent has statics=13; \
+    then construct it=; \
+    construct with an argument=2G; \
+    construct a subclass, both with companion objects=EY; \
+    construct with an argument and a companion object=4K; \
+    construct a class with superinterfaces=IC; \
+    read the abstract superinterface=Q";
+
 /// The trace kotlinc-wasm 2.4.21 produces, on wasm-js and wasm-wasi alike.
-pub const WASM: &str = "construct a subclass=BD; \
+const WASM_2_4: &str = "construct a subclass=BD; \
     construct the subclass of a class with a companion object=HW; \
     read the subclass of a class with a companion object=h; \
     read the subclass of a class with statics and a companion object=SPTU; then construct it=; \

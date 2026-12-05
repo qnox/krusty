@@ -2021,7 +2021,7 @@ fn wasm_class_initialization_follows_kotlin_wasm() {
 
     let stem = "classInitializationOrder";
     let source =
-        super::class_initialization_order::program(super::class_initialization_order::WASM);
+        super::class_initialization_order::program(super::class_initialization_order::wasm_trace());
     let modules = krusty::conformance::split_modules(&source).expect("valid module fixture");
     let units = krusty::conformance::module_units(&modules);
     let [unit] = units.as_slice() else {
@@ -2049,11 +2049,14 @@ fn wasm_class_initialization_follows_kotlin_wasm() {
             .collect::<Vec<_>>()
             .join(",");
         paths.push(entry);
-        let arguments = [
-            "-XXLanguage:+CompanionBlocksAndExtensions".to_string(),
+        let mut arguments =
+            krusty::conformance::platform_compiler_configuration(&source, lane.test_target())
+                .expect("the class initialization fixture has valid release settings")
+                .arguments;
+        arguments.extend([
             "-Xmulti-platform".to_string(),
             format!("-Xcommon-sources={common_sources}"),
-        ];
+        ]);
         let reference = super::reference_wasm_program::run_wasm_reference_program_with(
             compilation_target,
             &work,
