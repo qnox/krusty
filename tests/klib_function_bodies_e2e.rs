@@ -584,6 +584,45 @@ fn klib_serializes_guarded_receivers_and_elvis_temporary_roles() {
 }
 
 #[test]
+fn dependency_inline_copies_preserve_arguments_that_need_no_serialized_cast() {
+    let modules = krusty::conformance::split_modules(include_str!(
+        "box_regressions/multimodule/libraryDependencyOperandWidening.kt"
+    ))
+    .expect("a three-module program");
+    let [dependency, caller, _] = modules.as_slice() else {
+        panic!("the fixture has a dependency, a caller library, and a main module");
+    };
+    let ([(dependency_stem, dependency_source)], [(caller_stem, caller_source)]) =
+        (dependency.files.as_slice(), caller.files.as_slice())
+    else {
+        panic!("the dependency and caller library each have one Kotlin file");
+    };
+    let work = scratch("klib-dependency-operand-upcasts");
+    let source = work.join(format!("{dependency_stem}.kt"));
+    std::fs::write(&source, dependency_source).expect("write the dependency source");
+    let dependency = common::kotlinc_native_library(&[&source], &[], &work.join("dependency"));
+
+    let product = write_library_with_dependencies(&work, &caller.files, &[&dependency]);
+    let source = work.join(format!("{caller_stem}.kt"));
+    std::fs::write(&source, caller_source).expect("write the caller source");
+    let reference = common::kotlinc_native_library(
+        &[&source],
+        &[
+            "-library",
+            dependency.to_str().expect("UTF-8 dependency path"),
+        ],
+        &work.join("oracle"),
+    );
+    let expected = dump_ir(&reference);
+    let version = krusty::kotlin_version::environment_release();
+    let expands = krusty::features::LangFeatures::for_release_default(version)
+        .has("IrCrossModuleInlinerBeforeKlibSerialization");
+    assert_eq!(expected.contains("origin=INLINE_ARGS_CONTAINER"), expands);
+    assert_eq!(dump_ir(&product), expected);
+    std::fs::remove_dir_all(work).expect("remove the dump directory");
+}
+
+#[test]
 fn kotlinc_reads_krusty_written_default_arguments_as_it_writes_them() {
     assert_kotlinc_dump(DEFAULT_ARGUMENTS, "krusty-default-arguments-dump");
 }
