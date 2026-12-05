@@ -49,7 +49,7 @@ impl ProductionSignatureSemantics<'_> {
         let module = crate::module_symbols::ModuleSymbols::for_file(self.table, source_id.raw());
         let symbols = crate::symbol_source::CompositeSource::new(vec![
             &module as &dyn crate::symbol_source::SymbolSource,
-            self.table.libraries.as_ref() as &dyn crate::symbol_source::SymbolSource,
+            self.libraries_in_source(source_id) as &dyn crate::symbol_source::SymbolSource,
         ]);
         let mut explicit = Vec::new();
         let mut stars = Vec::new();
@@ -104,8 +104,7 @@ impl ProductionSignatureSemantics<'_> {
             .ok_or_else(Self::failure)?;
         let kotlin_defaults = super::super::source_package::kotlin_default_packages().to_vec();
         let platform_defaults = self
-            .table
-            .libraries
+            .libraries_in_source(source_id)
             .platform_default_import_packages()
             .iter()
             .copied()

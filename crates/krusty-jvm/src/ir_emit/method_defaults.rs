@@ -494,8 +494,10 @@ pub(super) fn emit_default_param_overwrites(
             let skip = code.new_label();
             code.ifeq(skip);
             mark_default_fill(emitter, *expression, code);
-            emitter.emit_value(*expression, code);
-            let produced = ir_ty_to_jvm(&emitter.value_ty(*expression));
+            let produced = emitter.with_parameter_default(|emitter| {
+                emitter.emit_value(*expression, code);
+                ir_ty_to_jvm(&emitter.value_ty(*expression))
+            });
             emit_primitive_box_if_needed(emitter.cw, produced, ty, code);
             // A lambda class, or a `String` stored into `CharSequence`, is narrower than the
             // slot. kotlinc `checkcast`s to the slot's class; `Object` needs none, and `null`

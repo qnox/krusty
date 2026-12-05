@@ -9,12 +9,13 @@ use super::*;
 impl ProductionSignatureSemantics<'_> {
     fn qualified_package(
         &self,
+        source_id: crate::fir::SourceFileId,
         qualifier: &str,
         module: &crate::module_symbols::ModuleSymbols<'_>,
     ) -> Result<crate::types::TypeName, crate::fir::DiagnosticId> {
         let source = crate::symbol_source::CompositeSource::new(vec![
             module as &dyn crate::symbol_source::SymbolSource,
-            self.table.libraries.as_ref() as &dyn crate::symbol_source::SymbolSource,
+            self.libraries_in_source(source_id) as &dyn crate::symbol_source::SymbolSource,
         ]);
         let super::super::ResolvedQualifier::Package(package) =
             super::super::qualifier_path(qualifier, &source, None).map_err(|_| Self::failure())?
@@ -36,7 +37,7 @@ impl ProductionSignatureSemantics<'_> {
         ) -> Result<T, crate::fir::DiagnosticId>,
     ) -> Result<T, crate::fir::DiagnosticId> {
         let module = crate::module_symbols::ModuleSymbols::for_file(self.table, scope.source.raw());
-        let package = self.qualified_package(qualifier, &module)?;
+        let package = self.qualified_package(scope.source, qualifier, &module)?;
         let packages = [package];
         let access_package = self
             .headers
@@ -45,7 +46,7 @@ impl ProductionSignatureSemantics<'_> {
             .ok_or_else(Self::failure)?
             .package;
         let resolver = crate::symbol_resolver::SymbolResolver::new_scoped_with_module(
-            self.table.libraries.as_ref(),
+            self.libraries_in_source(scope.source),
             &module,
             &packages,
         )

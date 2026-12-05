@@ -523,9 +523,13 @@ kt_boolean kt_units_next(KUnits *units, kt_char *out) {
     return 1;
 }
 
-static kt_int kt_library_quirks = KT_LIBRARY_STRING_ORDER_IS_SIGN |
-                                   KT_LIBRARY_BUILDER_REVERSED_RANGE_IS_ILLEGAL_ARGUMENT |
-                                   KT_LIBRARY_REFERENCE_EQUALITY_ASKS_RECEIVER;
+#ifndef KT_DEFAULT_LIBRARY_QUIRKS
+#define KT_DEFAULT_LIBRARY_QUIRKS                                          \
+    (KT_LIBRARY_STRING_ORDER_IS_SIGN |                                     \
+     KT_LIBRARY_BUILDER_REVERSED_RANGE_IS_ILLEGAL_ARGUMENT |                \
+     KT_LIBRARY_REFERENCE_EQUALITY_ASKS_RECEIVER)
+#endif
+static kt_int kt_library_quirks = KT_DEFAULT_LIBRARY_QUIRKS;
 
 void kt_runtime_library_quirks(kt_int quirks) { kt_library_quirks = quirks; }
 
@@ -2705,15 +2709,15 @@ kt_boolean kt_range_contains(KRef range, kt_long value) {
    range's step is always 1, so comparing it costs a range nothing, and a progression's makes
    `10 downTo 1` differ from `10..1` and `1..9 step 2` from `1..9 step 4`.
 
-   The two classes do not answer each other symmetrically, and Kotlin's do not either: `IntRange`
-   subclasses `IntProgression`, so a progression's `equals` accepts a range (`(1..3 step 1) ==
-   (1..3)` is true), while a range's accepts only a range (`(1..3) == (1..3 step 1)` is false). */
+   Before Kotlin 2.5, ranges override equality to accept only other ranges. Kotlin 2.5
+   inherits progression equality, which compares them in both directions. */
 static kt_boolean kt_range_equals(KRef self, KRef other) {
     int kind = kt_range_kind(self->header.type);
     if (other == NULL || kt_range_kind(other->header.type) != kind) {
         return false;
     }
-    if (self->header.type == kt_range_types[kind] && other->header.type != kt_range_types[kind]) {
+    if (!kt_library_quirk(KT_LIBRARY_RANGES_USE_PROGRESSION_MEMBERS) &&
+        self->header.type == kt_range_types[kind] && other->header.type != kt_range_types[kind]) {
         return false;
     }
     const KRange *a = (const KRange *)self;
@@ -2732,8 +2736,8 @@ static uint32_t kt_range_fold(kt_long value) {
     return (uint32_t)((uint64_t)value ^ ((uint64_t)value >> 32));
 }
 
-/* Kotlin's own: `-1` for an empty one; `31 * first + last` for a range, and
-   `31 * (31 * first + last) + step` for a progression; each part folded through its own type's
+/* Kotlin's own: `-1` for an empty one; `31 * first + last` for a pre-2.5 range, and
+   `31 * (31 * first + last) + step` for a progression or a 2.5 range; each part folded through its type's
    `hashCode` first, which for `Long` and `ULong` is `kt_range_fold` and for the narrower types is
    the value itself. */
 static kt_int kt_range_hash_code(KRef self) {
@@ -2746,7 +2750,8 @@ static kt_int kt_range_hash_code(KRef self) {
     uint32_t first = wide ? kt_range_fold(range->first) : (uint32_t)range->first;
     uint32_t last = wide ? kt_range_fold(range->last) : (uint32_t)range->last;
     uint32_t hash = 31u * first + last;
-    if (kt_range_is_progression(self->header.type)) {
+    if (kt_range_is_progression(self->header.type) ||
+        kt_library_quirk(KT_LIBRARY_RANGES_USE_PROGRESSION_MEMBERS)) {
         hash = 31u * hash + (wide ? kt_range_fold(range->step) : (uint32_t)range->step);
     }
     return (kt_int)hash;

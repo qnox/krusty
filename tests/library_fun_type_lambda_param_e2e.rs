@@ -199,7 +199,7 @@ fn safe_call_named_lambda_arguments_resolve_in_frontend() {
         return;
     };
     const MAIN: &str = "import lib.*\n\
-        fun f(c: Cfg?): String? = c?.after(body = { v.uppercase() }, pre = { n -> n.toLong() })\n";
+        fun f(c: Cfg?): String? = c?.after(body = { v.uppercase() }, pre = { n -> check(n.toLong() == 1L) })\n";
     let diagnostics = common::front_end_diagnostics(MAIN, &[lib, stdlib, jdk.clone()], Some(&jdk));
     assert!(
         diagnostics.is_empty(),

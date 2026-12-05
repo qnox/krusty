@@ -103,19 +103,26 @@ fn queue_dependencies(
         match ir.expr(expression) {
             IrExpr::Call {
                 callee,
-                dispatch_receiver: None,
+                dispatch_receiver,
                 ..
             } => {
                 if let Callee::External {
                     target,
                     default_provider: None,
-                    extension_receiver_parameter: None,
                     substitutions,
                     defaults,
                     ..
                 } = callee.as_ref()
                 {
-                    if substitutions.is_empty() && defaults.is_empty() {
+                    // A source extension puts its receiver in the separate operand slot.
+                    // An instance member uses the same slot for dispatch.
+                    if substitutions.is_empty()
+                        && defaults.is_empty()
+                        && (dispatch_receiver.is_none()
+                            || platform.external_callable(*target).is_some_and(|selected| {
+                                selected.kind == crate::libraries::ExternalCallableKind::Extension
+                            }))
+                    {
                         candidates.push(*target);
                     }
                 }

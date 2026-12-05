@@ -35,7 +35,7 @@ enum ConstantUse {
     EmbeddedExpression,
 }
 
-impl Checker<'_> {
+impl<'a> Checker<'a> {
     /// Report the arguments of an application whose values did not fold. Returns false when no
     /// argument is one kotlinc classifies, so the application's fold failure is krusty's own.
     pub(super) fn report_non_constant_annotation_arguments(
@@ -126,7 +126,7 @@ impl Checker<'_> {
 
     /// Source elements packed by a vararg array operation (`arrayOf`, an array literal), in their
     /// own order.
-    fn synthetic_vararg_elements(&self, argument: ExprId) -> Option<&[ExprId]> {
+    pub(super) fn synthetic_vararg_elements(&self, argument: ExprId) -> Option<&'a [ExprId]> {
         use crate::synthetics::SyntheticKind;
         let Expr::Call { args, .. } = self.file.expr(argument) else {
             return None;

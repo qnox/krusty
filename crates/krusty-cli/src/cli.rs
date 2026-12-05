@@ -528,6 +528,14 @@ fn read(
                 opts.friend_paths.push(friend);
             }
         }
+        for fragment in opts.source_fragments.values_mut() {
+            if fragment
+                .name()
+                .is_some_and(|name| libraries.without_library_provider.contains(name))
+            {
+                *fragment = fragment.without_library_provider();
+            }
+        }
         opts.fragment_library_notes = libraries.notes;
         for refusal in libraries.refusals {
             opts.refuse(refusal);

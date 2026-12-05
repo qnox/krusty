@@ -56,9 +56,27 @@ pub(super) fn lambda_class_xi(
         synthetic_class_xi(SYNTHETIC_LOCAL)
     } else if in_public_inline_scope(ir, enclosure) {
         synthetic_class_xi(SYNTHETIC_PUBLIC) | METADATA_PUBLIC_ABI_FLAG
-    } else {
+    } else if inline_class_is_public(ir, enclosure, in_inline_function) {
         synthetic_class_xi(SYNTHETIC_PUBLIC)
+    } else {
+        synthetic_class_xi(SYNTHETIC_LOCAL)
     }
+}
+
+/// Whether an inline-reachable class needs public class access. A regenerated class can
+/// retain inline reachability outside an inline declaration's scope.
+pub(crate) fn inline_class_is_public(
+    ir: &krusty::ir::IrFile,
+    enclosure: Option<krusty::ir::IrEnclosure>,
+    inline_reachable: bool,
+) -> bool {
+    inline_reachable
+        && (ir
+            .reference
+            .has(krusty::kotlin_version::Quirk::JvmPrivateInlineScopePublishesGeneratedClass)
+            || in_public_inline_scope(ir, enclosure)
+            || !super::enclosure::enclosing_functions(ir, enclosure)
+                .any(|(function, _)| ir.inline_fns.contains(&function)))
 }
 
 /// `@Metadata.xi` of continuation class `class`: public when a method's `$$forInline` copy
@@ -88,16 +106,15 @@ pub(super) fn in_public_inline_scope(
     ir: &krusty::ir::IrFile,
     enclosure: Option<krusty::ir::IrEnclosure>,
 ) -> bool {
-    super::enclosure::enclosing_functions(ir, enclosure)
-        .find(|&(function, _)| ir.inline_fns.contains(&function))
-        .is_some_and(|(function, owner)| {
-            !ir.method_visibility(function).is_private()
-                && owner.is_none_or(|owner| {
-                    !ir.class_visibilities
-                        .get(&owner)
-                        .is_some_and(|visibility| visibility.is_private())
-                })
-        })
+    super::enclosure::enclosing_functions(ir, enclosure).any(|(function, owner)| {
+        ir.inline_fns.contains(&function)
+            && !ir.method_visibility(function).is_private()
+            && owner.is_none_or(|owner| {
+                !ir.class_visibilities
+                    .get(&owner)
+                    .is_some_and(|visibility| visibility.is_private())
+            })
+    })
 }
 
 /// `@Metadata.xi` of a `k=3` synthetic class: the IR flags with the class's normalized visibility

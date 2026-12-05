@@ -7,6 +7,7 @@
 //! is the standard library's own common one; any other KLIB would need its declarations read, which
 //! krusty does not do for a JVM compilation, so it is refused rather than left to resolve nothing.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use krusty::jvm::fragment_library::{classify_fragment_library, FragmentLibraryKind};
@@ -25,6 +26,8 @@ pub(super) struct FragmentLibraries {
     pub(super) notes: Vec<String>,
     /// JVM classpath roots named as friends.
     pub(super) friends: Vec<PathBuf>,
+    /// Separate sessions whose refinement scope has neither a metadata nor a JVM library provider.
+    pub(super) without_library_provider: BTreeSet<String>,
     /// KLIBs krusty cannot read declarations from.
     pub(super) refusals: Vec<String>,
 }
@@ -43,6 +46,7 @@ pub(super) fn load(
     let quirks = ReferenceProfile::of_release(release);
     let classpath_dependencies = !quirks.has(Quirk::FragmentSessionIgnoresNonKlibDependency);
     let mut standard_library_fragments: Vec<&str> = Vec::new();
+    let mut jvm_provider_fragments: Vec<&str> = Vec::new();
     for library in libraries {
         let path = Path::new(&library.path);
         match classify_fragment_library(path) {
@@ -57,6 +61,9 @@ pub(super) fn load(
                 if !classpath_dependencies {
                     continue;
                 }
+                // An existing non-KLIB root creates the common session's JVM provider even
+                // when the class finder has no indexed declarations for this root.
+                jvm_provider_fragments.push(&library.fragment);
                 loaded.notes.push(format!(
                     "KLIB loader: Not a Kotlin library, or a library with invalid format: {}",
                     library.path
@@ -107,6 +114,20 @@ pub(super) fn load(
                 ));
             }
         }
+    }
+    if classpath_dependencies {
+        loaded.without_library_provider.extend(
+            sessions
+                .iter()
+                .filter(|session| {
+                    !session.scope.iter().any(|fragment| {
+                        let fragment = fragment.as_str();
+                        standard_library_fragments.contains(&fragment)
+                            || jvm_provider_fragments.contains(&fragment)
+                    })
+                })
+                .map(|session| session.fragment.clone()),
+        );
     }
     loaded
 }
@@ -195,7 +216,7 @@ mod tests {
             FragmentLibraries {
                 notes,
                 friends: vec![friend],
-                refusals: Vec::new(),
+                ..FragmentLibraries::default()
             }
         );
         // kotlinc 2.4 left the library out of the fragment's session without a note.
@@ -286,7 +307,20 @@ mod tests {
         );
         assert_eq!(
             load(&[], &sessions, KotlinVersion::V2_5_0, |_| false),
-            FragmentLibraries::default()
+            FragmentLibraries {
+                without_library_provider: ["common", "middle", "other"]
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect(),
+                ..FragmentLibraries::default()
+            }
+        );
+        let directory = scratch("jvm-provider");
+        let dependency = dependency("middle", &directory, false);
+        assert_eq!(
+            load(&[dependency], &sessions, KotlinVersion::V2_5_0, |_| false)
+                .without_library_provider,
+            ["common", "other"].into_iter().map(str::to_owned).collect(),
         );
     }
 
