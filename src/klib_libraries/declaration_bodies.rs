@@ -551,7 +551,10 @@ impl KlibDeclarationBodies {
         match self.link {
             KlibSignatureLink::DeclaringModule => None,
             KlibSignatureLink::LastLibrary => Some((&self.library_order, Winner::Last)),
-            KlibSignatureLink::FirstLibrary => Some((&self.input_order, Winner::First)),
+            KlibSignatureLink::FirstLibrary
+            | KlibSignatureLink::FirstLibraryAfterInlineExpansion => {
+                Some((&self.input_order, Winner::First))
+            }
             KlibSignatureLink::FirstLibraryExceptInline => {
                 Some((&self.library_order, Winner::First))
             }
@@ -567,16 +570,19 @@ impl KlibDeclarationBodies {
             })
     }
 
+    fn is_bound_to_inline(&self, module: &str, signature: &KlibIrSignature) -> bool {
+        self.modules
+            .get(module)
+            .is_some_and(|&library| self.is_inline_function(library, signature))
+    }
+
     /// The declaration a reference bound to `identity` links to: `identity` itself, or under a link
     /// other than [`KlibSignatureLink::DeclaringModule`] the same signature in the module that wins
     /// it.
     pub(crate) fn linked(&self, identity: KlibDependencyCallable) -> KlibDependencyCallable {
         let signature = ir_signature(&identity.declaration);
-        if self.link == KlibSignatureLink::FirstLibraryExceptInline
-            && self
-                .modules
-                .get(&identity.module)
-                .is_some_and(|&library| self.is_inline_function(library, &signature))
+        if self.link.preserves_inline_references()
+            && self.is_bound_to_inline(&identity.module, &signature)
         {
             return identity;
         }
@@ -785,12 +791,32 @@ impl KlibDeclarationBodies {
             };
         }
         if let Some(module) = self.signature_links.get(&signature) {
-            // The program keeps one declaration of the signature, which every body links to.
+            if self.link.preserves_inline_references() {
+                let declared = self.declared_callee_origin(body_module, declaration, &signature);
+                if matches!(
+                    &declared,
+                    KlibCalleeOrigin::Exact(identity)
+                        if self.is_bound_to_inline(&identity.module, &signature)
+                ) {
+                    return declared;
+                }
+            }
+            // Ordinary calls all reach the program's winning declaration.
             return KlibCalleeOrigin::Exact(KlibDependencyCallable {
                 module: module.clone(),
                 declaration: declaration.clone(),
             });
         }
+        self.declared_callee_origin(body_module, declaration, &signature)
+    }
+
+    /// Resolve within a serialized body's dependency graph before combining duplicate declarations.
+    fn declared_callee_origin(
+        &self,
+        body_module: &str,
+        declaration: &KlibDeclarationSignature,
+        signature: &KlibIrSignature,
+    ) -> KlibCalleeOrigin {
         if self
             .owners
             .contains_key(&(body_module.to_owned(), signature.clone()))

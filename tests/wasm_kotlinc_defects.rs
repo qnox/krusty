@@ -421,18 +421,23 @@ fn signed_long_remainder_messages_follow_the_wasm_oracle() {
     std::fs::remove_dir_all(work).unwrap();
 }
 
-/// `LinkBindsASignatureToTheFirstLibraryDeclaringIt`: kotlinc-wasm links both libraries' calls of
-/// `shared.answer` and `shared.inlined` to `first`'s, the first library of the program declaring
-/// them. krusty's program, linked from the KLIBs its own route builds, reaches the same ones by
-/// default, and each library's own under `// FIX_KOTLINC_DEFECTS:`.
+/// `LinkBindsASignatureToTheFirstLibraryDeclaringIt`: both calls of `shared.answer` reach the first
+/// library. Kotlin 2.5 expands `shared.inlined` from the declaration each library compiled against.
+/// The fix makes every call reach its own library.
 #[test]
 fn equal_signatures_of_two_libraries_link_to_the_first_library() {
-    use krusty::kotlin_version::Quirk;
+    use krusty::kotlin_version::{environment_release, KotlinVersion, Quirk, ReleaseRecords};
 
     let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/kotlinc_defects/equalSignaturesOfTwoLibraries.kt");
     let source = include_str!("kotlinc_defects/equalSignaturesOfTwoLibraries.kt");
     let stem = "wasmEqualSignaturesOfTwoLibraries";
+    let linked = *ReleaseRecords::new(&[
+        (KotlinVersion::V2_4_21, "first/first first/first"),
+        (KotlinVersion::V2_5_0, "first/first first/second"),
+    ])
+    .get(environment_release())
+    .expect("the selected Kotlin release has a recorded Wasm link outcome");
     let fix = format!(
         "// FIX_KOTLINC_DEFECTS: {}\n",
         Quirk::LinkBindsASignatureToTheFirstLibraryDeclaringIt.name()
@@ -447,15 +452,12 @@ fn equal_signatures_of_two_libraries_link_to_the_first_library() {
         assert_eq!(
             crate::box_klib_bytes::reference_answer(lane.test_target(), &file, source),
             Ok(crate::box_klib_bytes::ReferenceAnswer::Returned(
-                "first/first first/first".to_string()
+                linked.to_string()
             )),
-            "kotlinc-wasm {} no longer links the signatures to the first library",
+            "kotlinc-wasm {} duplicate-signature linking",
             target.name()
         );
-        for (directives, expected) in [
-            ("", "first/first first/first"),
-            (fix.as_str(), "first/first second/second"),
-        ] {
+        for (directives, expected) in [("", linked), (fix.as_str(), "first/first second/second")] {
             let work = std::env::temp_dir().join(format!(
                 "{stem}-{}-{}-{}",
                 target.name(),
