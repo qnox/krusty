@@ -6,6 +6,7 @@ use super::classifier_associated::ClassifierCallee;
 use super::constructor_results::selected_sam_constructor_result;
 use super::top_level_call::SelectedTopLevelCall;
 use super::*;
+use crate::fir::SigCallArgumentProbe as Probe;
 use crate::resolve::implicit_rungs::ImplicitRung;
 use crate::resolve::selected_result_aliases::SelectionInputs;
 use crate::resolve::selected_result_publication::whole_array_arguments;
@@ -560,13 +561,13 @@ impl ProductionSignatureSemantics<'_> {
         &self,
         scope: crate::fir::SignatureScope,
         callee: crate::fir::ResolvedTy,
-        arguments: &[crate::fir::SigCallArgumentProbe<'_>],
+        arguments: &[Probe<'_>],
         refresh_typed_postponed: bool,
     ) -> Result<Box<[Option<crate::fir::ResolvedTy>]>, crate::fir::DiagnosticId> {
         if !refresh_typed_postponed
             && arguments
                 .iter()
-                .all(|argument| matches!(argument, crate::fir::SigCallArgumentProbe::Typed(_)))
+                .all(|argument| matches!(argument, Probe::Typed(_)))
         {
             return Ok(vec![None; arguments.len()].into_boxed_slice());
         }
@@ -607,13 +608,9 @@ impl ProductionSignatureSemantics<'_> {
             }
         };
         if arguments.iter().any(|argument| match argument {
-            crate::fir::SigCallArgumentProbe::Typed(argument) => {
-                argument.name.is_some() || argument.spread
-            }
-            crate::fir::SigCallArgumentProbe::PostponedLambda { name, spread, .. }
-            | crate::fir::SigCallArgumentProbe::PostponedCallableReference {
-                name, spread, ..
-            } => name.is_some() || *spread,
+            Probe::Typed(argument) => argument.name.is_some() || argument.spread,
+            Probe::PostponedLambda { name, spread, .. }
+            | Probe::PostponedCallableReference { name, spread, .. } => name.is_some() || *spread,
         }) {
             return Err(Self::failure());
         }
@@ -1901,7 +1898,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
         spelling: &str,
         classifier: Option<crate::fir::DeclarationId>,
         origin: crate::fir::OriginId,
-        arguments: &[crate::fir::SigCallArgumentProbe<'_>],
+        arguments: &[Probe<'_>],
         type_arguments: &[crate::fir::ResolvedTy],
         trailing_lambda: bool,
         qualified: bool,
@@ -2037,7 +2034,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                 // unique-candidate branch is only a provisional shape used when postponed
                 // arguments prevent applicability from being decided yet.
                 let beside_reference = arguments.iter().any(|argument| {
-                    matches!(argument, crate::fir::SigCallArgumentProbe::PostponedCallableReference { .. })
+                    matches!(argument, Probe::PostponedCallableReference { .. })
                 });
                 if let Some(parameters) = crate::symbol_resolver::contextual_call_parameters::contextual_call_parameters(
                     &selected,
@@ -2210,7 +2207,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                         return Ok(expectations);
                     }
                 }
-                return Err(Self::failure());
+                return Probe::unshaped(arguments, Self::failure);
             }
         };
         if call_sig.param_names.is_empty()
@@ -3805,7 +3802,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
         spelling: &str,
         _origin: crate::fir::OriginId,
         receiver: crate::fir::ResolvedTy,
-        arguments: &[crate::fir::SigCallArgumentProbe<'_>],
+        arguments: &[Probe<'_>],
         type_arguments: &[crate::fir::ResolvedTy],
         trailing_lambda: bool,
         refresh_typed_postponed: bool,
@@ -3846,7 +3843,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
             result_constraint: signature_call_result_constraint(signature_result_constraint),
         };
         self.qualified_receiver_call_expectations(receiver.get(), call)?
-            .ok_or_else(Self::failure)
+            .map_or_else(|| Probe::unshaped(arguments, Self::failure), Ok)
     }
 
     fn fold_selected_integer_binary(
@@ -3919,7 +3916,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
         &self,
         scope: crate::fir::SignatureScope,
         callee: crate::fir::ResolvedTy,
-        arguments: &[crate::fir::SigCallArgumentProbe<'_>],
+        arguments: &[Probe<'_>],
     ) -> Result<Box<[Option<crate::fir::ResolvedTy>]>, crate::fir::DiagnosticId> {
         self.invoke_argument_expectations_for_refresh(scope, callee, arguments, false)
     }
