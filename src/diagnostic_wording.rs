@@ -14,13 +14,37 @@ use crate::kotlin_version::{KotlinVersion, ReferenceProfile};
 pub(crate) const INAPPLICABLE_EAGER_INITIALIZATION: &str =
     "'@EagerInitialization' is only applicable to a top-level property with an initializer.";
 
-/// `NO_ACTUAL_FOR_EXPECT`, from IR actualization (`IrActualizationErrors`): it quotes the
-/// declaration and the module and ends in a full stop.
-pub fn no_actual_for_expect(name: &str, module_name: &str, target: &str) -> String {
-    format!(
-        "the 'expect' declaration '{name}' has no 'actual' declaration in module \
-         '<{module_name}> for {target}'."
-    )
+/// `NO_ACTUAL_FOR_EXPECT` from IR actualization. Kotlin 2.5 names the declaring fragment
+/// and the compilation module separately, and uses one display name for both Wasm targets.
+pub fn no_actual_for_expect(
+    reference: ReferenceProfile,
+    name: &str,
+    declaration_module: &str,
+    compilation_module: &str,
+    target: crate::compilation_target::CompilationTarget,
+) -> String {
+    use crate::compilation_target::CompilationTarget;
+
+    let names_origin = reference.at_least(KotlinVersion::V2_5_0);
+    let platform = match target {
+        CompilationTarget::Jvm => "JVM",
+        CompilationTarget::Js => "JS",
+        CompilationTarget::Native => "Native",
+        CompilationTarget::WasmJs | CompilationTarget::WasmWasi if names_origin => "Wasm",
+        CompilationTarget::WasmJs => "wasm-js",
+        CompilationTarget::WasmWasi => "wasm-wasi",
+    };
+    if names_origin {
+        format!(
+            "the 'expect' declaration '{name}' from '<{declaration_module}> for {platform}' has no \
+             'actual' declaration in module '<{compilation_module}> for {platform}'."
+        )
+    } else {
+        format!(
+            "the 'expect' declaration '{name}' has no 'actual' declaration in module \
+             '<{declaration_module}> for {platform}'."
+        )
+    }
 }
 
 /// `ACTUAL_WITHOUT_EXPECT`, with its platform-incompatibility suffix already rendered by the caller;
