@@ -3,25 +3,11 @@
 //! These operations bridge resolved classifier identities to classpath storage locations. Complete
 //! catalogs answer without reading class bytes; incomplete entries retain the byte-verified path.
 
-use std::path::{Component, Path, PathBuf};
+use std::path::PathBuf;
 
 use super::{Classpath, Entry, JarId, PackageNode, PackageTree};
 use crate::name_tree::{NameId, NameTree};
 use crate::types::{existing_type_name_in, type_name, TypeName};
-
-fn absolute_classpath_root(path: &Path) -> Option<PathBuf> {
-    let mut root = PathBuf::new();
-    for segment in std::path::absolute(path).ok()?.components() {
-        match segment {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                root.pop();
-            }
-            _ => root.push(segment.as_os_str()),
-        }
-    }
-    Some(root)
-}
 
 impl Classpath {
     /// The named JDK module declaring `internal` when that module does not export the classifier's
@@ -93,13 +79,13 @@ impl Classpath {
                 let entries = scopes.entry(paths).or_insert_with_key(|paths| {
                     let roots = paths
                         .iter()
-                        .filter_map(|path| absolute_classpath_root(path))
+                        .filter_map(|path| std::fs::canonicalize(path).ok())
                         .collect::<std::collections::HashSet<_>>();
                     indexed
                         .get_or_init(|| {
                             self.entries
                                 .iter()
-                                .map(|entry| absolute_classpath_root(entry.path()))
+                                .map(|entry| std::fs::canonicalize(entry.path()).ok())
                                 .collect::<Vec<_>>()
                         })
                         .iter()
@@ -286,6 +272,31 @@ impl PackageTree {
 mod tests {
     use super::super::test_support::{test_temp_dir, write_test_archive_entries};
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn source_friend_roots_follow_the_classpaths_filesystem_location() {
+        let root = test_temp_dir("friend_root_symlink_parent");
+        let lexical_parent = root.join("lexical");
+        let physical_parent = root.join("physical");
+        let physical_classes = physical_parent.join("classes");
+        let lexical_classes = lexical_parent.join("classes");
+        std::fs::create_dir_all(physical_classes.join("sample")).expect("create library package");
+        std::fs::create_dir_all(&lexical_classes).expect("create the distinct friend root");
+        let child = physical_parent.join("child");
+        std::fs::create_dir_all(&child).expect("create the symlink destination");
+        std::os::unix::fs::symlink(child, lexical_parent.join("link")).expect("link the parents");
+        std::fs::write(physical_classes.join("sample/Hidden.class"), b"").expect("write catalog entry");
+
+        let path = lexical_parent.join("link/../classes");
+        let classpath = Classpath::new(vec![path])
+            .with_source_friend_paths([(0, vec![lexical_classes]), (1, vec![physical_classes])]);
+        let classifier = type_name("sample/Hidden");
+        assert!(!classpath.grants_internal_access_in(Some(0), classifier));
+        assert!(classpath.grants_internal_access_in(Some(1), classifier));
+        drop(classpath);
+        std::fs::remove_dir_all(root).expect("remove fixture roots");
+    }
 
     #[test]
     fn owning_jar_returns_the_jar_path_for_a_library_class() {

@@ -198,7 +198,8 @@ fn friend_classpath_grants_internal_top_level_property_visibility() {
 #[test]
 fn separate_source_scopes_do_not_inherit_the_platforms_friend_paths() {
     use krusty::compiler::check_frontend_only;
-    use krusty::diag::{DiagSink, Severity};
+    use krusty::diag::{DiagSink, DiagnosticNames, Severity, line_col};
+    use krusty::kotlin_version::{KotlinVersion, environment_release};
     use krusty::frontend::{analyze_source_set_streaming, PlatformProvider, SourceInput};
     use krusty::jvm::{classpath::Classpath, jvm_libraries::JvmLibraries};
 
@@ -227,33 +228,88 @@ fn separate_source_scopes_do_not_inherit_the_platforms_friend_paths() {
         &mut diagnostics,
     );
     let _ = check_frontend_only(analysis, &mut diagnostics);
-    let denied = diagnostics
+    let unsafe_call = if environment_release() >= KotlinVersion::V2_5_0 {
+        "unsafe call on receiver of nullable type 'String?'. Consider using a safe call '?.' or non-null asserted call '!!.'."
+    } else {
+        "only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'String?'."
+    };
+    let observed = diagnostics
         .diags
         .iter()
-        .filter(|diagnostic| diagnostic.severity == Severity::Error)
+        .map(|report| {
+            assert_eq!(report.severity, Severity::Error);
+            (
+                report.file,
+                line_col(&sources[report.file as usize], report.span.lo),
+                report.message(DiagnosticNames::Hidden).into_owned(),
+            )
+        })
         .collect::<Vec<_>>();
-    assert!(!denied.is_empty());
-    assert!(
-        denied.iter().all(|diagnostic| diagnostic.file == 0),
-        "{denied:?}"
+    assert_eq!(
+        observed,
+        [
+            (0, (1, 27), "cannot access 'lib.Hidden': it is internal"),
+            (0, (2, 30), "cannot access 'hiddenFun': it is private in its file"),
+            (0, (3, 34), "unresolved reference 'hiddenProperty'."),
+            (0, (5, 43), unsafe_call),
+        ]
+        .map(|(file, position, message)| (file, position, message.to_string())),
     );
-    for symbol in ["Hidden", "hiddenFun", "hiddenProperty"] {
-        assert!(
-            denied
-                .iter()
-                .any(|diagnostic| diagnostic.msg.contains(symbol)),
-            "{denied:?}"
-        );
-    }
-    let smart_cast_read = sources[0]
-        .find("value.optional.length")
-        .expect("smart cast read");
-    assert!(
-        denied
-            .iter()
-            .any(|diagnostic| diagnostic.span.lo as usize >= smart_cast_read),
-        "{denied:?}"
+
+    let work = common::scratch_dir().expect("allocate the separate compilation");
+    let blocked = work.join("Blocked.kt");
+    let platform = work.join("Platform.kt");
+    std::fs::write(&blocked, &sources[0]).expect("write the common source");
+    std::fs::write(&platform, &sources[2]).expect("write the platform source");
+    let dependency = fixture.friend_output.display();
+    let mut args = vec![
+        blocked.display().to_string(),
+        platform.display().to_string(),
+        "-d".to_owned(),
+        work.join("out").display().to_string(),
+        "-classpath".to_owned(),
+        dependency.to_string(),
+        "-no-reflect".to_owned(),
+        "-Xmulti-platform".to_owned(),
+        "-Xseparate-kmp-compilation".to_owned(),
+        "-Xfragments=common,jvm".to_owned(),
+        "-Xfragment-refines=jvm:common".to_owned(),
+        format!("-Xfragment-sources=common:{}", blocked.display()),
+        format!("-Xfragment-sources=jvm:{}", platform.display()),
+        format!("-Xfriend-paths={dependency}"),
+        format!("-Xfragment-dependency=common:{dependency}"),
+    ];
+    let release = KotlinVersion::V2_5_0.to_string();
+    let (status, stderr) =
+        common::kotlinc_server::kotlinc_compile_for_release(&release, &args)
+            .expect("run the separate compilation reference");
+    assert_eq!(status, 1, "{stderr}");
+    let observed = reference_diagnostics(&stderr, "error");
+    let expected = [
+        (1, 31, "cannot access 'class Hidden : Any': it is internal in file."),
+        (1, 41, "cannot access 'class Hidden : Any': it is internal in file."),
+        (2, 30, "cannot access 'fun hiddenFun(value: Int): Int': it is internal in file."),
+        (3, 34, "cannot access 'val hiddenProperty: Int': it is internal in file."),
+        (5, 29, "smart cast to 'String' is impossible, because 'optional' is a public API property declared in different module."),
+    ]
+    .map(|(line, column, message)| ObservedDiagnostic {
+        file: "Blocked.kt".to_string(),
+        line,
+        column,
+        message: message.to_string(),
+    });
+    assert_eq!(observed, expected);
+    *args.last_mut().expect("the common dependency argument") =
+        format!("-Xfragment-friend-dependency=common:{dependency}");
+    let (status, stderr) =
+        common::kotlinc_server::kotlinc_compile_for_release(&release, &args)
+            .expect("run the separate friend compilation reference");
+    assert_eq!(status, 0, "{stderr}");
+    assert_eq!(
+        stderr.trim(),
+        format!("info: KLIB loader: Not a Kotlin library, or a library with invalid format: {dependency}"),
     );
+    let _ = std::fs::remove_dir_all(work);
 }
 
 #[test]
