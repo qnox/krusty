@@ -117,6 +117,7 @@ struct TargetEmission<'a, B: Backend> {
 /// Only the successful complete-source path below creates this handoff value. Header-only or
 /// manually unfinished IR cannot enter the storage-retirement handoff API.
 struct CompletedSourceIr {
+    checked_parameters: crate::fx_hash::HashMap<Span, crate::types::Ty>,
     local_storage_owners: crate::fx_hash::HashSet<crate::ir::ClassId>,
     ir: crate::ir::IrFile,
 }
@@ -342,6 +343,7 @@ fn emit_analyzed_into<B: Backend>(
         }
         let mut source_failed = false;
         let mut source_rejected = false;
+        let mut checked_parameters = crate::fx_hash::HashMap::default();
         source.visit_declaration_units(reparse_sources.features(), diags, |active_file, diags| {
             if source_failed {
                 return;
@@ -401,6 +403,7 @@ fn emit_analyzed_into<B: Backend>(
                         session: &mut body_session,
                         sink: &mut sink,
                         observer: &mut *checked_bodies,
+                        checked_parameters: &mut checked_parameters,
                         diags,
                     },
                 ) {
@@ -493,6 +496,7 @@ fn emit_analyzed_into<B: Backend>(
             CompletedSourceIr {
                 local_storage_owners: capture_storage::source_owners(&ir, &index, source_id),
                 ir,
+                checked_parameters,
             },
             source_id,
             &backend_module_facts,
@@ -1035,6 +1039,7 @@ struct BodyGroupConsumers<'a, 'ir> {
     session: &'a mut crate::fir::BodyCheckSession,
     sink: &'a mut crate::fir_lower::CommonIrBodySink<'ir>,
     observer: &'a mut dyn CheckedBodyObserver,
+    checked_parameters: &'a mut crate::fx_hash::HashMap<Span, crate::types::Ty>,
     diags: &'a mut DiagSink,
 }
 
@@ -1058,6 +1063,7 @@ fn consume_body_group(
         session: body_session,
         sink,
         observer,
+        checked_parameters,
         diags,
     } = consumers;
     let Some(info) = check_body_group(
@@ -1075,6 +1081,7 @@ fn consume_body_group(
     ) else {
         return false;
     };
+    checked_parameters.extend(info.checked_parameter_types(active_file));
     if let Err(identity) = sink
         .ir_mut()
         .record_external_builtin_implementations(&info.builtin_implementations)

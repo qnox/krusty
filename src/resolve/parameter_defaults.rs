@@ -83,6 +83,7 @@ pub(super) struct DeclaredParameter<'p> {
     pub(super) name: &'p str,
     pub(super) default: Option<ExprId>,
     pub(super) declaration: crate::diag::Span,
+    pub(super) name_span: Option<crate::diag::Span>,
     pub(super) annotations: &'p [AnnotationRef],
     pub(super) annotation_args: &'p [Vec<ExprId>],
 }
@@ -93,6 +94,7 @@ impl<'p> From<&'p crate::ast::Param> for DeclaredParameter<'p> {
             name: &parameter.name,
             default: parameter.default,
             declaration: parameter.span,
+            name_span: parameter.name_span,
             annotations: &parameter.annotations,
             annotation_args: &parameter.annotation_args,
         }
@@ -105,6 +107,7 @@ impl<'p> From<&'p crate::ast::PropParam> for DeclaredParameter<'p> {
             name: &parameter.name,
             default: parameter.default,
             declaration: parameter.declaration_span,
+            name_span: (!parameter.is_script_parameter).then_some(parameter.span),
             annotations: &parameter.annotations,
             annotation_args: &parameter.annotation_args,
         }
@@ -184,6 +187,11 @@ impl Checker<'_> {
             "checked parameter declarations and semantic types must stay aligned"
         );
         let parameters = parameters.collect::<Vec<_>>();
+        for (parameter, &ty) in parameters.iter().zip(parameter_types) {
+            if let Some(span) = parameter.name_span {
+                self.checked_parameter_types.insert(span, ty);
+            }
+        }
         let identities = parameters
             .iter()
             .zip(parameter_types)

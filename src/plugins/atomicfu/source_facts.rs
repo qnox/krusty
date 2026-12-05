@@ -540,6 +540,7 @@ pub(super) fn record(
         bound_receivers: HashMap::default(),
         extension_calls: Vec::new(),
     };
+    recorder.value_parameters();
     recorder.declarations();
     recorder.extension_declarations();
     let operations = recorder.operations();
@@ -680,6 +681,24 @@ refusal: false,
             });
         }
         true
+    }
+
+    fn value_parameters(&mut self) {
+        if !self.ir.atomicfu_checks_value_parameters() {
+            return;
+        }
+        for &(span, ty) in self.source.checked.value_parameters() {
+            if matches!(ty.non_null().kind(), crate::types::TyKind::Obj(class, _) if is_atomic_class(class))
+            {
+                self.rejections.push(PluginRejection {
+                    refusal: false,
+                    span,
+                    message:
+                        "Function parameters with kotlinx.atomicfu.Atomic* types are unsupported."
+                            .into(),
+                });
+            }
+        }
     }
 
     /// Classify every atomic property the file declares.

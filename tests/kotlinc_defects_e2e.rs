@@ -680,6 +680,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         }),
         Quirk::ParcelizeCreatorIsLastDeclaration
         | Quirk::ScriptUsesExperimentalTemplate
+        | Quirk::AtomicfuAllowsAtomicValueParameters
         | Quirk::JvmMandatoryOptimizationUsesInlineCopyName
         | Quirk::JvmPrivateInlineScopePublishesGeneratedClass
         | Quirk::ScriptPropertyReferenceUsesTypedReceiver
