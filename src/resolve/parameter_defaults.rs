@@ -20,7 +20,7 @@ use crate::fir::{DeclarationId, DeclarationKind};
 use crate::fx_hash::{HashMap, HashSet};
 use crate::types::{AnnotationValue, Ty, TyKind};
 
-const INTRODUCED_AT: &str = "kotlin/IntroducedAt";
+pub(super) const INTRODUCED_AT: &str = "kotlin/IntroducedAt";
 
 #[derive(Default)]
 pub(super) struct DefaultParameterChecks {
