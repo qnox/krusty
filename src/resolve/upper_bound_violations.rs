@@ -242,10 +242,11 @@ impl Checker<'_> {
                 .iter()
                 .map(|(resolved, _)| *resolved)
                 .collect::<Vec<_>>();
-            if let Some((formals, template)) = self.source_alias_expansion(alias) {
+            if let Some(binding) = self.source_alias_binding(alias) {
                 self.check_alias_application_bounds(
-                    &formals,
-                    template,
+                    &binding.formals,
+                    binding.expansion,
+                    &binding.expansion_spelling,
                     &reference.targs,
                     &arguments,
                     reference.span,
@@ -294,6 +295,7 @@ impl Checker<'_> {
         &mut self,
         formals: &[String],
         template: Ty,
+        spelling: &Spelled,
         arguments: &[TypeRef],
         resolved: &[Ty],
         reference: Span,
@@ -317,13 +319,14 @@ impl Checker<'_> {
                 .written_source
                 .unwrap_or(reference),
         };
-        self.check_alias_template_bounds(&application, template, true);
+        self.check_alias_template_bounds(&application, template, spelling, true);
     }
 
     fn check_alias_template_bounds(
         &mut self,
         application: &AliasApplication<'_>,
         template: Ty,
+        spelling: &Spelled,
         outermost: bool,
     ) {
         let template = match template.kind() {
@@ -357,7 +360,7 @@ impl Checker<'_> {
                                 let (span, site) = match application.formal_argument(*argument) {
                                     Some(written) => (
                                         type_argument_span(self.file, written)?,
-                                        if outermost {
+                                        if outermost || spelling.alias.is_some() {
                                             BoundViolationSite::TypealiasExpansion
                                         } else {
                                             BoundViolationSite::Application
@@ -408,8 +411,8 @@ impl Checker<'_> {
                 .collect(),
             _ => Vec::new(),
         };
-        for component in components {
-            self.check_alias_template_bounds(application, component, false);
+        for (index, component) in components.into_iter().enumerate() {
+            self.check_alias_template_bounds(application, component, spelling.arg(index), false);
         }
     }
 
