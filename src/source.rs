@@ -73,7 +73,8 @@ impl SourceFragment {
         self
     }
 
-    pub(crate) fn name(self) -> Option<&'static str> {
+    /// The declared fragment name, when the caller supplied one.
+    pub fn name(self) -> Option<&'static str> {
         self.name
     }
 

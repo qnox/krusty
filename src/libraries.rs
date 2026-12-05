@@ -483,6 +483,11 @@ pub trait SemanticPlatform: crate::symbol_source::SymbolSource {
         dependency_access_policy::closed_dependency_access()
     }
 
+    /// Stability of an already selected member read in the current source's module scope.
+    fn member_read_stability(&self, _file: u32, property: &PropertyInfo) -> PropertyReadStability {
+        property.read_stability
+    }
+
     /// Confirm that every selected dependency was ingested completely before declaration lookup.
     fn validate_initialization(&self) -> Result<(), PlatformInitializationError> {
         Ok(())

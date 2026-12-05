@@ -142,6 +142,18 @@ pub struct JvmLibraries {
     /// not a lookup fallback: recursive metadata reads observe the same immutable raw signature.
     building_types:
         std::cell::RefCell<crate::fx_hash::HashMap<TypeName, std::sync::Arc<LibraryType>>>,
+    /// Kotlin metadata for selecting a member read's stability in separate friend scopes, keyed
+    /// by accessor owner, name and JVM descriptor. The shared property record carries the
+    /// compilation-wide answer for ordinary source sets.
+    scoped_property_stability: std::cell::RefCell<
+        crate::fx_hash::HashMap<
+            (TypeName, String, String),
+            (
+                crate::libraries::PropertyReadStability,
+                crate::libraries::PropertyReadStability,
+            ),
+        >,
+    >,
 }
 
 /// JVM-only description of a classfile field used to realize an already-normalized Kotlin
@@ -986,6 +998,7 @@ impl JvmLibraries {
             concurrent_map_purely_implemented: false,
             api_withheld: Default::default(),
             building_types: Default::default(),
+            scoped_property_stability: Default::default(),
         })
     }
 
@@ -2882,6 +2895,7 @@ impl JvmLibraries {
                     attach_interface_holder(&self.cp, cn, &mut setter);
                     Some(setter)
                 });
+                let read_stability = self.module_read_stability(mp, cn, &getter);
                 let mut property = PropertyInfo {
                     stores_backing_field: mp.field.as_ref().is_some_and(|field| {
                         ci.fields.iter().any(|stored| stored.name == field.name)
@@ -2930,7 +2944,7 @@ impl JvmLibraries {
                     setter_declaration: None,
                     source_member: None,
                     producer: PropertyProducer::KotlinAccessor,
-                    read_stability: self.module_read_stability(mp, cn),
+                    read_stability,
                 };
                 crate::libraries::realize_class_name_property(
                     cn,
@@ -3613,6 +3627,33 @@ impl crate::libraries::SemanticPlatform for JvmLibraries {
 
     fn dependency_access_policy(&self) -> &dyn crate::libraries::DependencyAccessPolicy {
         self
+    }
+
+    fn member_read_stability(
+        &self,
+        file: u32,
+        property: &PropertyInfo,
+    ) -> crate::libraries::PropertyReadStability {
+        let stability = self.scoped_property_stability.borrow();
+        if stability.is_empty() {
+            return property.read_stability;
+        }
+        let accessor = (
+            property.owner,
+            property.getter.name.clone(),
+            property.getter.descriptor.clone(),
+        );
+        let Some(&(inside, outside)) = stability.get(&accessor) else {
+            return property.read_stability;
+        };
+        if self
+            .cp
+            .grants_internal_access_in(Some(file), property.owner)
+        {
+            inside
+        } else {
+            outside
+        }
     }
 
     fn validate_initialization(&self) -> Result<(), crate::libraries::PlatformInitializationError> {

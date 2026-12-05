@@ -31,7 +31,7 @@ use crate::{cli, kotlinc_arguments};
 const FORMAT: &str = "krusty compilation fingerprint 4";
 
 /// [`FORMAT`] for [`classpath_fingerprint`].
-const CLASSPATH_FORMAT: &str = "krusty classpath fingerprint 1";
+const CLASSPATH_FORMAT: &str = "krusty classpath fingerprint 2";
 
 /// The fingerprint of the compilation `argv` describes in this process's environment, or why it
 /// cannot be taken. A command line the compilation itself would reject has no fingerprint.
@@ -181,6 +181,20 @@ pub fn classpath_fingerprint(
                     .next()
                     .expect("one read per friend outside the classpath")
                     .absorb(&mut hasher);
+            }
+        }
+    }
+    hasher.count("source friend scopes", options.source_friend_paths.len());
+    for (index, source) in options.sources.iter().enumerate() {
+        if let Some(friends) = options.source_friend_paths.get(source) {
+            hasher.count("source index", index);
+            hasher.count("source friends", friends.len());
+            for friend in friends {
+                if let Some(position) = classpath.iter().position(|entry| entry == friend) {
+                    hasher.count("classpath entry", position);
+                } else {
+                    hasher.text("outside the classpath", "");
+                }
             }
         }
     }
