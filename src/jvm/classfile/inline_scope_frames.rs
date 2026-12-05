@@ -19,12 +19,14 @@ use super::line_numbers::interleave_dropped_lines;
 use super::local_variables::LocalEntryPlacement;
 use super::{ClassWriter, CodeBuilder};
 use crate::jvm::inliner::{inline_scopes, InlineScopes};
+use crate::kotlin_version::ReferenceProfile;
 
 pub(super) type LocalEntry = (u16, Option<u16>, u16, String, String);
 
 #[derive(Clone, Default)]
 pub(super) struct EmittedInlineScopes {
     numbered: Vec<InlineScopeFrame>,
+    reference: ReferenceProfile,
     open_local_ranges: Vec<(usize, u16)>,
     local_ranges: Vec<(Range<usize>, u16)>,
 }
@@ -69,7 +71,12 @@ impl CodeBuilder {
         &self.inline_scopes.numbered
     }
 
-    pub fn register_inline_scope_frame(&mut self, frame: InlineScopeFrame) {
+    pub fn register_inline_scope_frame(
+        &mut self,
+        frame: InlineScopeFrame,
+        reference: ReferenceProfile,
+    ) {
+        self.inline_scopes.reference = reference;
         self.inline_scopes.numbered.push(frame);
     }
 
@@ -418,6 +425,7 @@ impl<'c> Naming<'c> {
         let mut scopes = InlineScopes {
             inlined: this.scope - 1,
             call_site_line: self.call_site_line(frame).unwrap_or(0),
+            reference: self.code.inline_scopes.reference,
         };
         let numbered = scopes.number_table(&[], &table);
         for (entry, name) in body.into_iter().zip(numbered) {
@@ -493,8 +501,8 @@ mod tests {
         let mut placed = frame(1, lambda, Some(0), 23);
         placed.scope = 2;
         placed.count = 1;
-        code.register_inline_scope_frame(callee);
-        code.register_inline_scope_frame(placed);
+        code.register_inline_scope_frame(callee, ReferenceProfile::default());
+        code.register_inline_scope_frame(placed, ReferenceProfile::default());
         assert_eq!(
             names(&code),
             [
@@ -531,9 +539,9 @@ mod tests {
         inner.unit = Some(1);
         inner.scope = 1;
         inner.count = 1;
-        code.register_inline_scope_frame(callee);
-        code.register_inline_scope_frame(outer);
-        code.register_inline_scope_frame(inner);
+        code.register_inline_scope_frame(callee, ReferenceProfile::default());
+        code.register_inline_scope_frame(outer, ReferenceProfile::default());
+        code.register_inline_scope_frame(inner, ReferenceProfile::default());
         assert_eq!(
             names(&code),
             [
