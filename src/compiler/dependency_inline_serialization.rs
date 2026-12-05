@@ -105,27 +105,43 @@ fn queue_dependencies(
                 callee,
                 dispatch_receiver,
                 ..
-            } => {
-                if let Callee::External {
+            } => match callee.as_ref() {
+                Callee::External {
                     target,
                     default_provider: None,
                     substitutions,
                     defaults,
                     ..
-                } = callee.as_ref()
-                {
+                } if substitutions.is_empty() && defaults.is_empty() => {
                     // A source extension puts its receiver in the separate operand slot.
                     // An instance member uses the same slot for dispatch.
-                    if substitutions.is_empty()
-                        && defaults.is_empty()
-                        && (dispatch_receiver.is_none()
-                            || platform.external_callable(*target).is_some_and(|selected| {
-                                selected.kind == crate::libraries::ExternalCallableKind::Extension
-                            }))
+                    if dispatch_receiver.is_none()
+                        || platform.external_callable(*target).is_some_and(|selected| {
+                            selected.kind == crate::libraries::ExternalCallableKind::Extension
+                        })
                     {
                         candidates.push(*target);
                     }
                 }
+                Callee::Intrinsic {
+                    operation:
+                        crate::ir::IrIntrinsic::NullableAnyToString {
+                            inline_dependency: Some(identity),
+                        },
+                    ..
+                } => candidates.push(*identity),
+                _ => {}
+            },
+            IrExpr::StringConcat(_, crate::ir::IrConcatForm::Source(steps)) => {
+                candidates.extend(steps.iter().filter_map(|step| match step {
+                    crate::ir::IrConcatStep::Plus {
+                        inline_dependency, ..
+                    }
+                    | crate::ir::IrConcatStep::NullableToString { inline_dependency } => {
+                        *inline_dependency
+                    }
+                    _ => None,
+                }));
             }
             IrExpr::Vararg { array_type, .. } if !generated_calls.contains_key(array_type) => {
                 let Some(signature) =

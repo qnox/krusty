@@ -1614,8 +1614,10 @@ pub(super) fn lower_fir_intrinsic(operation: &crate::fir::FirIntrinsic) -> crate
         crate::fir::FirIntrinsic::StringPlus { .. } => {
             unreachable!("a String.plus call is a concatenation, lowered with its flattened parts")
         }
-        crate::fir::FirIntrinsic::NullableAnyToString => {
-            crate::ir::IrIntrinsic::NullableAnyToString
+        crate::fir::FirIntrinsic::NullableAnyToString { inline_dependency } => {
+            crate::ir::IrIntrinsic::NullableAnyToString {
+                inline_dependency: *inline_dependency,
+            }
         }
         crate::fir::FirIntrinsic::PrimitiveCompare { operand } => {
             crate::ir::IrIntrinsic::PrimitiveCompare {

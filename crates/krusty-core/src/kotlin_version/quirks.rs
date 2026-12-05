@@ -424,6 +424,13 @@ quirks! {
         kind: Output,
         platforms: [Jvm],
     }
+    /// Clashes on generated JVM facade methods point at the source package directive.
+    JvmFacadeClashPointsToPackageDirective {
+        since: Some(KotlinVersion::V2_5_0),
+        fixed_in: None,
+        kind: Output,
+        platforms: [Jvm],
+    }
     /// Generated and inherited JVM signature clashes point to the owning classifier's name.
     JvmClashPointsToClassName {
         since: Some(KotlinVersion::V2_5_0),
@@ -731,6 +738,14 @@ quirks! {
         kind: Output,
         platforms: [Jvm],
     }
+    /// A regenerated class keeps the original `InnerClasses` name of its copied SAM wrapper.
+    /// Kotlin 2.5 records the wrapper the inlined code constructs.
+    InlineObjectInnerClassKeepsOriginalSamWrapperName {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [Jvm],
+    }
     /// A Kotlin/Native program keeps one declaration of each signature that several of its
     /// libraries serialize, the one of the last library in its library order (each `-library` in
     /// order, after those of its dependencies not already listed), and links every reference to
@@ -898,6 +913,13 @@ quirks! {
         fixed_in: Some(KotlinVersion::V2_5_0),
         kind: Defect,
         platforms: [WasmJs, WasmWasi],
+    }
+    /// Atomicfu checks a property's publication through the full chain of enclosing classifiers.
+    AtomicfuChecksEffectivePropertyVisibility {
+        since: Some(KotlinVersion::V2_5_0),
+        fixed_in: None,
+        kind: Output,
+        platforms: [],
     }
     /// The serialization plugin includes sealed classes in its published property order.
     SerializationMetadataIncludesSealedPropertyOrder {

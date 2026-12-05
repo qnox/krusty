@@ -694,17 +694,21 @@ pub fn regenerate(
     let keep_original_singletons = regeneration
         .reference
         .has(crate::kotlin_version::Quirk::InlineObjectInnerClassKeepsOriginalSingletonName);
+    let keep_original_sam_wrappers = regeneration
+        .reference
+        .has(crate::kotlin_version::Quirk::InlineObjectInnerClassKeepsOriginalSamWrapperName);
     for inner in &original.inner_classes {
         if dropped_continuations.contains(&inner.name) {
             continue;
         }
-        // The SAM wrapper retains its original row. Earlier JVM compilers also retain a nested
-        // singleton's original row, even though the regenerated code names the copy.
+        // Older compilers leave the producer's names in some rows even though the regenerated
+        // code constructs the copies. All other rows follow the same remapping as the code.
         let keep_original = (keep_original_singletons
             && regenerated_singletons.contains(&inner.name))
-            || sam_wrappers
-                .iter()
-                .any(|wrapper| wrapper.original == inner.name);
+            || (keep_original_sam_wrappers
+                && sam_wrappers
+                    .iter()
+                    .any(|wrapper| wrapper.original == inner.name));
         let spec = InnerClassSpec {
             inner: if keep_original {
                 inner.name.clone()

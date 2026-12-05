@@ -871,7 +871,7 @@ fn intrinsic(
         // `toString()` on a builtin value, `Any?.toString()` on `null`, and an unsigned value's
         // `toString()` are each intrinsic-const: the value's string conversion.
         (
-            FirIntrinsic::NullableAnyToString | FirIntrinsic::UnsignedToString { .. },
+            FirIntrinsic::NullableAnyToString { .. } | FirIntrinsic::UnsignedToString { .. },
             receiver,
             [],
         ) => {

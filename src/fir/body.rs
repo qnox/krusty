@@ -264,8 +264,11 @@ pub enum FirIntrinsic {
     /// `+` rather than calling `plus`.
     StringPlus {
         operator: bool,
+        inline_dependency: Option<ExternalCallableId>,
     },
-    NullableAnyToString,
+    NullableAnyToString {
+        inline_dependency: Option<ExternalCallableId>,
+    },
     PrimitiveCompare {
         operand: ResolvedTy,
     },

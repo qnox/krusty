@@ -1463,6 +1463,8 @@ pub enum InlineLambdaPlacement {
 #[derive(Default)]
 pub struct IrFile {
     pub package: Option<String>,
+    /// Source location of the package keyword, if the file has a package directive.
+    pub package_keyword_span: Option<crate::diag::Span>,
     pub source_line_count: u32,
     /// Every source file in this compilation, so a copied inline body can name the file it came
     /// from. Empty when a test builds an [`IrFile`] without the production compiler.
@@ -2683,6 +2685,12 @@ impl IrFile {
     pub(crate) fn moves_unbound_callable_references_when_reordering(&self) -> bool {
         self.reference
             .has(crate::kotlin_version::Quirk::NamedArgumentsMoveUnboundCallableReferences)
+    }
+
+    /// Whether atomicfu checks every enclosing classifier when it checks a property's visibility.
+    pub(crate) fn atomicfu_checks_effective_property_visibility(&self) -> bool {
+        self.reference
+            .has(crate::kotlin_version::Quirk::AtomicfuChecksEffectivePropertyVisibility)
     }
 
     /// Whether this file is a Kotlin script, which compiles to its script class.

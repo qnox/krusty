@@ -31021,7 +31021,8 @@ impl<'a> Checker<'a> {
     /// Resolve a syntactic type without erasing source nullability.
     fn type_ref_ty(&mut self, scope: &CheckerScope<'_>, r: &TypeRef) -> Ty {
         self.retain_resolved_type_use_annotations(scope, r);
-        let (resolved, conflicts) = self.type_ref_ty_resolved(scope, r);
+        let (resolved, conflicts) =
+            self.with_upper_bound_source(r.span, |checker| checker.type_ref_ty_resolved(scope, r));
         // Nullability on the written use is part of the intermediate type kotlinc quotes. The
         // conflict spans belong to this application; nested alias arguments already reported theirs.
         self.report_alias_projection_conflicts(&conflicts, resolved);
