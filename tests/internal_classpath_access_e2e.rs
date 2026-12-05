@@ -224,7 +224,7 @@ fn separate_source_scopes_do_not_inherit_the_platforms_friend_paths() {
     let analysis = analyze_source_set_streaming(
         &inputs,
         PlatformProvider::jvm(Box::new(libraries)),
-        &krusty::features::Session::default(),
+        &krusty::features::LangFeatures::from_environment().into(),
         &mut diagnostics,
     );
     let _ = check_frontend_only(analysis, &mut diagnostics);
