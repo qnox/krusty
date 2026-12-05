@@ -197,6 +197,27 @@ impl Checker<'_> {
         }
     }
 
+    /// The facts an arm body may assume when its comma-separated conditions are alternatives:
+    /// what every alternative proves, joined to the common supertype of what each proved.
+    pub(super) fn when_alternative_narrowings(
+        &self,
+        scope: &CheckerScope<'_>,
+        subject: Option<ExprId>,
+        conditions: &[WhenCondition],
+    ) -> WhenNarrowings {
+        let (mut alternatives, mut declined) = (Vec::new(), Vec::new());
+        for &condition in conditions {
+            let (casts, mut condition_declined) =
+                self.when_condition_narrowings(scope, subject, condition, true);
+            alternatives.push(casts);
+            declined.append(&mut condition_declined);
+        }
+        (
+            self.joined_alternative_narrowings(scope, &alternatives),
+            declined,
+        )
+    }
+
     /// The facts every later arm may assume once this arm's conditions all failed. Conditions
     /// joined by commas are alternatives, so reaching the next arm means each one was false.
     pub(super) fn when_fallthrough_narrowings(
