@@ -529,13 +529,20 @@ fn hoist_stmt(
             update,
             post_test,
             label,
+            inline_return_frame,
         } => {
             // The loop CONDITION/update stay for the flattener; but a statement in the loop BODY with a
             // suspension buried in a call argument (`list.addAll(repo.get())` in a `for`) must be hoisted
             // to `val tmp = repo.get(); list.addAll(tmp)` — the flattener models a bound-local suspension,
             // not one in an argument. Recurse into the body block (in place); nested loops recurse too.
-            let (cond, body, update, post_test, label) =
-                (*cond, *body, *update, *post_test, label.clone());
+            let (cond, body, update, post_test, label, inline_return_frame) = (
+                *cond,
+                *body,
+                *update,
+                *post_test,
+                label.clone(),
+                *inline_return_frame,
+            );
             if matches!(ir.exprs[body as usize], IrExpr::Block { .. }) {
                 // A loop body is always a statement region. Inline expansion can leave its final
                 // expression in the block's `value` slot (for example `run { captured += await() }`).
@@ -566,6 +573,7 @@ fn hoist_stmt(
                 update,
                 post_test,
                 label,
+                inline_return_frame,
             };
             out.push(stmt);
             return;
@@ -780,15 +788,12 @@ fn hoist_expr(
                     .and_then(|fid| typing.orig_rets.get(fid as usize).cloned())
             })
             .unwrap_or_else(object_ty);
-        // A same-file callee's own type parameters are not the caller's; the target decides what
-        // the caller's temporary holds for them.
-        let ty = match suspend_call_fid(ir, e, suspend_set).and_then(|fid| ir.signatures.get(&fid))
-        {
-            Some(signature) => typing
-                .representation
-                .suspension_result(ty, &signature.type_params),
-            None => ty,
-        };
+        // A callee's own type parameters are not the caller's, whether the callee is this file's or
+        // another unit's; the target decides what the caller's temporary holds for them.
+        let callee_formals = suspend_call_fid(ir, e, suspend_set)
+            .and_then(|fid| ir.signatures.get(&fid))
+            .map_or(&[][..], |signature| signature.type_params.as_slice());
+        let ty = typing.representation.suspension_result(ty, callee_formals);
         let tmp = max_value_index(ir) + 1;
         let var = ir.add_expr(IrExpr::Variable {
             index: tmp,

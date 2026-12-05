@@ -108,8 +108,11 @@ pub(crate) fn complete_return_only_captured_receiver_bindings(
         .zip(&generic_sig.formal_bounds)
         .enumerate()
     {
+        // A formal bounded by a capture takes it even where the expected result bound the formal
+        // first: the capture is not denotable, so the expectation can only relate to it.
+        let bounded_by_capture = bounds.iter().any(|bound| bound.non_null().is_captured());
         if explicit.fixes(index)
-            || bindings.contains_key(formal.as_str())
+            || (bindings.contains_key(formal.as_str()) && !bounded_by_capture)
             || !crate::types::ty_mentions_param(generic_sig.ret, std::slice::from_ref(formal))
             || generic_sig.params.iter().any(|parameter| {
                 crate::types::ty_mentions_param(*parameter, std::slice::from_ref(formal))
@@ -123,10 +126,17 @@ pub(crate) fn complete_return_only_captured_receiver_bindings(
         let star = Ty::star_projection(Ty::nullable(Ty::obj("kotlin/Any")));
         let mut recursive_approximation = GSigBinds::default();
         for (receiver_formal, captured) in receiver_bindings {
-            if captured.projection_inner().is_some()
+            if (captured.projection_inner().is_some() || captured.is_captured())
                 && crate::types::ty_mentions_param(*bound, &[receiver_formal.to_string()])
             {
-                recursive_approximation.insert(*receiver_formal, star);
+                recursive_approximation.insert(
+                    *receiver_formal,
+                    if captured.is_captured() {
+                        *captured
+                    } else {
+                        star
+                    },
+                );
             }
         }
         let captured_upper = match bound.non_null().kind() {
@@ -134,12 +144,17 @@ pub(crate) fn complete_return_only_captured_receiver_bindings(
                 receiver_bindings
                     .get(receiver_formal.as_str())
                     .copied()
-                    .filter(|captured| captured.projection_inner().is_some())
+                    .filter(|captured| {
+                        captured.projection_inner().is_some() || captured.is_captured()
+                    })
                     .map(Ty::projection_read_ty)
             }
             TyKind::InProjection(_) | TyKind::OutProjection(_) | TyKind::StarProjection(_) => {
                 Some(bound.non_null().projection_read_ty())
             }
+            // The bound is already the receiver's capture (the signature reads it through the
+            // receiver): the formal is that capture.
+            TyKind::Captured(..) => Some(bound.non_null()),
             _ if !recursive_approximation.is_empty() => Some(*bound),
             _ => None,
         };

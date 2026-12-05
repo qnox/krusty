@@ -91,6 +91,9 @@ pub struct FirSamConversion {
     pub result: ResolvedTy,
     pub declared_parameters: Box<[ResolvedTy]>,
     pub declared_result: ResolvedTy,
+    /// The method as a member of the interface itself (see `SamSignature::interface_params`).
+    pub interface_parameters: Box<[ResolvedTy]>,
+    pub interface_result: ResolvedTy,
     pub context_count: u32,
     pub has_receiver: bool,
     pub suspend: bool,
@@ -261,8 +264,11 @@ pub enum FirIntrinsic {
     /// `+` rather than calling `plus`.
     StringPlus {
         operator: bool,
+        inline_dependency: Option<ExternalCallableId>,
     },
-    NullableAnyToString,
+    NullableAnyToString {
+        inline_dependency: Option<ExternalCallableId>,
+    },
     PrimitiveCompare {
         operand: ResolvedTy,
     },
@@ -413,6 +419,10 @@ pub enum FirCallTarget {
         /// callable of its own and leaves this unset; `kind` names its property. A target realizes
         /// a dependency holder's physical entry from the external case.
         declaration: Option<super::ResolvedFunctionOverrideTarget>,
+        /// Exact identities of the declarations the selected declaration overrides, as the member
+        /// hierarchy proved them. Lowering freezes them with a dependency declaration's identity,
+        /// as it does for an ordinary dependency call.
+        overridden_declarations: Box<[crate::types::OverriddenDeclaration]>,
         source_member: Option<crate::libraries::SourceMember>,
         /// The selected declaration is a `suspend` function: the call is a suspension point, and
         /// a target passes it a continuation.
@@ -677,6 +687,11 @@ pub struct FirAnonymousObject {
     pub capture_order: Box<[u32]>,
     pub delegate_arguments: Box<[FirInterfaceDelegateArgument]>,
     pub super_arguments: Box<[FirAnonymousSuperArgument]>,
+    /// The declaration's source lines. An object a foreign inline template declares is lowered
+    /// after its own file's syntax is gone, so they travel with the checked expression.
+    pub decl_line: u32,
+    pub decl_start_line: u32,
+    pub decl_end_line: u32,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -785,6 +800,8 @@ pub enum FirCallableReferenceTarget {
         /// the leading unbound reference parameter; ordinary/nested constructors leave it absent.
         outer: Option<ResolvedTy>,
         parameters: Box<[ResolvedTy]>,
+        /// Position of the vararg in `parameters`, excluding the enclosing instance.
+        vararg_parameter: Option<u32>,
         result: ResolvedTy,
     },
     External {
@@ -799,6 +816,8 @@ pub enum FirCallableReferenceTarget {
         declared_receiver: Option<ResolvedTy>,
         extension_receiver: bool,
         parameters: Box<[ResolvedTy]>,
+        /// Position of the vararg in `parameters`, excluding dispatch or extension receivers.
+        vararg_parameter: Option<u32>,
         result: ResolvedTy,
         /// The provider's declared result before call-site substitution.
         declared_result: Option<ResolvedTy>,
@@ -1396,6 +1415,10 @@ pub enum FirExprKind {
         /// `else` result must be deeply exhaustive too; without one, the resolver typed it by its
         /// branches only when it proved it exhaustive.
         deeply_exhaustive: bool,
+        /// The function an exhaustive subject `when` without an `else` passes its subject to when no
+        /// branch matches (`+NoWhenBranchMatchedExceptionWithMessage`). `None` keeps the plain
+        /// `NoWhenBranchMatchedException()` failure, and a `when` that is not exhaustive has none.
+        subject_failure: Option<FirRuntimeFunction>,
     },
     Block {
         statements: Box<[FirStatementId]>,

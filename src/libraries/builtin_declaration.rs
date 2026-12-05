@@ -95,6 +95,15 @@ pub(crate) fn semantic_call_role(
     if super::builtin_member_realization::string_compare_intrinsic(&declaration).is_some() {
         return Some(SemanticCallRole::KotlinStringCompareTo);
     }
+    if declaration.name == "compareTo"
+        && declaration.is_operator
+        && !declaration.is_infix
+        && declaration.ret == Ty::Int
+        && crate::types::builtin_semantic(declaration.owner)
+            .is_some_and(|ty| ty.is_unsigned() && declaration.params == [ty])
+    {
+        return Some(SemanticCallRole::KotlinUnsignedCompareTo);
+    }
     if let Some(operation) =
         crate::libraries::intrinsic_const_numeric::member_operation(&declaration)
     {
@@ -235,6 +244,24 @@ mod tests {
                 "a different owner or signature does not declare string comparison"
             );
         }
+
+        for ty in [Ty::UByte, Ty::UShort, Ty::UInt, Ty::ULong] {
+            let parameters = [ty];
+            let mut comparison = declaration(
+                ty.kotlin_class_internal().expect("an unsigned classifier"),
+                "compareTo",
+                &parameters,
+                Ty::Int,
+            );
+            comparison.is_operator = true;
+            assert_eq!(
+                semantic_call_role(comparison),
+                Some(SemanticCallRole::KotlinUnsignedCompareTo)
+            );
+        }
+        let mut mixed = declaration(crate::types::wk::ulong(), "compareTo", &[Ty::UInt], Ty::Int);
+        mixed.is_operator = true;
+        assert_eq!(semantic_call_role(mixed), None);
 
         let parameter = Ty::ty_param("T", Ty::obj_name(any));
         let parameters = [parameter];

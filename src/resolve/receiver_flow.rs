@@ -22,18 +22,36 @@ impl Checker<'_> {
         scope: &CheckerScope<'_>,
         receivers: &mut [ImplicitReceiver],
     ) {
+        // A flow fact about an enclosing receiver (`if (this == null) return`) still holds inside a
+        // receiver lambda that pushed a nearer one: `this@ext` is stable, so each rung is read at
+        // the type proved for its own identity.
+        for receiver in receivers.iter_mut().filter(|receiver| !receiver.current) {
+            let path = NarrowPath::root_only(PathRoot::Receiver(receiver.identity));
+            let declared = receiver.declared_ty;
+            if let Some(narrowed) = self
+                .lookup_path_narrowing(scope, &path)
+                .filter(|narrowed| *narrowed != declared && *narrowed != Ty::Error)
+            {
+                receiver.ty = self.receiver_view_with_proof(receiver.declared_ty, narrowed);
+            }
+        }
         let Some(narrowed) = self.actual_this_narrow(scope) else {
             return;
         };
         let Some(current) = receivers.iter_mut().find(|receiver| receiver.current) else {
             return;
         };
-        // An `is B` proof on a receiver of an incomparable declared type keeps both: bare
-        // members of the declaration and of `B` stay visible (`check(this is B); field = x`).
-        current.ty = match self.declared_constituent_beside_proof(current.declared_ty, narrowed) {
+        current.ty = self.receiver_view_with_proof(current.declared_ty, narrowed);
+    }
+
+    /// A receiver's view under a proof about it. An `is B` proof on a receiver of an incomparable
+    /// declared type keeps both: bare members of the declaration and of `B` stay visible
+    /// (`check(this is B); field = x`).
+    fn receiver_view_with_proof(&self, declared: Ty, narrowed: Ty) -> Ty {
+        match self.declared_constituent_beside_proof(declared, narrowed) {
             Some(kept) => Ty::intersection(&[narrowed, kept]),
             None => narrowed,
-        };
+        }
     }
 }
 
@@ -553,7 +571,10 @@ impl CompletedFlow {
             // This is a fact proved by a completed expression, not a source write. Actual
             // assignments already record their binding identity while they are checked; using the
             // write API here would make an enclosing catch discard a still-valid entry narrowing.
-            scope.narrow_local(&name, Some(ty));
+            // Recording on this frame only also leaves an enclosing smart cast in place: a local
+            // function's body is not an edge of its caller, so publishing the declared type of a
+            // variable the function never assigned must not wipe the caller's proof.
+            scope.record_local_flow_fact(&name, ty);
         }
     }
 

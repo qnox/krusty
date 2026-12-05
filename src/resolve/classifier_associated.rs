@@ -80,7 +80,7 @@ impl Checker<'_> {
         receiver: Ty,
         name: &str,
     ) -> Result<Option<(Ty, CalleeProperty)>, PropertyReadAmbiguity> {
-        if let Some(selection) = self.select_property_read(scope, receiver, name)? {
+        if let Some(selection) = self.invoke_callee_property_read(scope, receiver, name)? {
             return Ok(Some((selection.ty(), CalleeProperty::Member(selection))));
         }
         let Some(internal) = receiver.non_null().obj_internal() else {
@@ -161,6 +161,7 @@ impl Checker<'_> {
                 ExprLowering::AssociatedPropertyRead {
                     stable_declaration: property.stable_declaration,
                     external_identity: property.getter.external_property_identity,
+                    mutable: property.setter.is_some(),
                     singleton_dispatch: property.getter.singleton_dispatch.as_deref().map(
                         |singleton| SingletonValue {
                             classifier: singleton.classifier,

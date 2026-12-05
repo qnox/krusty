@@ -12,7 +12,7 @@ use super::{
 use crate::fir::ResolvedInterfaceDelegation;
 use crate::types::{Ty, TypeName};
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ResolvedClassifierHeader {
     pub declaration_name: Option<crate::types::ClassifierDeclarationName>,
     pub declaration: DeclarationId,

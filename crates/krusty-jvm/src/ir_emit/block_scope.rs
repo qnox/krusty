@@ -60,7 +60,7 @@ impl Emitter<'_> {
         }
         self.link_safe_call_chain(block, code);
         let copied_caller = self.copied_function_caller(block, code);
-        let saved = self.open_slot_scope();
+        let saved = self.open_slot_scope(code);
         let terminal_target = self.terminal_statement_target.take();
         let marked_initializer = self.renders_initializer_boundary(block);
         self.mark_initializer_line(block, false, code);
@@ -172,7 +172,7 @@ impl Emitter<'_> {
             super::discard(self.value_ty(discarded), code);
         }
         self.block_depth -= 1;
-        self.restore_slot_scope(saved);
+        self.restore_slot_scope(saved, code);
         self.release_reserved_inline_stack(reserved_inline_stack);
         // A statement-position inline expansion ran under the callee. Forget the line in effect so
         // the next mark is written even when it names that same line: a one-line `Unit` body marks
@@ -213,8 +213,9 @@ impl Emitter<'_> {
         let enclosing_operands = self.enter_external_operand_scope(block);
         self.reserve_receivers_read_twice(stmts, value);
         let enclosing_statement_line = self.statement_line;
-        let saved = self.open_slot_scope();
+        let saved = self.open_slot_scope(code);
         self.block_depth += 1;
+        self.note_lambda_body_block(block);
         let brace_join_depth = self.unit_lambda_brace_depth();
         let owned_unit_frames = self.unit_frames_this_lambda_closes(stmts, value);
         if !owned_unit_frames.is_empty() {
@@ -327,7 +328,7 @@ impl Emitter<'_> {
                                 );
                             }
                             self.block_depth -= 1;
-                            self.restore_slot_scope(saved);
+                            self.restore_slot_scope(saved, code);
                             self.release_reserved_inline_stack(reserved_inline_stack);
                             self.statement_line = enclosing_statement_line;
                             self.leave_external_operand_scope(enclosing_operands);
@@ -390,6 +391,7 @@ impl Emitter<'_> {
         // A callable's own scope is its body. A value-returning lambda keeps those locals
         // open through the return, the same way a statement-position callable scope does.
         let mut anchored = false;
+        let mut lambda_returned = false;
         if !anchored_lambda_result && !self.ir.callable_scopes.contains(&block) {
             self.adapt_pending_copied_result_before_lambda_close(stmts, value, code);
             self.close_external_inline_frame(block, code);
@@ -400,6 +402,7 @@ impl Emitter<'_> {
             if self.transformer_owns_method() && self.opens_same_module_function_frame(block) {
                 self.return_from_copied_function(value, code);
             }
+            lambda_returned = self.return_from_spliced_lambda(stmts, code);
             self.close_scope_locals(code, false);
             if function_bracket {
                 // The caller's stack is back before the caller's line resumes
@@ -447,15 +450,16 @@ impl Emitter<'_> {
                 .filter(|pending| pending.defers_frame_close())
             {
                 pending.closes_spliced_frame = true;
+                pending.lambda_returned = lambda_returned;
             } else {
-                self.close_spliced_lambda_frame(block, false, code);
+                self.close_spliced_lambda_frame_with(block, false, true, lambda_returned, code);
             }
         }
         if let Some((invocation, ret)) = deferred_invocation_result {
             self.finish_function_invocation_result(invocation, ret, code);
         }
         self.block_depth -= 1;
-        self.restore_slot_scope(saved);
+        self.restore_slot_scope(saved, code);
         self.release_reserved_inline_stack(reserved_inline_stack);
         self.statement_line = enclosing_statement_line;
         self.leave_external_operand_scope(enclosing_operands);
@@ -472,6 +476,18 @@ impl Emitter<'_> {
         // ordinary after-frame path.
         let adapts_before_lambda_close = self.active_safe_call_selector_contains(block)
             && self.trailing_value_opens_spliced_lambda_frame(value);
+        // The copied body returns a suspension point's erased result as its declaration does:
+        // kotlinc's template coerces it to the declaration's erased result, and the caller
+        // narrows it to the call site's type once the frame has returned.
+        if self.ir.is_inline_result_boundary(block)
+            && self.erases_copied_frame_result(block)
+            && self.erased_suspension_point(value).is_some()
+        {
+            return Some(CopiedFrameResult::Suspension {
+                value,
+                ty: self.value_ty(value),
+            });
+        }
         let tail = self.copied_frame_tail(block, value)?;
         let expression = tail.expression();
         match *self.ir.expr(expression) {
@@ -827,6 +843,10 @@ impl Emitter<'_> {
                 self.emit_value(value, code);
                 result
             }
+            CopiedFrameResult::Suspension { value, .. } => {
+                self.emit_erased_suspension(value, code);
+                result
+            }
             CopiedFrameResult::Coercion {
                 expression,
                 arg,
@@ -892,6 +912,11 @@ impl Emitter<'_> {
                     code.forget_line();
                     code.mark_line(caller_line);
                     self.narrow_invocation_result(ret, code);
+                }
+            }
+            CopiedFrameResult::Suspension { ty, .. } => {
+                if !code.is_dead() {
+                    self.coerce_erased_suspension_result(ty, code);
                 }
             }
             CopiedFrameResult::Coercion {
@@ -1023,11 +1048,16 @@ impl Emitter<'_> {
         // inlined lambda's invocation is a call of the callee's own, whose line its frame's close
         // already restored, so the return stays on it.
         let mut returned = value;
+        // A `suspendCoroutineUninterceptedOrReturn` block is an inline call of its own, which
+        // ends on its own last line.
         while let Some(IrExpr::Block {
             stmts,
             value: Some(inner),
         }) = returned
-            .filter(|&expression| !self.closes_copied_function_frame(expression))
+            .filter(|&expression| {
+                !self.closes_copied_function_frame(expression)
+                    && !self.ir.is_unintercepted_suspension(expression)
+            })
             .map(|expression| self.ir.expr(expression))
         {
             if self.opens_spliced_lambda_frame(stmts) {
@@ -1539,17 +1569,35 @@ impl Emitter<'_> {
     /// at the invocation the lambda replaced. The local-end label sits on the `nop`, and the next
     /// debug point (the inline-function frame's end, or the consumer) keeps it.
     fn close_spliced_lambda_frame(&mut self, block: u32, brace: bool, code: &mut CodeBuilder) {
-        self.close_spliced_lambda_frame_with(block, brace, true, code);
+        self.close_spliced_lambda_frame_with(block, brace, true, false, code);
+    }
+
+    /// kotlinc's inliner replaces the return of a lambda it inlines with `nop; goto end`
+    /// (`MethodInliner.processReturns`), and the lambda's own locals (its parameters and frame
+    /// marker) end at that `end`. Written here, before the frame's locals close, in a method the
+    /// transformer takes; whether it was.
+    fn return_from_spliced_lambda(&mut self, stmts: &[u32], code: &mut CodeBuilder) -> bool {
+        if code.is_dead()
+            || !self.transformer_owns_method()
+            || !self.opens_spliced_lambda_frame(stmts)
+        {
+            return false;
+        }
+        code.nop();
+        jump_to_next(code);
+        true
     }
 
     /// [`Self::close_spliced_lambda_frame`], where `marks_line` is false when the coercion of the
     /// frame's result already wrote the call's line back (see `restored_call_line`): the closing
-    /// mark would repeat that entry.
+    /// mark would repeat that entry. `returned` when [`Self::return_from_spliced_lambda`] already
+    /// wrote the lambda's return.
     fn close_spliced_lambda_frame_with(
         &mut self,
         block: u32,
         brace: bool,
         marks_line: bool,
+        returned: bool,
         code: &mut CodeBuilder,
     ) {
         let IrExpr::Block { stmts, .. } = self.ir.expr(block) else {
@@ -1575,11 +1623,14 @@ impl Emitter<'_> {
                 self.mark_expression_line(block, line, code);
             }
         } else if self.transformer_owns_method() {
-            // kotlinc's inliner replaces the lambda's return with a jump past its body
+            // kotlinc's inliner replaces the lambda's return with `nop; goto end`
             // (`MethodInliner.processReturns`), where the line in effect resumes. The jump ends the
             // coroutine transformer's search for the line after a suspension in the body
-            // (`nextDefinitelyHitLineNumber`); the optimizer then removes it.
-            jump_to_next(code);
+            // (`nextDefinitelyHitLineNumber`); the optimizer then removes both.
+            if !returned {
+                code.nop();
+                jump_to_next(code);
+            }
             self.mark_frame_resumption_line(block, marks_line, code);
             // An external declaration whose body is this call returns its result right away: the
             // inliner replaces that return the same way, keeping the `nop` on the resumed line.
@@ -1631,6 +1682,7 @@ impl Emitter<'_> {
         self.reserve_receivers_read_twice(&stmts, value);
         let enclosing_statement_line = self.statement_line;
         self.block_depth += 1;
+        self.note_lambda_body_block(block);
         let mut dead = false;
         let last_statement = stmts.len().checked_sub(1);
         let mut lambda_unit_after_effects = close_statement_lambda
@@ -1979,6 +2031,7 @@ impl Emitter<'_> {
                 pending.block,
                 false,
                 !pending.restored_call_line,
+                pending.lambda_returned,
                 code,
             );
             if reset {
@@ -2018,7 +2071,11 @@ impl Emitter<'_> {
         let mut i = 0;
         while i < self.open_locals.len() {
             if self.open_locals[i].depth >= depth {
-                closed.push(self.open_locals.remove(i));
+                let local = self.open_locals.remove(i);
+                // A lambda body's block local is held for the lambda's own scope end.
+                if let Some(local) = self.hold_lambda_body_local(depth, local, end) {
+                    closed.push(local);
+                }
             } else {
                 i += 1;
             }
@@ -2099,16 +2156,18 @@ impl Emitter<'_> {
     }
 
     /// Open a lexical slot scope: the value map to restore and the frame point to leave back to.
-    pub(super) fn open_slot_scope(&self) -> SlotScope {
+    pub(super) fn open_slot_scope(&self, code: &CodeBuilder) -> SlotScope {
         SlotScope {
             slots: self.slots.clone(),
             frame: self.frame.mark(),
+            inline_local_depth: code.inline_local_scope_depth(),
         }
     }
 
     /// Close a lexical slot scope: restore the value map and leave the locals declared in it, as
     /// kotlinc's block end does.
-    pub(super) fn restore_slot_scope(&mut self, scope: SlotScope) {
+    pub(super) fn restore_slot_scope(&mut self, scope: SlotScope, code: &mut CodeBuilder) {
+        code.close_inline_local_ranges(scope.inline_local_depth);
         let current = std::mem::take(&mut self.slots);
         let results = self.inline_return_result_values();
         self.slots = close_slot_scope(current, scope.slots, &results, &mut self.unassigned_values);
@@ -2159,6 +2218,11 @@ fn inline_stack_coercion_owner(
 /// empty value wrappers.
 fn spliced_lambda_result_owner(ir: &krusty::ir::IrFile, mut expression: u32) -> Option<u32> {
     loop {
+        // A `suspendCoroutineUninterceptedOrReturn` block's result is the primitive's, which its
+        // body returns after the lambda's frame closes and the suspension is probed.
+        if ir.is_unintercepted_suspension(expression) {
+            return None;
+        }
         let IrExpr::Block { stmts, value } = ir.expr(expression) else {
             return None;
         };
@@ -2304,6 +2368,7 @@ fn close_slot_scope(
 pub(super) struct SlotScope {
     slots: HashMap<u32, (u16, Ty)>,
     frame: Mark,
+    inline_local_depth: usize,
 }
 
 /// A block expression to emit without closing its slot scope: its id, statements and value.
@@ -2379,6 +2444,12 @@ enum CopiedFrameResult {
         invocation: u32,
         ret: Ty,
         adapts_before_lambda_close: bool,
+    },
+    /// A value that is a suspension point the transformer takes, whose erased result the copied
+    /// body returns, narrowed to the value's type `ty` once the frame has returned.
+    Suspension {
+        value: u32,
+        ty: Ty,
     },
     /// A nested provider plan still owns the adaptation; the copied frame only delays it until
     /// its own locals have ended.
@@ -2488,6 +2559,8 @@ pub(super) struct PendingInlineStackCoercion {
     saved: Option<i32>,
     reserved: Option<Vec<TempSlot>>,
     closes_spliced_frame: bool,
+    /// The block already wrote its lambda's return (`return_from_spliced_lambda`).
+    lambda_returned: bool,
     /// The coercion wrote the call's line back ahead of its cast, which is the entry the frame's
     /// closing mark would otherwise add.
     restored_call_line: bool,
@@ -2505,6 +2578,7 @@ impl PendingInlineStackCoercion {
             saved: None,
             reserved: None,
             closes_spliced_frame: false,
+            lambda_returned: false,
             restored_call_line: false,
         }
     }

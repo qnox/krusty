@@ -17,6 +17,7 @@ pub use reference_diagnostics::*;
 pub mod jdk_homes;
 mod metadata_diff;
 pub mod native_backend;
+pub(crate) mod portable_sources;
 pub use jdk_homes::java_home;
 pub(crate) mod producing_jdk;
 pub mod runtime_jdk;
@@ -37,7 +38,7 @@ pub mod source_set_compile;
 #[allow(unused_imports)]
 pub use native_backend::{
     expect_native_box, expect_native_decline, expect_native_exit, expect_native_sources,
-    expect_native_sources_decline, native_analysis, native_decline,
+    expect_native_sources_decline, native_decline,
 };
 pub use source_set_compile::compile_in_process_files;
 
@@ -387,9 +388,9 @@ pub fn compile_in_process(
 }
 
 pub(crate) struct InProcessEmissionReport {
-    artifacts: Vec<krusty::compiler::Artifact>,
+    pub(crate) artifacts: Vec<krusty::compiler::Artifact>,
     pub(crate) diagnostics: Vec<String>,
-    has_errors: bool,
+    pub(crate) has_errors: bool,
 }
 
 /// What in-process compiles analyze against: `target`'s rules over `platform`'s declarations, plus
@@ -1577,6 +1578,8 @@ pub fn expect_box_run(
     cp_jars: &[PathBuf],
     jdk_modules: Option<&Path>,
 ) -> String {
+    let prepared = portable_sources::for_jvm(src);
+    let src = prepared.as_str();
     compile_and_run_box(src, stem, cp_jars, jdk_modules).unwrap_or_else(|| {
         let diagnostics = front_end_diagnostics(src, cp_jars, jdk_modules);
         let backend = diagnostics
@@ -1738,6 +1741,9 @@ pub fn cross_check_backends(src: &str, stem: &str, expected: &str) {
 /// Multi-file form of [`expect_box_ok_with_stdlib`].
 #[allow(dead_code)]
 pub fn expect_box_ok_files_with_stdlib(sources: &[(&str, &str)], stem: &str) {
+    let prepared = portable_sources::files_for_jvm(sources);
+    let sources = portable_sources::borrowed(&prepared);
+    let sources = sources.as_slice();
     let stdlib = stdlib_jar();
     let jdk = jdk_modules();
     let cp = [stdlib];
@@ -2913,41 +2919,6 @@ pub fn class_bytes_diffs_against_kotlinc(
     Some(results)
 }
 
-/// Whether `bytes` contains a CALL to `callee` — a method reference an instruction names, rather
-/// than the name appearing anywhere in the class.
-///
-/// A spliced inline function's name still occurs in the class: its inline-depth marker
-/// (`$i$f$<callee>`) is a debug-table entry, and the source map names the file it came from. Those
-/// are not calls, and the reference compiler emits them too, so a byte search for the name answers
-/// a different question from the one a splice test is asking. `invokedynamic` is not a call of
-/// `callee`: its bootstrap name is not the function the splice removed.
-#[allow(dead_code)]
-pub fn class_calls_method(bytes: &[u8], callee: &str) -> bool {
-    let bodies = krusty::jvm::classreader::ClassBodies::parse(std::sync::Arc::new(bytes.to_vec()))
-        .expect("class under call inspection parses");
-    let methods = bodies
-        .coded_methods()
-        .map(|(name, descriptor)| (name.to_string(), descriptor.to_string()))
-        .collect::<Vec<_>>();
-    for (name, descriptor) in methods {
-        let code = bodies
-            .method_code(&name, &descriptor)
-            .unwrap_or_else(|| panic!("coded method {name}{descriptor} has no readable body"));
-        let instructions = krusty::jvm::inline::disassemble(&code.code)
-            .unwrap_or_else(|| panic!("coded method {name}{descriptor} does not disassemble"));
-        for instruction in &instructions {
-            if let Some((_, method, _, _)) =
-                krusty::jvm::inline::invoked_method(instruction, &code.source_cp)
-            {
-                if method == callee {
-                    return true;
-                }
-            }
-        }
-    }
-    false
-}
-
 #[cfg(test)]
 mod scratch_tests {
     #[test]
@@ -3029,81 +3000,4 @@ mod scratch_tests {
             .and_then(|name| name.to_str())
             .is_some_and(|name| name.parse::<u64>().is_ok())));
     }
-}
-
-// ---------------------------------------------------------------------------------------------
-// A compiler report, as a complete ordered ledger.
-//
-// A test that greps a report for one sentence cannot see a second diagnostic the compiler started
-// or stopped producing, and a `filter_map` that skips what it cannot parse removes the line from
-// the comparison rather than failing on it. Everything here keeps every ERROR the compiler
-// printed, in order, and fails on one it cannot read.
-// ---------------------------------------------------------------------------------------------
-
-/// One reported error: where it is and what it says.
-#[allow(dead_code)]
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Reported {
-    pub file: String,
-    pub line: u32,
-    pub column: u32,
-    pub rendered: String,
-}
-
-impl std::fmt::Display for Reported {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "{}:{}:{}: {}",
-            self.file, self.line, self.column, self.rendered
-        )
-    }
-}
-
-/// Every error a compiler printed, complete and in the order it printed them.
-///
-/// Severity is the only filter: a line that carries `: error: ` is kept, and one that does so and
-/// cannot be read as a position panics instead of disappearing. Only the file NAME is retained —
-/// both compilers print a path, and the directory each happened to use is not the subject of any
-/// comparison.
-#[allow(dead_code)]
-pub fn reported(report: &str) -> Vec<Reported> {
-    report
-        .lines()
-        .filter(|line| line.contains(": error: "))
-        .map(|line| {
-            let (position, message) = line
-                .split_once(": error: ")
-                .expect("an error line carries the severity it was selected by");
-            let mut position = position.rsplit(':');
-            let mut field = |what: &str| {
-                position
-                    .next()
-                    .unwrap_or_else(|| panic!("an error line states its {what}: {line}"))
-            };
-            let column = field("column");
-            let number = field("line");
-            let path = std::path::Path::new(field("file"));
-            let parse = |what: &str, text: &str| {
-                text.parse::<u32>()
-                    .unwrap_or_else(|_| panic!("an error line's {what} is a number: {line}"))
-            };
-            Reported {
-                file: path
-                    .file_name()
-                    .unwrap_or_else(|| panic!("an error line names a file: {line}"))
-                    .to_string_lossy()
-                    .into_owned(),
-                line: parse("line", number),
-                column: parse("column", column),
-                rendered: message.trim_end().to_string(),
-            }
-        })
-        .collect::<Vec<_>>()
-}
-
-/// The same ledger, rendered one entry per line — the form an expectation is written in.
-#[allow(dead_code)]
-pub fn ledger(report: &str) -> Vec<String> {
-    reported(report).iter().map(Reported::to_string).collect()
 }

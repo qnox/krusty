@@ -6,6 +6,8 @@
 
 use super::scope::PropertyPathStability;
 use super::*;
+use crate::kotlin_version::Quirk;
+use crate::symbol_resolver::EqualCandidates;
 
 pub(super) struct PropertyReadMemberSelection {
     pub(super) name: String,
@@ -133,6 +135,38 @@ impl Checker<'_> {
         scope: &CheckerScope<'_>,
         receiver: Ty,
         name: &str,
+    ) -> Result<Option<PropertyReadSelection>, PropertyReadAmbiguity> {
+        self.property_read_among(scope, receiver, name, EqualCandidates::Ambiguous)
+    }
+
+    /// [`Self::select_property_read`] for the callee of an invoke call (`name { ... }`). Releases
+    /// with [`Quirk::InvokeCallTakesFirstOfAmbiguousExtensionProperties`] bind the first of
+    /// several equally specific extension properties instead of reporting them.
+    pub(super) fn invoke_callee_property_read(
+        &self,
+        scope: &CheckerScope<'_>,
+        receiver: Ty,
+        name: &str,
+    ) -> Result<Option<PropertyReadSelection>, PropertyReadAmbiguity> {
+        let equal = if self
+            .file
+            .language
+            .reference
+            .has(Quirk::InvokeCallTakesFirstOfAmbiguousExtensionProperties)
+        {
+            EqualCandidates::FirstDeclared
+        } else {
+            EqualCandidates::Ambiguous
+        };
+        self.property_read_among(scope, receiver, name, equal)
+    }
+
+    fn property_read_among(
+        &self,
+        scope: &CheckerScope<'_>,
+        receiver: Ty,
+        name: &str,
+        equal: EqualCandidates,
     ) -> Result<Option<PropertyReadSelection>, PropertyReadAmbiguity> {
         // The first candidate the use site cannot see. Each later level is still asked for a
         // visible one; this is the answer only when none has it, so its access is what is reported.
@@ -293,7 +327,8 @@ impl Checker<'_> {
                                 .and_then(|owner| self.resolver().classifier(owner))
                                 .is_some_and(|class| class.is_final());
                             PropertyPathStability::for_read(
-                                property.read_stability,
+                                self.libraries
+                                    .member_read_stability(self.file_index, property),
                                 receiver_final,
                                 self.file.language.smart_cast_value_class_components,
                             )
@@ -354,7 +389,7 @@ impl Checker<'_> {
         // cannot poison an otherwise exact member read. An invisible member does not win.
         let type_variables = self.postponed_type_variables_in(receiver);
         let resolver = self.resolver().with_type_variables(&type_variables);
-        let extension = match resolver.select_extension_property(receiver, name) {
+        let extension = match resolver.extension_property_for_invoke(receiver, name, equal) {
             Ok(property) => property,
             Err(_) => return Err(PropertyReadAmbiguity::Extension),
         };
@@ -439,6 +474,29 @@ impl Checker<'_> {
         selection.hidden_from(receiver, |visibility, owner, probed, callable| {
             self.receiver_property_accessible(visibility, owner, probed, callable)
         })
+    }
+
+    /// The type a rejected read still contributes. A Java field keeps its declared type, so a
+    /// later mismatch names that type (`actual 'Int'` beside the private-field diagnostic). Every
+    /// other rejected read contributes no type. A suppressed visibility check keeps the error type:
+    /// the read was not published as a successful field access.
+    pub(super) fn type_of_rejected_property_read(
+        &self,
+        selection: &PropertyReadSelection,
+        reported: bool,
+    ) -> Ty {
+        let keeps_type = reported
+            && !self.visibility_access_suppressed()
+            && matches!(
+                selection,
+                PropertyReadSelection::Member(member)
+                    if member.producer == crate::libraries::PropertyProducer::Field
+            );
+        if keeps_type {
+            selection.ty()
+        } else {
+            Ty::Error
+        }
     }
 }
 

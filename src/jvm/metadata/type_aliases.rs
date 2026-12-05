@@ -1,6 +1,6 @@
 //! Kotlin metadata typealias declarations and their source-level spelling templates.
 
-mod type_annotations;
+pub(super) mod type_annotations;
 
 use super::string_table::{resolve_class_name, resolve_string, Rec};
 use super::{

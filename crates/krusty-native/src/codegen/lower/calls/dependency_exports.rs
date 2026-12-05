@@ -1,6 +1,7 @@
 //! Calls into a previously emitted dependency use its declaration-owned ABI, never the
 //! specialized types of the current call. Checked instantiation validates operand roles first.
 
+use super::super::implementor_dispatch::DependencyInterfaceMember;
 use super::*;
 
 impl BodyLowering<'_, '_, '_> {
@@ -32,17 +33,14 @@ impl BodyLowering<'_, '_, '_> {
             let Callee::External { params, ret, .. } = &callee else {
                 unreachable!("a frozen dependency accessor is an external call")
             };
-            // Until an accessor bridge carries distinct declaration and applied shapes, preserve
-            // the exact declared frame. The accessor adapter also rejects unchecked generic
-            // substitutions, rather than treating an erased reference as a scalar result.
+            // The stub takes the declaration's own frame whatever types the access applies: an
+            // applied primitive or value class crosses into the declared (erased) operand and
+            // the declared result back into the applied one, as it does for a member function.
             let declared_params = realization
                 .declared_params
                 .as_deref()
                 .unwrap_or(&realization.params);
             let declared_ret = realization.declared_ret.unwrap_or(realization.ret);
-            if params.as_slice() != declared_params || *ret != declared_ret {
-                return Err("a dependency interface property requiring an accessor bridge".into());
-            }
             if access.arguments.len() != params.len() {
                 return Err("an interface property with an invalid accessor operand count".into());
             }
@@ -56,18 +54,28 @@ impl BodyLowering<'_, '_, '_> {
                 access.writes(),
             )
             .ok_or("a dependency interface property without an accessor identity")?;
+            let name: &str = if access.writes() {
+                &realization.name
+            } else {
+                &access.property.name
+            };
             let signature = super::super::super::super::intrinsics::FunctionSignature::new(
                 super::super::super::super::intrinsics::DeclarationOwner::callable(
                     realization.physical_owner,
                     realization.declaration_owner,
                 ),
-                &realization.name,
-                &realization.params,
-                realization.ret,
+                name,
+                declared_params,
+                declared_ret,
             );
+            let accessor = if access.writes() {
+                DependencyInterfaceMember::Function(signature)
+            } else {
+                DependencyInterfaceMember::Getter(signature)
+            };
             self.dependency_interface_stub(
                 member,
-                signature,
+                accessor,
                 receiver,
                 access.arguments,
                 params,
@@ -113,6 +121,21 @@ impl BodyLowering<'_, '_, '_> {
             ) {
                 return Some(result);
             }
+        }
+        // A read through a library interface some class of this file implements may reach that
+        // class's getter, so it is not the interface's own default getter called directly: the
+        // member arms that follow answer it, as they do a call of a member function.
+        if access.dispatches()
+            && !access.writes()
+            && realization.owner_is_interface
+            && access
+                .receiver
+                .and_then(|receiver| self.checked_type(receiver))
+                .map(Ty::non_null)
+                .and_then(|ty| ty.obj_internal())
+                .is_some_and(|internal| self.file.implements_dependency(internal))
+        {
+            return None;
         }
         let identity = realization.dependency_callable.as_ref()?;
         let export = self.file.dependency_symbols.get(identity)?;
@@ -235,7 +258,11 @@ impl BodyLowering<'_, '_, '_> {
             extension_receiver_parameter: *semantic_extension_receiver_parameter,
             has_dispatch_receiver: dispatch_receiver.is_some(),
             unread_receiver,
-            companion_receiver_position: realization.klib_body_companion_receiver_position(),
+            companion_receiver_position: realization.exported_companion_receiver_position(
+                unread_receiver.is_some(),
+                export.signature.parameters().len(),
+                params.len(),
+            ),
             member_receiver: export
                 .member_receiver
                 .map(|receiver| receiver.semantic_type()),

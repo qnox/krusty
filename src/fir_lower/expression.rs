@@ -5,7 +5,7 @@ use crate::fir::{
 use crate::ir::{Callee, ExprId, IrBinOp, IrCatch, IrConst, IrExpr, IrIntrinsic, IrTypeOp};
 use crate::types::Ty;
 
-use super::{BodyLowering, FirLoweringFailure, LoweringState};
+use super::{BodyLowering, CheckedWhen, FirLoweringFailure, LoweringState};
 
 /// The unoptimized lowering dispatcher reserves frames of the same order as the checker's. Check
 /// before the first frame and then every 64 nested frames: that keeps the largest unchecked run
@@ -1220,14 +1220,17 @@ impl BodyLowering<'_> {
                 subject_variable,
                 branches,
                 deeply_exhaustive,
-            } => self.when_expression(
-                *subject,
-                *subject_variable,
+                subject_failure,
+            } => self.when_expression(CheckedWhen {
+                origin,
+                subject: *subject,
+                subject_variable: *subject_variable,
                 branches,
-                expression.ty.get(),
-                *deeply_exhaustive,
-                self.body.expression_debug_lines(expression_id),
-            )?,
+                result_ty: expression.ty.get(),
+                deeply_exhaustive: *deeply_exhaustive,
+                subject_failure: subject_failure.as_ref(),
+                lines: self.body.expression_debug_lines(expression_id),
+            })?,
             FirExprKind::Block { statements, result } => {
                 let mut lowered_statements = Vec::new();
                 for statement in statements.iter().copied() {
@@ -1466,6 +1469,9 @@ impl BodyLowering<'_> {
                     let recorded =
                         super::generics::type_parameters_by_identity(self.index, type_parameters);
                     self.ir.record_lambda_type_parameters(impl_fn, recorded);
+                    let closure = self.lambda_closure_type_parameters(body);
+                    self.ir
+                        .record_lambda_closure_type_parameters(impl_fn, closure);
                     self.ir.record_lambda_class_provenance(
                         impl_fn,
                         crate::ir::type_reflection::LambdaClassProvenance::SourceFunction,
@@ -1673,22 +1679,19 @@ impl BodyLowering<'_> {
         let value = expression;
         if let Some(FirConversionKind::Sam(sam)) = conversion.map(|conversion| conversion.kind) {
             let recorded = self.body.sam_conversion(sam);
-            let projected = recorded.is_some_and(|conversion| {
-                conversion
-                    .contravariant_parameters
-                    .iter()
-                    .any(|parameter| *parameter)
-            });
-            let unit_method = recorded.is_some_and(|conversion| {
-                !conversion.suspend && conversion.declared_result.get() == crate::types::Ty::Unit
+            let direct_unit_method = recorded.is_some_and(|conversion| {
+                !conversion.suspend
+                    && conversion.declared_result.get() == Ty::Unit
+                    && self
+                        .ir
+                        .sam_uses_direct_lambda(&conversion.contravariant_parameters)
             });
             let literal = self
                 .body
                 .expr(value)
                 .is_some_and(|operand| matches!(operand.kind, FirExprKind::Lambda { .. }));
-            // An `in`-projected SAM types the literal as a Kotlin function (`Unit` return) and
-            // adapts that value. A direct SAM implements the void method itself.
-            if unit_method && literal && !projected {
+            // A direct SAM literal implements the method itself and uses its result convention.
+            if direct_unit_method && literal {
                 self.unit_method_lambda = Some(value);
             }
         }
@@ -1775,8 +1778,18 @@ impl BodyLowering<'_> {
                 to.get(),
             )),
             FirConversionKind::NullabilityWidening { .. }
-                if source_type == crate::types::Ty::Unit =>
+                if source_type == crate::types::Ty::Unit
+                    && !matches!(
+                        self.ir.expr(expression),
+                        IrExpr::GetValue(_)
+                            | IrExpr::GetField { .. }
+                            | IrExpr::GetStatic(_)
+                            | IrExpr::PropertyRead { .. }
+                            | IrExpr::UnitInstance
+                    ) =>
             {
+                // A Unit computation may have no result carrier. Storage reads and the singleton
+                // already produce a value, which widens like any other reference.
                 self.unit_value_after_effect(expression, false)
             }
             FirConversionKind::NullabilityWidening { to } => self.ir.add_expr(IrExpr::type_op(
@@ -1822,11 +1835,28 @@ impl BodyLowering<'_> {
                     _ => None,
                 };
                 if let Some(operand) = cast_operand {
+                    let cast_target = match self.ir.exprs.get(expression as usize) {
+                        Some(IrExpr::TypeOp { type_operand, .. }) => *type_operand,
+                        _ => unreachable!("the operand was just matched as a cast"),
+                    };
                     let asserted = self.ir.add_expr(IrExpr::NotNullAssert { operand, check });
-                    if let IrExpr::TypeOp { arg, .. } = &mut self.ir.exprs[expression as usize] {
-                        *arg = asserted;
+                    // A smart cast to the platform box of this narrowing's scalar (`Int!` under
+                    // a use as `Int`) does not change the value. The check leaves the box, and
+                    // the coercion unboxes it. Returning the reference cast would hand the box
+                    // to a primitive operator.
+                    if platform_box_of_scalar(cast_target, to.get()) {
+                        self.ir.add_expr(IrExpr::type_op(
+                            IrTypeOp::ImplicitCoercion,
+                            asserted,
+                            to.get(),
+                        ))
+                    } else {
+                        if let IrExpr::TypeOp { arg, .. } = &mut self.ir.exprs[expression as usize]
+                        {
+                            *arg = asserted;
+                        }
+                        expression
                     }
-                    expression
                 } else {
                     let asserted = self.ir.add_expr(IrExpr::NotNullAssert {
                         operand: expression,
@@ -1859,7 +1889,9 @@ impl BodyLowering<'_> {
                 if !project_adapter {
                     self.fold_sam_converted_reference(&conversion, expression);
                 }
-                if !project_adapter
+                if self
+                    .ir
+                    .sam_uses_direct_lambda(&conversion.contravariant_parameters)
                     && matches!(
                         self.ir.exprs.get(expression as usize),
                         Some(IrExpr::Lambda { .. })
@@ -1885,6 +1917,12 @@ impl BodyLowering<'_> {
                             .map(|ty| ty.get())
                             .collect(),
                         declared_result: conversion.declared_result.get(),
+                        interface_parameters: conversion
+                            .interface_parameters
+                            .iter()
+                            .map(|ty| ty.get())
+                            .collect(),
+                        interface_result: conversion.interface_result.get(),
                         context_count: conversion.context_count,
                         has_receiver: conversion.has_receiver,
                         suspend: conversion.suspend,
@@ -2604,6 +2642,11 @@ pub(super) fn lower_constant(
         FirConstant::Char(value) => IrConst::Char(*value),
         FirConstant::Null => IrConst::Null,
     })
+}
+
+/// Whether `cast_target` is the platform box of scalar `target` (`Int!` for `Int`).
+fn platform_box_of_scalar(cast_target: crate::types::Ty, target: crate::types::Ty) -> bool {
+    target.scalar_value_repr().is_some() && cast_target.nullable_primitive() == Some(target)
 }
 
 fn lower_binary_operation(operation: FirBinaryOperation) -> IrBinOp {

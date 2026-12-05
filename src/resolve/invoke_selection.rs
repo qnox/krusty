@@ -25,6 +25,18 @@ pub(super) struct InvokeArguments<'a> {
 }
 
 /// The receiver expression an `invoke` plan records, and the type that plan selected it at.
+/// Whether `receiver` declares a member `invoke`. A property call whose value has none is not
+/// an unresolved `invoke`: the body checker reports that the property cannot be called.
+pub(super) fn receiver_declares_invoke_function(
+    resolver: &crate::symbol_resolver::SymbolResolver<'_>,
+    receiver: Ty,
+) -> bool {
+    !resolver
+        .receiver_callables(receiver, "invoke")
+        .functions()
+        .is_empty()
+}
+
 pub(super) struct InvokeReceiver {
     pub(super) expression: ExprId,
     pub(super) ty: Ty,
@@ -133,7 +145,7 @@ impl Checker<'_> {
         receiver: Ty,
         name: &str,
     ) -> Result<Option<PropertyReadSelection>, PropertyReadAmbiguity> {
-        let Some(selection) = self.select_property_read(scope, receiver, name)? else {
+        let Some(selection) = self.invoke_callee_property_read(scope, receiver, name)? else {
             return Ok(None);
         };
         Ok(self
@@ -472,7 +484,9 @@ impl Checker<'_> {
         {
             return None;
         }
-        let property = self.select_property_read(scope, receiver, name).ok()??;
+        let property = self
+            .invoke_callee_property_read(scope, receiver, name)
+            .ok()??;
         let value = self.declared_function_semantic_type(property.ty());
         if value.non_null().is_fun() {
             return None;
@@ -1296,13 +1310,27 @@ impl Checker<'_> {
                     self.invoke_receiver_flow_ty(scope, receiver, receiver_ty),
                 ) =>
             {
-                self.diags.error(
-                    span,
+                let receiver = self.diagnostic_type_name(receiver_ty, &[receiver_ty]);
+                let message = if self
+                    .file
+                    .language
+                    .reference
+                    .at_least(crate::kotlin_version::KotlinVersion::V2_5_0)
+                {
                     format!(
-                        "reference has a nullable type '{}'. Use explicit '?.invoke' to make a \
-                         function-like call instead.",
-                        self.diagnostic_type_name(receiver_ty, &[receiver_ty])
-                    ),
+                        "Unsafe implicit 'invoke' call on receiver of nullable type '{receiver}'. \
+                         Consider using a safe call '?.invoke' or non-null asserted call '!!()'."
+                    )
+                } else {
+                    format!(
+                        "Reference has a nullable type '{receiver}'. Use explicit '?.invoke' to make a \
+                         function-like call instead."
+                    )
+                };
+                self.diags.error_named(
+                    span,
+                    crate::diag::names::UNSAFE_IMPLICIT_INVOKE_CALL,
+                    message,
                 );
                 return InvokeResolution::Selected(Ty::Error);
             }

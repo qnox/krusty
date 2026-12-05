@@ -18,6 +18,7 @@ use crate::types::Ty;
 use super::super::decline::KlibBodyDeclineReason;
 use super::super::function_lowering::FunctionHeader;
 use super::super::ir_builtins::IrBuiltinOperators;
+use super::super::same_library_class::LocalMemberFields;
 
 impl BodyLowering<'_> {
     /// The function's body. Checked FIR lowering lowers a block body as the source block, typed
@@ -105,7 +106,8 @@ impl BodyLowering<'_> {
 
 /// Publish the serialized parameter defaults of `function`, each lowered in the function's own
 /// frame, as checked FIR lowering publishes a source declaration's: one slot per parameter, and
-/// only when the declaration has a default at all.
+/// only when the declaration has a default at all. A member of a file-local class reads its
+/// class's `fields` in its defaults as in its body (`size: Int = this.available`).
 pub(in super::super) fn publish_parameter_defaults(
     arena: &KlibIrArena,
     function: LoweredFunction<'_>,
@@ -113,8 +115,10 @@ pub(in super::super) fn publish_parameter_defaults(
     builtins: &IrBuiltinOperators,
     ir: &mut IrFile,
     linker: &mut dyn CallLinker,
+    fields: Option<&LocalMemberFields<'_>>,
 ) -> Lowered<()> {
-    if let Some(defaults) = lower_parameter_defaults(arena, function, header, builtins, ir, linker)?
+    if let Some(defaults) =
+        lower_parameter_defaults_reading(arena, function, header, builtins, ir, linker, fields)?
     {
         ir.fn_params
             .get_mut(&function.function)
@@ -134,16 +138,32 @@ pub(in super::super) fn lower_parameter_defaults(
     ir: &mut IrFile,
     linker: &mut dyn CallLinker,
 ) -> Lowered<Option<Vec<Option<ExprId>>>> {
+    lower_parameter_defaults_reading(arena, function, header, builtins, ir, linker, None)
+}
+
+fn lower_parameter_defaults_reading(
+    arena: &KlibIrArena,
+    function: LoweredFunction<'_>,
+    header: &FunctionHeader,
+    builtins: &IrBuiltinOperators,
+    ir: &mut IrFile,
+    linker: &mut dyn CallLinker,
+    fields: Option<&LocalMemberFields<'_>>,
+) -> Lowered<Option<Vec<Option<ExprId>>>> {
     if header.defaults().iter().all(Option::is_none) {
         return Ok(None);
     }
     let mut defaults = Vec::with_capacity(header.params().len());
     for (default, &declared) in header.defaults().iter().zip(header.params()) {
         defaults.push(match *default {
-            Some(default) => Some(
-                BodyLowering::new(arena, function, header, builtins, ir, linker)
-                    .default_value(default, declared)?,
-            ),
+            Some(default) => {
+                let lowering = BodyLowering::new(arena, function, header, builtins, ir, linker);
+                let lowering = match fields {
+                    Some(fields) => lowering.reading_local_fields(fields),
+                    None => lowering,
+                };
+                Some(lowering.default_value(default, declared)?)
+            }
             None => None,
         });
     }

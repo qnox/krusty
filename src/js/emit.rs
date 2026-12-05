@@ -309,6 +309,7 @@ fn emit_stmt(ir: &IrFile, e: u32, depth: usize, inst: bool, out: &mut String) {
             update,
             post_test,
             label,
+            inline_return_frame: _,
         } => {
             if let Some(l) = label {
                 indent(depth, out);
@@ -896,7 +897,7 @@ fn emit_expr_node(ir: &IrFile, node: &IrExpr, inst: bool) -> String {
                         _ => format!("new Array({n}).fill(0)"),
                     }
                 }
-                crate::ir::IrIntrinsic::NullableAnyToString => format!(
+                crate::ir::IrIntrinsic::NullableAnyToString { .. } => format!(
                     "String({})",
                     emit_expr(ir, dispatch_receiver.unwrap(), inst)
                 ),
@@ -1506,6 +1507,7 @@ mod tests {
                     5,
                 )),
                 inline_callee_source_name: "defineFunc".to_string(),
+                inline_callee_default_entry: false,
                 parent: None,
                 consumed_inline_capture: false,
             },

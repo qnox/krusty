@@ -1025,7 +1025,7 @@ impl<'a> Parser<'a> {
     fn parse_file_with_declaration_sink(&mut self, sink: &mut impl FnMut(&mut Parser<'a>)) {
         self.skip_semicolons();
         if self.at(TokenKind::KwPackage) {
-            self.bump();
+            self.file.package_keyword_span = Some(self.bump().span);
             self.file.package = Some(self.parse_qualified_name());
         }
         loop {
@@ -1093,10 +1093,11 @@ impl<'a> Parser<'a> {
                 // A `package` directive may follow file-level annotations (`@file:...`), so also
                 // accept it here (the common case is consumed before the loop).
                 TokenKind::KwPackage => {
-                    self.bump(); // 'package'
+                    let keyword = self.bump().span;
                     let pkg = self.parse_qualified_name();
                     if self.file.package.is_none() && !pkg.is_empty() {
                         self.file.package = Some(pkg);
+                        self.file.package_keyword_span = Some(keyword);
                     }
                 }
                 TokenKind::Ident if self.at_import_directive() => self.parse_import_directive(),
@@ -1251,8 +1252,7 @@ impl<'a> Parser<'a> {
                     }
                 }
                 _ => {
-                    self.diags
-                        .error(self.tok().span, "expected a top-level declaration");
+                    self.report_top_level_declaration_expected();
                     self.recover_to_decl_boundary();
                 }
             }
@@ -1738,7 +1738,7 @@ impl<'a> Parser<'a> {
         } else if self.at(TokenKind::LBrace) {
             FunBody::Block(self.parse_block_expr(false))
         } else {
-            self.diags.error(
+            self.diags.syntax_error(
                 self.tok().span,
                 "expected '=' or '{' for a property getter".to_string(),
             );
@@ -1825,7 +1825,7 @@ impl<'a> Parser<'a> {
                         type_aliases.push(self.parse_type_alias_syntax());
                     }
                     _ => {
-                        self.diags.error(
+                        self.diags.syntax_error(
                             self.tok().span,
                             "expected a companion-object member declaration",
                         );
@@ -2003,7 +2003,7 @@ impl<'a> Parser<'a> {
             self.skip_semicolons();
             if !self.at(TokenKind::RBrace) {
                 self.diags
-                    .error(self.tok().span, "expected an enum member declaration");
+                    .syntax_error(self.tok().span, "expected an enum member declaration");
                 while !self.at(TokenKind::RBrace) && !self.at(TokenKind::Eof) {
                     self.bump();
                 }
@@ -2644,8 +2644,7 @@ impl<'a> Parser<'a> {
                         type_aliases.push(self.parse_type_alias_syntax());
                     }
                     _ => {
-                        self.diags
-                            .error(self.tok().span, "expected a class member declaration");
+                        self.report_member_declaration_expected();
                         self.bump();
                     }
                 }
@@ -2831,6 +2830,7 @@ impl<'a> Parser<'a> {
                 } else {
                     Vec::new()
                 };
+                self.record_written_type_span(sup_span, sup_span.lo);
                 let has_primitive_targ = targs.iter().any(|ta| {
                     !ta.nullable()
                         && matches!(
@@ -3001,8 +3001,7 @@ impl<'a> Parser<'a> {
                         self.parse_classifier_companion(&name, &imods, &mut companions);
                     }
                     _ => {
-                        self.diags
-                            .error(self.tok().span, "expected an interface member declaration");
+                        self.report_member_declaration_expected();
                         self.bump();
                     }
                 }
@@ -3109,8 +3108,7 @@ impl<'a> Parser<'a> {
                     type_aliases.push(self.parse_type_alias_syntax());
                 }
                 _ => {
-                    self.diags
-                        .error(self.tok().span, "expected an object member declaration");
+                    self.report_member_declaration_expected();
                     self.bump();
                 }
             }
@@ -3258,8 +3256,7 @@ impl<'a> Parser<'a> {
                         type_aliases.push(self.parse_type_alias_syntax());
                     }
                     _ => {
-                        self.diags
-                            .error(self.tok().span, "expected an object member declaration");
+                        self.report_member_declaration_expected();
                         self.bump();
                     }
                 }
@@ -3342,11 +3339,22 @@ impl<'a> Parser<'a> {
     /// the expression guard never sees it. Past [`EXPR_DEPTH_LIMIT`] the type degrades to an error
     /// type with a diagnostic and an angle-aware balanced skip — degrade, never crash.
     fn parse_type(&mut self) -> TypeRef {
-        self.with_nesting_guard(
+        let start = self.tok().span.lo;
+        let reference = self.with_nesting_guard(
             ParserNesting::Type,
             |_parser, span| simple_type_ref("<error>", span),
             Self::parse_type_inner,
-        )
+        );
+        self.record_written_type_span(reference.span, start);
+        reference
+    }
+
+    fn record_written_type_span(&mut self, anchor: Span, start: u32) {
+        let end = self.t[self.i.saturating_sub(1)].span.hi.max(anchor.hi);
+        let full = Span::new(start, end);
+        if full != anchor {
+            self.file.written_type_spans.insert(anchor, full);
+        }
     }
 
     /// Parse a type, folding a trailing definitely-non-null intersection `T & Any` (the only legal
@@ -3462,14 +3470,14 @@ impl<'a> Parser<'a> {
                 if self.at_extension_function_type_tail() {
                     self.parse_extension_function_type(inner, context_types, fun_suspend, span)
                 } else if fun_suspend || !context_types.is_empty() {
-                    self.diags.error(span, "expected '->' for function type");
+                    self.report_function_type_arrow_expected(span);
                     Self::error_type_ref(span)
                 } else {
                     inner
                 }
             } else {
                 // Parenthesized multi-element type (a tuple) — krusty doesn't support tuple types.
-                self.diags.error(span, "expected '->' for function type");
+                self.report_function_type_arrow_expected(span);
                 Self::error_type_ref(span)
             }
         } else if self.at(TokenKind::Ident) {
@@ -3556,7 +3564,7 @@ impl<'a> Parser<'a> {
             }
             base
         } else {
-            self.diags.error(span, "expected a type");
+            self.diags.syntax_error(span, "expected a type");
             Self::error_type_ref(span)
         }
     }
@@ -5147,7 +5155,7 @@ fun value() = "OK"
 
         assert!(derived.supertypes.is_empty());
         assert!(diagnostics.diags.iter().any(|diagnostic| {
-            diagnostic.msg == "expected a top-level declaration"
+            diagnostic.msg == "Syntax error: Expecting a top level declaration."
                 && &source[diagnostic.span.lo as usize..diagnostic.span.hi as usize] == ":"
         }));
     }
@@ -6255,7 +6263,7 @@ typealias Box<@Marker T> = List<T>
         let tokens = lex(source, &mut diagnostics);
         let _ = parse(source, &tokens, &mut diagnostics);
         assert_eq!(diagnostics.diags.len(), 1);
-        assert_eq!(diagnostics.diags[0].msg, "syntax error: Expecting '='.");
+        assert_eq!(diagnostics.diags[0].msg, "Syntax error: Expecting '='.");
         assert_eq!(
             &source[diagnostics.diags[0].span.lo as usize..diagnostics.diags[0].span.hi as usize],
             "List"

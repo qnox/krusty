@@ -2,6 +2,7 @@
 //! defaults, generic and field signatures. Lowering records them once; backends read them by class.
 
 use super::{ClassId, ExprId, IrClass, IrFile, IrGenericSig, IrTypeParameter};
+use crate::diag::Span;
 use crate::kt_string::KtString;
 use crate::types::{Ty, TyKind, TypeName};
 
@@ -15,7 +16,19 @@ pub enum IrDeclarationlessVisibility {
     Local,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct ClassDiagnosticSpans {
+    declaration: Span,
+    name: Span,
+}
+
 impl IrFile {
+    /// Whether this release publishes the serializer's property order for sealed classes.
+    pub(crate) fn publishes_sealed_serialization_property_order(&self) -> bool {
+        self.reference
+            .has(crate::kotlin_version::Quirk::SerializationMetadataIncludesSealedPropertyOrder)
+    }
+
     /// Record that `function` is a method of `class`. Specialization copies this edge instead of
     /// scanning every class method list to rediscover it.
     pub fn note_class_method(&mut self, class: u32, function: super::FunId) {
@@ -55,19 +68,33 @@ impl IrFile {
         self.class_source_orders.get(&class).copied()
     }
 
-    pub(crate) fn record_class_diagnostic_span(&mut self, class: ClassId, span: crate::diag::Span) {
+    pub(crate) fn record_class_diagnostic_spans(
+        &mut self,
+        class: ClassId,
+        declaration: Span,
+        name: Span,
+    ) {
+        let spans = ClassDiagnosticSpans { declaration, name };
         if let Some(recorded) = self.class_diagnostic_spans.get(&class) {
             assert_eq!(
-                *recorded, span,
-                "a source classifier has one exact diagnostic span"
+                *recorded, spans,
+                "a source classifier has one set of exact diagnostic spans"
             );
         } else {
-            self.class_diagnostic_spans.insert(class, span);
+            self.class_diagnostic_spans.insert(class, spans);
         }
     }
 
-    pub fn class_diagnostic_span(&self, class: ClassId) -> Option<crate::diag::Span> {
-        self.class_diagnostic_spans.get(&class).copied()
+    pub fn class_diagnostic_span(&self, class: ClassId) -> Option<Span> {
+        self.class_diagnostic_spans
+            .get(&class)
+            .map(|spans| spans.declaration)
+    }
+
+    pub fn class_name_span(&self, class: ClassId) -> Option<Span> {
+        self.class_diagnostic_spans
+            .get(&class)
+            .map(|spans| spans.name)
     }
 
     /// The class and method index of `function` when it is a method of an open class, which a
@@ -76,15 +103,21 @@ impl IrFile {
         &self,
         function: super::FunId,
     ) -> Option<(super::ClassId, u32)> {
-        let owner = self.functions[function as usize].dispatch_receiver?;
-        let class = self.class_id_by_name(owner)?;
+        let (class, index) = self.method_slot(function)?;
         let declaration = &self.classes[class as usize];
         if !(declaration.is_open || declaration.is_abstract)
             || self.method_visibility(function) == crate::types::Visibility::Private
         {
             return None;
         }
-        let index = declaration
+        Some((class, index))
+    }
+
+    /// The class declaring the member `function` and its place among the class's methods.
+    pub(crate) fn method_slot(&self, function: super::FunId) -> Option<(super::ClassId, u32)> {
+        let owner = self.functions[function as usize].dispatch_receiver?;
+        let class = self.class_id_by_name(owner)?;
+        let index = self.classes[class as usize]
             .methods
             .iter()
             .position(|&method| method == function)?;

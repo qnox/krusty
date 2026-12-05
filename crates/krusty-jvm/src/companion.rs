@@ -7,7 +7,9 @@
 
 use krusty::fx_hash::{HashMap, HashSet};
 
-use krusty::ir::{ClassId, ExprId, IrExpr, IrFile, IrFunction, IrStatic};
+use krusty::ir::{
+    ClassId, ExprId, IrClass, IrExpr, IrField, IrFile, IrFunction, IrProperty, IrStatic,
+};
 use krusty::types::{Ty, Visibility};
 
 #[derive(Clone)]
@@ -87,6 +89,39 @@ fn initializer_store(
             } if *target == class && *index == field && *value == initializer
         )
     })
+}
+
+/// Whether a property can publish its ordinary backing field directly as `@JvmField`.
+fn jvm_field_eligible(companion: &IrClass, property: &IrProperty, field: &IrField) -> bool {
+    companion.property_has_jvm_field(&property.name)
+        && matches!(
+            property.visibility,
+            Visibility::Public | Visibility::Internal | Visibility::Protected
+        )
+        && !property.is_private
+        && !property.is_open
+        && property.getter.is_none()
+        && property.setter.is_none()
+        && !field.is_lateinit()
+}
+
+/// Every interface companion property must be a public final `@JvmField` val to hoist any.
+/// The class statics include constants, whose original fields stay on the companion.
+fn interface_companion_fields_hoist(ir: &IrFile, companion: &IrClass) -> bool {
+    !ir.declared_class_statics
+        .get(&companion.fq_name)
+        .is_some_and(|statics| !statics.is_empty())
+        && !companion.properties.is_empty()
+        && companion.properties.iter().all(|property| {
+            property
+                .backing_field
+                .and_then(|field| companion.fields.get(field as usize))
+                .is_some_and(|field| {
+                    jvm_field_eligible(companion, property, field)
+                        && !property.is_var
+                        && property.visibility.is_public()
+                })
+        })
 }
 
 fn redundant_companion_receiver(ir: &IrFile, class: ClassId, receiver: ExprId) -> bool {
@@ -240,52 +275,8 @@ pub(super) fn lower_companion_properties(
         if !companion_class.is_companion {
             continue;
         }
-        // Whether this property is a `@JvmField`-realizable declaration: annotated, ordinary
-        // storage (no custom accessor, not lateinit/open), and not private. kotlinc hoists a
-        // public, internal, or protected one as a static field of that visibility; an
-        // annotated-but-ineligible property simply keeps the ordinary realization here.
-        let jvm_field_eligible = |declaration: &krusty::ir::IrProperty,
-                                  backing: &krusty::ir::IrField| {
-            companion_class.property_has_jvm_field(&declaration.name)
-                && matches!(
-                    declaration.visibility,
-                    Visibility::Public | Visibility::Internal | Visibility::Protected
-                )
-                && !declaration.is_private
-                && !declaration.is_open
-                && declaration.getter.is_none()
-                && declaration.setter.is_none()
-                && !backing.is_lateinit()
-        };
-        // An INTERFACE owner admits `@JvmField` hoisting only under kotlinc's whole-companion rule:
-        // every companion property is a `public final val` with `@JvmField` (an interface field is
-        // forced `public static final`, so nothing else has a legal realization there). Ordinary
-        // (non-`@JvmField`) interface-companion properties keep object-style storage on the
-        // companion itself. The rule spans the companion's WHOLE property universe: a `const val`
-        // is not in `properties` (its declaration is a class static), but it is a companion
-        // property all the same. The frontend rejects a non-uniform source declaration; this
-        // backend-side guard keeps malformed or legacy common IR from selecting an impossible
-        // interface field layout.
-        if outer_is_interface {
-            let has_const_statics = ir
-                .declared_class_statics
-                .get(&companion_name)
-                .is_some_and(|statics| !statics.is_empty());
-            let all_jvm_field_vals = !has_const_statics
-                && !companion_class.properties.is_empty()
-                && companion_class.properties.iter().all(|declaration| {
-                    declaration
-                        .backing_field
-                        .and_then(|field| companion_class.fields.get(field as usize))
-                        .is_some_and(|backing| {
-                            jvm_field_eligible(declaration, backing)
-                                && !declaration.is_var
-                                && declaration.visibility.is_public()
-                        })
-                });
-            if !all_jvm_field_vals {
-                continue;
-            }
+        if outer_is_interface && !interface_companion_fields_hoist(ir, companion_class) {
+            continue;
         }
         for property in 0..companion_class.properties.len() {
             let declaration = &companion_class.properties[property];
@@ -294,7 +285,7 @@ pub(super) fn lower_companion_properties(
             };
             let backing = &companion_class.fields[field as usize];
             let visibility = declaration.visibility;
-            let is_jvm_field = jvm_field_eligible(declaration, backing);
+            let is_jvm_field = jvm_field_eligible(companion_class, declaration, backing);
             let initializer = match declaration.initializer {
                 Some(initializer) => match initializer_store(ir, companion, field, initializer) {
                     Some(store) => Some((initializer, store)),
@@ -445,6 +436,7 @@ pub(super) fn lower_companion_properties(
             // it keeps its generic `Signature`.
             property_delegate: false,
             deferred: false,
+            phase: krusty::ir::IrStaticPhases::default(),
         });
         // Deliberately NOT registered in `declared_class_statics`: that table feeds the owner's
         // `@Metadata` const-property records, and kotlinc's owner metadata has NO record for a
@@ -476,12 +468,12 @@ pub(super) fn lower_companion_properties(
         .iter()
         .filter_map(|candidate| candidate.initializer.map(|(_, store)| store))
         .collect();
-    let affected_companions: HashSet<_> = candidates
+    let affected_companions: HashMap<_, _> = candidates
         .iter()
-        .map(|candidate| candidate.companion)
+        .map(|candidate| (candidate.companion, candidate.outer))
         .collect();
     let mut retain_initializer_stores = HashSet::default();
-    for companion in affected_companions.iter().copied() {
+    for (companion, outer) in affected_companions {
         let Some(body) = ir.classes[companion as usize].init_body else {
             continue;
         };
@@ -497,7 +489,14 @@ pub(super) fn lower_companion_properties(
         // order remains indivisible. The scheduler below either moves the complete body to the
         // outer `<clinit>`, or leaves the complete body on the companion constructor when a field
         // that cannot be hoisted still needs the companion instance.
-        if has_other_statement && class_companion_clinit_owner(ir, companion).is_some() {
+        if has_other_statement
+            && outer_runs_companion_initializer(
+                ir,
+                &ir.classes[outer as usize],
+                companion,
+                |field| static_for_field.contains_key(&(companion, field)),
+            )
+        {
             retain_initializer_stores.insert(companion);
             continue;
         }
@@ -926,25 +925,24 @@ pub(crate) fn finalize_hoisted_static_field_names(
 /// inside the body. The companion constructor is left as `super()` only.
 ///
 /// An enum class runs it after its entries, `$VALUES` and `$ENTRIES`, where it stores the
-/// companion instance. Interface companions keep object storage and run their initializer in
-/// their own `<clinit>`. A named object's companion stays with that object's initializer.
+/// companion instance. An interface companion keeps the initializer only when it owns property
+/// storage. A named object's companion stays with that object's initializer.
 fn schedule_class_companion_initializers(
     ir: &mut IrFile,
     realizations: &crate::property_realizations::PropertyRealizations,
     physical_top_lambda_ordinals: &mut crate::lifted_names::PhysicalTopLambdaOrdinals,
 ) {
     let mut scheduled = Vec::new();
-    for index in 0..ir.classes.len() {
-        if !outer_runs_companion_initializer(&ir.classes[index]) {
-            continue;
-        }
-        let Some(companion_name) = ir.classes[index].companion_class else {
+    for outer in &ir.classes {
+        let Some(companion_name) = outer.companion_class else {
             continue;
         };
         let Some(companion) = ir.class_id_by_name(companion_name) else {
             continue;
         };
-        if !ir.classes[companion as usize].is_companion {
+        if !ir.classes[companion as usize].is_companion
+            || !outer_runs_companion_initializer(ir, outer, companion, |_| false)
+        {
             continue;
         }
         let Some(body) = ir.classes[companion as usize].init_body else {
@@ -961,7 +959,7 @@ fn schedule_class_companion_initializers(
         ) {
             continue;
         }
-        scheduled.push((ir.classes[index].fq_name, companion, body));
+        scheduled.push((outer.fq_name, companion, body));
     }
     for (owner, companion, body) in scheduled {
         // The initializer now emits in the outer `<clinit>`. A lambda it evaluates is a private
@@ -1295,27 +1293,51 @@ fn initializer_needs_companion_instance(
     false
 }
 
-fn outer_runs_companion_initializer(outer: &krusty::ir::IrClass) -> bool {
-    !outer.is_interface
-        && !outer.is_annotation
-        && !outer.is_object
-        && outer.companion_class.is_some()
+/// An interface companion owns its initializer when it owns a backing field. An interface's
+/// public copy of a companion constant still leaves the original field on the companion.
+pub(super) fn outer_runs_companion_initializer(
+    ir: &IrFile,
+    outer: &IrClass,
+    companion: ClassId,
+    field_is_hoisted: impl Fn(u32) -> bool,
+) -> bool {
+    if outer.is_object {
+        return false;
+    }
+    if !(outer.is_interface || outer.is_annotation) {
+        return true;
+    }
+    let companion = &ir.classes[companion as usize];
+    let has_constant = ir
+        .declared_class_statics
+        .get(&companion.fq_name)
+        .into_iter()
+        .flatten()
+        .any(|&index| ir.statics[index as usize].is_const);
+    !has_constant
+        && !companion.properties.iter().any(|property| {
+            [property.backing_field, property.delegate_field]
+                .into_iter()
+                .flatten()
+                .any(|field| !field_is_hoisted(field))
+        })
 }
 
-/// Outer class that will run `companion`'s initializer, when `companion` is that kind of companion.
-fn class_companion_clinit_owner(ir: &IrFile, companion: ClassId) -> Option<ClassId> {
-    let companion_name = ir.classes.get(companion as usize)?.fq_name;
-    if !ir
-        .classes
-        .get(companion as usize)
-        .is_some_and(|class| class.is_companion)
-    {
-        return None;
-    }
-    ir.classes
-        .iter()
-        .position(|class| {
-            class.companion_class == Some(companion_name) && outer_runs_companion_initializer(class)
-        })
-        .map(|index| index as ClassId)
+/// Naming runs before hoisted fields are removed from the companion.
+pub(super) fn outer_runs_source_companion_initializer(
+    ir: &IrFile,
+    outer: &IrClass,
+    companion: ClassId,
+) -> bool {
+    let class = &ir.classes[companion as usize];
+    let hoists_fields = interface_companion_fields_hoist(ir, class);
+    outer_runs_companion_initializer(ir, outer, companion, |field| {
+        hoists_fields
+            && class.properties.iter().any(|property| {
+                property.backing_field == Some(field)
+                    && property.initializer.is_none_or(|initializer| {
+                        initializer_store(ir, companion, field, initializer).is_some()
+                    })
+            })
+    })
 }

@@ -519,10 +519,10 @@ impl BodyFirChecker<'_> {
             crate::libraries::CompilerIntrinsic::TrimIndent => {
                 Some(crate::kt_string::trim_indent(&receiver))
             }
-            crate::libraries::CompilerIntrinsic::TrimMargin => Some(crate::kt_string::trim_margin(
+            crate::libraries::CompilerIntrinsic::TrimMargin => crate::kt_string::trim_margin(
                 &receiver,
-                &crate::kt_string::KtString::from("|"),
-            )),
+                &crate::kt_string::KtString::from(crate::kt_string::DEFAULT_MARGIN_PREFIX),
+            ),
             _ => None,
         }
     }
@@ -832,13 +832,18 @@ impl BodyFirChecker<'_> {
         } else {
             extension.callable.inline_body_plan.as_deref()
         };
+        let inline_dependency = extension
+            .callable
+            .external_identity
+            .filter(|_| extension.callable.inline.can_inline());
         let operation = if super::string_plus::is_string_plus_extension(extension) {
             Some(FirIntrinsic::StringPlus {
                 operator: matches!(self.file.expr(expression), Expr::Binary { .. }),
+                inline_dependency,
             })
         } else {
             (selected_intrinsic == Some(crate::libraries::CompilerIntrinsic::NullableAnyToString))
-                .then_some(FirIntrinsic::NullableAnyToString)
+                .then_some(FirIntrinsic::NullableAnyToString { inline_dependency })
         };
         if let Some(operation) = operation {
             if extension.callable.singleton_dispatch.is_some() {
@@ -2038,6 +2043,7 @@ impl BodyFirChecker<'_> {
         let operation = if super::string_plus::is_string_plus_member(&selected.member) {
             Some(FirIntrinsic::StringPlus {
                 operator: matches!(self.file.expr(expression), Expr::Binary { .. }),
+                inline_dependency: None,
             })
         } else {
             match primitive_operation {
@@ -2045,14 +2051,18 @@ impl BodyFirChecker<'_> {
                     Some(FirIntrinsic::StringGet)
                 }
                 Some(crate::libraries::CompilerIntrinsic::NullableAnyToString) => {
-                    Some(FirIntrinsic::NullableAnyToString)
+                    Some(FirIntrinsic::NullableAnyToString {
+                        inline_dependency: None,
+                    })
                 }
                 _ => None,
             }
         };
         if let Some(operation) = operation {
-            let expected_arguments =
-                usize::from(!matches!(operation, FirIntrinsic::NullableAnyToString));
+            let expected_arguments = usize::from(!matches!(
+                operation,
+                FirIntrinsic::NullableAnyToString { .. }
+            ));
             if arguments.len() != expected_arguments {
                 return Err(self.failure(
                     self.file.expr_span(expression),
