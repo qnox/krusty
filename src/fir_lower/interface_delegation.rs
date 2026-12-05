@@ -484,6 +484,7 @@ fn materialize_delegation(
                         .or_default()
                         .push(crate::ir::MemberExtProp {
                             name,
+                            declaration_span: None,
                             diagnostic_span: None,
                             getter_diagnostic_span: None,
                             setter_diagnostic_span: None,

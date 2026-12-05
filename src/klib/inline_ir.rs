@@ -3,7 +3,7 @@
 //! Kotlin 2.4 owns the declaration body under `default/ir/` and a separate prepared copy under
 //! `default/ir_inlinable_functions/`. Both components use the declaration's public
 //! `IdSignature` as their table key. The prepared copy is private and its declaration symbol is
-//! scoped by the component's synthetic file. This module writes both components for the exact
+//! scoped by the component's synthetic file in 2.4, and file-local in 2.5. This module writes both components for the exact
 //! common-IR shape Krusty can currently serialize completely: `return value is/!is T` in an inline
 //! function with a reified own type parameter.
 
@@ -16,6 +16,7 @@ use super::ir_tables::{
 use crate::fx_hash::HashMap;
 use crate::ir::{FunId, IrExpr, IrFile, IrParameterRole, IrTypeOp};
 use crate::klib_lowering::ir_builtins::IrBuiltinOperators;
+use crate::kotlin_version::KotlinVersion;
 use crate::metadata::id_signature::KlibPublicIdSignature;
 use crate::metadata::protobuf::Pb;
 use crate::types::{Ty, TyKind, TypeName, TypeVariance};
@@ -642,6 +643,7 @@ fn vararg_parameter(
 #[derive(Clone, Copy)]
 pub(super) enum Component {
     Main,
+    LegacyPrepared,
     Prepared,
 }
 
@@ -649,7 +651,7 @@ impl Component {
     fn prefix(self) -> &'static str {
         match self {
             Self::Main => MAIN_PREFIX,
-            Self::Prepared => PREPARED_PREFIX,
+            Self::LegacyPrepared | Self::Prepared => PREPARED_PREFIX,
         }
     }
 }
@@ -658,6 +660,14 @@ impl Component {
 /// keeps its real source file in its function wrapper; the aggregate must not pretend that the
 /// first declaration's source owns every declaration in the file.
 const PREPARED_ROOT_FILE: &str = "<krusty-prepared-inline-ir>";
+
+/// A source file that provides prepared inline copies even if ordinary IR cannot be written.
+pub(super) struct PreparedFile {
+    pub(super) source_path: String,
+    pub(super) file_name: String,
+    pub(super) package: Vec<String>,
+    pub(super) functions: Vec<PreparedFunction>,
+}
 
 /// One source file of a module whose ordinary IR component is written: its name, package and
 /// top-level declarations.
@@ -685,7 +695,7 @@ impl MainFile {
     }
 }
 
-/// Lay a module out as Kotlin 2.4's ordinary and prepared-inline IR components: one ordinary
+/// Lay a module out as Kotlin's ordinary and prepared-inline IR components: one ordinary
 /// `IrFile` for each of `files`, in the order `files` lists them (the module's files sorted by
 /// name, as kotlinc lists them), and the prepared copies of `inline`.
 ///
@@ -694,9 +704,10 @@ impl MainFile {
 ///
 /// A call between the module's files is written as the signature `module` holds for it.
 pub(super) fn artifacts(
-    inline: &[PreparedFunction],
+    inline: &[PreparedFile],
     files: &[MainFile],
     module: &std::rc::Rc<ModuleFunctions>,
+    release: KotlinVersion,
 ) -> Vec<(String, Vec<u8>)> {
     let mut artifacts = Vec::new();
     if files.iter().any(|file| !file.is_empty()) {
@@ -714,22 +725,49 @@ pub(super) fn artifacts(
             .collect();
         artifacts.extend(component_entries(tables, Component::Main));
     }
-    let prepared = inline
-        .iter()
-        .filter(|function| function.prepared.is_some())
-        .cloned()
-        .collect::<Vec<_>>();
-    if !prepared.is_empty() {
-        // Kotlin's prepared-inline component uses one synthetic root file rather than any
-        // declaration's source package. Its IrFile records that root as one empty segment.
-        let tables = file_tables(
-            &prepared,
-            (&[], &[]),
-            &[],
-            (PREPARED_ROOT_FILE, Component::Prepared),
-            module,
-        );
-        artifacts.extend(component_entries(vec![tables], Component::Prepared));
+    if release >= KotlinVersion::V2_5_0 {
+        let mut prepared_files = inline.iter().collect::<Vec<_>>();
+        prepared_files.sort_by(|left, right| left.source_path.cmp(&right.source_path));
+        let tables = prepared_files
+            .into_iter()
+            .filter_map(|file| {
+                let functions = file
+                    .functions
+                    .iter()
+                    .filter(|function| function.prepared.is_some())
+                    .cloned()
+                    .collect::<Vec<_>>();
+                (!functions.is_empty()).then(|| {
+                    file_tables(
+                        &functions,
+                        (&[], &[]),
+                        &file.package,
+                        (&file.file_name, Component::Prepared),
+                        module,
+                    )
+                })
+            })
+            .collect::<Vec<_>>();
+        if !tables.is_empty() {
+            artifacts.extend(component_entries(tables, Component::Prepared));
+        }
+    } else {
+        let prepared = inline
+            .iter()
+            .flat_map(|file| &file.functions)
+            .filter(|function| function.prepared.is_some())
+            .cloned()
+            .collect::<Vec<_>>();
+        if !prepared.is_empty() {
+            let tables = file_tables(
+                &prepared,
+                (&[], &[]),
+                &[],
+                (PREPARED_ROOT_FILE, Component::LegacyPrepared),
+                module,
+            );
+            artifacts.extend(component_entries(vec![tables], Component::LegacyPrepared));
+        }
     }
     artifacts
 }
@@ -768,6 +806,9 @@ fn file_tables(
 ) -> FileTables {
     let mut writer = FileWriter::default();
     writer.tables.module = std::rc::Rc::clone(module);
+    if matches!(component, Component::Prepared) {
+        writer.tables.prepared_package = Some(writer.tables.package_signature(package));
+    }
     // kotlinc lists a file's properties whose backing fields have an initializer first, the
     // file's initialization order, and then its classes and functions in source order. Each
     // property this writer writes is one of those.
@@ -894,11 +935,12 @@ impl FileWriter {
         // identity.
         let copy = match component {
             Component::Main => None,
-            Component::Prepared => function.prepared.as_deref(),
+            Component::LegacyPrepared | Component::Prepared => function.prepared.as_deref(),
         };
-        let symbol_signature = match copy {
-            None => declaration_signature,
-            Some(copy) => {
+        let symbol_signature = match (copy, self.tables.prepared_package) {
+            (None, _) => declaration_signature,
+            (Some(_), Some(package)) => self.tables.file_local_signature(package),
+            (Some(copy), None) => {
                 let inner = self.tables.public_signature(&copy.signature);
                 let file = self.tables.file_signature();
                 self.tables.composite_signature(file, inner)
@@ -912,14 +954,14 @@ impl FileWriter {
             .iter()
             .enumerate()
             .map(|(index, parameter)| {
-                // Kotlin gives a type parameter a stable identity within its declaring
-                // function. The prepared copy therefore owns the same `<TP>`/index local
-                // identity beneath its private file-scoped function identity; a bare scoped
-                // local cannot be matched to the callee's type parameter during reified
-                // substitution.
-                let signature = self
-                    .tables
-                    .type_parameter_signature(symbol_signature, index);
+                // The copy's type parameters belong to its own declaration symbol, never the
+                // public table key. Kotlin 2.5 numbers them in the file-local signature space.
+                let signature = if self.tables.prepared_package.is_some() {
+                    self.tables.file_local_signature(symbol_signature)
+                } else {
+                    self.tables
+                        .type_parameter_signature(symbol_signature, index)
+                };
                 let symbol = symbol(signature, TYPE_PARAMETER_SYMBOL);
                 (index, parameter, symbol)
             })
@@ -952,7 +994,9 @@ impl FileWriter {
             Component::Main => function.flags,
             // A prepared declaration is a private copy even when the metadata and ordinary IR
             // declaration are public. Only its table key projects back to that public identity.
-            Component::Prepared => (function.flags & !(0x7 << 1)) | (1 << 1),
+            Component::LegacyPrepared | Component::Prepared => {
+                (function.flags & !(0x7 << 1)) | (1 << 1)
+            }
         };
         base.field_varint(4, flags);
         if function.inline_only {
@@ -1042,7 +1086,7 @@ impl FileWriter {
             })
             .collect::<Vec<_>>();
         function_wrapper.field_packed_varints(2, &overridden);
-        if matches!(component, Component::Prepared) {
+        if matches!(component, Component::LegacyPrepared | Component::Prepared) {
             let file_entry = self.tables.file_entry(&function.file_name);
             function_wrapper.field_varint(3, u64::from(file_entry));
         }
@@ -1475,7 +1519,7 @@ mod tests {
                 classes: Vec::new(),
                 properties: Vec::new(),
             };
-            artifacts(&[], &[file], &module)
+            artifacts(&[], &[file], &module, KotlinVersion::V2_4_21)
         };
         assert_eq!(
             written(module_call),
@@ -1512,7 +1556,18 @@ mod tests {
             classes: Vec::new(),
             properties: Vec::new(),
         };
-        artifacts(functions, &[file], &std::rc::Rc::default())
+        let prepared = PreparedFile {
+            source_path: file.file_name.clone(),
+            file_name: file.file_name.clone(),
+            package: file.package.clone(),
+            functions: functions.to_vec(),
+        };
+        artifacts(
+            &[prepared],
+            &[file],
+            &std::rc::Rc::default(),
+            KotlinVersion::V2_4_21,
+        )
     }
 
     fn fixture() -> (PreparedFunction, KlibPublicIdSignature) {

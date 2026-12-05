@@ -9,6 +9,7 @@ use super::declarations::FnMeta;
 
 /// A class written into a KLIB fragment for the file `source_file`.
 pub(crate) struct KlibCarrier<'a> {
+    pub(crate) legacy_annotation_fields: bool,
     /// The file declaring the class, recorded on the class (`classFile` = 175) and on each member
     /// with a source (`functionFile` = 172, `propertyFile` = 176). `None` for a class a compiler
     /// plugin generated: neither it nor its members name a file.
@@ -20,18 +21,7 @@ pub(crate) struct KlibCarrier<'a> {
 
 impl ClassCarrier for KlibCarrier<'_> {
     fn annotation_field(&self, site: AnnotationSite) -> u32 {
-        match site {
-            // `KlibMetadataProtoBuf.{class,constructor,parameter,enumEntry,function,property}Annotation`
-            AnnotationSite::Class
-            | AnnotationSite::Constructor
-            | AnnotationSite::ValueParameter
-            | AnnotationSite::EnumEntry
-            | AnnotationSite::Function
-            | AnnotationSite::Property => 170,
-            AnnotationSite::Getter => 177,
-            AnnotationSite::Setter => 178,
-            AnnotationSite::BackingField => 181,
-        }
+        site.field(self.legacy_annotation_fields)
     }
 
     fn constructor_extensions(&self, _: &mut StringTable<'_>, _: ConstructorSlot) -> Pb {

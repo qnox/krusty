@@ -327,7 +327,8 @@ impl Checker<'_> {
                                 .and_then(|owner| self.resolver().classifier(owner))
                                 .is_some_and(|class| class.is_final());
                             PropertyPathStability::for_read(
-                                property.read_stability,
+                                self.libraries
+                                    .member_read_stability(self.file_index, property),
                                 receiver_final,
                                 self.file.language.smart_cast_value_class_components,
                             )

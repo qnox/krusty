@@ -10,6 +10,8 @@ use krusty::ir::{ExprId, FrDispatch, FuncRef, IrClass, IrExpr, IrFile};
 use krusty::jvm::classpath::ExternalCallableKind;
 use krusty::types::{type_name, Ty, TyKind};
 
+mod projected_sam;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum FunctionReferenceRealizationTarget {
     External(ExternalCallableId),
@@ -279,6 +281,7 @@ impl OwnInvokeParameters {
                         matches!(declared.kind(), TyKind::PlatformNullable(_))
                     })
                 });
+                let ty = reference.adapter_input_types.get(index).unwrap_or(ty);
                 (!signature.suspend
                     && !platform_parameter
                     && ty.is_reference()
@@ -1028,6 +1031,9 @@ fn realize_own_invoke(
     if let Some(line) = ir.source_line(expression as u32) {
         // The bridge maps its whole body to the same line.
         ir.function_position_mut(adapter).decl_line = Some(line);
+        let positions_return = ir
+            .reference
+            .has(krusty::kotlin_version::Quirk::JvmCallableReferenceAdapterReturnHasSourceLine);
         for &current in &expressions {
             // An inlined callee's own code keeps the callee's lines; only the adapter's own nodes
             // take the reference's line.
@@ -1060,8 +1066,13 @@ fn realize_own_invoke(
                 IrExpr::Vararg { .. } => true,
                 // The array constructor's loop starts at its zero index, the first instruction.
                 IrExpr::Const(_) => builds_array,
-                // The return marks the line after its value, which an inlined body made the line
-                // mapper forget: kotlinc restores the reference's line there.
+                // Kotlin's rich-reference adapter gives its generated return no source offsets.
+                // Keep the line of the inlined callee through the return on that path.
+                IrExpr::Return(_) if !positions_return => {
+                    ir.take_source_line(current);
+                    continue;
+                }
+                // The older adapter restores the reference's line after computing its result.
                 IrExpr::Return(_) => true,
                 _ => false,
             };
@@ -1313,6 +1324,7 @@ pub(super) fn realize(
     }
     let mut spliced_getters = super::property_references::SplicedGetters::default();
     let fused = fusable_conversions(ir);
+    let projected = projected_sam::conversions(ir);
     let mut fused_delegates = FunInterfaceDelegates::default();
     let mut carriers = krusty::fx_hash::HashMap::default();
     for raw in 0..expression_count {
@@ -1365,6 +1377,11 @@ pub(super) fn realize(
             continue;
         }
         let adapter_owner = adapter_owners.get(&reference.adapter).copied();
+        if let Some(&conversion) = projected.get(&(raw as ExprId)).filter(|_| sole) {
+            if projected_sam::realize(ir, callables, raw as ExprId, conversion, &reference) {
+                continue;
+            }
+        }
         if let Some(&conversion) = fused.get(&raw).filter(|_| sole) {
             let template = ir.reference_as_lambda_implementation(raw as ExprId);
             let (internal, func_ref) = realize_adapter_reference(
@@ -1575,6 +1592,7 @@ mod tests {
             declaration_result: signature.ret,
             declaration_suspend,
             adaptation: None,
+            adapter_input_types: Box::default(),
             reflection_owner: None,
         };
         own_invoke_realizable(&ir, &reference)

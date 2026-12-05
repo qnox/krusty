@@ -192,18 +192,29 @@ fn safe_call_lambda_param_of_classpath_java_sam_member() {
 /// A NAMED argument through `?.`: the safe-call arm gates a labelled call separately, and the
 /// expectations are mapped through the callable's parameter slots rather than by position.
 #[test]
-fn safe_call_named_lambda_arguments_resolve_in_frontend() {
+fn safe_call_named_lambda_arguments_reach_their_parameters() {
     let jdk = common::jdk_modules();
     let stdlib = common::stdlib_jar();
-    let Some(lib) = common::compile_lib("libfun_safe_named", LIB) else {
-        return;
-    };
-    const MAIN: &str = "import lib.*\n\
-        fun f(c: Cfg?): String? = c?.after(body = { v.uppercase() }, pre = { n -> check(n.toLong() == 1L) })\n";
-    let diagnostics = common::front_end_diagnostics(MAIN, &[lib, stdlib, jdk.clone()], Some(&jdk));
+    let lib =
+        common::compile_lib("libfun_safe_named", LIB).expect("compile receiver-lambda library");
+    const MAIN: &str = r#"import lib.*
+
+fun f(c: Cfg?): String? = c?.after(body = { v.uppercase() }, pre = { n -> check(n.toLong() == 1L) })
+
+fun box(): String {
+    if (f(null) != null) return "FAIL null receiver"
+    return f(M.cfg()) ?: "FAIL non-null receiver"
+}
+"#;
+    let classpath = [lib, stdlib, jdk.clone()];
+    let diagnostics = common::front_end_diagnostics(MAIN, &classpath, Some(&jdk));
     assert!(
         diagnostics.is_empty(),
         "unexpected diagnostics: {diagnostics:?}"
+    );
+    assert_eq!(
+        common::compile_and_run_box(MAIN, "Main", &classpath, Some(&jdk)).as_deref(),
+        Some("OK")
     );
 }
 

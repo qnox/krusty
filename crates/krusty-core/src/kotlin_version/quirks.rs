@@ -294,6 +294,14 @@ quirks! {
         kind: Output,
         platforms: [],
     }
+    /// Reordered calls can move an unbound callable reference with the argument.
+    /// Kotlin 2.5 builds a rich reference and freezes it with the other ordered operands.
+    NamedArgumentsMoveUnboundCallableReferences {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [],
+    }
     /// An invalid boxed value-class `operator equals` suggests a typed overload.
     /// From 2.5 only an inline value class receives the suggestion.
     BoxedValueClassEqualsSuggestsTypedOverload {
@@ -348,6 +356,14 @@ quirks! {
         fixed_in: Some(KotlinVersion::V2_5_0),
         kind: Output,
         platforms: [],
+    }
+    /// The first marker in bytecode order gets scope one when inlining a numbered method.
+    /// From 2.5 it is the method's unnumbered marker (KT-88995).
+    NumberedInlineRootFollowsBytecodeOrder {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [Jvm],
     }
     /// `-Xreturn-value-checker` takes only `disable`, `check` and `full`; from 2.5 it also takes
     /// `default`, which leaves the mode to the language version.
@@ -422,9 +438,9 @@ quirks! {
         kind: Output,
         platforms: [Jvm],
     }
-    /// A JVM signature clash on a source field points to the start of its property declaration,
+    /// A JVM signature clash on a written declaration points to its start,
     /// including annotations and modifiers.
-    JvmFieldClashPointsToDeclarationStart {
+    JvmSourceClashPointsToDeclarationStart {
         since: Some(KotlinVersion::V2_5_0),
         fixed_in: None,
         kind: Output,
@@ -522,6 +538,14 @@ quirks! {
         kind: Output,
         platforms: [],
     }
+    /// Through 2.4 a JVM callable reference's adapter can restore its reference line at its
+    /// return. Kotlin 2.5 gives the rich adapter's synthetic return undefined source offsets.
+    JvmCallableReferenceAdapterReturnHasSourceLine {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [Jvm],
+    }
     /// Kotlin/JVM runs only mandatory optimizer passes on methods named `…$$forInline`.
     /// Through 2.4 the exemption follows the inline suspend body origin instead.
     JvmMandatoryOptimizationUsesInlineCopyName {
@@ -533,6 +557,14 @@ quirks! {
     /// Through 2.4, generated lambda and reference classes are public in any inline scope.
     /// From 2.5 (KT-87821), a private inline scope keeps the class package-private.
     JvmPrivateInlineScopePublishesGeneratedClass {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [Jvm],
+    }
+    /// Through 2.4, a lifted anonymous function used by invokedynamic omits guards for its own
+    /// non-null parameters. From 2.5 it is an invokedynamic implementation method, like a lambda.
+    JvmAnonymousIndyFunctionSkipsParameterChecks {
         since: None,
         fixed_in: Some(KotlinVersion::V2_5_0),
         kind: Output,

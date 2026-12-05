@@ -3079,20 +3079,17 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
             }
             _ => receiver,
         };
-        if !unbound && !receiver.is_reference() && !receiver.is_builtin_scalar() {
-            return Err(Self::failure());
-        }
-        let Some(base) = self.table.libraries.class_literal_type() else {
-            return Err(Self::failure());
-        };
-        // A bound value's runtime class may be a subtype of its static type.
-        let represented = if unbound {
-            receiver
-        } else {
-            Ty::out_projection(receiver.non_null())
-        };
-        let result = super::super::parameterized_class_literal_type(base, represented);
-        crate::fir::ResolvedTy::new(result).map_err(|_| Self::failure())
+        let base = self
+            .table
+            .libraries
+            .class_literal_type()
+            .ok_or_else(Self::failure)?;
+        let dnn_reified_parameter = classifier
+            .and_then(|(scope, _)| self.headers.scopes.file(scope.source))
+            .is_some_and(|file| file.dnn_type_for_unbounded_reified_type_parameters);
+        super::super::class_literal_type(base, receiver, unbound, dnn_reified_parameter)
+            .and_then(|ty| crate::fir::ResolvedTy::new(ty).ok())
+            .ok_or_else(Self::failure)
     }
 
     fn class_literal_receiver_is_value(
