@@ -238,6 +238,7 @@ impl IrCheckedProperty {
 #[derive(Clone, Debug)]
 pub struct MemberExtProp {
     pub name: String,
+    pub declaration_span: Option<crate::diag::Span>,
     /// Exact source spans for diagnostics about the declaration and its accessors. Dependency and
     /// compiler-generated member extensions have no source location.
     pub diagnostic_span: Option<crate::diag::Span>,

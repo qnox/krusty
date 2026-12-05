@@ -695,7 +695,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         | Quirk::JvmTargetsEndAt26
         | Quirk::MissingIntersectionMemberOmitsReceiver
         | Quirk::JvmClashPointsToClassName
-        | Quirk::JvmFieldClashPointsToDeclarationStart
+        | Quirk::JvmSourceClashPointsToDeclarationStart
         | Quirk::CompanionExtensionMetadataUsesStaticFlag
         | Quirk::TailrecDotlessCallReportedAtOperator
         | Quirk::BoundFunctionReferenceNumbersReceiver

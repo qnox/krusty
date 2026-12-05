@@ -27,15 +27,31 @@ fn class_clash_span(ir: &IrFile, class: krusty::ir::ClassId) -> Option<Span> {
     }
 }
 
-/// Kotlin 2.5 reports a physical field clash at the start of the property declaration.
-fn field_clash_span(ir: &IrFile, keyword: Option<Span>, declaration: Option<Span>) -> Option<Span> {
+/// Kotlin 2.5 reports a clash at the start of the written declaration.
+pub(crate) fn source_clash_span(
+    ir: &IrFile,
+    keyword: Option<Span>,
+    declaration: Option<Span>,
+) -> Option<Span> {
     if ir
         .reference
-        .has(krusty::kotlin_version::Quirk::JvmFieldClashPointsToDeclarationStart)
+        .has(krusty::kotlin_version::Quirk::JvmSourceClashPointsToDeclarationStart)
     {
         declaration.or(keyword)
     } else {
         keyword
+    }
+}
+
+pub(crate) fn function_clash_offset(ir: &IrFile, function: FunId) -> Option<u32> {
+    let position = ir.function_position(function);
+    if ir
+        .reference
+        .has(krusty::kotlin_version::Quirk::JvmSourceClashPointsToDeclarationStart)
+    {
+        position.declaration_offset.or(position.signature_offset)
+    } else {
+        position.signature_offset
     }
 }
 
@@ -175,7 +191,7 @@ fn report_delegated_property_array_clashes(
             };
             let (Some(class_span), Some(property_span)) = (
                 class_clash_span(ir, class_id as u32),
-                field_clash_span(ir, property.diagnostic_span, property.declaration_span),
+                source_clash_span(ir, property.diagnostic_span, property.declaration_span),
             ) else {
                 continue;
             };
@@ -242,7 +258,7 @@ fn report_jvm_field_companion_alias_clashes(ir: &IrFile, diags: &mut DiagSink) -
             let class_span = class_clash_span(ir, class_id as u32)
                 .expect("a source class with a companion retains its exact diagnostic span");
             clashes.push((class_span.lo, message.clone()));
-            let span = field_clash_span(ir, property.diagnostic_span, property.declaration_span)
+            let span = source_clash_span(ir, property.diagnostic_span, property.declaration_span)
                 .expect("a source companion @JvmField retains its exact diagnostic span");
             clashes.push((span.lo, message));
         }
@@ -282,7 +298,7 @@ fn report_jvm_field_enum_entry_clashes(ir: &IrFile, diags: &mut DiagSink) -> boo
             };
             let (Some(entry_span), Some(property_span)) = (
                 entry.diagnostic_span,
-                field_clash_span(ir, property.diagnostic_span, property.declaration_span),
+                source_clash_span(ir, property.diagnostic_span, property.declaration_span),
             ) else {
                 continue;
             };
@@ -339,7 +355,7 @@ fn report_jvm_field_companion_block_const_clashes(ir: &IrFile, diags: &mut DiagS
             continue;
         };
         let Some(property_span) =
-            field_clash_span(ir, property.diagnostic_span, property.declaration_span)
+            source_clash_span(ir, property.diagnostic_span, property.declaration_span)
         else {
             continue;
         };
@@ -353,7 +369,7 @@ fn report_jvm_field_companion_block_const_clashes(ir: &IrFile, diags: &mut DiagS
         }) else {
             continue;
         };
-        let Some(block_span) = field_clash_span(ir, block.diagnostic_span, block.declaration_span)
+        let Some(block_span) = source_clash_span(ir, block.diagnostic_span, block.declaration_span)
         else {
             continue;
         };
@@ -534,7 +550,7 @@ fn report_platform_declaration_clashes(
             let Some(function) = ir.functions.get(method as usize) else {
                 continue;
             };
-            let declaration = if let Some(offset) = ir.function_position(method).signature_offset {
+            let declaration = if let Some(offset) = function_clash_offset(ir, method) {
                 MemberMethodDeclaration::Source {
                     offset,
                     function: method,
@@ -653,7 +669,9 @@ fn report_platform_declaration_clashes(
                     crate::ir_emit::PropertyAccessorSide::Setter,
                 ),
             ] {
-                let Some(offset) = span.or(property.diagnostic_span).map(|span| span.lo) else {
+                let property_span =
+                    source_clash_span(ir, property.diagnostic_span, property.declaration_span);
+                let Some(offset) = span.or(property_span).map(|span| span.lo) else {
                     continue;
                 };
                 let signature = if let Some(function) = function {
@@ -702,7 +720,9 @@ fn report_platform_declaration_clashes(
                     if ir.function_position(function).signature_offset.is_some() {
                         continue;
                     }
-                    let Some(offset) = span.or(property.diagnostic_span).map(|span| span.lo) else {
+                    let property_span =
+                        source_clash_span(ir, property.diagnostic_span, property.declaration_span);
+                    let Some(offset) = span.or(property_span).map(|span| span.lo) else {
                         continue;
                     };
                     let declaration = &ir.functions[function as usize];
@@ -732,7 +752,9 @@ fn report_platform_declaration_clashes(
                 if ir.function_position(function).signature_offset.is_some() {
                     continue;
                 }
-                let Some(offset) = span.or(property.diagnostic_span).map(|span| span.lo) else {
+                let property_span =
+                    source_clash_span(ir, property.diagnostic_span, property.declaration_span);
+                let Some(offset) = span.or(property_span).map(|span| span.lo) else {
                     continue;
                 };
                 let declaration = &ir.functions[function as usize];
@@ -1749,7 +1771,7 @@ fn qualified_type_name(ty: krusty::types::Ty) -> Result<String, UndeterminedDiag
         TyKind::RawProjection(inner) => qualified_type_name(inner)?,
         TyKind::Error => return Err(UndeterminedDiagnosticType::Error),
         TyKind::Pending | TyKind::Var(..) | TyKind::Captured(..) => {
-            return Err(UndeterminedDiagnosticType::Pending)
+            return Err(UndeterminedDiagnosticType::Pending);
         }
     })
 }
