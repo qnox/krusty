@@ -36,3 +36,33 @@ fn a_nan_result_is_folded_like_the_selected_kotlinc_release() {
     );
     assert_eq!(method_instructions(&built.krusty, member), reference);
 }
+
+#[test]
+fn a_nan_operand_is_folded_like_the_selected_kotlinc_release() {
+    let built = compare_with_kotlinc_plugin(
+        "NanOperandFold",
+        include_str!("box_regressions/nanOperandFold.kt"),
+        "NanOperandFoldKt",
+        &[common::stdlib_jar()],
+        "17",
+        &[],
+    )
+    .expect("reference kotlinc and javap are required");
+    for (result, member) in [
+        ("int", "compare"),
+        ("int", "convert"),
+        ("boolean", "equal"),
+        ("boolean", "boxed"),
+        ("boolean", "less"),
+        ("java.lang.String", "text"),
+    ] {
+        let signature = format!("public static final {result} {member}();");
+        let reference = method_instructions(&built.reference, &signature);
+        assert!(!reference.is_empty(), "kotlinc emits {member}");
+        assert_eq!(
+            method_instructions(&built.krusty, &signature),
+            reference,
+            "{member}"
+        );
+    }
+}

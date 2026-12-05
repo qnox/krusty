@@ -255,6 +255,14 @@ quirks! {
         kind: Output,
         platforms: [Jvm],
     }
+    /// Numeric operations with a NaN operand fold in an ordinary body through 2.4. From 2.5
+    /// comparisons and numeric conversions read the NaN at run time, while text can still fold.
+    NanOperandFoldedToConstant {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [],
+    }
     /// Constant folding of a floating-point operation whose result is NaN (`0.0 / 0`,
     /// `Double.POSITIVE_INFINITY - Double.POSITIVE_INFINITY`) replaces it with the NaN constant.
     /// From 2.5 kotlinc leaves such an operation to run: `dconst_0; dconst_0; ddiv`. A `const val`
