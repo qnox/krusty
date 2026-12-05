@@ -8909,7 +8909,7 @@ impl<'a> Checker<'a> {
                     "member call={name} arguments={args:?} types={arg_tys:?} kinds={provider_member_arg_kinds:?}",
                 );
                 if rt == Ty::Error {
-                    if let Some(ty) = self.bind_error_receiver_call(call, &name) {
+                    if let Some(ty) = self.bind_error_receiver_call(call, &name, &arg_tys) {
                         return ty;
                     }
                     if !self.error_receiver_expression_flavored(scope, receiver, receiver_diag_mark)
@@ -27132,13 +27132,18 @@ impl<'a> Checker<'a> {
     }
 
     /// Bind `Any` members and visible extensions on the compiler's error receiver.
-    fn bind_error_receiver_call(&mut self, call: ExprId, name: &str) -> Option<Ty> {
+    fn bind_error_receiver_call(&mut self, call: ExprId, name: &str, arg_tys: &[Ty]) -> Option<Ty> {
         use crate::symbol_resolver::ErrorReceiverSelection;
         let candidate = match self.resolver().error_receiver_functions(name) {
             ErrorReceiverSelection::Absent => return None,
             ErrorReceiverSelection::Silent => return Some(Ty::Error),
             ErrorReceiverSelection::Bind(candidates) => candidates.into_iter().next()?,
         };
+        // Recovery can ignore argument compatibility, but an argument with no type leaves the
+        // call unresolved. Publishing a fallback result would add diagnostics on that result.
+        if arg_tys.contains(&Ty::Error) {
+            return Some(Ty::Error);
+        }
         let signature = candidate.semantic_signature().into_owned();
         let bindings = crate::symbol_resolver::seeded_gsig_binds(&signature, &[]);
         let ret = crate::symbol_resolver::ty_subst_keep_unbound(candidate.callable.ret, &bindings);
