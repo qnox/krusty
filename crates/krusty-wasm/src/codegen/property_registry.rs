@@ -13,7 +13,7 @@ use krusty::fx_hash::HashMap;
 
 use krusty::backend::receiver_property_accessors;
 use krusty::fir::{DeclarationFlags, PropertyId};
-use krusty::ir::{IrFile, IrLocalPropertyLayout};
+use krusty::ir::{IrFile, IrLocalPropertyLayout, IrModuleProperty, IrStaticPlacement};
 use krusty::types::{Ty, TypeName};
 
 use super::super::encode::{Module, ValType};
@@ -471,15 +471,7 @@ impl PropertyRegistry {
         let mut references = ir.referenced_module_properties.iter().collect::<Vec<_>>();
         references.sort_by_key(|(property, _)| **property);
         for (&property, reference) in references {
-            // A `companion { }` block property is a static of its owner, which its recorded owner
-            // and receiver coordinate name; it takes no receiver.
-            let block = matches!(
-                reference.placement,
-                krusty::ir::IrStaticPlacement::CompanionBlock { .. }
-            );
-            if (!block && (reference.owner.is_some() || reference.extension_receiver.is_some()))
-                || !reference.context_parameters.is_empty()
-            {
+            if !receiverless_storage(reference) {
                 continue;
             }
             let Some((direct_read, direct_write)) =
@@ -530,6 +522,18 @@ impl PropertyRegistry {
             _ => Ok(()),
         }
     }
+}
+
+/// A storage slot has no dispatch receiver or accessor operands. The owner of a companion
+/// block static and the extension qualifier of a companion-associated property locate that
+/// storage without adding a receiver value.
+pub(super) fn receiverless_storage(reference: &IrModuleProperty) -> bool {
+    let class_static = matches!(
+        reference.placement,
+        IrStaticPlacement::CompanionBlock { .. }
+    );
+    (reference.owner.is_none() || class_static)
+        && receiver_property_accessors::record_parameters(reference).is_empty()
 }
 
 /// Direct storage is valid only for the accessor directions whose source declaration left the
