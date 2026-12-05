@@ -159,6 +159,9 @@ impl Checker<'_> {
         index: &crate::fir::ResolvedModuleIndex,
         expression: ExprId,
     ) -> Option<(String, ReturnValueStatus)> {
+        if let Some(entry) = self.resolved_enum_entries.get(&expression) {
+            return Some((entry.name.clone(), ReturnValueStatus::MustUse));
+        }
         let lowering = self.expr_lowers.get(&expression)?;
         let (declaration, getter, name) = match lowering {
             ExprLowering::MemberPropertyRead {
