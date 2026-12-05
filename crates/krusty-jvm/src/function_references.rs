@@ -1028,9 +1028,9 @@ fn realize_own_invoke(
     if let Some(line) = ir.source_line(expression as u32) {
         // The bridge maps its whole body to the same line.
         ir.function_position_mut(adapter).decl_line = Some(line);
-        let positions_return = ir.reference.has(
-            krusty::kotlin_version::Quirk::JvmCallableReferenceAdapterReturnHasSourceLine,
-        );
+        let positions_return = ir
+            .reference
+            .has(krusty::kotlin_version::Quirk::JvmCallableReferenceAdapterReturnHasSourceLine);
         for &current in &expressions {
             // An inlined callee's own code keeps the callee's lines; only the adapter's own nodes
             // take the reference's line.
