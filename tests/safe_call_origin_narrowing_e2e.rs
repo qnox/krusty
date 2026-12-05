@@ -228,7 +228,7 @@ fn an_outer_relation_survives_an_inner_non_safe_shadow() {
          \x20 val n = a?.name\n\
          \x20 if (flag) {\n\
          \x20\x20 val n: String? = null\n\
-         \x20\x20 n?.length\n\
+         \x20\x20 check(n?.length == null)\n\
          \x20 }\n\
          \x20 return n?.let { a.name }\n\
          }\n",

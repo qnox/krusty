@@ -92,8 +92,7 @@ fn inline_anonymous_object_preserves_its_enclosing_reified_parameter() {
         fun box(): String {
             val first = C<String>().f()
             val second = C<String>().f()
-            arrayOf(first, second)
-            return "OK"
+            return if (arrayOf(first, second).size == 2) "OK" else "wrong array size"
         }
     "#;
 
