@@ -5,7 +5,7 @@
 //! exits through the runtime ABI.
 
 use super::*;
-use crate::runtime::library_quirks;
+use crate::runtime_quirks::library_quirks;
 
 impl<'a> FileLowering<'a> {
     /// `kt_program_entry`: what the runtime's `_start` calls. Records the stack bottom for the
