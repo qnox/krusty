@@ -122,7 +122,7 @@ impl Checker<'_> {
             let expected = if candidate.call_sig.result_enhancement
                 == crate::libraries::ResultEnhancement::NotNull
             {
-                expected.platform_lower_bound()
+                expected.non_null_keeping_mutability()
             } else {
                 expected
             };
