@@ -1,4 +1,4 @@
-// JVM_PLATFORM_BEHAVIOR: NativeClassInitializesAlone, WasmClassInitializesInItsConstructor
+// JVM_PLATFORM_BEHAVIOR: NativeClassInitializesAlone
 // KOTLINC_VERSION: [2.5.0,)
 // LANGUAGE: +CompanionBlocks
 // Constructing a class, or using its companion object or block members, initializes its superclass
