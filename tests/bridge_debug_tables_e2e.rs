@@ -187,7 +187,7 @@ fn a_custom_property_setter_keeps_its_source_parameter_name() {
 fn extension_property_accessors_use_the_property_source_identity() {
     let src = "var String.payload: String\n\
                \x20   get() = this\n\
-               \x20   set(replacement) { replacement.length }\n";
+               \x20   set(replacement) { require(replacement.length == this.length) }\n";
     let classpath = std::rc::Rc::new(krusty::jvm::classpath::Classpath::new(vec![
         common::stdlib_jar(),
         common::jdk_modules(),
