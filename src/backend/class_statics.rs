@@ -140,6 +140,9 @@ impl ClassStaticPlan {
         }
         let owner = &ir.classes[class as usize];
         let steps = match target {
+            ClassStaticTarget::Native if ir.enum_initializers().contains_key(&class) => {
+                &owner.activation.native.on_static_use
+            }
             ClassStaticTarget::Native => &owner.activation.native.before_companion,
             ClassStaticTarget::Wasm => &owner.activation.steps,
         };

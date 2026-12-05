@@ -8,6 +8,8 @@ private fun record(label: String): String {
     return label
 }
 
+private fun observeCompanion(value: Any?): String = record(if (value == null) "N" else "X")
+
 private interface Parent {
     companion {
         val marker = record("I")
@@ -20,7 +22,7 @@ private enum class Sample(val tag: String) : Parent {
     A(record("A"));
 
     companion {
-        val before = record("B")
+        val before = observeCompanion(Sample.Companion) + record("B")
     }
 
     companion object {
@@ -35,8 +37,8 @@ private enum class Sample(val tag: String) : Parent {
 
 fun box(): String {
     if (Sample.touch() != "touch") return "block function"
-    if (order != "IABCD") return "order: $order"
-    if (Sample.A.tag != "A" || Sample.before != "B" || Sample.after != "D") return "static read"
+    if (order != "IANBCD") return "order: $order"
+    if (Sample.A.tag != "A" || Sample.before != "NB" || Sample.after != "D") return "static read"
     if (Sample.Companion.during != "C") return "companion"
     return "OK"
 }
