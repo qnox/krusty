@@ -196,7 +196,7 @@ impl Checker<'_> {
     /// kotlinc's rendering of one candidate value: `enum entry SOME: SomeEnum`, a platform
     /// declaration's own label (`static field SOME: String`), or `val SOME: Int`. A candidate list
     /// renders a platform type by its lower bound.
-    fn scoped_value_display(&self, value: &ScopedValue) -> String {
+    pub(super) fn scoped_value_display(&self, value: &ScopedValue) -> String {
         match value {
             ScopedValue::EnumEntry { owner, name } => {
                 let ty = Ty::obj_name(*owner);
