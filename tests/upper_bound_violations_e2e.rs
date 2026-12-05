@@ -569,11 +569,13 @@ fn typealias_declarations_and_applications_are_checked_through_their_expansion()
 #[test]
 fn nested_alias_bounds_follow_the_implicit_argument_feature() {
     let source = "\
+package bounds
 class B<T : Number>
 typealias Hidden<X> = List<B<List<X>>>
-typealias Projected<X> = List<B<out X>>
-val hidden: Hidden<Int>? = null
-val explicit: Projected<String>? = null
+typealias Projected<X> = List<B<X>>
+val hidden: (bounds.Hidden<Int>)? = null
+val nested: List<Hidden<Int>?>? = null
+val explicit: Projected<out  List<String>?>? = null
 ";
     let args = [
         "-Xreport-all-warnings",
@@ -593,10 +595,22 @@ val explicit: Projected<String>? = null
         .has("DontIgnoreUpperBoundViolatedOnImplicitArguments");
     assert_eq!(
         (errors.len(), warnings.len()),
-        if strict { (2, 0) } else { (1, 1) }
+        if strict { (3, 0) } else { (1, 2) }
     );
     assert_eq!(common::compiler_errors(&output), errors, "{output}");
     assert_eq!(common::compiler_warnings(&output), warnings, "{output}");
+    let diagnostic_ranges = |stderr: &str| {
+        stderr
+            .lines()
+            .filter(|line| line.trim_start().starts_with('^'))
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        diagnostic_ranges(&output),
+        diagnostic_ranges(&result.reference_stderr),
+        "{output}"
+    );
     assert_ne!(result.reference_code, 0);
     assert_ne!(result.krusty_code, 0);
 }
