@@ -95,7 +95,8 @@ pub(super) fn emit_func_ref_class(
         fq.rsplit_once('/').map(|(p, _)| p) != facade.rsplit_once('/').map(|(p, _)| p);
     let inline_reachable = super::enclosure::in_inline_function_scope(ir, c);
     // kotlinc marks every callable-reference carrier ACC_SYNTHETIC.
-    cw.set_access(if cross_package || inline_reachable {
+    let public_class = super::inline_class_is_public(ir, c.enclosure, inline_reachable);
+    cw.set_access(if cross_package || public_class {
         0x1000 | 0x0001 | 0x0010 | 0x0020 // SYNTHETIC | PUBLIC | FINAL | SUPER
     } else {
         0x1000 | 0x0010 | 0x0020 // SYNTHETIC | FINAL | SUPER

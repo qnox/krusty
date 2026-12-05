@@ -681,6 +681,9 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         Quirk::ParcelizeCreatorIsLastDeclaration
         | Quirk::ScriptUsesExperimentalTemplate
         | Quirk::JvmMandatoryOptimizationUsesInlineCopyName
+        | Quirk::JvmCallableReferenceAdapterReturnHasSourceLine
+        | Quirk::JvmPrivateInlineScopePublishesGeneratedClass
+        | Quirk::JvmAnonymousIndyFunctionSkipsParameterChecks
         | Quirk::ScriptPropertyReferenceUsesTypedReceiver
         | Quirk::DeprecationWarningLinkEndsTheSentence
         | Quirk::ProjectedSamUsesDirectLambda
@@ -688,13 +691,16 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         | Quirk::InlineObjectDeclaredFieldsLeadConstructor
         | Quirk::NotNullOperatorDropsIntersectionApproximation
         | Quirk::OpenValueClassMetadataOmitsImplicitAnyMembers
+        | Quirk::NullableInstanceOfTestsNonNullFirst
         | Quirk::JvmTargetsEndAt26
+        | Quirk::MissingIntersectionMemberOmitsReceiver
         | Quirk::JvmClashPointsToClassName
         | Quirk::JvmFieldClashPointsToDeclarationStart
         | Quirk::CompanionExtensionMetadataUsesStaticFlag
         | Quirk::TailrecDotlessCallReportedAtOperator
         | Quirk::BoundFunctionReferenceNumbersReceiver
         | Quirk::TailrecUnitObjectReturnFollowsCall
+        | Quirk::NamedArgumentsMoveUnboundCallableReferences
         | Quirk::ValueMismatchUsesOuterExpressionSpan
         | Quirk::BoxedValueClassEqualsSuggestsTypedOverload
         | Quirk::SuspendLambdaChecksResultInEveryState
