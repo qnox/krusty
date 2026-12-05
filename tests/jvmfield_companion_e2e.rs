@@ -170,7 +170,8 @@ fn jvmfield_cannot_rename_away_a_companion_alias_clash() {
             "Main.kt",
             "class C {\n\
              \x20   companion object {\n\
-             \x20       @JvmField val Companion: C.Companion = this\n\
+             \x20       @Suppress(\"UNUSED\")\n\
+             \x20       public @JvmField val Companion: C.Companion = this\n\
              \x20   }\n\
              }\n",
         )],
@@ -204,7 +205,7 @@ fn jvmfield_cannot_rename_away_an_enum_entry_clash() {
             "enum class E {
              \x20   A;
              \x20   companion object {
-             \x20       @JvmField val A: E = E.A
+             \x20       public @JvmField val A: E = E.A
              \x20   }
              }
 ",

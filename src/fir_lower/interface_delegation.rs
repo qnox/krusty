@@ -512,6 +512,7 @@ fn materialize_delegation(
                 ir.classes[class as usize].properties.push(IrProperty {
                     origin: crate::ir::IrPropertyOrigin::Declaration,
                     name,
+                    declaration_span: None,
                     diagnostic_span: None,
                     getter_diagnostic_span: None,
                     setter_diagnostic_span: None,

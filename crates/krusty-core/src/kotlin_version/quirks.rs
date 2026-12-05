@@ -392,6 +392,14 @@ quirks! {
         kind: Output,
         platforms: [Jvm],
     }
+    /// A JVM signature clash on a source field points to the start of its property declaration,
+    /// including annotations and modifiers.
+    JvmFieldClashPointsToDeclarationStart {
+        since: Some(KotlinVersion::V2_5_0),
+        fixed_in: None,
+        kind: Output,
+        platforms: [Jvm],
+    }
     /// kotlinc's Parcelize plugin appends the `CREATOR` field to the parcelized class, after its
     /// other declarations: it follows the class's own fields and initializes after the companion
     /// object. From 2.5 it inserts `CREATOR` before every declaration, so it leads the field table
