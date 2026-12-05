@@ -53,8 +53,8 @@ pub fn no_actual_for_expect(
     }
 }
 
-/// `ACTUAL_WITHOUT_EXPECT`, with its platform-incompatibility suffix already rendered by the caller;
-/// `listing` is empty or starts with its own line break.
+/// `ACTUAL_WITHOUT_EXPECT`, with its platform-incompatibility suffix already rendered by the
+/// caller; `listing` is empty or starts with its own line break.
 pub fn actual_without_expect(rendered: &str, listing: &str) -> String {
     format!("'{rendered}' has no corresponding 'expect' declaration{listing}")
 }
