@@ -199,7 +199,6 @@ enum/defaultCtor/noPrimaryConstructor.kt
 enum/enumEntriesNameClashes.kt
 enum/enumEntryMembers.kt
 enum/sortEnumEntries.kt
-evaluate/intrinsicConst/charConstructor.kt
 evaluate/intrinsicConst/equals_after.kt
 extensionProperties/extensionPropertyDifferentReceiver.kt
 fakeOverride/intersectionInLocal.kt
