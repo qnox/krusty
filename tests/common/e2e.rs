@@ -782,6 +782,25 @@ fn krusty_error_blocks_with_classpath(
     error_blocks(&String::from_utf8_lossy(&output.stderr), true)
 }
 
+/// The expected diagnostic when a written initializer has the wrong type. The columns name
+/// the source positions used by Kotlin 2.4 and by Kotlin 2.5 and later, respectively.
+pub fn expected_initializer_type_mismatch(
+    file: &str,
+    line: u32,
+    [legacy_column, stable_column]: [u32; 2],
+    expected: &str,
+    actual: &str,
+) -> String {
+    use krusty::kotlin_version::{environment_release, KotlinVersion};
+
+    let column = if environment_release() >= KotlinVersion::V2_5_0 {
+        stable_column
+    } else {
+        legacy_column
+    };
+    format!("{file}:{line}:{column}: initializer type mismatch: expected '{expected}', actual '{actual}'.")
+}
+
 /// Assert krusty's CLI reports exactly kotlinc's errors for `sources`, complete multi-line
 /// messages included.
 pub fn assert_error_blocks_match_kotlinc(sources: &[(&str, &str)], reference_args: &[String]) {
