@@ -2210,6 +2210,18 @@ fn wasm_links_duplicate_library_declarations_from_their_klibs() {
 }
 
 #[test]
+fn wasm_replays_nullable_when_failure_from_a_library_klib() {
+    use krusty::kotlin_version::{environment_release, KotlinVersion};
+
+    if environment_release() >= KotlinVersion::V2_5_0 {
+        expect_wasm_klib_route(
+            include_str!("box_regressions/multimodule/whenNullableSubjectNoBranchMatched.kt"),
+            "wasmNullableWhenFailureKlib",
+        );
+    }
+}
+
+#[test]
 fn wasm_links_a_library_s_class_bodies_from_its_klib() {
     expect_wasm_klib_route(
         include_str!("box_regressions/multimodule/libraryClassBodies.kt"),
