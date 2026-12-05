@@ -74,6 +74,22 @@
 //! `tests/native_runtime_e2e.rs` builds C drivers together with every runtime source using the
 //! host's clang, and runs them on the host.
 
+use krusty::kotlin_version::{KotlinVersion, Quirk, ReferenceProfile};
+
+/// The bits passed to `kt_runtime_library_quirks`, as numbered in `krusty_rt.h`.
+pub fn library_quirks(profile: ReferenceProfile) -> i64 {
+    let optional = [
+        (Quirk::StringCompareToAnswersOnlyTheSign, 1),
+        (Quirk::StringBuilderReversedRangeIsIllegalArgument, 2),
+        (Quirk::FunctionReferenceEqualityAsksItsReceiver, 4),
+    ];
+    let ranges = i64::from(profile.at_least(KotlinVersion::V2_5_0)) * 8;
+    optional
+        .into_iter()
+        .filter(|(quirk, _)| profile.has(*quirk))
+        .fold(ranges, |bits, (_, bit)| bits | bit)
+}
+
 /// The kernel interface, shared by every translation unit of the runtime.
 ///
 /// One syscall shim per supported architecture. Everything above it is portable C, which is why

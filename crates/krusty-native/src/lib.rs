@@ -47,6 +47,8 @@ pub use linker::{
     ImportLibrary, ProgramLinkError,
 };
 pub use prebuilt::{prebuilt_available, runtime_objects};
+#[cfg(feature = "test-support")]
+pub use runtime::library_quirks;
 
 /// The C compiler the build script built the embedded runtime with (`KRUSTY_RUNTIME_CC`, else
 /// clang), for tests that compile against the runtime's headers.
