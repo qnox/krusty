@@ -1531,12 +1531,6 @@ primitiveTypes/kt4097.kt
 primitiveTypes/kt46864_double.kt
 primitiveTypes/kt46864_long.kt
 primitiveTypes/kt756.kt
-primitiveTypes/numberToChar/abstractMethodInSuperinterface.kt
-primitiveTypes/numberToChar/fakeOverride.kt
-primitiveTypes/numberToChar/simple.kt
-primitiveTypes/numberToChar/superCallToClass.kt
-primitiveTypes/numberToChar/superCallToInterface.kt
-primitiveTypes/numberToChar/superCallToNumber.kt
 primitiveTypes/reassignDestructured.kt
 properties/accessToPrivateProperty.kt
 properties/augmentedAssignmentsAndIncrements.kt
@@ -1926,7 +1920,6 @@ regressions/memberExtensionRecursiveOpenBound.kt
 regressions/memberLocalFunctions.kt
 regressions/multimodule/dependencyArrayView.kt
 regressions/multimodule/dependencyContextLambdaArguments.kt
-regressions/multimodule/dependencyCountedLoops.kt
 regressions/multimodule/dependencyInheritedAbstractMembers.kt
 regressions/multimodule/dependencyInnerClasses.kt
 regressions/multimodule/dependencyMapErasedKeyBarrier.kt
@@ -1967,7 +1960,6 @@ regressions/propertyInitializedByFunctionOfSameName.kt
 regressions/propertyReferenceIdentityAcrossModules.kt
 regressions/rangeEqualityThroughProgression.kt
 regressions/referenceArrayStoreEvaluatesValueBeforeBoundsCheck.kt
-regressions/reifiedTypeTestInObject.kt
 regressions/rigid.kt
 regressions/safeCallLambdaImplicitLabel.kt
 regressions/scalarTypeTests.kt
@@ -2011,7 +2003,6 @@ reified/kt36237.kt
 reified/kt39256_privateInlineWithAnonymousObject.kt
 reified/lambdaNameClash.kt
 reified/recursiveNewArray.kt
-reified/reifiedChain.kt
 reified/reifiedIntersectionType.kt
 reified/reifiedIntersectionTypeArgument.kt
 reified/reifiedIntersectionTypeArgumentCrossModule.kt
