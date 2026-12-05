@@ -130,7 +130,7 @@ pub struct Options {
     /// The libraries a native compilation's common fragments name with `-Xfragment-dependency` and
     /// `-Xfragment-friend-dependency` when it compiles one session per fragment
     /// (`-Xseparate-kmp-compilation` and `-Xmulti-platform`), as written; read only by
-    /// [`parse_native`], since a JVM compilation loads them as [`Self::classpath`].
+    /// [`parse_native`]. The JVM compiler selects fragment roots from its existing classpath.
     pub separate_fragment_libraries: Vec<PathBuf>,
     /// Named CLI warnings and their configured severity. These are evaluated before compilation;
     /// an `error` level fails the invocation and `disabled` removes the diagnostic entirely.
@@ -506,16 +506,27 @@ fn read(
             .map(|library| PathBuf::from(&library.path))
             .collect();
     } else {
+        // Only a dependency that would actually be indexed can expose a hidden root to
+        // another fragment. Resolve implicit inputs on demand for that check.
+        let effective_classpath = std::cell::OnceCell::new();
         let libraries = fragment_libraries::load(
             &fragments.libraries,
             &fragments.common_sessions,
             reference_version,
+            |dependency| {
+                let paths = effective_classpath.get_or_init(|| {
+                    opts.effective_classpath()
+                        .unwrap_or_else(|_| opts.classpath.clone())
+                });
+                let physical = dependency.canonicalize().ok();
+                paths.iter().any(|path| {
+                    path == dependency
+                        || physical
+                            .as_ref()
+                            .is_some_and(|root| path.canonicalize().ok().as_ref() == Some(root))
+                })
+            },
         );
-        for library in libraries.classpath {
-            if !opts.classpath.contains(&library) {
-                opts.classpath.push(library);
-            }
-        }
         for source in &opts.sources {
             let Some(name) = opts
                 .source_fragments
@@ -533,6 +544,13 @@ fn read(
                     source.clone(),
                     libraries.friends.get(name).cloned().unwrap_or_default(),
                 );
+                if libraries.without_library_provider.contains(name) {
+                    let fragment = opts
+                        .source_fragments
+                        .get_mut(source)
+                        .expect("known source fragment");
+                    *fragment = fragment.without_library_provider();
+                }
             }
         }
         opts.fragment_library_notes = libraries.notes;
@@ -645,7 +663,7 @@ impl Options {
     /// The classpath to drive resolution with: the user's `-cp` entries plus kotlinc's implicit
     /// standard library (with the script runtime beside it) and JDK modules, unless their
     /// corresponding `-no-*` option disables them.
-    /// Kept out of `parse` so parsing stays env-independent.
+    /// The ordinary argument-reading path leaves implicit toolchain resolution to compilation.
     pub fn effective_classpath(&self) -> Result<Vec<PathBuf>, String> {
         Ok(self.compilation_inputs()?.effective_classpath().to_vec())
     }

@@ -47,7 +47,7 @@ impl ProductionSignatureSemantics<'_> {
         }
         let type_variables = self.active_postponed_type_variables(scope);
         let resolver = crate::symbol_resolver::SymbolResolver::new_import_scoped_with_module(
-            self.table.libraries.as_ref(),
+            self.table.libraries_for_source(scope.source),
             &module,
             &imports,
         )

@@ -23280,6 +23280,9 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         active_declarations,
         streamed_cache,
     } = indexes;
+    let libraries = file.fragment.map_or(syms.libraries(), |fragment| {
+        fragment.libraries(syms.libraries())
+    });
     let imports = import_map(file);
     let function_import_scope = resolved_index.map_or_else(
         || {
@@ -23289,15 +23292,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
                     .expect("legacy checking requires Pass-1 symbols"),
             )
         },
-        |index| {
-            streamed_function_import_scope(
-                file,
-                file_index,
-                syms.libraries(),
-                index,
-                streamed_cache,
-            )
-        },
+        |index| streamed_function_import_scope(file, file_index, libraries, index, streamed_cache),
     );
     let import_levels = function_import_scope.classifier_levels().to_vec();
     let selected_external_members = selected_external_members::SelectedExternalMembers::default();
@@ -23305,7 +23300,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         selected_external_members: selected_external_members.clone(),
         file,
         source_package: source_package::identity(file.package.as_deref()),
-        libraries: syms.libraries(),
+        libraries,
         native_plugins: syms.native_plugins(),
         session: syms.session(),
         compilation_id: syms.compilation_id(),
