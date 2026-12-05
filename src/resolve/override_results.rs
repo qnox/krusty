@@ -119,6 +119,13 @@ impl Checker<'_> {
                 &candidate.callable,
                 candidate.ret.apply(candidate.callable.ret),
             );
+            let expected = if candidate.call_sig.result_enhancement
+                == crate::libraries::ResultEnhancement::NotNull
+            {
+                expected.non_null_keeping_mutability()
+            } else {
+                expected
+            };
             if expected == Ty::Error
                 || crate::symbol_resolver::checked_function_result_refines(
                     &source,
@@ -208,11 +215,14 @@ impl Checker<'_> {
         if final_owner.is_none() && self.declared_supertype_unresolved(class) {
             return;
         }
-        let message = if let Some(owner) = final_owner {
-            format!(
-                "'{}' in '{}' is final and cannot be overridden.",
-                method.name,
-                owner.segment().replace('$', ".")
+        let (name, message) = if let Some(owner) = final_owner {
+            (
+                None,
+                format!(
+                    "'{}' in '{}' is final and cannot be overridden.",
+                    method.name,
+                    owner.segment().replace('$', ".")
+                ),
             )
         } else {
             let source = self.fed_source();
@@ -224,13 +234,16 @@ impl Checker<'_> {
                     .copied()
                     .filter(|candidate| !candidate.flags.is_final),
             );
-            format!("'{}' overrides nothing.{potential}", method.name)
+            (
+                Some(crate::diag::names::NOTHING_TO_OVERRIDE),
+                format!("'{}' overrides nothing.{potential}", method.name),
+            )
         };
-        self.diags.error(
+        self.diags.report_finding(
             method
                 .override_span
                 .expect("an override function must retain its modifier span"),
-            message,
+            crate::diag::Finding { name, message },
         );
     }
 

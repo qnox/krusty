@@ -17,6 +17,19 @@ use super::{
     semantic_scalar_adapter, unbox_prim_from, unbox_prim_from_descriptor, Emitter,
 };
 
+/// How a non-null cast (`as T`) checks its operand for null before its `checkcast`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum NonNullCastCheck {
+    /// A scalar or a value proven non-null: no check.
+    Unchecked,
+    /// The operand is a stable local, which the check and the cast each load.
+    Reread,
+    /// Any other operand: kotlinc's type-operator lowering binds it to a temporary (`irLetS`) that
+    /// the check and the cast both read, which its optimizer later folds into a `dup`. The store
+    /// exists while kotlinc decides whether an `@InlineOnly` call's argument can move in place.
+    Temporary,
+}
+
 /// One type operation being emitted: the IR node, its operator and operand, the checked target
 /// type, that type's JVM erasure and the class name a check or cast names.
 #[derive(Clone, Copy)]
@@ -174,6 +187,14 @@ impl Emitter<'_> {
         };
         if op == IrTypeOp::ImplicitCoercion {
             self.mark_intrinsic_instruction(expression, code);
+            // In a generated invocation, loading a captured primitive has no call-site position.
+            // The first instruction owned by its argument is the boxing for the erased slot.
+            if self.ir.jvm_storage_coercions.contains(&arg)
+                && physical_arg.is_jvm_scalar()
+                && ir_ty_to_jvm(&stored_value_ty(type_operand)).is_reference()
+            {
+                self.mark_dispatch_line(expression, code);
+            }
         }
         if matches!(op, IrTypeOp::Cast | IrTypeOp::CastNonNull)
             && semantic_arg.non_null().is_reference_array()
@@ -245,7 +266,15 @@ impl Emitter<'_> {
                     self.emit_intrinsic_cast(internal, intrinsic, code);
                     return;
                 }
-                let redundant = if physical_arg.is_jvm_scalar() {
+                // A type-parameter value widened to `java/lang/Object` keeps its `checkcast` for the
+                // redundant-checkcast pass: an inlining caller's frames can hold a narrower value in
+                // that erased slot (a box), where kotlinc's inlined cast stays.
+                let redundant = if internal == "java/lang/Object"
+                    && semantic_arg.non_null().is_ty_param()
+                    && matches!(self.ir.expr(self.slot_operand(arg)), IrExpr::GetValue(_))
+                {
+                    false
+                } else if physical_arg.is_jvm_scalar() {
                     semantic_arg.non_null().boxed_ref().is_some_and(|source| {
                         krusty::jvm::names::instanceof_internal_name(source) == internal
                     })
@@ -308,13 +337,27 @@ impl Emitter<'_> {
         type_operand: Ty,
         code: &mut CodeBuilder,
     ) {
-        let null = code.new_label();
+        let other_arm = code.new_label();
         let end = code.new_label();
         code.dup();
-        code.ifnull(null);
+        if !self
+            .ir
+            .reference
+            .has(krusty::kotlin_version::Quirk::NullableInstanceOfTestsNonNullFirst)
+        {
+            code.ifnonnull(other_arm);
+            code.pop();
+            code.push_int(1, self.cw);
+            code.goto(end);
+            code.bind(other_arm);
+            self.emit_instance_check(internal, type_operand, code);
+            code.bind(end);
+            return;
+        }
+        code.ifnull(other_arm);
         self.emit_instance_check(internal, type_operand, code);
         code.goto(end);
-        code.bind(null);
+        code.bind(other_arm);
         code.pop();
         code.push_int(1, self.cw);
         code.bind(end);
@@ -422,6 +465,19 @@ impl Emitter<'_> {
         }
     }
 
+    /// The null check a non-null cast of `arg`, emitted at `physical_arg`, writes.
+    pub(super) fn non_null_cast_check(&self, arg: ExprId, physical_arg: Ty) -> NonNullCastCheck {
+        if physical_arg.is_jvm_scalar() || self.semantic_non_null(arg) {
+            NonNullCastCheck::Unchecked
+        } else if self.ir.binding_read_stability.get(&arg) == Some(&IrBindingStability::Stable)
+            && matches!(self.ir.expr(arg), IrExpr::GetValue(_))
+        {
+            NonNullCastCheck::Reread
+        } else {
+            NonNullCastCheck::Temporary
+        }
+    }
+
     fn emit_type_intrinsic_call(&mut self, call: &IntrinsicCall, code: &mut CodeBuilder) {
         if let Some(arity) = call.arity {
             code.push_int(i32::from(arity), self.cw);
@@ -474,10 +530,9 @@ impl Emitter<'_> {
         // Checked IR facts suppress a guard before its message/method constants are interned.
         // Facts that arise only in emitted control flow remain the responsibility of the finished
         // classfile CFG pass.
-        if !physical_arg.is_jvm_scalar() && !self.semantic_non_null(arg) {
-            let reread = self.ir.binding_read_stability.get(&arg)
-                == Some(&IrBindingStability::Stable)
-                && matches!(self.ir.expr(arg), IrExpr::GetValue(_));
+        let check = self.non_null_cast_check(arg, physical_arg);
+        if check != NonNullCastCheck::Unchecked {
+            let reread = check == NonNullCastCheck::Reread;
             if !reread {
                 code.dup();
             }
@@ -845,6 +900,7 @@ impl Emitter<'_> {
                 // An erased call result keeps its widening: that boundary reads the callee's
                 // `Object` result straight into the consumer.
                 type_operand.is_nullable()
+                    && !self.ir.jvm_storage_coercions.contains(&expression)
                     && !self.ir.declaration_result_coercions.contains(&expression)
                     && self.erased_reference_result(arg).is_none()
                     && !self

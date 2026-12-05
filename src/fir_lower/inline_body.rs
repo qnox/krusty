@@ -1050,6 +1050,7 @@ impl BodyLowering<'_> {
             update,
             post_test: false,
             label: Some(loop_label),
+            inline_return_frame: false,
         }));
         let unit = self.ir.add_expr(IrExpr::UnitInstance);
         let expansion = self.ir.add_expr(IrExpr::Block {
@@ -1312,6 +1313,7 @@ impl BodyLowering<'_> {
             update: None,
             post_test: false,
             label: Some(label),
+            inline_return_frame: false,
         });
         let read = self.ir.add_expr(IrExpr::GetValue(result_slot));
         let narrowed = self.ir.add_expr(IrExpr::type_op(
@@ -1647,6 +1649,9 @@ impl BodyLowering<'_> {
                     .and_then(|identity| identity.source_name.clone())
             };
             let name = source_name;
+            let context_local = (!callable_reference)
+                .then(|| self.ir.inline_context_parameter(implementation, parameter))
+                .flatten();
             // A lone operand that reads the holder of a plain local argument is that argument's
             // own twin: kotlinc's `genOrGetLocal` gives the plain local no second slot, and the
             // lambda's parameter copy is the only store, so the holder takes storage whatever
@@ -1676,6 +1681,9 @@ impl BodyLowering<'_> {
             };
             if let Some((slot, holder)) = plain_local_twin {
                 self.ir.unmark_inline_local_operand(holder);
+                if let Some(provenance) = context_local {
+                    self.ir.set_debug_local_provenance(holder, provenance);
+                }
                 // As the parameter's own store, the holder is positioned where the call reads it.
                 self.ir.copy_position(value, holder);
                 if let IrExpr::Variable {
@@ -1701,6 +1709,9 @@ impl BodyLowering<'_> {
                     declaration,
                     crate::ir::IrDebugLocalProvenance::InlineLambdaParameter { depth: 0 },
                 );
+            }
+            if let Some(provenance) = context_local {
+                self.ir.set_debug_local_provenance(declaration, provenance);
             }
             if let Some(ordinal) = reference_parameter {
                 self.ir.set_debug_local_provenance(

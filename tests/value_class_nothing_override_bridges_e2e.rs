@@ -29,13 +29,15 @@ fun box(): String {
     if (a.property != null) return "property"
     if (a.foo() != null) return "foo"
     try {
-        a.property2
-        return "property2"
-    } catch (e: Throwable) {}
+        return "property2 returned " + a.property2.value
+    } catch (e: Throwable) {
+        if (e.message != "OK") return "property2 threw " + e
+    }
     try {
-        a.foo2()
-        return "foo2"
-    } catch (e: Throwable) {}
+        return "foo2 returned " + a.foo2().value
+    } catch (e: Throwable) {
+        if (e.message != "OK") return "foo2 threw " + e
+    }
     return "OK"
 }
 "#;
@@ -104,12 +106,5 @@ fn an_abstract_value_class_accessor_signs_its_carrier() {
 
 #[test]
 fn nothing_overrides_of_value_class_members_run() {
-    let output = common::compile_and_run_box(
-        SOURCE,
-        "NothingOverrideBridgesBox",
-        &[common::stdlib_jar()],
-        None,
-    )
-    .expect("krusty compiles and the JVM runs the box function");
-    assert_eq!(output, "OK");
+    common::expect_box_same_as_kotlinc(SOURCE, "NothingOverrideBridgesBox");
 }

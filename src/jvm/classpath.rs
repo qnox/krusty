@@ -12,7 +12,9 @@
 
 mod builtin_declared_members;
 mod builtin_inventory;
+mod builtin_member_record;
 mod builtin_signatures;
+use builtin_member_record::BuiltinMember;
 use builtin_members::BuiltinPackageFunction;
 mod archive_entries;
 mod builtins_selection;
@@ -1054,6 +1056,7 @@ struct BuiltinFunction {
     is_infix: bool,
     context_count: usize,
     annotations: Vec<TypeName>,
+    return_value_status: crate::types::ReturnValueStatus,
 }
 
 struct BuiltinClass {
@@ -1089,29 +1092,6 @@ pub(super) struct BuiltinClassSignature {
     pub(super) supertypes: Vec<Ty>,
 }
 
-/// A decoded `.kotlin_builtins` member's non-derivable, unerased declaration signature. It retains
-/// formals, type parameters and type arguments so returns can bind against receiver arguments; no
-/// JVM `Signature` string exists for this declaration.
-///
-/// This is not a `LibraryMember`; [`Classpath::builtin_members_name`] joins erasure and classpath facts.
-struct BuiltinMember {
-    name: String,
-    generic_sig: GenericSig,
-    is_property: bool,
-    is_var: bool,
-    is_operator: bool,
-    is_infix: bool,
-    is_abstract: bool,
-    modality: crate::metadata::semantic::KotlinModality,
-    visibility: crate::types::Visibility,
-    return_value_status: crate::types::ReturnValueStatus,
-    ret_nullable: bool,
-    annotations: Vec<crate::types::TypeName>,
-    param_names: Vec<String>,
-    param_defaults: Vec<bool>,
-    vararg: Option<usize>,
-}
-
 struct BuiltinConstructor {
     params: Vec<Ty>,
     param_names: Vec<String>,
@@ -1122,30 +1102,14 @@ struct BuiltinConstructor {
 
 impl BuiltinsFile {
     fn from_package(package: super::metadata::BuiltinPackage) -> Self {
-        let mut file = BuiltinsFile::default();
-        for function in package.functions {
-            file.functions.push(BuiltinFunction {
-                generic_sig: crate::libraries::function_generic_sig(&function),
-                only_input_type_formals: crate::libraries::only_input_type_formals(
-                    &function.formals,
-                ),
-                reified_type_parameter_ordinals: crate::libraries::reified_type_parameter_ordinals(
-                    &function.formals,
-                ),
-                name: function.name,
-                param_names: function.param_names,
-                param_defaults: function.param_defaults,
-                vararg: function.vararg,
-                visibility: function.visibility,
-                is_inline: function.is_inline,
-                has_reified_type_params: function.has_reified_type_params,
-                is_suspend: function.is_suspend,
-                is_operator: function.is_operator,
-                is_infix: function.is_infix,
-                context_count: function.context_count,
-                annotations: function.annotations,
-            });
-        }
+        let mut file = BuiltinsFile {
+            functions: package
+                .functions
+                .into_iter()
+                .map(BuiltinFunction::from)
+                .collect(),
+            ..BuiltinsFile::default()
+        };
         for (internal, class) in package.classes {
             let declaration_name = crate::libraries::metadata_declaration_name(&internal);
             let companion_object = class
@@ -1206,6 +1170,7 @@ impl BuiltinsFile {
                         return_value_status: m.return_value_status,
                         ret_nullable: m.ret_nullable,
                         annotations: m.annotations,
+                        annotation_applications: m.annotation_applications,
                         param_names: m.param_names,
                         param_defaults: m.param_defaults,
                         vararg: m.vararg,
@@ -1335,6 +1300,9 @@ pub struct Classpath {
     /// Compilation-session access policy parallel to `entries`. Declaration metadata caches stay
     /// independent of friendship; only the frontend accessibility query reads these bits.
     friend_entries: Vec<bool>,
+    /// Per-source overrides for separately analyzed fragments. Entries still share the same
+    /// classpath catalog and checked external identities.
+    source_friend_entries: HashMap<u32, std::rc::Rc<[bool]>>,
     snapshot: Vec<Option<EntryStamp>>,
     cache_key: Vec<EntryKey>,
     /// Common-expectation metadata paired with the selected stdlib. Discovery performs filesystem
@@ -1617,6 +1585,7 @@ impl Classpath {
         Classpath {
             entries,
             friend_entries,
+            source_friend_entries: Default::default(),
             snapshot,
             cache_key: cache_key.clone(),
             common_expectation_klib,

@@ -378,6 +378,7 @@ fn a_loop_holding_the_label_is_entered_without_testing_its_condition() {
         update: None,
         post_test: false,
         label: None,
+        inline_return_frame: false,
     });
 
     let (block, labels) = split(&mut ir, vec![looped]);
@@ -412,9 +413,9 @@ fn a_loop_holding_the_label_is_entered_without_testing_its_condition() {
     ));
 }
 
-/// A suspension inside a `try` is not a statement this machine resumes at.
+/// A suspension in a `try` body takes a label, and the `try` is entered again on that label.
 #[test]
-fn a_suspension_inside_a_try_declines() {
+fn a_suspension_inside_a_try_body_takes_a_label() {
     let (mut ir, leaf) = file();
     let suspending = call(&mut ir, leaf);
     let protected = ir.add_expr(IrExpr::Block {
@@ -428,9 +429,60 @@ fn a_suspension_inside_a_try_declines() {
         result: Ty::Unit,
     });
 
-    let (_, labels) = split(&mut ir, vec![attempt]);
+    let (body, labels) = split(&mut ir, vec![attempt]);
 
-    assert_eq!(labels, Err(ReentryDecline::UnsupportedSuspension));
+    assert_eq!(labels, Ok(1));
+    let [entered] = stmts(&ir, body)[..] else {
+        panic!("one guarded try");
+    };
+    let IrExpr::When { branches, .. } = &ir.exprs[entered as usize] else {
+        panic!("the try is guarded by its labels");
+    };
+    let [(Some(_), guarded)] = branches[..] else {
+        panic!("one guarded branch");
+    };
+    assert!(matches!(ir.exprs[guarded as usize], IrExpr::Try { .. }));
+}
+
+/// A suspension in a handler or a `finally` block is not a statement this machine resumes at.
+#[test]
+fn a_suspension_inside_a_try_handler_or_finally_declines() {
+    for in_finally in [false, true] {
+        let (mut ir, leaf) = file();
+        let suspending = call(&mut ir, leaf);
+        let region = ir.add_expr(IrExpr::Block {
+            stmts: vec![suspending],
+            value: None,
+        });
+        let protected = ir.add_expr(IrExpr::Block {
+            stmts: Vec::new(),
+            value: None,
+        });
+        let (catches, finally) = if in_finally {
+            (Vec::new(), Some(region))
+        } else {
+            (
+                vec![crate::ir::IrCatch {
+                    var: 20,
+                    binding: None,
+                    ty: Ty::Unit,
+                    body: region,
+                    line: None,
+                }],
+                None,
+            )
+        };
+        let attempt = ir.add_expr(IrExpr::Try {
+            body: protected,
+            catches,
+            finally,
+            result: Ty::Unit,
+        });
+
+        let (_, labels) = split(&mut ir, vec![attempt]);
+
+        assert_eq!(labels, Err(ReentryDecline::UnsupportedSuspension));
+    }
 }
 
 /// `a(leaf(), leaf())`: two suspensions in one statement are left to hoisting, which separates

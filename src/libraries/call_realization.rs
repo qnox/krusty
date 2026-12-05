@@ -407,6 +407,17 @@ impl<'a> KlibBodyCallable<'a> {
         self.companion_receiver
     }
 
+    /// The declared signature a target recognizes its own runtime's declarations by.
+    pub(crate) fn declared_signature(self) -> Option<super::DependencyCallableSignature<'a>> {
+        Some(super::DependencyCallableSignature {
+            owner: self.declaration_owner?,
+            name: self.name,
+            kind: self.kind,
+            parameters: self.params,
+            result: self.ret,
+        })
+    }
+
     pub(crate) fn declaration_owner(self) -> Option<crate::types::SemanticCallableOwner> {
         self.declaration_owner
     }
@@ -582,6 +593,7 @@ impl LibraryCallable {
             deprecation: None,
             external_identity: None,
             annotations: Vec::new(),
+            annotation_applications: Vec::new(),
             signature_polymorphic: false,
             external_default_provider: None,
             external_property_identity: None,

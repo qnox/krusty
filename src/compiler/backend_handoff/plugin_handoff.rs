@@ -18,9 +18,14 @@ pub(super) struct HandoffSourceFacts<'a> {
     pub(super) source: SourceFileId,
     pub(super) origins: &'a OriginStore,
     pub(super) callables: &'a CheckedBackendCallables,
+    pub(super) parameters: &'a [(Span, Ty)],
 }
 
 impl CheckedSourceFacts for HandoffSourceFacts<'_> {
+    fn value_parameters(&self) -> &[(Span, Ty)] {
+        self.parameters
+    }
+
     fn expression_span(&self, ir: &IrFile, expression: ExprId) -> Option<Span> {
         let origin = ir.fir_origins.get(&expression)?.fir_origin();
         let (file, span) = self.origins.source_span(origin)?;

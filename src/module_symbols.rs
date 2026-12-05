@@ -8,6 +8,7 @@
 //! lowerer can pick the same-file / cross-file / library emit form from resolution alone.
 
 mod classifier_member_signatures;
+mod extension_candidates;
 
 use std::borrow::Cow;
 
@@ -1028,6 +1029,7 @@ fn fn_info(
         return_value_status: None,
         deprecation: None,
         annotations: sig.annotations.clone(),
+        annotation_applications: Vec::new(),
         signature_polymorphic: false,
         external_identity: None,
         external_default_provider: None,
@@ -1121,6 +1123,7 @@ fn fn_info(
             inherited_by_delegation: false,
             signature_polymorphic: false,
             return_value_status: None,
+            realizes_kotlin_property: false,
         },
         visibility: sig.visibility,
         ..FunctionInfo::plain(kind, receiver, callable)
@@ -1169,6 +1172,7 @@ fn source_callable(
         deprecation: None,
         external_identity: None,
         annotations: Vec::new(),
+        annotation_applications: Vec::new(),
         signature_polymorphic: false,
         external_default_provider: None,
         external_property_identity: None,
@@ -1409,10 +1413,6 @@ impl SymbolSource for ModuleSymbols<'_> {
                 })
             });
         let name = name.to_string();
-        let associated_owner = match namespace {
-            SymbolNamespace::Classifier(owner) => Some(owner),
-            SymbolNamespace::Package(_) => None,
-        };
         let package = match namespace {
             SymbolNamespace::Package(package) => Some(package),
             SymbolNamespace::Classifier(_) => None,
@@ -1439,63 +1439,8 @@ impl SymbolSource for ModuleSymbols<'_> {
         } else {
             Vec::new()
         };
-        // Receiver applicability is selected above this package-scoped source boundary.
-        let any = Ty::obj("kotlin/Any");
-        if let Some(families) = self.syms.ext_funs.get(&name) {
-            // `ext_funs` groups overloads by receiver in a hash map; surface them in DECLARATION
-            // order — kotlinc's first-declared rule at one scope level — not hash order.
-            let mut declared: Vec<(&Ty, &Signature)> = families
-                .iter()
-                .flat_map(|(recv, sigs)| sigs.iter().map(move |sig| (recv, sig)))
-                .collect();
-            declared.sort_by_key(|(_, signature)| {
-                (
-                    signature.source_file.unwrap_or(u32::MAX),
-                    signature
-                        .source_decl
-                        .map_or(u32::MAX, |declaration| declaration.0),
-                )
-            });
-            for (recv, sig) in declared {
-                let owner = CallableOwner {
-                    internal: crate::types::type_name(""),
-                    is_interface: false,
-                };
-                let origin = Origin::Module {
-                    facade: type_name(""),
-                };
-                // A companion-associated declaration belongs to its classifier's namespace only: it
-                // is never an extension of a value of that classifier.
-                if sig.is_companion_extension() {
-                    if let Some(classifier) = associated_owner
-                        .filter(|owner| recv.non_null().obj_internal() == Some(*owner))
-                    {
-                        overloads.push(associated_fn_info(sig, classifier, owner, &name, origin));
-                    }
-                    continue;
-                }
-                let rank = if recv.non_null().is_ty_param() || recv.non_null() == any {
-                    1
-                } else {
-                    0
-                };
-                // Surface EVERY overload registered for this (receiver, name) so the resolver's
-                // overload picker can choose by arity/argument types (`fun R.f()` vs `fun R.f(x)`).
-                if !package.is_some_and(|package| package == sig.package) {
-                    continue;
-                }
-                // `ext_funs` is keyed by the erased receiver; the candidate carries the declared one.
-                overloads.push(fn_info(
-                    FnKind::Extension,
-                    sig,
-                    Some(sig.source_receiver.unwrap_or(*recv)),
-                    owner,
-                    &name,
-                    rank,
-                    origin,
-                ));
-            }
-        }
+        let extension_candidates = self.extension_candidates(namespace, &name);
+        overloads.extend(extension_candidates.functions);
         let mut properties = Vec::new();
         // `import Owner.member` makes an object's ordinary member a receiver-less callable in the
         // import scope; dispatch still targets the singleton. Normalize it here, at the provider
@@ -1614,105 +1559,7 @@ impl SymbolSource for ModuleSymbols<'_> {
                 read_stability: property.read_stability,
             });
         }
-        for ((_, property_name), signatures) in &self.syms.ext_props {
-            if property_name != &name {
-                continue;
-            }
-            for property in signatures {
-                // A companion-associated property belongs to its classifier's namespace only.
-                let associated_classifier = if property.is_companion_extension {
-                    let Some(classifier) = associated_owner.filter(|owner| {
-                        property.receiver.non_null().obj_internal() == Some(*owner)
-                    }) else {
-                        continue;
-                    };
-                    Some(classifier)
-                } else {
-                    None
-                };
-                if (associated_classifier.is_none()
-                    && !package.is_some_and(|package| package == property.package))
-                    || (property.visibility.is_private()
-                        && self.source_file != Some(property.source.0))
-                {
-                    continue;
-                }
-                let owner = self
-                    .syms
-                    .ext_prop_facades_by_decl
-                    .get(&property.source)
-                    .copied()
-                    .unwrap_or_else(|| type_name(""));
-                // An associated property's accessors take no classifier parameter.
-                let receiver = associated_classifier.is_none().then_some(property.receiver);
-                let mut getter_params = receiver.into_iter().collect::<Vec<_>>();
-                getter_params.extend(property.context_params.iter().copied());
-                let mut getter = source_property_getter(
-                    owner,
-                    property.getter_name.clone(),
-                    getter_params.clone(),
-                    property.ty,
-                    false,
-                );
-                let mut setter = property.setter_name.as_ref().map(|setter_name| {
-                    let mut params = getter_params.clone();
-                    params.push(stored_value_ty(property.ty));
-                    source_callable(owner, setter_name.clone(), params, Ty::Unit, false)
-                });
-                if let Some(mut generic) = property.generic_signature() {
-                    generic.receiver = receiver;
-                    getter.generic_sig = Some(Box::new(generic.clone()));
-                    if let Some(setter) = &mut setter {
-                        let mut setter_generic = generic;
-                        setter_generic.params.push(property.ty);
-                        setter_generic.ret = Ty::Unit;
-                        setter.generic_sig = Some(Box::new(setter_generic));
-                    }
-                }
-                properties.push(PropertyInfo {
-                    stores_backing_field: false,
-                    return_value_status: None,
-                    name: property_name.clone(),
-                    kind: if associated_classifier.is_some() {
-                        PropKind::TopLevel
-                    } else {
-                        PropKind::Extension
-                    },
-                    receiver,
-                    associated_classifier,
-                    associated_access_owner: associated_classifier
-                        .filter(|_| property.is_companion_block_member),
-                    companion_associated: associated_classifier.is_some(),
-                    formals: crate::types::TyParamName::all(&property.formals),
-                    ty: property.ty,
-                    context_count: property.context_params.len(),
-                    context_param_names: Vec::new(),
-                    context_parameter_identities: Vec::new(),
-                    getter,
-                    setter: setter.map(Box::new),
-                    setter_visibility: property.visibility,
-                    setter_parameter_name: None,
-                    is_const: false,
-                    implicit_integer_coercion: false,
-                    compile_time_constant: None,
-                    metadata_constant_read: false,
-                    deprecated_hidden: false,
-                    accessor_availability: Default::default(),
-                    is_final: false,
-                    visibility: property.visibility,
-                    owner,
-                    receiver_rank: 0,
-                    source_key: Some(property.source),
-                    stable_declaration: property.stable_declaration,
-                    source_visible: true,
-                    getter_declaration: None,
-                    setter_declaration: None,
-                    source_member: None,
-                    producer: crate::libraries::PropertyProducer::KotlinAccessor,
-                    read_stability: crate::libraries::PropertyReadStability::Unstable,
-                });
-            }
-        }
+        properties.extend(extension_candidates.properties);
         // A refined common fragment sees only its own declarations and those of the fragments it
         // refines: the platform declarations that refine it are no candidates there.
         let classifier_hidden = classifier.as_ref().is_some_and(|classifier| {
@@ -1764,6 +1611,7 @@ impl SymbolSource for ModuleSymbols<'_> {
             classifier_declaration,
             classifier,
             callables,
+            companion_extensions: extension_candidates.companions,
             importable_declaration,
         });
         if self.syms.module_cache_enabled() {

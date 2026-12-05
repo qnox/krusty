@@ -57,6 +57,46 @@ fn an_abstract_class_publishes_its_write_self() {
 }
 
 #[test]
+fn a_sealed_class_publishes_the_serial_element_order_of_its_release() {
+    let source = r#"
+        import kotlinx.serialization.Serializable
+        import kotlinx.serialization.Transient
+
+        @Serializable
+        sealed class Shape(val sides: Int, @Transient val cached: Int = 0, val label: String)
+
+        @Serializable
+        class Circle : Shape(0, label = "circle")
+    "#;
+    let (plugin, cp) = plugin_and_runtime()
+        .expect("the serialization plugin and runtime must be available to this regression");
+    let extra = vec![format!("-Xplugin={}", plugin.display())];
+    let built = compare_with_kotlinc_plugin(
+        "SealedSerializablePropertyOrder",
+        source,
+        "Shape",
+        &cp,
+        "25",
+        &extra,
+    )
+    .expect("the reference compiler and javap must be available to this regression");
+    let serial_names = |bytes: &[u8]| {
+        krusty::jvm::classreader::parse_class(bytes)
+            .expect("readable sealed class")
+            .meta
+            .serial_element_names
+            .into_vec()
+            .into_iter()
+            .map(|element| element.name)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        serial_names(&built.krusty_bytes),
+        serial_names(&built.reference_bytes),
+    );
+}
+
+#[test]
 fn a_final_class_without_elements_has_a_lineless_write_self() {
     assert_byte_identical("Plain");
 }

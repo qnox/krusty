@@ -11,8 +11,10 @@ use crate::types::{Ty, TyKind, TypeName};
 
 pub(super) const FUNCTION_SYMBOL: u64 = 0;
 pub(super) const CONSTRUCTOR_SYMBOL: u64 = 1;
+pub(super) const ENUM_ENTRY_SYMBOL: u64 = 2;
 pub(super) const FIELD_SYMBOL: u64 = 3;
 pub(super) const VALUE_PARAMETER_SYMBOL: u64 = 4;
+pub(super) const RETURNABLE_BLOCK_SYMBOL: u64 = 5;
 pub(super) const CLASS_SYMBOL: u64 = 6;
 pub(super) const TYPE_PARAMETER_SYMBOL: u64 = 7;
 pub(super) const ANONYMOUS_INITIALIZER_SYMBOL: u64 = 9;
@@ -32,9 +34,15 @@ pub(super) struct IrTables {
     /// Loops written so far. Kotlin IR identifies a loop, the target of its jumps, within its whole
     /// file.
     loops: u32,
+    file_local_ids: u32,
+    /// The package owning the 2.5 prepared declarations in this file, when writing that format.
+    pub(super) prepared_package: Option<u32>,
     /// The type parameters a prepared inline copy erases, each with the type it writes instead.
     /// Empty outside such a copy.
     pub(super) erasures: Vec<(String, Ty)>,
+    /// The type parameters of the class whose members are being written, each with its symbol.
+    /// A member's types name them beside the member's own type parameters.
+    pub(super) class_parameters: Vec<(Ty, u64)>,
 }
 
 impl IrTables {
@@ -62,8 +70,9 @@ impl IrTables {
             TyKind::TyParam(name, _) => {
                 let (_, symbol) = parameters
                     .iter()
+                    .chain(&self.class_parameters)
                     .find(|(parameter, _)| parameter.ty_param_name() == Some(name.as_str()))
-                    .expect("supported type parameter is declared by the function");
+                    .expect("supported type parameter is declared by the function or its class");
                 (*symbol, &[][..])
             }
             _ => unreachable!("unsupported types are filtered before serialization"),
@@ -148,6 +157,12 @@ impl IrTables {
         symbol(slot, CLASS_SYMBOL)
     }
 
+    pub(super) fn enum_entry_symbol(&mut self, classifier: TypeName, name: &str) -> u64 {
+        let signature = KlibPublicIdSignature::enum_entry(classifier, name);
+        let slot = self.public_signature(&signature);
+        symbol(slot, ENUM_ENTRY_SYMBOL)
+    }
+
     pub(super) fn public_signature(&mut self, signature: &KlibPublicIdSignature) -> u32 {
         let package = signature
             .package()
@@ -175,10 +190,46 @@ impl IrTables {
         self.signature(encoded.canonical().into_bytes())
     }
 
+    /// A package container has no declaration name or member id. The wire encodes its absent
+    /// name as one empty segment, including for the root package.
+    pub(super) fn package_signature(&mut self, package: &[String]) -> u32 {
+        let empty = u64::from(self.string(""));
+        let package = if package.is_empty() {
+            vec![empty]
+        } else {
+            package
+                .iter()
+                .map(|segment| u64::from(self.string(segment)))
+                .collect()
+        };
+        let mut common = Pb::new();
+        common.field_packed_varints(1, &package);
+        common.field_packed_varints(2, &[empty]);
+        let mut encoded = Pb::new();
+        encoded.field_message(1, &common);
+        self.signature(encoded.canonical().into_bytes())
+    }
+
+    /// The next file-local declaration or type parameter beneath `container`.
+    pub(super) fn file_local_signature(&mut self, container: u32) -> u32 {
+        self.file_local_ids += 1;
+        let mut local = Pb::new();
+        local.field_varint(1, u64::from(container));
+        local.field_varint(2, u64::from(self.file_local_ids));
+        let mut encoded = Pb::new();
+        encoded.field_message(2, &local);
+        self.signature(encoded.canonical().into_bytes())
+    }
+
     /// The signature a call or reference of `target` names.
     pub(super) fn target_signature(&mut self, target: &super::body_tree::CallTarget) -> u32 {
         match target {
             super::body_tree::CallTarget::Public(signature) => self.public_signature(signature),
+            super::body_tree::CallTarget::FilePrivate(signature) => {
+                let file = self.file_signature();
+                let declaration = self.public_signature(signature);
+                self.composite_signature(file, declaration)
+            }
             super::body_tree::CallTarget::Accessor(signature) => self.accessor_signature(signature),
             super::body_tree::CallTarget::Module { function, receiver } => {
                 let module = std::rc::Rc::clone(&self.module);
@@ -291,8 +342,31 @@ impl IrTables {
     }
 
     pub(super) fn file_entry(&mut self, name: &str) -> u32 {
+        self.file_entry_with_lines(name, &[], 0)
+    }
+
+    pub(super) fn source_file_entry(
+        &mut self,
+        file: &crate::metadata::klib_ir::tree::KlibIrFileEntry,
+    ) -> u32 {
+        self.file_entry_with_lines(
+            &file.name,
+            &file.line_start_offsets,
+            file.first_relevant_line_index,
+        )
+    }
+
+    fn file_entry_with_lines(&mut self, name: &str, offsets: &[i32], first_line: i32) -> u32 {
         let name = self.string(name);
         let mut entry = Pb::new();
+        let offsets = offsets
+            .iter()
+            .map(|&offset| offset as u64)
+            .collect::<Vec<_>>();
+        entry.field_packed_varints(2, &offsets);
+        if first_line != 0 {
+            entry.field_varint(3, first_line as u64);
+        }
         entry.field_varint(4, u64::from(name));
         let bytes = entry.into_bytes();
         if let Some(index) = self

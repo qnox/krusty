@@ -212,10 +212,26 @@ class Sub : Base() {
 /// its companion's members.
 #[test]
 fn without_its_feature_a_static_field_exposes_no_companion_member() {
+    use krusty::kotlin_version::{environment_release, KotlinVersion};
+
     let arguments = [
         "-no-reflect",
         "-XXLanguage:-AllowAccessToProtectedFieldFromSuperCompanion",
     ];
+    if environment_release() >= KotlinVersion::V2_5_0 {
+        let arguments = arguments.map(str::to_owned);
+        let result = common::compiler_diagnostics_with_shared_args(
+            &[("Use.kt", FIELDS)],
+            &[common::stdlib_jar()],
+            &arguments,
+        );
+        assert_eq!((result.krusty_code, result.reference_code), (1, 1));
+        assert!(result.reference_stderr.contains(
+            "error: the following features cannot be disabled manually, because the version they first appeared in is no longer supported:\nAllowAccessToProtectedFieldFromSuperCompanion"
+        ));
+        assert_eq!(result.krusty_stderr, result.reference_stderr);
+        return;
+    }
     let (krusty, kotlinc) = reports(FIELDS, &arguments);
     assert_eq!(krusty, kotlinc);
     assert_eq!(

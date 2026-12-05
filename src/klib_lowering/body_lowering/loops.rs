@@ -225,6 +225,7 @@ impl BodyLowering<'_> {
             update: Some(update),
             post_test: false,
             label: Some(label),
+            inline_return_frame: false,
         });
         Ok(self.ir.add_expr(IrExpr::Block {
             stmts: vec![
@@ -512,12 +513,7 @@ impl BodyLowering<'_> {
         let local = self.locals.slot(variable, ty)?;
         self.locals.declare(&symbol, local)?;
         self.locals.record_name(&symbol, &name);
-        Ok(self.ir.add_expr(IrExpr::Variable {
-            index: local.index,
-            ty,
-            init: Some(init),
-            named: true,
-        }))
+        Ok(self.named_local(local.index, ty, init, &name))
     }
 
     /// A destructured loop binding is an immutable temporary of the iterator's next element.
@@ -599,6 +595,7 @@ impl BodyLowering<'_> {
             update: None,
             post_test,
             label: Some(label),
+            inline_return_frame: false,
         }))
     }
 

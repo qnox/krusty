@@ -55,6 +55,7 @@ pub mod lifting_provenance;
 pub mod lru;
 pub mod metadata;
 pub mod module_symbols;
+pub mod plugin_callee_binding;
 pub mod plugin_ir;
 pub use krusty_core::name_tree;
 pub mod names;

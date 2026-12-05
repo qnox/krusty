@@ -170,6 +170,19 @@ impl Split<'_> {
                 }
                 self.count(ir, *body)
             }
+            // A suspension in the protected region only: the handlers and the `finally` run
+            // straight through, which is the shape a resumed activation can re-enter.
+            IrExpr::Try {
+                body,
+                catches,
+                finally,
+                ..
+            } => {
+                if catches.iter().any(|catch| self.suspends(ir, catch.body)) || finally.is_some() {
+                    return Err(ReentryDecline::UnsupportedSuspension);
+                }
+                self.count(ir, *body)
+            }
             other => {
                 crate::trace_compiler!("suspend", "a suspension in statement {stmt}: {other:?}");
                 Err(ReentryDecline::UnsupportedSuspension)
@@ -247,6 +260,7 @@ impl Split<'_> {
                 update,
                 post_test,
                 label,
+                inline_return_frame,
             } => {
                 let first = self.next_label;
                 let count = self.count(ir, body)?;
@@ -278,11 +292,50 @@ impl Split<'_> {
                     update,
                     post_test,
                     label,
+                    inline_return_frame,
                 });
                 Ok(ir.add_expr(IrExpr::Block {
                     stmts: vec![resuming, looped],
                     value: None,
                 }))
+            }
+            IrExpr::Try {
+                body,
+                catches,
+                finally,
+                result,
+            } => {
+                // A resumed activation enters the `try` again with the label of a suspension in
+                // its body, takes the resumed value there (a failure it carries is thrown inside
+                // the region, so a handler sees it), and passes every other label by.
+                let first = self.next_label;
+                let count = self.count(ir, body)?;
+                let inner = self.stmt_or_plain(ir, body)?;
+                // A suspend call that throws instead of returning has stored its label and never
+                // reached the reset after the call, so a handler starts from the forward label.
+                let mut catches = catches;
+                for catch in &mut catches {
+                    let zero = int_const(ir, 0);
+                    let reset = self.storage.write_label(ir, zero);
+                    catch.body = ir.add_expr(IrExpr::Block {
+                        stmts: vec![reset, catch.body],
+                        value: None,
+                    });
+                }
+                let logical = ir.checked_type(stmt);
+                let attempt = ir.add_expr(IrExpr::Try {
+                    body: inner,
+                    catches,
+                    finally,
+                    result,
+                });
+                if let Some(logical) = logical {
+                    ir.set_logical_type(attempt, logical);
+                }
+                let forward = self.label_is(ir, 0);
+                let held = self.label_in(ir, first, first + count - 1);
+                let entered = or_else(ir, forward, held);
+                Ok(when(ir, vec![(Some(entered), attempt)]))
             }
             _ => Err(ReentryDecline::UnsupportedSuspension),
         }

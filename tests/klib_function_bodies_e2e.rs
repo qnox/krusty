@@ -8,7 +8,6 @@
 //! krusty's own reader.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use krusty::diag::DiagSink;
 use krusty::klib::backend::KlibBackend;
@@ -22,6 +21,7 @@ const CLASS_FORMS_PROGRAM: &str = include_str!("box_regressions/multimodule/libr
 const TYPE_ALIASES: &str = include_str!("box_regressions/multimodule/libraryTypeAliases.kt");
 const TOP_LEVEL_PROPERTIES: &str =
     include_str!("box_regressions/multimodule/libraryTopLevelProperties.kt");
+const ENUM_ENTRY_READS: &str = include_str!("box_regressions/multimodule/libraryEnumEntryReads.kt");
 const LOOPS: &str = include_str!("box_regressions/multimodule/libraryLoopBodies.kt");
 const TRIES: &str = include_str!("box_regressions/multimodule/libraryTryBodies.kt");
 const LAMBDAS: &str = include_str!("box_regressions/multimodule/libraryLambdaBodies.kt");
@@ -36,27 +36,10 @@ const SOURCE_FORMS: &str = include_str!("box_regressions/multimodule/librarySour
 const CONCATENATION_FORMS: &str =
     include_str!("box_regressions/multimodule/libraryConcatenationForms.kt");
 const MULTIPLE_FILES: &str = include_str!("box_regressions/multimodule/libraryMultipleFiles.kt");
-
-/// The provisioned reference Kotlin/Native distribution, whose stdlib the library compiles against.
-/// A missing distribution fails the oracle rather than skipping it.
-fn kotlin_native_root() -> PathBuf {
-    let stdlib = krusty::toolchain::kotlin_stdlib_klib_or_reason(
-        krusty::compilation_target::CompilationTarget::Native,
-    )
-    .unwrap_or_else(|reason| panic!("the KLIB body oracle needs Kotlin/Native: {reason}"));
-    // The stdlib is `<root>/klib/common/stdlib`.
-    let root = stdlib
-        .ancestors()
-        .nth(3)
-        .expect("the Native stdlib sits inside its distribution")
-        .to_path_buf();
-    assert!(
-        root.join("bin/kotlinc-native").is_file(),
-        "the Kotlin/Native distribution at {} has no bin/kotlinc-native",
-        root.display()
-    );
-    root
-}
+const FILE_PRIVATE_FUNCTIONS: &str =
+    include_str!("box_regressions/multimodule/libraryFilePrivateFunctions.kt");
+const DEFAULT_ARGUMENTS: &str =
+    include_str!("box_regressions/multimodule/libraryDefaultArguments.kt");
 
 /// The shared program's library files, by stem, and its main source.
 fn program_sources(program: &str) -> (Vec<(String, String)>, String) {
@@ -73,17 +56,39 @@ fn program_sources(program: &str) -> (Vec<(String, String)>, String) {
 
 /// Compile the library `files` with krusty into an unpacked linux_x64 KLIB under `work`.
 fn write_library(work: &Path, files: &[(String, String)]) -> PathBuf {
+    write_library_with_dependencies(work, files, &[])
+}
+
+fn write_library_with_dependencies(
+    work: &Path,
+    files: &[(String, String)],
+    dependencies: &[&Path],
+) -> PathBuf {
     let stdlib = krusty::toolchain::kotlin_stdlib_klib(
         krusty::compilation_target::CompilationTarget::Native,
     )
     .expect("the Native KLIB producer test has a stdlib");
-    let libraries = krusty::klib_libraries::KlibLibraries::open(&[
-        krusty::klib_libraries::KlibLibraryInput::platform_stdlib(
-            stdlib,
-            krusty::klib_libraries::KlibStdlibSemantics::Native,
-        ),
-    ])
-    .expect("open the Native stdlib KLIB");
+    let mut library_inputs = vec![krusty::klib_libraries::KlibLibraryInput::platform_stdlib(
+        stdlib,
+        krusty::klib_libraries::KlibStdlibSemantics::Native,
+    )];
+    library_inputs.extend(dependencies.iter().map(|dependency| {
+        krusty::klib_libraries::KlibLibraryInput::dependency(dependency.to_path_buf())
+    }));
+    let libraries = krusty::klib_libraries::KlibLibraries::open(&library_inputs)
+        .expect("open the Native KLIB inputs");
+    let dependency_names = dependencies
+        .iter()
+        .map(|path| {
+            krusty::klib::KlibArchive::open(path)
+                .expect("open the producer library")
+                .manifest()
+                .expect("read the producer manifest")
+                .unique_name()
+                .expect("the producer has a module name")
+                .to_owned()
+        })
+        .collect();
     let stems = files
         .iter()
         .map(|(stem, _)| stem.clone())
@@ -112,7 +117,8 @@ fn write_library(work: &Path, files: &[(String, String)]) -> PathBuf {
         krusty_native::Arch::X86_64,
         krusty_native::Os::Linux,
     ))
-    .expect("the official consumer fixture targets Kotlin/Native linux_x64");
+    .expect("the official consumer fixture targets Kotlin/Native linux_x64")
+    .with_dependencies(dependency_names);
     let entries = krusty::compiler::emit_analyzed(analysis, &stems, &backend, &mut diags);
     assert_eq!(
         diags
@@ -150,43 +156,19 @@ fn scratch(name: &str) -> PathBuf {
 /// kotlinc-native links the main module of `program` against the KLIB krusty writes for its
 /// library module, and the program prints `OK`.
 fn kotlinc_native_runs(program: &str, name: &str) {
-    let native_root = kotlin_native_root();
     let (library_files, main_source) = program_sources(program);
     let work = scratch(&format!("krusty-{name}-official-consumer"));
     let library = write_library(&work, &library_files);
-    let main = work.join("Main.kt");
-    std::fs::write(
-        &main,
-        format!("{main_source}\nfun main() {{ print(box()) }}\n"),
-    )
-    .expect("write the consumer source");
-    let output = Command::new(native_root.join("bin/kotlinc-native"))
-        .arg(&main)
-        .arg("-library")
-        .arg(&library)
-        .args(["-produce", "program", "-output"])
-        .arg(work.join("consumer"))
-        .output()
-        .expect("launch the pinned kotlinc-native consumer");
-    assert!(
-        output.status.success(),
-        "kotlinc-native rejected krusty's function bodies (status {}):\n{}",
-        output.status,
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let run = Command::new(work.join("consumer.kexe"))
-        .output()
-        .expect("run the official consumer");
-    assert_eq!(
-        (
-            run.status.success(),
-            String::from_utf8_lossy(&run.stdout).into_owned()
-        ),
-        (true, "OK".to_owned()),
-        "stderr:\n{}",
-        String::from_utf8_lossy(&run.stderr)
-    );
+    expect_native_program(&library, &main_source);
     std::fs::remove_dir_all(work).expect("remove the consumer directory");
+}
+
+fn expect_native_program(library: &Path, main_source: &str) {
+    let stdout = common::kotlinc_native_program_against(
+        &[library],
+        &format!("{main_source}\nfun main() {{ print(box()) }}\n"),
+    );
+    assert_eq!(stdout, "OK");
 }
 
 #[test]
@@ -224,33 +206,26 @@ fn kotlinc_native_runs_a_program_against_krusty_written_varargs() {
     kotlinc_native_runs(VARARGS, "vararg-bodies");
 }
 
+#[test]
+fn kotlinc_native_runs_a_program_against_krusty_written_enum_constant_reads() {
+    kotlinc_native_runs(ENUM_ENTRY_READS, "enum-entry-reads");
+}
+
 /// kotlinc's own dump of a library's IR, with the source path it records left out. A signature is
 /// printed by its mangled description when the library's debug table carries one and by its hash
 /// otherwise; the dump keeps only the declaration name before it, as the kotlinc consumer test
 /// proves each signature links.
-fn dump_ir(native_root: &Path, library: &Path) -> String {
-    dump(native_root, library, "dump-ir")
+fn dump_ir(library: &Path) -> String {
+    dump(library, "dump-ir")
 }
 
 /// [`dump_ir`] of the prepared inline copies a library carries, by `klib dump-ir-inlinable-functions`.
-fn dump_inlinable(native_root: &Path, library: &Path) -> String {
-    dump(native_root, library, "dump-ir-inlinable-functions")
+fn dump_inlinable(library: &Path) -> String {
+    dump(library, "dump-ir-inlinable-functions")
 }
 
-fn dump(native_root: &Path, library: &Path, command: &str) -> String {
-    let output = Command::new(native_root.join("bin/klib"))
-        .arg(command)
-        .arg(library)
-        .output()
-        .expect("launch the pinned klib tool");
-    assert!(
-        output.status.success(),
-        "klib {command} rejected the library (status {}):\n{}",
-        output.status,
-        String::from_utf8_lossy(&output.stderr)
-    );
-    String::from_utf8(output.stdout)
-        .expect("klib dump-ir prints UTF-8")
+fn dump(library: &Path, command: &str) -> String {
+    common::klib_tool_output(command, library)
         .lines()
         .filter(|line| !line.starts_with("Picked up "))
         .map(|line| {
@@ -340,13 +315,12 @@ const KOTLINC_SHAPED: [&str; 8] = [
 /// kotlinc's `klib dump-ir` prints each function `shaped` names identically for the KLIB krusty
 /// writes from `program`'s library module and the one kotlinc-native writes from it.
 fn kotlinc_reads_as_it_writes(program: &str, name: &str, shaped: &[&str]) {
-    let native_root = kotlin_native_root();
     let (library_files, _) = program_sources(program);
     let work = scratch(&format!("krusty-{name}-dump"));
     let krusty_library = write_library(&work, &library_files);
-    let kotlinc_library = kotlinc_library(&native_root, &work, &library_files);
-    let krusty = dump_ir(&native_root, &krusty_library);
-    let kotlinc = dump_ir(&native_root, &kotlinc_library);
+    let kotlinc_library = kotlinc_library(&work, &library_files);
+    let krusty = dump_ir(&krusty_library);
+    let kotlinc = dump_ir(&kotlinc_library);
     assert_eq!(
         functions(&krusty, shaped),
         functions(&kotlinc, shaped),
@@ -429,24 +403,276 @@ fn kotlinc_native_runs_a_program_against_a_krusty_written_library_of_several_fil
     kotlinc_native_runs(MULTIPLE_FILES, "multiple-files");
 }
 
+#[test]
+fn kotlinc_native_keeps_krusty_written_functions_private_to_their_file() {
+    kotlinc_native_runs(FILE_PRIVATE_FUNCTIONS, "file-private-functions");
+}
+
+const INLINE_EXTENSION_RECEIVERS: &str =
+    include_str!("box_regressions/multimodule/libraryInlineExtensionReceivers.kt");
+
+#[test]
+fn first_stage_inlining_copies_extension_receivers_and_value_arguments_in_order() {
+    let (files, _) = program_sources(INLINE_EXTENSION_RECEIVERS);
+    let work = scratch("first-stage-extension-inlining");
+    let product = write_library(&work, &files);
+    let reference = kotlinc_library(&work, &files);
+    let names = ["direct", "extension"];
+    let expected = inlined_caller_bodies(&reference, &names);
+    assert_eq!(expected.matches("origin=INLINE_ARGS_CONTAINER").count(), 2);
+    assert_eq!(inlined_caller_bodies(&product, &names), expected);
+    std::fs::remove_dir_all(work).expect("remove the dump directory");
+}
+
+fn inlined_caller_bodies(library: &Path, names: &[&str]) -> String {
+    functions(&dump_ir(library), names)
+        .lines()
+        .map(
+            |line| match line.split_once("inlinedFunctionFileEntry: FILE_ENTRY path:") {
+                Some((indent, source)) => {
+                    let file = std::path::Path::new(source).file_name().unwrap();
+                    format!(
+                        "{indent}inlinedFunctionFileEntry: FILE_ENTRY path:{}",
+                        file.to_string_lossy()
+                    )
+                }
+                None => line.to_owned(),
+            },
+        )
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[test]
+fn first_stage_inlining_copies_the_checked_extension_receiver_from_a_dependency() {
+    let work = scratch("first-stage-dependency-extension");
+    let (library, caller) = program_sources(INLINE_EXTENSION_RECEIVERS);
+    let [(stem, dependency_code)] = library.as_slice() else {
+        panic!("the shared extension library has one source file");
+    };
+    let source = work.join(format!("{stem}.kt"));
+    std::fs::write(&source, dependency_code).expect("write the dependency source");
+    let dependency = common::kotlinc_native_library(&[&source], &[], &work.join("dependency"));
+
+    let files = [("InlineCaller".to_owned(), caller.clone())];
+    let product = write_library_with_dependencies(&work, &files, &[&dependency]);
+    let source = work.join("InlineCaller.kt");
+    std::fs::write(&source, caller).expect("write the caller source");
+    let reference = common::kotlinc_native_library(
+        &[&source],
+        &[
+            "-library",
+            dependency.to_str().expect("UTF-8 dependency path"),
+            "-module-name",
+            "lib",
+        ],
+        &work.join("oracle"),
+    );
+    let names = ["extension"];
+    let expected = inlined_caller_bodies(&reference, &names);
+    let release = krusty::kotlin_version::environment_release();
+    let cross_module_inlining = krusty::features::LangFeatures::for_release_default(release)
+        .has("IrCrossModuleInlinerBeforeKlibSerialization");
+    assert_eq!(
+        expected.matches("origin=INLINE_ARGS_CONTAINER").count(),
+        usize::from(cross_module_inlining),
+    );
+    assert_eq!(inlined_caller_bodies(&product, &names), expected);
+    std::fs::remove_dir_all(work).expect("remove the dump directory");
+}
+
+#[test]
+fn klib_inline_copies_keep_separate_temporary_sequences() {
+    let (files, _) = program_sources(include_str!(
+        "box_regressions/multimodule/libraryInlineTemporaryScopes.kt"
+    ));
+    let work = scratch("klib-inline-temporary-scopes");
+    let product = write_library(&work, &files);
+    let reference = kotlinc_library(&work, &files);
+    let temporaries = |library: &Path| {
+        functions(&dump_ir(library), &["combines", "surrounding"])
+            .lines()
+            .filter_map(|line| {
+                line.trim_start()
+                    .strip_prefix("VAR IR_TEMPORARY_VARIABLE name:")?
+                    .split_whitespace()
+                    .next()
+                    .map(str::to_owned)
+            })
+            .collect::<Vec<_>>()
+    };
+    let expected = temporaries(&reference);
+    assert_eq!(
+        expected
+            .iter()
+            .filter(|name| *name == "tmp0_elvis_lhs")
+            .count(),
+        4
+    );
+    assert_eq!(temporaries(&product), expected);
+    std::fs::remove_dir_all(work).expect("remove the dump directory");
+}
+
+#[test]
+fn kotlinc_native_reads_and_runs_nested_inlining_in_a_krusty_written_file() {
+    let (library_files, main_source) = program_sources(include_str!(
+        "box_regressions/multimodule/librarySameFileNestedInlining.kt"
+    ));
+    let work = scratch("first-stage-inlining");
+    let library = write_library(&work, &library_files);
+    let serialized = functions(&dump_ir(&library), &["calculate"]);
+    assert_eq!(
+        serialized.matches("origin=INLINE_ARGS_CONTAINER").count(),
+        2,
+        "{serialized}"
+    );
+    assert_eq!(
+        serialized.matches("RETURNABLE_BLOCK").count(),
+        2,
+        "{serialized}"
+    );
+    assert_eq!(
+        serialized.matches("inlinedFunctionSymbol:").count(),
+        2,
+        "{serialized}"
+    );
+    expect_native_program(&library, &main_source);
+    std::fs::remove_dir_all(work).expect("remove the consumer directory");
+}
+
+#[test]
+fn kotlinc_native_reads_and_runs_a_prepared_inline_copy_from_a_dependency() {
+    let modules = krusty::conformance::split_modules(include_str!(
+        "box_regressions/multimodule/libraryDependencyPreparedInline.kt"
+    ))
+    .expect("a three-module program");
+    let [dependency, caller, main] = modules.as_slice() else {
+        panic!("the shared program has a dependency, a caller library, and a main module");
+    };
+    let (
+        [(dependency_stem, dependency_source)],
+        [(caller_stem, caller_source)],
+        [(_, main_source)],
+    ) = (
+        dependency.files.as_slice(),
+        caller.files.as_slice(),
+        main.files.as_slice(),
+    )
+    else {
+        panic!("each module has one source file");
+    };
+    let work = scratch("first-stage-dependency-inlining");
+    let source = work.join(format!("{dependency_stem}.kt"));
+    std::fs::write(&source, dependency_source).expect("write the dependency source");
+    let dependency = common::kotlinc_native_library(&[&source], &[], &work.join("dependency"));
+    let caller_source = format!(
+        "// LANGUAGE: +IrIntraModuleInlinerBeforeKlibSerialization +IrCrossModuleInlinerBeforeKlibSerialization\n{caller_source}"
+    );
+    let library = write_library_with_dependencies(
+        &work,
+        &[(caller_stem.clone(), caller_source)],
+        &[&dependency],
+    );
+    let serialized = functions(&dump_ir(&library), &["calculate"]);
+    assert!(
+        serialized.contains("inlinedFunctionSymbol: dependency/bump"),
+        "{serialized}"
+    );
+    assert!(
+        serialized.lines().any(|line| {
+            line.contains("inlinedFunctionFileEntry: FILE_ENTRY path:")
+                && line.ends_with("InlineDependency.kt")
+        }),
+        "{serialized}"
+    );
+    assert!(serialized.contains("VAR name:bumped"), "{serialized}");
+    let stdout = common::kotlinc_native_program_against(
+        &[&library, &dependency],
+        &format!("{main_source}\nfun main() {{ print(box()) }}\n"),
+    );
+    assert_eq!(stdout, "OK");
+    std::fs::remove_dir_all(work).expect("remove the consumer directory");
+}
+
+#[test]
+fn dependency_inline_copies_preserve_arguments_that_need_no_serialized_cast() {
+    let modules = krusty::conformance::split_modules(include_str!(
+        "box_regressions/multimodule/libraryDependencyOperandWidening.kt"
+    ))
+    .expect("a three-module program");
+    let [dependency, caller, _] = modules.as_slice() else {
+        panic!("the fixture has a dependency, a caller library, and a main module");
+    };
+    let ([(dependency_stem, dependency_source)], [(caller_stem, caller_source)]) =
+        (dependency.files.as_slice(), caller.files.as_slice())
+    else {
+        panic!("the dependency and caller library each have one Kotlin file");
+    };
+    let work = scratch("klib-dependency-operand-upcasts");
+    let source = work.join(format!("{dependency_stem}.kt"));
+    std::fs::write(&source, dependency_source).expect("write the dependency source");
+    let dependency = common::kotlinc_native_library(&[&source], &[], &work.join("dependency"));
+
+    let product = write_library_with_dependencies(&work, &caller.files, &[&dependency]);
+    let source = work.join(format!("{caller_stem}.kt"));
+    std::fs::write(&source, caller_source).expect("write the caller source");
+    let reference = common::kotlinc_native_library(
+        &[&source],
+        &[
+            "-library",
+            dependency.to_str().expect("UTF-8 dependency path"),
+            "-module-name",
+            "lib",
+        ],
+        &work.join("oracle"),
+    );
+    let expected = dump_ir(&reference);
+    let version = krusty::kotlin_version::environment_release();
+    let expands = krusty::features::LangFeatures::for_release_default(version)
+        .has("IrCrossModuleInlinerBeforeKlibSerialization");
+    assert_eq!(expected.contains("origin=INLINE_ARGS_CONTAINER"), expands);
+    assert_eq!(dump_ir(&product), expected);
+    std::fs::remove_dir_all(work).expect("remove the dump directory");
+}
+
+#[test]
+fn klib_serializes_guarded_receivers_and_elvis_temporary_roles() {
+    let (files, _) = program_sources(include_str!(
+        "box_regressions/multimodule/libraryGuardedReceivers.kt"
+    ));
+    let work = scratch("klib-guarded-receivers");
+    let product = write_library(&work, &files);
+    let reference = kotlinc_library(&work, &files);
+    assert_eq!(dump_ir(&product), dump_ir(&reference));
+    std::fs::remove_dir_all(work).expect("remove the dump directory");
+}
+
+#[test]
+fn kotlinc_reads_krusty_written_default_arguments_as_it_writes_them() {
+    assert_kotlinc_dump(DEFAULT_ARGUMENTS, "krusty-default-arguments-dump");
+}
+
+#[test]
+fn kotlinc_native_runs_a_program_against_krusty_written_default_arguments() {
+    kotlinc_native_runs(DEFAULT_ARGUMENTS, "default-arguments");
+}
+
 /// `klib dump-ir` prints the same tree for the library module of `program` whether krusty or
 /// kotlinc-native wrote it. Common IR does not record which receivers the source left implicit,
 /// so kotlinc's `IMPLICIT_ARGUMENT` origin reads as no origin.
 fn assert_kotlinc_dump(program: &str, name: &str) {
-    let native_root = kotlin_native_root();
     let (library_files, _) = program_sources(program);
     let work = scratch(name);
     let krusty_library = write_library(&work, &library_files);
-    let kotlinc_library = kotlinc_library(&native_root, &work, &library_files);
-    let krusty = dump_ir(&native_root, &krusty_library);
-    let kotlinc =
-        dump_ir(&native_root, &kotlinc_library).replace("origin=IMPLICIT_ARGUMENT", "origin=null");
+    let kotlinc_library = kotlinc_library(&work, &library_files);
+    let krusty = dump_ir(&krusty_library);
+    let kotlinc = dump_ir(&kotlinc_library).replace("origin=IMPLICIT_ARGUMENT", "origin=null");
     assert_eq!(krusty, kotlinc);
     std::fs::remove_dir_all(work).expect("remove the dump directory");
 }
 
 /// kotlinc-native's own unpacked KLIB of the library `files`, under `work`.
-fn kotlinc_library(native_root: &Path, work: &Path, files: &[(String, String)]) -> PathBuf {
+fn kotlinc_library(work: &Path, files: &[(String, String)]) -> PathBuf {
     let sources = work.join("kotlinc-sources");
     std::fs::create_dir_all(&sources).expect("create the library source directory");
     let paths = files
@@ -457,27 +683,8 @@ fn kotlinc_library(native_root: &Path, work: &Path, files: &[(String, String)]) 
             path
         })
         .collect::<Vec<_>>();
-    let library = work.join("kotlinc-lib");
-    let output = Command::new(native_root.join("bin/kotlinc-native"))
-        .args(&paths)
-        .args([
-            "-produce",
-            "library",
-            "-nopack",
-            "-module-name",
-            "lib",
-            "-output",
-        ])
-        .arg(&library)
-        .output()
-        .expect("launch the pinned kotlinc-native");
-    assert!(
-        output.status.success(),
-        "kotlinc-native failed (status {}):\n{}",
-        output.status,
-        String::from_utf8_lossy(&output.stderr)
-    );
-    library
+    let paths = paths.iter().map(PathBuf::as_path).collect::<Vec<_>>();
+    common::kotlinc_native_library(&paths, &["-module-name", "lib"], &work.join("kotlinc-lib"))
 }
 
 #[test]
@@ -485,23 +692,63 @@ fn kotlinc_native_inlines_krusty_written_inline_functions() {
     kotlinc_native_runs(INLINE_FUNCTIONS, "inline-functions");
 }
 
+#[test]
+fn prepared_inline_declarations_follow_the_releases_source_file_layout() {
+    use krusty::klib::KlibArchive;
+    use krusty::kotlin_version::{environment_release, KotlinVersion};
+
+    // Two files in the same package and one in another distinguish source-file ownership from
+    // package grouping. Put the sources in an order different from their names.
+    let files = [
+        ("Gamma", "example", "last"),
+        ("Alpha", "example", "first"),
+        ("Beta", "other", "middle"),
+    ]
+    .map(|(stem, package, name)| {
+        (
+            stem.to_string(),
+            format!("package {package}\ninline fun <reified T> {name}(value: Any?): Boolean = value is T\n"),
+        )
+    });
+    let work = scratch("prepared-inline-source-files");
+    let product = write_library(&work, &files);
+    let reference = kotlinc_library(&work, &files);
+    let count = if environment_release() >= KotlinVersion::V2_5_0 {
+        3
+    } else {
+        1
+    };
+    for library in [&product, &reference] {
+        let archive = KlibArchive::open(library).expect("open the library with prepared IR");
+        let files = archive
+            .read("default/ir_inlinable_functions/files.knf")
+            .expect("read the prepared file table");
+        assert_eq!(
+            u32::from_be_bytes(files[..4].try_into().expect("prepared file count")),
+            count,
+            "{}",
+            library.display(),
+        );
+    }
+    assert_eq!(dump_inlinable(&product), dump_inlinable(&reference));
+}
+
 /// The prepared inline copies krusty writes are the ones kotlinc-native writes, as its own
 /// `klib dump-ir-inlinable-functions` prints them, and the library's declarations match too.
 #[test]
 fn kotlinc_reads_krusty_written_inline_functions_as_it_writes_them() {
-    let native_root = kotlin_native_root();
     let (library_files, _) = program_sources(INLINE_FUNCTIONS);
     let work = scratch("krusty-inline-functions-dump");
     let krusty_library = write_library(&work, &library_files);
-    let kotlinc_library = kotlinc_library(&native_root, &work, &library_files);
+    let kotlinc_library = kotlinc_library(&work, &library_files);
     let shaped = |dump: String| dump.replace("origin=IMPLICIT_ARGUMENT", "origin=null");
     assert_eq!(
-        shaped(dump_inlinable(&native_root, &krusty_library)),
-        shaped(dump_inlinable(&native_root, &kotlinc_library)),
+        shaped(dump_inlinable(&krusty_library)),
+        shaped(dump_inlinable(&kotlinc_library)),
     );
     assert_eq!(
-        shaped(dump_ir(&native_root, &krusty_library)),
-        shaped(dump_ir(&native_root, &kotlinc_library)),
+        shaped(dump_ir(&krusty_library)),
+        shaped(dump_ir(&kotlinc_library)),
     );
     std::fs::remove_dir_all(work).expect("remove the dump directory");
 }
@@ -510,14 +757,13 @@ fn kotlinc_reads_krusty_written_inline_functions_as_it_writes_them() {
 /// parameters and an extension receiver, in that order, as kotlinc-native writes them.
 #[test]
 fn kotlinc_reads_krusty_written_inline_copies_of_every_parameter_kind() {
-    let native_root = kotlin_native_root();
     let (library_files, _) = program_sources(REIFIED_INLINE_FUNCTIONS);
     let work = scratch("krusty-inline-parameter-kinds-dump");
     let krusty_library = write_library(&work, &library_files);
-    let kotlinc_library = kotlinc_library(&native_root, &work, &library_files);
+    let kotlinc_library = kotlinc_library(&work, &library_files);
     assert_eq!(
-        dump_inlinable(&native_root, &krusty_library),
-        dump_inlinable(&native_root, &kotlinc_library),
+        dump_inlinable(&krusty_library),
+        dump_inlinable(&kotlinc_library),
     );
     std::fs::remove_dir_all(work).expect("remove the dump directory");
 }
@@ -531,19 +777,18 @@ fn kotlinc_native_inlines_krusty_written_public_inline_members() {
 /// including a receiver lambda that returns non-locally with a value and with Unit.
 #[test]
 fn kotlinc_reads_krusty_written_inline_members_as_it_writes_them() {
-    let native_root = kotlin_native_root();
     let (library_files, _) = program_sources(INLINE_MEMBERS);
     let work = scratch("krusty-inline-members-dump");
     let krusty_library = write_library(&work, &library_files);
-    let kotlinc_library = kotlinc_library(&native_root, &work, &library_files);
+    let kotlinc_library = kotlinc_library(&work, &library_files);
     let implicit = |dump: String| dump.replace("origin=IMPLICIT_ARGUMENT", "origin=null");
     assert_eq!(
-        dump_inlinable(&native_root, &krusty_library),
-        implicit(dump_inlinable(&native_root, &kotlinc_library)),
+        dump_inlinable(&krusty_library),
+        implicit(dump_inlinable(&kotlinc_library)),
     );
     assert_eq!(
-        dump_ir(&native_root, &krusty_library),
-        implicit(dump_ir(&native_root, &kotlinc_library)),
+        dump_ir(&krusty_library),
+        implicit(dump_ir(&kotlinc_library)),
     );
     std::fs::remove_dir_all(work).expect("remove the dump directory");
 }

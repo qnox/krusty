@@ -52,6 +52,7 @@ mod floating_equality;
 mod function_references;
 mod function_value_conversions;
 mod generics;
+mod inherited_superclass_members;
 mod initialization;
 mod inline_body;
 #[cfg(test)]
@@ -86,6 +87,7 @@ mod string_concatenation;
 mod tailrec;
 mod type_operations;
 mod when_expressions;
+use when_expressions::CheckedWhen;
 #[cfg(test)]
 mod when_result_type_tests;
 mod with_index_loops;
@@ -268,6 +270,14 @@ pub(crate) fn lower_body_with_context(
         },
         &mut local_callables.dependency_templates,
     );
+    // A `const val` initializer is evaluated by kotlinc's frontend, which renders every constant
+    // as text on every target and folds NaN results.
+    if index
+        .declaration_header(declaration)
+        .is_some_and(|header| header.flags.has(crate::fir::DeclarationFlags::CONST))
+    {
+        lowering.constants = constant_evaluation::ConstantEvaluation::for_const_initializer();
+    }
     let root_is_default = body.is_default_fragment();
     lowering.expansion_enclosure = root_enclosure(index, lowering.ir, declaration);
     lowering.allows_empty_inline_caller_name = matches!(
@@ -717,7 +727,7 @@ impl<'a> BodyLowering<'a> {
             .and_then(|count| count.checked_add(u32::from(has_extension_receiver)))
             .expect("too many FIR value slots");
         Self {
-            constants: constant_evaluation::ConstantEvaluation::default(),
+            constants: constant_evaluation::ConstantEvaluation::for_body(ir),
             expression_states: vec![LoweringState::Uncomputed; body.expression_count()],
             statement_states: vec![LoweringState::Uncomputed; body.statement_count()],
             body,

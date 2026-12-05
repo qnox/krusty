@@ -362,6 +362,7 @@ impl crate::symbol_source::SymbolSource for ExistingLibrary {
             return_policy: Default::default(),
         });
         std::rc::Rc::new(ResolvedSymbols {
+            companion_extensions: crate::libraries::Callables::None,
             builtin_classifier: false,
             classifier_declaration: classifier
                 .as_ref()
@@ -486,8 +487,8 @@ fn standalone_analysis_preserves_parse_and_signature_failure_results() {
             .collect::<Vec<_>>(),
         [
             "expected extension function name",
-            "syntax error: Expecting '('.",
-            "syntax error: Expecting ')'.",
+            "Syntax error: Expecting '('.",
+            "Syntax error: Expecting ')'.",
         ]
     );
     assert!(symbols.is_none());

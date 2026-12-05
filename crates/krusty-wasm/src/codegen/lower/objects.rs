@@ -17,9 +17,10 @@ use krusty::fir::{
     ResolvedPropertyOverrideTarget,
 };
 use krusty::ir::{
-    Callee, ClassId, CtorDelegateTarget, FunId, IrFile, IrLocalPropertyLayout, IrSuperCallKind,
-    IrTypeOp, IrVirtualTarget,
+    Callee, ClassId, CtorDelegateTarget, FunId, IrExpr, IrFile, IrLocalPropertyLayout,
+    IrSuperCallKind, IrTypeOp, IrVirtualTarget,
 };
+use krusty::kotlin_version::{KotlincPlatform, Quirk};
 use krusty::types::{Ty, TyKind, TypeName};
 
 use super::super::super::encode::{
@@ -38,6 +39,7 @@ use super::{carrier, Body, FileContext, Unsupported, STRING};
 /// The heap type of the runtime's `String`, type 1 (see `STRING`).
 pub(super) const STRING_HEAP: HeapType = HeapType::Concrete(1);
 
+mod annotation_members;
 mod override_bridges;
 mod root_any;
 mod unrealized_members;
@@ -124,6 +126,36 @@ impl Body<'_> {
         self.field_read(receiver, class, field)
     }
 
+    /// Whether `id` is a declaration's own initializer store of the value its freshly allocated
+    /// field already holds ([`krusty::ir::IrFile::holds_fresh_value`]), which kotlinc omits from
+    /// 2.5 ([`krusty::kotlin_version::Quirk::WasmKeepsDefaultFieldInitializers`]). Allocation fills
+    /// every field with its default, so the store changes nothing but a value a superclass
+    /// constructor wrote through an override first.
+    pub(super) fn is_elided_initializer_store(&mut self, id: u32) -> Result<bool, Unsupported> {
+        if self
+            .ir
+            .reference
+            .has(krusty::kotlin_version::Quirk::WasmKeepsDefaultFieldInitializers)
+            || !self.ir.property_initializer_stores.contains(&id)
+        {
+            return Ok(false);
+        }
+        let IrExpr::SetField {
+            class,
+            index,
+            value,
+            ..
+        } = self.ir.expr(id)
+        else {
+            return Ok(false);
+        };
+        let (class, index, value) = (*class, *index, *value);
+        let carrier = super::super::classes::field_carrier(self.module, self.ir, class, index)?;
+        Ok(self
+            .ir
+            .holds_fresh_value(!matches!(carrier, ValType::Ref { .. }), value))
+    }
+
     pub(super) fn field_write(
         &mut self,
         receiver: u32,
@@ -161,6 +193,9 @@ impl Body<'_> {
         selected: Option<&[Ty]>,
     ) -> Result<(), Unsupported> {
         if let Some(constructed) = self.scalar_value_construction(internal, args, selected) {
+            return constructed;
+        }
+        if let Some(constructed) = self.array_storage_construction(internal, args) {
             return constructed;
         }
         let Some(class) = self.classes.and(self.ir.class_id_by_name(internal)) else {
@@ -1029,6 +1064,7 @@ impl Body<'_> {
                 None => self.laid_out_super_call(*callable, (params, *ret), receiver, args),
             },
             Callee::Super {
+                owner,
                 kind: IrSuperCallKind::Function,
                 declaration: Some(ResolvedFunctionOverrideTarget::External(target)),
                 params,
@@ -1037,7 +1073,10 @@ impl Body<'_> {
             } => match self.ir.dependency_methods.get(target) {
                 // The dependency member is a method of a class this file materializes.
                 Some(&function) => self.direct_member_call(function, receiver, args),
-                None => self.dependency_super_call(*target, params.len(), *ret, receiver, args),
+                None => match self.runtime_base_member(*owner, *target) {
+                    Some(member) => self.runtime_base_super_call(member, receiver, args, *ret),
+                    None => self.dependency_super_call(*target, params.len(), *ret, receiver, args),
+                },
             },
             Callee::Super {
                 owner,
@@ -1052,6 +1091,56 @@ impl Body<'_> {
             Callee::Super { .. } => Err("a `super` call to a library member".to_string()),
             _ => Err("a member call through this calling convention".to_string()),
         }
+    }
+
+    /// The `kotlin.Any` member a `super` call to `target` reaches on `owner`, when the runtime owns
+    /// that base's members: `kotlin.Any` itself, or a runtime exception class, whose `toString` is
+    /// `kotlin.Throwable`'s.
+    fn runtime_base_member(
+        &self,
+        owner: TypeName,
+        target: krusty::fir::ExternalCallableId,
+    ) -> Option<RuntimeBaseMember> {
+        let throwable = if owner == krusty::types::wk::any() {
+            false
+        } else if super::super::classes::is_runtime_exception(self.classifiers, owner) {
+            true
+        } else {
+            return None;
+        };
+        let member = krusty::backend::class_tables::any_member_of_declaration(
+            self.callables.callable(target)?,
+        )?;
+        Some(RuntimeBaseMember { member, throwable })
+    }
+
+    /// `super.equals(other)`, `super.hashCode()` or `super.toString()` to a base the runtime owns:
+    /// that base's own body, which the runtime defines.
+    fn runtime_base_super_call(
+        &mut self,
+        RuntimeBaseMember { member, throwable }: RuntimeBaseMember,
+        receiver: u32,
+        args: &[u32],
+        ret: Ty,
+    ) -> Result<(), Unsupported> {
+        let any = Ty::obj_name(krusty::types::wk::any());
+        self.value(receiver, any)?;
+        let (function, result) = match (member, args) {
+            (AnyMember::Equals, [other]) => {
+                self.value(*other, Ty::nullable(any))?;
+                (self.runtime.objects.identity_equals, Ty::Boolean)
+            }
+            (AnyMember::HashCode, []) => (self.runtime.identity.hash_code, Ty::Int),
+            (AnyMember::ToString, []) => (
+                self.runtime.base_to_string(self.module, throwable),
+                Ty::String,
+            ),
+            _ => {
+                return Err("a `super` call to a `kotlin.Any` member with other operands".into());
+            }
+        };
+        self.code.call(function);
+        self.coerce_emitted_value(result, ret)
     }
 
     /// `super.p` and `super.p = v`: the qualifier's own realization of the property. Nothing here
@@ -1966,6 +2055,11 @@ pub(super) fn define_class_functions(
                     ))
                 }
             };
+            let started = (!ir.reference.has_on(
+                Quirk::WasmReentersSingletonConstruction,
+                KotlincPlatform::WasmJs,
+            ))
+            .then(|| module.global(ValType::I32));
             let mut body = Body::new(
                 context,
                 module,
@@ -1974,10 +2068,6 @@ pub(super) fn define_class_functions(
                 krusty::fx_hash::HashMap::default(),
                 Ty::Unit,
             );
-            body.code
-                .global_get(singleton.global)
-                .ref_is_null()
-                .if_(BlockType::Empty);
             // A companion's getter is its owner's initialization: the owner's superclasses
             // initialize first, then the companion's own superclasses, then the companion. The
             // owner itself is in progress here, so the companion's chain does not re-enter it.
@@ -1990,6 +2080,23 @@ pub(super) fn define_class_functions(
                 })
                 .flatten()
                 .map(|owner| owner as ClassId);
+            if let Some(owner) = owner {
+                body.return_current_companion_during_statics(owner, singleton.global);
+            }
+            // A recursive getter returns the same slot. Mark activation before it can call a
+            // superclass or superinterface, while that slot is still unpublished.
+            if let Some(started) = started {
+                body.code
+                    .global_get(started)
+                    .op(EQZ32)
+                    .if_(BlockType::Empty);
+                body.code.i32_const(1).global_set(started);
+            } else {
+                body.code
+                    .global_get(singleton.global)
+                    .ref_is_null()
+                    .if_(BlockType::Empty);
+            }
             for activated in owner.into_iter().chain([id]) {
                 body.activate_class_fully(activated, owner)?;
             }
@@ -2032,6 +2139,7 @@ pub(super) fn define_class_functions(
             },
         );
     }
+    annotation_members::define_annotation_members(context, classes, module, runtime)?;
     override_bridges::define_override_bridges(context, classes, module, runtime)
 }
 
@@ -2534,7 +2642,10 @@ impl Body<'_> {
             None if self.file_classes()?.exception_base(class).is_some() => {
                 self.exception_delegation(
                     &name,
-                    &declaration.super_ctor_params,
+                    self.ir
+                        .external_super_constructors
+                        .get(&declaration.fq_name_id())
+                        .map(|edge| edge.declaration),
                     &declaration.super_args,
                 )?;
             }
@@ -2578,44 +2689,26 @@ impl Body<'_> {
 
     /// A delegation to a runtime exception class's constructor, which this module has no body
     /// for: the message and cause it stores are written into the object's exception fields, in
-    /// the place and order the call would run. `params` are the selected constructor's own
-    /// parameters. A message alone or a message with a cause is stored as given; Throwable renders
-    /// a message from a lone cause itself, which is the runtime's and declines here.
+    /// the place and order the call would run. `selected` is the constructor the checker selected
+    /// for the delegation, whose own authenticated parameters say what `args` supply.
     fn exception_delegation(
         &mut self,
         name: &str,
-        params: &[Ty],
+        selected: Option<krusty::fir::ExternalCallableId>,
         args: &[u32],
     ) -> Result<(), Unsupported> {
-        let message_type = Ty::nullable(Ty::String);
-        let cause_type = Ty::nullable(Ty::obj("kotlin/Throwable"));
-        let (message, cause) = match (params, args) {
-            ([], []) => return Ok(()),
-            ([message], [operand]) if *message == message_type => (*operand, None),
-            ([message, cause], [operand, reason])
-                if *message == message_type && *cause == cause_type =>
-            {
-                (*operand, Some(*reason))
-            }
-            _ => {
-                return Err(format!(
-                    "a runtime exception constructor that renders its message (`{name}`)"
-                ))
-            }
-        };
-        let message_local = self.local(STRING);
-        self.value(message, message_type)?;
-        self.code.local_set(message_local);
-        let cause_local = self.local(REFERENCE);
-        match cause {
-            Some(cause) => {
-                self.value(cause, cause_type)?;
-            }
-            None => {
-                self.code.ref_null(HeapType::Eq);
-            }
+        let operands = selected
+            .and_then(|target| self.callables.callable(target))
+            .and_then(super::exceptions::ThrowableOperands::of)
+            .ok_or_else(|| {
+                format!(
+                    "a delegation to a runtime exception constructor it did not select (`{name}`)"
+                )
+            })?;
+        if operands == super::exceptions::ThrowableOperands::Nothing && args.is_empty() {
+            return Ok(());
         }
-        self.code.local_set(cause_local);
+        let (message_local, cause_local) = self.throwable_fields(operands, args)?;
         self.runtime
             .exceptions
             .store_base(&mut self.code, 0, message_local, cause_local);
@@ -2644,37 +2737,45 @@ impl Body<'_> {
                 let forwarded = secondary.prefix_params.len();
                 self.delegate(constructor, &params, forwarded, &secondary.delegate_args)?;
             }
-            CtorDelegateTarget::Super {
-                target,
-                target_params,
-                ..
-            } => match self.file_classes()?.tables.table(class).superclass {
-                Some(parent) => {
-                    let (constructor, params) = self.constructor_of(parent, target.ordinal)?;
-                    self.delegate(constructor, &params, 0, &secondary.delegate_args)?;
+            CtorDelegateTarget::Super { target, .. } => {
+                match self.file_classes()?.tables.table(class).superclass {
+                    Some(parent) => {
+                        let (constructor, params) = self.constructor_of(parent, target.ordinal)?;
+                        self.delegate(constructor, &params, 0, &secondary.delegate_args)?;
+                    }
+                    None if self.file_classes()?.laid_out_superclass(class).is_some() => {
+                        let (constructor, params) = self.laid_out_constructor(
+                            class,
+                            target.ordinal,
+                            self.ir
+                                .external_secondary_super_constructors
+                                .get(&(
+                                    declaration.fq_name_id(),
+                                    u32::try_from(ordinal).expect("a constructor ordinal fits u32"),
+                                ))
+                                .map(|edge| edge.declaration),
+                        )?;
+                        self.delegate(constructor, &params, 0, &secondary.delegate_args)?;
+                    }
+                    None if self.file_classes()?.exception_base(class).is_some() => {
+                        self.exception_delegation(
+                            &name,
+                            self.ir
+                                .external_secondary_super_constructors
+                                .get(&(
+                                    declaration.fq_name_id(),
+                                    u32::try_from(ordinal).expect("a constructor ordinal fits u32"),
+                                ))
+                                .map(|edge| edge.declaration),
+                            &secondary.delegate_args,
+                        )?;
+                    }
+                    None if !secondary.delegate_args.is_empty() => {
+                        return Err(format!("a superclass constructor call (`{name}`)"));
+                    }
+                    None => {}
                 }
-                None if self.file_classes()?.laid_out_superclass(class).is_some() => {
-                    let (constructor, params) = self.laid_out_constructor(
-                        class,
-                        target.ordinal,
-                        self.ir
-                            .external_secondary_super_constructors
-                            .get(&(
-                                declaration.fq_name_id(),
-                                u32::try_from(ordinal).expect("a constructor ordinal fits u32"),
-                            ))
-                            .map(|edge| edge.declaration),
-                    )?;
-                    self.delegate(constructor, &params, 0, &secondary.delegate_args)?;
-                }
-                None if self.file_classes()?.exception_base(class).is_some() => {
-                    self.exception_delegation(&name, target_params, &secondary.delegate_args)?;
-                }
-                None if !secondary.delegate_args.is_empty() => {
-                    return Err(format!("a superclass constructor call (`{name}`)"));
-                }
-                None => {}
-            },
+            }
             CtorDelegateTarget::ImplicitEnumBase => {
                 return Err(format!("an enum constructor (`{name}`)"));
             }
@@ -2727,4 +2828,12 @@ impl Body<'_> {
         self.code.drop_();
         Ok(())
     }
+}
+
+/// A `kotlin.Any` member of a base the runtime owns, as a `super` call reaches it.
+#[derive(Clone, Copy)]
+struct RuntimeBaseMember {
+    member: AnyMember,
+    /// The base is a runtime exception class, whose `toString` is `kotlin.Throwable`'s.
+    throwable: bool,
 }

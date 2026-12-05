@@ -416,7 +416,7 @@ fn body_contains_unplanned_shared_cell(ir: &IrFile, body: ExprId) -> bool {
 /// continuation class is its own generic declaration, so parameters captured from the source
 /// callable or enclosing class become parameters of this generated class while keeping their
 /// original semantic names and bounds.
-fn machine_type_parameters(ir: &IrFile, function: u32) -> Vec<IrTypeParameter> {
+pub(super) fn machine_type_parameters(ir: &IrFile, function: u32) -> Vec<IrTypeParameter> {
     let mut candidates = Vec::new();
     if let Some(owner) = ir.functions[function as usize].dispatch_receiver {
         if let Some(signature) = ir.class_signature_name(owner) {
@@ -428,6 +428,13 @@ fn machine_type_parameters(ir: &IrFile, function: u32) -> Vec<IrTypeParameter> {
     }
     candidates.extend(
         ir.recorded_lambda_type_parameters(function)
+            .into_iter()
+            .flatten()
+            .cloned(),
+    );
+    // A parameter only the lambda's captured values name is still the frame's to declare.
+    candidates.extend(
+        ir.recorded_lambda_closure_type_parameters(function)
             .into_iter()
             .flatten()
             .cloned(),

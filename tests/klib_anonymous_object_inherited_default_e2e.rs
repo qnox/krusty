@@ -37,17 +37,7 @@ fn an_anonymous_object_carries_the_interface_default_only_dispatch_reaches() {
     let source = work.join("AnonymousObject.kt");
     std::fs::write(&source, producer).unwrap();
     let library = work.join("keyed");
-    let output = std::process::Command::new(root.join("bin/kotlinc-native"))
-        .args(["-p", "library", "-nopack", "-o"])
-        .arg(&library)
-        .arg(&source)
-        .output()
-        .expect("run exact Native KLIB producer");
-    assert!(
-        output.status.success(),
-        "producer failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    common::kotlinc_native_library(&[&source], &[], &library);
     let libraries = KlibLibraries::open(&[
         KlibLibraryInput::platform_stdlib(
             root.join("klib/common/stdlib"),

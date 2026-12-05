@@ -171,6 +171,51 @@ impl Ty {
             .and_then(|slots| slots[offset].get())
             .expect("type ids come from Ty::intern")
     }
+
+    /// A platform type that checking treats as `T!` and diagnostics spell as `T`.
+    ///
+    /// The id is not the interned [`TyKind::PlatformNullable`] id, so a plain platform `String!`
+    /// keeps its spelling. The slot still holds that platform kind, and every match on [`Ty::kind`]
+    /// follows the flexible path.
+    pub fn enhanced_flexible(inner: Ty) -> Ty {
+        let inner = match inner.kind() {
+            TyKind::Nullable(inner) | TyKind::PlatformNullable(inner) => inner.non_null(),
+            TyKind::Null | TyKind::Error => return inner,
+            _ => inner.non_null(),
+        };
+        let spelled = spelled_platforms();
+        if let Some(&id) = spelled.read().unwrap().get(&inner) {
+            return Ty(id);
+        }
+        let mut spelled = spelled.write().unwrap();
+        if let Some(&id) = spelled.get(&inner) {
+            return Ty(id);
+        }
+        let id = table().next.fetch_add(1, Ordering::Relaxed);
+        assert!(id != u32::MAX, "the type table is full");
+        slot(id)
+            .set(TyKind::PlatformNullable(inner))
+            .expect("a type id is published once");
+        spelled.insert(inner, id);
+        Ty(id)
+    }
+
+    /// Whether diagnostics spell this platform type as its non-null lower bound.
+    pub fn spells_enhanced_flexible(self) -> bool {
+        let TyKind::PlatformNullable(inner) = self.kind() else {
+            return false;
+        };
+        spelled_platforms()
+            .read()
+            .unwrap()
+            .get(&inner)
+            .is_some_and(|id| *id == self.0)
+    }
+}
+
+fn spelled_platforms() -> &'static RwLock<HashMap<Ty, u32, FxBuildHasher>> {
+    static SPELLED: OnceLock<RwLock<HashMap<Ty, u32, FxBuildHasher>>> = OnceLock::new();
+    SPELLED.get_or_init(|| RwLock::new(HashMap::default()))
 }
 
 #[cfg(test)]

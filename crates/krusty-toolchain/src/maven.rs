@@ -3,7 +3,6 @@
 //! declares for a resolution scope.
 
 mod artifact;
-mod comparable_version;
 mod coordinates;
 mod effective_pom;
 mod gradle_module;
@@ -16,8 +15,8 @@ mod variants;
 mod version;
 
 pub use artifact::{Artifact, ArtifactId, ArtifactResolver, Constraint, ConstraintId, Scope};
-pub use comparable_version::ComparableVersion;
 pub use coordinates::Coordinates;
+pub use krusty_core::maven_version::ComparableVersion;
 pub use metadata::{missing, Metadata};
 pub use problem::{ParseError, Problem};
 pub use store::{OpenError, Store, StoredFile};

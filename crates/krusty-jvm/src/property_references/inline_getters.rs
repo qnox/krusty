@@ -155,12 +155,18 @@ pub(super) fn realize_own_get(
             vec![any]
         }
         GetReceiver::Bound => {
-            // The receiver is read from the base class field.
             let receiver_ty = receiver_ty.expect("a bound reference's adapter takes its receiver");
+            let property = ir.classes[class as usize]
+                .prop_ref
+                .as_ref()
+                .expect("a carrier with a bound getter is a property reference");
+            let script = super::script_receiver_capture(ir, property);
+            let (field_name, field_type) =
+                script.map_or(("receiver", any), |script| ("this$0", Ty::obj_name(script)));
             let field = ir.classes[class as usize].fields.len();
             ir.classes[class as usize].fields.push(krusty::ir::IrField {
-                name: "receiver".to_string(),
-                ty: any,
+                name: field_name.to_string(),
+                ty: field_type,
                 constructor_store_line: 0,
                 source_order: None,
                 type_param: None,
@@ -169,13 +175,17 @@ pub(super) fn realize_own_get(
             });
             for &current in &receiver_reads {
                 let this = ir.add_expr(IrExpr::GetValue(0));
-                let read = ir.add_expr(IrExpr::GetField {
+                let read = IrExpr::GetField {
                     receiver: this,
                     class,
                     index: u32::try_from(field).expect("a reference carrier has few fields"),
-                });
-                ir.exprs[current as usize] =
-                    IrExpr::type_op(krusty::ir::IrTypeOp::ImplicitCoercion, read, receiver_ty);
+                };
+                ir.exprs[current as usize] = if script.is_some() && field_type == receiver_ty {
+                    read
+                } else {
+                    let read = ir.add_expr(read);
+                    IrExpr::type_op(krusty::ir::IrTypeOp::ImplicitCoercion, read, receiver_ty)
+                };
             }
             Vec::new()
         }

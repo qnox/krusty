@@ -56,6 +56,16 @@ impl SymbolNamespace {
         }
     }
 
+    /// Written extensions belong to the declaration's package. A companion block's own
+    /// declarations belong to the owning classifier.
+    pub(crate) fn publishes_top_level_callable(
+        self,
+        package: TypeName,
+        companion_block_owner: Option<TypeName>,
+    ) -> bool {
+        self == companion_block_owner.map_or(Self::Package(package), Self::Classifier)
+    }
+
     /// Decompose a classifier identity into its semantic namespace and final source segment. A
     /// top-level classifier always has a package namespace, including `Package(TypeName::ROOT)`;
     /// a nested classifier has its immediate classifier as namespace.
@@ -107,6 +117,12 @@ pub enum CompanionMemberDeclaration<'a> {
 /// A provider of declarations — a module's AST or a compiled library. The arg-independent metadata
 /// surface that federates across sources; arg-dependent selection/binding lives above (the resolver).
 pub trait SymbolSource {
+    /// `+PreciseSimplificationToFlexibleLowerConstraint` for the file this source is checking.
+    /// A library or module source has no file, so the constraint keeps its ordinary shape.
+    fn precise_flexible_lower_constraint(&self) -> bool {
+        false
+    }
+
     /// The selected declaration record's own name, addressed by an already-bound declaration key.
     /// `None` means this source has no such declaration; `Some(None)` means its selected record
     /// has unknown name evidence and must shadow later sources. This projects the same normalized
@@ -525,6 +541,9 @@ impl SymbolSource for CompositeSource<'_> {
                     classifier,
                     builtin_classifier,
                     callables,
+                    companion_extensions: Callables::concat(
+                        records.iter().map(|record| &record.companion_extensions),
+                    ),
                     importable_declaration,
                 })
             }
@@ -577,6 +596,7 @@ pub(crate) struct SymbolQueryCache {
 pub(crate) struct CachedCompositeSource<'a> {
     source: CompositeSource<'a>,
     cache: &'a SymbolQueryCache,
+    precise_flexible_lower: bool,
 }
 
 impl<'a> CachedCompositeSource<'a> {
@@ -585,11 +605,24 @@ impl<'a> CachedCompositeSource<'a> {
     }
 
     pub(crate) fn from_composite(source: CompositeSource<'a>, cache: &'a SymbolQueryCache) -> Self {
-        Self { source, cache }
+        Self {
+            source,
+            cache,
+            precise_flexible_lower: false,
+        }
+    }
+
+    pub(crate) fn with_precise_flexible_lower(mut self, enabled: bool) -> Self {
+        self.precise_flexible_lower = enabled;
+        self
     }
 }
 
 impl SymbolSource for CachedCompositeSource<'_> {
+    fn precise_flexible_lower_constraint(&self) -> bool {
+        self.precise_flexible_lower
+    }
+
     fn classifier_declaration_name(
         &self,
         declaration: crate::libraries::ClassifierDeclarationKey,
@@ -934,6 +967,7 @@ mod tests {
                 crate::libraries::Callables::None
             };
             std::rc::Rc::new(ResolvedSymbols {
+                companion_extensions: crate::libraries::Callables::None,
                 classifier_declaration: classifier
                     .as_ref()
                     .and(classifier_name)

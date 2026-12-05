@@ -44,7 +44,7 @@ use std::time::Duration;
 use rayon::prelude::*;
 
 use krusty::conformance::{BoxJdkRoots, TestTarget};
-use krusty::kotlin_version::KotlinVersion;
+use krusty::kotlin_version::{environment_release, KotlinVersion};
 
 use super::box_inventory;
 use super::box_jvm_compile::{compile_box_case, CompileFailure, COROUTINE_HELPERS};
@@ -200,6 +200,7 @@ pub(super) fn prepare(
     let source = with_directory_defaults(
         &box_inventory::key(root, file),
         Assembled::of_case(&strip_diagnostic_markers(source)),
+        environment_release(),
     );
     let source = if helpers.is_empty() {
         source
@@ -242,14 +243,15 @@ const DIRECTORY_CHECKER_MODES: [(&str, &str); 3] = [
     ),
 ];
 
-/// `source` with the directory-wide defaults of the case at `key` spelled as the directives the
-/// box lane's argument selection already reads, so the reference compile, its cache identity and
-/// krusty's compile all see the one effective configuration.
-fn with_directory_defaults(key: &str, mut source: Assembled) -> Assembled {
-    let Some((_, mode)) = DIRECTORY_CHECKER_MODES
+/// Spell the diagnostics runner's defaults as directives seen by both compilers. Its analysis flag
+/// defaults the checker to disabled. The CLI has the same default before Kotlin 2.5, so those
+/// releases need an argument only for an explicit directory setting.
+fn with_directory_defaults(key: &str, mut source: Assembled, release: KotlinVersion) -> Assembled {
+    let mode = DIRECTORY_CHECKER_MODES
         .iter()
-        .find(|(directory, _)| key.starts_with(directory))
-    else {
+        .find_map(|(directory, mode)| key.starts_with(directory).then_some(*mode))
+        .or_else(|| (release >= KotlinVersion::V2_5_0).then_some("DISABLED"));
+    let Some(mode) = mode else {
         return source;
     };
     if source.chunks.iter().any(|(line, _)| {
@@ -891,7 +893,8 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                with_directory_defaults(key, Assembled::of_case(case)).text(),
+                with_directory_defaults(key, Assembled::of_case(case), KotlinVersion::V2_5_0)
+                    .text(),
                 format!("// RETURN_VALUE_CHECKER_MODE: {mode}\n{case}"),
                 "{key}"
             );
@@ -899,18 +902,28 @@ mod tests {
         for key in [
             "compiler/testData/diagnostics/tests/crvDifferent/a.kt",
             "compiler/testData/diagnostics/tests/other/a.kt",
+            "compiler/testData/diagnostics/testsWithStdLib/other/a.kt",
         ] {
-            assert_eq!(
-                with_directory_defaults(key, Assembled::of_case(case)).text(),
-                case,
-                "{key}"
-            );
+            for (release, expected) in [
+                (KotlinVersion::V2_4_21, case.to_string()),
+                (
+                    KotlinVersion::V2_5_0,
+                    format!("// RETURN_VALUE_CHECKER_MODE: DISABLED\n{case}"),
+                ),
+            ] {
+                assert_eq!(
+                    with_directory_defaults(key, Assembled::of_case(case), release).text(),
+                    expected,
+                    "{key} on {release}"
+                );
+            }
         }
         let explicit = "// RETURN_VALUE_CHECKER_MODE: FULL\nfun f() {}\n";
         assert_eq!(
             with_directory_defaults(
                 "compiler/testData/diagnostics/tests/crv/a.kt",
-                Assembled::of_case(explicit)
+                Assembled::of_case(explicit),
+                KotlinVersion::V2_5_0,
             )
             .text(),
             explicit
@@ -924,6 +937,7 @@ mod tests {
             with_directory_defaults(
                 "compiler/testData/diagnostics/tests/crv/a.kt",
                 Assembled::of_case(case),
+                KotlinVersion::V2_5_0,
             ),
             "case",
             "// FILE: h.kt\nfun h() = 1\n",

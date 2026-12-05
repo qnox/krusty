@@ -213,6 +213,7 @@ pub(super) fn specialize(
                     nullable: *nullable,
                     intrinsic: *intrinsic,
                     rendered,
+                    reference: arguments.reference,
                 };
                 if let Some(nodes) = reified_type_checks::expand(node, *mode, &stub, &target) {
                     replacements.push((*instruction, nodes));
@@ -737,6 +738,9 @@ mod tests {
                 class: "java/lang/Object".into(),
             }));
             let arguments = ReifiedArguments {
+                reference: crate::kotlin_version::ReferenceProfile::of_release(
+                    crate::kotlin_version::KotlinVersion::V2_4_21,
+                ),
                 classes: HashMap::from_iter([(
                     "T".to_owned(),
                     ReifiedArgument::Class {

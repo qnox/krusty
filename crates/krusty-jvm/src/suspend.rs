@@ -113,8 +113,8 @@ const I32_MIN: i32 = i32::MIN;
 struct JvmCoroutineRepresentation;
 
 impl CoroutineRepresentation for JvmCoroutineRepresentation {
-    fn zero(&self, ty: &Ty) -> IrConst {
-        IrConst::zero_for_value_type(krusty::jvm::physical_type::ir_ty_to_jvm(ty))
+    fn temporary_initializer(&self, ty: &Ty) -> Option<IrConst> {
+        Some(jvm_zero(ty))
     }
 }
 
@@ -130,7 +130,11 @@ fn jvm_typing(orig_rets: &[Ty]) -> SuspensionTyping<'_> {
 /// restored from the continuation field at the loop top, so this placeholder is immediately
 /// overwritten (kotlinc passes `iconst_0`).
 pub fn zero_value(ir: &mut IrFile, ty: &Ty) -> ExprId {
-    krusty::backend::coroutines::zero_value(ir, &JvmCoroutineRepresentation, ty)
+    ir.add_expr(IrExpr::Const(jvm_zero(ty)))
+}
+
+fn jvm_zero(ty: &Ty) -> IrConst {
+    IrConst::zero_for_value_type(krusty::jvm::physical_type::ir_ty_to_jvm(ty))
 }
 /// `when` branches: each `(condition, body)` (an `else` branch has `condition = None`).
 type Branches = Vec<(Option<ExprId>, ExprId)>;
@@ -1525,17 +1529,7 @@ fn build_state_machine(
             value: None,
         },
     );
-    let cond_true = k(ir, IrExpr::Const(IrConst::Boolean(true)));
-    let while_loop = k(
-        ir,
-        IrExpr::While {
-            cond: cond_true,
-            body: loop_body,
-            update: None,
-            post_test: false,
-            label: None,
-        },
-    );
+    let while_loop = ir.add_endless_loop(loop_body, None);
     let mut body_stmts = vec![var_cont, var_suspended];
     body_stmts.extend(prologue_decls);
     body_stmts.push(while_loop);
@@ -2546,6 +2540,7 @@ impl Flat<'_> {
                 update,
                 post_test,
                 label,
+                ..
             } = &self.ir.exprs[stmt as usize]
             {
                 if expr_calls_suspend(self.ir, *cond, self.suspend)

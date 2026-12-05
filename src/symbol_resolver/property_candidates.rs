@@ -191,6 +191,7 @@ fn generic_property_more_specific(
 /// private); applying a second, file-blind filter here would incorrectly reject the former.
 pub(super) fn source_property_visible(
     platform: &dyn SemanticPlatform,
+    access_file: Option<u32>,
     property: &PropertyInfo,
 ) -> bool {
     property.visibility == Visibility::Public
@@ -198,7 +199,11 @@ pub(super) fn source_property_visible(
         || (property.visibility == Visibility::Internal
             && platform
                 .dependency_access_policy()
-                .internal_callable_accessible(property.getter.external_identity, property.owner))
+                .internal_callable_accessible_in(
+                    access_file,
+                    property.getter.external_identity,
+                    property.owner,
+                ))
 }
 
 impl SymbolResolver<'_> {
@@ -250,7 +255,7 @@ impl SymbolResolver<'_> {
         let levels = self.symbol_levels_in_scope(name);
         for symbols in &levels {
             let visible = level_properties(symbols)
-                .filter(|property| source_property_visible(self.lib, property));
+                .filter(|property| source_property_visible(self.lib, self.access_file, property));
             if let Some(property) = self
                 .select_extension_property_from_callables(receiver, name, access, equal, visible)?
             {
