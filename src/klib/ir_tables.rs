@@ -35,6 +35,8 @@ pub(super) struct IrTables {
     /// file.
     loops: u32,
     file_local_ids: u32,
+    /// The package owning the 2.5 prepared declarations in this file, when writing that format.
+    pub(super) prepared_package: Option<u32>,
     /// The type parameters a prepared inline copy erases, each with the type it writes instead.
     /// Empty outside such a copy.
     pub(super) erasures: Vec<(String, Ty)>,

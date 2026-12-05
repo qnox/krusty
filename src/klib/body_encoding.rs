@@ -28,6 +28,8 @@ pub(super) struct BodyEncoder<'t> {
     pub(super) function: u64,
     /// The symbol of each physical parameter slot.
     pub(super) parameters: &'t [u64],
+    /// The nearest declaration owning nested functions in a prepared file with file-local symbols.
+    local_function_owner: Option<u32>,
     /// Each type parameter in scope with its symbol.
     pub(super) type_parameters: &'t [(Ty, u64)],
     locals: HashMap<u32, u64>,
@@ -47,9 +49,11 @@ impl<'t> BodyEncoder<'t> {
         parameters: &'t [u64],
         type_parameters: &'t [(Ty, u64)],
     ) -> Self {
+        let local_function_owner = tables.prepared_package.map(|_| (function >> 8) as u32);
         Self {
             tables,
             function,
+            local_function_owner,
             parameters,
             type_parameters,
             locals: HashMap::default(),
@@ -499,7 +503,11 @@ impl<'t> BodyEncoder<'t> {
     /// The local function a lambda invokes: `IrFunction`, a local final function whose body
     /// returns to it.
     fn local_function(&mut self, body: &FunctionBody, lambda: &BodyLambda) -> Pb {
-        let function = symbol(self.tables.local_signature(), FUNCTION_SYMBOL);
+        let signature = match self.local_function_owner {
+            Some(owner) => self.tables.file_local_signature(owner),
+            None => self.tables.local_signature(),
+        };
+        let function = symbol(signature, FUNCTION_SYMBOL);
         self.lambdas.insert(lambda.id, function);
         let mut base = Pb::new();
         base.field_varint(1, function);
@@ -526,7 +534,12 @@ impl<'t> BodyEncoder<'t> {
             encoded.field_varint(2, lattice(name, ty));
             function_base.repeated_message(6, &encoded);
         }
+        let enclosing_declaration = self.local_function_owner;
+        if enclosing_declaration.is_some() {
+            self.local_function_owner = Some(signature);
+        }
         let entry = self.statements_body(body, &lambda.statements);
+        self.local_function_owner = enclosing_declaration;
         function_base.field_varint(7, u64::from(entry));
         let mut encoded = Pb::new();
         encoded.field_message(1, &function_base);

@@ -807,7 +807,7 @@ fn file_tables(
     let mut writer = FileWriter::default();
     writer.tables.module = std::rc::Rc::clone(module);
     if matches!(component, Component::Prepared) {
-        writer.prepared_package = Some(writer.tables.package_signature(package));
+        writer.tables.prepared_package = Some(writer.tables.package_signature(package));
     }
     // kotlinc lists a file's properties whose backing fields have an initializer first, the
     // file's initialization order, and then its classes and functions in source order. Each
@@ -898,7 +898,6 @@ fn component_entries(files: Vec<FileTables>, component: Component) -> Vec<(Strin
 
 #[derive(Default)]
 pub(super) struct FileWriter {
-    prepared_package: Option<u32>,
     pub(super) tables: IrTables,
 }
 
@@ -938,7 +937,7 @@ impl FileWriter {
             Component::Main => None,
             Component::LegacyPrepared | Component::Prepared => function.prepared.as_deref(),
         };
-        let symbol_signature = match (copy, self.prepared_package) {
+        let symbol_signature = match (copy, self.tables.prepared_package) {
             (None, _) => declaration_signature,
             (Some(_), Some(package)) => self.tables.file_local_signature(package),
             (Some(copy), None) => {
@@ -957,7 +956,7 @@ impl FileWriter {
             .map(|(index, parameter)| {
                 // The copy's type parameters belong to its own declaration symbol, never the
                 // public table key. Kotlin 2.5 numbers them in the file-local signature space.
-                let signature = if self.prepared_package.is_some() {
+                let signature = if self.tables.prepared_package.is_some() {
                     self.tables.file_local_signature(symbol_signature)
                 } else {
                     self.tables
