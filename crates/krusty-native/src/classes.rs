@@ -1088,6 +1088,7 @@ mod tests {
         ir.classes[a as usize].properties = vec![IrProperty {
             origin: krusty::ir::IrPropertyOrigin::Declaration,
             name: "v".to_string(),
+            declaration_span: None,
             diagnostic_span: None,
             getter_diagnostic_span: None,
             setter_diagnostic_span: None,

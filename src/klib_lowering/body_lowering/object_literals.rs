@@ -1157,6 +1157,7 @@ fn property_declaration(
     Ok(IrProperty {
         name: name.to_owned(),
         origin: crate::ir::IrPropertyOrigin::Declaration,
+        declaration_span: None,
         diagnostic_span: None,
         getter_diagnostic_span: None,
         setter_diagnostic_span: None,

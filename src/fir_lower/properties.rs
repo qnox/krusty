@@ -1013,6 +1013,7 @@ pub(super) fn record_companion_block_property(
         .record_property(crate::ir::IrCompanionBlockProperty {
             class,
             name: property.name.clone(),
+            declaration_span: property.declaration_source.map(|source| source.declaration),
             diagnostic_span: property.diagnostic_span,
             getter_diagnostic_span: property.getter_diagnostic_span,
             setter_diagnostic_span: property.setter_diagnostic_span,
@@ -1557,6 +1558,7 @@ fn materialize_member_property(
             crate::ir::IrPropertyOrigin::Declaration
         },
         name: property.name.clone(),
+        declaration_span: property.declaration_source.map(|source| source.declaration),
         diagnostic_span: property.diagnostic_span,
         getter_diagnostic_span: property.getter_diagnostic_span,
         setter_diagnostic_span: property.setter_diagnostic_span,

@@ -27,6 +27,18 @@ fn class_clash_span(ir: &IrFile, class: krusty::ir::ClassId) -> Option<Span> {
     }
 }
 
+/// Kotlin 2.5 reports a physical field clash at the start of the property declaration.
+fn field_clash_span(ir: &IrFile, keyword: Option<Span>, declaration: Option<Span>) -> Option<Span> {
+    if ir
+        .reference
+        .has(krusty::kotlin_version::Quirk::JvmFieldClashPointsToDeclarationStart)
+    {
+        declaration.or(keyword)
+    } else {
+        keyword
+    }
+}
+
 /// The methods `ir`'s multifile part leaves its facade to forward, with their declarations.
 pub(crate) fn facade_slots(
     ir: &IrFile,
@@ -163,7 +175,7 @@ fn report_delegated_property_array_clashes(
             };
             let (Some(class_span), Some(property_span)) = (
                 class_clash_span(ir, class_id as u32),
-                property.diagnostic_span,
+                field_clash_span(ir, property.diagnostic_span, property.declaration_span),
             ) else {
                 continue;
             };
@@ -230,8 +242,7 @@ fn report_jvm_field_companion_alias_clashes(ir: &IrFile, diags: &mut DiagSink) -
             let class_span = class_clash_span(ir, class_id as u32)
                 .expect("a source class with a companion retains its exact diagnostic span");
             clashes.push((class_span.lo, message.clone()));
-            let span = property
-                .diagnostic_span
+            let span = field_clash_span(ir, property.diagnostic_span, property.declaration_span)
                 .expect("a source companion @JvmField retains its exact diagnostic span");
             clashes.push((span.lo, message));
         }
@@ -269,9 +280,10 @@ fn report_jvm_field_enum_entry_clashes(ir: &IrFile, diags: &mut DiagSink) -> boo
             else {
                 continue;
             };
-            let (Some(entry_span), Some(property_span)) =
-                (entry.diagnostic_span, property.diagnostic_span)
-            else {
+            let (Some(entry_span), Some(property_span)) = (
+                entry.diagnostic_span,
+                field_clash_span(ir, property.diagnostic_span, property.declaration_span),
+            ) else {
                 continue;
             };
             let Ok(ty) = source_type_name(property.ty) else {
@@ -326,7 +338,9 @@ fn report_jvm_field_companion_block_const_clashes(ir: &IrFile, diags: &mut DiagS
         else {
             continue;
         };
-        let Some(property_span) = property.diagnostic_span else {
+        let Some(property_span) =
+            field_clash_span(ir, property.diagnostic_span, property.declaration_span)
+        else {
             continue;
         };
         let Some(block) = ir.companion_blocks.properties_of(owner).find(|block| {
@@ -339,7 +353,8 @@ fn report_jvm_field_companion_block_const_clashes(ir: &IrFile, diags: &mut DiagS
         }) else {
             continue;
         };
-        let Some(block_span) = block.diagnostic_span else {
+        let Some(block_span) = field_clash_span(ir, block.diagnostic_span, block.declaration_span)
+        else {
             continue;
         };
         let (Ok(block_ty), Ok(property_ty)) =
