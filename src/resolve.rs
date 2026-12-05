@@ -32106,16 +32106,22 @@ impl<'a> Checker<'a> {
             }
         }
         for span in invalid_value_class_fields {
-            self.diags.error(
+            self.diags.report_error(
                 span,
-                "jvmField cannot be applied to a property of a value class type.".to_string(),
+                crate::diagnostic_wording::inapplicable_jvm_field(
+                    self.file.language.reference,
+                    crate::diagnostic_wording::InapplicableJvmField::ValueClassType,
+                ),
             );
         }
         if companion_outer_is_interface && any_jvm_field && !interface_companion_uniform {
-            self.diags.error(
-                first_jvm_field_span.expect("an interface companion with @JvmField retains its span"),
-                "jvmField could be applied only if all interface companion properties are 'public final val' with '@JvmField' annotation."
-                    .to_string(),
+            self.diags.report_error(
+                first_jvm_field_span
+                    .expect("an interface companion with @JvmField retains its span"),
+                crate::diagnostic_wording::inapplicable_jvm_field(
+                    self.file.language.reference,
+                    crate::diagnostic_wording::InapplicableJvmField::InterfaceCompanion,
+                ),
             );
         }
         let body_local_class = self.file.is_local_declaration(d)
