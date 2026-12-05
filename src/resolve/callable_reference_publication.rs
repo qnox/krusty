@@ -1,6 +1,7 @@
 //! Publish selected callable-reference targets and their declaration-owned diagnostic evidence.
 
 use super::*;
+use crate::fir::ResolvedParameterIdentity;
 
 /// Diagnostic projection of the current selected declaration, before invocation adaptation.
 /// Kept only by the checker: no backend reconstructs a declaration from this rendering.
@@ -14,7 +15,7 @@ pub(super) struct SelectedReferenceDiagnostic {
 #[derive(Clone, Copy)]
 enum ReferenceConstraintDiagnostic {
     Callable,
-    ExtensionReceiver,
+    ExtensionReceiver(Ty),
 }
 
 impl SelectedReferenceDiagnostic {
@@ -23,19 +24,35 @@ impl SelectedReferenceDiagnostic {
         &self.candidate
     }
 
-    pub(super) fn into_message(self) -> crate::diag::NamedMessage {
+    pub(super) fn into_message(self, checker: &Checker<'_>) -> crate::diag::NamedMessage {
         match self.kind {
             ReferenceConstraintDiagnostic::Callable => {
                 crate::diagnostic_wording::inapplicable_candidate(&self.candidate)
             }
-            ReferenceConstraintDiagnostic::ExtensionReceiver => {
-                crate::diagnostic_wording::unresolved_reference_wrong_receiver(&self.candidate)
+            ReferenceConstraintDiagnostic::ExtensionReceiver(receiver) => {
+                checker.wrong_receiver_diagnostic(&self.candidate, receiver)
             }
         }
     }
 }
 
+struct ReferenceParameterLayout<'a> {
+    identities: &'a [ResolvedParameterIdentity],
+    arguments: Option<&'a [AdaptedRefArgument]>,
+    input_offset: usize,
+    /// An unbound extension's argument plan includes its receiver alongside value parameters.
+    extension_receiver_slot: Option<usize>,
+}
+
 impl Checker<'_> {
+    pub(super) fn clear_callable_reference_publication(&mut self, expression: ExprId) {
+        self.selected_callable_reference_diagnostics
+            .remove(&expression);
+        self.selected_callable_reference_parameters
+            .remove(&expression);
+        self.callable_reference_types.remove(&expression);
+    }
+
     pub(super) fn record_reference_diagnostic(&mut self, expression: ExprId, candidate: String) {
         self.publish_reference_diagnostic(
             expression,
@@ -48,12 +65,26 @@ impl Checker<'_> {
         &mut self,
         expression: ExprId,
         function: &crate::libraries::FunctionInfo,
+        receiver: Option<Ty>,
     ) {
-        let kind = if function.is_extension() {
-            ReferenceConstraintDiagnostic::ExtensionReceiver
-        } else {
-            ReferenceConstraintDiagnostic::Callable
-        };
+        self.selected_callable_reference_parameters.insert(
+            expression,
+            function
+                .call_sig
+                .parameter_identities
+                .clone()
+                .into_boxed_slice(),
+        );
+        let kind = receiver
+            .or_else(|| {
+                function
+                    .semantic_receiver()
+                    .filter(|_| function.is_extension())
+            })
+            .map_or(
+                ReferenceConstraintDiagnostic::Callable,
+                ReferenceConstraintDiagnostic::ExtensionReceiver,
+            );
         self.publish_reference_diagnostic(
             expression,
             Self::callable_candidate_display(&function.callable.name, function),
@@ -86,16 +117,31 @@ impl Checker<'_> {
         expression: ExprId,
         statement: StmtId,
         ret: Ty,
+        receiver: Option<Ty>,
     ) {
         let Stmt::LocalFun(function) = self.file.stmt(statement) else {
             unreachable!("a selected local function reference retains its declaration")
         };
+        self.selected_callable_reference_parameters.insert(
+            expression,
+            function
+                .params
+                .iter()
+                .enumerate()
+                .map(|(index, parameter)| {
+                    ResolvedParameterIdentity::declared(
+                        u32::try_from(index).expect("too many local function parameters"),
+                        &parameter.name,
+                        parameter.context_kind,
+                    )
+                })
+                .collect(),
+        );
         let candidate = source_function_display(self.file, function, ret);
-        let kind = if function.receiver.is_some() {
-            ReferenceConstraintDiagnostic::ExtensionReceiver
-        } else {
-            ReferenceConstraintDiagnostic::Callable
-        };
+        let kind = receiver.map_or(
+            ReferenceConstraintDiagnostic::Callable,
+            ReferenceConstraintDiagnostic::ExtensionReceiver,
+        );
         self.publish_reference_diagnostic(expression, candidate, kind);
     }
 
@@ -128,7 +174,7 @@ impl Checker<'_> {
                 return Ty::Error;
             }
         }
-        self.record_function_reference_diagnostic(expression, selected);
+        self.record_function_reference_diagnostic(expression, selected, None);
         self.expr_lowers.insert(
             expression,
             ExprLowering::TopLevelFunctionRef(Box::new(ResolvedTopLevelFunctionRef {
@@ -173,7 +219,7 @@ impl Checker<'_> {
                 return Ty::Error;
             }
         };
-        self.record_function_reference_diagnostic(expression, selected);
+        self.record_function_reference_diagnostic(expression, selected, None);
         self.expr_lowers.insert(
             expression,
             ExprLowering::AdaptedRef {
@@ -195,6 +241,183 @@ impl Checker<'_> {
     }
 }
 
+impl Checker<'_> {
+    /// The inferred result keeps the names of the declaration inputs exposed by a reflective
+    /// reference. Bound receivers, bound contexts, and defaulted inputs are not type arguments of
+    /// that reference. An unbound receiver is a type argument without a value parameter name.
+    pub(super) fn record_reference_parameter_spelling(
+        &self,
+        value: ExprId,
+        published: Ty,
+        spelling: &mut crate::spelling::Spelled,
+    ) {
+        let Some(&function) = self.callable_reference_types.get(&value) else {
+            return;
+        };
+        let Some(reflective) = self.libraries.function_reference_type(function) else {
+            return;
+        };
+        if reflective != published {
+            return;
+        }
+        let Some(layout) = self.reference_parameter_layout(value) else {
+            return;
+        };
+        let arity = published.type_args().len().saturating_sub(1);
+        if let Some(arguments) = layout.arguments {
+            let value_arguments = arguments.iter().enumerate().filter_map(|(slot, argument)| {
+                (Some(slot) != layout.extension_receiver_slot).then_some(argument)
+            });
+            for (identity, argument) in layout.identities.iter().zip(value_arguments) {
+                match argument {
+                    AdaptedRefArgument::Value(index) => {
+                        mark_reference_parameter(
+                            spelling,
+                            arity,
+                            index + layout.input_offset,
+                            identity,
+                        );
+                    }
+                    AdaptedRefArgument::Vararg {
+                        values,
+                        whole_array: true,
+                        ..
+                    } => {
+                        if let [index] = values.as_slice() {
+                            mark_reference_parameter(
+                                spelling,
+                                arity,
+                                index + layout.input_offset,
+                                identity,
+                            );
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        } else {
+            for (index, identity) in layout.identities.iter().enumerate() {
+                mark_reference_parameter(spelling, arity, index + layout.input_offset, identity);
+            }
+        }
+    }
+
+    fn reference_parameter_layout(&self, value: ExprId) -> Option<ReferenceParameterLayout<'_>> {
+        let selected = || {
+            self.selected_callable_reference_parameters
+                .get(&value)
+                .map(Box::as_ref)
+        };
+        let mut extension_receiver_slot = None;
+        let (identities, arguments, input_offset): (_, Option<&[_]>, _) =
+            match self.expr_lowers.get(&value)? {
+                ExprLowering::TopLevelFunctionRef(_) => (selected()?, None, 0),
+                ExprLowering::AdaptedRef {
+                    resolved_argument_mapping,
+                    ..
+                } => (selected()?, Some(resolved_argument_mapping), 0),
+                ExprLowering::CallableReference { binding, target } => {
+                    let receiver = !matches!(target, CallableReferenceTarget::Classifier(_))
+                        && matches!(binding, CallableReferenceBinding::Unbound);
+                    (
+                        self.reference_target_parameters(value, target)?,
+                        None,
+                        usize::from(receiver),
+                    )
+                }
+                ExprLowering::AdaptedCallableReference {
+                    binding,
+                    target,
+                    argument_mapping,
+                    ..
+                } => {
+                    if let (
+                        CallableReferenceBinding::Unbound,
+                        CallableReferenceTarget::Extension { callable, .. },
+                    ) = (binding, target)
+                    {
+                        extension_receiver_slot = Some(callable.context_count);
+                    }
+                    (
+                        self.reference_target_parameters(value, target)?,
+                        Some(argument_mapping),
+                        0,
+                    )
+                }
+                ExprLowering::ConstructorRef {
+                    constructor,
+                    outer,
+                    has_outer_instance,
+                    argument_mapping,
+                    ..
+                } => {
+                    let receiver =
+                        *has_outer_instance && matches!(outer, ConstructorReferenceOuter::Unbound);
+                    (
+                        constructor.call_sig.parameter_identities.as_slice(),
+                        argument_mapping.as_deref(),
+                        usize::from(receiver),
+                    )
+                }
+                ExprLowering::LocalFunction { bound_receiver, .. } => {
+                    let identities = selected()?;
+                    let ty = self.callable_reference_types[&value];
+                    let receiver = !*bound_receiver
+                        && matches!(ty.kind(), TyKind::Fun(signature) if signature.has_receiver);
+                    (identities, None, usize::from(receiver))
+                }
+                ExprLowering::AdaptedLocalFunctionRef {
+                    argument_mapping, ..
+                } => (selected()?, Some(argument_mapping), 0),
+                _ => return None,
+            };
+        Some(ReferenceParameterLayout {
+            identities,
+            arguments,
+            input_offset,
+            extension_receiver_slot,
+        })
+    }
+
+    fn reference_target_parameters<'a>(
+        &'a self,
+        value: ExprId,
+        target: &'a CallableReferenceTarget,
+    ) -> Option<&'a [ResolvedParameterIdentity]> {
+        match target {
+            CallableReferenceTarget::Classifier(member)
+            | CallableReferenceTarget::Member { member, .. } => {
+                Some(&member.call_sig.parameter_identities)
+            }
+            CallableReferenceTarget::Extension { .. } => self
+                .selected_callable_reference_parameters
+                .get(&value)
+                .map(Box::as_ref),
+            _ => None,
+        }
+    }
+}
+
+fn mark_reference_parameter(
+    spelling: &mut crate::spelling::Spelled,
+    arity: usize,
+    index: usize,
+    identity: &ResolvedParameterIdentity,
+) {
+    let ResolvedParameterIdentity::Source(name) = identity else {
+        return;
+    };
+    if index >= arity {
+        return;
+    }
+    if spelling.args.len() <= index {
+        spelling
+            .args
+            .resize_with(index + 1, crate::spelling::Spelled::default);
+    }
+    spelling.args[index].parameter_name = Some(name.clone());
+}
+
 /// Whether an already-selected top-level callable has no reference realization to publish.
 pub(super) fn lacks_reference_realization(selected: &crate::libraries::FunctionInfo) -> bool {
     selected.callable.external_identity.is_none()
@@ -204,6 +427,39 @@ pub(super) fn lacks_reference_realization(selected: &crate::libraries::FunctionI
 }
 
 impl Checker<'_> {
+    /// Only a property the use site can see is referenced: a private field is not a candidate
+    /// beside the accessor-backed property of the same name.
+    pub(super) fn visible_member_property_ref(
+        &self,
+        receiver: Ty,
+        name: &str,
+        selected: Option<crate::symbol_resolver::ResolvedPropertyRef>,
+    ) -> Option<crate::symbol_resolver::ResolvedPropertyRef> {
+        self.resolver()
+            .member_property_reference_where(receiver, name, selected?, |property| {
+                self.receiver_property_accessible(
+                    property.visibility,
+                    property.owner,
+                    receiver,
+                    property.getter.external_identity,
+                )
+            })
+    }
+
+    /// The visible member property, typed from a body-local declaration when that declaration is
+    /// the one the reference names.
+    pub(super) fn visible_property_ref(
+        &self,
+        receiver: Ty,
+        name: &str,
+        selected: Option<crate::symbol_resolver::ResolvedPropertyRef>,
+    ) -> Option<crate::symbol_resolver::ResolvedPropertyRef> {
+        self.typed_body_local_property_ref(
+            receiver,
+            self.visible_member_property_ref(receiver, name, selected),
+        )
+    }
+
     pub(super) fn record_callable_property_ref(
         &mut self,
         expression: ExprId,
@@ -223,6 +479,25 @@ impl Checker<'_> {
             property.getter_visibility,
             property.setter_visibility,
         );
+        if property.extension_facade.is_none() {
+            let shadowing = self
+                .resolver()
+                .select_member_property_applicable_where(receiver, &property.name, |candidate| {
+                    (candidate.context_count == 0).then(|| {
+                        (
+                            self.receiver_property_visible(
+                                candidate.visibility,
+                                candidate.owner,
+                                receiver,
+                                candidate.getter.external_identity,
+                            ),
+                            0,
+                        )
+                    })
+                })
+                .and_then(|selected| selected.shadowing_kotlin_property);
+            self.report_shadowed_member(shadowing, &property.name, expression);
+        }
         if property.context_count > 0 && !self.file.language.callable_references_to_contextual {
             return Some(
                 self.report_context_property_reference(
@@ -253,6 +528,7 @@ impl Checker<'_> {
             property.is_const,
             name_span,
         );
+        self.report_java_class_property_reference(expression, &property);
         if !self.property_reference_exposes_setter(&property, receiver) {
             property.setter = None;
         }

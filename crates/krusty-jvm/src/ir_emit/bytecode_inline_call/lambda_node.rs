@@ -7,6 +7,7 @@ use super::super::inline_return_frames::LambdaBody;
 use super::super::unified_lambda_splice::{generated_trailing_arguments, placed_lambda_parameters};
 use super::lambda_route::SpliceReason;
 use super::*;
+use crate::ir_emit::lambda_body_scope::{record_body_locals, LambdaBodyScope};
 use krusty::jvm::classreader::{ExcEntry, MethodLocal};
 use krusty::jvm::method_node::{CodeAttribute, LabelId};
 use krusty::types::TyKind;
@@ -135,6 +136,14 @@ pub(super) fn callable_reference_template(
     ))
 }
 
+/// A literal lambda as route planning sees it before compiling it: its parameters, captured
+/// values and names, with a body that only returns.
+pub(super) struct LambdaShape {
+    pub(super) lambda: inliner::Lambda,
+    /// The caller values the literal captures, each with its type.
+    pub(super) captures: Vec<(u32, Ty)>,
+}
+
 impl Emitter<'_> {
     /// The literal lambda `argument` and its source arity, every type read from the checked IR. An
     /// error names the checked fact the literal lacks; the implementation method never stands in
@@ -143,13 +152,27 @@ impl Emitter<'_> {
         if let Some((impl_fn, captures, inline_body, arity, function_type)) =
             callable_reference_template(self.ir, argument)
         {
-            return self.callable_reference_literal(
+            let (mut literal, arity) = self.callable_reference_literal(
                 impl_fn,
                 captures,
                 inline_body,
                 arity,
                 function_type,
-            );
+            )?;
+            // kotlinc places a bound reference as a lambda that captures its receiver at the
+            // receiver expression's own type, not at the class that declares the member, so a
+            // synthetic accessor on the receiver's class takes it without a cast.
+            if let IrExpr::CallableReference(reference) = self.ir.expr(argument) {
+                if let (Some(receiver), Some(capture)) =
+                    (reference.bound_receiver, literal.capture_types.last_mut())
+                {
+                    let receiver = self.value_ty(receiver);
+                    if capture.is_reference() && receiver.is_reference() {
+                        *capture = receiver;
+                    }
+                }
+            }
+            return Ok((literal, arity));
         }
         let IrExpr::Lambda {
             impl_fn,
@@ -486,12 +509,71 @@ impl Emitter<'_> {
         }
     }
 
-    /// Whether the literal lambda `argument`'s body reaches a declaration only its own class may: a
-    /// private instance field, an `invokespecial`, or a nested lambda (which
-    /// may be materialized as a private method). Inlined into a regenerated object, kotlinc
-    /// reaches those through synthetic accessors, which the port does not generate for them yet.
-    /// A private static function or top-level property is reached through its `access$` accessor
-    /// already: the literal is `crossinline`, and its body exports private access.
+    /// The literal lambda `argument` as route planning sees it before compiling it.
+    pub(super) fn lambda_shape(&self, argument: u32) -> Result<LambdaShape, &'static str> {
+        let (lambda, _) = self.literal_lambda(argument)?;
+        let parameter_types: Vec<String> = lambda
+            .parameter_types
+            .iter()
+            .map(|&ty| type_descriptor(ty))
+            .collect();
+        let descriptor = format!(
+            "({}{})V",
+            parameter_types.concat(),
+            lambda
+                .capture_types
+                .iter()
+                .map(|&ty| type_descriptor(ty))
+                .collect::<String>(),
+        );
+        let mut node = MethodNode::new(ACC_STATIC, "invoke", &descriptor);
+        node.max_locals = lambda
+            .parameter_types
+            .iter()
+            .chain(&lambda.capture_types)
+            .map(|&ty| slot_words(ty))
+            .sum();
+        let start = node.new_label();
+        node.nodes = vec![Node::Label(start), Node::Insn(Insn::Op(RETURN))];
+        let shape = inliner::Lambda {
+            node,
+            value_class_parameters: lambda
+                .parameter_coercions
+                .iter()
+                .map(InvokeCoercion::value_class)
+                .collect(),
+            parameter_types,
+            return_type: "V".to_string(),
+            value_class_return: None,
+            captured: 0..0,
+            capture_names: self.capture_names(
+                argument,
+                lambda.impl_fn,
+                lambda.captures.len(),
+                lambda.suspend,
+            ),
+            default_class: None,
+            suspend: lambda.suspend,
+            // The shape's body is only a `return`; no adapter wrote a landing after it.
+            generated_return_landing: false,
+        };
+        let captures = lambda
+            .captures
+            .iter()
+            .copied()
+            .zip(lambda.capture_types.iter().copied())
+            .collect();
+        Ok(LambdaShape {
+            lambda: shape,
+            captures,
+        })
+    }
+
+    /// Whether the literal lambda `argument`'s body reaches a declaration only its own class may,
+    /// other than through the accessors a `crossinline` literal's body calls: an `invokespecial`,
+    /// or a nested lambda (which may be materialized as a private method). Inlined into a
+    /// regenerated object, kotlinc reaches those through a synthetic accessor and a class of the
+    /// lambda's own, which the port does not generate yet.
     pub(super) fn lambda_reaches_private_members(
         &self,
         argument: u32,
@@ -499,23 +581,28 @@ impl Emitter<'_> {
         let (lambda, _) = self.literal_lambda(argument)?;
         let mut pending = vec![lambda.inline_body];
         let mut seen = HashSet::default();
+        // The literals an inline call written in the body inlines: their bodies are code of the
+        // body itself, never a method of their own.
+        let mut inlined = HashSet::default();
         while let Some(expression) = pending.pop() {
             if !seen.insert(expression) {
                 continue;
             }
             let private = match self.ir.expr(expression) {
-                // A top-level property's field is reached through its owner's `access$` accessors,
-                // as for a private static function.
-                IrExpr::GetStatic(_) | IrExpr::SetStatic { .. } => false,
-                IrExpr::GetField { class, index, .. }
-                | IrExpr::SetField { class, index, .. }
-                | IrExpr::LateinitInitialized { class, index, .. } => {
-                    self.ir.classes[*class as usize].fields[*index as usize].is_private()
+                IrExpr::Call { callee, args, .. } => {
+                    inlined.extend(
+                        self.inlined_literal_arguments(expression, args.iter().copied().map(Some)),
+                    );
+                    matches!(&**callee, Callee::Special { .. })
                 }
-                IrExpr::Call { callee, .. } => matches!(&**callee, Callee::Special { .. }),
-                // A nested lambda may be materialized as a method of the caller, which the object
-                // could not reach and route planning cannot tell from its shape.
-                IrExpr::Lambda { .. } => true,
+                IrExpr::MethodCall { args, .. } => {
+                    inlined
+                        .extend(self.inlined_literal_arguments(expression, args.iter().copied()));
+                    false
+                }
+                // Any other nested lambda may be materialized as a method of the caller, which the
+                // object could not reach and route planning cannot tell from its shape.
+                IrExpr::Lambda { .. } => !inlined.contains(&expression),
                 _ => false,
             };
             if private {
@@ -526,6 +613,24 @@ impl Emitter<'_> {
             });
         }
         Ok(false)
+    }
+
+    /// The literal lambdas among `args`, the operands of the call `call`, that it passes to inline
+    /// parameters (`is_inline_parameter`).
+    fn inlined_literal_arguments(
+        &self,
+        call: ExprId,
+        args: impl Iterator<Item = Option<ExprId>>,
+    ) -> Vec<ExprId> {
+        args.enumerate()
+            .filter_map(|(parameter, argument)| {
+                let argument = argument?;
+                (matches!(self.ir.expr(argument), IrExpr::Lambda { .. })
+                    && crate::inline_parameters::is_inline_parameter(self.ir, call, parameter)
+                        == Some(true))
+                .then_some(argument)
+            })
+            .collect()
     }
 
     /// Whether every value the lambda `argument` captures can be bound: kotlinc binds a captured
@@ -637,7 +742,11 @@ impl Emitter<'_> {
             std::mem::replace(&mut self.next_inline_frame_identity, 0);
         // It numbers its own inline scopes, as kotlinc's lambda method has a codegen of its own.
         let caller_inline_scopes = self.inline_scopes;
-        self.inline_scopes = caller_inline_scopes.map(|_| Default::default());
+        self.inline_scopes =
+            caller_inline_scopes.map(|caller| krusty::jvm::inliner::InlineScopes {
+                reference: caller.reference,
+                ..Default::default()
+            });
         let caller_inline_scope_units = std::mem::take(&mut self.inline_scope_units);
         let states_before = self.machine_next_ordinal;
         let caller_continuation = match continuation_slot {
@@ -656,6 +765,10 @@ impl Emitter<'_> {
         let caller_machine = placed_machine
             .map(|(machine, completion)| self.arm_placed_suspend_lambda(machine, completion));
         let caller_type_parameters = self.type_parameter_function.replace(impl_fn);
+        let caller_body_scope = std::mem::replace(
+            &mut self.lambda_body_scope,
+            LambdaBodyScope::of_template(self.ir, inline_body),
+        );
         let caller_fakes = self.enter_placed_fake_continuations(&fake_continuations);
         let brace_depth = self.unit_lambda_brace_depth();
         let caller_in_lambda = self.enter_inline_lambda_body();
@@ -672,6 +785,8 @@ impl Emitter<'_> {
         self.leave_inline_lambda_body(caller_in_lambda);
         self.export_private_calls = caller_export;
         self.leave_placed_fake_continuations(&fake_continuations, caller_fakes);
+        let body_scope_locals =
+            std::mem::replace(&mut self.lambda_body_scope, caller_body_scope).into_closed();
         self.type_parameter_function = caller_type_parameters;
         if let Some(caller_machine) = caller_machine {
             self.disarm_placed_suspend_lambda(caller_machine);
@@ -736,6 +851,18 @@ impl Emitter<'_> {
         };
         // A `Unit` body may or may not leave `Unit.INSTANCE`; any other body leaves its value. A
         // body that always throws or returns non-locally ends without a return of its own.
+        // An expression body that ends in an inlined call has forgotten the line in effect, so
+        // the return the lambda's body falls into writes its own end line again: the entry the
+        // inliner's `nop` keeps once the lambda is placed. A callable reference's adapter has no
+        // closing line of its own.
+        if !scratch.is_dead()
+            && scratch.line_forgotten()
+            && callable_reference_template(self.ir, argument).is_none()
+        {
+            if let Some(returned) = self.lambda_value_return(impl_fn) {
+                self.mark_return(returned, &mut scratch);
+            }
+        }
         let own_return = scratch.bytes.len();
         let return_type = match type_descriptor(result).as_str() {
             _ if scratch.is_dead() => match type_descriptor(declared_result).as_str() {
@@ -763,7 +890,8 @@ impl Emitter<'_> {
         };
         // kotlinc closes the outermost scope at the end of the lambda's method, after its return:
         // the marker it declared first, then the body's own locals in declaration order, then the
-        // parameters. A nested block's locals closed earlier, where the block ended.
+        // parameters. A nested block's locals closed earlier, where the block ended. A body that
+        // returns locally closed its own block where the returns join, holding its locals.
         if self.record_locals {
             let end = u16::try_from(scratch.bytes.len())
                 .map_err(|_| "an inline lambda's code is too long")?;
@@ -783,12 +911,22 @@ impl Emitter<'_> {
                 &marker,
                 "I",
             );
+            record_body_locals(body_scope_locals, end, &mut scratch);
             for local in body_locals {
                 let length = end.saturating_sub(local.start);
                 local.record(Some(length), &mut scratch);
             }
             let identities = self.ir.fn_params.get(&impl_fn).map(|info| &info.identities);
             let reference_parameters = callable_reference_template(self.ir, argument).is_some();
+            let context_local_names = if reference_parameters {
+                None
+            } else {
+                crate::parameter_names::anonymous_context_local_names(
+                    self.ir,
+                    impl_fn,
+                    &self.ir.functions[impl_fn as usize].params,
+                )
+            };
             for (index, &ty) in parameter_types.iter().enumerate() {
                 // A suspend reference's adapter takes its continuation last, as a suspend
                 // literal's implementation does, and kotlinc names it the same.
@@ -828,6 +966,13 @@ impl Emitter<'_> {
                                         },
                                     ),
                                 )
+                            }
+                            krusty::ir::IrParameterRole::AnonymousContextParameter { .. } => {
+                                context_local_names
+                                    .as_ref()
+                                    .and_then(|names| names.get(own_captures + index))
+                                    .cloned()
+                                    .flatten()
                             }
                             _ => crate::parameter_names::local_variable(identity, ""),
                         })
@@ -904,6 +1049,16 @@ impl Emitter<'_> {
 
     /// The closing line of the lambda `impl_fn` when its body falls off its end into the implicit
     /// return of `Unit`.
+    /// The `return` of the lambda `impl_fn`'s expression body.
+    fn lambda_value_return(&self, impl_fn: u32) -> Option<u32> {
+        let body = self.ir.functions[impl_fn as usize].body?;
+        let IrExpr::Block { stmts, .. } = self.ir.expr(body) else {
+            return None;
+        };
+        let returned = *stmts.last()?;
+        matches!(self.ir.expr(returned), IrExpr::Return(Some(_))).then_some(returned)
+    }
+
     fn lambda_fallthrough_line(&self, impl_fn: u32) -> Option<u32> {
         let body = self.ir.functions[impl_fn as usize].body?;
         let IrExpr::Block { stmts, value: None } = self.ir.expr(body) else {
@@ -915,8 +1070,9 @@ impl Emitter<'_> {
     /// The names kotlinc's `capturedVars` give the lambda `impl_fn`'s first `count` parameters, its
     /// captured values: `$x` for a captured local `x`. A callable reference `argument`'s bound
     /// receiver, which its template places after the reference's captures, is `receiver`, the
-    /// value kotlinc's `InlineCallableReferenceToLambda` binds it to; kotlinc's copy of a plain lambda
-    /// stores it as `$receiver`, and of a suspend lambda as `receiver`. A captured receiver of a
+    /// value kotlinc's `InlineCallableReferenceToLambda` binds it to; a value bound for the
+    /// declaration's `i`-th context parameter is `c<i>`. Before Kotlin 2.5 a plain callable
+    /// reference keeps the `$receiver` spelling in its capture. A captured receiver of a
     /// literal is the parameter kotlinc lifts it to: `this$0` for the enclosing instance,
     /// `$this_f` for the receiver of `f`.
     fn capture_names(
@@ -933,10 +1089,27 @@ impl Emitter<'_> {
             }
             _ => None,
         };
+        let bound_contexts = match self.ir.expr(argument) {
+            IrExpr::CallableReference(reference) => reference.bound_context_slots(),
+            _ => 0..0,
+        };
+        let receiver_name = if !suspend
+            && self
+                .ir
+                .reference
+                .has(krusty::kotlin_version::Quirk::InlineCallableReferenceReceiverHasDollarPrefix)
+        {
+            "$receiver"
+        } else {
+            "receiver"
+        };
         (0..count)
             .map(|index| {
+                if bound_contexts.contains(&index) {
+                    return Some(format!("c{index}"));
+                }
                 if bound_receiver == Some(index) {
-                    return Some(if suspend { "receiver" } else { "$receiver" }.to_string());
+                    return Some(receiver_name.to_string());
                 }
                 let identity = identities?.get(index)?;
                 if let Some((owner, parameter)) = identity.constructor_receiver() {

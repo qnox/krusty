@@ -56,12 +56,6 @@ impl KotlinVersion {
     /// The numeric boundary of the 2.5 release family, which a quirk fixed in 2.5 is bounded by.
     pub const V2_5_0: Self = Self::new(2, 5, 0);
     pub const V2_4_21: Self = Self::new(2, 4, 21);
-    pub const V2_5_0_RC2: Self = Self {
-        major: 2,
-        minor: 5,
-        patch: 0,
-        pre: PreRelease::Rc(2),
-    };
 
     /// Whether this is a pre-release (`-BetaN`, `-RC`, `-RCN`) rather than a stable release.
     pub const fn is_pre_release(self) -> bool {
@@ -313,6 +307,15 @@ pub fn validate_release(version: KotlinVersion) -> Result<KotlinVersion, String>
     }
 }
 
+/// The output shape of the compiler plugins a Kotlin release bundles, where releases differ. These
+/// are the releases' own behaviour, not kotlinc defects, so they are not quirks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BundledPlugins {
+    /// The Compose plugin creates each composable singleton in its property's getter on the first
+    /// read (from the 2.5 family); before, in the `ComposableSingletons` class initializer.
+    pub compose_singletons_in_getter: bool,
+}
+
 /// What one compilation reproduces of kotlinc: its reference release and the quirks of it the
 /// compilation fixes. The quirk profile is derived once, so consumers test one bit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -365,10 +368,19 @@ impl ReferenceProfile {
         }
     }
 
-    /// Whether the release is `version` or newer. A behavior difference is a [`Quirk`] instead;
-    /// this answers the wording table and tests.
+    /// Whether the release is `version` or newer. A behavior difference is a [`Quirk`] or a
+    /// [`BundledPlugins`] fact instead; this answers the wording table and tests.
     pub fn at_least(&self, version: KotlinVersion) -> bool {
         self.release >= version
+    }
+
+    /// What the compiler plugins bundled with this release generate, where it differs between
+    /// releases. A kotlinc defect is a [`Quirk`]; this is the shape of the release's own plugin
+    /// output.
+    pub fn bundled_plugins(&self) -> BundledPlugins {
+        BundledPlugins {
+            compose_singletons_in_getter: self.release >= KotlinVersion::V2_5_0,
+        }
     }
 
     /// This profile's release, fixing `fixes` instead.
@@ -451,7 +463,6 @@ mod tests {
         assert!(version("2.5.0-Beta2") < version("2.5.0-RC"));
         assert!(version("2.5.0-RC") < version("2.5.0-RC2"));
         assert!(version("2.5.0-RC2") < version("2.5.0"));
-        assert_eq!(version("2.5.0-RC2"), KotlinVersion::V2_5_0_RC2);
         assert!(version("2.5.0-RC").is_pre_release());
         assert!(!version("2.5.0").is_pre_release());
         assert_eq!(version("2.5.0-RC").to_string(), "2.5.0-RC");
@@ -484,16 +495,13 @@ mod tests {
 
     #[test]
     fn a_modeled_line_adds_a_release_without_supporting_it() {
-        let manifest = "# comment\n2.4.21 -\n#modeled 2.5.0-RC2 because its tables are vendored\n";
+        let manifest = "# comment\n2.4.21 -\n#modeled 2.5.0 because its tables are vendored\n";
         assert_eq!(manifest_versions(manifest), [KotlinVersion::V2_4_21]);
-        assert_eq!(
-            manifest_modeled_versions(manifest),
-            [KotlinVersion::V2_5_0_RC2]
-        );
-        assert!(manifest_modeled_versions("2.4.21 -\n# modeled 2.5.0-RC2\n").is_empty());
+        assert_eq!(manifest_modeled_versions(manifest), [KotlinVersion::V2_5_0]);
+        assert!(manifest_modeled_versions("2.4.21 -\n# modeled 2.5.0\n").is_empty());
         assert_eq!(
             KotlinVersion::modeled(),
-            [KotlinVersion::V2_4_21, KotlinVersion::V2_5_0_RC2]
+            [KotlinVersion::V2_4_21, KotlinVersion::V2_5_0]
         );
     }
 
@@ -507,9 +515,9 @@ mod tests {
     fn the_manifest_is_the_supported_set() {
         let supported = KotlinVersion::supported();
         assert!(supported.contains(&KotlinVersion::V2_4_21));
-        // RC2 is modeled (its tables and gated behaviour are in the tree) but not yet claimed.
-        assert!(!supported.contains(&KotlinVersion::V2_5_0_RC2));
-        assert!(KotlinVersion::modeled().contains(&KotlinVersion::V2_5_0_RC2));
+        // The modeled release has tables for isolated tests before it joins the supported set.
+        assert!(!supported.contains(&KotlinVersion::V2_5_0));
+        assert!(KotlinVersion::modeled().contains(&KotlinVersion::V2_5_0));
         assert!(!supported.contains(&KotlinVersion::parse("2.5.0-Beta2").unwrap()));
         assert_eq!(supported.last().copied(), Some(KotlinVersion::V2_4_21));
         assert_eq!(KotlinVersion::newest(), KotlinVersion::V2_4_21);
@@ -556,10 +564,21 @@ mod tests {
         );
         assert_eq!(target_from(None), Ok(KotlinVersion::V2_4_21));
         assert_eq!(target_from(None), Ok(KotlinVersion::newest()));
-        assert!(target_from(Some("2.5.0-RC2".into())).is_err());
+        assert!(target_from(Some("2.5.0".into())).is_err());
         assert!(target_from(Some(String::new())).is_err());
         assert!(target_from(Some("2.4.20".into())).is_err());
         assert!(target_from(Some("2.4.99".into())).is_err());
         assert!(target_from(Some("2.5.0-Beta2".into())).is_err());
+    }
+
+    #[test]
+    fn the_compose_plugin_creates_singletons_in_the_getter_from_the_2_5_family() {
+        let in_getter = |release| {
+            ReferenceProfile::of_release(release)
+                .bundled_plugins()
+                .compose_singletons_in_getter
+        };
+        assert!(!in_getter(KotlinVersion::V2_4_21));
+        assert!(in_getter(KotlinVersion::V2_5_0));
     }
 }

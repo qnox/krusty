@@ -4,10 +4,12 @@
 //! `ArrayListAddAllGrowsBeforeReadingItsArgument` (the standard library's `ArrayList.addAll` grows
 //! the list before it reads the argument), `ArrayLiteralReadsSpreadsWhenFilled`,
 //! `StringCompareToAnswersOnlyTheSign` (`wasm-js` only),
+//! `InvokeCallTakesFirstOfAmbiguousExtensionProperties`,
 //! `StringBuilderReversedRangeIsIllegalArgument`, `SuspendFunctionCastChecksSuspendInterface`,
-//! `NullCastToNonNullTypeIsClassCast`, `NullReceiverIsNotChecked` (a call on a `null` receiver
+//! `NullCastToNonNullTypeIsClassCast`, `NullCastToNonNullTypeParameterIsUnchecked`, `NullReceiverIsNotChecked` (a call on a `null` receiver
 //! traps), classes initializing after their constructor arguments,
-//! the messages of an integer division or remainder by zero, and
+//! the messages of an integer division or remainder by zero,
+//! `WasmFloatingPointTextIsNotConstantFolded` (a body template prints `1e-5` as `0.00001`), and
 //! `LinkBindsASignatureToTheFirstLibraryDeclaringIt` (a program links each signature several of its
 //! libraries serialize to the first of them).
 //! `tests/kotlinc_defects_e2e.rs` pins kotlinc's answer on every platform and krusty's on the JVM
@@ -35,75 +37,70 @@ struct WasmDefect {
     source: &'static str,
     observed: Observed,
     targets: &'static [WasmTarget],
-    /// The kotlinc arguments the program needs, which krusty's lane derives from its directives.
-    arguments: &'static [&'static str],
 }
 
 const BOTH: &[WasmTarget] = &[WasmTarget::Js, WasmTarget::Wasi];
 
 const DEFECTS: &[WasmDefect] = &[
     WasmDefect {
+        stem: "wasmInvokeCallOnEqualExtensionProperties",
+        source: include_str!("box_regressions/invokeCallOnEqualExtensionProperties.kt"),
+        observed: Observed::Answer("OK"),
+        targets: BOTH,
+    },
+    WasmDefect {
         stem: "wasmListAddAllOfItsRange",
         source: include_str!("kotlinc_defects/listAddAllOfItsRange.kt"),
         observed: Observed::Answer("raised [1, 2, 3, null, null]; raised [1, 2, 3, 2, 3]"),
         targets: BOTH,
-        arguments: &[],
     },
     WasmDefect {
         stem: "wasmArrayLiteralSpreadReadWhenFilled",
         source: include_str!("kotlinc_defects/arrayLiteralSpreadReadWhenFilled.kt"),
         observed: Observed::Answer("after, tail"),
         targets: BOTH,
-        arguments: &[],
     },
     WasmDefect {
         stem: "wasmStringCompareToSign",
         source: include_str!("kotlinc_defects/stringCompareToSign.kt"),
         observed: Observed::Answer("-1 1"),
         targets: &[WasmTarget::Js],
-        arguments: &[],
     },
     WasmDefect {
         stem: "wasmStringBuilderReversedRange",
         source: include_str!("kotlinc_defects/stringBuilderReversedRange.kt"),
         observed: Observed::Answer("illegal argument"),
         targets: BOTH,
-        arguments: &[],
     },
     WasmDefect {
         stem: "wasmSuspendFunctionCast",
         source: include_str!("kotlinc_defects/suspendFunctionCast.kt"),
         observed: Observed::Answer("rejected"),
         targets: BOTH,
-        arguments: &[],
     },
     WasmDefect {
         stem: "wasmNullCastToNonNullType",
         source: include_str!("kotlinc_defects/nullCastToNonNullType.kt"),
         observed: Observed::Answer("class cast, class cast, class cast"),
         targets: BOTH,
-        arguments: &[],
     },
     WasmDefect {
-        stem: "wasmNullReceiverThroughAdapter",
-        source: include_str!("kotlinc_defects/nullReceiverThroughAdapter.kt"),
-        observed: Observed::Trap,
+        stem: "wasmNullCastToNonNullTypeParameter",
+        source: include_str!("kotlinc_defects/nullCastToNonNullTypeParameter.kt"),
+        observed: Observed::Answer("accepted"),
         targets: BOTH,
-        arguments: &[],
     },
     WasmDefect {
         stem: "wasmLambdaRunInitializesItsFile",
         source: include_str!("kotlinc_defects/lambdaRunInitializesItsFile.kt"),
         observed: Observed::Answer("S;built;initialized;lambda;called;"),
         targets: BOTH,
-        arguments: &[],
     },
     WasmDefect {
         stem: "wasmClassInitializationOrder",
         source: include_str!("kotlinc_defects/classInitializationOrder.kt"),
         observed: Observed::Answer("aBD"),
         targets: BOTH,
-        arguments: &["-XXLanguage:+CompanionBlocksAndExtensions"],
     },
 ];
 
@@ -120,6 +117,28 @@ fn each_program_observes_what_kotlinc_wasm_observes() {
         for &target in defect.targets {
             reproduces(defect, target);
         }
+    }
+}
+
+/// A nullable function held by a type parameter stays null when suspend-converted in Kotlin 2.5.
+#[test]
+fn suspend_conversion_of_a_null_type_parameter_function_follows_the_release() {
+    use krusty::kotlin_version::{environment_release, KotlinVersion, ReleaseRecords};
+
+    let observed = *ReleaseRecords::new(&[
+        (KotlinVersion::V2_4_21, Observed::Trap),
+        (KotlinVersion::V2_5_0, Observed::Answer("null")),
+    ])
+    .get(environment_release())
+    .expect("the selected Kotlin release has a recorded Wasm adapter outcome");
+    let defect = WasmDefect {
+        stem: "wasmNullReceiverThroughAdapter",
+        source: include_str!("kotlinc_defects/nullReceiverThroughAdapter.kt"),
+        observed,
+        targets: BOTH,
+    };
+    for &target in defect.targets {
+        reproduces(&defect, target);
     }
 }
 
@@ -157,11 +176,7 @@ fn reproduces(defect: &WasmDefect, target: WasmTarget) {
         .unwrap();
         vec![path]
     };
-    let arguments = defect
-        .arguments
-        .iter()
-        .map(|argument| argument.to_string())
-        .collect::<Vec<_>>();
+    let arguments = crate::common::language_directives::kotlinc_args(defect.source);
     let reference = crate::reference_wasm_program::run_wasm_reference_program_with(
         compilation_target(target),
         &work,
@@ -284,6 +299,66 @@ fn integer_division_by_zero_obeys_the_wasm_message_profile() {
 }
 
 #[test]
+fn floating_point_template_text_obeys_the_wasm_profile() {
+    use krusty::features::LangFeatures;
+    use krusty::kotlin_version::{Quirk, QuirkFixes};
+
+    let source = include_str!("kotlinc_defects/floatingPointTemplateText.kt").replacen(
+        "fun box()",
+        "fun observed()",
+        1,
+    );
+    let stem = "wasmFloatingPointTemplateText";
+    let quirk = Quirk::WasmFloatingPointTextIsNotConstantFolded;
+    let named = format!("-Xjvm-platform-behavior={}", quirk.name());
+    let fixes = QuirkFixes::from_argument(&named).unwrap().unwrap();
+    let work = std::env::temp_dir().join(format!("{stem}-{}", std::process::id()));
+    std::fs::create_dir_all(&work).unwrap();
+    for target in [WasmTarget::Js, WasmTarget::Wasi] {
+        let lane = WasmLane { target };
+        assert!(
+            focused_wasm_lane_available(&lane, stem),
+            "{stem} requires its {} lane",
+            target.name()
+        );
+        let backend = lane.backend("").unwrap();
+        let default_features = LangFeatures::from_environment();
+        let default_text = if default_features.reference().has(quirk) {
+            "0.00001"
+        } else {
+            "1.0E-5"
+        };
+        for (suffix, features, expected) in [
+            ("default", default_features.clone(), default_text),
+            ("jvm", default_features.with_fixes(fixes), "1.0E-5"),
+        ] {
+            let program = format!(
+                "{source}\nfun box(): String {{ val seen = observed(); \
+                 return if (seen == {expected:?}) \"OK\" else \"text: \" + seen }}\n"
+            );
+            let inputs = [(stem.to_owned(), program.clone())];
+            let compiled = super::box_lane::compile_with_features(
+                &inputs,
+                &program,
+                lane.test_target(),
+                &backend,
+                "box",
+                super::DECLINE_PREFIX,
+                &features,
+            )
+            .unwrap();
+            assert_eq!(
+                lane.run_artifacts(&work, stem, suffix, &program, compiled),
+                Outcome::Pass,
+                "{} {suffix} floating-point template text",
+                target.name()
+            );
+        }
+    }
+    std::fs::remove_dir_all(work).unwrap();
+}
+
+#[test]
 fn signed_long_remainder_messages_follow_the_wasm_oracle() {
     let source = include_str!("kotlinc_defects/longRemainderByZeroMessage.kt");
     let stem = "wasmLongRemainderByZeroMessage";
@@ -345,18 +420,23 @@ fn signed_long_remainder_messages_follow_the_wasm_oracle() {
     std::fs::remove_dir_all(work).unwrap();
 }
 
-/// `LinkBindsASignatureToTheFirstLibraryDeclaringIt`: kotlinc-wasm links both libraries' calls of
-/// `shared.answer` and `shared.inlined` to `first`'s, the first library of the program declaring
-/// them. krusty's program, linked from the KLIBs its own route builds, reaches the same ones by
-/// default, and each library's own under `// FIX_KOTLINC_DEFECTS:`.
+/// `LinkBindsASignatureToTheFirstLibraryDeclaringIt`: both calls of `shared.answer` reach the first
+/// library. Kotlin 2.5 expands `shared.inlined` from the declaration each library compiled against.
+/// The fix makes every call reach its own library.
 #[test]
 fn equal_signatures_of_two_libraries_link_to_the_first_library() {
-    use krusty::kotlin_version::Quirk;
+    use krusty::kotlin_version::{environment_release, KotlinVersion, Quirk, ReleaseRecords};
 
     let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/kotlinc_defects/equalSignaturesOfTwoLibraries.kt");
     let source = include_str!("kotlinc_defects/equalSignaturesOfTwoLibraries.kt");
     let stem = "wasmEqualSignaturesOfTwoLibraries";
+    let linked = *ReleaseRecords::new(&[
+        (KotlinVersion::V2_4_21, "first/first first/first"),
+        (KotlinVersion::V2_5_0, "first/first first/second"),
+    ])
+    .get(environment_release())
+    .expect("the selected Kotlin release has a recorded Wasm link outcome");
     let fix = format!(
         "// FIX_KOTLINC_DEFECTS: {}\n",
         Quirk::LinkBindsASignatureToTheFirstLibraryDeclaringIt.name()
@@ -371,15 +451,12 @@ fn equal_signatures_of_two_libraries_link_to_the_first_library() {
         assert_eq!(
             crate::box_klib_bytes::reference_answer(lane.test_target(), &file, source),
             Ok(crate::box_klib_bytes::ReferenceAnswer::Returned(
-                "first/first first/first".to_string()
+                linked.to_string()
             )),
-            "kotlinc-wasm {} no longer links the signatures to the first library",
+            "kotlinc-wasm {} duplicate-signature linking",
             target.name()
         );
-        for (directives, expected) in [
-            ("", "first/first first/first"),
-            (fix.as_str(), "first/first second/second"),
-        ] {
+        for (directives, expected) in [("", linked), (fix.as_str(), "first/first second/second")] {
             let work = std::env::temp_dir().join(format!(
                 "{stem}-{}-{}-{}",
                 target.name(),

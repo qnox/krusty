@@ -708,6 +708,18 @@ fn kotlinc_compile_on(
     let cp = server_dir.to_string_lossy().into_owned();
     let (jvm_properties, compiler_args) = kotlinc_jvm_properties(args);
     properties.extend(jvm_properties);
+    // A directive-selected test-only feature is admitted by the property the reference runner
+    // supplies, as the Native server does. The JVM target keeps the ordinary command line, which
+    // rejects such a feature, unless its caller passes the property itself.
+    if target != CompilationTarget::Jvm {
+        for property in
+            krusty::conformance::reference_jvm_properties(compiler_args.iter().map(String::as_str))
+        {
+            if !properties.contains(&property) {
+                properties.push(property);
+            }
+        }
+    }
     // A compiler kind/distribution/property set owns its own pool and class loader.
     let pool_identity = format!("{cp}\0{}\0{}", compiler.lib_dir, compiler.class);
     let pool_key = kotlinc_server_key(&pool_identity, &properties);
@@ -768,7 +780,7 @@ fn kotlinc_compile_on(
 /// Split `bin/kotlinc`'s `-D*` JVM system properties out of the compiler argument list.
 ///
 /// `-destination` is the compiler's output-directory alias and stays a compiler argument.
-fn kotlinc_jvm_properties(args: &[String]) -> (Vec<String>, Vec<String>) {
+pub(crate) fn kotlinc_jvm_properties(args: &[String]) -> (Vec<String>, Vec<String>) {
     let mut properties = Vec::new();
     let mut compiler_args = Vec::new();
     for arg in args {

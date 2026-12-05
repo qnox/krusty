@@ -35,15 +35,20 @@ impl<'ir> FieldTable<'ir> {
             cw.add_field_late_leading(field, None, Some("Lorg/jetbrains/annotations/NotNull;"));
             return Self(None);
         }
-        let order = ir
-            .class_id_by_name(companion)
-            .and_then(|companion| ir.class_source_order(companion))
-            .unwrap_or_else(|| {
-                panic!(
-                    "the companion `{}` of `{fq_name}` has no recorded source position",
-                    companion.render()
-                )
-            });
+        let companion_id = ir.class_id_by_name(companion).unwrap_or_else(|| {
+            panic!(
+                "the companion `{}` of `{fq_name}` has no class declaration",
+                companion.render()
+            )
+        });
+        // A synthesized companion is appended to the owner's declarations. Its inventory position
+        // is anchored on the owner for declaration lookup, not a written property boundary.
+        let order = if ir.class_diagnostic_span(companion_id).is_some() {
+            ir.class_source_order(companion_id)
+                .expect("a written companion retains its source order")
+        } else {
+            u32::MAX
+        };
         Self(Some(ProgramOrderStatics::new(
             ir, c, fq_name, companion, order,
         )))
@@ -63,21 +68,46 @@ impl<'ir> FieldTable<'ir> {
         }
     }
 
-    /// Declare what follows the last instance field, and say what is left for the class's other
-    /// statics.
-    pub(super) fn finish(
-        &mut self,
+    /// Declare what follows the last instance field, then the class's other statics.
+    pub(super) fn declare_statics(
+        mut self,
         ir: &IrFile,
+        run: &EmitRun,
         c: &IrClass,
+        fq_name: &str,
         signature_formatter: &JvmSignatureFormatter<'_>,
         cw: &mut ClassWriter,
-    ) -> CompanionStatics {
-        match self.0.as_mut() {
+    ) {
+        let companion_statics = match self.0.as_mut() {
             None => CompanionStatics::AfterInstanceFields,
             Some(statics) => {
                 statics.declare_before(ir, c, None, signature_formatter, cw);
                 CompanionStatics::InProgramOrder
             }
+        };
+        static_fields::declare(
+            ir,
+            run,
+            c,
+            fq_name,
+            companion_statics,
+            signature_formatter,
+            cw,
+        );
+    }
+
+    /// Declare the enum's remaining companion and class statics before its generated constants.
+    pub(super) fn declare_enum_statics(
+        mut self,
+        ir: &IrFile,
+        c: &IrClass,
+        fq_name: &str,
+        signature_formatter: &JvmSignatureFormatter<'_>,
+        cw: &mut ClassWriter,
+    ) {
+        match self.0.as_mut() {
+            Some(statics) => statics.declare_before(ir, c, None, signature_formatter, cw),
+            None => static_fields::emit_enum_static_fields(ir, c, fq_name, signature_formatter, cw),
         }
     }
 }

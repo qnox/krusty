@@ -37,6 +37,49 @@ class `Lone$Name`
     );
 }
 
+#[test]
+fn nested_alias_parameters_follow_the_enclosing_class_in_klib_metadata() {
+    let source = r#"// LANGUAGE: +NestedTypeAliases
+package aliases
+
+class Outer<OuterFirst, OuterSecond> {
+    inner class Inner<Value>(val value: Value)
+    typealias Nested<Local> = Outer<Int, String>.Inner<Local>
+}
+
+typealias TopLevel<Local> = Outer<Int, String>.Inner<Local>
+"#;
+    let (messages, packages) = written_packages(&[("Aliases", source)])
+        .expect("KLIB class metadata requires the provisioned Native toolchain");
+    assert!(messages.is_empty(), "{messages:?}");
+    let [package] = packages.as_slice() else {
+        panic!("expected one fragment for the alias declarations");
+    };
+    let [nested] = package.classes["aliases/Outer"].type_aliases.as_slice() else {
+        panic!("expected the nested alias in its declaring class");
+    };
+    let [top_level] = package.type_aliases.as_slice() else {
+        panic!("expected the top-level alias in its package");
+    };
+    assert_eq!(nested.name, "Nested");
+    assert_eq!(top_level.name, "TopLevel");
+    assert_eq!(nested.expansion.render(), top_level.expansion.render());
+    for (alias, expected_id) in [(nested, 2), (top_level, 0)] {
+        let [formal] = alias.formals.as_slice() else {
+            panic!("expected one type parameter on {}", alias.name);
+        };
+        assert_eq!(formal.name, "Local");
+        assert_eq!(formal.id.0, expected_id);
+        let KotlinType::Class { args, .. } = &alias.expansion else {
+            panic!("expected {} to expand to its target class", alias.name);
+        };
+        assert!(args.iter().any(|arg| matches!(
+            arg,
+            KotlinType::Param { id, .. } if *id == formal.id
+        )));
+    }
+}
+
 const CLASSES: &str = r#"package shapes
 
 annotation class Marker
@@ -92,7 +135,7 @@ object Registry {
 /// fragment decoded in the archive's order. `None` when this build has no stdlib to analyze against.
 fn written_packages(sources: &[(&str, &str)]) -> Option<(Vec<String>, Vec<KotlinPackage>)> {
     let mut diags = DiagSink::new();
-    let (analysis, stems) = common::native_analysis(sources, "lib", &mut diags)?;
+    let (analysis, stems) = common::native_analysis(sources, None, "lib", &mut diags)?;
     let (messages, fragments) = written_fragments(analysis, &stems, diags);
     let packages = fragments
         .iter()
@@ -185,9 +228,9 @@ fn written_fragments(
 /// private annotated IR copy an `@InlineOnly` public metadata declaration requires.
 #[test]
 fn kotlinc_native_consumes_a_krusty_reified_inline_body() {
-    let Some(native_root) = kotlin_native_root() else {
+    if kotlin_native_root().is_none() {
         return;
-    };
+    }
     let library_source = "package fixture\n@Suppress(\"INVISIBLE_REFERENCE\", \"INVISIBLE_MEMBER\")\n@kotlin.internal.InlineOnly\ninline fun <reified T> probe(value: Any? = null): Boolean = value is T\n";
     let stdlib = krusty::toolchain::kotlin_stdlib_klib(
         krusty::compilation_target::CompilationTarget::Native,
@@ -254,37 +297,11 @@ fn kotlinc_native_consumes_a_krusty_reified_inline_body() {
             .expect("create KLIB entry directory");
         std::fs::write(path, bytes).expect("write KLIB entry");
     }
-    let consumer = work.join("Consumer.kt");
-    std::fs::write(
-        &consumer,
+    let stdout = common::kotlinc_native_program_against(
+        &[&library],
         "import fixture.probe\nfun box() = if (probe<String>(\"OK\") && !probe<String>()) \"OK\" else \"fail\"\nfun main() { print(box()) }\n",
-    )
-    .expect("write official consumer source");
-    let output = std::process::Command::new(native_root.join("bin/kotlinc-native"))
-        .arg(&consumer)
-        .arg("-library")
-        .arg(&library)
-        .args(["-produce", "program", "-output"])
-        .arg(work.join("consumer"))
-        .output()
-        .expect("launch the pinned kotlinc-native consumer");
-    assert!(
-        output.status.success(),
-        "kotlinc-native rejected Krusty's prepared inline KLIB (status {}):\n{}",
-        output.status,
-        String::from_utf8_lossy(&output.stderr)
     );
-    let run = std::process::Command::new(work.join("consumer.kexe"))
-        .output()
-        .expect("run the official consumer");
-    assert!(
-        run.status.success(),
-        "official consumer exited {}:\nstdout:\n{}\nstderr:\n{}",
-        run.status,
-        String::from_utf8_lossy(&run.stdout),
-        String::from_utf8_lossy(&run.stderr)
-    );
-    assert_eq!(run.stdout, b"OK");
+    assert_eq!(stdout, "OK");
     std::fs::remove_dir_all(work).expect("remove the official consumer directory");
 }
 
@@ -708,6 +725,63 @@ fn executable_dependency_support_does_not_become_a_klib_fragment() {
     );
 }
 
+#[test]
+fn annotation_fields_match_kotlinc_native_and_round_trip() {
+    if kotlin_native_root().is_none() {
+        return;
+    }
+    const SOURCE: &str = include_str!("box_regressions/KlibAnnotationFields.kt");
+    let work = common::scratch_dir().expect("allocate an annotation oracle directory");
+    let source = work.join("KlibAnnotationFields.kt");
+    std::fs::write(&source, SOURCE).expect("write the shared annotation fixture");
+    let library = common::kotlinc_native_library(&[&source], &[], &work.join("lib"));
+    let archive = KlibArchive::open(&library).expect("open the kotlinc-native library");
+    let reference = archive
+        .package_fragments()
+        .iter()
+        .map(|fragment| {
+            archive
+                .read(&fragment.entry)
+                .expect("read the reference metadata")
+        })
+        .collect::<Vec<_>>();
+
+    let mut diags = DiagSink::new();
+    let (analysis, stems) =
+        common::native_analysis(&[("KlibAnnotationFields", SOURCE)], None, "lib", &mut diags)
+            .expect("analyze the annotation fixture with the selected Native toolchain");
+    let (messages, fragments) = written_fragments(analysis, &stems, diags);
+    assert_eq!(messages, Vec::<String>::new());
+    assert_eq!(fragments.len(), 1);
+    assert_eq!(fragments, reference);
+
+    let package = parse_package_fragment_checked(&fragments[0]).expect("read the written metadata");
+    let mark = krusty::types::type_name("annotationwire/Mark");
+    let result = &package.classes["annotationwire/Result"];
+    assert_eq!(
+        result.annotations,
+        [krusty::metadata::semantic::AnnotationApplication {
+            identity: mark,
+            arguments: Vec::new(),
+        }]
+    );
+    let [property] = result.properties.as_slice() else {
+        panic!("one annotated property was expected");
+    };
+    assert_eq!(property.name, "value");
+    assert_eq!(property.annotations, [mark]);
+    assert_eq!(property.getter_modifiers.annotations, [mark]);
+    assert_eq!(property.setter_modifiers.annotations, [mark]);
+    let [function, entry] = package.functions.as_slice() else {
+        panic!("the annotated function and box entry were expected");
+    };
+    assert_eq!(function.name, "result");
+    assert_eq!(function.annotations, [mark]);
+    assert_eq!(entry.name, "box");
+    assert!(entry.annotations.is_empty());
+    std::fs::remove_dir_all(&work).expect("remove the annotation oracle directory");
+}
+
 /// A `@Serializable` class's library declarations are what kotlinx.serialization's frontend
 /// generates, exactly as kotlinc-native writes them: the serializer object and the companion with
 /// their members and no source file, and the class's deserialization constructor. `write$Self`
@@ -775,7 +849,7 @@ fn klib_serialization_plugin_declarations_match_kotlinc_native() {
     let mut diags = DiagSink::new();
     let (analysis, stems) = common::native_analysis_with_plugins(
         &[("Foo", &source)],
-        &crate::serialization_runtime_support::runtime_libraries(),
+        std::slice::from_ref(&runtime),
         "lib",
         &mut diags,
     )
@@ -956,7 +1030,8 @@ fn written_ordinary_ir_constants() -> Option<Vec<String>> {
 
     let source = "package bodies\nfun answer(): Int { return 42 }\nfun keep(value: String): String { return value }\n";
     let mut diags = DiagSink::new();
-    let (analysis, stems) = common::native_analysis(&[("Bodies", source)], "lib", &mut diags)?;
+    let (analysis, stems) =
+        common::native_analysis(&[("Bodies", source)], None, "lib", &mut diags)?;
     let backend = KlibBackend::new(
         KlibPlatform::Native,
         common::lane_klib_stamp(krusty::language_version::LanguageVersion::V2_4),

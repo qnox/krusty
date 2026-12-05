@@ -5,12 +5,15 @@
 
 use krusty::features::{
     BehaviorAfterSinceVersion, CompilationTarget, FeatureSetting, FeatureTable, LangFeatures,
-    LanguageFeature, LanguageVersionPolicy,
+    LanguageFeature, LanguageVersionPolicy, ReferenceProfile,
 };
+use krusty::kotlin_version::KotlinVersion;
 use krusty::language_version::LanguageVersion;
 
 use super::{ArgumentProblem, CliWarning};
-use crate::kotlinc_arguments::{ArgumentSpec, Disposition, Origin, Recorded, ValueKind};
+use crate::kotlinc_arguments::{
+    lifecycle_version_reached, ArgumentSpec, Disposition, Origin, Recorded, ValueKind,
+};
 
 /// One `-XXLanguage:` argument kotlinc accepted (`ManualLanguageFeatureSetting`).
 pub(super) struct ManualSetting {
@@ -235,6 +238,7 @@ pub(super) fn manual_setting_checks(
     manual: &[ManualSetting],
     table: &FeatureTable,
     versions: &LanguageVersionPolicy,
+    reference: ReferenceProfile,
     language_version: LanguageVersion,
 ) -> (Option<String>, Option<CliWarning>) {
     let mut pre_release = Vec::new();
@@ -244,7 +248,7 @@ pub(super) fn manual_setting_checks(
             .get(&manual.setting.feature)
             .expect("a manual setting names a known feature");
         if manual.setting.enabled
-            && feature.forces_pre_release_binaries_if_enabled(versions, language_version)
+            && feature.forces_pre_release_binaries_if_enabled(versions, reference, language_version)
         {
             pre_release.push(feature.name.as_str());
         }
@@ -286,6 +290,15 @@ pub(super) fn redundancy_warnings(
     };
     let mut warnings = Vec::new();
     for &(spec, value) in arguments {
+        // Kotlin 2.5 gives a deprecated or removed feature argument its lifecycle diagnostic
+        // only. The argument still participates in selecting the language settings.
+        let release = defaults.release();
+        if release >= KotlinVersion::V2_5_0
+            && (lifecycle_version_reached(spec.deprecated_in.as_deref(), release)
+                || lifecycle_version_reached(spec.removed_in.as_deref(), release))
+        {
+            continue;
+        }
         if spec
             .enables
             .iter()

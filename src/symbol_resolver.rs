@@ -154,9 +154,12 @@ use property_candidates::source_property_visible;
 pub(crate) use receiver_mro::{function_shape_matches, ReceiverMro};
 pub(crate) use resolved_symbol::ErrorReceiverSelection;
 pub use resolved_symbol::{
-    AmbiguousExtensionProperty, MemberFacets, ResolvedPropertySetter, SymRecv, Symbol,
+    AmbiguousExtensionProperty, EqualCandidates, MemberFacets, ResolvedPropertySetter, SymRecv,
+    Symbol,
 };
-pub(crate) use sam::{semantic_sam_signature, SamMethodDeclaration, SamMethodFrame, SamSignature};
+pub(crate) use sam::{
+    function_shape, semantic_sam_signature, SamMethodDeclaration, SamMethodFrame, SamSignature,
+};
 use scope_level_callables::{
     callables_from_symbols, fn_in_scope, level_functions, level_properties, owning_scope_level,
     symbols_in_function_scope, tagged_symbol_levels_in_function_scope, FunctionScopeRef,
@@ -704,6 +707,8 @@ pub struct SymbolResolver<'a> {
     type_variables: &'a [TyParamName],
     /// `+EagerLambdaAnalysis` in the calling file: a lambda's checked result decides applicability.
     eager_lambda_results: bool,
+    /// `+CompanionExtensions` in the calling file: written companion extensions are nameable.
+    companion_extensions: bool,
     /// The access site's callable visibility ([`CallableAccessSite`]), when the caller has a site.
     callable_access: Option<&'a dyn CallableAccessSite>,
 }
@@ -1117,48 +1122,6 @@ impl<'a> SymbolResolver<'a> {
         ResolvedMember::from_function(receiver, &selected, member, ret)
     }
 
-    /// Select the nearest in-scope extension property, rejecting equal-rank candidates.
-    pub fn select_extension_property(
-        &self,
-        receiver: Ty,
-        name: &str,
-    ) -> Result<Option<PropertyInfo>, AmbiguousExtensionProperty> {
-        self.select_extension_property_for_access(receiver, name, PropertyAccess::Read)
-    }
-
-    pub(crate) fn select_extension_property_for_write(
-        &self,
-        receiver: Ty,
-        name: &str,
-    ) -> Result<Option<PropertyInfo>, AmbiguousExtensionProperty> {
-        self.select_extension_property_for_access(receiver, name, PropertyAccess::Write)
-    }
-
-    fn select_extension_property_for_access(
-        &self,
-        receiver: Ty,
-        name: &str,
-        access: PropertyAccess,
-    ) -> Result<Option<PropertyInfo>, AmbiguousExtensionProperty> {
-        let levels = self.symbol_levels_in_scope(name);
-        for symbols in &levels {
-            let visible = level_properties(symbols)
-                .filter(|property| source_property_visible(self.lib, property));
-            if let Some(property) =
-                self.select_extension_property_from_callables(receiver, name, access, visible)?
-            {
-                return Ok(Some(property));
-            }
-        }
-        if !self.visibility_suppressed {
-            return Ok(None);
-        }
-        // kotlinc's visibility error is one applicability group across the tower: once no level
-        // has a visible extension property, the invisible ones of every level compete together.
-        let all = levels.iter().flat_map(|symbols| level_properties(symbols));
-        self.select_extension_property_from_callables(receiver, name, access, all)
-    }
-
     /// Classify one interned type identity. The type-side counterpart of [`resolve_symbol`].
     pub fn classifier(
         &self,
@@ -1543,6 +1506,7 @@ impl<'a> SymbolResolver<'a> {
                         ty,
                         name,
                         PropertyAccess::Read,
+                        EqualCandidates::Ambiguous,
                         callables.properties(),
                     )
                     .ok()
@@ -2727,16 +2691,6 @@ fn resolved_member_from_info_tracking(
     )
 }
 
-/// The member property of a family a reference names, with or without context parameters.
-fn referenced_member_property_from_callables(callables: &Callables) -> Option<PropertyInfo> {
-    callables
-        .properties()
-        .iter()
-        .filter(|property| property.kind == PropKind::Member && property.readable())
-        .min_by_key(|property| property.receiver_rank)
-        .cloned()
-}
-
 fn member_property_from_callables(
     callables: &Callables,
     access: PropertyAccess,
@@ -3531,15 +3485,13 @@ mod tests {
                     None
                 };
             std::rc::Rc::new(crate::libraries::ResolvedSymbols {
-                builtin_classifier: false,
                 classifier_name: classifier.as_ref().and(classifier_name),
                 classifier_declaration: classifier
                     .as_ref()
                     .and(classifier_name)
                     .map(crate::libraries::ClassifierDeclaration::Ordinary),
                 classifier: classifier.map(std::sync::Arc::new),
-                callables: Callables::None,
-                importable_declaration: false,
+                ..Default::default()
             })
         }
     }
@@ -3601,15 +3553,13 @@ mod tests {
                 classifier
             });
             std::rc::Rc::new(crate::libraries::ResolvedSymbols {
-                builtin_classifier: false,
                 classifier_name: classifier.as_ref().and(classifier_name),
                 classifier_declaration: classifier
                     .as_ref()
                     .and(classifier_name)
                     .map(crate::libraries::ClassifierDeclaration::Ordinary),
                 classifier: classifier.map(std::sync::Arc::new),
-                callables: Callables::None,
-                importable_declaration: false,
+                ..Default::default()
             })
         }
     }
@@ -3720,7 +3670,6 @@ mod tests {
                     crate::libraries::Callables::None
                 };
             std::rc::Rc::new(crate::libraries::ResolvedSymbols {
-                builtin_classifier: false,
                 classifier_declaration: classifier
                     .as_ref()
                     .and(classifier_name)
@@ -3732,7 +3681,7 @@ mod tests {
                 }),
                 classifier,
                 callables,
-                importable_declaration: false,
+                ..Default::default()
             })
         }
     }
@@ -4779,12 +4728,8 @@ mod tests {
                     _ => Vec::new(),
                 };
                 std::rc::Rc::new(crate::libraries::ResolvedSymbols {
-                    builtin_classifier: false,
-                    classifier_name: None,
-                    classifier_declaration: None,
-                    classifier: None,
                     callables: crate::libraries::Callables::Functions(FunctionSet { overloads }),
-                    importable_declaration: false,
+                    ..Default::default()
                 })
             }
         }
@@ -4829,12 +4774,8 @@ mod tests {
                     _ => Vec::new(),
                 };
                 std::rc::Rc::new(crate::libraries::ResolvedSymbols {
-                    builtin_classifier: false,
-                    classifier_name: None,
-                    classifier_declaration: None,
-                    classifier: None,
                     callables: crate::libraries::Callables::Functions(FunctionSet { overloads }),
-                    importable_declaration: false,
+                    ..Default::default()
                 })
             }
         }

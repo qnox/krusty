@@ -1179,6 +1179,8 @@ mod tests {
             "java/lang/Object",
             "java/lang/String",
             "java/util/List",
+            "java/util/Map",
+            "java/util/Collection",
             "java/lang/Void",
         ]
         .map(|name| to_kotlin_source_type_name(type_name(name)));
@@ -1188,9 +1190,15 @@ mod tests {
                 "java/lang/Object",
                 "kotlin/String",
                 "kotlin/collections/List",
+                "kotlin/collections/Map",
+                "kotlin/collections/Collection",
                 "java/lang/Void"
             ]
             .map(type_name)
+        );
+        assert_eq!(
+            to_kotlin_type_name(type_name("java/util/Map")),
+            type_name("kotlin/collections/Map")
         );
         assert_eq!(
             to_kotlin_type_name(type_name("java/lang/Object")),

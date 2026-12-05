@@ -107,12 +107,15 @@ fn version_warnings(settings: &LanguageSettings) -> Vec<CliWarning> {
         }
     };
     let mut warnings = Vec::new();
-    if status(settings.language_version, false).deprecated {
+    let language = status(settings.language_version, false);
+    let api = status(settings.api_version, true);
+    let retired = language.unsupported || api.unsupported;
+    if !retired && language.deprecated {
         warnings.push(deprecated(settings.language_version, false));
-    } else if status(settings.api_version, true).deprecated {
+    } else if !retired && api.deprecated {
         warnings.push(deprecated(settings.api_version, true));
     }
-    if !status(settings.language_version, false).stable {
+    if !language.stable {
         warnings.push(CliWarning {
             name: Some(krusty::diag::names::EXPERIMENTAL_LANGUAGE_VERSION),
             leveled: true,
@@ -194,6 +197,7 @@ pub(super) struct ParsedSettings {
     /// The last `-jvm-target` and `-Xjdk-release` values, settled together by [`finish_jvm_target`].
     jvm_target: Option<String>,
     jdk_release: Option<String>,
+    valhalla_value_classes: bool,
     api_version: Option<String>,
     /// The `-XXLanguage` values (`+Feature`, `-Feature`) in command-line order, which kotlinc
     /// applies last so they override everything else.
@@ -248,6 +252,12 @@ pub(super) fn apply(
     // compilation also needs to know it was written.
     if name == "-Xmulti-platform" {
         parsed.fragments.multi_platform = flag;
+    }
+    // The JVM switch also sets the backend configuration directly. Its language-feature
+    // entry in newer releases is handled separately by finish_language_settings.
+    if name == "-Xuse-inline-scopes-numbers" {
+        opts.inline_scopes_numbers = flag;
+        return;
     }
     if spec.changes_language_features() {
         return;
@@ -313,10 +323,10 @@ pub(super) fn apply(
         }
         "-jdk-home" => opts.jdk_home = Some(PathBuf::from(text)),
         "-Xjvm-enable-preview" => opts.jvm_enable_preview = flag,
+        "-Xvalhalla-value-classes" => parsed.valhalla_value_classes = flag,
         "-Xno-param-assertions" => opts.no_param_assertions = flag,
         "-Xno-call-assertions" => opts.no_call_assertions = flag,
         "-Xno-receiver-assertions" => opts.no_receiver_assertions = flag,
-        "-Xuse-inline-scopes-numbers" => opts.inline_scopes_numbers = flag,
         // `-Xlambdas` / `-Xsam-conversions` select how a lambda and a SAM conversion are realized:
         // `indy` is a `LambdaMetafactory` call site (kotlinc's default since 2.0), `class` gives each
         // lambda its own class extending `kotlin.jvm.internal.Lambda`. The two differ in the emitted
@@ -465,7 +475,11 @@ pub(super) fn finish_warning_policy(opts: &mut Options, parsed: &ParsedSettings)
 /// Settle the JVM target from `-jvm-target` and `-Xjdk-release`, as kotlinc's
 /// `configureJvmTargetAndRelease` does: a release names the target unless it predates 1.8, and an
 /// explicit target must agree with it.
-pub(super) fn finish_jvm_target(opts: &mut Options, parsed: &ParsedSettings) {
+pub(super) fn finish_jvm_target(
+    opts: &mut Options,
+    parsed: &ParsedSettings,
+    reference_version: KotlinVersion,
+) {
     let target = parsed.jvm_target.as_deref();
     let target = match parsed.jdk_release.as_deref() {
         None => target,
@@ -513,10 +527,34 @@ pub(super) fn finish_jvm_target(opts: &mut Options, parsed: &ParsedSettings) {
     };
     // Honor the target: it sets the emitted class-file version, and a value kotlinc refuses is its error.
     if let Some(target) = target {
-        match jvm_target_to_major(target) {
+        match jvm_target_to_major(target, reference_version) {
             Ok(major) => opts.jvm_target_major = Some(major),
             Err(error) => opts.errors.push(error),
         }
+    }
+    if parsed.valhalla_value_classes {
+        validate_valhalla_configuration(opts);
+    }
+}
+
+fn validate_valhalla_configuration(opts: &mut Options) {
+    // JVM 28 is the first target whose class files carry Valhalla value classes.
+    const VALHALLA_MAJOR: u16 = 28 + 44;
+    if opts.jvm_enable_preview
+        && opts
+            .jvm_target_major
+            .is_some_and(|major| major >= VALHALLA_MAJOR)
+    {
+        opts.refuse("-Xvalhalla-value-classes selects an output shape krusty does not emit".into());
+    } else {
+        opts.configuration_errors.push(
+            krusty::diag::render_message(
+                Some(krusty::diag::names::COMPILER_ARGUMENTS_ERROR),
+                "Valhalla value classes ('-Xvalhalla-value-classes') require JVM target 28 or later and the '-Xjvm-enable-preview' flag.",
+                opts.diagnostic_names,
+            )
+            .into_owned(),
+        );
     }
 }
 
@@ -569,51 +607,54 @@ pub(super) fn finish_language_settings(
         // kotlinc reports the notice before the problems found while reading the settings.
         opts.language_feature_problems.insert(0, notice);
     }
-    // A level kotlinc declares but no longer accepts is a different refusal from one it never
-    // heard of; it is reported only when every given level parses, and the language level first.
-    // An unrelated argument error reported before the levels does not drop the refusal.
-    let errors_before_levels = opts.errors.len();
-    let mut retired = None;
-    let mut level = |text: Option<String>, what: &str, language: bool| match text {
-        Some(text) => match LanguageVersion::parse_supported_for(&text, reference_version) {
-            Some(version) => Some(version),
-            None => {
-                let declared = LanguageVersion::from_major_minor_text(&text)
-                    .and_then(|version| {
-                        let status = if language {
-                            versions.language(version)
-                        } else {
-                            versions.api(version)
-                        };
-                        status.filter(|status| status.unsupported)
-                    })
-                    .is_some();
-                match versions.supported().first() {
-                    Some(first) if declared => {
-                        retired.get_or_insert_with(|| {
-                            format!(
-                                "{} version {text} is no longer supported; use version {first} or greater instead.",
-                                if language { "language" } else { "API" }
-                            )
-                        });
-                    }
-                    _ => opts.errors.push(format!(
-                        "unknown {what} version: {text}\nSupported {what} versions: {}",
-                        LanguageVersion::supported_text_for(reference_version)
-                    )),
-                }
-                None
+    let mut unknown_levels = Vec::new();
+    let mut level = |text: Option<String>, what: &str, language: bool| {
+        let text = text?;
+        let declared = LanguageVersion::from_major_minor_text(&text).filter(|&version| {
+            if language {
+                versions.language(version).is_some()
+            } else {
+                versions.api(version).is_some()
             }
-        },
-        None => None,
+        });
+        if declared.is_none() {
+            unknown_levels.push(format!(
+                "unknown {what} version: {text}\nSupported {what} versions: {}",
+                LanguageVersion::supported_text_for(reference_version)
+            ));
+        }
+        declared
     };
-    let language_level = level(parsed.language_version.take(), "language", true);
-    let api_version = level(parsed.api_version.take(), "API", false);
-    if let Some(retired) = retired.filter(|_| opts.errors.len() == errors_before_levels) {
-        opts.errors.push(retired);
+    let language_version = level(parsed.language_version.take(), "language", true)
+        .unwrap_or_else(|| LanguageVersion::default_for(reference_version));
+    let api_version = level(parsed.api_version.take(), "API", false).unwrap_or(language_version);
+    let retired_level = [
+        (
+            language_version,
+            versions.language(language_version),
+            "Language",
+        ),
+        (api_version, versions.api(api_version), "API"),
+    ]
+    .into_iter()
+    .find(|(_, status, _)| status.is_some_and(|status| status.unsupported));
+    if let Some((version, _, kind)) = retired_level {
+        let first = versions.supported()[0];
+        let message = format!(
+            "{kind} version {version} is no longer supported; use version {first} or greater instead."
+        );
+        opts.retired_version_error = Some(
+            krusty::diag::render_message(
+                Some(krusty::diag::names::UNSUPPORTED_LANGUAGE_VERSION),
+                &message,
+                opts.diagnostic_names,
+            )
+            .into_owned(),
+        );
+        opts.configuration_errors.extend(unknown_levels);
+    } else {
+        opts.errors.extend(unknown_levels);
     }
-    let language_version =
-        language_level.unwrap_or_else(|| LanguageVersion::default_for(reference_version));
     let feature_arguments = language_features::feature_arguments(explicit);
     let common = language_features::common_settings(&feature_arguments);
     let progressive = if parsed.progressive {
@@ -623,66 +664,125 @@ pub(super) fn finish_language_settings(
     };
     let settings =
         language_features::ordered_settings(common.clone(), progressive.clone(), &manual);
-    match LanguageSettings::for_release(reference_version, language_version, api_version, &settings)
-    {
-        Ok(settings) => {
-            for refusal in language_features::unmodeled_feature_errors(
-                &feature_arguments,
-                &settings.features,
-                target,
-            ) {
-                opts.refuse(refusal);
+    // A retired level still participates in configuration so the diagnostics describe the
+    // requested language and API levels. The final report rejects it before opening sources.
+    let settings = match LanguageSettings::for_release(
+        reference_version,
+        language_version,
+        Some(api_version),
+        &settings,
+    ) {
+        Ok(settings) => settings,
+        Err(error) if retired_level.is_some() => {
+            opts.configuration_errors.push(error);
+            let mut features =
+                LangFeatures::for_release(reference_version, language_version, api_version);
+            for setting in &settings {
+                features.set(&setting.feature, setting.enabled);
             }
-            let (cannot_disable, pre_release) = language_features::manual_setting_checks(
-                &manual,
-                table,
-                versions,
+            LanguageSettings {
                 language_version,
-            );
-            opts.configuration_errors.extend(cannot_disable);
-            let defaults = LangFeatures::for_release(
-                reference_version,
-                settings.language_version,
-                settings.api_version,
-            );
-            let mut before_progressive = defaults.clone();
-            for setting in &common {
-                before_progressive.set(&setting.feature, setting.enabled);
+                api_version,
+                features,
             }
-            if let Some(refusal) = language_features::unmodeled_progressive_error(
-                &progressive,
-                &before_progressive,
-                target,
-            ) {
-                opts.refuse(refusal);
-            }
-            let redundant = language_features::redundancy_warnings(
-                &feature_arguments,
-                &defaults,
-                settings.api_version,
-            );
-            opts.warnings = settings_warnings(
-                &settings,
-                pre_release,
-                redundant,
-                parsed.progressive,
-                opts.suppress_version_warnings,
-                lifecycle,
-            );
-            opts.install_language_settings(settings);
         }
         Err(error) => {
-            let features = LangFeatures::for_release(
-                reference_version,
-                language_version,
-                api_version.unwrap_or(language_version),
-            );
+            let features =
+                LangFeatures::for_release(reference_version, language_version, api_version);
             for refusal in
                 language_features::unmodeled_feature_errors(&feature_arguments, &features, target)
             {
                 opts.refuse(refusal);
             }
             opts.errors.push(error);
+            return;
         }
+    };
+    let (cannot_disable, pre_release) = language_features::manual_setting_checks(
+        &manual,
+        table,
+        versions,
+        settings.features.reference(),
+        language_version,
+    );
+    opts.configuration_errors.extend(cannot_disable);
+    let defaults = LangFeatures::for_release(
+        reference_version,
+        settings.language_version,
+        settings.api_version,
+    );
+    let redundant =
+        language_features::redundancy_warnings(&feature_arguments, &defaults, settings.api_version);
+    opts.warnings = settings_warnings(
+        &settings,
+        pre_release,
+        redundant,
+        parsed.progressive,
+        opts.suppress_version_warnings,
+        lifecycle,
+    );
+    if retired_level.is_none() {
+        for refusal in language_features::unmodeled_feature_errors(
+            &feature_arguments,
+            &settings.features,
+            target,
+        ) {
+            opts.refuse(refusal);
+        }
+        let mut before_progressive = defaults.clone();
+        for setting in &common {
+            before_progressive.set(&setting.feature, setting.enabled);
+        }
+        if let Some(refusal) = language_features::unmodeled_progressive_error(
+            &progressive,
+            &before_progressive,
+            target,
+        ) {
+            opts.refuse(refusal);
+        }
+        opts.install_language_settings(settings);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use krusty::diag::DiagnosticNames;
+
+    #[test]
+    fn valhalla_value_classes_need_target_28_and_preview() {
+        let diagnostic = "Valhalla value classes ('-Xvalhalla-value-classes') require JVM target 28 or later and the '-Xjvm-enable-preview' flag.";
+        let configure = |target: Option<&str>, preview, diagnostic_names| {
+            let mut opts = Options {
+                jvm_enable_preview: preview,
+                diagnostic_names,
+                ..Options::default()
+            };
+            let settings = ParsedSettings {
+                jvm_target: target.map(str::to_string),
+                valhalla_value_classes: true,
+                ..ParsedSettings::default()
+            };
+            finish_jvm_target(&mut opts, &settings, KotlinVersion::V2_5_0);
+            opts
+        };
+        for (target, preview) in [(None, false), (Some("27"), true), (Some("28"), false)] {
+            let opts = configure(target, preview, DiagnosticNames::Hidden);
+            assert_eq!(
+                opts.configuration_errors,
+                [diagnostic.replacen("Valhalla", "valhalla", 1)]
+            );
+            assert!(opts.refusals.is_empty());
+        }
+        assert_eq!(
+            configure(None, false, DiagnosticNames::Rendered).configuration_errors,
+            [format!("[COMPILER_ARGUMENTS_ERROR] {diagnostic}")]
+        );
+        let opts = configure(Some("28"), true, DiagnosticNames::Hidden);
+        assert!(opts.configuration_errors.is_empty());
+        assert_eq!(
+            opts.refusals,
+            ["-Xvalhalla-value-classes selects an output shape krusty does not emit"]
+        );
     }
 }

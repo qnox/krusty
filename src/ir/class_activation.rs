@@ -13,10 +13,15 @@ use super::TypeName;
 /// initializes, which may be declared in another file of the module.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum IrClassActivationStep {
-    /// Run the classifier's own deferred statics, in declaration order, at most once.
+    /// Run the classifier's own deferred statics, in declaration order, at most once. From Kotlin
+    /// 2.5 that is the ones written before its `companion object`; earlier releases run them all
+    /// here.
     OwnStatics(TypeName),
     /// Initialize the classifier's companion object.
     Companion(TypeName),
+    /// Run the classifier's own deferred statics written after its `companion object`, which
+    /// Kotlin 2.5 initializes in program order. Earlier releases never record this step.
+    OwnStaticsAfterCompanion(TypeName),
     /// Initialize a superclass declared in another module, through the activation entry that
     /// module publishes for it. It comes first: the module chain extends it.
     Dependency(TypeName),
@@ -29,6 +34,9 @@ pub struct IrClassActivation {
     /// Every step, in the language rule's order. Kotlin/Wasm runs them all for a reference to the
     /// class's companion object and for a subclass in another module.
     pub steps: Box<[IrClassActivationStep]>,
+    /// Every step on Kotlin/Native, whose releases before 2.5 store the statics written after the
+    /// `companion object` with the others.
+    pub native_steps: Box<[IrClassActivationStep]>,
     /// When Kotlin/Native runs which steps.
     pub native: IrActivationTriggers,
     /// When Kotlin/Wasm runs which steps.
@@ -52,4 +60,8 @@ pub struct IrActivationTriggers {
     pub on_constructor_entry: Box<[IrClassActivationStep]>,
     /// A use of the class's statics: a block property's storage, or a block function or accessor.
     pub on_static_use: Box<[IrClassActivationStep]>,
+    /// The first access to the class's companion object, before it is constructed: everything
+    /// the class initializes ahead of that companion. Empty when the target initializes a
+    /// companion object alone.
+    pub before_companion: Box<[IrClassActivationStep]>,
 }

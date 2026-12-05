@@ -34,7 +34,7 @@ fn assert_members_and_metadata_match_kotlinc_on(
             class,
             classpath,
             "17",
-            &["-XXLanguage:+CompanionBlocksAndExtensions".to_string()],
+            &common::language_directives::kotlinc_args(LANGUAGE),
         )
         .expect("reference kotlinc and javap are provisioned");
         assert_eq!(
@@ -50,6 +50,33 @@ fn assert_members_and_metadata_match_kotlinc_on(
         comparisons.push(comparison);
     }
     comparisons
+}
+
+/// `box()`'s answer for a program with a stored property in an interface's `companion { … }`
+/// block. 2.4.21 emits its field as a private static of the interface, which the JVM refuses to
+/// load; krusty reproduces that ([`krusty::kotlin_version::Quirk::InterfaceBlockPropertyFieldIsPrivateStatic`]),
+/// and `kotlinc_defects_e2e` compares it with kotlinc. From 2.5 the program runs on the JVM.
+fn run_interface_block_program(src: &str, interface: &str) -> String {
+    use krusty::kotlin_version::{Quirk, ReferenceProfile};
+    let quirks = ReferenceProfile::of_release(krusty::kotlin_version::environment_release());
+    if quirks.has(Quirk::InterfaceBlockPropertyFieldIsPrivateStatic) {
+        let answer = common::compile_and_run_box_files(
+            &[("Main.kt", &format!("{LANGUAGE}{src}"))],
+            &[common::stdlib_jar()],
+            Some(common::jdk_modules().as_path()),
+        );
+        assert_eq!(
+            answer.as_deref(),
+            Some(
+                format!(
+                    "ERROR:ClassFormatError:Illegal field modifiers in class {interface}: 0x1A"
+                )
+                .as_str()
+            )
+        );
+        return "OK".to_string();
+    }
+    run(src).expect("interface block property")
 }
 
 #[test]
@@ -305,24 +332,32 @@ fn private_interface_block_functions_go_through_interface_accessors() {
     common::expect_box_same_as_kotlinc(&format!("{LANGUAGE}{SRC}"), "InterfaceBlockAccessors");
 }
 
-/// kotlinc treats a block property of an interface as an interface property: without a getter
-/// body it is abstract, initializer or not, and an abstract interface property cannot be private.
-/// So no private interface storage exists to reach through accessors; a private property with a
-/// getter body has no backing field and stays legal.
+/// Each release restricts storage in interface companion blocks at the offending modifier.
 #[test]
-fn private_interface_block_property_without_a_getter_is_rejected() {
+fn interface_companion_block_storage_checks_use_the_declared_modifiers() {
     const SRC: &str = "// LANGUAGE: +CompanionBlocksAndExtensions\n\
         interface Registry {\n\
         \x20   companion {\n\
         \x20       private val seed: Int = 1\n\
         \x20       private lateinit var count: String\n\
+        \x20       lateinit var publicCount: String\n\
+        \x20       private const val TOKEN = \"secret\"\n\
+        \x20       const val RULE = \"public\"\n\
         \x20       private val derived: Int get() = 3\n\
         \x20       private fun next(): Int = derived\n\
         \x20   }\n\
-        }\n";
+        }\n\
+        class Holder { companion {\n\
+        \x20   lateinit var count: String\n\
+        \x20   private const val TOKEN = \"class\"\n\
+        } }\n\
+        interface WithObject { companion object {\n\
+        \x20   lateinit var count: String\n\
+        \x20   private const val TOKEN = \"object\"\n\
+        } }\n";
     common::assert_errors_match_kotlinc(
         &[("Main.kt", SRC)],
-        &["-XXLanguage:+CompanionBlocksAndExtensions".to_string()],
+        &common::language_directives::kotlinc_args(LANGUAGE),
     );
 }
 
@@ -343,7 +378,7 @@ fn private_block_members_are_owned_by_their_class_not_their_file() {
         }\n";
     common::assert_errors_match_kotlinc(
         &[("Main.kt", SRC)],
-        &["-XXLanguage:+CompanionBlocksAndExtensions".to_string()],
+        &common::language_directives::kotlinc_args(LANGUAGE),
     );
 }
 
@@ -361,7 +396,7 @@ fn private_block_member_access_uses_the_declaring_class_lexical_boundary() {
         }\n";
     common::assert_errors_match_kotlinc(
         &[("Main.kt", SRC)],
-        &["-XXLanguage:+CompanionBlocksAndExtensions".to_string()],
+        &common::language_directives::kotlinc_args(LANGUAGE),
     );
 }
 
@@ -373,7 +408,7 @@ fn private_block_members_are_not_visible_from_another_file() {
         fun illegal(): String = Secret.hidden()\n";
     common::assert_errors_match_kotlinc(
         &[("Secret.kt", DECLARATION), ("Use.kt", USE)],
-        &["-XXLanguage:+CompanionBlocksAndExtensions".to_string()],
+        &common::language_directives::kotlinc_args(LANGUAGE),
     );
 }
 
@@ -387,7 +422,7 @@ fn kotlin_classifier_scope_does_not_inherit_companion_block_members() {
         fun invalid(): String { return Child.marker() }\n";
     common::assert_errors_match_kotlinc(
         &[("Main.kt", SRC)],
-        &["-XXLanguage:+CompanionBlocksAndExtensions".to_string()],
+        &common::language_directives::kotlinc_args(LANGUAGE),
     );
 }
 
@@ -423,6 +458,116 @@ fn nested_class_block_members_belong_to_the_nested_class() {
         fun box() = Outer.Nested.v\n";
     assert_members_and_metadata_match_kotlinc("NestedBlock", SRC, &["Outer$Nested"]);
     assert_eq!(run(SRC).expect("nested block"), "OK");
+}
+
+/// From 2.5 a class's static state initializes in program order on Native too: the statics written
+/// after the `companion object` run after it, through the recorded `OwnStaticsAfterCompanion`
+/// step. The program is the shared regression; the JVM kotlinc of the release answers `OK` first.
+#[test]
+fn class_statics_initialize_in_program_order_on_native_from_2_5() {
+    const RELEASE: krusty::kotlin_version::KotlinVersion =
+        krusty::kotlin_version::KotlinVersion::V2_5_0;
+    let target = krusty_native::NativeTarget::host().filter(|t| krusty_native::can_link(*t));
+    let cases = [
+        (
+            "InitializationOrder",
+            include_str!("box_regressions/companionBlockInitializationOrderFrom2_5.kt"),
+        ),
+        (
+            "InterfaceInitializationReentry",
+            include_str!("box_regressions/interfaceBlockStorageCallsPrivateFunctions.kt"),
+        ),
+    ];
+    for (name, source) in cases {
+        let build = ReleaseBuild::new(
+            name,
+            source,
+            RELEASE,
+            &["+CompanionBlocks", "+CompanionExtensions"],
+        );
+        let (expected, _) = build.box_results();
+        assert_eq!(expected, "OK", "{name} on kotlinc {RELEASE}");
+        let Some(target) = target else { continue };
+        let image =
+            common::native_backend::native_image_in(&[(name, source)], target, Some(RELEASE))
+                .unwrap_or_else(|outcome| {
+                    panic!("the native backend must lower {name}: {outcome:?}")
+                });
+        let output = common::native_backend::run_native_image(&image, name, &[], b"")
+            .unwrap_or_else(|outcome| panic!("{name} must run: {outcome:?}"));
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let (_, answer) = stdout
+            .split_once(krusty_native::BOX_RESULT_FRAME)
+            .unwrap_or_else(|| panic!("{name} framed no answer: {stdout:?}"));
+        assert_eq!(answer, expected, "{name} on Native under {RELEASE}");
+    }
+}
+
+/// From 2.5 a file compiled with `CompanionBlocks` initializes a class on Native as the JVM does:
+/// the superclass chain and the default-member superinterfaces first, each with its companion
+/// object, whenever the class's companion is reached or the class is constructed. The program is
+/// the shared regression; the JVM kotlinc of the release answers `OK` first.
+#[test]
+fn native_initializes_supertypes_before_a_companion_under_companion_blocks() {
+    const RELEASE: krusty::kotlin_version::KotlinVersion =
+        krusty::kotlin_version::KotlinVersion::V2_5_0;
+    const SRC: &str = include_str!("box_regressions/companionObjectInitOrderSupertypesFirst.kt");
+    let build = ReleaseBuild::new(
+        "SupertypesFirst",
+        SRC,
+        RELEASE,
+        &["+CompanionBlocks", "+CompanionExtensions"],
+    );
+    let (expected, _) = build.box_results();
+    assert_eq!(expected, "OK", "kotlinc {RELEASE}");
+    let Some(target) = krusty_native::NativeTarget::host().filter(|t| krusty_native::can_link(*t))
+    else {
+        return;
+    };
+    // Without the quirk directives, so Native compiles as kotlinc-native does.
+    let src = krusty::kotlin_version::QuirkFixes::without_test_directives(SRC);
+    let image = common::native_backend::native_image_in(
+        &[("SupertypesFirst", &src)],
+        target,
+        Some(RELEASE),
+    )
+    .unwrap_or_else(|outcome| panic!("the native backend must lower it: {outcome:?}"));
+    let output = common::native_backend::run_native_image(&image, "SupertypesFirst", &[], b"")
+        .unwrap_or_else(|outcome| panic!("the program must run: {outcome:?}"));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let (_, answer) = stdout
+        .split_once(krusty_native::BOX_RESULT_FRAME)
+        .unwrap_or_else(|| panic!("the program framed no answer: {stdout:?}"));
+    assert_eq!(answer, expected, "Native under {RELEASE}");
+}
+
+/// Under `CompanionBlocks` kotlinc-native initializes a class's supertypes first but still after
+/// the constructor's arguments, which the JVM does not: the shared regression stops at its
+/// `Argued(note("2"))` check with the order kotlinc-native 2.5.0 produces.
+// PLATFORM-SPECIFIC: the answer is kotlinc-native's own, measured with the 2.5.0 distribution;
+// the JVM answers `OK` for the same program.
+#[test]
+fn native_initializes_a_class_after_its_constructor_arguments_under_companion_blocks() {
+    const RELEASE: krusty::kotlin_version::KotlinVersion =
+        krusty::kotlin_version::KotlinVersion::V2_5_0;
+    // Without the quirk directives, so the program compiles as kotlinc-native does.
+    let src = krusty::kotlin_version::QuirkFixes::without_test_directives(include_str!(
+        "box_regressions/companionBlockClassInitialization.kt"
+    ));
+    let Some(target) = krusty_native::NativeTarget::host().filter(|t| krusty_native::can_link(*t))
+    else {
+        return;
+    };
+    let image =
+        common::native_backend::native_image_in(&[("BlockInit", &src)], target, Some(RELEASE))
+            .unwrap_or_else(|outcome| panic!("the native backend must lower it: {outcome:?}"));
+    let output = common::native_backend::run_native_image(&image, "BlockInit", &[], b"")
+        .unwrap_or_else(|outcome| panic!("the program must run: {outcome:?}"));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let (_, answer) = stdout
+        .split_once(krusty_native::BOX_RESULT_FRAME)
+        .unwrap_or_else(|| panic!("the program framed no answer: {stdout:?}"));
+    assert_eq!(answer, "Fail: constructor arguments: 0BDCF1A2G");
 }
 
 /// A block member's source position is among its class's members, where it was written: the
@@ -742,7 +887,7 @@ fn companion_extension_has_no_value_receiver() {
         companion fun C.g() = m()\n";
     common::assert_errors_match_kotlinc(
         &[("Main.kt", SRC)],
-        &["-XXLanguage:+CompanionBlocksAndExtensions".to_string()],
+        &common::language_directives::kotlinc_args(LANGUAGE),
     );
 }
 
@@ -768,14 +913,14 @@ fn kotlinc_resolves_block_members_from_krusty_metadata() {
     }
     let main = dir.join("Main.kt");
     std::fs::write(&main, MAIN).expect("write main");
-    let args = [
+    let mut args = common::language_directives::kotlinc_args(LANGUAGE);
+    args.extend([
         "-d".to_string(),
         dir.join("out").to_string_lossy().into_owned(),
-        "-XXLanguage:+CompanionBlocksAndExtensions".to_string(),
         "-cp".to_string(),
         lib.to_string_lossy().into_owned(),
         main.to_string_lossy().into_owned(),
-    ];
+    ]);
     let Some((code, stderr)) = common::kotlinc_compile(&args) else {
         return;
     };
@@ -958,7 +1103,7 @@ fn associated_declarations_are_not_members_of_instances() {
         }\n";
     common::assert_errors_match_kotlinc(
         &[("Main.kt", SRC)],
-        &["-XXLanguage:+CompanionBlocksAndExtensions".to_string()],
+        &common::language_directives::kotlinc_args(LANGUAGE),
     );
 }
 
@@ -1001,7 +1146,7 @@ fn library_internal_block_property_is_invisible_outside_its_module() {
     let result = common::compiler_diagnostics_with_reference_args(
         &[("Main.kt", &main)],
         &classpath,
-        &["-XXLanguage:+CompanionBlocksAndExtensions".to_string()],
+        &common::language_directives::kotlinc_args(LANGUAGE),
     );
     common::expect_identical_rejection(&result, "internal library block property");
     assert_eq!(
@@ -1052,7 +1197,7 @@ fn static_scope_reference_without_an_expected_type_is_ambiguous() {
         }\n";
     common::assert_error_blocks_match_kotlinc(
         &[("Main.kt", SRC)],
-        &["-XXLanguage:+CompanionBlocksAndExtensions".to_string()],
+        &common::language_directives::kotlinc_args(LANGUAGE),
     );
 }
 
@@ -1081,7 +1226,7 @@ fn qualified_overloaded_block_function_reference_has_one_ambiguity() {
         fun ref() = C::f\n";
     common::assert_error_blocks_match_kotlinc(
         &[("Main.kt", SRC)],
-        &["-XXLanguage:+CompanionBlocksAndExtensions".to_string()],
+        &common::language_directives::kotlinc_args(LANGUAGE),
     );
 }
 
@@ -1279,11 +1424,421 @@ fn a_companion_block_member_reference_rejects_type_arguments_in_its_qualifier() 
         \x20       Test<Int>.GInner<Int>::foo\n\
         \x20   }\n\
         }\n";
-    common::assert_errors_match_kotlinc(
-        &[("Main.kt", SRC)],
-        &[
-            "-XXLanguage:+CompanionBlocksAndExtensions".to_string(),
-            "-XXLanguage:+ProperSupportOfInnerClassesInCallableReferenceLHS".to_string(),
-        ],
+    let mut args = common::language_directives::kotlinc_args(LANGUAGE);
+    args.push("-XXLanguage:+ProperSupportOfInnerClassesInCallableReferenceLHS".to_string());
+    common::assert_errors_match_kotlinc(&[("Main.kt", SRC)], &args);
+}
+
+/// One program compiled by a Kotlin release's kotlinc and by krusty pinned to that release, each
+/// against that release's standard library.
+struct ReleaseBuild {
+    work: std::path::PathBuf,
+    stdlib: std::path::PathBuf,
+    facade: String,
+    reference: std::path::PathBuf,
+    krusty: std::path::PathBuf,
+}
+
+impl ReleaseBuild {
+    /// Compile `src`, saved as `<stem>.kt`, with `release`'s kotlinc and with krusty under that
+    /// release's language settings, both with the `-XXLanguage` `features`.
+    fn new(
+        stem: &str,
+        src: &str,
+        release: krusty::kotlin_version::KotlinVersion,
+        features: &[&str],
+    ) -> Self {
+        let name = release.to_string();
+        let work = common::scratch_dir().expect("allocate a scratch directory");
+        let source = work.join(format!("{stem}.kt"));
+        std::fs::write(&source, src).expect("write the fixture");
+        let stdlib = common::kotlinc_server::kotlinc_lib_for_release(&name)
+            .unwrap_or_else(|| panic!("kotlinc {name}"))
+            .join("kotlin-stdlib.jar");
+        let build = ReleaseBuild {
+            reference: work.join("kotlinc"),
+            krusty: work.join("krusty"),
+            facade: format!("{stem}Kt"),
+            stdlib,
+            work,
+        };
+        let mut args: Vec<String> = vec![
+            source.to_string_lossy().into_owned(),
+            "-no-stdlib".into(),
+            "-cp".into(),
+            build.stdlib.to_string_lossy().into_owned(),
+            "-d".into(),
+            build.reference.to_string_lossy().into_owned(),
+        ];
+        args.extend(
+            features
+                .iter()
+                .map(|feature| format!("-XXLanguage:{feature}")),
+        );
+        let (code, stderr) = common::kotlinc_server::kotlinc_compile_for_release(&name, &args)
+            .unwrap_or_else(|| panic!("kotlinc {name}"));
+        assert_eq!(code, 0, "{stem}: kotlinc {name}: {stderr}");
+        let settings = krusty::language_settings::LanguageSettings::for_release(
+            release,
+            krusty::language_version::LanguageVersion::default_for(release),
+            None,
+            &features
+                .iter()
+                .map(|feature| krusty::features::FeatureSetting {
+                    feature: feature.trim_start_matches('+').to_string(),
+                    enabled: true,
+                })
+                .collect::<Vec<_>>(),
+        )
+        .expect("release settings");
+        let files = common::source_set_compile::compile(
+            &[(&format!("{stem}.kt"), src)],
+            std::slice::from_ref(&build.stdlib),
+            Some(common::jdk_modules().as_path()),
+            None,
+            None,
+            &settings,
+        )
+        .unwrap_or_else(|| panic!("{stem}: krusty compiles under {name}"));
+        for (class, bytes) in files {
+            let path = build
+                .krusty
+                .join(format!("{}.class", class.trim_end_matches(".class")));
+            std::fs::create_dir_all(path.parent().expect("a class directory")).expect("mkdir");
+            std::fs::write(path, bytes).expect("write a class");
+        }
+        build
+    }
+
+    /// kotlinc's bytes of `class`.
+    fn reference_class(&self, class: &str) -> Vec<u8> {
+        Self::read_class(&self.reference, class)
+    }
+
+    /// krusty's bytes of `class`.
+    fn krusty_class(&self, class: &str) -> Vec<u8> {
+        Self::read_class(&self.krusty, class)
+    }
+
+    fn read_class(dir: &std::path::Path, class: &str) -> Vec<u8> {
+        std::fs::read(dir.join(format!("{class}.class")))
+            .unwrap_or_else(|error| panic!("{class} in {}: {error}", dir.display()))
+    }
+
+    /// The class files one compiler wrote, by name.
+    fn class_files(dir: &std::path::Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .expect("list the output")
+            .map(|entry| {
+                entry
+                    .expect("an output entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .filter(|name| name.ends_with(".class"))
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// `box()`'s result from kotlinc's classes and from krusty's.
+    fn box_results(&self) -> (String, String) {
+        let run = |dir: &std::path::Path| {
+            common::run_box(&[], &self.facade, &[self.stdlib.clone(), dir.to_path_buf()])
+                .expect("the JVM runs box()")
+        };
+        (run(&self.reference), run(&self.krusty))
+    }
+}
+
+impl Drop for ReleaseBuild {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.work);
+    }
+}
+
+/// A public block property of an interface is a static method of that interface. The read in
+/// `box()` names it with an `InterfaceMethodref`; a `Methodref` fails to link.
+#[test]
+fn interface_block_property_is_read_through_an_interface_method() {
+    const SRC: &str = "interface I {\n\
+        \x20   companion {\n\
+        \x20       val blockA: String = \"O\"\n\
+        \x20   }\n\
+        }\n\
+        fun box() = I.blockA + \"K\"\n";
+    assert_eq!(run_interface_block_program(SRC, "I"), "OK");
+}
+
+/// Delegated block properties stay on the classifiers that declare them. Two `var a by …`
+/// members, one on a class and one on an interface, would otherwise both publish `getA` on the
+/// file facade.
+#[test]
+fn delegated_block_properties_stay_on_their_declaring_classifiers() {
+    const SRC: &str = "import kotlin.properties.ReadWriteProperty\n\
+        import kotlin.reflect.KProperty\n\
+        class Store(var value: String) : ReadWriteProperty<Any?, String> {\n\
+        \x20   override fun getValue(thisRef: Any?, property: KProperty<*>) = value\n\
+        \x20   override fun setValue(thisRef: Any?, property: KProperty<*>, v: String) { value = v }\n\
+        }\n\
+        class C {\n\
+        \x20   companion {\n\
+        \x20       var a: String by Store(\"O\")\n\
+        \x20   }\n\
+        }\n\
+        interface I {\n\
+        \x20   companion {\n\
+        \x20       var a: String by Store(\"K\")\n\
+        \x20   }\n\
+        }\n\
+        fun box(): String {\n\
+        \x20   val r = C.a + I.a\n\
+        \x20   return if (r == \"OK\") \"OK\" else r\n\
+        }\n";
+    assert_eq!(run_interface_block_program(SRC, "I"), "OK");
+}
+
+/// On the 2.5 reference, a delegated companion property's `x$delegate` hoisted to its class is
+/// part of the companion's initialization: it is stored before the companion's later properties
+/// read it, even when a block property follows the companion object.
+#[test]
+fn hoisted_companion_delegate_initializes_with_its_companion_on_2_5() {
+    const SRC: &str = "var log = \"\"\n\
+        class A {\n\
+        \x20   val p1 = 1\n\
+        \x20   fun f1() = 1\n\
+        \x20   fun f2() = 1\n\
+        \x20   companion { val b0: String = run { log += \"0\"; \"0\" } }\n\
+        \x20   companion object {\n\
+        \x20       val x by lazy { log += \"X\"; \"O\" }\n\
+        \x20       val y = x + \"K\"\n\
+        \x20   }\n\
+        \x20   companion { val block: String = run { log += \"B\"; \"b\" } }\n\
+        }\n\
+        fun box(): String {\n\
+        \x20   val r = A.y + A.block\n\
+        \x20   return if (r == \"OKb\") \"OK:$log\" else \"FAIL:$r:$log\"\n\
+        }\n";
+    let build = ReleaseBuild::new(
+        "HoistedDelegate",
+        SRC,
+        krusty::kotlin_version::KotlinVersion::V2_5_0,
+        &["+CompanionBlocks", "+CompanionExtensions"],
     );
+    let (expected, actual) = build.box_results();
+    assert!(
+        expected.starts_with("OK:"),
+        "kotlinc ran the program: {expected}"
+    );
+    assert_eq!(actual, expected);
+}
+
+/// From 2.5 a class's static state initializes in program order: the stores of the block
+/// properties written before its `companion object`, the companion's construction, properties and
+/// `init` blocks, then the block properties written after it. Before 2.5 every block property is
+/// stored before the companion's initialization. krusty gives each release's own order. The
+/// programs are the shared regressions, each pinned to the releases it belongs to.
+#[test]
+fn block_and_companion_object_initialization_follow_each_release() {
+    for (release, features, source) in [
+        (
+            krusty::kotlin_version::KotlinVersion::V2_4_21,
+            &["+CompanionBlocksAndExtensions"][..],
+            include_str!("box_regressions/companionBlockInitializationOrderBefore2_5.kt"),
+        ),
+        (
+            krusty::kotlin_version::KotlinVersion::V2_5_0,
+            &["+CompanionBlocks", "+CompanionExtensions"][..],
+            include_str!("box_regressions/companionBlockInitializationOrderFrom2_5.kt"),
+        ),
+    ] {
+        let source =
+            krusty::conformance::prepare_test_source(source, krusty::conformance::TestTarget::Jvm);
+        let build = ReleaseBuild::new("InitializationOrder", &source, release, features);
+        let (expected, actual) = build.box_results();
+        assert_eq!(expected, "OK", "{release}: kotlinc");
+        assert_eq!(actual, expected, "{release}");
+    }
+}
+
+#[test]
+fn interface_storage_initializers_use_the_interfaces_private_call_bridges() {
+    let source = include_str!("box_regressions/interfaceBlockStorageCallsPrivateFunctions.kt");
+    let build = ReleaseBuild::new(
+        "InterfaceStoragePrivateCalls",
+        source,
+        krusty::kotlin_version::KotlinVersion::V2_5_0,
+        &["+CompanionBlocks"],
+    );
+    let (expected, actual) = build.box_results();
+    assert_eq!(expected, "OK", "kotlinc ran both storage initializers");
+    assert_eq!(actual, expected);
+    for class in ["I", "I$$PrivateFields1", "I$$PrivateFields2"] {
+        let krusty = build.krusty_class(class);
+        let reference = build.reference_class(class);
+        assert_eq!(
+            common::member_table(&krusty),
+            common::member_table(&reference),
+            "{class}: kotlinc's member table"
+        );
+        let krusty = krusty::jvm::classreader::parse_class(&krusty).expect("Krusty class metadata");
+        let reference =
+            krusty::jvm::classreader::parse_class(&reference).expect("kotlinc class metadata");
+        assert_eq!(
+            krusty.inner_classes, reference.inner_classes,
+            "{class}: kotlinc's InnerClasses entries"
+        );
+    }
+}
+
+/// From Kotlin 2.5 an interface's block properties are stored: kotlinc keeps their fields in
+/// synthetic `$$PrivateFields1` (blocks before the companion object) and `$$PrivateFields2`
+/// (blocks after it) classes behind the interface's static accessors, and the interface's
+/// `<clinit>` initializes each class at its place around the companion object.
+#[test]
+fn interface_block_storage_follows_kotlinc_2_5() {
+    const SRC: &str = "var log = \"\"\n\
+        interface Ordered {\n\
+        \x20   companion {\n\
+        \x20       val before: String = run { log += \"A\"; \"a\" }\n\
+        \x20       var counter: Int = run { log += \"B\"; 1 }\n\
+        \x20       fun describe() = before + counter\n\
+        \x20   }\n\
+        \x20   companion object {\n\
+        \x20       val inObject: String = run { log += \"C\"; \"c\" }\n\
+        \x20       init { log += \"I\" }\n\
+        \x20   }\n\
+        \x20   companion {\n\
+        \x20       const val tag = \"t\"\n\
+        \x20       val after: String = run { log += \"D\"; \"d\" }\n\
+        \x20   }\n\
+        }\n\
+        interface AfterObject {\n\
+        \x20   companion object { val o = \"o\" }\n\
+        \x20   companion { val late: String = run { log += \"L\"; \"l\" } }\n\
+        }\n\
+        fun box(): String {\n\
+        \x20   Ordered.counter = Ordered.counter + 1\n\
+        \x20   val values = Ordered.describe() + Ordered.inObject + Ordered.after + Ordered.tag\n\
+        \x20   val late = AfterObject.late + AfterObject.o\n\
+        \x20   return if (values == \"a2cdt\" && late == \"lo\") \"OK:$log\" else \"FAIL:$values:$late:$log\"\n\
+        }\n";
+    let build = ReleaseBuild::new(
+        "InterfaceStorage",
+        SRC,
+        krusty::kotlin_version::KotlinVersion::V2_5_0,
+        &["+CompanionBlocks", "+CompanionExtensions"],
+    );
+    for class in [
+        "Ordered",
+        "Ordered$$PrivateFields1",
+        "Ordered$$PrivateFields2",
+        "AfterObject",
+        "AfterObject$$PrivateFields2",
+    ] {
+        let (krusty, reference) = (build.krusty_class(class), build.reference_class(class));
+        assert_eq!(
+            common::member_table(&krusty),
+            common::member_table(&reference),
+            "{class}: kotlinc's member table"
+        );
+        assert_eq!(
+            common::raw_kotlin_metadata(&krusty),
+            common::raw_kotlin_metadata(&reference),
+            "{class}: kotlinc's @Metadata"
+        );
+    }
+    assert_eq!(
+        ReleaseBuild::class_files(&build.krusty),
+        ReleaseBuild::class_files(&build.reference),
+        "kotlinc's class files"
+    );
+    let (expected, actual) = build.box_results();
+    assert!(
+        expected.starts_with("OK:"),
+        "kotlinc ran the program: {expected}"
+    );
+    assert_eq!(actual, expected);
+}
+
+/// An interface's block-property storage keeps every fact of the property's field when it moves to
+/// the private-fields class: a `@Volatile` var's `ACC_VOLATILE`, a generic type's `Signature`, and
+/// FIELD-targeted annotations, beside its nullability. A class's own block storage keeps them too.
+#[test]
+fn interface_block_storage_keeps_its_field_facts() {
+    const SRC: &str = "@Target(AnnotationTarget.FIELD)\n\
+        annotation class Marker(val name: String)\n\
+        interface Fielded {\n\
+        \x20   companion {\n\
+        \x20       val items: List<String> = listOf(\"i\")\n\
+        \x20       @field:Marker(\"m\") val marked: String = \"m\"\n\
+        \x20       @Volatile var flag: Int = 1\n\
+        \x20   }\n\
+        \x20   companion object {\n\
+        \x20       val o = \"o\"\n\
+        \x20   }\n\
+        \x20   companion {\n\
+        \x20       val later: Map<String, Int> = mapOf(\"l\" to 1)\n\
+        \x20   }\n\
+        }\n\
+        class Owned {\n\
+        \x20   companion {\n\
+        \x20       @Volatile var count: Int = 0\n\
+        \x20       val names: List<String> = listOf(\"n\")\n\
+        \x20   }\n\
+        }\n\
+        fun box(): String {\n\
+        \x20   Owned.count = Owned.names.size\n\
+        \x20   Fielded.flag = Fielded.flag + Owned.count\n\
+        \x20   val r = Fielded.items[0] + Fielded.marked + Fielded.flag + Fielded.o + Fielded.later.keys.first()\n\
+        \x20   return if (r == \"im2ol\") \"OK\" else \"FAIL:$r\"\n\
+        }\n";
+    let build = ReleaseBuild::new(
+        "InterfaceFieldFacts",
+        SRC,
+        krusty::kotlin_version::KotlinVersion::V2_5_0,
+        &["+CompanionBlocks", "+CompanionExtensions"],
+    );
+    assert_eq!(
+        ReleaseBuild::class_files(&build.krusty),
+        ReleaseBuild::class_files(&build.reference),
+        "kotlinc's class files"
+    );
+    let holders: Vec<String> = ReleaseBuild::class_files(&build.reference)
+        .into_iter()
+        .filter_map(|file| file.strip_suffix(".class").map(str::to_string))
+        .filter(|class| class.starts_with("Fielded$$PrivateFields"))
+        .collect();
+    assert_eq!(
+        holders.len(),
+        2,
+        "kotlinc's private-fields classes: {holders:?}"
+    );
+    // A class stores its own block properties; the same facts reach those fields.
+    for class in holders.iter().map(String::as_str).chain(["Owned"]) {
+        let (krusty, reference) = (build.krusty_class(class), build.reference_class(class));
+        assert_eq!(
+            common::member_table(&krusty),
+            common::member_table(&reference),
+            "{class}: kotlinc's fields, flags and signatures"
+        );
+        let disassembly = |dir: &std::path::Path| {
+            let path = dir.join(format!("{class}.class"));
+            common::javap(&["-v", "-p", &path.to_string_lossy()]).expect("javap is provisioned")
+        };
+        assert_eq!(
+            common::member_blocks(&disassembly(&build.krusty)),
+            common::member_blocks(&disassembly(&build.reference)),
+            "{class}: kotlinc's field attributes and annotations"
+        );
+        assert_eq!(
+            common::raw_kotlin_metadata(&krusty),
+            common::raw_kotlin_metadata(&reference),
+            "{class}: kotlinc's @Metadata"
+        );
+    }
+    let (expected, actual) = build.box_results();
+    assert_eq!(expected, "OK", "kotlinc ran the program");
+    assert_eq!(actual, expected);
 }

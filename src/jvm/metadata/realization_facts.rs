@@ -64,6 +64,13 @@ impl<'a> Realizations<'a> {
             if function.annotations_on_realization() {
                 if let Some(method) = self.method(&function.jvm_name, function.jvm_desc) {
                     function.annotations = method.annotations.to_vec();
+                    function.set_annotation_applications(
+                        method
+                            .annotation_applications
+                            .iter()
+                            .map(|(_, application)| application.clone())
+                            .collect(),
+                    );
                     function.set_hidden_since(method.deprecated_hidden_since);
                 }
             }
@@ -127,6 +134,7 @@ mod tests {
             deprecation: None,
             has_annotation_default: false,
             annotations: Box::new([type_name(LOW_PRIORITY)]),
+            annotation_applications: Box::new([]),
         }
     }
 

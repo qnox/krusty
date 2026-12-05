@@ -42,6 +42,7 @@ impl SourceKind {
 pub struct SourceFragment {
     member: u64,
     visible: u64,
+    name: Option<&'static str>,
 }
 
 impl SourceFragment {
@@ -62,7 +63,19 @@ impl SourceFragment {
             visible: refined
                 .into_iter()
                 .fold(bit(index), |visible, refined| visible | bit(refined)),
+            name: None,
         }
+    }
+
+    /// The module name a diagnostic uses for a declaration written in this fragment.
+    pub fn with_name(mut self, name: &str) -> Self {
+        self.name = Some(crate::types::intern(name));
+        self
+    }
+
+    /// The declared fragment name, when the caller supplied one.
+    pub fn name(self) -> Option<&'static str> {
+        self.name
     }
 
     /// Whether a source in `from` sees a declaration of a source in `declared_in`. A source outside

@@ -9,15 +9,17 @@
 
 use super::body_encoding::BodyEncoder;
 use super::body_tree::{
-    constructor_body, expression_body, function_body, property_accessor, supported_type, BodyScope,
-    CallTarget, FunctionBody, ModuleFunctions,
+    constructor_body, enum_constructor_body, enum_entry_initializer, expression_body,
+    function_body, property_accessor, supported_type, BodyExprId, BodyScope, CallTarget,
+    FunctionBody, ModuleFunctions,
 };
 use super::inline_ir::{
-    prepared_function, BodyFacts, Component, DeclarationSignatures, FileWriter, PreparedFunction,
+    prepared_function, BodyFacts, Component, DeclarationSignatures, FileWriter, ParameterDefault,
+    PreparedFunction, PreparedTypeParameter,
 };
 use super::ir_tables::{
     lattice, symbol, ANONYMOUS_INITIALIZER_SYMBOL, CLASS_SYMBOL, CONSTRUCTOR_SYMBOL,
-    RECEIVER_PARAMETER_SYMBOL, VALUE_PARAMETER_SYMBOL,
+    RECEIVER_PARAMETER_SYMBOL, TYPE_PARAMETER_SYMBOL, VALUE_PARAMETER_SYMBOL,
 };
 use super::property_ir::{
     default_property, write_property, ClassInitializerScope, DefaultAccessors, FieldInitializer,
@@ -28,7 +30,7 @@ use crate::ir::{CtorDelegateTarget, IrClass, IrExpr, IrFile, IrLocalPropertyLayo
 use crate::libraries::KlibDeclarationSignature;
 use crate::metadata::id_signature::{KlibAccessorIdSignature, KlibPublicIdSignature};
 use crate::metadata::protobuf::Pb;
-use crate::types::{Ty, Visibility};
+use crate::types::{Ty, TyKind, Visibility};
 
 /// Kotlin IR's flag for a primary constructor, beside the function flags a constructor takes.
 const PRIMARY_CONSTRUCTOR: u64 = 1 << 15;
@@ -39,6 +41,8 @@ pub(super) struct PreparedClass {
     name: String,
     flags: u64,
     self_type: Ty,
+    /// The type parameters the class declares.
+    type_parameters: Vec<PreparedTypeParameter>,
     supertypes: Vec<Ty>,
     members: Vec<PreparedMember>,
 }
@@ -50,12 +54,26 @@ enum PreparedMember {
     /// An `init { … }` block's statements, which run in the primary constructor with `this`
     /// and the primary constructor's parameters in scope.
     Initializer(FunctionBody),
+    /// A class declared in this class's body, written among its declarations.
+    Class(Box<PreparedClass>),
+    /// A constant of an enum class.
+    EnumEntry(PreparedEnumEntry),
+}
+
+/// A constant of an enum class: its name and its call of the enum's constructor.
+struct PreparedEnumEntry {
+    classifier: crate::types::TypeName,
+    name: String,
+    initializer: FunctionBody,
+    call: BodyExprId,
 }
 
 struct PreparedConstructor {
     signature: KlibPublicIdSignature,
     flags: u64,
     parameters: Vec<(String, Ty)>,
+    /// Each parameter's default value, parallel to `parameters`.
+    defaults: Vec<Option<ParameterDefault>>,
     /// Whether this is the primary constructor, whose parameters the properties' backing fields
     /// are initialized from.
     primary: bool,
@@ -71,26 +89,62 @@ pub(super) fn collect(
     declarations: &DeclarationSignatures,
     facts: &BodyFacts<'_>,
 ) -> Option<Vec<PreparedClass>> {
-    classes
+    let mut count = 0;
+    let top_level = classes
         .iter()
-        .map(|class| prepared_class(ir, file_name, class, declarations, facts))
-        .collect()
+        .filter(|class| {
+            matches!(
+                class.declaration_context,
+                Some(crate::ir::IrClassDeclarationContext::TopLevel)
+            )
+        })
+        .map(|class| {
+            prepared_class(
+                ir,
+                file_name,
+                class,
+                classes,
+                declarations,
+                facts,
+                &mut count,
+            )
+        })
+        .collect::<Option<Vec<_>>>()?;
+    // A class whose enclosing class is not among `classes` would be dropped without a word.
+    (count == classes.len()).then_some(top_level)
 }
 
 fn prepared_class(
     ir: &IrFile,
     file_name: &str,
     class: &IrClass,
+    classes: &[&IrClass],
     declarations: &DeclarationSignatures,
     facts: &BodyFacts<'_>,
+    count: &mut usize,
 ) -> Option<PreparedClass> {
     if !ordinary_class(class) {
         return None;
     }
+    *count += 1;
     let class_id = ir.class_id_by_name(class.fq_name)?;
     let signature = facts.exports.classifier(class_id)?.signature.clone();
-    let self_type = Ty::obj_name(class.fq_name);
     let record = ir.class_declarations.get(&class.fq_name_id())?.as_ref()?;
+    let class_parameters = record.declared_type_parameters();
+    if class_parameters.len() != class.type_params.len() {
+        return None;
+    }
+    let self_type = if class_parameters.is_empty() {
+        Ty::obj_name(class.fq_name)
+    } else {
+        Ty::obj_args_name(
+            class.fq_name,
+            &class_parameters
+                .iter()
+                .map(crate::ir::IrTypeParameter::ty)
+                .collect::<Vec<_>>(),
+        )
+    };
 
     // The primary constructor and the properties its parameters declare come first, then the
     // body's members in source order.
@@ -102,7 +156,7 @@ fn prepared_class(
         .collect::<Option<Vec<_>>>()?;
     if !primary_parameters
         .iter()
-        .all(|(_, ty)| supported_type(*ty, &[]))
+        .all(|(_, ty)| supported_type(*ty, class_parameters))
     {
         return None;
     }
@@ -111,16 +165,21 @@ fn prepared_class(
     let slots = std::iter::once(self_type)
         .chain(primary_parameters.iter().map(|(_, ty)| *ty))
         .collect::<Vec<_>>();
-    let scope = body_scope(ir, declarations, facts, &slots);
+    let scope = body_scope(ir, declarations, facts, &slots, class_parameters);
     if class.is_interface {
         if !primary_parameters.is_empty() || !class.secondary_ctors.is_empty() {
             return None;
         }
     } else {
-        let super_target = superclass_constructor(&scope, class)?;
+        // An enum's constructor delegates to `kotlin.Enum`'s, which names the enum itself.
+        let body_target = if class.is_enum {
+            CallTarget::Public(enum_constructor())
+        } else {
+            superclass_constructor(&scope, class)?
+        };
         // An object's constructor is private, so no other module names it; it is nullary.
         let signature = if class.is_object {
-            nullary_constructor(&signature, &class_name(class)?)
+            nullary_constructor(&signature)
         } else {
             public(super::body_tree::constructor_target(
                 &scope,
@@ -131,12 +190,60 @@ fn prepared_class(
         members.push(PreparedMember::Constructor(PreparedConstructor {
             signature,
             flags: (record.primary_constructor_flags() & VISIBILITY_BITS) | PRIMARY_CONSTRUCTOR,
+            defaults: parameter_defaults(
+                &scope,
+                ir.class_ctor_defaults_name(class.fq_name_id())
+                    .map(Vec::as_slice),
+                primary_parameters.len(),
+            )?,
             parameters: primary_parameters.clone(),
             primary: true,
-            body: constructor_body(&scope, super_target, &class.super_args, Some(class.fq_name))?,
+            body: if class.is_enum {
+                enum_constructor_body(body_target, self_type, class.fq_name)
+            } else {
+                constructor_body(
+                    &scope,
+                    body_target,
+                    superclass_arguments(class, class_parameters)?,
+                    &class.super_args,
+                    Some(class.fq_name),
+                )?
+            },
         }));
     }
     let mut body_members = Vec::new();
+    if class.is_enum {
+        // A constant's arguments see no `this` and no parameter.
+        let entry_scope = body_scope(ir, declarations, facts, &[], class_parameters);
+        for entry in &class.enum_entries {
+            // A constant with a body of its own, one that leaves a parameter to its default, or
+            // one that evaluates something before the call is written by no case yet.
+            if entry.subclass.is_some()
+                || !entry.default_parameters.is_empty()
+                || !entry.argument_prelude.is_empty()
+                || entry.args.len() != entry.constructor_parameter_types.len()
+            {
+                return None;
+            }
+            let constructor = super::body_tree::constructor_target(
+                &entry_scope,
+                class.fq_name,
+                entry.constructor,
+            )?;
+            let (initializer, call) =
+                enum_entry_initializer(&entry_scope, constructor, self_type, &entry.args)?;
+            body_members.push((
+                Some(entry.source_order),
+                None,
+                PreparedMember::EnumEntry(PreparedEnumEntry {
+                    classifier: class.fq_name_id(),
+                    name: entry.name.clone(),
+                    initializer,
+                    call,
+                }),
+            ));
+        }
+    }
     for (index, property) in class.properties.iter().enumerate() {
         let prepared = prepared_property(ir, file_name, class, index, property, &scope, facts)?;
         let parameter = prepared.initializing_parameter();
@@ -153,7 +260,6 @@ fn prepared_class(
         if !constructor.prefix_params.is_empty()
             || !constructor.delegate_prelude.is_empty()
             || !constructor.default_parameters.is_empty()
-            || constructor.defaults.iter().any(Option::is_some)
             || constructor.vararg_index.is_some()
             || constructor.synthetic
             || constructor.vc_params
@@ -165,14 +271,16 @@ fn prepared_class(
         }
         let parameters = constructor.named_params.clone();
         if parameters.len() != constructor.params.len()
-            || !parameters.iter().all(|(_, ty)| supported_type(*ty, &[]))
+            || !parameters
+                .iter()
+                .all(|(_, ty)| supported_type(*ty, class_parameters))
         {
             return None;
         }
         let slots = std::iter::once(self_type)
             .chain(parameters.iter().map(|(_, ty)| *ty))
             .collect::<Vec<_>>();
-        let scope = body_scope(ir, declarations, facts, &slots);
+        let scope = body_scope(ir, declarations, facts, &slots, class_parameters);
         let target = match &constructor.delegate {
             CtorDelegateTarget::This {
                 target,
@@ -199,14 +307,41 @@ fn prepared_class(
                 },
             )?)?,
             flags,
+            defaults: parameter_defaults(&scope, Some(&constructor.defaults), parameters.len())?,
             parameters,
             primary: false,
-            body: constructor_body(&scope, target, &constructor.delegate_args, initialized)?,
+            body: constructor_body(
+                &scope,
+                target,
+                match constructor.delegate {
+                    CtorDelegateTarget::This { .. } => class_parameters
+                        .iter()
+                        .map(crate::ir::IrTypeParameter::ty)
+                        .collect(),
+                    _ => superclass_arguments(class, class_parameters)?,
+                },
+                &constructor.delegate_args,
+                initialized,
+            )?,
         };
         body_members.push((
             Some(constructor.source_order),
             None,
             PreparedMember::Constructor(prepared),
+        ));
+    }
+    for nested in classes.iter().filter(|nested| {
+        matches!(
+            nested.declaration_name.as_ref(),
+            Some(crate::types::ClassifierDeclarationName::Nested { owner, .. }) if *owner == class.fq_name
+        )
+    }) {
+        let nested_id = ir.class_id_by_name(nested.fq_name)?;
+        let prepared = prepared_class(ir, file_name, nested, classes, declarations, facts, count)?;
+        body_members.push((
+            Some(ir.class_source_order(nested_id)?),
+            None,
+            PreparedMember::Class(Box::new(prepared)),
         ));
     }
     for &function in &class.methods {
@@ -217,6 +352,7 @@ fn prepared_class(
             facts,
             function,
             ir.inline_fns.contains(&function),
+            class_parameters,
         )?;
         body_members.push((
             Some(*ir.fn_source_order.get(&function)?),
@@ -233,18 +369,45 @@ fn prepared_class(
         name: class_name(class)?,
         flags: crate::metadata::declaration_flags::class_flags(ir, class),
         self_type,
-        supertypes: supertypes(ir, class),
+        type_parameters: class_parameters
+            .iter()
+            .map(PreparedTypeParameter::of)
+            .collect(),
+        supertypes: supertypes(ir, class)?,
         members,
     })
 }
 
 const VISIBILITY_BITS: u64 = 0b1110;
 
+/// The default values of a constructor's `count` parameters, which `defaults` lists parallel to
+/// them when any is declared, translated in the constructor's `scope`.
+fn parameter_defaults(
+    scope: &BodyScope<'_>,
+    defaults: Option<&[Option<crate::ir::ExprId>]>,
+    count: usize,
+) -> Option<Vec<Option<ParameterDefault>>> {
+    let Some(defaults) = defaults else {
+        return Some(vec![None; count]);
+    };
+    if defaults.len() != count {
+        return None;
+    }
+    defaults
+        .iter()
+        .map(|default| match default {
+            None => Some(None),
+            Some(default) => ParameterDefault::of(scope, *default).map(Some),
+        })
+        .collect()
+}
+
 fn body_scope<'a>(
     ir: &'a IrFile,
     declarations: &'a DeclarationSignatures,
     facts: &BodyFacts<'a>,
     parameters: &'a [Ty],
+    type_parameters: &'a [crate::ir::IrTypeParameter],
 ) -> BodyScope<'a> {
     BodyScope {
         ir,
@@ -252,34 +415,34 @@ fn body_scope<'a>(
         callables: facts.callables,
         builtins: facts.builtins,
         exports: facts.exports,
+        inline_file: facts.inline_file,
+        dependency_inline_bodies: facts.dependency_inline_bodies,
         parameters,
-        type_parameters: &[],
+        type_parameters,
     }
 }
 
-/// A top-level, non-generic class with no annotations, nested classes or special kind.
+/// A source class, top-level or a member of another class, with no applied annotations and no
+/// enum-entry body, data, value, inner or other special kind.
 fn ordinary_class(class: &IrClass) -> bool {
     class.is_source_declared
         && !class.is_compiler_generated
         && matches!(
             class.declaration_context,
-            Some(crate::ir::IrClassDeclarationContext::TopLevel)
+            Some(
+                crate::ir::IrClassDeclarationContext::TopLevel
+                    | crate::ir::IrClassDeclarationContext::Member
+            )
         )
-        && !(class.is_companion
-            || class.is_enum
-            || class.is_enum_entry
-            || class.is_annotation
+        && !(class.is_enum_entry
             || class.is_data
             || class.is_value
             || class.is_full_value
             || class.is_inner_class
             || class.is_local_class
             || class.is_anonymous_object
-            || class.is_script
-            || class.is_sealed)
-        && class.type_params.is_empty()
+            || class.is_script)
         && class.captured_type_params.is_empty()
-        && class.companion_class.is_none()
         && class.published_nested_classifiers.is_empty()
         && !class.applied_annotations.declares_annotations()
         && !class.explicit_param_stores
@@ -293,13 +456,10 @@ fn ordinary_class(class: &IrClass) -> bool {
         && class.sam_wrapper.is_none()
         && class.func_ref.is_none()
         && class.prop_ref.is_none()
-        && class.ctor_args.iter().all(|argument| {
-            argument.is_field
-                && !argument.has_default
-                && !argument.is_vararg
-                && argument.capture.is_none()
-                && argument.type_param.is_none()
-        })
+        && class
+            .ctor_args
+            .iter()
+            .all(|argument| argument.is_field && !argument.is_vararg && argument.capture.is_none())
         && class.fields.len() == class.properties.len()
 }
 
@@ -361,15 +521,47 @@ fn initializers(
 
 fn class_name(class: &IrClass) -> Option<String> {
     match class.declaration_name.as_ref()? {
-        crate::types::ClassifierDeclarationName::TopLevel { name, .. } => Some(name.to_string()),
-        _ => None,
+        crate::types::ClassifierDeclarationName::TopLevel { name, .. }
+        | crate::types::ClassifierDeclarationName::Nested { name, .. } => Some(name.to_string()),
     }
+}
+
+/// The direct supertype `name` of `class` as the class applies it: `Crate<String>` for a class
+/// extending `Crate<String>`. The implicit `kotlin.Any` superclass has no entry and takes no
+/// arguments; any other supertype the class does not record is declined, since writing its bare
+/// name would erase its type arguments.
+fn applied_supertype(class: &IrClass, name: crate::types::TypeName) -> Option<Ty> {
+    class
+        .supertypes
+        .iter()
+        .copied()
+        .find(|supertype| matches!(supertype.kind(), TyKind::Obj(applied, _) if applied == name))
+        .or_else(|| name.matches("kotlin/Any").then(|| Ty::obj_name(name)))
+}
+
+/// The class type arguments the superclass constructor call of `class` passes, `None` when one
+/// is a type this writer does not write.
+fn superclass_arguments(
+    class: &IrClass,
+    class_parameters: &[crate::ir::IrTypeParameter],
+) -> Option<Vec<Ty>> {
+    let TyKind::Obj(_, arguments) = applied_supertype(class, class.superclass)?.kind() else {
+        return None;
+    };
+    arguments
+        .iter()
+        .all(|argument| supported_type(*argument, class_parameters))
+        .then(|| arguments.to_vec())
 }
 
 /// The supertypes Kotlin records, in source order: the interfaces the class names with its
 /// superclass where the source wrote it, or `kotlin.Any` when it names none.
-fn supertypes(ir: &IrFile, class: &IrClass) -> Vec<Ty> {
-    let mut supertypes: Vec<Ty> = class.interfaces.iter().map(Ty::obj_name).collect();
+fn supertypes(ir: &IrFile, class: &IrClass) -> Option<Vec<Ty>> {
+    let mut supertypes: Vec<Ty> = class
+        .interfaces
+        .iter()
+        .map(|interface| applied_supertype(class, interface))
+        .collect::<Option<_>>()?;
     if !class.superclass.matches("kotlin/Any") || supertypes.is_empty() {
         let position = ir
             .class_superclass_positions
@@ -377,10 +569,10 @@ fn supertypes(ir: &IrFile, class: &IrClass) -> Vec<Ty> {
             .map_or(0, |position| *position as usize);
         supertypes.insert(
             position.min(supertypes.len()),
-            Ty::obj_name(class.superclass),
+            applied_supertype(class, class.superclass)?,
         );
     }
-    supertypes
+    Some(supertypes)
 }
 
 /// The superclass constructor a constructor of `class` delegates to.
@@ -397,24 +589,49 @@ fn superclass_constructor(scope: &BodyScope<'_>, class: &IrClass) -> Option<Call
 }
 
 fn any_constructor() -> KlibPublicIdSignature {
-    nullary_constructor(
-        &KlibPublicIdSignature::classifier("kotlin/Any".into()),
-        "Any",
+    nullary_constructor(&KlibPublicIdSignature::classifier("kotlin/Any".into()))
+}
+
+/// The constructor of `kotlin.Enum`, whose `name` and `ordinal` an enum's constants leave to the
+/// target.
+fn enum_constructor() -> KlibPublicIdSignature {
+    use crate::metadata::semantic::KotlinType;
+    constructor_signature(
+        &KlibPublicIdSignature::classifier(crate::types::wk::kotlin_enum()),
+        &[
+            KotlinType::class("kotlin/String"),
+            KotlinType::class("kotlin/Int"),
+        ],
     )
 }
 
-/// The nullary constructor of the top-level, non-generic class `class` named `name`.
-fn nullary_constructor(class: &KlibPublicIdSignature, name: &str) -> KlibPublicIdSignature {
+/// The nullary constructor of the non-generic class `class`, whose enclosing classes are
+/// non-generic too.
+fn nullary_constructor(class: &KlibPublicIdSignature) -> KlibPublicIdSignature {
+    constructor_signature(class, &[])
+}
+
+/// The constructor of the class `class` taking `parameters`, whose enclosing classes are
+/// non-generic, and which is not generic itself.
+fn constructor_signature(
+    class: &KlibPublicIdSignature,
+    parameters: &[crate::metadata::semantic::KotlinType],
+) -> KlibPublicIdSignature {
     use crate::metadata::id_signature::{
         callable_signature, CallableShape, ClassScope, DeclarationContainer, Placement,
     };
     use crate::metadata::semantic::KotlinType;
 
-    let classes = [ClassScope::<KotlinType> {
-        name,
-        type_parameters: Vec::new(),
-        expect: false,
-    }];
+    let classes = class
+        .declaration()
+        .segments()
+        .iter()
+        .map(|name| ClassScope::<KotlinType> {
+            name,
+            type_parameters: Vec::new(),
+            expect: false,
+        })
+        .collect::<Vec<_>>();
     callable_signature(
         DeclarationContainer {
             package: class.package().segments(),
@@ -425,20 +642,20 @@ fn nullary_constructor(class: &KlibPublicIdSignature, name: &str) -> KlibPublicI
             name: "<init>",
             contexts: Vec::new(),
             receiver: None,
-            params: Vec::new(),
+            params: parameters.iter().collect(),
             vararg: None,
             type_parameters: Vec::new(),
             expect: false,
             placement: Placement::Ordinary,
         },
     )
-    .expect("a nullary constructor of a non-generic class is signable")
+    .expect("a constructor of a non-generic class is signable")
 }
 
 fn public(target: CallTarget) -> Option<KlibPublicIdSignature> {
     match target {
         CallTarget::Public(signature) => Some(signature),
-        CallTarget::Accessor(_) | CallTarget::Module { .. } => None,
+        CallTarget::Accessor(_) | CallTarget::FilePrivate(_) | CallTarget::Module { .. } => None,
     }
 }
 
@@ -522,7 +739,7 @@ fn prepared_property(
     };
     let getter_signature = accessor(false)?;
     let ty = property.ty;
-    if !supported_type(ty, &[]) {
+    if !supported_type(ty, scope.type_parameters) {
         return None;
     }
     let (overridden_getters, overridden_setters) =
@@ -540,7 +757,7 @@ fn prepared_property(
     Some(default_property(
         DefaultAccessors {
             file_name,
-            owner: Some(Ty::obj_name(class.fq_name)),
+            owner: Some(scope.parameters.first().copied()?),
             name: &property.name,
             ty,
             visibility: property.visibility,
@@ -603,7 +820,9 @@ fn overridden_accessors(
             };
             match target {
                 CallTarget::Accessor(signature) => Some(signature),
-                CallTarget::Public(_) | CallTarget::Module { .. } => None,
+                CallTarget::Public(_) | CallTarget::FilePrivate(_) | CallTarget::Module { .. } => {
+                    None
+                }
             }
         };
         let names = super::inline_ir::inherited_names(ir, facts, class, edge.overridden_owner)?;
@@ -640,6 +859,8 @@ impl PreparedClass {
             PreparedMember::Property(property) => property.links(module),
             PreparedMember::Function(function) => function.links(module),
             PreparedMember::Initializer(body) => body.links(module),
+            PreparedMember::Class(nested) => nested.links(module),
+            PreparedMember::EnumEntry(entry) => entry.initializer.links(module),
         })
     }
 }
@@ -658,6 +879,20 @@ impl<'w> ClassWriter<'w> {
     pub(super) fn class(mut self, class: &PreparedClass) -> (u32, Vec<u8>) {
         let tables = &mut self.writer.tables;
         let signature = tables.public_signature(&class.signature);
+        let type_parameters = (0..class.type_parameters.len())
+            .map(|index| {
+                let signature = tables.type_parameter_signature(signature, index);
+                symbol(signature, TYPE_PARAMETER_SYMBOL)
+            })
+            .collect::<Vec<_>>();
+        let scope = class
+            .type_parameters
+            .iter()
+            .zip(&type_parameters)
+            .map(|(parameter, symbol)| (parameter.ty, *symbol))
+            .collect::<Vec<_>>();
+        // The members' types name the class's type parameters beside their own.
+        tables.class_parameters = scope.clone();
         let mut base = Pb::new();
         base.field_varint(1, symbol(signature, CLASS_SYMBOL));
         base.field_varint(2, u64::from(tables.string("DEFINED")));
@@ -671,6 +906,10 @@ impl<'w> ClassWriter<'w> {
         encoded.field_message(1, &base);
         encoded.field_varint(2, u64::from(name));
         encoded.field_message(3, &this_receiver);
+        for (parameter, symbol) in class.type_parameters.iter().zip(&type_parameters) {
+            let declaration = self.writer.type_parameter(parameter, *symbol, &scope);
+            encoded.repeated_message(4, &declaration);
+        }
         let mut primary_parameters = Vec::new();
         for member in &class.members {
             let member = match member {
@@ -695,6 +934,14 @@ impl<'w> ClassWriter<'w> {
                 PreparedMember::Initializer(body) => {
                     self.initializer(body, this_symbol, &primary_parameters)
                 }
+                PreparedMember::EnumEntry(entry) => self.enum_entry(entry),
+                PreparedMember::Class(nested) => {
+                    // The nested class sets its own member scope and clears it; this class's
+                    // resumes for the members after it.
+                    let (_, declaration) = ClassWriter::new(self.writer).class(nested);
+                    self.writer.tables.class_parameters = scope.clone();
+                    declaration
+                }
             };
             encoded.field_bytes(5, &member);
         }
@@ -704,6 +951,7 @@ impl<'w> ClassWriter<'w> {
             .map(|ty| u64::from(self.writer.tables.ty(*ty, &[])))
             .collect::<Vec<_>>();
         encoded.field_packed_varints(6, &supertypes);
+        self.writer.tables.class_parameters.clear();
         let mut declaration = Pb::new();
         declaration.field_message(2, &encoded);
         (signature, declaration.canonical().into_bytes())
@@ -743,15 +991,23 @@ impl<'w> ClassWriter<'w> {
         function_base.field_message(1, &base);
         function_base.field_varint(2, lattice(name, result));
         let mut slots = vec![this_symbol];
-        for (name, ty) in &constructor.parameters {
+        for (_, ty) in &constructor.parameters {
             let parameter_symbol =
                 symbol(self.writer.tables.local_signature(), VALUE_PARAMETER_SYMBOL);
-            let parameter = self.parameter(name, *ty, parameter_symbol, "DEFINED");
-            function_base.repeated_message(6, &parameter);
             slots.push(parameter_symbol);
             if constructor.primary {
                 primary_parameters.push((parameter_symbol, *ty));
             }
+        }
+        for (index, (name, ty)) in constructor.parameters.iter().enumerate() {
+            let mut parameter = self.parameter(name, *ty, slots[index + 1], "DEFINED");
+            if let Some(default) = &constructor.defaults[index] {
+                let default =
+                    self.writer
+                        .parameter_default(default, declaration_symbol, &slots, &[]);
+                parameter.field_varint(4, u64::from(default));
+            }
+            function_base.repeated_message(6, &parameter);
         }
         let body = BodyEncoder::new(&mut self.writer.tables, declaration_symbol, &slots, &[])
             .block_body(&constructor.body);
@@ -760,6 +1016,26 @@ impl<'w> ClassWriter<'w> {
         encoded.field_message(1, &function_base);
         let mut declaration = Pb::new();
         declaration.field_message(3, &encoded);
+        declaration.canonical().into_bytes()
+    }
+
+    /// A constant of an enum class as an `IrEnumEntry`, initialized by its call of the enum's
+    /// constructor.
+    fn enum_entry(&mut self, entry: &PreparedEnumEntry) -> Vec<u8> {
+        let tables = &mut self.writer.tables;
+        let declared = tables.enum_entry_symbol(entry.classifier, &entry.name);
+        let mut base = Pb::new();
+        base.field_varint(1, declared);
+        base.field_varint(2, u64::from(tables.string("DEFINED")));
+        let name = tables.string(&entry.name);
+        let initializer = BodyEncoder::new(tables, declared, &[], &[])
+            .expression_body(&entry.initializer, entry.call);
+        let mut encoded = Pb::new();
+        encoded.field_message(1, &base);
+        encoded.field_varint(2, u64::from(name));
+        encoded.field_varint(3, u64::from(initializer));
+        let mut declaration = Pb::new();
+        declaration.field_message(4, &encoded);
         declaration.canonical().into_bytes()
     }
 

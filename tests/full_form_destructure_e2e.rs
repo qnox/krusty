@@ -4,23 +4,34 @@
 //! signature" on the file's anonymous object.
 
 use super::common;
+use krusty::features::{LangFeatures, Session};
+use krusty::frontend::{analyze_source_set_in, PlatformProvider, SourceInput};
+use krusty::kotlin_version::{environment_release, KotlinVersion};
+use krusty::language_version::LanguageVersion;
+use krusty::libraries::EmptySymbolSource;
 
 const SOURCE: &str = "\
 data class Pair2(val a: Int, val b: Int)\n\
 interface Marker\n\
-fun select() {\n\
+fun select(): Any {\n\
 (val a, val b) = Pair2(1, 2)\n\
-object : Marker {}\n\
+return object : Marker {}\n\
 }\n\
 ";
 
 #[test]
 fn full_form_destructure_reports_the_language_version() {
     let mut diagnostics = krusty::diag::DiagSink::new();
-    let (_file, symbols, info) =
-        krusty::frontend::analyze_source_standalone(SOURCE, &mut diagnostics);
-    assert!(symbols.is_some());
-    assert!(info.is_some());
+    let release = environment_release();
+    let legacy = LanguageVersion::V2_4;
+    let features = LangFeatures::for_release(release, legacy, legacy);
+    let analysis = analyze_source_set_in(
+        &[SourceInput::kotlin(SOURCE)],
+        PlatformProvider::jvm(Box::new(EmptySymbolSource)),
+        &Session::from(features),
+        &mut diagnostics,
+    );
+    assert!(analysis.types[0].is_some());
     let rendered = diagnostics.render("Full.kt", SOURCE);
     assert_eq!(
         rendered,
@@ -33,5 +44,9 @@ Full.kt:4:9: error: the feature \"name based destructuring\" is only available s
         ^^^
 "
     );
-    common::assert_errors_match_kotlinc(&[("Full.kt", SOURCE)], &[]);
+    let sources = [("Full.kt", SOURCE)];
+    common::assert_errors_match_kotlinc(&sources, &["-language-version", "2.4"].map(str::to_owned));
+    if release >= KotlinVersion::V2_5_0 {
+        common::assert_sources_accepted_like_kotlinc(&sources, &[]);
+    }
 }

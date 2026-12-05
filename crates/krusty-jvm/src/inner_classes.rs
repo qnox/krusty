@@ -132,11 +132,11 @@ impl InnerClasses {
             // A callable reference class is anonymous too, and synthetic; it is public in an inline
             // function's scope, whose callers construct it from elsewhere.
             if class.func_ref.is_some() || class.prop_ref.is_some() {
-                let public = if crate::ir_emit::enclosure::in_inline_function_scope(ir, class) {
-                    0x0001
-                } else {
-                    0
-                };
+                let public = u16::from(crate::ir_emit::inline_class_is_public(
+                    ir,
+                    class.enclosure,
+                    crate::ir_emit::enclosure::in_inline_function_scope(ir, class),
+                ));
                 specs.push(InnerClassSpec {
                     inner: identity.render(),
                     outer: None,
@@ -206,24 +206,55 @@ impl InnerClasses {
                     let class_id =
                         u32::try_from(class_id).expect("too many classes for a class id");
                     let public = u16::from(
-                        (suspend_lambda && suspend_lambda_is_public(ir, class))
+                        (suspend_lambda
+                            && crate::ir_emit::inline_class_is_public(
+                                ir,
+                                class.enclosure,
+                                suspend_lambda_has_public_constructor(ir, class),
+                            ))
                             || published_inline_lambda(ir, class)
                             || crate::suspend_inline_functions::constructed_by_method_copy(
                                 ir, class_id,
                             ),
                     );
-                    0x0008 | 0x0010 | public
+                    // A class kotlinc writes for a callable reference is synthetic, wherever it
+                    // is also the implementation of a functional interface.
+                    let reference = if class
+                        .lambda
+                        .as_ref()
+                        .is_some_and(|lambda| lambda.sam_reference)
+                    {
+                        0x1000
+                    } else {
+                        0
+                    };
+                    reference | 0x0008 | 0x0010 | public
                 } else {
                     class_access(ir, class)
                 },
             });
         }
 
-        let paths = ir
+        let mut paths = ir
             .declaration_paths
             .iter()
             .map(|(class, path)| (class.render(), path.clone()))
             .collect::<HashMap<_, _>>();
+        // kotlinc sorts a SAM wrapper under the file class that declares it, as the member
+        // `File.sam$Interface$0`, so it follows the lambdas of that file's functions.
+        let facade_name = type_name(facade);
+        for class in ir
+            .classes
+            .iter()
+            .filter(|class| class.sam_wrapper.is_some())
+        {
+            let Some(member) = class.fq_name_id().nested_segment_within(facade_name) else {
+                continue;
+            };
+            paths
+                .entry(class.fq_name())
+                .or_insert_with(|| format!("{}.{member}", facade.replace('/', ".")));
+        }
         // kotlinc's `ClassCodegen` generates a class declared in executable code from the class
         // whose code declares it, and lists it there: the class its `EnclosingMethod` names.
         let declaring = ir
@@ -470,6 +501,28 @@ pub(crate) fn foreign_declaration(
     })
 }
 
+/// The foreign inline template whose body holds the call `class` is a call-site copy for: the
+/// copy is that template's expansion, read here and written by the file that declares the
+/// template.
+pub(crate) fn foreign_copy_template(
+    ir: &IrFile,
+    class: &krusty::ir::IrClass,
+) -> Option<krusty::ir::FunId> {
+    let caller = class
+        .lambda
+        .as_ref()
+        .and_then(|lambda| ir.specialized_functions.get(&lambda.invoke))
+        .map(|copy| copy.caller)
+        .or_else(|| {
+            ir.class_id_by_name(class.fq_name)
+                .and_then(|id| ir.specialized_anonymous_classes.get(&id))
+                .map(|copy| copy.caller)
+        })??;
+    enclosing_function(ir, caller, &|function| {
+        ir.foreign_inline_templates.contains(&function)
+    })
+}
+
 /// Whether `class` is declared in another source file's code, which writes it.
 pub(crate) fn declared_by_another_file(ir: &IrFile, class: &krusty::ir::IrClass) -> bool {
     foreign_declaration(ir, class).is_some()
@@ -545,9 +598,8 @@ fn is_suspend_lambda_class(class: &IrClass) -> bool {
     .any(|superclass| class.superclass.matches(superclass))
 }
 
-/// A suspend lambda class is public when its body can be copied into another package: it is a
-/// specialized call-site copy, or its enclosure chain reaches an inline declaration.
-pub(crate) fn suspend_lambda_is_public(ir: &IrFile, class: &IrClass) -> bool {
+/// An inline or specialized suspend lambda has a public constructor for callers in other packages.
+pub(crate) fn suspend_lambda_has_public_constructor(ir: &IrFile, class: &IrClass) -> bool {
     class
         .methods
         .iter()
@@ -558,14 +610,15 @@ pub(crate) fn suspend_lambda_is_public(ir: &IrFile, class: &IrClass) -> bool {
 /// A retained or regenerated lambda class exposed by an inline declaration. kotlinc publishes it
 /// (`ACC_PUBLIC`) because an inline caller in another package constructs it.
 fn published_inline_lambda(ir: &IrFile, class: &IrClass) -> bool {
-    class
+    let inline_reachable = class
         .lambda
         .as_ref()
         .is_some_and(|lambda| lambda.public_inline)
         || class
             .methods
             .iter()
-            .any(|method| ir.runtime_reified_lambda_implementations.contains(method))
+            .any(|method| ir.runtime_reified_lambda_implementations.contains(method));
+    crate::ir_emit::inline_class_is_public(ir, class.enclosure, inline_reachable)
 }
 
 /// Specialized lambdas regenerated into a caller. The caller's `new` does not add an
@@ -818,6 +871,7 @@ mod tests {
                     krusty::fir::CallableId::from_raw(0),
                 ),
                 inline_callee_source_name: "update".to_string(),
+                inline_callee_default_entry: false,
                 parent: None,
                 consumed_inline_capture: false,
             },
@@ -846,6 +900,7 @@ mod tests {
             lambda_origin: None,
             sam: None,
             sam_reference: false,
+            function_delegate: None,
         });
         ir.add_class(closure);
         implementation

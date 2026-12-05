@@ -846,7 +846,7 @@ impl Checker<'_> {
     /// reaches, through the same candidate collection and overload selection as a source call to
     /// it. The call is kotlinc's own, so the declaration's visibility (`@PublishedApi internal`)
     /// does not restrict it; an ambiguous or inapplicable family selects nothing.
-    fn select_runtime_function(
+    pub(super) fn select_runtime_function(
         &self,
         package: crate::types::TypeName,
         name: &str,
@@ -858,13 +858,14 @@ impl Checker<'_> {
             .iter()
             .map(|argument| crate::symbol_resolver::CallArgKind::Typed(*argument))
             .collect::<Vec<_>>();
-        let (selected, _) = resolver.select_top_level_function_candidates_ignoring_visibility(
+        let (_, callable) = resolver.select_top_level_function_candidates_ignoring_visibility(
             name,
             resolver.top_level_candidates(name),
             &arguments,
             &[],
         )?;
-        let callable = selected.callable;
+        // The selection's applied callable carries the declaration's Kotlin result (`Nothing`),
+        // not the platform erasure (`Void`) the provider's raw candidate record keeps.
         Some(RuntimeFunction {
             function: callable.external_identity?,
             parameters: callable.params.into_boxed_slice(),

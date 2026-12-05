@@ -139,11 +139,12 @@ pub(super) fn build_property_reference_from_declaration(
 
 /// Whether a getter-derived property is a Java bean property of its own. A Java getter that
 /// overrides the accessor of a Kotlin property declared in a supertype is that property's override,
-/// as in kotlinc's Java use-site scope, so a reference to it is an ordinary property reference.
+/// as in kotlinc's Java use-site scope, so a reference to it is an ordinary property reference. A
+/// Java field of the same name, such as a record component's, is no Kotlin declaration to override.
 fn is_java_synthetic(property: &PropertyInfo, family: &[PropertyInfo]) -> bool {
     property.accessor_derived()
         && !family.iter().any(|declared| {
-            !declared.accessor_derived()
+            declared.is_kotlin_declared()
                 && declared.kind == PropKind::Member
                 && declared.name == property.name
                 && declared.getter.name == property.getter.name

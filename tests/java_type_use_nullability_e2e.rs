@@ -11,6 +11,7 @@
 //! qualify the result; an annotation on the array dimension does qualify it.
 
 use super::common;
+use super::diagnostics_parity_support::expected_unsafe_call;
 
 fn annotation(name: &str, retention: &str) -> String {
     format!(
@@ -80,69 +81,72 @@ fn assert_rejected_like_kotlinc(
     tag: &str,
     classfile: bool,
 ) {
-    const KRUSTY_CLASSFILE_ERRORS: [&str; 12] = [
-        "Use.kt:1:53: only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'String?'.",
-        "Use.kt:2:45: only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'String?'.",
-        "Use.kt:4:53: only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'Array<String!>?'.",
+    let unsafe_at = |location: &str, receiver: &str| {
+        format!("Use.kt:{location}: {}", expected_unsafe_call(receiver))
+    };
+    let krusty_classfile_errors: [&str; 12] = [
+        &unsafe_at("1:53", "String?"),
+        &unsafe_at("2:45", "String?"),
+        &unsafe_at("4:53", "Array<String!>?"),
         "Use.kt:6:36: 'take' overrides nothing. Potential signatures for overriding:",
         "| fun take(p0: String): Unit",
         "Use.kt:10:13: null cannot be a value of a non-null type 'String'.",
-        "Use.kt:13:67: only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'Outer.Inner?'.",
-        "Use.kt:14:67: only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'Outer.Inner?'.",
-        "Use.kt:15:63: only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'Three.Middle.Inner?'.",
-        "Use.kt:16:65: only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'Three.Middle.Inner?'.",
-        "Use.kt:17:63: only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'Three.Middle.Inner?'.",
+        &unsafe_at("13:67", "Outer.Inner?"),
+        &unsafe_at("14:67", "Outer.Inner?"),
+        &unsafe_at("15:63", "Three.Middle.Inner?"),
+        &unsafe_at("16:65", "Three.Middle.Inner?"),
+        &unsafe_at("17:63", "Three.Middle.Inner?"),
         "Use.kt:18:62: null cannot be a value of a non-null type 'String'.",
     ];
     // Krusty's semantic array model stores the invariant lower bound while kotlinc renders the
     // flexible upper-bound projection. Classfiles flatten every pure INNER_TYPE path. Kotlinc's
     // Java-source provider omits the intermediate segment on line 16 while keeping the outermost
     // and innermost segments; both provider-specific complete ledgers are pinned below.
-    const KOTLINC_CLASSFILE_ERRORS: [&str; 12] = [
-        "Use.kt:1:53: only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'String?'.",
-        "Use.kt:2:45: only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'String?'.",
-        "Use.kt:4:53: only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'Array<(out) String!>?'.",
+    let kotlinc_classfile_errors: [&str; 12] = [
+        &unsafe_at("1:53", "String?"),
+        &unsafe_at("2:45", "String?"),
+        &unsafe_at("4:53", "Array<(out) String!>?"),
         "Use.kt:6:36: 'take' overrides nothing. Potential signatures for overriding:",
         "| fun take(p0: String): Unit",
         "Use.kt:10:13: null cannot be a value of a non-null type 'String'.",
-        "Use.kt:13:67: only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'Outer.Inner?'.",
-        "Use.kt:14:67: only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'Outer.Inner?'.",
-        "Use.kt:15:63: only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'Three.Middle.Inner?'.",
-        "Use.kt:16:65: only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'Three.Middle.Inner?'.",
-        "Use.kt:17:63: only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'Three.Middle.Inner?'.",
+        &unsafe_at("13:67", "Outer.Inner?"),
+        &unsafe_at("14:67", "Outer.Inner?"),
+        &unsafe_at("15:63", "Three.Middle.Inner?"),
+        &unsafe_at("16:65", "Three.Middle.Inner?"),
+        &unsafe_at("17:63", "Three.Middle.Inner?"),
         "Use.kt:18:62: null cannot be a value of a non-null type 'String'.",
     ];
-    const KRUSTY_SOURCE_ERRORS: [&str; 11] = [
-        "Use.kt:1:53: only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'String?'.",
-        "Use.kt:2:45: only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'String?'.",
-        "Use.kt:4:53: only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'Array<String!>?'.",
+    let krusty_source_errors: [&str; 11] = [
+        &unsafe_at("1:53", "String?"),
+        &unsafe_at("2:45", "String?"),
+        &unsafe_at("4:53", "Array<String!>?"),
         "Use.kt:6:36: 'take' overrides nothing. Potential signatures for overriding:",
         "| fun take(p0: String): Unit",
         "Use.kt:10:13: null cannot be a value of a non-null type 'String'.",
-        "Use.kt:13:67: only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'Outer.Inner?'.",
-        "Use.kt:14:67: only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'Outer.Inner?'.",
-        "Use.kt:15:63: only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'Three.Middle.Inner?'.",
-        "Use.kt:17:63: only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'Three.Middle.Inner?'.",
+        &unsafe_at("13:67", "Outer.Inner?"),
+        &unsafe_at("14:67", "Outer.Inner?"),
+        &unsafe_at("15:63", "Three.Middle.Inner?"),
+        &unsafe_at("17:63", "Three.Middle.Inner?"),
         "Use.kt:18:62: null cannot be a value of a non-null type 'String'.",
     ];
-    const KOTLINC_SOURCE_ERRORS: [&str; 11] = [
-        "Use.kt:1:53: only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'String?'.",
-        "Use.kt:2:45: only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'String?'.",
-        "Use.kt:4:53: only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'Array<(out) String!>?'.",
+    let kotlinc_source_errors: [&str; 11] = [
+        &unsafe_at("1:53", "String?"),
+        &unsafe_at("2:45", "String?"),
+        &unsafe_at("4:53", "Array<(out) String!>?"),
         "Use.kt:6:36: 'take' overrides nothing. Potential signatures for overriding:",
         "| fun take(p0: String): Unit",
         "Use.kt:10:13: null cannot be a value of a non-null type 'String'.",
-        "Use.kt:13:67: only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'Outer.Inner?'.",
-        "Use.kt:14:67: only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'Outer.Inner?'.",
-        "Use.kt:15:63: only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'Three.Middle.Inner?'.",
-        "Use.kt:17:63: only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'Three.Middle.Inner?'.",
+        &unsafe_at("13:67", "Outer.Inner?"),
+        &unsafe_at("14:67", "Outer.Inner?"),
+        &unsafe_at("15:63", "Three.Middle.Inner?"),
+        &unsafe_at("17:63", "Three.Middle.Inner?"),
         "Use.kt:18:62: null cannot be a value of a non-null type 'String'.",
     ];
 
     let (krusty_errors, kotlinc_errors): (&[&str], &[&str]) = if classfile {
-        (&KRUSTY_CLASSFILE_ERRORS, &KOTLINC_CLASSFILE_ERRORS)
+        (&krusty_classfile_errors, &kotlinc_classfile_errors)
     } else {
-        (&KRUSTY_SOURCE_ERRORS, &KOTLINC_SOURCE_ERRORS)
+        (&krusty_source_errors, &kotlinc_source_errors)
     };
 
     assert_eq!(result.krusty_code, 1, "{tag}: {}", result.krusty_stderr);

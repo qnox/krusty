@@ -32,7 +32,7 @@ mod finally_markers;
 mod functional_arguments;
 pub(crate) mod inline_scopes;
 mod lambda_expansion;
-mod local_sorter;
+pub(crate) mod local_sorter;
 mod name_generator;
 mod object_regeneration;
 mod parameters;
@@ -63,13 +63,15 @@ pub use callee_shape::{
 pub use class_roles::ClassRoles;
 pub use default_lambda::load as load_default_lambda;
 pub use default_masks::{expand as expand_default_masks, DefaultMasks, ExtractedDefaultLambda};
-pub use functional_arguments::lambda_placements;
+pub use functional_arguments::{keeps_lambda_as_value, lambda_placements};
 pub use inline_scopes::InlineScopes;
 pub use lambda_expansion::{Lambda, SourceLines};
 pub use name_generator::ClassNameGenerators;
 pub use object_regeneration::{AnonymousObjects, ObjectLambda, RegeneratedObject};
 pub use parameters::{Binding, Parameter, Parameters};
-pub use preparation::{loads_local_repeatedly, reads_local};
+pub use preparation::{
+    inline_only_body_moves_with_its_arguments, loads_local_repeatedly, reads_local,
+};
 pub use reified::has_reified_markers;
 pub use returns::{is_non_local_return_marker, non_local_return_marker, non_local_return_name};
 
@@ -153,12 +155,10 @@ pub fn inline(
     } = call;
     let mut node = callee.clone();
     reified::specialize(&mut node, reified_arguments, enum_entries)?;
-    if let Some(scopes) = scopes.as_deref_mut() {
-        scopes.number(&mut node, false);
-    }
-    let numbered_markers = scopes
-        .is_some()
-        .then(|| inline_scopes::nested_markers(&node));
+    let numbered_markers = scopes.as_deref_mut().map(|scopes| {
+        let own_scope = scopes.number(&mut node, false);
+        inline_scopes::nested_markers(&node, own_scope)
+    });
     let mut node = preparation::prepare(&node, inline_only, parameters, scopes.is_some());
     default_lambda::store_captured_values(&mut node, parameters, lambdas)?;
     try_blocks::move_try_starts_to_their_first_instruction(&mut node)?;
@@ -167,7 +167,7 @@ pub fn inline(
     returns::normalize_local_returns(&mut node)?;
     let constructors =
         object_regeneration::regenerate_objects(&mut node, parameters, lambdas, classes, objects)?;
-    let invokes = functional_arguments::mark_places(&mut node, parameters)?;
+    let invokes = functional_arguments::mark_places(&mut node, parameters, &constructors)?;
     object_regeneration::complete_constructor_calls(&mut node, constructors)?;
     let context = lambda_expansion::Context {
         parameters,

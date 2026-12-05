@@ -276,6 +276,7 @@ impl JvmLibraries {
                     inherited_by_delegation: false,
                     signature_polymorphic: false,
                     return_value_status: Some(mf.return_value_status),
+                    realizes_kotlin_property: false,
                 },
                 call_sig,
                 ..FunctionInfo::plain(FnKind::Extension, Some(receiver), callable)
@@ -323,7 +324,17 @@ impl JvmLibraries {
                         public: method.public,
                     })
             };
-            props.extend(self.static_metadata_property(mp, facade, package, accessor));
+            props.extend(
+                self.static_metadata_property(mp, facade, package, accessor)
+                    .map(|mut property| {
+                        // A written `companion val C.name` is named through `C`, not as a value.
+                        if mp.is_companion_extension {
+                            property.associated_classifier = mp.receiver_class;
+                            property.companion_associated = true;
+                        }
+                        property
+                    }),
+            );
         }
     }
 }

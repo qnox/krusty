@@ -11,6 +11,7 @@ pub mod inline_parameter_modifier;
 pub mod kotlin_version;
 pub mod kt_string;
 pub mod language_version;
+pub mod maven_version;
 pub mod name_tree;
 mod qualified_name;
 pub mod span;

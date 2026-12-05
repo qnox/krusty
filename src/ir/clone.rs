@@ -101,6 +101,7 @@ fn give_copied_lambdas_their_own_identity(
         _ => match ir.debug_local_provenance(expression) {
             Some(
                 IrDebugLocalProvenance::InlineLambdaReceiver { implementation }
+                | IrDebugLocalProvenance::InlineLambdaContextParameter { implementation, .. }
                 | IrDebugLocalProvenance::LambdaFrameMarker { implementation, .. },
             ) => Some(implementation),
             _ => None,
@@ -139,6 +140,17 @@ fn give_copied_lambdas_their_own_identity(
                     IrDebugLocalProvenance::InlineLambdaReceiver { implementation }
                 })
             }
+            Some(IrDebugLocalProvenance::InlineLambdaContextParameter {
+                implementation,
+                parameter,
+                depth,
+            }) => own.get(&implementation).map(|&implementation| {
+                IrDebugLocalProvenance::InlineLambdaContextParameter {
+                    implementation,
+                    parameter,
+                    depth,
+                }
+            }),
             Some(IrDebugLocalProvenance::LambdaFrameMarker {
                 implementation,
                 depth,
@@ -1060,6 +1072,7 @@ mod tests {
                     11,
                 )),
                 inline_callee_source_name: "defineFunc".to_string(),
+                inline_callee_default_entry: false,
                 parent: None,
                 consumed_inline_capture: false,
             },
@@ -1079,6 +1092,7 @@ mod tests {
                     11,
                 )),
                 inline_callee_source_name: "defineFunc".to_string(),
+                inline_callee_default_entry: false,
                 parent: None,
                 consumed_inline_capture: false,
             },

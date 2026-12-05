@@ -533,7 +533,10 @@ fn realize_expressions(
         let kind = callable.kind;
         publish_inline_substitutions(ir, expression, target, &callable, &substitutions);
         let declared_params = callable.declared_params.clone();
-        let mut inline_modifiers = callable.inline_modifiers.clone();
+        let mut inline_modifiers = crate::suspend_coroutine_blocks::jvm_inline_roles(
+            &callable,
+            callable.inline_modifiers.clone(),
+        );
         let member_realization = callable.member_realization;
         let semantic_role = callable.semantic_role;
         let descriptor = if callable.descriptor.is_empty() {
@@ -1127,7 +1130,9 @@ fn realize_expressions(
                 Some(krusty::ir::IrIntrinsic::StringGet)
             }
             Some(krusty::libraries::CompilerIntrinsic::NullableAnyToString) => {
-                Some(krusty::ir::IrIntrinsic::NullableAnyToString)
+                Some(krusty::ir::IrIntrinsic::NullableAnyToString {
+                    inline_dependency: None,
+                })
             }
             Some(krusty::libraries::CompilerIntrinsic::EnumValueOf) => {
                 Some(krusty::ir::IrIntrinsic::EnumValueOf {
@@ -1226,6 +1231,8 @@ fn realize_expressions(
                 | krusty::libraries::CompilerIntrinsic::StringRangeEquals
                 | krusty::libraries::CompilerIntrinsic::StringIndexOf { .. }
                 | krusty::libraries::CompilerIntrinsic::ArrayCopy { .. }
+                | krusty::libraries::CompilerIntrinsic::UncheckedArrayGet { .. }
+                | krusty::libraries::CompilerIntrinsic::UncheckedArraySet { .. }
                 | krusty::libraries::CompilerIntrinsic::ArrayGet
                 | krusty::libraries::CompilerIntrinsic::ArraySet
                 | krusty::libraries::CompilerIntrinsic::ArrayFactory(_)
@@ -1468,7 +1475,9 @@ fn realize_expressions(
                         operation: if intrinsic == krusty::libraries::CompilerIntrinsic::StringGet {
                             krusty::ir::IrIntrinsic::StringGet
                         } else {
-                            krusty::ir::IrIntrinsic::NullableAnyToString
+                            krusty::ir::IrIntrinsic::NullableAnyToString {
+                                inline_dependency: None,
+                            }
                         },
                         ret: semantic_ret,
                     };
