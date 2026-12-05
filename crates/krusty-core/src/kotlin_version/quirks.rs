@@ -844,6 +844,13 @@ quirks! {
         kind: Defect,
         platforms: [WasmJs, WasmWasi],
     }
+    /// Atomicfu checks a property's publication through the full chain of enclosing classifiers.
+    AtomicfuChecksEffectivePropertyVisibility {
+        since: Some(KotlinVersion::V2_5_0),
+        fixed_in: None,
+        kind: Output,
+        platforms: [],
+    }
     /// The serialization plugin includes sealed classes in its published property order.
     SerializationMetadataIncludesSealedPropertyOrder {
         since: Some(KotlinVersion::V2_5_0),
