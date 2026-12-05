@@ -682,6 +682,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         | Quirk::ScriptUsesExperimentalTemplate
         | Quirk::JvmMandatoryOptimizationUsesInlineCopyName
         | Quirk::JvmPrivateInlineScopePublishesGeneratedClass
+        | Quirk::JvmAnonymousIndyFunctionSkipsParameterChecks
         | Quirk::ScriptPropertyReferenceUsesTypedReceiver
         | Quirk::DeprecationWarningLinkEndsTheSentence
         | Quirk::ProjectedSamUsesDirectLambda
