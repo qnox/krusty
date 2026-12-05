@@ -294,7 +294,7 @@ pub(super) fn expand_calls(ir: &mut IrFile) -> Result<(), KlibBodyDeclineReason>
 }
 
 /// Expand newly lowered template calls without rewriting expressions from earlier lowerings.
-pub(in crate::klib_lowering) fn expand_calls_from(
+pub(in super::super) fn expand_calls_from(
     ir: &mut IrFile,
     first: usize,
 ) -> Result<(), KlibBodyDeclineReason> {
