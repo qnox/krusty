@@ -452,7 +452,9 @@ impl<'a> Printer<'a> {
                 (12, Wire::Varint(name)) => head = format!("^{}", self.qname(name as i64)),
                 (13, Wire::Bytes(abbreviated)) => abbreviation = Some(self.ty(abbreviated, false)),
                 (14, Wire::Varint(index)) => abbreviation = Some(self.type_ref(index)),
-                (100 | 170, Wire::Bytes(annotation)) => annotations.push(self.annotation(annotation)),
+                (100 | 170, Wire::Bytes(annotation)) => {
+                    annotations.push(self.annotation(annotation))
+                }
                 (number, value) => extra.push(format!("#{number}={}", self.raw(value))),
             }
         }
