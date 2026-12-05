@@ -191,7 +191,7 @@ impl From<SourceSetAnalysis> for StreamingSourceSetAnalysis {
         drop(files);
         drop(types);
         drop(parse_errors);
-        let symbols = symbols.into_pass_two_symbols();
+        let symbols = symbols.into_pass_two_symbols(target);
         Self {
             target,
             symbols,

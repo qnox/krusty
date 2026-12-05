@@ -515,6 +515,8 @@ pub enum IrExpr {
         /// What a cast checks at run time when `type_operand` is a type parameter: its erasure,
         /// recorded by the checker. `None` for every other operation.
         erased: Option<Ty>,
+        /// A subtype operand the KLIB already accepts directly, coerced for execution.
+        klib_operand_coercion: bool,
         /// What the operation checks on each KLIB platform, recorded by
         /// [`IrFile::record_klib_checks`].
         klib: IrKlibChecks<IrTypeCheck>,
@@ -2677,6 +2679,12 @@ impl IrFile {
     pub fn folds_nan_results(&self) -> bool {
         self.reference
             .has(crate::kotlin_version::Quirk::NanResultFoldedToConstant)
+    }
+
+    /// Whether unbound callable references can move into parameter order with stable operands.
+    pub(crate) fn moves_unbound_callable_references_when_reordering(&self) -> bool {
+        self.reference
+            .has(crate::kotlin_version::Quirk::NamedArgumentsMoveUnboundCallableReferences)
     }
 
     /// Whether this file is a Kotlin script, which compiles to its script class.

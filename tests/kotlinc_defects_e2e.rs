@@ -273,7 +273,7 @@ const INTEGER_DIVISION_BY_ZERO_MESSAGE: &str =
 /// both calls reach `second`'s. From 2.5 it keeps the first library's non-inline declaration
 /// (`NativeLinkBindsANonInlineSignatureToTheFirstLibraryDeclaringIt`) and expands an inline one
 /// from its own library. `LinkBindsASignatureToTheFirstLibraryDeclaringIt`: kotlinc-wasm's
-/// program lists `first` first, so both reach `first`'s.
+/// program lists `first` first. From 2.5 each inline call expands its bound declaration.
 const EQUAL_SIGNATURES_OF_TWO_LIBRARIES: &str =
     include_str!("kotlinc_defects/equalSignaturesOfTwoLibraries.kt");
 
@@ -550,7 +550,14 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             source: EQUAL_SIGNATURES_OF_TWO_LIBRARIES,
             java: &[],
             separate_fragments: false,
-            with_defect: Outcome::Answer("first/first first/first".to_string()),
+            with_defect: Outcome::Answer(
+                if environment_release() >= KotlinVersion::V2_5_0 {
+                    "first/first first/second"
+                } else {
+                    "first/first first/first"
+                }
+                .to_string(),
+            ),
             fixed: Outcome::Answer("first/first second/second".to_string()),
             wasm: None,
             otherwise: &[],
@@ -674,6 +681,8 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         Quirk::ParcelizeCreatorIsLastDeclaration
         | Quirk::ScriptUsesExperimentalTemplate
         | Quirk::JvmMandatoryOptimizationUsesInlineCopyName
+        | Quirk::JvmPrivateInlineScopePublishesGeneratedClass
+        | Quirk::JvmAnonymousIndyFunctionSkipsParameterChecks
         | Quirk::ScriptPropertyReferenceUsesTypedReceiver
         | Quirk::DeprecationWarningLinkEndsTheSentence
         | Quirk::ProjectedSamUsesDirectLambda
@@ -681,7 +690,9 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         | Quirk::InlineObjectDeclaredFieldsLeadConstructor
         | Quirk::NotNullOperatorDropsIntersectionApproximation
         | Quirk::OpenValueClassMetadataOmitsImplicitAnyMembers
+        | Quirk::NullableInstanceOfTestsNonNullFirst
         | Quirk::JvmTargetsEndAt26
+        | Quirk::MissingIntersectionMemberOmitsReceiver
         | Quirk::JvmFacadeClashPointsToPackageDirective
         | Quirk::JvmClashPointsToClassName
         | Quirk::JvmFieldClashPointsToDeclarationStart
@@ -689,6 +700,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         | Quirk::TailrecDotlessCallReportedAtOperator
         | Quirk::BoundFunctionReferenceNumbersReceiver
         | Quirk::TailrecUnitObjectReturnFollowsCall
+        | Quirk::NamedArgumentsMoveUnboundCallableReferences
         | Quirk::ValueMismatchUsesOuterExpressionSpan
         | Quirk::BoxedValueClassEqualsSuggestsTypedOverload
         | Quirk::SuspendLambdaChecksResultInEveryState

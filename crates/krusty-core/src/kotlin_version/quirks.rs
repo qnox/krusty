@@ -235,13 +235,12 @@ quirks! {
         kind: Output,
         platforms: [Jvm, WasmWasi],
     }
-    /// Kotlin/Wasm leaves the text of a `Float` or `Double` constant in a body's string template,
-    /// `String.plus` or `toString()` to its run-time `toString`, which prints `1e-5` as `0.00001`
-    /// where the JVM's folded text is `1.0E-5`. A `const val` initializer is folded on every
-    /// platform.
+    /// Before Kotlin 2.5, Wasm leaves the text of a `Float` or `Double` constant in a body's
+    /// string template, `String.plus` or `toString()` to its runtime. The runtime prints `1e-5`
+    /// as `0.00001` where folded text is `1.0E-5`. Constant initializers fold on every platform.
     WasmFloatingPointTextIsNotConstantFolded {
         since: None,
-        fixed_in: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
         kind: PlatformBehavior,
         platforms: [WasmJs, WasmWasi],
     }
@@ -288,6 +287,14 @@ quirks! {
         kind: Output,
         platforms: [],
     }
+    /// Reordered calls can move an unbound callable reference with the argument.
+    /// Kotlin 2.5 builds a rich reference and freezes it with the other ordered operands.
+    NamedArgumentsMoveUnboundCallableReferences {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [],
+    }
     /// An invalid boxed value-class `operator equals` suggests a typed overload.
     /// From 2.5 only an inline value class receives the suggestion.
     BoxedValueClassEqualsSuggestsTypedOverload {
@@ -295,6 +302,13 @@ quirks! {
         fixed_in: Some(KotlinVersion::V2_5_0),
         kind: Output,
         platforms: [],
+    }
+    /// Nullable type checks put the non-null instance test before the null arm.
+    NullableInstanceOfTestsNonNullFirst {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [Jvm],
     }
     /// `-jvm-target` accepts `1.8` and `9` through `26`; `27` and `28` are unknown targets. From
     /// 2.5 kotlinc also accepts `27` and `28`.
@@ -392,6 +406,14 @@ quirks! {
         since: None,
         fixed_in: Some(KotlinVersion::V2_5_0),
         kind: Defect,
+        platforms: [Jvm],
+    }
+    /// When a Java dependency is missing from an intersection type, a subsequent unresolved
+    /// member omits that receiver from the message. Kotlin 2.5 retains the intersection.
+    MissingIntersectionMemberOmitsReceiver {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
         platforms: [Jvm],
     }
     /// Clashes on generated JVM facade methods point at the source package directive.
@@ -513,6 +535,22 @@ quirks! {
     JvmMandatoryOptimizationUsesInlineCopyName {
         since: Some(KotlinVersion::V2_5_0),
         fixed_in: None,
+        kind: Output,
+        platforms: [Jvm],
+    }
+    /// Through 2.4, generated lambda and reference classes are public in any inline scope.
+    /// From 2.5 (KT-87821), a private inline scope keeps the class package-private.
+    JvmPrivateInlineScopePublishesGeneratedClass {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [Jvm],
+    }
+    /// Through 2.4, a lifted anonymous function used by invokedynamic omits guards for its own
+    /// non-null parameters. From 2.5 it is an invokedynamic implementation method, like a lambda.
+    JvmAnonymousIndyFunctionSkipsParameterChecks {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
         kind: Output,
         platforms: [Jvm],
     }
@@ -713,10 +751,10 @@ quirks! {
     }
     /// A Kotlin/Wasm program keeps one declaration of each signature that several of its
     /// libraries serialize, the one of the first library in its `-libraries` order, whatever the
-    /// libraries depend on, and links every reference to the signature there, inline functions'
-    /// included. A library calling its dependency's `shared.answer()` reaches an unrelated
-    /// library's `shared.answer()` listed before it. No KT issue tracks it yet. A link quirk, which
-    /// only a Wasm program's link tests.
+    /// libraries depend on. A library calling its dependency's `shared.answer()` reaches an
+    /// unrelated library's `shared.answer()` listed before it. Since Kotlin 2.5 calls of inline
+    /// functions expand the declaration they were bound to, and ordinary calls still link to the
+    /// first declaration even if it is inline. No KT issue tracks it yet.
     LinkBindsASignatureToTheFirstLibraryDeclaringIt {
         since: None,
         fixed_in: None,

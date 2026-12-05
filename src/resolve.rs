@@ -80,6 +80,7 @@ mod char_sequence_protocol;
 mod coroutine_runtime;
 mod enum_entries_factory;
 mod equality_argument_admission;
+mod floating_point_text;
 mod range_runtime;
 mod selected_external_members;
 use argument_parameter_mapping::{
@@ -516,11 +517,12 @@ use capture_analysis::{
 use capture_storage::{
     anonymous_descendant_writes_name, local_class_capture_expressions, AnonymousSuperReadProvenance,
 };
+use class_literal_receiver::class_literal_type;
 use collection_literals::{default_factory, standard_factory};
 pub(crate) use constant_evaluation::{checked_constant_expression, CheckedConstantExpression};
 use constant_evaluation::{reference_name_reads, source_literal_constant};
 pub(crate) use context_capture::{selected_context_values, SelectedContextSources};
-use context_sensitive_resolution::{expected_nested_classifier, parameterized_class_literal_type};
+use context_sensitive_resolution::expected_nested_classifier;
 use delegated_properties::{
     select_delegate_operator, select_delegate_operator_return, DelegateConventionSite,
 };
@@ -2826,6 +2828,7 @@ pub enum ExprLowering {
     AssociatedPropertyRead {
         stable_declaration: Option<crate::fir::DeclarationId>,
         external_identity: Option<crate::fir::ExternalPropertyId>,
+        mutable: bool,
         /// A receiver-less source spelling can still select a property dispatched on a companion
         /// singleton. This is the semantic value receiver; a backend chooses its storage.
         singleton_dispatch: Option<SingletonValue>,
@@ -5315,6 +5318,7 @@ impl<'a> Checker<'a> {
             ExprLowering::AssociatedPropertyRead {
                 stable_declaration: property.property.stable_declaration,
                 external_identity: None,
+                mutable: false,
                 singleton_dispatch: None,
                 owner: property.property.owner,
                 name: name.to_string(),
@@ -8906,7 +8910,7 @@ impl<'a> Checker<'a> {
                     "member call={name} arguments={args:?} types={arg_tys:?} kinds={provider_member_arg_kinds:?}",
                 );
                 if rt == Ty::Error {
-                    if let Some(ty) = self.bind_error_receiver_call(call, &name) {
+                    if let Some(ty) = self.bind_error_receiver_call(call, &name, &arg_tys) {
                         return ty;
                     }
                     if !self.error_receiver_expression_flavored(scope, receiver, receiver_diag_mark)
@@ -14646,8 +14650,13 @@ impl<'a> Checker<'a> {
                 })
                 .collect(),
         );
-        self.lexical_type_parameter_bounds
-            .record(&f.type_params, &semantic_tparams);
+        self.lexical_type_parameter_bounds.record(
+            &f.type_params,
+            &f.type_param_bounds,
+            &semantic_tparams,
+        );
+        let owned_type_parameters =
+            self.publish_function_type_parameter_owner(&annotation_scope, f);
         // Collect outer local names. A parameter hides an outer same-spelled binding only after
         // its own default has been checked, so capture discovery applies that declaration order
         // below instead of removing every parameter up front.
@@ -14992,7 +15001,6 @@ impl<'a> Checker<'a> {
             scope.declare_tparams(&f.type_params, &semantic_tparams, |name| {
                 f.reified_type_params.contains(name)
             });
-            let owned_type_parameters = c.publish_function_type_parameter_owner(scope, f);
             for (index, (p, &ty)) in f.params.iter().zip(&semantic_params).enumerate() {
                 if p.name != "_" {
                     c.declare_function_parameter(scope, p, ty, None, index < f.context_count);
@@ -15017,8 +15025,8 @@ impl<'a> Checker<'a> {
                 c.this_labels.pop();
             }
             c.this_extension_receiver = previous_extension_receiver;
-            c.restore_type_parameter_owners(owned_type_parameters);
         });
+        self.restore_type_parameter_owners(owned_type_parameters);
 
         // A statement-position local class is emitted as its own body unit, so the generic AST child
         // walk above intentionally stops at that declaration. Its exact checked capture list is now
@@ -27125,13 +27133,18 @@ impl<'a> Checker<'a> {
     }
 
     /// Bind `Any` members and visible extensions on the compiler's error receiver.
-    fn bind_error_receiver_call(&mut self, call: ExprId, name: &str) -> Option<Ty> {
+    fn bind_error_receiver_call(&mut self, call: ExprId, name: &str, arg_tys: &[Ty]) -> Option<Ty> {
         use crate::symbol_resolver::ErrorReceiverSelection;
         let candidate = match self.resolver().error_receiver_functions(name) {
             ErrorReceiverSelection::Absent => return None,
             ErrorReceiverSelection::Silent => return Some(Ty::Error),
             ErrorReceiverSelection::Bind(candidates) => candidates.into_iter().next()?,
         };
+        // Recovery can ignore argument compatibility, but an argument with no type leaves the
+        // call unresolved. Publishing a fallback result would add diagnostics on that result.
+        if arg_tys.contains(&Ty::Error) {
+            return Some(Ty::Error);
+        }
         let signature = candidate.semantic_signature().into_owned();
         let bindings = crate::symbol_resolver::seeded_gsig_binds(&signature, &[]);
         let ret = crate::symbol_resolver::ty_subst_keep_unbound(candidate.callable.ret, &bindings);
@@ -43952,40 +43965,31 @@ impl<'a> Checker<'a> {
                 if let Some(ty) = unbound {
                     self.check_array_of_nothing_class_literal(recv, ty);
                 }
-                let mut bound_represented = None;
-                if unbound.is_none() {
-                    // Bound: a reference receiver, or a builtin signed or unsigned scalar value
-                    // (its runtime class is that classifier).
-                    let rt = self.expr(scope, recv);
-                    if rt == Ty::Error {
-                        return self.set(e, Ty::Error);
-                    }
-                    if !rt.is_reference() && !rt.is_builtin_scalar() {
-                        return unsupported(self);
-                    }
-                    // The runtime class of a VALUE may be a proper subtype of its static type.
-                    // Kotlin therefore types `value::class` as `KClass<out T>`, preserving the
-                    // receiver's semantic `T` for extension/member inference while expressing that
-                    // covariance explicitly. Erasing this to raw `KClass` makes a subsequent
-                    // `KClass<T>` extension infer `T = Any`.
-                    bound_represented = Some(Ty::out_projection(rt.non_null()));
+                let receiver = unbound.unwrap_or_else(|| self.expr(scope, recv));
+                if receiver == Ty::Error {
+                    return self.set(e, Ty::Error);
                 }
-                if let Some(ty) = self.libraries.class_literal_type() {
-                    if let Some(represented) = unbound
-                        .map(crate::types::stored_value_ty)
-                        .and_then(Ty::kotlin_class_internal)
-                    {
-                        self.class_literal_targets.insert(e, represented);
-                    }
-                    let ty = unbound
-                        .or(bound_represented)
-                        .map(|represented| parameterized_class_literal_type(ty, represented))
-                        .unwrap_or(ty);
-                    self.expr_lowers
-                        .insert(e, ExprLowering::ClassLiteral { unbound });
-                    return self.set(e, ty);
+                let Some(ty) = self.libraries.class_literal_type().and_then(|base| {
+                    class_literal_type(
+                        base,
+                        receiver,
+                        unbound.is_some(),
+                        self.file
+                            .language
+                            .dnn_type_for_unbounded_reified_type_parameters,
+                    )
+                }) else {
+                    return unsupported(self);
+                };
+                if let Some(represented) = unbound
+                    .map(crate::types::stored_value_ty)
+                    .and_then(Ty::kotlin_class_internal)
+                {
+                    self.class_literal_targets.insert(e, represented);
                 }
-                return unsupported(self);
+                self.expr_lowers
+                    .insert(e, ExprLowering::ClassLiteral { unbound });
+                return self.set(e, ty);
             }
             // A top-level reference without an expected type requires a unique overload.
             if receiver.is_none() {

@@ -1181,8 +1181,20 @@ impl<'a> BodyLowering<'a> {
         if let Some(read) = self.atomic_reference_read(lowered, actual, expected) {
             return Ok(read);
         }
-        self.upcast(lowered, actual, expected)
-            .ok_or(KlibBodyDeclineReason::ImplicitConversion)
+        let upcast = self
+            .upcast(lowered, actual, expected)
+            .ok_or(KlibBodyDeclineReason::ImplicitConversion)?;
+        if upcast != lowered {
+            let IrExpr::TypeOp {
+                klib_operand_coercion,
+                ..
+            } = &mut self.ir.exprs[upcast as usize]
+            else {
+                unreachable!("a converted subtype operand is a type operation");
+            };
+            *klib_operand_coercion = true;
+        }
+        Ok(upcast)
     }
 
     /// `value`, of the type `actual`, as a value of its supertype `expected`: the value itself, or

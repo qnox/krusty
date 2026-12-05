@@ -1125,6 +1125,8 @@ pub struct CompanionBlockMember {
     /// The member's own `private` modifier: kotlinc reports there a private member its classifier
     /// cannot declare.
     pub private_modifier: Option<Span>,
+    /// The property modifier rejected on interface companion block members.
+    pub lateinit_modifier: Option<Span>,
 }
 
 #[derive(Clone, Debug)]

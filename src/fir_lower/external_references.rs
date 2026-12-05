@@ -4,7 +4,7 @@ use crate::fir::{
     FirAdaptedReferenceArgument, FirCallableReferenceBinding, FirCallableReferenceTarget,
     FirReceiver, FirReferenceAdaptation,
 };
-use crate::ir::{ExprId, IrCheckedArgument, IrExpr, IrFunction};
+use crate::ir::{ExprId, IrCallableReference, IrCheckedArgument, IrExpr, IrFunction};
 use crate::types::{Ty, TyKind};
 
 use super::{BodyLowering, FirLoweringFailure};
@@ -90,16 +90,21 @@ impl BodyLowering<'_> {
             slot
         });
         let own_start = captures.len() as u32;
+        let mut adapter_input_types = reference.params.clone();
         let mut own_parameter_slots = (0..reference.params.len() as u32).collect::<Vec<_>>();
         let unbound_receiver = if binding == FirCallableReferenceBinding::Unbound {
-            receiver.ok_or(FirLoweringFailure::UnsupportedExternalCallableReference(
-                declaration,
-            ))?;
-            if reference.params.is_empty() {
+            let receiver_type = receiver.ok_or(
+                FirLoweringFailure::UnsupportedExternalCallableReference(declaration),
+            )?;
+            let Some(input) = adapter_input_types.first_mut() else {
                 return Err(FirLoweringFailure::UnsupportedExternalCallableReference(
                     declaration,
                 ));
-            }
+            };
+            IrCallableReference::apply_adapter_target_type(
+                input,
+                declared_receiver.unwrap_or(receiver_type).get(),
+            );
             own_parameter_slots.remove(0);
             Some(self.ir.add_expr(IrExpr::GetValue(own_start)))
         } else {
@@ -128,19 +133,21 @@ impl BodyLowering<'_> {
                     let parameter = parameter as u32;
                     Ok(match argument {
                         FirAdaptedReferenceArgument::Value(source) => {
-                            if reference.params.get(*source as usize).is_none() {
+                            let Some(input) = adapter_input_types.get_mut(*source as usize) else {
                                 return Err(
                                     FirLoweringFailure::UnsupportedExternalCallableReference(
                                         declaration,
                                     ),
                                 );
-                            }
+                            };
+                            let target = parameters[parameter as usize].get();
+                            IrCallableReference::apply_adapter_target_type(input, target);
                             let value = self.ir.add_expr(IrExpr::GetValue(own_start + *source));
                             super::checked_arguments::reference_argument(
                                 self.ir,
                                 parameter,
                                 value,
-                                parameters[parameter as usize].get(),
+                                target,
                                 vararg_parameter,
                             )
                         }
@@ -158,11 +165,21 @@ impl BodyLowering<'_> {
                             ..
                         } => {
                             let array_type = parameters[parameter as usize].get();
+                            let input_type = if *whole_array {
+                                Some(array_type)
+                            } else {
+                                array_type.array_read_elem()
+                            };
                             let elements = values
                                 .iter()
                                 .copied()
                                 .map(|source| {
-                                    reference.params.get(source as usize).map(|_| {
+                                    adapter_input_types.get_mut(source as usize).map(|input| {
+                                        if let Some(input_type) = input_type {
+                                            IrCallableReference::apply_adapter_target_type(
+                                                input, input_type,
+                                            );
+                                        }
                                         (
                                             self.ir.add_expr(IrExpr::GetValue(own_start + source)),
                                             *whole_array,
@@ -193,12 +210,17 @@ impl BodyLowering<'_> {
                 .into_iter()
                 .enumerate()
                 .map(|(parameter, source)| {
+                    let target = parameters[parameter].get();
+                    IrCallableReference::apply_adapter_target_type(
+                        &mut adapter_input_types[source as usize],
+                        target,
+                    );
                     let value = self.ir.add_expr(IrExpr::GetValue(own_start + source));
                     super::checked_arguments::reference_argument(
                         self.ir,
                         parameter as u32,
                         value,
-                        parameters[parameter].get(),
+                        target,
                         vararg_parameter,
                     )
                 })
@@ -295,6 +317,7 @@ impl BodyLowering<'_> {
                 declaration_result: result.get(),
                 declaration_suspend,
                 adaptation: adaptation.cloned().map(Box::new),
+                adapter_input_types: adapter_input_types.into_boxed_slice(),
                 reflection_owner,
             },
         ))))

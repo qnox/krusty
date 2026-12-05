@@ -95,7 +95,7 @@ impl Emitter<'_> {
                 self.cw,
                 code,
                 baseline,
-                completion.diverges_when_discarded(),
+                self.completes_bottom_value(expression) && completion.diverges_when_discarded(),
             );
             return;
         }

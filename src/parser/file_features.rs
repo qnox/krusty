@@ -33,6 +33,8 @@ pub(super) fn apply_file_features(file: &mut File, features: &LangFeatures) {
         "only named arguments are available for Java annotations.",
     );
     file.language.bare_array_class_literal = features.has("BareArrayClassLiteral");
+    file.language.dnn_type_for_unbounded_reified_type_parameters =
+        features.has("DnnTypeForUnboundedReifiedTypeParameters");
     file.language
         .forbid_array_of_nothing_in_lhs_of_class_literal =
         features.has("ForbidArrayOfNothingInLhsOfClassLiteral");

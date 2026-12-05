@@ -5,7 +5,7 @@
 //! `H::class.java` is `Class<H<*>>`. The raw `H` is not a Kotlin type.
 
 use crate::libraries::LibraryType;
-use crate::types::Ty;
+use crate::types::{Ty, TyKind};
 
 /// `receiver`, the unbound left-hand side of a class literal, star-projected over the type
 /// parameters `classifier` declares when it was written without type arguments. Each star keeps
@@ -19,4 +19,32 @@ pub(super) fn star_projected_class_literal_receiver(receiver: Ty, classifier: &L
         return receiver;
     }
     super::star_projected_classifier::star_projected_classifier(internal, classifier)
+}
+
+/// Parameterize the reflection class with the type represented by the checked receiver.
+pub(super) fn class_literal_type(
+    base: Ty,
+    receiver: Ty,
+    unbound: bool,
+    dnn_reified_parameter: bool,
+) -> Option<Ty> {
+    let represented = if unbound {
+        if dnn_reified_parameter {
+            receiver.marked_definitely_not_null()
+        } else {
+            receiver
+        }
+    } else {
+        if !receiver.is_reference() && !receiver.is_builtin_scalar() {
+            return None;
+        }
+        // A value's runtime class may be a proper subtype of its static type.
+        Ty::out_projection(receiver.non_null())
+    };
+    Some(match base.kind() {
+        TyKind::Obj(internal, args) if args.is_empty() => {
+            Ty::obj_args_name(internal, &[represented])
+        }
+        _ => base,
+    })
 }

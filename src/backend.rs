@@ -138,6 +138,13 @@ impl CheckedIrFile<'_> {
 /// One emitted artifact: a target-relative path and its bytes (e.g. `Foo.class`, a `.wasm` module).
 pub type Artifact = (String, Vec<u8>);
 
+/// Exact declarations the selected standard library uses to format floating-point values.
+pub struct FloatingPointText {
+    pub companion: DependencyClassifier,
+    pub float: KlibDependencyCallable,
+    pub double: KlibDependencyCallable,
+}
+
 /// Target-owned policy for common IR lowerings which run before emission closure.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CommonIrPreparation {
@@ -301,6 +308,28 @@ pub trait Backend {
     /// ([`CheckedBackendCallables::char_sequence_protocol`]).
     fn appends_char_sequences_by_index(&self) -> bool {
         false
+    }
+
+    /// Whether this target takes floating-point formatting from its selected standard library.
+    fn supports_library_floating_point_text(&self) -> bool {
+        false
+    }
+
+    /// Reserve library-based floating-point conversions when the provider supplies them.
+    fn enable_library_floating_point_text(&self, _state: &mut Self::State) {}
+
+    /// Whether target lowering requested a library floating-point conversion.
+    fn needs_library_floating_point_text(&self, _state: &Self::State) -> bool {
+        false
+    }
+
+    /// Bind reserved conversions after emission published the selected library bodies.
+    fn bind_library_floating_point_text(
+        &self,
+        _state: &mut Self::State,
+        _text: &FloatingPointText,
+        _diags: &mut crate::diag::DiagSink,
+    ) {
     }
 
     /// How common lowering realizes calls to same-module inline functions for this backend. A
