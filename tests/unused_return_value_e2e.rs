@@ -368,3 +368,29 @@ fn a_discarded_extension_property_read_is_reported() {
         &[],
     );
 }
+
+#[test]
+fn a_contract_description_does_not_discard_its_effects_as_runtime_values() {
+    assert_like_kotlinc(
+        r#"
+import kotlin.contracts.*
+
+@OptIn(ExperimentalContracts::class)
+fun declare(block: () -> Unit) {
+    contract { callsInPlace(block, InvocationKind.EXACTLY_ONCE) }
+    block()
+}
+
+@OptIn(ExperimentalContracts::class)
+fun ordinary(builder: ContractBuilder, block: () -> Unit) {
+    builder.callsInPlace(block, InvocationKind.EXACTLY_ONCE)
+    builder.returns()
+    Required.value()
+}
+
+@MustUseReturnValues
+object Required { fun value(): String = "value" }
+"#,
+        &[],
+    );
+}
