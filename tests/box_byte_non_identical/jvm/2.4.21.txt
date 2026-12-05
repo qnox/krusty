@@ -931,7 +931,6 @@ inference/coercionToUnitWithLastLambdaExpression.kt
 inference/coerctionToUnitForLastExpressionWithStarProjection.kt
 inference/earlierReifiedFix.kt
 inference/earlierReifiedFixFlexible.kt
-inference/kt10822.kt
 inference/kt38664.kt
 inference/kt49838.kt
 inference/lastExpressionOfLambdaWithNothingConstraint.kt
@@ -1702,8 +1701,6 @@ ranges/unsigned/nullableLoopParameter/progressionExpression.kt
 ranges/unsigned/nullableLoopParameter/rangeExpression.kt
 ranges/unsigned/nullableLoopParameter/rangeLiteral.kt
 ranges/unsigned/outOfBoundsInMixedContains.kt
-reflection/classLiterals/lambdaClass.kt
-reflection/classes/localClassSimpleName.kt
 reflection/functions/genericOverriddenFunction.kt
 reflection/kClassCompanion.kt
 reflection/noReflectAtRuntime/methodsFromAny/delegatedProperty.kt
@@ -1849,7 +1846,6 @@ regressions/nothingBranchKeepsInferredResult.kt
 regressions/nullReceiverInvocationThrowsNpe.kt
 regressions/nullabilityForCommonCapturedSupertypes.kt
 regressions/objectCaptureOuterConstructorProperty.kt
-regressions/objectInsideDelegation.kt
 regressions/ordinaryAndSecondaryConstructorRoles.kt
 regressions/ordinaryClassCompanionBlockValueResult.kt
 regressions/overloadedExtensionReferenceArgument.kt

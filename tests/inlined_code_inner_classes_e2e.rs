@@ -100,3 +100,23 @@ fn reference_classes_follow_their_lifted_lambda_declarations() {
         &["NestedInlinePropertyReferencesKt"],
     );
 }
+
+#[test]
+fn local_classes_sort_with_references_declared_in_the_same_lifted_lambda() {
+    let source = "
+        fun box(): String = run {
+            class Local(val value: String)
+            val read = Local::value
+            read.get(Local(\"OK\"))
+        }
+    ";
+    common::assert_same_inner_classes(
+        "LiftedLocalPropertyReferences",
+        source,
+        &[common::stdlib_jar()],
+        &[
+            "LiftedLocalPropertyReferencesKt",
+            "LiftedLocalPropertyReferencesKt$box$1$read$1",
+        ],
+    );
+}
