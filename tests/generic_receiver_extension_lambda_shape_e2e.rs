@@ -297,13 +297,44 @@ fun probe() {{\n\
             file: "Main.kt".to_string(),
             line: 23,
             column: 11,
-            message: "candidate 'fun <T : Pipe> T.piped(): String' is inapplicable because of a \
-                      receiver type mismatch."
-                .to_string(),
+            message: format!(
+                "candidate 'fun <T : Pipe> T.piped(): String' is inapplicable because of a \
+                 receiver type mismatch.{}",
+                super::diagnostics_parity_support::expected_wrong_receiver_suffix("Cfg"),
+            ),
         }]
     );
     assert_eq!(
         common::compiler_errors(&result.reference_stderr),
         common::compiler_errors(&result.krusty_stderr)
     );
+}
+
+/// An invariant nullable formal (`Column<E?>`) is a candidate for the receiver's classifier, and
+/// applicability rejects a non-null argument (`Column<EntityID<U>>`) or a caller variable whose
+/// bound admits null with kotlinc's receiver mismatch, not an unresolved reference.
+#[test]
+fn an_invariant_nullable_receiver_variable_rejects_a_non_null_argument_like_kotlinc() {
+    let sources = [(
+        "Receiver.kt",
+        r#"open class EntityID<T : Any>(val value: T)
+class Column<T>(val name: String)
+
+fun <T : Any, E : EntityID<T>> Column<E?>.invariantTable(): T? = null
+
+fun <U : Any> nonNullColumn(column: Column<EntityID<U>>) = column.invariantTable()
+fun <V : EntityID<String>?> boundedColumn(column: Column<V>) = column.invariantTable()
+fun <U : Any> nullableColumn(column: Column<EntityID<U>?>) = column.invariantTable()
+"#,
+    )];
+    let reference_args = common::language_directives::kotlinc_args(sources[0].1);
+    let receiver_suffix = super::diagnostics_parity_support::expected_wrong_receiver_suffix;
+    assert_eq!(
+        common::reference_error_blocks(&sources, &reference_args),
+        [
+            format!("Receiver.kt:6:67: candidate 'fun <T : Any, E : EntityID<T>> Column<E?>.invariantTable(): T?' is inapplicable because of a receiver type mismatch.{}", receiver_suffix("Column<EntityID<U (of fun <U : Any> nonNullColumn)>>")),
+            format!("Receiver.kt:7:71: candidate 'fun <T : Any, E : EntityID<T>> Column<E?>.invariantTable(): T?' is inapplicable because of a receiver type mismatch.{}", receiver_suffix("Column<V (of fun <V : EntityID<String>?> boundedColumn)>")),
+        ]
+    );
+    common::assert_error_blocks_match_kotlinc(&sources, &reference_args);
 }

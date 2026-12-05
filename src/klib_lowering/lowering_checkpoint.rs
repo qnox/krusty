@@ -76,6 +76,7 @@ impl LoweringCheckpoint {
         ir.signatures.retain(|function, _| *function < first);
         ir.inline_fns.retain(|function| *function < first);
         ir.inline_only_fns.retain(|function| *function < first);
+        ir.suspend_funs.retain(|function| *function < first);
         ir.truncate_declared_parameters(first);
         ir.singleton_extension_unread_receivers
             .retain(|function, _| *function < first);

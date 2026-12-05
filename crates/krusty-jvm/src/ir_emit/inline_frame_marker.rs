@@ -6,6 +6,7 @@
 
 use super::frame_map::FrameKey;
 use super::*;
+use krusty::ir::IrDebugLocalProvenance;
 
 impl Emitter<'_> {
     pub(super) fn emit_inline_frame_marker(
@@ -50,6 +51,12 @@ impl Emitter<'_> {
         }
         code.push_int(0, self.cw);
         store(Ty::Int, slot, code);
+        if matches!(
+            self.ir.debug_local_provenance(declaration),
+            Some(IrDebugLocalProvenance::LambdaFrameMarker { .. })
+        ) {
+            code.open_inline_local_range(self.frame.size());
+        }
         if default.is_some() {
             code.forget_line();
         }

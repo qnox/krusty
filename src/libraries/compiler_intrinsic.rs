@@ -157,6 +157,15 @@ pub enum AtomicOperation {
 }
 
 impl AtomicOperation {
+    /// The result of operating on a field or array element of `value` type.
+    pub const fn result_type(self, value: crate::types::Ty) -> crate::types::Ty {
+        match self {
+            Self::CompareAndSet => crate::types::Ty::Boolean,
+            Self::Store => crate::types::Ty::Unit,
+            Self::Load | Self::Exchange | Self::CompareAndExchange | Self::FetchAndAdd => value,
+        }
+    }
+
     /// The operands after the storage location.
     pub const fn operands(self) -> usize {
         match self {
@@ -172,11 +181,12 @@ impl AtomicOperation {
 /// grants intrinsic behavior from a coincidental source name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CompilerIntrinsic {
-    /// An authenticated platform-stdlib exception constructor with no arguments or one `String?`.
-    /// The target owns storage for this exact declaring kind, including the nullable message.
+    /// An authenticated platform-stdlib exception constructor: `()`, `(message: String?)`,
+    /// `(cause: Throwable?)` or `(message: String?, cause: Throwable?)`, which the selected
+    /// declaration's own parameters name. The target owns storage for this exact declaring kind,
+    /// including the nullable message and cause.
     ThrowableConstructor {
         kind: super::RuntimeExceptionKind,
-        message: bool,
     },
     /// The authenticated `Throwable.message: String?` getter, not a same-named user property.
     ThrowableMessage,
@@ -192,12 +202,6 @@ pub enum CompilerIntrinsic {
     /// Reinterpret one scalar's bits as the equal-width floating or integral scalar selected by
     /// the authenticated declaration. Checked FIR/IR records both semantic endpoint types.
     ReinterpretBits,
-    /// Native's `kotlin.concurrent` atomic access through a `KMutableProperty0` receiver, which the
-    /// stdlib declares `external` and marks `@TypedIntrinsic`. The provider authenticates the
-    /// declaration's package, annotation and complete shape. The reference is not a value the
-    /// target builds: it names the storage the instruction touches, and only the target emitter
-    /// realizes the access.
-    AtomicField(super::AtomicOperation),
     /// One scalar instruction the target stdlib declares as the callable's implementation. The
     /// authenticated declaration fixes its operand and result types. Checked FIR and common IR
     /// keep its call an ordinary call; only the target emitter replaces it with the instruction.
@@ -422,6 +426,17 @@ pub enum CompilerIntrinsic {
     /// `@GCUnsafeCall` external without a body). It checks both ranges itself and copies as if
     /// through a temporary buffer, so the two ranges may overlap within one array.
     ArrayCopy {
+        array: crate::types::Ty,
+    },
+    /// Native's runtime read of one element of a specialized primitive array without a bounds
+    /// check (`kotlin.internal.dtoa.intArrayGetUnsafe`, a `@GCUnsafeCall` external without a body).
+    /// The array is the first operand and the index the second; the caller guarantees the index is
+    /// inside the array.
+    UncheckedArrayGet {
+        array: crate::types::Ty,
+    },
+    /// The matching store without a bounds check: the array, the index, then the element.
+    UncheckedArraySet {
         array: crate::types::Ty,
     },
     /// A fully normalized `Result` helper reached from an expanded library inline body.

@@ -14,6 +14,7 @@ use krusty::fx_hash::HashMap;
 
 mod arithmetic;
 mod arrays;
+use arrays::IndexCheck;
 mod boxed;
 mod c_abi;
 mod calls;
@@ -23,6 +24,8 @@ mod classes_literal;
 mod classifier_shapes;
 mod compiler_intrinsics;
 mod declared_capabilities;
+mod unsupported;
+pub use unsupported::Unsupported;
 mod dispatch;
 mod entry;
 mod enums;
@@ -33,14 +36,13 @@ mod frame_objects;
 mod intrinsic_operations;
 use arithmetic::scalar_bound;
 use carrier::{box_suffix, machine_carrier, scalar_suffix, Carrier};
-use declared_capabilities::{
-    declares_its_own_comparable, implemented_collections, implemented_dependencies,
-    overrides_a_throwable_accessor,
-};
+pub use declared_capabilities::ProgramDeclarations;
+use declared_capabilities::{implemented_collections, overrides_a_throwable_accessor};
 mod atomic_accesses;
 mod functions;
 mod implementor_dispatch;
 mod imported_functions;
+mod interface_descriptors;
 mod interface_records;
 pub(super) use imported_functions::ImportedAbis;
 mod lists;
@@ -88,58 +90,6 @@ use super::super::laid_out_classes::{
 use super::super::symbols::Symbols;
 use super::{Entry, BOX_RESULT_FRAME, PROGRAM_ENTRY};
 use crate::NativeTarget;
-
-/// A construct the lowering declined, and the checked node it was declined at.
-///
-/// The phrase is presentation; the node is identity. The innermost expression or statement a
-/// decline leaves through records its common-IR origin, and an outer one never replaces it, so the
-/// diagnostic lands on the node that could not be lowered rather than on whatever encloses it.
-#[derive(Debug)]
-pub struct Unsupported {
-    construct: String,
-    origin: Option<krusty::fir::OriginId>,
-}
-
-impl Unsupported {
-    /// The construct, phrased for a diagnostic.
-    pub fn construct(&self) -> &str {
-        &self.construct
-    }
-
-    /// The checked origin of the node the construct was declined at, when one recorded it.
-    pub fn origin(&self) -> Option<krusty::fir::OriginId> {
-        self.origin
-    }
-
-    /// Attribute this decline to `origin` unless a more deeply nested node already claimed it.
-    fn at(mut self, origin: Option<krusty::fir::OriginId>) -> Self {
-        if self.origin.is_none() {
-            self.origin = origin;
-        }
-        self
-    }
-}
-
-impl From<String> for Unsupported {
-    fn from(construct: String) -> Self {
-        Self {
-            construct,
-            origin: None,
-        }
-    }
-}
-
-impl From<&str> for Unsupported {
-    fn from(construct: &str) -> Self {
-        construct.to_string().into()
-    }
-}
-
-impl std::fmt::Display for Unsupported {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(&self.construct)
-    }
-}
 
 /// `format!` for a decline: the phrase of an [`Unsupported`] with no origin yet.
 macro_rules! declined {
@@ -235,6 +185,9 @@ pub struct FileInput<'a> {
     /// KLIB identity the dependency provider attaches to `Callee::External`.
     pub dependency_symbols:
         &'a HashMap<krusty::backend::KlibDependencyCallable, super::DependencyExport>,
+    /// The default-argument entries of preceding modules' bodyless members, by the same identity.
+    pub dependency_default_entries:
+        &'a HashMap<krusty::backend::KlibDependencyCallable, super::DependencyExport>,
     /// The exported entry answering each object instance and enum constant another file
     /// realizes.
     pub dependency_instances: &'a HashMap<krusty::backend::instance_links::InstanceEntry, String>,
@@ -244,6 +197,10 @@ pub struct FileInput<'a> {
     /// Dependency interface members a library default implements without a lowered body, with
     /// the reason; shared by the whole emission session.
     pub unimplementable_interface_members: &'a mut HashMap<Vec<u8>, String>,
+    /// What the files lowered so far declare, which a file lowered later reads beside its own: a
+    /// dependency body emitted for the program calls through a type the program puts a class of
+    /// its own behind exactly as the program itself would.
+    pub program_declarations: &'a mut ProgramDeclarations,
     /// The accessors synthesized for each reference to a dependency property, by site; see
     /// [`crate::dependency_references`].
     pub dependency_properties:
@@ -283,14 +240,19 @@ pub fn lower_file(
         dependency_exports,
         dependency_signatures,
         dependency_symbols,
+        dependency_default_entries,
         dependency_instances,
         dependency_interface_numbers,
         unimplementable_interface_members,
+        program_declarations,
         value_classes,
         slot_plan,
         module_facts,
         laid_out,
     } = input;
+    if unit_kind == krusty::backend::CheckedIrUnitKind::Source {
+        program_declarations.absorb(ir, classifiers, |owner| laid_out.get(owner).is_some());
+    }
     let class_model = model::build(
         ir,
         value_classes,
@@ -398,14 +360,14 @@ pub fn lower_file(
         // a thunk could be emitted for, and only the model knows that.
         unwalkable_collections: krusty::fx_hash::HashSet::default(),
         walkable_classes: krusty::fx_hash::HashMap::default(),
-        declares_its_own_comparable: declares_its_own_comparable(ir),
-        implemented_dependencies: implemented_dependencies(ir, |owner| {
-            laid_out.get(owner).is_some()
-        }),
+        declares_its_own_comparable: program_declarations.declares_comparable_with(ir),
+        implemented_dependencies: program_declarations
+            .implemented_dependencies_with(ir, |owner| laid_out.get(owner).is_some()),
         module_name,
         unit_kind,
         dependency_signatures,
         dependency_symbols,
+        dependency_default_entries,
         dependency_interface_calls: Vec::new(),
         dependency_interface_numbers,
         unimplementable_interface_members,
@@ -614,8 +576,8 @@ struct FileLowering<'a> {
     static_classes: HashMap<DataId, DataId>,
     /// The program-wide static objects this file emits, each the COMDAT group of its own section.
     comdat_objects: Vec<DataId>,
-    /// The nominal descriptors of dependency classes this file asked about, by symbol.
-    nominal_descriptors: HashMap<String, DataId>,
+    /// The nominal descriptors of dependency classifiers this file asked about, by identity.
+    nominal_descriptors: HashMap<krusty::backend::KlibClassIdentity, DataId>,
     /// String literal data, deduplicated by content.
     strings: HashMap<Vec<u8>, DataId>,
     /// The interned string OBJECT for each distinct literal text — one slot per text, filled on
@@ -695,6 +657,9 @@ struct FileLowering<'a> {
     /// Exact declaration-identity join to code and retained ABI facts emitted for preceding source
     /// modules.
     dependency_symbols:
+        &'a HashMap<krusty::backend::KlibDependencyCallable, super::DependencyExport>,
+    /// The default-argument entries of preceding modules' bodyless members.
+    dependency_default_entries:
         &'a HashMap<krusty::backend::KlibDependencyCallable, super::DependencyExport>,
     /// Dependency interface members this file calls, numbered after the module's own interfaces.
     /// The identity bytes are what a dependent implementation records itself under.
@@ -1340,41 +1305,6 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
     /// freshly allocated native field. The expression identity comes from common lowering; the
     /// all-zero carrier decision belongs to this backend's representation.
     fn is_elided_initializer_store(&self, id: u32) -> bool {
-        fn is_null(ir: &IrFile, expression: u32) -> bool {
-            match ir.expr(expression) {
-                IrExpr::Const(IrConst::Null) => true,
-                IrExpr::TypeOp {
-                    op: IrTypeOp::ImplicitCoercion,
-                    arg,
-                    ..
-                } => is_null(ir, *arg),
-                _ => false,
-            }
-        }
-
-        fn is_scalar_zero(ir: &IrFile, expression: u32) -> bool {
-            match ir.expr(expression) {
-                IrExpr::Const(IrConst::Boolean(false))
-                | IrExpr::Const(IrConst::Byte(0))
-                | IrExpr::Const(IrConst::Short(0))
-                | IrExpr::Const(IrConst::Int(0))
-                | IrExpr::Const(IrConst::Long(0))
-                | IrExpr::Const(IrConst::Char(0))
-                | IrExpr::Const(IrConst::UByte(0))
-                | IrExpr::Const(IrConst::UShort(0))
-                | IrExpr::Const(IrConst::UInt(0))
-                | IrExpr::Const(IrConst::ULong(0)) => true,
-                IrExpr::Const(IrConst::Float(value)) => value.to_bits() == 0,
-                IrExpr::Const(IrConst::Double(value)) => value.to_bits() == 0,
-                IrExpr::TypeOp {
-                    op: IrTypeOp::ImplicitCoercion,
-                    arg,
-                    ..
-                } => is_scalar_zero(ir, *arg),
-                _ => false,
-            }
-        }
-
         if !self.file.ir.property_initializer_stores.contains(&id) {
             return false;
         }
@@ -1389,8 +1319,8 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         };
         let slot = self.file.ir.classes[*class as usize].fields[*index as usize].ty;
         match self.carrier(slot) {
-            Carrier::Scalar(_, _) => is_scalar_zero(self.file.ir, *value),
-            Carrier::Ref => is_null(self.file.ir, *value),
+            Carrier::Scalar(_, _) => self.file.ir.holds_fresh_value(true, *value),
+            Carrier::Ref => self.file.ir.holds_fresh_value(false, *value),
             Carrier::Void => false,
         }
     }
@@ -1590,7 +1520,8 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             // does instead of rejecting an otherwise ordinary inline expansion.
             IrExpr::InlineFrameMarker => {}
             IrExpr::When { branches, .. } => {
-                self.when(&branches, None)?;
+                let exhaustive = self.file.ir.whens.exhaustive.contains_key(&id);
+                self.when(&branches, None, exhaustive)?;
             }
             IrExpr::While {
                 cond,
@@ -1805,6 +1736,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         &mut self,
         branches: &[(Option<u32>, u32)],
         result: Option<Ty>,
+        exhaustive: bool,
     ) -> Result<Option<Value>, Unsupported> {
         let merge = self.builder.create_block();
         // A `when` every arm of which leaves (`Nothing`) merges no value.
@@ -1861,7 +1793,12 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                         .ins()
                         .jump(merge, &[BlockArg::Value(unreachable)]);
                 }
+                // A statement `when` the frontend proved exhaustive fails the same way; any
+                // other statement `when` (`if (c) stmt`) simply falls through.
                 None => {
+                    if exhaustive {
+                        self.runtime_call("kt_no_when_branch_matched", &[], Ty::Unit, &[])?;
+                    }
                     self.builder.ins().jump(merge, &[]);
                 }
             }
@@ -2006,7 +1943,8 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             }
             IrExpr::When { branches, .. } => {
                 let result = self.checked_type(id);
-                self.when(&branches, result)
+                let exhaustive = self.file.ir.whens.exhaustive.contains_key(&id);
+                self.when(&branches, result, exhaustive)
             }
             IrExpr::Call {
                 callee,
@@ -2019,6 +1957,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 type_operand,
                 erased,
                 klib,
+                ..
             } => {
                 if matches!(
                     op,
@@ -2467,13 +2406,11 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             IrExpr::Checked(ref checked_op)
                 if let IrCheckedOperation::AtomicField {
                     operation,
-                    receiver,
-                    class,
-                    index,
+                    storage,
                     operands,
                 } = &**checked_op =>
             {
-                self.atomic_field(*operation, *receiver, *class, *index, operands)
+                self.atomic_field(*operation, *storage, operands)
             }
             IrExpr::Checked(ref checked_op)
                 if let IrCheckedOperation::AtomicArrayElement {

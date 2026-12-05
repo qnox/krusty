@@ -24,10 +24,14 @@ use super::declaration_signatures::SignedFunction;
 mod atomic_array_elements;
 mod char_array_text;
 mod ir_annotation_arguments;
+mod unchecked_array_elements;
 mod wasm_imports;
+mod wasm_operations;
 
 use ir_annotation_arguments::ir_string_annotation;
 pub(crate) use wasm_imports::wasm_import;
+use wasm_operations::authenticate_ir;
+pub(super) use wasm_operations::is_wasm_operation;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum TargetIntrinsicPlatform {
@@ -91,6 +95,8 @@ pub struct KlibIntrinsicFacts {
     /// Native's atomic accesses to one element of an array, which body lowering realizes as that
     /// element access.
     atomic_array_elements: HashMap<KlibDependencyCallable, AtomicOperation>,
+    /// The public identity each file-private intrinsic's metadata declaration is published under.
+    file_private: HashMap<KlibDependencyCallable, KlibDependencyCallable>,
 }
 
 impl KlibIntrinsicFacts {
@@ -138,14 +144,20 @@ impl KlibIntrinsicFacts {
     /// Authenticate compiler-owned operations from the exact target-stdlib IR declaration. An
     /// `internal` declaration can carry a linkable public signature. A private declaration's
     /// file-local identity cannot prove the package that owns the operation, so it is never
-    /// authenticated or published into body lowering here.
+    /// authenticated here; a private top-level function is authenticated under its file-local
+    /// identity by `insert_file_private_ir`.
     pub(super) fn insert_ir(
         &mut self,
         module: &str,
         platform: Option<TargetIntrinsicPlatform>,
+        trees: &crate::metadata::klib_ir::KlibIrModuleTrees,
         arena: &KlibIrArena,
         function: &KlibIrFunction,
     ) {
+        if let KlibIrSignature::FileLocal { file, slot } = &function.base.symbol.signature {
+            self.insert_file_private_ir(module, platform, trees, arena, function, (*file, *slot));
+            return;
+        }
         for (authenticate, accesses) in [
             (
                 authenticate_atomic_field as fn(_, _, _) -> _,
@@ -224,12 +236,21 @@ impl KlibIntrinsicFacts {
         self.atomic_array_elements.get(identity).copied()
     }
 
+    pub(crate) fn has_atomic_fields(&self) -> bool {
+        !self.atomic_fields.is_empty()
+    }
+
     /// The atomic field access `identity` declares, when it is an authenticated Native one.
     pub(crate) fn atomic_field(
         &self,
         identity: &KlibDependencyCallable,
     ) -> Option<AtomicOperation> {
         self.atomic_fields.get(identity).copied()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn all_callables(&self) -> impl Iterator<Item = &KlibIntrinsicCallable> {
+        self.callables.values()
     }
 
     pub fn len(&self) -> usize {
@@ -368,53 +389,6 @@ fn ir_unit(arena: &KlibIrArena, id: crate::metadata::klib_ir::tree::KlibIrTypeId
         && signature.member_id().is_none()
         && signature.package().segments() == ["kotlin"]
         && signature.declaration().segments() == ["Unit"]
-}
-
-fn authenticate_ir(
-    platform: Option<TargetIntrinsicPlatform>,
-    arena: &KlibIrArena,
-    function: &KlibIrFunction,
-) -> Option<KlibIntrinsicShape> {
-    // The Wasm stdlib spells these declarations as ordinary bodyful functions whose body returns
-    // `implementedAsIntrinsic`; the compiler contract is the trusted WasmOp annotation plus the
-    // complete semantic shape below, not the absence of serialized IR.
-    let KlibIrSignature::Public(signature) = &function.base.symbol.signature else {
-        // A file-local signature carries no package identity, so it cannot authenticate a
-        // compiler operation whose declaring package is part of the contract.
-        return None;
-    };
-    if platform != Some(TargetIntrinsicPlatform::Wasm)
-        || !WASM_OPERATION_PACKAGES
-            .iter()
-            .any(|package| signature.package().segments().iter().eq(package.iter()))
-        || signature.declaration().segments().len() != 1
-        || signature.member_id().is_none()
-        || function.base.symbol.kind != KlibIrSymbolKind::Function
-        || function.constructor
-        || !function.type_parameters.is_empty()
-        || function.dispatch_receiver.is_some()
-        || !function.context_parameters.is_empty()
-    {
-        return None;
-    }
-    let operation = ir_string_annotation(
-        arena,
-        &function.base.annotations,
-        &["kotlin", "wasm", "internal"],
-        &["WasmOp", "<init>"],
-    )?;
-    let operands = function
-        .extension_receiver
-        .iter()
-        .chain(&function.regular_parameters)
-        .map(|parameter| ir_semantic_type(arena, parameter.ty))
-        .collect::<Option<Vec<_>>>()?;
-    wasm_shape(
-        operation,
-        function.extension_receiver.is_some(),
-        operands,
-        ir_semantic_type(arena, function.return_type)?,
-    )
 }
 
 /// The packages whose `WasmOp` declarations the Wasm stdlib realizes as one instruction: the
@@ -632,7 +606,6 @@ pub(crate) fn is_runtime_entry_ir(
             .iter()
             .any(|parameter| parameter.vararg_element_type.is_some()),
         context_parameters: !function.context_parameters.is_empty(),
-        type_parameters: !function.type_parameters.is_empty(),
         defaulted_parameters: parameters
             .iter()
             .any(|parameter| parameter.default_value.is_some()),
@@ -703,9 +676,6 @@ pub(super) fn authenticate(
         if let Some(shape) = native_continuation(placement, declaration) {
             return Some(shape);
         }
-        if let Some(shape) = native_atomic_field(placement, declaration) {
-            return Some(shape);
-        }
     }
     // The char-array conversions state default arguments of their own (`concatToString`'s two
     // indices), which a call that supplies them never reads.
@@ -739,82 +709,6 @@ pub(super) fn authenticate(
             .or_else(|| wasm_intercepted_continuation(placement, declaration)),
         (TargetIntrinsicPlatform::Native, false) => None,
     }
-}
-
-/// Native's `kotlin.concurrent` atomic field accesses as a source call sees them: an `external`
-/// `@TypedIntrinsic` extension of `KMutableProperty0<V>` in `kotlin.concurrent`, over the
-/// declaration's one type parameter or, for an addition, an integral scalar. The operation comes
-/// from the annotation; the receiver, the operand count and the result must fit it.
-fn native_atomic_field(
-    placement: crate::libraries::CallablePlacement,
-    declaration: &KotlinFunction,
-) -> Option<KlibIntrinsicShape> {
-    if placement != crate::libraries::CallablePlacement::Package(type_name("kotlin/concurrent"))
-        || !declaration.is_external
-        || declaration.is_inline
-        || declaration.is_expect
-        || declaration.is_suspend
-        || declaration.context_count != 0
-        || !declaration.context_kinds.is_empty()
-        || declaration.vararg.is_some()
-        || declaration.formals.len() > 1
-        || declaration
-            .param_defaults
-            .iter()
-            .any(|defaulted| *defaulted)
-    {
-        return None;
-    }
-    let operation = match string_annotation(
-        &declaration.annotation_applications,
-        type_name("kotlin/native/internal/TypedIntrinsic"),
-        "kind",
-    )? {
-        "ATOMIC_GET_FIELD" => AtomicOperation::Load,
-        "ATOMIC_SET_FIELD" => AtomicOperation::Store,
-        "GET_AND_SET_FIELD" => AtomicOperation::Exchange,
-        "COMPARE_AND_SET_FIELD" => AtomicOperation::CompareAndSet,
-        "COMPARE_AND_EXCHANGE_FIELD" => AtomicOperation::CompareAndExchange,
-        "GET_AND_ADD_FIELD" => AtomicOperation::FetchAndAdd,
-        _ => return None,
-    };
-    let reference = declaration.receiver.as_ref()?;
-    let KotlinType::Class {
-        internal,
-        args,
-        nullable: false,
-        ..
-    } = reference
-    else {
-        return None;
-    };
-    if internal != "kotlin/reflect/KMutableProperty0"
-        || args.len() != 1
-        || declaration.params.len() != operation.operands()
-    {
-        return None;
-    }
-    let result_fits = match operation {
-        AtomicOperation::Store => exact_type(&declaration.ret, "kotlin/Unit"),
-        AtomicOperation::CompareAndSet => exact_type(&declaration.ret, "kotlin/Boolean"),
-        AtomicOperation::Load
-        | AtomicOperation::Exchange
-        | AtomicOperation::CompareAndExchange
-        | AtomicOperation::FetchAndAdd => true,
-    };
-    if !result_fits {
-        return None;
-    }
-    let any = Ty::nullable(Ty::obj_name(crate::types::wk::any()));
-    Some(KlibIntrinsicShape {
-        operation: CompilerIntrinsic::AtomicField(operation),
-        kind: ExternalCallableKind::Extension,
-        receiver: Some(Ty::obj("kotlin/reflect/KMutableProperty0")),
-        params: std::iter::once(Ty::obj("kotlin/reflect/KMutableProperty0"))
-            .chain(declaration.params.iter().map(|_| any))
-            .collect(),
-        ret: any,
-    })
 }
 
 /// Native's two continuation intrinsics in `kotlin.native.internal`, which kotlinc's
@@ -1416,6 +1310,9 @@ fn native(
                     Ty::Double,
                     KotlinType::class("kotlin/DoubleArray"),
                 )
+            }
+            entry if unchecked_array_elements::is_entry(entry) => {
+                return unchecked_array_elements::authenticate(entry, placement, declaration)
             }
             "Kotlin_Int_toStringRadix" => return radix_to_string(placement, declaration, Ty::Int),
             "Kotlin_Long_toStringRadix" => {
@@ -2127,73 +2024,6 @@ mod tests {
             ),
         )
         .is_none());
-    }
-
-    #[test]
-    fn native_atomic_field_requires_its_package_property_receiver_and_operand_shape() {
-        let concurrent =
-            crate::libraries::CallablePlacement::Package(type_name("kotlin/concurrent"));
-        let native = Some(TargetIntrinsicPlatform::Native);
-        let atomic = |name: &str, kind: &str, params: &[&str], ret: &str| {
-            let mut function = declaration(name, params, ret, native_annotation(kind));
-            function.receiver = Some(KotlinType::Class {
-                internal: "kotlin/reflect/KMutableProperty0".to_owned(),
-                args: vec![KotlinType::class("kotlin/Int")],
-                nullable: false,
-                shape: KotlinFunctionTypeShape::default(),
-            });
-            function
-        };
-        let operation = |function: &KotlinFunction| {
-            authenticate(native, concurrent, function).map(|shape| shape.operation)
-        };
-        let compare = || {
-            atomic(
-                "compareAndSetField",
-                "COMPARE_AND_SET_FIELD",
-                &["kotlin/Int", "kotlin/Int"],
-                "kotlin/Boolean",
-            )
-        };
-        assert_eq!(
-            operation(&compare()),
-            Some(CompilerIntrinsic::AtomicField(
-                AtomicOperation::CompareAndSet
-            ))
-        );
-        let get = atomic("atomicGetField", "ATOMIC_GET_FIELD", &[], "kotlin/Int");
-        assert_eq!(
-            operation(&get),
-            Some(CompilerIntrinsic::AtomicField(AtomicOperation::Load))
-        );
-        // The same declaration elsewhere, on another platform, with a missing operand, with a
-        // result its operation cannot have, or over another receiver is no atomic access.
-        let other_package =
-            crate::libraries::CallablePlacement::Package(type_name("spoof/concurrent"));
-        assert!(authenticate(native, other_package, &compare()).is_none());
-        assert!(
-            authenticate(Some(TargetIntrinsicPlatform::Wasm), concurrent, &compare()).is_none()
-        );
-        let one_operand = atomic(
-            "compareAndSetField",
-            "COMPARE_AND_SET_FIELD",
-            &["kotlin/Int"],
-            "kotlin/Boolean",
-        );
-        assert!(operation(&one_operand).is_none());
-        let int_result = atomic(
-            "compareAndSetField",
-            "COMPARE_AND_SET_FIELD",
-            &["kotlin/Int", "kotlin/Int"],
-            "kotlin/Int",
-        );
-        assert!(operation(&int_result).is_none());
-        let mut other_receiver = compare();
-        other_receiver.receiver = Some(KotlinType::class("kotlin/reflect/KProperty0"));
-        assert!(operation(&other_receiver).is_none());
-        let mut bodyful = compare();
-        bodyful.is_external = false;
-        assert!(operation(&bodyful).is_none());
     }
 
     #[test]

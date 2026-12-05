@@ -8,10 +8,24 @@ use crate::features::LangFeatures;
 /// Pass-2 unit can resolve the same source under different language rules than Pass 1.
 pub(super) fn apply_file_features(file: &mut File, features: &LangFeatures) {
     file.language.reference = features.reference();
+    file.language.prohibit_var_in_js_module_file = features.has("ProhibitVarInJsModuleFile");
+    file.language.js_module_var_warning =
+        features.deprecation_warning_format("ProhibitVarInJsModuleFile");
     file.language.assertions = features.assertions();
     file.language.explicit_context_arguments = features.has("ExplicitContextArguments");
     file.language.callable_references_to_contextual =
         features.has("CallableReferencesToContextual");
+    file.language.contextual_reference_requires_opt_in = features
+        .table()
+        .get("CallableReferencesToContextual")
+        .and_then(|feature| feature.flag.as_deref())
+        .map(|flag| {
+            format!(
+                "The feature 'callable reference to declarations with context parameters' is \
+                 experimental and should be enabled explicitly. This can be done by supplying the \
+                 compiler argument '{flag}', but note that no stability guarantees are provided.."
+            )
+        });
     file.language.references_to_synthetic_java_properties =
         features.has("ReferencesToSyntheticJavaProperties");
     file.language.proper_field_access_behind_kotlin_property =
@@ -25,16 +39,25 @@ pub(super) fn apply_file_features(file: &mut File, features: &LangFeatures) {
         .enforce_missing_named_arguments_on_java_annotation =
         features.has("EnforceMissingNamedArgumentsOnJavaAnnotation");
     file.language
-        .positional_java_annotation_call_argument_warning = features
-        .labelled_deprecation_warning_message(
-            "EnforceMissingNamedArgumentsOnJavaAnnotation",
-            "only named arguments are available for Java annotations.",
-        );
+        .positional_java_annotation_call_argument_warning = features.deprecation_warning_message(
+        "EnforceMissingNamedArgumentsOnJavaAnnotation",
+        "only named arguments are available for Java annotations.",
+    );
     file.language.bare_array_class_literal = features.has("BareArrayClassLiteral");
+    file.language.dnn_type_for_unbounded_reified_type_parameters =
+        features.has("DnnTypeForUnboundedReifiedTypeParameters");
     file.language
         .forbid_array_of_nothing_in_lhs_of_class_literal =
         features.has("ForbidArrayOfNothingInLhsOfClassLiteral");
     file.language.enum_entries_enabled = features.has("EnumEntries");
+    file.language
+        .precise_simplification_to_flexible_lower_constraint =
+        features.has("PreciseSimplificationToFlexibleLowerConstraint");
+    file.language.fix_applicability_of_empty_intersection =
+        features.has("FixApplicabilityOfEmptyIntersection");
+    file.language
+        .forbid_inferring_type_variables_into_empty_intersection =
+        features.has("ForbidInferringTypeVariablesIntoEmptyIntersection");
     file.language.collection_literals_enabled = features.has("CollectionLiterals");
     file.language.prioritized_enum_entries = features.has("PrioritizedEnumEntries");
     file.language.implicit_signed_to_unsigned_integer_conversion =
@@ -73,6 +96,11 @@ pub(super) fn apply_file_features(file: &mut File, features: &LangFeatures) {
         "ForbidValueClassRecursionViaTypeParameters",
         "Value class cannot be recursive.",
     );
+    file.language.subclass_companion_protected_with_generics = feature_deprecation(
+        features,
+        "ReportSubclassCantCallCompanionProtectedNonStaticWithGenerics",
+        crate::diagnostic_wording::SUBCLASS_COMPANION_PROTECTED_MESSAGE,
+    );
     file.language.deprecation_migrations =
         crate::features::DeprecationMigrations::from_features(features);
     file.language.check_opt_in_on_pure_enum_entries = features.has("CheckOptInOnPureEnumEntries");
@@ -83,8 +111,16 @@ pub(super) fn apply_file_features(file: &mut File, features: &LangFeatures) {
         "ForbidOperatorEqualsInEnumEntriesAndAnonymousObjects",
         "'operator' modifier is not applicable to function: must override 'equals()' in Any.",
     );
+    file.language.forbid_non_top_level_eager_initialization =
+        features.has("ForbidNonTopLevelEagerInitialization");
+    file.language.inapplicable_eager_initialization_warning = features.deprecation_warning_message(
+        "ForbidNonTopLevelEagerInitialization",
+        crate::diagnostic_wording::INAPPLICABLE_EAGER_INITIALIZATION,
+    );
     file.language.custom_equals_in_value_classes = features.has("CustomEqualsInValueClasses");
     file.language.normalize_nan_in_const_context = features.has("NormalizeNaNValuesInConstContext");
+    file.language.no_when_branch_matched_with_subject =
+        features.has("NoWhenBranchMatchedExceptionWithMessage");
     file.language.intrinsic_const_evaluation = features.has("IntrinsicConstEvaluation");
     file.language.return_value_checker = features.return_value_checker_mode();
     file.language.return_value_checker_is_stable = features.has("ReturnValueCheckerIsStable");
@@ -95,12 +131,21 @@ pub(super) fn apply_file_features(file: &mut File, features: &LangFeatures) {
             .table()
             .get("StrictEqualsForStructuralClasses")
             .is_some();
+    file.language.companion_extensions =
+        features.has("CompanionExtensions") || features.has("CompanionBlocksAndExtensions");
+    file.language.interface_companion_block_members_are_static =
+        features.table().get("CompanionBlocks").is_some();
     file.language
         .forbid_upper_bounds_violation_on_type_operator_and_parameter_bounds =
         features.has("ForbidUpperBoundsViolationOnTypeOperatorAndParameterBounds");
-    file.language.forbid_useless_type_arguments = features.has("ForbidUselessTypeArgumentsIn25");
+    file.language.enforce_implicit_argument_upper_bounds =
+        features.has("DontIgnoreUpperBoundViolatedOnImplicitArguments");
+    let useless_type_arguments = features
+        .table()
+        .spellings_in_release("ForbidUselessTypeArgumentsIn25")[0];
+    file.language.forbid_useless_type_arguments = features.has(useless_type_arguments);
     file.language.useless_type_arguments_warning_format =
-        features.deprecation_warning_format("ForbidUselessTypeArgumentsIn25");
+        features.deprecation_warning_format(useless_type_arguments);
     file.language.forbid_package_qualifier_forms =
         features.has("ForbidAnnotationsTypeArgumentsAndParenthesesForPackageQualifier");
     file.language.parenthesized_package_qualifier_warning = features.deprecation_warning_message(
@@ -112,17 +157,17 @@ pub(super) fn apply_file_features(file: &mut File, features: &LangFeatures) {
         crate::features::deprecation_cycle_messages::PACKAGE_QUALIFIER_TYPE_ARGUMENTS,
     );
     file.language.type_arguments_not_allowed_warning = features.deprecation_warning_message(
-        "ForbidUselessTypeArgumentsIn25",
+        useless_type_arguments,
         "Type arguments are not allowed when static member is accessed.",
     );
     file.language
         .explicit_type_arguments_in_property_access_warning = features.deprecation_warning_message(
-        "ForbidUselessTypeArgumentsIn25",
+        useless_type_arguments,
         "Object access cannot have explicit type arguments.",
     );
     file.language.forbid_java_class_property_references =
         features.has("ForbidJavaClassPropertyReferences");
-    file.language.java_class_property_reference_warning = features.labelled_deprecation_warning_message(
+    file.language.java_class_property_reference_warning = features.deprecation_warning_message(
         "ForbidJavaClassPropertyReferences",
         "'::javaClass' returns a property reference and is error-prone. Use '.javaClass' or '::class.java' to access the Java class of the receiver.",
     );
@@ -151,6 +196,19 @@ pub(super) fn apply_file_features(file: &mut File, features: &LangFeatures) {
     file.language.recursive_type_of = features.has("JvmSupportRecursiveTypeOf");
     file.language.api_version = features.api_version();
     file.language.opted_in_markers = features.opted_in().map(str::to_string).collect();
+}
+
+/// `feature`'s deprecation policy, or `None` when this release has no such feature.
+fn feature_deprecation(
+    features: &crate::features::LangFeatures,
+    feature: &str,
+    message: &str,
+) -> Option<crate::ast::FeatureDeprecation> {
+    features.table().get(feature)?;
+    Some(crate::ast::FeatureDeprecation {
+        forbidden: features.has(feature),
+        warning: features.deprecation_warning_message(feature, message),
+    })
 }
 
 #[cfg(test)]
@@ -284,11 +342,11 @@ mod tests {
         };
         assert_eq!(policy(KotlinVersion::V2_4_21, LanguageVersion::V2_4), None);
         assert_eq!(
-            policy(KotlinVersion::V2_5_0_RC2, LanguageVersion::V2_5),
+            policy(KotlinVersion::V2_5_0, LanguageVersion::V2_5),
             Some(false)
         );
         assert_eq!(
-            policy(KotlinVersion::V2_5_0_RC2, LanguageVersion::V2_6),
+            policy(KotlinVersion::V2_5_0, LanguageVersion::V2_6),
             Some(true)
         );
     }
@@ -296,7 +354,7 @@ mod tests {
     #[test]
     fn progressive_enforces_a_nested_positional_java_annotation_argument_at_language_2_5() {
         let mut features = LangFeatures::for_release(
-            KotlinVersion::V2_5_0_RC2,
+            KotlinVersion::V2_5_0,
             LanguageVersion::V2_5,
             LanguageVersion::V2_5,
         );
@@ -332,7 +390,7 @@ mod tests {
             let mut file = File::default();
             apply_file_features(
                 &mut file,
-                &LangFeatures::for_release(KotlinVersion::V2_5_0_RC2, language, language),
+                &LangFeatures::for_release(KotlinVersion::V2_5_0, language, language),
             );
             assert_eq!(
                 file.language
@@ -371,6 +429,50 @@ mod tests {
     }
 
     #[test]
+    fn useless_type_arguments_follow_the_feature_spelling_of_the_release() {
+        for (release, language, feature, error_version) in [
+            (
+                KotlinVersion::V2_4_21,
+                LanguageVersion::V2_4,
+                "ForbidUselessTypeArgumentsIn25",
+                "2.5",
+            ),
+            (
+                KotlinVersion::V2_5_0,
+                LanguageVersion::V2_5,
+                "ForbidUselessTypeArgumentsIn26",
+                "2.6",
+            ),
+        ] {
+            let mut features = LangFeatures::for_release(release, language, language);
+            let mut file = File::default();
+            apply_file_features(&mut file, &features);
+            assert!(!file.language.forbid_useless_type_arguments, "{release}");
+            assert!(
+                file.language
+                    .type_arguments_not_allowed_warning
+                    .as_deref()
+                    .is_some_and(|warning| warning.contains(error_version)),
+                "{release}"
+            );
+            features.enable(feature);
+            apply_file_features(&mut file, &features);
+            assert!(file.language.forbid_useless_type_arguments, "{release}");
+        }
+
+        let mut file = File::default();
+        apply_file_features(
+            &mut file,
+            &LangFeatures::for_release(
+                KotlinVersion::V2_5_0,
+                LanguageVersion::V2_6,
+                LanguageVersion::V2_6,
+            ),
+        );
+        assert!(file.language.forbid_useless_type_arguments);
+    }
+
+    #[test]
     fn a_javaclass_property_reference_warns_until_its_feature_is_forbidden() {
         let warning = "'::javaClass' returns a property reference and is error-prone. Use \
                        '.javaClass' or '::class.java' to access the Java class of the receiver. \
@@ -380,7 +482,7 @@ mod tests {
         apply_file_features(
             &mut before,
             &LangFeatures::for_release(
-                KotlinVersion::V2_5_0_RC2,
+                KotlinVersion::V2_5_0,
                 LanguageVersion::V2_5,
                 LanguageVersion::V2_5,
             ),
@@ -398,7 +500,7 @@ mod tests {
         apply_file_features(
             &mut at_since,
             &LangFeatures::for_release(
-                KotlinVersion::V2_5_0_RC2,
+                KotlinVersion::V2_5_0,
                 LanguageVersion::V2_6,
                 LanguageVersion::V2_6,
             ),
@@ -416,5 +518,30 @@ mod tests {
         );
         assert!(!older.language.forbid_java_class_property_references);
         assert_eq!(older.language.java_class_property_reference_warning, None);
+    }
+
+    #[test]
+    fn subject_when_failure_follows_the_release_that_introduced_it() {
+        let mut before = File::default();
+        apply_file_features(
+            &mut before,
+            &LangFeatures::for_release(
+                KotlinVersion::V2_4_21,
+                LanguageVersion::V2_4,
+                LanguageVersion::V2_4,
+            ),
+        );
+        assert!(!before.language.no_when_branch_matched_with_subject);
+
+        let mut rc = File::default();
+        apply_file_features(
+            &mut rc,
+            &LangFeatures::for_release(
+                KotlinVersion::V2_5_0,
+                LanguageVersion::V2_5,
+                LanguageVersion::V2_5,
+            ),
+        );
+        assert!(rc.language.no_when_branch_matched_with_subject);
     }
 }

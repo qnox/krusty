@@ -1,6 +1,5 @@
-//! An ENUM's `Companion` field comes FIRST in kotlinc's field order — ahead of the constructor
-//! properties, the entry constants and `$VALUES`/`$ENTRIES` — unlike an ordinary class, where the
-//! companion field follows the instance fields. krusty emitted it last on the enum path.
+//! Kotlin 2.4 puts an enum's `Companion` field before its constructor properties. Kotlin 2.5
+//! puts it after those properties and before the entries and `$VALUES`/`$ENTRIES`.
 //!
 //! The ordering is not cosmetic: `add_field` interns the field's name and descriptor, so emitting
 //! the companion last also interned those strings late and left the class differing in constant-pool
@@ -90,16 +89,22 @@ fn build_both() -> Option<(String, String)> {
 }
 
 #[test]
-fn an_enum_emits_its_companion_field_first() {
+fn an_enum_places_its_companion_field_as_kotlinc_does_for_the_release() {
+    use krusty::kotlin_version::{environment_release, KotlinVersion, ReleaseRecords};
+
     let Some((reference, krusty)) = build_both() else {
         eprintln!("skipping: reference kotlinc or javap unavailable");
         return;
     };
     let want = fields(&reference);
-    assert!(
-        want.first()
-            .is_some_and(|first| first.contains("Companion")),
-        "reference must put the companion field first — that is the rule under test:\n{reference}"
+    let companion_position =
+        *ReleaseRecords::new(&[(KotlinVersion::V2_4_21, 0), (KotlinVersion::V2_5_0, 1)])
+            .get(environment_release())
+            .expect("the selected Kotlin release has a recorded enum field order");
+    assert_eq!(
+        want.iter().position(|field| field.ends_with(" Companion;")),
+        Some(companion_position),
+        "reference enum companion field placement: {want:?}"
     );
     assert_eq!(fields(&krusty), want, "field order");
 }
@@ -126,8 +131,7 @@ fn an_enum_emits_declared_members_before_its_synthesized_ones() {
 /// and descriptors and its `super(name, ordinal)` reference, the property backing fields WITH their
 /// `NameAndType`/`Fieldref`, the constructor's LocalVariableTable strings, the DECLARED accessors,
 /// then `values`/`valueOf`/`getEntries`/`$VALUES`/`$ENTRIES`, then `<clinit>` AND its descriptor,
-/// then the entry constants. The `Companion` field leads the field TABLE but interns late, with the
-/// field visit.
+/// then the entry constants. The `Companion` field interns late, with the field visit.
 ///
 /// krusty front-loaded the fields and the synthesized machinery, which shifted almost the whole pool
 /// even where every member already matched.

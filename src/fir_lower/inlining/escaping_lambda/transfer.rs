@@ -1778,6 +1778,20 @@ fn remap_provenance(
                     implementation,
                 },
             ),
+        crate::ir::IrDebugLocalProvenance::InlineLambdaContextParameter {
+            implementation,
+            parameter,
+            depth,
+        } => replacements
+            .get(&implementation)
+            .copied()
+            .map(|implementation| {
+                crate::ir::IrDebugLocalProvenance::InlineLambdaContextParameter {
+                    implementation,
+                    parameter,
+                    depth,
+                }
+            }),
         crate::ir::IrDebugLocalProvenance::LambdaFrameMarker {
             implementation,
             depth,

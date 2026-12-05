@@ -112,7 +112,11 @@ fn skipping_the_metadata_version_check_compiles_as_kotlinc_does() {
 
 #[test]
 fn skipping_the_pre_release_check_compiles_as_kotlinc_does() {
-    assert_inert("-Xskip-prerelease-check", &["-language-version", "2.5"]);
+    // Enabling an experimental feature marks the library pre-release on either compiler.
+    assert_inert(
+        "-Xskip-prerelease-check",
+        &["-XXLanguage:+FullValueClasses"],
+    );
 }
 
 #[test]

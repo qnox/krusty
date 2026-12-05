@@ -42,7 +42,6 @@ pub(super) fn binary_operation(intrinsic: CompilerIntrinsic) -> Option<FirBinary
         | CompilerIntrinsic::ClassIsInstance
         | CompilerIntrinsic::ReinterpretBits
         | CompilerIntrinsic::ScalarInstruction(_)
-        | CompilerIntrinsic::AtomicField(_)
         | CompilerIntrinsic::LinearMemory(_)
         | CompilerIntrinsic::FloatingIsNaN { .. }
         | CompilerIntrinsic::FloatingIsInfinite { .. }
@@ -53,6 +52,8 @@ pub(super) fn binary_operation(intrinsic: CompilerIntrinsic) -> Option<FirBinary
         | CompilerIntrinsic::StringRangeEquals
         | CompilerIntrinsic::StringIndexOf { .. }
         | CompilerIntrinsic::ArrayCopy { .. }
+        | CompilerIntrinsic::UncheckedArrayGet { .. }
+        | CompilerIntrinsic::UncheckedArraySet { .. }
         | CompilerIntrinsic::ArrayGet
         | CompilerIntrinsic::ArraySet
         | CompilerIntrinsic::ArraySize

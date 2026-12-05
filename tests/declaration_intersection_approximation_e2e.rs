@@ -6,6 +6,10 @@ use super::common;
 
 const INTERSECTIONS: &str = include_str!("fixtures/diagnostics/intersectionTypes.kt");
 
+fn mismatch(line: u32, columns: [u32; 2], actual: &str) -> String {
+    common::expected_initializer_type_mismatch("test.kt", line, columns, "String", actual)
+}
+
 #[test]
 fn an_inferred_declaration_publishes_its_intersections_common_supertype() {
     let source = "\
@@ -34,12 +38,12 @@ fun use() {
     assert_eq!(
         common::reference_error_blocks(&sources, &[]),
         [
-            "test.kt:11:82: initializer type mismatch: expected 'String', actual 'Base'.",
-            "test.kt:14:20: initializer type mismatch: expected 'String', actual 'Base'.",
-            "test.kt:15:20: initializer type mismatch: expected 'String', actual 'Base'.",
-            "test.kt:16:20: initializer type mismatch: expected 'String', actual 'List<Base>'.",
-            "test.kt:17:20: initializer type mismatch: expected 'String', actual 'Base'.",
-            "test.kt:18:20: initializer type mismatch: expected 'String', actual 'Mid & Zed'.",
+            mismatch(11, [82, 84], "Base"),
+            mismatch(14, [20, 22], "Base"),
+            mismatch(15, [20, 22], "Base"),
+            mismatch(16, [20, 22], "List<Base>"),
+            mismatch(17, [20, 22], "Base"),
+            mismatch(18, [20, 22], "Mid & Zed"),
         ]
     );
 }
@@ -74,12 +78,12 @@ fun use() {
     assert_eq!(
         common::reference_error_blocks(&sources, &[]),
         [
-            "test.kt:11:82: initializer type mismatch: expected 'String', actual 'Root<String>'.",
-            "test.kt:14:20: initializer type mismatch: expected 'String', actual 'Root<String>'.",
-            "test.kt:15:20: initializer type mismatch: expected 'String', actual 'Root<String>'.",
-            "test.kt:16:20: initializer type mismatch: expected 'String', actual 'List<Root<String>>'.",
-            "test.kt:17:20: initializer type mismatch: expected 'String', actual 'Root<String>'.",
-            "test.kt:18:20: initializer type mismatch: expected 'String', actual 'Mid<String> & Zed<String>'.",
+            mismatch(11, [82, 84], "Root<String>"),
+            mismatch(14, [20, 22], "Root<String>"),
+            mismatch(15, [20, 22], "Root<String>"),
+            mismatch(16, [20, 22], "List<Root<String>>"),
+            mismatch(17, [20, 22], "Root<String>"),
+            mismatch(18, [20, 22], "Mid<String> & Zed<String>"),
         ]
     );
 }
@@ -102,7 +106,7 @@ fun use() { val s: String = top }
     common::assert_error_blocks_match_kotlinc(&sources, &[]);
     assert_eq!(
         common::reference_error_blocks(&sources, &[]),
-        ["test.kt:9:27: initializer type mismatch: expected 'String', actual 'Any'."]
+        [mismatch(9, [27, 29], "Any")]
     );
 }
 

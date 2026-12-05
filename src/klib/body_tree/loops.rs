@@ -10,7 +10,7 @@ use crate::ir::{ExprId, IrBinOp, IrConst, IrProgressionSource};
 use crate::klib_lowering::ir_builtins::BuiltinOperator;
 use crate::types::Ty;
 
-impl Translation<'_, '_> {
+impl Translation<'_> {
     /// A `while` or `do`-`while` loop.
     ///
     /// A loop with an `update` is a lowered `for`, whose `continue` runs the update before the

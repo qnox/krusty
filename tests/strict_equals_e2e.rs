@@ -151,7 +151,7 @@ fn kotlinc_admits_equality_bound() -> bool {
     use krusty::kotlin_version::KotlinVersion;
     common::for_reference(&[
         (KotlinVersion::V2_4_21, false),
-        (KotlinVersion::V2_5_0_RC2, true),
+        (KotlinVersion::V2_5_0, true),
     ])
 }
 
@@ -161,7 +161,7 @@ fn generated_equals_is_bound() -> bool {
     use krusty::kotlin_version::KotlinVersion;
     common::for_reference(&[
         (KotlinVersion::V2_4_21, false),
-        (KotlinVersion::V2_5_0_RC2, true),
+        (KotlinVersion::V2_5_0, true),
     ])
 }
 
@@ -283,7 +283,7 @@ fn a_library_generated_equals_bound_narrows_in_the_consumer() {
 /// The generated `equals` of a generic data class is bound to the class without type arguments,
 /// which kotlinc reads as the class with every argument star-projected: an equality proves the
 /// other operand is a `Box<*>`, so its property of the type parameter's type reads as the upper
-/// bound `Any?` whatever the receiver's own arguments are (the checked-FIR test at 2.5.0-RC2
+/// bound `Any?` whatever the receiver's own arguments are (the checked-FIR test at 2.5.0
 /// pins that type; this one compares the accepted and rejected programs with kotlinc).
 const GENERIC_DATA_CLASS_BOUND: &str = "\
 // LANGUAGE: +StrictEquals

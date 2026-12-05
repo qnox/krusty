@@ -1130,7 +1130,9 @@ fn realize_expressions(
                 Some(krusty::ir::IrIntrinsic::StringGet)
             }
             Some(krusty::libraries::CompilerIntrinsic::NullableAnyToString) => {
-                Some(krusty::ir::IrIntrinsic::NullableAnyToString)
+                Some(krusty::ir::IrIntrinsic::NullableAnyToString {
+                    inline_dependency: None,
+                })
             }
             Some(krusty::libraries::CompilerIntrinsic::EnumValueOf) => {
                 Some(krusty::ir::IrIntrinsic::EnumValueOf {
@@ -1224,12 +1226,13 @@ fn realize_expressions(
                 | krusty::libraries::CompilerIntrinsic::FloatingAdjacent { .. }
                 | krusty::libraries::CompilerIntrinsic::CountLeadingZeroBits { .. }
                 | krusty::libraries::CompilerIntrinsic::CharIsSurrogate(_)
-                | krusty::libraries::CompilerIntrinsic::AtomicField(_)
                 | krusty::libraries::CompilerIntrinsic::RadixToString { .. }
                 | krusty::libraries::CompilerIntrinsic::ArrayStorageCopy
                 | krusty::libraries::CompilerIntrinsic::StringRangeEquals
                 | krusty::libraries::CompilerIntrinsic::StringIndexOf { .. }
                 | krusty::libraries::CompilerIntrinsic::ArrayCopy { .. }
+                | krusty::libraries::CompilerIntrinsic::UncheckedArrayGet { .. }
+                | krusty::libraries::CompilerIntrinsic::UncheckedArraySet { .. }
                 | krusty::libraries::CompilerIntrinsic::ArrayGet
                 | krusty::libraries::CompilerIntrinsic::ArraySet
                 | krusty::libraries::CompilerIntrinsic::ArrayFactory(_)
@@ -1472,7 +1475,9 @@ fn realize_expressions(
                         operation: if intrinsic == krusty::libraries::CompilerIntrinsic::StringGet {
                             krusty::ir::IrIntrinsic::StringGet
                         } else {
-                            krusty::ir::IrIntrinsic::NullableAnyToString
+                            krusty::ir::IrIntrinsic::NullableAnyToString {
+                                inline_dependency: None,
+                            }
                         },
                         ret: semantic_ret,
                     };

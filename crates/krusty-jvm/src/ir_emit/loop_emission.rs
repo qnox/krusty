@@ -75,7 +75,7 @@ impl Emitter<'_> {
                 // read an undeclared value. `post_test` is the checked common-IR fact that
                 // authorizes this lifetime, so no source-shape lookup is involved.
                 IrExpr::Block { stmts, value } => {
-                    let saved = self.open_slot_scope();
+                    let saved = self.open_slot_scope(code);
                     let emitted = self.emit_open_block(
                         super::block_scope::OpenBlock {
                             block: body,
@@ -143,7 +143,7 @@ impl Emitter<'_> {
             if let Some(saved) = retained_body_scope.take() {
                 self.close_scope_locals(code, false);
                 self.block_depth -= 1;
-                self.restore_slot_scope(saved);
+                self.restore_slot_scope(saved, code);
             }
         } else {
             code.goto(start);
@@ -157,7 +157,7 @@ impl Emitter<'_> {
         if let Some(saved) = retained_body_scope {
             self.close_scope_locals(code, false);
             self.block_depth -= 1;
-            self.restore_slot_scope(saved);
+            self.restore_slot_scope(saved, code);
         }
     }
 

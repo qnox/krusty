@@ -101,6 +101,7 @@ fn give_copied_lambdas_their_own_identity(
         _ => match ir.debug_local_provenance(expression) {
             Some(
                 IrDebugLocalProvenance::InlineLambdaReceiver { implementation }
+                | IrDebugLocalProvenance::InlineLambdaContextParameter { implementation, .. }
                 | IrDebugLocalProvenance::LambdaFrameMarker { implementation, .. },
             ) => Some(implementation),
             _ => None,
@@ -139,6 +140,17 @@ fn give_copied_lambdas_their_own_identity(
                     IrDebugLocalProvenance::InlineLambdaReceiver { implementation }
                 })
             }
+            Some(IrDebugLocalProvenance::InlineLambdaContextParameter {
+                implementation,
+                parameter,
+                depth,
+            }) => own.get(&implementation).map(|&implementation| {
+                IrDebugLocalProvenance::InlineLambdaContextParameter {
+                    implementation,
+                    parameter,
+                    depth,
+                }
+            }),
             Some(IrDebugLocalProvenance::LambdaFrameMarker {
                 implementation,
                 depth,
@@ -467,9 +479,11 @@ fn remap_direct_children(expression: &mut IrExpr, mut map: impl FnMut(ExprId) ->
                 *end = map(*end);
             }
             IrCheckedOperation::AtomicField {
-                receiver, operands, ..
+                storage, operands, ..
             } => {
-                *receiver = map(*receiver);
+                if let crate::ir::IrAtomicFieldStorage::Instance { receiver, .. } = storage {
+                    *receiver = map(*receiver);
+                }
                 operands.iter_mut().for_each(|value| *value = map(*value));
             }
             IrCheckedOperation::FieldDesignation { receiver, .. } => *receiver = map(*receiver),

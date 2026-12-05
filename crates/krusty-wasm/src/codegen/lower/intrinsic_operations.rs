@@ -146,7 +146,7 @@ impl Body<'_> {
                 self.unsigned_string_of(receiver, source)
             }
             // `Any?.toString()` is the string a template makes of its operand.
-            IrIntrinsic::NullableAnyToString => {
+            IrIntrinsic::NullableAnyToString { .. } => {
                 let value = match (receiver, args) {
                     (None, [value]) => *value,
                     (Some(value), []) => value,
@@ -197,7 +197,7 @@ impl Body<'_> {
     }
 
     /// Leave the selected String receiver's UTF-16 storage array on the stack.
-    fn string_storage(&mut self, receiver: u32) -> Result<(), Unsupported> {
+    pub(super) fn string_storage(&mut self, receiver: u32) -> Result<(), Unsupported> {
         self.value(receiver, Ty::String)?;
         self.code
             .ref_as_non_null()
@@ -229,25 +229,15 @@ impl Body<'_> {
 
     /// The normalized selected `UInt`/`ULong` ordering, as `-1`, `0`, or `1`.
     fn unsigned_compare(&mut self, operand: Ty, lhs: u32, rhs: u32) -> Result<(), Unsupported> {
-        let (value, greater, less) = match operand {
-            Ty::UInt => (ValType::I32, 0x4b, 0x49),
-            Ty::ULong => (ValType::I64, 0x56, 0x54),
-            _ => return Err(format!("an unsigned comparison of `{}`", describe(operand))),
-        };
+        let value = crate::builtin_order::unsigned_carrier(operand)
+            .ok_or_else(|| format!("an unsigned comparison of `{}`", describe(operand)))?;
         let left = self.local(value);
         let right = self.local(value);
         self.value(lhs, operand)?;
         self.code.local_set(left);
         self.value(rhs, operand)?;
         self.code.local_set(right);
-        self.code
-            .local_get(left)
-            .local_get(right)
-            .op(greater)
-            .local_get(left)
-            .local_get(right)
-            .op(less)
-            .op(SUB32);
+        crate::builtin_order::emit_unsigned_order(&mut self.code, value, left, right);
         Ok(())
     }
 }

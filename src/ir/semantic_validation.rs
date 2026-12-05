@@ -86,7 +86,7 @@ fn validate_intrinsic(operation: &IrIntrinsic) -> Result<(), UndeterminedIrType>
         | IrIntrinsic::StringLength
         | IrIntrinsic::EnumOrdinal
         | IrIntrinsic::EnumName
-        | IrIntrinsic::NullableAnyToString
+        | IrIntrinsic::NullableAnyToString { .. }
         | IrIntrinsic::CoroutineContext => Ok(()),
     }
 }
@@ -312,6 +312,10 @@ fn validate_expr(expression: &IrExpr) -> Result<(), UndeterminedIrType> {
         IrExpr::Checked(operation) => validate_checked_operation(operation),
         IrExpr::CallableReference(reference) => {
             reject("callable-reference type", reference.function_type)?;
+            reject_all(
+                "callable-reference adapter input",
+                reference.adapter_input_types.iter().copied(),
+            )?;
             reject_all(
                 "callable-reference declaration parameter",
                 reference.declaration_parameters.iter().copied(),
@@ -933,6 +937,8 @@ mod tests {
             result: Ty::Unit,
             declared_parameters: Vec::new(),
             declared_result: Ty::Unit,
+            interface_parameters: Vec::new(),
+            interface_result: Ty::Unit,
             context_count: 0,
             has_receiver: false,
             suspend: false,

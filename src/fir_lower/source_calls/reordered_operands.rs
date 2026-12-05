@@ -7,17 +7,20 @@ use crate::types::Ty;
 impl BodyLowering<'_> {
     /// Whether a call whose named arguments reorder it passes `value` in place, as kotlinc does
     /// for an operand with no effect to reorder: a constant, a read of a `val`, a parameter or a
-    /// receiver, a function literal that is not SAM-converted, an unbound callable reference, or an
-    /// unbound class literal. Every other operand is first stored in a temporary, in source order.
+    /// receiver, a non-SAM function literal, or an unbound class literal. Kotlin 2.4 also moves
+    /// plain unbound callable references. Effectful operands are stored in source order.
     pub(in super::super) fn passes_reordered_operand_in_place(&self, value: ExprId) -> bool {
         match self.ir.expr(value) {
-            // A function literal's and a reference's captures are reads of the enclosing body's
-            // locals and shared cells, which kotlinc passes in place with the literal. A bound
-            // reference evaluates its receiver where it is written, so it is stored.
+            // A function literal's captures are reads of the enclosing body's locals and cells.
             IrExpr::Const(_)
             | IrExpr::KClassLiteral { value: None, .. }
             | IrExpr::Lambda { sam: None, .. } => true,
-            IrExpr::CallableReference(reference) => reference.bound_receiver.is_none(),
+            IrExpr::CallableReference(reference) => {
+                reference.bound_receiver.is_none()
+                    && reference.bound_contexts == 0
+                    && !reference.is_adapted()
+                    && self.ir.moves_unbound_callable_references_when_reordering()
+            }
             IrExpr::TypeOp {
                 op: IrTypeOp::ImplicitCoercion,
                 arg,
@@ -30,7 +33,7 @@ impl BodyLowering<'_> {
                     ..
                 } = &**checked_op =>
             {
-                true
+                self.ir.moves_unbound_callable_references_when_reordering()
             }
             IrExpr::GetValue(slot) => {
                 self.stable_value_read(value).is_some()

@@ -23,6 +23,7 @@ use std::collections::hash_map::Entry;
 pub use crate::fir::BuiltinImplementation;
 use crate::fir::{CharSequenceProtocol, ExternalCallableId, ExternalPropertyId};
 pub use crate::libraries::CompilerIntrinsic as BackendCompilerIntrinsic;
+pub use crate::libraries::DependencyCallableSignature;
 pub use crate::libraries::DependencyGetterSignature;
 /// A dependency classifier a target may represent itself
 /// ([`super::Backend::represents_dependency_classifier`]).
@@ -151,6 +152,18 @@ impl BackendCallableFact {
             .map(|accessor| &*accessor.name)
     }
 
+    /// The declared signature a target recognizes its own runtime's declarations by: the
+    /// provider's normalized owner, name, kind, parameters and result.
+    pub fn declared_signature(&self) -> Option<DependencyCallableSignature<'_>> {
+        Some(DependencyCallableSignature {
+            owner: self.declaration_owner?,
+            name: &self.name,
+            kind: self.kind,
+            parameters: &self.params,
+            result: self.ret,
+        })
+    }
+
     /// The selected operation shared by declaration and member realization views.
     pub fn compiler_operation(&self) -> Option<crate::libraries::CompilerIntrinsic> {
         self.compiler_intrinsic
@@ -209,6 +222,20 @@ impl BackendCallableFact {
         self.klib_body_companion_receiver
             .as_ref()
             .map(|_| self.context_count)
+    }
+
+    /// [`Self::klib_body_companion_receiver_position`] for a call that links to `export`. A
+    /// dependency module compiled from source exports the receiver-less declaration: its export
+    /// takes exactly the call's operands and carries no unread-receiver effect, so the serialized
+    /// receiver coordinate names no slot of it.
+    pub fn exported_companion_receiver_position(
+        &self,
+        export_has_unread_receiver: bool,
+        exported_operands: usize,
+        call_operands: usize,
+    ) -> Option<usize> {
+        self.klib_body_companion_receiver_position()
+            .filter(|_| export_has_unread_receiver || exported_operands != call_operands)
     }
 
     /// Authenticate a serialized associated-extension call whose dependency body already carries
