@@ -565,9 +565,12 @@ package bounds
 class B<T : Number>
 typealias Hidden<X> = List<B<List<X>>>
 typealias Projected<X> = List<B<X>>
+typealias Leaf<X> = B<X>
+typealias NestedAlias<X> = List<Leaf<X>>
 val hidden: (bounds.Hidden<Int>)? = null
 val nested: List<Hidden<Int>?>? = null
 val explicit: Projected<out  List<String>?>? = null
+val nestedAlias: NestedAlias<String>? = null
 ";
     let args = [
         "-Xreport-all-warnings",
@@ -587,7 +590,7 @@ val explicit: Projected<out  List<String>?>? = null
         .has("DontIgnoreUpperBoundViolatedOnImplicitArguments");
     assert_eq!(
         (errors.len(), warnings.len()),
-        if strict { (3, 0) } else { (1, 2) }
+        if strict { (4, 0) } else { (2, 2) }
     );
     assert_eq!(common::compiler_errors(&output), errors, "{output}");
     assert_eq!(common::compiler_warnings(&output), warnings, "{output}");
