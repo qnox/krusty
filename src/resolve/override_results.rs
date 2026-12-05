@@ -119,6 +119,13 @@ impl Checker<'_> {
                 &candidate.callable,
                 candidate.ret.apply(candidate.callable.ret),
             );
+            let expected = if candidate.call_sig.result_enhancement
+                == crate::libraries::ResultEnhancement::NotNull
+            {
+                expected.platform_lower_bound()
+            } else {
+                expected
+            };
             if expected == Ty::Error
                 || crate::symbol_resolver::checked_function_result_refines(
                     &source,

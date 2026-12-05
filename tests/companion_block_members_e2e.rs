@@ -332,21 +332,29 @@ fn private_interface_block_functions_go_through_interface_accessors() {
     common::expect_box_same_as_kotlinc(&format!("{LANGUAGE}{SRC}"), "InterfaceBlockAccessors");
 }
 
-/// kotlinc treats a block property of an interface as an interface property: without a getter
-/// body it is abstract, initializer or not, and an abstract interface property cannot be private.
-/// So no private interface storage exists to reach through accessors; a private property with a
-/// getter body has no backing field and stays legal.
+/// Each release restricts storage in interface companion blocks at the offending modifier.
 #[test]
-fn private_interface_block_property_without_a_getter_is_rejected() {
+fn interface_companion_block_storage_checks_use_the_declared_modifiers() {
     const SRC: &str = "// LANGUAGE: +CompanionBlocksAndExtensions\n\
         interface Registry {\n\
         \x20   companion {\n\
         \x20       private val seed: Int = 1\n\
         \x20       private lateinit var count: String\n\
+        \x20       lateinit var publicCount: String\n\
+        \x20       private const val TOKEN = \"secret\"\n\
+        \x20       const val RULE = \"public\"\n\
         \x20       private val derived: Int get() = 3\n\
         \x20       private fun next(): Int = derived\n\
         \x20   }\n\
-        }\n";
+        }\n\
+        class Holder { companion {\n\
+        \x20   lateinit var count: String\n\
+        \x20   private const val TOKEN = \"class\"\n\
+        } }\n\
+        interface WithObject { companion object {\n\
+        \x20   lateinit var count: String\n\
+        \x20   private const val TOKEN = \"object\"\n\
+        } }\n";
     common::assert_errors_match_kotlinc(
         &[("Main.kt", SRC)],
         &common::language_directives::kotlinc_args(LANGUAGE),

@@ -117,6 +117,24 @@ struct SamCaptureSpecialization<'a> {
 }
 
 impl SamSignature {
+    /// A Java method result whose generic occurrence has a flexible declaration bound, but
+    /// whose conversion signature applies a rigid enhancement to the chosen class argument.
+    pub(crate) fn has_enhanced_java_result_variable(&self) -> bool {
+        !self.kotlin_interface
+            && matches!(self.declared_ret.kind(), TyKind::TyParam(_, bound) if bound.is_platform_nullable())
+            && !self.ret.admits_null()
+    }
+
+    /// The synthetic Java SAM constructor's explicit type arguments substitute its own
+    /// variables through their flexible result occurrence. A contextual application checks the
+    /// inferred result constraint from the functional interface's enhanced signature instead.
+    pub(crate) fn for_explicit_constructor(mut self) -> Self {
+        if self.has_enhanced_java_result_variable() {
+            self.ret = Ty::platform_nullable(self.ret);
+        }
+        self
+    }
+
     /// The function type a lambda converted to this functional interface has: the abstract
     /// method's specialized parameters and result, with its receiver, context and suspend shape.
     pub(crate) fn function_shape(self) -> Ty {

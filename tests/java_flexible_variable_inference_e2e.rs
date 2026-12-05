@@ -269,21 +269,10 @@ fn null_java_box_supplier_is_rejected_without_precise_simplification() {
         &[("Off.kt", NULL_JAVA_BOX_SUPPLIER)],
         &[java_box_classpath(), common::stdlib_jar()],
     );
-    assert_ne!(
-        result.reference_code, 0,
-        "kotlinc rejects the fixture without the precise simplification"
-    );
-    assert_ne!(
-        result.krusty_code, 0,
-        "krusty rejects the fixture without the precise simplification\n{}",
-        result.krusty_stderr
-    );
-    let mut krusty = errors(&result.krusty_stderr);
-    krusty.extend(errors(&result.krusty_stdout));
-    assert!(
-        !krusty.is_empty(),
-        "the feature-off fixture is not a false accept: {}",
-        result.krusty_stderr
+    common::expect_identical_rejection(&result, "default flexible-lower inference");
+    assert_eq!(
+        common::rendered_error_blocks(&result.krusty_stderr, true),
+        common::rendered_error_blocks(&result.reference_stderr, true)
     );
 }
 
@@ -312,8 +301,8 @@ fn the_precise_simplification_switch_follows_the_reference_feature_catalog() {
             Some(warning.as_str())
         );
         assert_eq!(result.krusty_stderr.lines().next(), Some(warning.as_str()));
-        assert_ne!(result.reference_code, 0);
-        assert_ne!(result.krusty_code, 0);
+        common::expect_identical_rejection(&result, "removed flexible-lower switch");
+        assert_eq!(result.krusty_stderr, result.reference_stderr);
     }
 }
 

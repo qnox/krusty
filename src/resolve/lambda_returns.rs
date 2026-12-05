@@ -77,6 +77,8 @@ pub(super) struct LambdaReturnScopes {
     exits: HashMap<ExprId, LambdaExitForms>,
     /// Open lambda results fixed to `Unit` while their owning body was checked once.
     unit_from_exits: HashSet<ExprId>,
+    /// The argument whose nullable tail cannot satisfy an inferred Java SAM result constraint.
+    pub(super) contextual_java_sam_constructor: Option<ExprId>,
     /// The last expressions of lambda bodies coerced to `Unit`, which kotlinc checks against it.
     pub(super) unit_coerced_tails: HashSet<ExprId>,
 }
@@ -96,6 +98,7 @@ impl Default for LambdaReturnScopes {
             collected_returns: None,
             exits: HashMap::default(),
             unit_from_exits: HashSet::default(),
+            contextual_java_sam_constructor: None,
             unit_coerced_tails: HashSet::default(),
         }
     }
@@ -538,7 +541,24 @@ impl Checker<'_> {
                 } else {
                     inferred
                 };
-                self.expect_lambda_result(body, expected, produced);
+                let produced_value = if produced == Ty::Null {
+                    Ty::nullable(Ty::Nothing)
+                } else {
+                    produced
+                };
+                if self.lambda_returns.contextual_java_sam_constructor == Some(lambda)
+                    && produced_value.is_nullable()
+                    && !expected.admits_null()
+                    && self.receiver_is_assignable(produced_value.non_null(), expected)
+                {
+                    if let Some(report) = self.argument_mismatch_message(expected, produced_value) {
+                        let result =
+                            super::conditional_branch::branch_value_expression(self.file, body);
+                        self.diags.report_error(self.span(result), report);
+                    }
+                } else {
+                    self.expect_lambda_result(body, expected, produced);
+                }
                 // A lambda whose every result is `Unit` (a statement tail such as an assignment or
                 // a declaration, an `else`-less `if`, a `Unit` call) returns `Unit` itself, a
                 // subtype of the expected function type, as kotlinc infers it.

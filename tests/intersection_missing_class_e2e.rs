@@ -1,6 +1,6 @@
 //! A local whose type is the common type of two Java classes can name a class this compilation
 //! does not provide. kotlinc reports that missing class at each use of the local. A member the
-//! resolvable part does not declare is an unresolved reference with no receiver type.
+//! resolvable part does not declare is unresolved. Kotlin 2.5 also names the intersection.
 
 use super::common;
 use super::diagnostics_parity_support::complete_errors;
