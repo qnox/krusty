@@ -842,12 +842,13 @@ fn run_native_against_official_producer(source: &str, stem: &str) {
 // PLATFORM-SPECIFIC: Kotlin/Native's order of class initialization (`class_initialization_order`).
 #[test]
 fn native_class_initialization_follows_kotlin_native() {
-    let source =
-        super::class_initialization_order::program(super::class_initialization_order::NATIVE);
+    let source = super::class_initialization_order::program(
+        super::class_initialization_order::native_trace(),
+    );
     assert_eq!(
         run_native_abi_case(&source, "classInitializationOrder"),
         Outcome::Pass,
-        "each class initializes alone, on entry to its constructor"
+        "Native class initialization follows the selected Kotlin release"
     );
 }
 
