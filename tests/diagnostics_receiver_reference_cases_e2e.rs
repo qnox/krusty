@@ -96,18 +96,7 @@ fn an_empty_upper_bound_intersection_keeps_the_callable_reference_adapter() {
 fn an_applicable_extension_beats_a_member_with_an_empty_inferred_intersection() {
     use super::common;
 
-    let source = r#"fun format(x: Int, suffix: Char = 'K'): String = x.toString() + suffix
-
-class Sample {
-    fun <T : CharSequence> pick(f: (T) -> String): String = "member"
-}
-
-fun Sample.pick(f: (Int) -> String): String = f(1)
-
-val action: (Int) -> String = ::format
-
-fun box(): String = if (Sample().pick(action) == "1K") "OK" else "wrong overload"
-"#;
+    let source = include_str!("box_regressions/RankedIntersection.kt");
     let diagnostics = common::compiler_diagnostics(
         &[("RankedIntersection.kt", source)],
         &[common::stdlib_jar()],
