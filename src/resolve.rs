@@ -1282,6 +1282,8 @@ pub struct TypeInfo {
     /// Full checked generic-bound shapes keyed by the bound's source span. Unlike an ordinary type
     /// use, a declaration bound retains the referenced type variables and declaration-site variance.
     resolved_type_bounds: HashMap<(u32, u32), (Ty, bool)>,
+    /// Semantic value parameter types with their source name locations.
+    checked_parameter_types: HashMap<Span, Ty>,
     /// Checked declaration types retain type variables nested in generic arguments (`List<T>`).
     resolved_declaration_types: HashMap<(u32, u32), Ty>,
     /// Source-spelling sidecars assembled while an active Pass-2 declaration type is bound. The
@@ -2186,6 +2188,37 @@ impl TypeInfo {
         self.resolved_type_bounds
             .get(&(reference.span.lo, reference.span.hi))
             .copied()
+    }
+
+    /// The checked parameter type at each named declaration or lambda parameter in this unit.
+    pub(crate) fn checked_parameter_types<'a>(
+        &'a self,
+        file: &'a File,
+    ) -> impl Iterator<Item = (Span, Ty)> + 'a {
+        let lambda_parameters = file.lambda_param_spans.iter().flat_map(|(&expr, spans)| {
+            let signature = match self.semantic_ty(ExprId(expr)).non_null().kind() {
+                TyKind::Fun(signature) => Some(signature),
+                _ => None,
+            };
+            let (contexts, values) = signature.map_or((&[][..], &[][..]), |signature| {
+                let explicit_contexts =
+                    file.anon_fun_context_count.get(&expr).copied().unwrap_or(0);
+                let explicit_contexts = (explicit_contexts as usize).min(signature.context_count);
+                let value_start = signature.context_count + usize::from(signature.has_receiver);
+                (
+                    &signature.params[..explicit_contexts],
+                    &signature.params[value_start..],
+                )
+            });
+            spans
+                .iter()
+                .copied()
+                .zip(contexts.iter().chain(values).copied())
+        });
+        self.checked_parameter_types
+            .iter()
+            .map(|(&span, &ty)| (span, ty))
+            .chain(lambda_parameters)
     }
 
     pub fn resolved_declaration_type(&self, reference: &TypeRef) -> Option<Ty> {
@@ -23333,6 +23366,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         command_line_opt_ins: std::cell::OnceCell::new(),
         call_argument_expressions: std::cell::OnceCell::new(),
         resolved_type_bounds: HashMap::default(),
+        checked_parameter_types: HashMap::default(),
         resolved_declaration_types: HashMap::default(),
         active_declaration_spelling_facts: None,
         resolved_declaration_spellings: HashMap::default(),
@@ -24367,6 +24401,7 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
         when_subject_plans,
         resolved_type_tys,
         resolved_type_bounds,
+        checked_parameter_types,
         resolved_declaration_types,
         active_declaration_spelling_facts: _,
         resolved_declaration_spellings,
@@ -24698,6 +24733,7 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
         when_subject_plans,
         resolved_type_tys,
         resolved_type_bounds,
+        checked_parameter_types,
         resolved_declaration_types,
         resolved_declaration_spellings,
         resolved_declaration_type_parameters,
@@ -25260,6 +25296,7 @@ struct Checker<'a> {
     /// The expressions written as an argument of a call, found once per file.
     call_argument_expressions: std::cell::OnceCell<crate::fx_hash::HashSet<u32>>,
     resolved_type_bounds: HashMap<(u32, u32), (Ty, bool)>,
+    checked_parameter_types: HashMap<Span, Ty>,
     resolved_declaration_types: HashMap<(u32, u32), Ty>,
     /// Bind-once facts for the one declaration type currently being checked, keyed by the active
     /// syntax node address. Parser-expanded alias templates may reuse source spans, so this must

@@ -120,6 +120,8 @@ pub(super) fn checked_ir_file<'a>(
         .get(source.raw() as usize)
         .map(|stem| format!("{}.kt", stem.rsplit(['/', '\\']).next().unwrap_or(stem)))
         .unwrap_or_default();
+    let mut parameters = completed.checked_parameters.into_iter().collect::<Vec<_>>();
+    parameters.sort_unstable_by_key(|(span, _)| (span.lo, span.hi));
     let mut runtime = plugin_handoff::HandoffRuntime::new(symbols.plugin_runtime(), &classifiers);
     let rejections = crate::plugins::record_enabled_source_facts(
         &mut ir,
@@ -133,6 +135,7 @@ pub(super) fn checked_ir_file<'a>(
                 source,
                 origins: module.origins,
                 callables: &callables,
+                parameters: &parameters,
             },
         },
         &mut runtime,
@@ -146,6 +149,7 @@ pub(super) fn checked_ir_file<'a>(
             };
             diags.error_kind(rejection.span, kind, rejection.message);
         }
+        diags.sort_source_order();
         return None;
     }
     // The runtime declarations the plugins' generated code calls join the file's frozen ones.

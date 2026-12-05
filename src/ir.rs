@@ -2674,6 +2674,13 @@ pub struct IrAppliedClassifier {
 }
 
 impl IrFile {
+    /// Whether atomicfu rejects atomic function and constructor parameter types.
+    pub fn atomicfu_checks_value_parameters(&self) -> bool {
+        !self
+            .reference
+            .has(crate::kotlin_version::Quirk::AtomicfuAllowsAtomicValueParameters)
+    }
+
     /// Whether a constant operation whose floating result is NaN folds to that constant, as
     /// kotlinc before 2.5 does ([`crate::kotlin_version::Quirk::NanResultFoldedToConstant`]).
     pub fn folds_nan_results(&self) -> bool {

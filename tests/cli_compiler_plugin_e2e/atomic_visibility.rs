@@ -3,6 +3,54 @@
 use super::common;
 
 #[test]
+fn checked_atomic_value_parameters_follow_the_reference_release() {
+    use krusty::kotlin_version::KotlinVersion;
+
+    let source = r#"import kotlinx.atomicfu.AtomicInt
+import kotlinx.atomicfu.AtomicIntArray
+import kotlinx.atomicfu.AtomicRef
+
+typealias Cell = AtomicInt
+fun explicit(value: AtomicInt, nullable: AtomicInt?, viaAlias: Cell, refs: AtomicRef<String>, array: AtomicIntArray) {}
+fun generic(wrapped: List<AtomicInt>, values: Array<AtomicInt>, vararg rest: AtomicInt) {}
+class Construct(value: AtomicInt) {
+    constructor(other: AtomicInt, token: Int) : this(other)
+}
+fun lambda() = { value: AtomicInt -> 0 }
+fun anonymous() = fun(value: AtomicInt): Int { return 0 }
+context(bound: AtomicInt)
+fun contextual() {}
+
+fun anonymousContext() = context(atomic: AtomicInt, ordinary: String) fun() {}
+inline fun factory(): (AtomicInt) -> Int = { inlineValue: AtomicInt -> 0 }
+fun defaulted(action: (AtomicInt) -> Int = { defaultValue: AtomicInt -> 0 }) {}
+"#;
+    let plugin = krusty::toolchain::atomicfu_compiler_plugin_jar()
+        .expect("the atomicfu compiler plugin is provisioned");
+    let result = common::compiler_diagnostics_with_shared_args(
+        &[("Parameters.kt", source)],
+        &[
+            krusty::toolchain::atomicfu_runtime_jar().expect("the atomicfu runtime is provisioned"),
+            common::stdlib_jar(),
+        ],
+        &[format!("-Xplugin={}", plugin.display())],
+    );
+    let (exit, errors) = common::for_reference(&[
+        (KotlinVersion::V2_4_21, (0, 0)),
+        (KotlinVersion::V2_5_0, (1, 13)),
+    ]);
+    assert_eq!(result.reference_code, exit, "{}", result.reference_stderr);
+    assert_eq!(result.krusty_code, exit, "{}", result.krusty_stderr);
+    let diagnostics = common::rendered_error_blocks(&result.reference_stderr, true);
+    assert_eq!(diagnostics.len(), errors);
+    assert!(common::rendered_error_blocks(&result.krusty_stdout, false).is_empty());
+    assert_eq!(
+        common::rendered_error_blocks(&result.krusty_stderr, true),
+        diagnostics
+    );
+}
+
+#[test]
 fn atomic_publication_uses_checked_visibility_annotations_and_exact_declaration_sites() {
     let source = r#"package probe
 import kotlinx.atomicfu.atomic
@@ -53,7 +101,11 @@ fun localOwner() {
         &[format!("-Xplugin={}", plugin.display())],
     );
     common::expect_identical_rejection(&result, "atomic publication");
-    assert_eq!(common::compiler_errors(&result.reference_stderr).len(), 14);
+    use krusty::kotlin_version::KotlinVersion;
+    assert_eq!(
+        common::compiler_errors(&result.reference_stderr).len(),
+        common::for_reference(&[(KotlinVersion::V2_4_21, 14), (KotlinVersion::V2_5_0, 15)])
+    );
     let expected = common::rendered_error_blocks(&result.reference_stderr, true);
     assert!(
         !expected.is_empty(),

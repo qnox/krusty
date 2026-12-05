@@ -455,6 +455,10 @@ impl PassTwoSymbols {
 }
 
 impl SymbolTable {
+    pub(crate) fn native_plugins(&self) -> &crate::plugins::registry::NativePlugins {
+        &self.native_plugins
+    }
+
     /// What this compilation reproduces of kotlinc.
     pub(crate) fn reference(&self) -> crate::kotlin_version::ReferenceProfile {
         self.session.reference()
