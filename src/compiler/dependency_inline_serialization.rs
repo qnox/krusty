@@ -6,7 +6,7 @@ use crate::backend::{
 use crate::fir::ExternalCallableId;
 use crate::fx_hash::{HashMap, HashSet};
 use crate::ir::{Callee, ExprId, FunId, IrExpr, IrFile};
-use crate::klib_lowering::{lower_inline_template, TemplateCallees};
+use crate::klib_lowering::{lower_serialized_inline_template, TemplateCallees};
 use crate::libraries::{
     DependencyBodyFacts, ExternalCallableRealization, KlibDependencyCallable, SemanticPlatform,
 };
@@ -204,7 +204,7 @@ fn lower(
         source: platform,
         dependency_facts: &checked,
     };
-    lower_inline_template(ir, selected, prepared, callees)?
+    lower_serialized_inline_template(ir, selected, prepared, callees)?
         .map(|template| template.function)
         .map_err(|error| {
             crate::trace_compiler!(
