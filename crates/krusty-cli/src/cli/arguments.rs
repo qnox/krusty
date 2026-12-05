@@ -194,6 +194,7 @@ pub(super) struct ParsedSettings {
     /// The last `-jvm-target` and `-Xjdk-release` values, settled together by [`finish_jvm_target`].
     jvm_target: Option<String>,
     jdk_release: Option<String>,
+    valhalla_value_classes: bool,
     api_version: Option<String>,
     /// The `-XXLanguage` values (`+Feature`, `-Feature`) in command-line order, which kotlinc
     /// applies last so they override everything else.
@@ -319,6 +320,7 @@ pub(super) fn apply(
         }
         "-jdk-home" => opts.jdk_home = Some(PathBuf::from(text)),
         "-Xjvm-enable-preview" => opts.jvm_enable_preview = flag,
+        "-Xvalhalla-value-classes" => parsed.valhalla_value_classes = flag,
         "-Xno-param-assertions" => opts.no_param_assertions = flag,
         "-Xno-call-assertions" => opts.no_call_assertions = flag,
         "-Xno-receiver-assertions" => opts.no_receiver_assertions = flag,
@@ -527,6 +529,30 @@ pub(super) fn finish_jvm_target(
             Err(error) => opts.errors.push(error),
         }
     }
+    if parsed.valhalla_value_classes {
+        validate_valhalla_configuration(opts);
+    }
+}
+
+fn validate_valhalla_configuration(opts: &mut Options) {
+    // JVM 28 is the first target whose class files carry Valhalla value classes.
+    const VALHALLA_MAJOR: u16 = 28 + 44;
+    if opts.jvm_enable_preview
+        && opts
+            .jvm_target_major
+            .is_some_and(|major| major >= VALHALLA_MAJOR)
+    {
+        opts.refuse("-Xvalhalla-value-classes selects an output shape krusty does not emit".into());
+    } else {
+        opts.configuration_errors.push(
+            krusty::diag::render_message(
+                Some(krusty::diag::names::COMPILER_ARGUMENTS_ERROR),
+                "Valhalla value classes ('-Xvalhalla-value-classes') require JVM target 28 or later and the '-Xjvm-enable-preview' flag.",
+                opts.diagnostic_names,
+            )
+            .into_owned(),
+        );
+    }
 }
 
 /// kotlinc's `isCompatibleJvmTargetAndRelease`: target 1.8 also serves releases 6 and 7, so the
@@ -694,5 +720,48 @@ pub(super) fn finish_language_settings(
             }
             opts.errors.push(error);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use krusty::diag::DiagnosticNames;
+
+    #[test]
+    fn valhalla_value_classes_need_target_28_and_preview() {
+        let diagnostic = "Valhalla value classes ('-Xvalhalla-value-classes') require JVM target 28 or later and the '-Xjvm-enable-preview' flag.";
+        let configure = |target: Option<&str>, preview, diagnostic_names| {
+            let mut opts = Options {
+                jvm_enable_preview: preview,
+                diagnostic_names,
+                ..Options::default()
+            };
+            let settings = ParsedSettings {
+                jvm_target: target.map(str::to_string),
+                valhalla_value_classes: true,
+                ..ParsedSettings::default()
+            };
+            finish_jvm_target(&mut opts, &settings, KotlinVersion::V2_5_0);
+            opts
+        };
+        for (target, preview) in [(None, false), (Some("27"), true), (Some("28"), false)] {
+            let opts = configure(target, preview, DiagnosticNames::Hidden);
+            assert_eq!(
+                opts.configuration_errors,
+                [diagnostic.replacen("Valhalla", "valhalla", 1)]
+            );
+            assert!(opts.refusals.is_empty());
+        }
+        assert_eq!(
+            configure(None, false, DiagnosticNames::Rendered).configuration_errors,
+            [format!("[COMPILER_ARGUMENTS_ERROR] {diagnostic}")]
+        );
+        let opts = configure(Some("28"), true, DiagnosticNames::Hidden);
+        assert!(opts.configuration_errors.is_empty());
+        assert_eq!(
+            opts.refusals,
+            ["-Xvalhalla-value-classes selects an output shape krusty does not emit"]
+        );
     }
 }
