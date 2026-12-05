@@ -4,34 +4,11 @@
 # Regenerate both exact inventories with KRUSTY_BLESS_BOX_EXPECTATIONS=1 on a full local
 # wasm-js-klib run. The lists only shrink.
 annotations/instances/AnnotationInstantiationWithArray.kt
-annotations/instances/annotationAnnotationParam.kt
-annotations/instances/annotationAnyDispatch.kt
-annotations/instances/annotationEqHc.kt
 annotations/instances/annotationFromStdlib.kt
-annotations/instances/annotationInlineMultiModule.kt
-annotations/instances/annotationInstancesEmptyDefault.kt
 annotations/instances/annotationInstancesEmptyDefaultLowered.kt
-annotations/instances/annotationToString.kt
-annotations/instances/annotationToStringDefaultsAndEmptyArrays.kt
-annotations/instances/annotationWithTypeParameters.kt
-annotations/instances/annotationsUnsignedTypes.kt
-annotations/instances/arrayContentEqAny.kt
-annotations/instances/arraysAndKClass.kt
-annotations/instances/differentOrder.kt
-annotations/instances/enumAndKClass.kt
-annotations/instances/enumArray.kt
 annotations/instances/inInlineFunction.kt
-annotations/instances/instanceEquality.kt
-annotations/instances/mixedArray.kt
 annotations/instances/multifileEqHc.kt
 annotations/instances/multimoduleTypeParams.kt
-annotations/instances/naNAndZero.kt
-annotations/instances/nested.kt
-annotations/instances/nestedDefaults.kt
-annotations/instances/repeatableInstantiation.kt
-annotations/instances/typeAliasesAndGenericsInterop.kt
-annotations/instances/unsignedAndBooleanArrays.kt
-annotations/instances/withDefaults.kt
 arrays/kt47483.kt
 associatedObjects/associatedObjectNested.kt
 associatedObjects/findAssociatedObject.kt
