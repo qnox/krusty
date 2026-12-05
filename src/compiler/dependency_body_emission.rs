@@ -1235,6 +1235,27 @@ fn prepare_bodyless_externals(
                 }
             }
         }
+        // A constructor the target implements is a declaration edge. Edges reached while
+        // walking raw library helpers may lack frozen constructor facts, but that does not make
+        // the represented class's serialized implementation executable in this unit.
+        if bodies.function(&identity).is_some_and(|(_, function)| {
+            matches!(
+                function.base.symbol.kind,
+                crate::metadata::klib_ir::KlibIrSymbolKind::Constructor
+            )
+        }) && platform
+            .external_callable_by_dependency(&identity)
+            .is_some_and(|(_, realization)| {
+                realization.klib_body_callable().is_some_and(|selected| {
+                    selected.kind() == crate::libraries::ExternalCallableKind::Constructor
+                        && selected.class_contract().is_some_and(|class| {
+                            (capabilities.target_represents_classifier)(class.classifier)
+                        })
+                })
+            })
+        {
+            continue;
+        }
         let constructor = match capabilities
             .callees
             .authenticates_constructor(&identity, bodies)
