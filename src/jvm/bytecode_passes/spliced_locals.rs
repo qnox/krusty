@@ -143,9 +143,12 @@ fn sort_ranges(method: &mut MethodNode) -> (bool, BTreeSet<LabelId>) {
     if ranges.is_empty() {
         return (false, BTreeSet::new());
     }
+    // Splice boundaries that acquire an instruction or metadata reference remain real labels.
+    let referenced = method.referenced_labels();
     let boundaries = ranges
         .iter()
         .flat_map(|scope| [scope.start, scope.end])
+        .filter(|label| !referenced.contains(label))
         .collect();
     if !fits_optimization(method) {
         return (false, boundaries);
@@ -265,6 +268,30 @@ mod tests {
         assert_eq!(method.nodes[1], var(0x36, 1));
         assert_eq!(method.nodes[3], var(0x36, 2));
         assert_eq!(method.local_variables[0].slot, 2);
+    }
+
+    #[test]
+    fn a_splice_boundary_adopted_as_a_jump_target_survives_local_layout() {
+        let mut method = two_locals();
+        let range = &method.inline_local_ranges[0];
+        let (start, end) = (range.start, range.end);
+        method.nodes.splice(
+            ..0,
+            [
+                var(0x15, 0),
+                Node::Insn(Insn::Jump {
+                    op: 0x99,
+                    target: end,
+                }),
+            ],
+        );
+        method.nodes.push(Node::Insn(Insn::Op(0xb1)));
+
+        sort_scoped_locals(&mut method);
+
+        assert!(!method.nodes.contains(&Node::Label(start)));
+        assert!(method.nodes.contains(&Node::Label(end)));
+        assert!(method.referenced_labels().contains(&end));
     }
 
     #[test]
