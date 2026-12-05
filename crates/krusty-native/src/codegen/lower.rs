@@ -401,8 +401,13 @@ pub fn lower_file(
         krusty::backend::CheckedIrUnitKind::Source => entry.and_then(|entry| entry.selected(ir)),
         krusty::backend::CheckedIrUnitKind::DependencySupport => None,
     };
+    let initialized_enum: HashMap<_, _> = ir
+        .enum_initializers()
+        .iter()
+        .map(|(&class, &initializer)| (initializer as usize, class))
+        .collect();
     for index in 0..ir.functions.len() {
-        lowering.define_function(index)?;
+        lowering.define_function(index, initialized_enum.get(&index).copied())?;
         if let Some(((_, parameters), entry)) = selected
             .filter(|(function, _)| *function == index as u32)
             .zip(entry)
@@ -977,7 +982,11 @@ impl<'a> FileLowering<'a> {
         Ok(())
     }
 
-    fn define_function(&mut self, index: usize) -> Result<(), Unsupported> {
+    fn define_function(
+        &mut self,
+        index: usize,
+        initialized_enum: Option<ClassId>,
+    ) -> Result<(), Unsupported> {
         let function = &self.ir.functions[index];
         let Some(id) = self.functions[index] else {
             return Ok(());
@@ -1033,6 +1042,9 @@ impl<'a> FileLowering<'a> {
                     lowering.bind_parameter(slot as u32, *value, *ty)?;
                 }
                 lowering.enter_block_function(index as krusty::ir::FunId)?;
+                if let Some(class) = initialized_enum {
+                    lowering.root_class_static_storage(class)?;
+                }
                 lowering.frame_objects = lowering.frame_constructions(body);
                 lowering.statement(body)
             },

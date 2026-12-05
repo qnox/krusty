@@ -584,6 +584,59 @@ fn native_a_collection_keeps_every_reachable_object() {
     assert_eq!(outcome, Outcome::Pass, "nativeGcCollect");
 }
 
+/// PLATFORM-SPECIFIC: Native's collector runs between enum entries, before their owner runs
+/// its block initializers. A reference published by an entry still belongs to the owner.
+#[test]
+fn native_enum_entries_can_publish_roots_before_class_initialization() {
+    if !krusty::kotlin_version::environment_release()
+        .at_least(krusty::kotlin_version::KotlinVersion::V2_5_0)
+    {
+        return;
+    }
+    const SOURCE: &str = r#"
+// LANGUAGE: +CompanionBlocks +CompanionExtensions
+@file:OptIn(kotlin.native.runtime.NativeRuntimeApi::class)
+
+import kotlin.native.runtime.GC
+
+private class Payload(val text: String)
+
+private fun publish(tag: String): String {
+    WithStaticRoots.payload = Payload(tag + "K")
+    return tag
+}
+
+private fun collect(): String {
+    GC.collect()
+    return ""
+}
+
+private enum class WithStaticRoots(val tag: String) {
+    First(publish("O")),
+    Second(collect());
+
+    companion {
+        lateinit var payload: Payload
+    }
+}
+
+fun box(): String {
+    check(WithStaticRoots.First.tag == "O")
+    return WithStaticRoots.payload.text
+}
+"#;
+    let lane = NativeLane {
+        target: Some(host().expect("Native KLIB/runtime is required for this test")),
+    };
+    let outcome = lane.compile_and_run(
+        &std::env::temp_dir(),
+        "nativeEnumStaticRoots",
+        &[("NativeEnumStaticRoots.kt".to_string(), SOURCE.to_string())],
+        SOURCE,
+    );
+    assert_eq!(outcome, Outcome::Pass, "nativeEnumStaticRoots");
+}
+
 /// The receiver-reuse program starts its suspend lambda through the stdlib KLIB's `startCoroutine`.
 #[test]
 fn native_apply_receiver_single_store_runs() {
