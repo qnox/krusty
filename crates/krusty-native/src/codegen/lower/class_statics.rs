@@ -101,18 +101,30 @@ impl<'a> FileLowering<'a> {
     /// Define every class initializer [`Self::declare_class_initializers`] declared.
     pub(super) fn define_class_initializers(&mut self) -> Result<(), Unsupported> {
         let ir = self.ir;
-        let mut work: Vec<(ClassId, StaticsPhase, Vec<u32>)> = Vec::new();
+        let mut work = Vec::new();
         for group in self.class_statics.plan.classes() {
+            let rooted = group
+                .statics
+                .iter()
+                .chain(group.after_companion.as_deref().into_iter().flatten())
+                .map(|&index| (self.statics[index as usize], ir.statics[index as usize].ty))
+                .collect::<Vec<_>>();
             work.push((
                 group.class,
                 StaticsPhase::BeforeCompanion,
                 group.statics.to_vec(),
+                rooted,
             ));
             if let Some(after) = &group.after_companion {
-                work.push((group.class, StaticsPhase::AfterCompanion, after.to_vec()));
+                work.push((
+                    group.class,
+                    StaticsPhase::AfterCompanion,
+                    after.to_vec(),
+                    Vec::new(),
+                ));
             }
         }
-        for (class, phase, statics) in work {
+        for (class, phase, statics, roots) in work {
             let declarations: Vec<_> = statics
                 .iter()
                 .map(|&index| {
@@ -169,10 +181,9 @@ impl<'a> FileLowering<'a> {
                 body.builder
                     .ins()
                     .store(trusted(), started, flag_address, 0);
-                // Every reference slot is rooted before the first initializer runs, which may
-                // allocate and collect. The declaring file's initializer leaves these slots to
-                // this function, because another file can reach it without running that one.
-                for &(slot, ty, _) in &declarations {
+                // The first phase roots both phases' slots. Reentrant code can store a value
+                // in a later slot while its explicit initializer still has to wait.
+                for &(slot, ty) in &roots {
                     if body.carrier(ty) != Carrier::Ref {
                         continue;
                     }
