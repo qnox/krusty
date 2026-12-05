@@ -433,8 +433,8 @@ impl ConstantEvaluation {
             // A declaration marked `@IntrinsicConstEvaluation` that is not a compiler
             // intrinsic is an override of one of `Any`'s or `Comparable`'s operations on a
             // builtin (`String.compareTo`, `Boolean.equals`). A role names the operation of
-            // `Any`'s and `String`'s; an unsigned `compareTo` is known by overriding the exact
-            // `Comparable.compareTo` declaration.
+            // `Any`'s, `String`'s and unsigned comparisons. The exact `Comparable.compareTo`
+            // override also identifies unsigned comparisons when the provider recorded no role.
             FirCallTarget::External {
                 semantic_role,
                 intrinsic_const: true,
@@ -933,6 +933,7 @@ fn declared_operation(
         (SemanticCallRole::IntrinsicConstNumeric(operation), _) => {
             numeric_operations::evaluate(operation, &receiver, arguments, result)
         }
+        (SemanticCallRole::KotlinUnsignedCompareTo, _) => unsigned_compare(&receiver, arguments),
         (SemanticCallRole::KotlinAnyToString, []) => {
             let mut text = KtStringBuf::new();
             constant_text.push(&receiver, &mut text)?;
