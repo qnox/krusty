@@ -160,11 +160,12 @@ pub(super) fn number(
                         .filter(|&scope| !class_scopes.contains_key(&(sequence.clone(), scope)));
                     unnamed_segment(scope, inline_delegate, next)
                 }
-                krusty::lifting_provenance::LiftingCallableKind::LocalFunction => {
+                krusty::lifting_provenance::LiftingCallableKind::LocalFunction
+                | krusty::lifting_provenance::LiftingCallableKind::SamReference => {
                     let name = entry
                         .name
                         .as_deref()
-                        .expect("a source local function retains its spelling");
+                        .expect("a named callable retains its spelling");
                     let spelled = segment_spelling(name);
                     if !used.insert(name) {
                         format!("{spelled}${}", take(next))

@@ -313,6 +313,10 @@ fn validate_expr(expression: &IrExpr) -> Result<(), UndeterminedIrType> {
         IrExpr::CallableReference(reference) => {
             reject("callable-reference type", reference.function_type)?;
             reject_all(
+                "callable-reference adapter input",
+                reference.adapter_input_types.iter().copied(),
+            )?;
+            reject_all(
                 "callable-reference declaration parameter",
                 reference.declaration_parameters.iter().copied(),
             )?;
