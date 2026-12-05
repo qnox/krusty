@@ -112,11 +112,16 @@ fn queue_dependencies(
                     substitutions,
                     defaults,
                     ..
-                } if dispatch_receiver.is_none()
-                    && substitutions.is_empty()
-                    && defaults.is_empty() =>
-                {
-                    candidates.push(*target)
+                } if substitutions.is_empty() && defaults.is_empty() => {
+                    // A source extension puts its receiver in the separate operand slot.
+                    // An instance member uses the same slot for dispatch.
+                    if dispatch_receiver.is_none()
+                        || platform.external_callable(*target).is_some_and(|selected| {
+                            selected.kind == crate::libraries::ExternalCallableKind::Extension
+                        })
+                    {
+                        candidates.push(*target);
+                    }
                 }
                 Callee::Intrinsic {
                     operation:
