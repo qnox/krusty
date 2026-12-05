@@ -1576,8 +1576,8 @@ mod tests {
     struct SemanticOnly;
 
     impl CoroutineRepresentation for SemanticOnly {
-        fn zero(&self, ty: &Ty) -> IrConst {
-            IrConst::zero_for_value_type(*ty)
+        fn temporary_initializer(&self, _: &Ty) -> Option<IrConst> {
+            None
         }
     }
 
