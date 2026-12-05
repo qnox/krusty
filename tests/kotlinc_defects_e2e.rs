@@ -295,7 +295,8 @@ const INTERFACE_BLOCK_STORED_PROPERTY: &str = "// LANGUAGE: +CompanionBlocksAndE
 /// new one has to say here which program shows it, unless it is an output detail.
 fn defect(quirk: Quirk) -> Option<Defect> {
     match quirk {
-        Quirk::InlineObjectInnerClassKeepsOriginalSingletonName => None,
+        Quirk::InlineObjectInnerClassKeepsOriginalSingletonName
+        | Quirk::InlineObjectInnerClassKeepsOriginalSamWrapperName => None,
         Quirk::NativeIntegerDivisionByZeroHasNoMessage => Some(Defect {
             fixed_on: &[KotlincPlatform::Jvm],
             source: INTEGER_DIVISION_BY_ZERO_MESSAGE,
