@@ -236,7 +236,6 @@ enum/enumEntriesNameClashes.kt
 enum/enumNestedObjectInit.kt
 enum/enumNestedObjectInitCrossModule.kt
 enum/sortEnumEntries.kt
-evaluate/intrinsicConst/charConstructor.kt
 evaluate/ubyteOperations.kt
 evaluate/ushortOperations.kt
 extensionFunctions/extensionFunctionDifferentReceivers.kt
@@ -267,7 +266,6 @@ inline/inline17.kt
 inline/localObjectReturnedFromWhen.kt
 inline/typeParameterSymbolIsUnbound.kt
 inlineArgsInPlace/arrayDequeRemoveAll.kt
-inlineArgsInPlace/kt49370.kt
 inlineClasses/UIntArraySortExampleGeneric.kt
 inlineClasses/boxResultInlineClassOfConstructorCallGeneric.kt
 inlineClasses/boxReturnValueOnOverride/kt35234.kt
@@ -369,7 +367,6 @@ ranges/forInIndices/forNullableIntInCollectionIndices.kt
 ranges/forInUntil/forInUntilChar.kt
 ranges/forInUntil/forInUntilInt.kt
 ranges/forInUntil/forInUntilLong.kt
-ranges/kt47492.kt
 reflection/typeOf/definitelyNotNullType.kt
 reflection/typeOf/inNestedInline.kt
 reflection/typeOf/ktype1_anonymousObject.kt
