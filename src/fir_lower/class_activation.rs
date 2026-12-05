@@ -16,15 +16,16 @@
 //! * [`Quirk::NativeClassInitializesAlone`]: each class initializes alone, on entry to its own
 //!   constructor, and a static use initializes only that class.
 //! * [`Quirk::WasmClassInitializesInItsConstructor`]: a class initializes on entry to its
-//!   constructor, after the arguments, and a companion object whose classifier has no statics of
-//!   its own initializes after every other step; a static use leaves those companions alone.
+//!   constructor, after the arguments. Kotlin/Wasm 2.4 defers companion objects whose classifiers
+//!   have no statics of their own and skips them on static use. Kotlin/Wasm 2.5 follows the
+//!   hierarchy sequence for both triggers.
 
 use crate::fir::{DeclarationFlags, DeclarationId, DeclarationKind, ResolvedModuleIndex};
 use crate::ir::{
     IrActivationTriggers, IrCheckedOperation, IrClassActivation, IrClassActivationStep, IrExpr,
     IrFile, IrStatic, IrStaticPhase, IrStaticPhases,
 };
-use crate::kotlin_version::{KotlincPlatform, Quirk, ReferenceProfile};
+use crate::kotlin_version::{KotlinVersion, KotlincPlatform, Quirk, ReferenceProfile};
 use crate::types::{wk, TypeName};
 
 /// Record [`crate::ir::IrClass::activation`] on every class of `ir`, and
@@ -96,6 +97,18 @@ fn language_triggers(class: TypeName, steps: &[IrClassActivationStep]) -> IrActi
     }
 }
 
+/// Initialize the hierarchy on constructor entry, after its arguments have been evaluated.
+fn hierarchy_on_constructor_entry(
+    class: TypeName,
+    steps: &[IrClassActivationStep],
+) -> IrActivationTriggers {
+    IrActivationTriggers {
+        before_arguments: Box::default(),
+        on_constructor_entry: steps.into(),
+        ..language_triggers(class, steps)
+    }
+}
+
 fn native_triggers(
     profile: ReferenceProfile,
     companion_blocks: bool,
@@ -108,11 +121,7 @@ fn native_triggers(
     if companion_blocks {
         // With `CompanionBlocks` kotlinc-native initializes a class as the language rule does,
         // supertypes first, but still on entry to its constructor, after the arguments.
-        return IrActivationTriggers {
-            before_arguments: Box::default(),
-            on_constructor_entry: steps.into(),
-            ..language_triggers(class, steps)
-        };
+        return hierarchy_on_constructor_entry(class, steps);
     }
     // The constructor initializes the class's companion object itself, so entering it runs only
     // the class's own statics, as under the language rule.
@@ -144,6 +153,9 @@ fn wasm_triggers(
 ) -> IrActivationTriggers {
     if !profile.has(Quirk::WasmClassInitializesInItsConstructor) {
         return language_triggers(class, steps);
+    }
+    if profile.at_least(KotlinVersion::V2_5_0) {
+        return hierarchy_on_constructor_entry(class, steps);
     }
     let (with_statics, companions): (Vec<_>, Vec<_>) =
         steps.iter().copied().partition(|&step| match step {
@@ -508,9 +520,9 @@ mod tests {
     }
 
     #[test]
-    fn kotlin_wasm_initializes_a_class_in_its_constructor() {
+    fn kotlin_wasm_2_4_defers_companions_without_block_statics() {
         let (class, steps) = leaf();
-        let profile = ReferenceProfile::of_release(KotlinVersion::newest())
+        let profile = ReferenceProfile::of_release(KotlinVersion::V2_4_21)
             .with_quirk(Quirk::NativeClassInitializesAlone, false)
             .with_quirk(Quirk::WasmClassInitializesInItsConstructor, true);
         let triggers = wasm_triggers(profile, class, &steps);
@@ -531,6 +543,16 @@ mod tests {
             native_triggers(profile, false, class, &steps),
             language_triggers(class, &steps)
         );
+    }
+
+    #[test]
+    fn kotlin_wasm_2_5_initializes_the_hierarchy_after_constructor_arguments() {
+        let (class, steps) = leaf();
+        let profile = ReferenceProfile::of_release(KotlinVersion::V2_5_0);
+        let triggers = wasm_triggers(profile, class, &steps);
+        assert!(triggers.before_arguments.is_empty());
+        assert_eq!(&*triggers.on_constructor_entry, steps.as_slice());
+        assert_eq!(&*triggers.on_static_use, steps.as_slice());
     }
 
     #[test]
