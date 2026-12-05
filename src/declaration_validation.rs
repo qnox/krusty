@@ -111,7 +111,7 @@ pub(crate) fn interface_block_property_diagnostics(
     let span = private_modifier.filter(|_| property.getter.is_none())?;
     Some(DeclarationDiagnostic {
         span,
-        message: "abstract property in interface cannot be private.",
+        message: "Abstract property in interface cannot be private.",
     })
 }
 

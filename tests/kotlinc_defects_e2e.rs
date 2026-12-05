@@ -681,6 +681,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         Quirk::ParcelizeCreatorIsLastDeclaration
         | Quirk::ScriptUsesExperimentalTemplate
         | Quirk::JvmMandatoryOptimizationUsesInlineCopyName
+        | Quirk::JvmPrivateInlineScopePublishesGeneratedClass
         | Quirk::JvmAnonymousIndyFunctionSkipsParameterChecks
         | Quirk::ScriptPropertyReferenceUsesTypedReceiver
         | Quirk::DeprecationWarningLinkEndsTheSentence
@@ -689,7 +690,9 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         | Quirk::InlineObjectDeclaredFieldsLeadConstructor
         | Quirk::NotNullOperatorDropsIntersectionApproximation
         | Quirk::OpenValueClassMetadataOmitsImplicitAnyMembers
+        | Quirk::NullableInstanceOfTestsNonNullFirst
         | Quirk::JvmTargetsEndAt26
+        | Quirk::MissingIntersectionMemberOmitsReceiver
         | Quirk::JvmClashPointsToClassName
         | Quirk::JvmFieldClashPointsToDeclarationStart
         | Quirk::CompanionExtensionMetadataUsesStaticFlag

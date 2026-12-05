@@ -295,6 +295,13 @@ quirks! {
         kind: Output,
         platforms: [],
     }
+    /// Nullable type checks put the non-null instance test before the null arm.
+    NullableInstanceOfTestsNonNullFirst {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [Jvm],
+    }
     /// `-jvm-target` accepts `1.8` and `9` through `26`; `27` and `28` are unknown targets. From
     /// 2.5 kotlinc also accepts `27` and `28`.
     JvmTargetsEndAt26 {
@@ -391,6 +398,14 @@ quirks! {
         since: None,
         fixed_in: Some(KotlinVersion::V2_5_0),
         kind: Defect,
+        platforms: [Jvm],
+    }
+    /// When a Java dependency is missing from an intersection type, a subsequent unresolved
+    /// member omits that receiver from the message. Kotlin 2.5 retains the intersection.
+    MissingIntersectionMemberOmitsReceiver {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
         platforms: [Jvm],
     }
     /// Generated and inherited JVM signature clashes point to the owning classifier's name.
@@ -505,6 +520,14 @@ quirks! {
     JvmMandatoryOptimizationUsesInlineCopyName {
         since: Some(KotlinVersion::V2_5_0),
         fixed_in: None,
+        kind: Output,
+        platforms: [Jvm],
+    }
+    /// Through 2.4, generated lambda and reference classes are public in any inline scope.
+    /// From 2.5 (KT-87821), a private inline scope keeps the class package-private.
+    JvmPrivateInlineScopePublishesGeneratedClass {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
         kind: Output,
         platforms: [Jvm],
     }

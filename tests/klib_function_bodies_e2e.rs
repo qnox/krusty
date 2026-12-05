@@ -409,6 +409,38 @@ fn kotlinc_native_keeps_krusty_written_functions_private_to_their_file() {
 }
 
 #[test]
+fn klib_inline_copies_keep_separate_temporary_sequences() {
+    let (files, _) = program_sources(include_str!(
+        "box_regressions/multimodule/libraryInlineTemporaryScopes.kt"
+    ));
+    let work = scratch("klib-inline-temporary-scopes");
+    let product = write_library(&work, &files);
+    let reference = kotlinc_library(&work, &files);
+    let temporaries = |library: &Path| {
+        functions(&dump_ir(library), &["combines", "surrounding"])
+            .lines()
+            .filter_map(|line| {
+                line.trim_start()
+                    .strip_prefix("VAR IR_TEMPORARY_VARIABLE name:")?
+                    .split_whitespace()
+                    .next()
+                    .map(str::to_owned)
+            })
+            .collect::<Vec<_>>()
+    };
+    let expected = temporaries(&reference);
+    assert_eq!(
+        expected
+            .iter()
+            .filter(|name| *name == "tmp0_elvis_lhs")
+            .count(),
+        4
+    );
+    assert_eq!(temporaries(&product), expected);
+    std::fs::remove_dir_all(work).expect("remove the dump directory");
+}
+
+#[test]
 fn kotlinc_native_reads_and_runs_nested_inlining_in_a_krusty_written_file() {
     let (library_files, main_source) = program_sources(include_str!(
         "box_regressions/multimodule/librarySameFileNestedInlining.kt"
