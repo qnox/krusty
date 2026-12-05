@@ -15,7 +15,7 @@ impl ProductionSignatureSemantics<'_> {
     ) -> Result<crate::types::TypeName, crate::fir::DiagnosticId> {
         let source = crate::symbol_source::CompositeSource::new(vec![
             module as &dyn crate::symbol_source::SymbolSource,
-            self.libraries_in_source(source_id) as &dyn crate::symbol_source::SymbolSource,
+            self.table.libraries_for_source(source_id) as &dyn crate::symbol_source::SymbolSource,
         ]);
         let super::super::ResolvedQualifier::Package(package) =
             super::super::qualifier_path(qualifier, &source, None).map_err(|_| Self::failure())?
@@ -46,7 +46,7 @@ impl ProductionSignatureSemantics<'_> {
             .ok_or_else(Self::failure)?
             .package;
         let resolver = crate::symbol_resolver::SymbolResolver::new_scoped_with_module(
-            self.libraries_in_source(scope.source),
+            self.table.libraries_for_source(scope.source),
             &module,
             &packages,
         )
