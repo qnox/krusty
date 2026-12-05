@@ -171,11 +171,13 @@ fn prim_wrapper(t: Ty) -> Option<(&'static str, &'static str)> {
 pub(super) fn emit_annotation_impl_class(
     ir: &IrFile,
     c: &krusty::ir::IrClass,
-    iface: &str,
+    iface_name: krusty::types::TypeName,
     facade: &str,
     env: &EmitEnv,
     opts: &EmitOptions,
 ) -> Vec<u8> {
+    let iface = iface_name.render();
+    let iface = iface.as_str();
     let fq = c.fq_name();
     // Semantic member types. A `KClass` member stays `KClass` here: the constructor receives that
     // value. The field and the accessor store `java.lang.Class` instead.
@@ -365,7 +367,14 @@ pub(super) fn emit_annotation_impl_class(
     emit_annotation_equals(env, &mut cw, &fq, iface, &members, &stored);
     let declared = declared_member_types(ir, c, &stored);
     emit_annotation_hashcode(ir, env, &mut cw, &fq, &stored, &declared, &members);
-    emit_annotation_tostring(&mut cw, &fq, iface, &stored, &declared, &members);
+    emit_annotation_tostring(
+        &mut cw,
+        &fq,
+        &iface_name.kotlin_qualified_name(),
+        &stored,
+        &declared,
+        &members,
+    );
     // annotationType(): return <iface>.class. LAST, after the `Object` overrides — kotlinc's member
     // order, and the method table is part of the class file, so emitting it beside the member
     // accessors diverged from the reference on every annotation that is instantiated.
@@ -644,7 +653,7 @@ fn emit_annotation_hashcode(
 fn emit_annotation_tostring(
     cw: &mut ClassWriter,
     fq: &str,
-    iface: &str,
+    source_name: &str,
     stored: &[Ty],
     declared: &[Ty],
     members: &[(String, Ty)],
@@ -653,7 +662,7 @@ fn emit_annotation_tostring(
     let mut cb = CodeBuilder::new(1);
     // A MEMBERLESS annotation renders to a constant, so kotlinc emits no `StringBuilder` at all.
     if members.is_empty() {
-        cb.push_string(&format!("@{}()", iface.replace('/', ".")), cw);
+        cb.push_string(&format!("@{source_name}()"), cw);
         cb.areturn();
         finish_annotation_tostring(cw, fq, &mut cb);
         return;
@@ -686,7 +695,7 @@ fn emit_annotation_tostring(
             &mut cb,
             cw,
             &if i == 0 {
-                format!("@{}({name}=", iface.replace('/', "."))
+                format!("@{source_name}({name}=")
             } else {
                 format!(", {name}=")
             },

@@ -1851,7 +1851,7 @@ fn emit_class(
         return emit_enum_class(ir, c, facade, env, opts);
     }
     if let Some(iface) = &c.annotation_impl_of {
-        return emit_annotation_impl_class(ir, c, &iface.render(), facade, env, opts);
+        return emit_annotation_impl_class(ir, c, *iface, facade, env, opts);
     }
     if c.is_annotation {
         return annotation_interface::emit_annotation_class(ir, c, facade, env, opts, class_meta);
