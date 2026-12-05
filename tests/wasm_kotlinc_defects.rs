@@ -17,7 +17,7 @@
 //! test runs the same programs under each target's exact kotlinc-wasm and requires the product
 //! program to observe what it observes.
 
-use super::{WasmLane, focused_wasm_lane_available};
+use super::{focused_wasm_lane_available, WasmLane};
 use crate::box_lane::{Lane, Outcome};
 use krusty::compilation_target::CompilationTarget;
 use krusty_wasm::WasmTarget;
@@ -123,7 +123,7 @@ fn each_program_observes_what_kotlinc_wasm_observes() {
 /// A nullable function held by a type parameter stays null when suspend-converted in Kotlin 2.5.
 #[test]
 fn suspend_conversion_of_a_null_type_parameter_function_follows_the_release() {
-    use krusty::kotlin_version::{KotlinVersion, ReleaseRecords, environment_release};
+    use krusty::kotlin_version::{environment_release, KotlinVersion, ReleaseRecords};
 
     let observed = *ReleaseRecords::new(&[
         (KotlinVersion::V2_4_21, Observed::Trap),
@@ -425,7 +425,7 @@ fn signed_long_remainder_messages_follow_the_wasm_oracle() {
 /// The fix makes every call reach its own library.
 #[test]
 fn equal_signatures_of_two_libraries_link_to_the_first_library() {
-    use krusty::kotlin_version::{KotlinVersion, Quirk, ReleaseRecords, environment_release};
+    use krusty::kotlin_version::{environment_release, KotlinVersion, Quirk, ReleaseRecords};
 
     let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/kotlinc_defects/equalSignaturesOfTwoLibraries.kt");
