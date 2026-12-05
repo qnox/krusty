@@ -315,6 +315,19 @@ impl Checker<'_> {
                 },
             );
         }
+        let setter_parameters = property.annotations.iter().filter(|annotation| {
+            include(annotation)
+                && annotation.property_site == Some(PropertyAnnotationSite::SetterParameter)
+        });
+        if property.is_var && setter_parameters.clone().next().is_some() {
+            let setter_depth =
+                self.push_accessor_policies(scope, property, PropertyAnnotationSite::Setter);
+            self.push_accessor_policies(scope, property, PropertyAnnotationSite::SetterParameter);
+            for annotation in setter_parameters {
+                self.check_required_setter_parameter_annotation(annotation);
+            }
+            self.active_lexical_policies.truncate(setter_depth);
+        }
         policy_depth
     }
 
@@ -620,9 +633,13 @@ impl Checker<'_> {
                 }
                 let key = (annotation.span.lo, annotation.span.hi);
                 self.applied_annotations.record(key, applied);
-                if matches!(host, AnnotationApplicationHost::Property { .. })
-                    && annotation.property_site
-                        == Some(crate::types::PropertyAnnotationSite::SetterParameter)
+                if matches!(
+                    host,
+                    AnnotationApplicationHost::Property {
+                        constructor_parameter: true,
+                        ..
+                    }
+                ) && annotation.property_site == Some(PropertyAnnotationSite::SetterParameter)
                 {
                     self.check_required_setter_parameter_annotation(annotation);
                 }

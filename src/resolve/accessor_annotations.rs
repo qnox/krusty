@@ -8,7 +8,7 @@
 
 use super::annotation_host_kind::AnnotationHostKind;
 use super::*;
-use crate::types::KotlinTarget;
+use crate::types::{KotlinTarget, PropertyAnnotationSite};
 
 impl Checker<'_> {
     pub(super) fn check_accessor_annotations(
@@ -28,16 +28,20 @@ impl Checker<'_> {
             KotlinTarget::PropertyGetter,
         );
         if let Some(setter) = &property.setter {
+            let setter_depth =
+                self.push_accessor_policies(scope, property, PropertyAnnotationSite::Setter);
             self.check_accessor_annotation_site(
                 scope,
                 &setter.annotations,
                 KotlinTarget::PropertySetter,
             );
+            self.push_accessor_policies(scope, property, PropertyAnnotationSite::SetterParameter);
             self.check_accessor_annotation_site(
                 scope,
                 &setter.param_annotations,
                 KotlinTarget::ValueParameter,
             );
+            self.active_lexical_policies.truncate(setter_depth);
         }
         self.active_lexical_policies.truncate(policy_depth);
     }

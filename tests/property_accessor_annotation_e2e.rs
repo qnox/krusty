@@ -1117,7 +1117,24 @@ class Subject {
     @Suppress("INVALID_VERSIONING_ON_NON_OPTIONAL")
     var suppressed: Int = 0
         set(@Since("1") value) { field = value }
+
+    var setterScope = 0
+        @Suppress("INVALID_VERSIONING_ON_NON_OPTIONAL")
+        set(@Since("1") value) { field = value }
+
+    var parameterScope = 0
+        set(@Suppress("INVALID_VERSIONING_ON_NON_OPTIONAL") @Since("1") value) { field = value }
+
+    @set:Suppress("INVALID_VERSIONING_ON_NON_OPTIONAL")
+    @setparam:Since("1")
+    var targetedSetterScope = 0
+
+    @setparam:Suppress("INVALID_VERSIONING_ON_NON_OPTIONAL")
+    @setparam:Since("1")
+    var targetedParameterScope = 0
 }
+
+class ConstructorProperty(@setparam:Since("1") var value: Int)
 "#;
     let result = common::compiler_diagnostics_with_shared_args(
         &[("VersionedSetterParameters.kt", SOURCE)],
@@ -1126,7 +1143,7 @@ class Subject {
     );
     let reference = common::compiler_errors(&result.reference_stderr);
     let output = format!("{}{}", result.krusty_stderr, result.krusty_stdout);
-    assert_eq!(reference.len(), 3, "{}", result.reference_stderr);
+    assert_eq!(reference.len(), 4, "{}", result.reference_stderr);
     assert_eq!(common::compiler_errors(&output), reference, "{output}");
     assert_ne!(result.krusty_code, 0);
 }
