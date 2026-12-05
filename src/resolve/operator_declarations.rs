@@ -210,8 +210,11 @@ impl Checker<'_> {
         owner: Option<TypeName>,
     ) {
         for (method_index, function) in class.methods.iter().enumerate() {
+            let strict_equals = self.file.language.strict_equality && function.name == "equals";
             if !matches!(function.body, FunBody::None)
-                || !(function.is_operator() || function.name == ASSIGNMENT_CONVENTION)
+                || !(function.is_operator()
+                    || function.name == ASSIGNMENT_CONVENTION
+                    || strict_equals)
             {
                 continue;
             }
@@ -272,6 +275,11 @@ impl Checker<'_> {
         }
         self.check_assignment_declaration(function, ret, site.call_receiver());
         if let OperatorDeclarationSite::Member(declaration, _) = site {
+            if let Some(declaration) =
+                declaration.filter(|&id| self.selected_any_equals_override(id).is_some())
+            {
+                self.check_equality_bound_override(declaration, function);
+            }
             self.record_operator_of_overload(function, ret, declaration);
         }
         if !function.is_operator() {
