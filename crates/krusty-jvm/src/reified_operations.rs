@@ -216,7 +216,11 @@ pub(super) fn splice_arguments(
             }
         }
     }
-    krusty::jvm::reified_arguments::ReifiedArguments { classes, type_of }
+    krusty::jvm::reified_arguments::ReifiedArguments {
+        reference: ir.reference,
+        classes,
+        type_of,
+    }
 }
 
 /// The reified parameters of this file's declarations, for deciding which bodies execute a

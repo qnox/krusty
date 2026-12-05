@@ -742,7 +742,11 @@ impl Emitter<'_> {
             std::mem::replace(&mut self.next_inline_frame_identity, 0);
         // It numbers its own inline scopes, as kotlinc's lambda method has a codegen of its own.
         let caller_inline_scopes = self.inline_scopes;
-        self.inline_scopes = caller_inline_scopes.map(|_| Default::default());
+        self.inline_scopes =
+            caller_inline_scopes.map(|caller| krusty::jvm::inliner::InlineScopes {
+                reference: caller.reference,
+                ..Default::default()
+            });
         let caller_inline_scope_units = std::mem::take(&mut self.inline_scope_units);
         let states_before = self.machine_next_ordinal;
         let caller_continuation = match continuation_slot {

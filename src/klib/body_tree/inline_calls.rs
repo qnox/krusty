@@ -7,7 +7,7 @@ use super::{
 };
 use crate::fir::ExternalCallableId;
 use crate::fx_hash::HashMap;
-use crate::ir::FunId;
+use crate::ir::{FunId, IrParameterRole};
 use crate::metadata::klib_ir::tree::KlibIrFileEntry;
 use crate::types::{InlineExpansionMode, Ty};
 
@@ -22,7 +22,7 @@ pub(in crate::klib) struct InlinedCall {
 
 impl Translation<'_> {
     /// Expand a same-file body whose parameters are materialized by value. Callers with an
-    /// unresolved default, a receiver, or a lambda to splice keep the existing call form.
+    /// unresolved default, a dispatch receiver, or a lambda to splice keep the existing call form.
     pub(super) fn inline_local_call(
         &mut self,
         function: FunId,
@@ -82,7 +82,6 @@ impl Translation<'_> {
         let declaration = ir.functions.get(function as usize)?;
         if !ir.inline_fns.contains(&function)
             || ir.suspend_funs.contains(&function)
-            || ir.extension_receiver_fns.contains(&function)
             || declaration.dispatch_receiver.is_some()
             || ir.declared_parameters(function).context_count != 0
             || declaration.params.len() != operands.len()
@@ -104,16 +103,16 @@ impl Translation<'_> {
         let names = if operands.is_empty() {
             Vec::new()
         } else {
-            let modes = ir.inline_expansion_modes(function)?;
-            if modes
-                .iter()
-                .any(|mode| *mode != InlineExpansionMode::Materialize)
-            {
-                return None;
-            }
             ir.function_parameter_identities(function)?
                 .iter()
-                .map(|parameter| parameter.source_name.clone())
+                .zip(ir.inline_expansion_modes(function)?)
+                .map(|(parameter, mode)| match (parameter.role, mode) {
+                    (IrParameterRole::ExtensionReceiver, InlineExpansionMode::Receiver) => {
+                        Some("this".to_owned())
+                    }
+                    (_, InlineExpansionMode::Materialize) => parameter.source_name.clone(),
+                    _ => None,
+                })
                 .collect::<Option<Vec<_>>>()?
         };
         let identity = (self.scope.inline_file.is_none(), function);
@@ -154,7 +153,8 @@ impl Translation<'_> {
                 .push(ty, BodyKind::GetValue(ValueRef::Local(argument)));
             arguments.push(BodyStatement::Variable(BodyVariable {
                 local: argument,
-                name: VariableName::InlineArgument(index),
+                // The inliner's argument and parameter copies each consume a temporary ordinal.
+                name: VariableName::InlineArgument(index * 2),
                 ty,
                 mutable: false,
                 initializer: Some(operand),

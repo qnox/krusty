@@ -202,6 +202,29 @@ fn constructor_inference_merges_repeated_type_parameter_occurrences() {
     assert_eq!(run(SRC).expect("merged constructor inference"), "OK");
 }
 
+fn expect_nullable_string_receiver_error(file: &str, source: &str, line: usize, column: usize) {
+    use krusty::kotlin_version::{environment_release, KotlinVersion};
+
+    let result = common::compiler_diagnostics(&[(file, source)], &[common::stdlib_jar()]);
+    common::expect_identical_rejection(&result, file);
+    let message = if environment_release() >= KotlinVersion::V2_5_0 {
+        "unsafe call on receiver of nullable type 'String?'. Consider using a safe call '?.' or non-null asserted call '!!.'."
+    } else {
+        "only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'String?'."
+    };
+    assert_eq!(
+        common::compiler_errors(&result.reference_stderr),
+        [common::CompilerError {
+            file: file.to_string(),
+            line,
+            column,
+            message: message.to_string(),
+        }],
+    );
+    assert_eq!(common::compiler_warnings(&result.krusty_stderr), []);
+    assert_eq!(common::compiler_warnings(&result.reference_stderr), []);
+}
+
 #[test]
 fn symbolic_getter_inference_keeps_merged_nullable_constructor_binding() {
     let source = "class PairBox<T>(val a: T, val b: T)\n\
@@ -209,25 +232,7 @@ fn symbolic_getter_inference_keeps_merged_nullable_constructor_binding() {
         \x20 val String.pair get() = PairBox(\"x\", null)\n\
         \x20 fun bad(): Int = \"\".pair.b.length\n\
         }\n";
-    let diagnostics = diagnostics(source);
-    if diagnostics
-        .iter()
-        .any(|message| message == "<skip: no stdlib>")
-    {
-        return;
-    }
-    assert!(
-        diagnostics
-            .iter()
-            .any(|message| message.contains("only safe") || message.contains("nullable receiver")),
-        "{diagnostics:?}"
-    );
-    assert!(
-        diagnostics
-            .iter()
-            .all(|message| !message.contains("unresolved reference")),
-        "the inferred PairBox<String?> shape must reach member lookup: {diagnostics:?}"
-    );
+    expect_nullable_string_receiver_error("SymbolicGetter.kt", source, 4, 29);
 }
 
 #[test]
@@ -239,21 +244,7 @@ fn constructor_inference_merges_bare_and_nested_type_parameter_occurrences() {
         \x20 val String.mixed get() = Mixed(\"x\", listOf(null))\n\
         \x20 fun bad(): Int = \"\".mixed.first().length\n\
         }\n";
-    let diagnostics = diagnostics(source);
-    if diagnostics
-        .iter()
-        .any(|message| message == "<skip: no stdlib>")
-    {
-        return;
-    }
-    assert!(
-        diagnostics.iter().any(|message| {
-            message.contains("only safe")
-                || message.contains("nullable receiver")
-                || message.contains("unresolved reference")
-        }),
-        "{diagnostics:?}"
-    );
+    expect_nullable_string_receiver_error("NestedParameter.kt", source, 6, 36);
 }
 
 #[test]
@@ -398,21 +389,7 @@ fn nullable_contravariant_only_function_property_is_substituted() {
 #[test]
 fn non_null_top_level_extension_property_rejects_nullable_receiver() {
     let source = "val String.first: Char get() = this[0]\nfun bad(s: String?): Char = s.first\n";
-    let diagnostics = diagnostics(source);
-    if diagnostics
-        .iter()
-        .any(|message| message == "<skip: no stdlib>")
-    {
-        return;
-    }
-    assert!(
-        diagnostics.iter().any(|message| {
-            message.contains("only safe")
-                || message.contains("nullable receiver")
-                || message.contains("unresolved reference")
-        }),
-        "{diagnostics:?}"
-    );
+    expect_nullable_string_receiver_error("ExtensionReceiver.kt", source, 2, 30);
 }
 
 #[test]

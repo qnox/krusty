@@ -15,7 +15,10 @@ enum Declaration {
         function: Option<FunId>,
         setter: bool,
     },
-    PropertyAnnotationMarker(FunId),
+    PropertyAnnotationMarker {
+        function: FunId,
+        source_order: u32,
+    },
     InPlaceDelegate {
         function: FunId,
         source_order: u32,
@@ -145,7 +148,10 @@ fn signature_groups(
                 function.name.clone(),
                 crate::ir_emit::function_descriptor(ir, override_results, marker),
             ),
-            Declaration::PropertyAnnotationMarker(marker),
+            Declaration::PropertyAnnotationMarker {
+                function: marker,
+                source_order: property.source_order,
+            },
         );
     }
     for property in &ir.package_properties {
@@ -185,9 +191,14 @@ fn report_groups(ir: &IrFile, mut groups: SignatureGroups) -> Result<ClashRows, 
     let first_source = |members: &[Declaration]| {
         members
             .iter()
-            .map(|declaration| declaration_span(ir, *declaration))
-            .filter(|span| span.hi != 0)
-            .map(|span| span.lo)
+            .map(|declaration| match *declaration {
+                Declaration::Function(index) => ir.package_functions[index].source_order,
+                Declaration::PropertyAccessor { property, .. } => {
+                    ir.package_properties[property].source_order
+                }
+                Declaration::PropertyAnnotationMarker { source_order, .. }
+                | Declaration::InPlaceDelegate { source_order, .. } => source_order,
+            })
             .min()
             .unwrap_or(u32::MAX)
     };
@@ -235,7 +246,7 @@ fn report_groups(ir: &IrFile, mut groups: SignatureGroups) -> Result<ClashRows, 
         for declaration in members {
             if matches!(
                 declaration,
-                Declaration::InPlaceDelegate { .. } | Declaration::PropertyAnnotationMarker(_)
+                Declaration::InPlaceDelegate { .. } | Declaration::PropertyAnnotationMarker { .. }
             ) {
                 if reported_generated_header {
                     continue;
@@ -296,9 +307,8 @@ pub(super) fn facade_slots(
                     };
                     !visibility.is_private()
                 }
-                Declaration::PropertyAnnotationMarker(_) | Declaration::InPlaceDelegate { .. } => {
-                    false
-                }
+                Declaration::PropertyAnnotationMarker { .. }
+                | Declaration::InPlaceDelegate { .. } => false,
             };
             if !forwarded {
                 continue;
@@ -362,7 +372,7 @@ fn declaration_span(ir: &IrFile, declaration: Declaration) -> Span {
         Declaration::PropertyAccessor {
             property, setter, ..
         } => property_accessor_span(ir, property, setter),
-        Declaration::PropertyAnnotationMarker(_) | Declaration::InPlaceDelegate { .. } => {
+        Declaration::PropertyAnnotationMarker { .. } | Declaration::InPlaceDelegate { .. } => {
             Span::new(0, 0)
         }
     }
@@ -402,7 +412,7 @@ fn delegate_group_order(ir: &IrFile, declaration: Declaration) -> (u8, u32, FunI
             ir.package_properties[property].source_order,
             function.unwrap_or(u32::MAX),
         ),
-        Declaration::PropertyAnnotationMarker(function) => (3, u32::MAX, function),
+        Declaration::PropertyAnnotationMarker { function, .. } => (3, u32::MAX, function),
     }
 }
 
@@ -427,7 +437,7 @@ fn declaration_order(
             ..
         }
         | Declaration::InPlaceDelegate { function, .. }
-        | Declaration::PropertyAnnotationMarker(function) => {
+        | Declaration::PropertyAnnotationMarker { function, .. } => {
             let function = &ir.functions[function as usize];
             Ok((function.name.clone(), String::new(), Vec::new(), 0))
         }
@@ -462,7 +472,7 @@ fn render(ir: &IrFile, declaration: Declaration) -> Result<String, UndeterminedD
                 render_default_property_accessor(ir, property, setter, &callable)
             }
         }
-        Declaration::PropertyAnnotationMarker(function) => {
+        Declaration::PropertyAnnotationMarker { function, .. } => {
             let identities = ir
                 .function_parameter_identities(function)
                 .expect("a property annotation marker retains its parameter identities");

@@ -388,6 +388,7 @@ impl BodyLowering<'_> {
 
         let own_start = captures.len() as u32;
         let mut own_parameters = reference.params.clone();
+        let mut adapter_input_types = reference.params.clone();
         let mut own_parameter_slots = (0..reference.params.len() as u32).collect::<Vec<_>>();
         let mut dispatch_receiver =
             dispatch_capture_slot.map(|slot| self.ir.add_expr(IrExpr::GetValue(slot)));
@@ -400,6 +401,10 @@ impl BodyLowering<'_> {
                         return Ok(None);
                     };
                     let expected = crate::types::Ty::obj_name(enclosing.classifier);
+                    crate::ir::IrCallableReference::apply_adapter_target_type(
+                        &mut adapter_input_types[0],
+                        expected,
+                    );
                     dispatch_receiver = Some(self.adapted_reference_argument_read(
                         own_start,
                         receiver_ty,
@@ -417,10 +422,15 @@ impl BodyLowering<'_> {
                         let Some(source) = own_parameters.get(position).copied() else {
                             return Ok(None);
                         };
+                        let expected = specialize(expected.get());
+                        crate::ir::IrCallableReference::apply_adapter_target_type(
+                            &mut adapter_input_types[position],
+                            expected,
+                        );
                         extension_receiver = Some(self.adapted_reference_argument_read(
                             own_start + position as u32,
                             source,
-                            specialize(expected.get()),
+                            expected,
                         ));
                         own_parameters.remove(position);
                         own_parameter_slots.remove(position);
@@ -451,6 +461,10 @@ impl BodyLowering<'_> {
                             return Ok(None);
                         };
                         let ty = signature_parameters[parameter as usize];
+                        crate::ir::IrCallableReference::apply_adapter_target_type(
+                            &mut adapter_input_types[*source as usize],
+                            ty,
+                        );
                         let value = self.adapted_reference_argument_read(
                             own_start + *source,
                             source_ty,
@@ -495,6 +509,10 @@ impl BodyLowering<'_> {
                             let Some(&source_type) = reference.params.get(source as usize) else {
                                 return Ok(None);
                             };
+                            crate::ir::IrCallableReference::apply_adapter_target_type(
+                                &mut adapter_input_types[source as usize],
+                                element_type,
+                            );
                             elements.push((
                                 self.adapted_reference_argument_read(
                                     own_start + source,
@@ -522,6 +540,10 @@ impl BodyLowering<'_> {
                 .enumerate()
                 .map(|(parameter, (&source_type, source))| {
                     let ty = signature_parameters[parameter];
+                    crate::ir::IrCallableReference::apply_adapter_target_type(
+                        &mut adapter_input_types[source as usize],
+                        ty,
+                    );
                     let value =
                         self.adapted_reference_argument_read(own_start + source, source_type, ty);
                     super::checked_arguments::reference_argument(
@@ -620,6 +642,7 @@ impl BodyLowering<'_> {
                     declaration_result: signature_result,
                     declaration_suspend,
                     adaptation: adaptation.cloned().map(Box::new),
+                    adapter_input_types: adapter_input_types.into_boxed_slice(),
                     reflection_owner,
                 },
             ))),
