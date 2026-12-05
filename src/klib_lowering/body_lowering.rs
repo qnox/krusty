@@ -1185,7 +1185,14 @@ impl<'a> BodyLowering<'a> {
             .upcast(lowered, actual, expected)
             .ok_or(KlibBodyDeclineReason::ImplicitConversion)?;
         if upcast != lowered {
-            self.ir.klib_operand_coercions.insert(upcast);
+            let IrExpr::TypeOp {
+                klib_operand_coercion,
+                ..
+            } = &mut self.ir.exprs[upcast as usize]
+            else {
+                unreachable!("a converted subtype operand is a type operation");
+            };
+            *klib_operand_coercion = true;
         }
         Ok(upcast)
     }

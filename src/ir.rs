@@ -515,6 +515,8 @@ pub enum IrExpr {
         /// What a cast checks at run time when `type_operand` is a type parameter: its erasure,
         /// recorded by the checker. `None` for every other operation.
         erased: Option<Ty>,
+        /// A subtype operand the KLIB already accepts directly, coerced for execution.
+        klib_operand_coercion: bool,
         /// What the operation checks on each KLIB platform, recorded by
         /// [`IrFile::record_klib_checks`].
         klib: IrKlibChecks<IrTypeCheck>,
@@ -1951,9 +1953,6 @@ pub struct IrFile {
     /// type): the value is already known to be a `T`, so a backend narrows it with a plain cast
     /// rather than the checked cast a written `as` needs.
     pub written_casts: crate::fx_hash::HashSet<ExprId>,
-    /// Coercions used to represent valid subtype operands read from a KLIB. The producer's IR
-    /// already accepts those operands directly, so a KLIB writer omits these coercions.
-    pub(crate) klib_operand_coercions: crate::fx_hash::HashSet<ExprId>,
     /// The subset of [`Self::null_guards`] introduced by an elvis over a safe call. A backend may
     /// need this provenance when statement emission differs from a safe call's literal-null arm;
     /// it must not recover that distinction from the lowered branch shape.

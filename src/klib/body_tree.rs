@@ -747,8 +747,9 @@ impl Translation<'_> {
             IrExpr::TypeOp {
                 op: IrTypeOp::ImplicitCoercion,
                 arg,
+                klib_operand_coercion: true,
                 ..
-            } if ir.klib_operand_coercions.contains(&expression) => self.expr(*arg),
+            } => self.expr(*arg),
             IrExpr::TypeOp {
                 op,
                 arg,
