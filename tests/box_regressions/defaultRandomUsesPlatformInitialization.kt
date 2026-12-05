@@ -1,3 +1,5 @@
+// TARGET_BACKEND: WASM_JS
+
 import kotlin.random.Random
 
 fun box(): String {
