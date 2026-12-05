@@ -711,6 +711,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         | Quirk::IndexedUpdateSplicesIntoEnclosingBlock
         | Quirk::FragmentSessionIgnoresNonKlibDependency
         | Quirk::SerializationMetadataIncludesSealedPropertyOrder
+        | Quirk::AtomicfuChecksEffectivePropertyVisibility
         | Quirk::FragmentSessionLacksJvmStandardLibrary
         | Quirk::DefinitelyNonNullTypeHasVersionRequirement
         | Quirk::NumberedInlineRootFollowsBytecodeOrder
