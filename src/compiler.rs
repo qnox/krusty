@@ -343,7 +343,8 @@ fn emit_analyzed_into<B: Backend>(
         }
         let mut source_failed = false;
         let mut source_rejected = false;
-        let mut checked_parameters = crate::fx_hash::HashMap::default();
+        let mut checked_parameters = default_arguments.checked_parameters.take(source_id);
+        checked_parameters.extend(inline_bodies.checked_parameters.take(source_id));
         source.visit_declaration_units(reparse_sources.features(), diags, |active_file, diags| {
             if source_failed {
                 return;

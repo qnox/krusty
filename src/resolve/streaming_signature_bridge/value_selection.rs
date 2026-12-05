@@ -174,7 +174,7 @@ impl ProductionSignatureSemantics<'_> {
                 let module =
                     crate::module_symbols::ModuleSymbols::for_file(self.table, scope.source.raw());
                 let property = crate::symbol_resolver::SymbolResolver::new_scoped_with_module(
-                    self.libraries_in_source(scope.source),
+                    self.table.libraries_for_source(scope.source),
                     &module,
                     std::slice::from_ref(&package),
                 )

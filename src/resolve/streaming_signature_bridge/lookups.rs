@@ -446,13 +446,6 @@ impl ProductionSignatureSemantics<'_> {
                 base
             });
         }
-        if !self
-            .table
-            .source_fragments
-            .has_library_provider(scope.source.raw())
-        {
-            return None;
-        }
         // Function types (`(A) -> B`, including suspend/receiver/context shapes), builtin spellings
         // and primitive arrays. `typeref_leaf` is the same free function the checker uses; only the
         // component recursion differs, so a component this path cannot resolve refuses the whole
@@ -460,7 +453,8 @@ impl ProductionSignatureSemantics<'_> {
         let mut unresolved = false;
         let annotations =
             bound_function_type_annotations(self.headers, self.table, scope.source, reference);
-        let leaf = super::super::typeref_leaf(
+        let leaf = self.table.source_type_leaf(
+            scope.source,
             reference,
             &mut |component| match self.signature_type_ref_at_with_site(
                 scope,

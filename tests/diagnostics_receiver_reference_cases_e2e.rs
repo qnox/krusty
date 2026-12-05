@@ -91,3 +91,42 @@ fn an_empty_upper_bound_intersection_keeps_the_callable_reference_adapter() {
     }
     let _ = std::fs::remove_dir_all(work);
 }
+
+#[test]
+fn an_applicable_extension_beats_a_member_with_an_empty_inferred_intersection() {
+    use super::common;
+
+    let source = r#"fun format(x: Int, suffix: Char = 'K'): String = x.toString() + suffix
+
+class Sample {
+    fun <T : CharSequence> pick(f: (T) -> String): String = "member"
+}
+
+fun Sample.pick(f: (Int) -> String): String = f(1)
+
+val action: (Int) -> String = ::format
+
+fun box(): String = if (Sample().pick(action) == "1K") "OK" else "wrong overload"
+"#;
+    let diagnostics = common::compiler_diagnostics(
+        &[("RankedIntersection.kt", source)],
+        &[common::stdlib_jar()],
+    );
+    assert_eq!(
+        diagnostics.reference_code, 0,
+        "{}",
+        diagnostics.reference_stderr
+    );
+    assert_eq!(diagnostics.krusty_code, 0, "{}", diagnostics.krusty_stderr);
+    assert!(
+        diagnostics.reference_stderr.is_empty(),
+        "{}",
+        diagnostics.reference_stderr
+    );
+    assert!(
+        diagnostics.krusty_stderr.is_empty(),
+        "{}",
+        diagnostics.krusty_stderr
+    );
+    common::expect_box_same_as_kotlinc(source, "RankedIntersection");
+}

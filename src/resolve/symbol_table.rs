@@ -455,6 +455,10 @@ impl PassTwoSymbols {
 }
 
 impl SymbolTable {
+    pub(crate) fn native_plugins(&self) -> &crate::plugins::registry::NativePlugins {
+        &self.native_plugins
+    }
+
     /// What this compilation reproduces of kotlinc.
     pub(crate) fn reference(&self) -> crate::kotlin_version::ReferenceProfile {
         self.session.reference()
@@ -471,6 +475,31 @@ impl SymbolTable {
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn range_runtime(&self) -> crate::ir::IrRangeRuntime {
         range_runtime::selected(&*self.libraries)
+    }
+
+    pub(crate) fn libraries_for_source(
+        &self,
+        source: crate::fir::SourceFileId,
+    ) -> &dyn SemanticPlatform {
+        self.source_fragments
+            .libraries(source.raw(), self.libraries.as_ref())
+    }
+
+    /// The syntactic builtin fallback is available only in a source's own library session.
+    pub(super) fn source_type_leaf(
+        &self,
+        source: crate::fir::SourceFileId,
+        reference: &TypeRef,
+        recurse: &mut dyn FnMut(&TypeRef) -> Ty,
+        annotations: Vec<crate::types::FnAnnotation>,
+    ) -> Option<Ty> {
+        if reference.is_function_type_syntax()
+            || self.source_fragments.has_library_provider(source.raw())
+        {
+            super::typeref_leaf(reference, recurse, annotations)
+        } else {
+            None
+        }
     }
 
     pub(crate) fn into_pass_two_symbols(

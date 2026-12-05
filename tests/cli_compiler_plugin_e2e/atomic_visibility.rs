@@ -131,6 +131,8 @@ context(bound: AtomicInt)
 fun contextual() {}
 
 fun anonymousContext() = context(atomic: AtomicInt, ordinary: String) fun() {}
+inline fun factory(): (AtomicInt) -> Int = { inlineValue: AtomicInt -> 0 }
+fun defaulted(action: (AtomicInt) -> Int = { defaultValue: AtomicInt -> 0 }) {}
 "#;
     let plugin = krusty::toolchain::atomicfu_compiler_plugin_jar()
         .expect("the atomicfu compiler plugin is provisioned");
@@ -144,7 +146,7 @@ fun anonymousContext() = context(atomic: AtomicInt, ordinary: String) fun() {}
     );
     let (exit, errors) = common::for_reference(&[
         (KotlinVersion::V2_4_21, (0, 0)),
-        (KotlinVersion::V2_5_0, (1, 11)),
+        (KotlinVersion::V2_5_0, (1, 13)),
     ]);
     assert_eq!(result.reference_code, exit, "{}", result.reference_stderr);
     assert_eq!(result.krusty_code, exit, "{}", result.krusty_stderr);
