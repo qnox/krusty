@@ -287,6 +287,14 @@ quirks! {
         kind: Output,
         platforms: [],
     }
+    /// Reordered calls can move an unbound callable reference with the argument.
+    /// Kotlin 2.5 builds a rich reference and freezes it with the other ordered operands.
+    NamedArgumentsMoveUnboundCallableReferences {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [],
+    }
     /// An invalid boxed value-class `operator equals` suggests a typed overload.
     /// From 2.5 only an inline value class receives the suggestion.
     BoxedValueClassEqualsSuggestsTypedOverload {
