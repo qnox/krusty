@@ -2,7 +2,6 @@
 
 use super::super::BodyLowering;
 use crate::ir::{ExprId, IrCheckedOperation, IrExpr, IrTypeOp};
-use crate::kotlin_version::Quirk;
 use crate::types::Ty;
 
 impl BodyLowering<'_> {
@@ -20,10 +19,7 @@ impl BodyLowering<'_> {
                 reference.bound_receiver.is_none()
                     && reference.bound_contexts == 0
                     && !reference.is_adapted()
-                    && self
-                        .ir
-                        .reference
-                        .has(Quirk::NamedArgumentsMoveUnboundCallableReferences)
+                    && self.ir.moves_unbound_callable_references_when_reordering()
             }
             IrExpr::TypeOp {
                 op: IrTypeOp::ImplicitCoercion,
@@ -37,9 +33,7 @@ impl BodyLowering<'_> {
                     ..
                 } = &**checked_op =>
             {
-                self.ir
-                    .reference
-                    .has(Quirk::NamedArgumentsMoveUnboundCallableReferences)
+                self.ir.moves_unbound_callable_references_when_reordering()
             }
             IrExpr::GetValue(slot) => {
                 self.stable_value_read(value).is_some()

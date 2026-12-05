@@ -75,20 +75,7 @@ fn reordered_named_arguments_evaluate_in_source_order() {
 
 #[test]
 fn reordered_callable_reference_operands_match_the_selected_release() {
-    const SOURCE: &str = r#"class Probe(val member: String)
-val top = "top"
-fun function(): String = top
-var n = 0
-fun next(): Int { n += 1; return n }
-fun take(first: Int, second: Any?): Int = first
-
-fun memberRef(): Int = take(second = Probe::member, first = next())
-fun propertyRef(): Int = take(second = ::top, first = next())
-fun functionRef(): Int = take(second = ::function, first = next())
-fun constructorRef(): Int = take(second = ::Probe, first = next())
-fun classLiteral(): Int = take(second = Probe::class, first = next())
-fun lambda(): Int = take(second = { "ok" }, first = next())
-"#;
+    const SOURCE: &str = include_str!("box_regressions/reorderedCallableReferenceOperands.kt");
     let classes = common::ModuleClassPair::compile(
         &[("OperandReferences.kt", SOURCE)],
         "OperandReferencesKt",
