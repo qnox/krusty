@@ -732,6 +732,11 @@ impl Translation<'_> {
             }
             IrExpr::When { branches, origin } => self.when(expression, branches, *origin),
             IrExpr::TypeOp {
+                op: IrTypeOp::ImplicitCoercion,
+                arg,
+                ..
+            } if ir.klib_operand_coercions.contains(&expression) => self.expr(*arg),
+            IrExpr::TypeOp {
                 op,
                 arg,
                 type_operand,
