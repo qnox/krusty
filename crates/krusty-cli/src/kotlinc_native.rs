@@ -175,6 +175,7 @@ pub fn parse(arguments: &[String]) -> Result<Invocation, String> {
                 .map(|problem| crate::kotlinc_arguments::render(&problem.message)),
         )
         .chain(read.configuration_errors.iter().cloned())
+        .chain(read.retired_version_error)
         .collect::<Vec<_>>();
     if !problems.is_empty() {
         return Err(problems.join("\n"));

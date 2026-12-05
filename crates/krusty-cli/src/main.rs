@@ -127,7 +127,10 @@ fn main() {
         std::process::exit(opts.error_exit_status());
     }
     eprint!("{}", parse_report(&opts));
-    if opts.sources.is_empty() && !opts.allow_no_source_files {
+    if opts.sources.is_empty()
+        && !opts.allow_no_source_files
+        && opts.retired_version_error.is_none()
+    {
         eprintln!("krusty: no source files. Use -help for usage.");
         std::process::exit(2);
     }
@@ -541,6 +544,7 @@ fn compile_work_unit(unit: krusty_cli::worker::WorkUnit) -> Result<(), WorkFailu
             .argument_errors
             .iter()
             .chain(&opts.errors)
+            .chain(&opts.retired_version_error)
             .map(String::as_str)
             .collect();
         if !errors.is_empty() {
@@ -629,6 +633,11 @@ fn error_report(opts: &cli::Options) -> Option<String> {
                     format!("error: {error}\n")
                 }
             })
+            .chain(
+                opts.retired_version_error
+                    .iter()
+                    .map(|error| format!("error: {error}\n")),
+            )
             .collect(),
     )
 }
@@ -691,6 +700,10 @@ fn configuration_report(opts: &cli::Options) -> Result<String, String> {
                 unconfigured_warning_under_werror = true;
             }
         }
+    }
+    if let Some(error) = &opts.retired_version_error {
+        report.push_str(&format!("error: {error}\n"));
+        failed = true;
     }
     if failed {
         return Err(report);

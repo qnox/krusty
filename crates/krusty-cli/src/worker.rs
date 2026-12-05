@@ -579,6 +579,7 @@ pub fn translate(arguments: &[String]) -> Result<WorkUnit, Refusal> {
         .filter(|problem| problem.is_error)
         .map(|problem| problem.message.as_str())
         .chain(parsed.configuration_errors.iter().map(String::as_str))
+        .chain(parsed.retired_version_error.as_deref())
         .collect();
     if !feature_errors.is_empty() {
         return Err(Refusal::Unsupported(feature_errors.join("; ")));
