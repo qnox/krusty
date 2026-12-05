@@ -161,7 +161,8 @@ pub(super) fn prepare_fir_source(
             current = owner;
         }
     }
-    let mut pass_two_symbols = std::mem::take(&mut analysis.symbols).into_pass_two_symbols();
+    let mut pass_two_symbols = std::mem::take(&mut analysis.symbols)
+        .into_pass_two_symbols(crate::compilation_target::CompilationTarget::Jvm);
     let cache = crate::fir::StreamedModuleProjectionCache::default();
     let info = crate::resolve::check_selected_declarations_in_pass_two(
         crate::resolve::SourceFileUnit {

@@ -80,6 +80,7 @@ mod char_sequence_protocol;
 mod coroutine_runtime;
 mod enum_entries_factory;
 mod equality_argument_admission;
+mod floating_point_text;
 mod range_runtime;
 mod selected_external_members;
 use argument_parameter_mapping::{

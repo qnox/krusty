@@ -119,6 +119,8 @@ pub struct Options {
     /// kotlinc's configuration errors (a feature that cannot be disabled), in its words. They are
     /// reported before the configuration warnings and fail the invocation.
     pub configuration_errors: Vec<String>,
+    /// A declared language or API level the reference rejects after configuration diagnostics.
+    pub retired_version_error: Option<String>,
     /// kotlinc's `info:` lines about the libraries a common fragment is compiled against, in its
     /// words.
     pub fragment_library_notes: Vec<String>,
@@ -250,6 +252,7 @@ impl Default for Options {
             unknown_extra_flags: Vec::new(),
             language_feature_problems: Vec::new(),
             configuration_errors: Vec::new(),
+            retired_version_error: None,
             fragment_library_notes: Vec::new(),
             separate_fragment_libraries: Vec::new(),
             warning_policy: WarningPolicy::default(),
@@ -332,6 +335,7 @@ pub fn language_settings(argv: impl IntoIterator<Item = String>) -> LanguageArgu
             .map(|problem| problem.message),
     );
     errors.extend(opts.configuration_errors);
+    errors.extend(opts.retired_version_error);
     LanguageArguments {
         settings: opts.language_settings,
         errors,
@@ -555,9 +559,11 @@ impl Options {
     /// refusals. kotlinc exits with `COMPILATION_ERROR` (1) once its configuration reports any
     /// error, so such a command line exits 1 here too; one whose every error is a refusal exits 2.
     pub fn fails_kotlinc_too(&self) -> bool {
-        self.errors
-            .iter()
-            .any(|error| !self.refusals.contains(error))
+        self.retired_version_error.is_some()
+            || self
+                .errors
+                .iter()
+                .any(|error| !self.refusals.contains(error))
     }
 
     /// The exit status for a command line whose `errors` are reported: 1 where kotlinc fails it
@@ -1574,7 +1580,7 @@ mod tests {
 
     /// Recorded from kotlinc: a level the release declares but no longer accepts is refused in
     /// its own words, naming the first level still accepted; the language level alone when both
-    /// are retired, and only when every given level is a declared one.
+    /// are retired.
     #[test]
     fn a_retired_language_or_api_version_names_the_first_accepted_one() {
         let compiler = krusty::kotlin_version::environment_release();
@@ -1584,20 +1590,20 @@ mod tests {
         assert!(policy.language(retired).unwrap().unsupported);
         let language = parse_args(&["-language-version", "1.9", "f.kt"]);
         assert_eq!(
-            language.errors,
-            [format!(
+            language.retired_version_error,
+            Some(format!(
                 "language version 1.9 is no longer supported; use version {first} or greater instead."
-            )]
+            ))
         );
         let api = parse_args(&["-api-version", "1.9", "f.kt"]);
         assert_eq!(
-            api.errors,
-            [format!(
+            api.retired_version_error,
+            Some(format!(
                 "API version 1.9 is no longer supported; use version {first} or greater instead."
-            )]
+            ))
         );
         let both = parse_args(&["-language-version", "1.9", "-api-version", "1.9", "f.kt"]);
-        assert_eq!(both.errors, language.errors);
+        assert_eq!(both.retired_version_error, language.retired_version_error);
     }
 
     /// An argument error reported before the levels leaves the retired-level refusal in place.
@@ -1614,15 +1620,16 @@ mod tests {
         ]);
         assert_eq!(
             parsed.errors,
-            [
-                format!(
-                    "unknown metadata version: bogus\nSupported metadata versions: {}",
-                    LanguageVersion::supported_metadata_stamps_text()
-                ),
-                format!(
-                    "language version 1.9 is no longer supported; use version {first} or greater instead."
-                ),
-            ]
+            [format!(
+                "unknown metadata version: bogus\nSupported metadata versions: {}",
+                LanguageVersion::supported_metadata_stamps_text()
+            )]
+        );
+        assert_eq!(
+            parsed.retired_version_error,
+            Some(format!(
+                "language version 1.9 is no longer supported; use version {first} or greater instead."
+            )),
         );
     }
 

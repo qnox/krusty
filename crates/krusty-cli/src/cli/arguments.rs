@@ -107,12 +107,15 @@ fn version_warnings(settings: &LanguageSettings) -> Vec<CliWarning> {
         }
     };
     let mut warnings = Vec::new();
-    if status(settings.language_version, false).deprecated {
+    let language = status(settings.language_version, false);
+    let api = status(settings.api_version, true);
+    let retired = language.unsupported || api.unsupported;
+    if !retired && language.deprecated {
         warnings.push(deprecated(settings.language_version, false));
-    } else if status(settings.api_version, true).deprecated {
+    } else if !retired && api.deprecated {
         warnings.push(deprecated(settings.api_version, true));
     }
-    if !status(settings.language_version, false).stable {
+    if !language.stable {
         warnings.push(CliWarning {
             name: Some(krusty::diag::names::EXPERIMENTAL_LANGUAGE_VERSION),
             leveled: true,
@@ -604,51 +607,54 @@ pub(super) fn finish_language_settings(
         // kotlinc reports the notice before the problems found while reading the settings.
         opts.language_feature_problems.insert(0, notice);
     }
-    // A level kotlinc declares but no longer accepts is a different refusal from one it never
-    // heard of; it is reported only when every given level parses, and the language level first.
-    // An unrelated argument error reported before the levels does not drop the refusal.
-    let errors_before_levels = opts.errors.len();
-    let mut retired = None;
-    let mut level = |text: Option<String>, what: &str, language: bool| match text {
-        Some(text) => match LanguageVersion::parse_supported_for(&text, reference_version) {
-            Some(version) => Some(version),
-            None => {
-                let declared = LanguageVersion::from_major_minor_text(&text)
-                    .and_then(|version| {
-                        let status = if language {
-                            versions.language(version)
-                        } else {
-                            versions.api(version)
-                        };
-                        status.filter(|status| status.unsupported)
-                    })
-                    .is_some();
-                match versions.supported().first() {
-                    Some(first) if declared => {
-                        retired.get_or_insert_with(|| {
-                            format!(
-                                "{} version {text} is no longer supported; use version {first} or greater instead.",
-                                if language { "language" } else { "API" }
-                            )
-                        });
-                    }
-                    _ => opts.errors.push(format!(
-                        "unknown {what} version: {text}\nSupported {what} versions: {}",
-                        LanguageVersion::supported_text_for(reference_version)
-                    )),
-                }
-                None
+    let mut unknown_levels = Vec::new();
+    let mut level = |text: Option<String>, what: &str, language: bool| {
+        let text = text?;
+        let declared = LanguageVersion::from_major_minor_text(&text).filter(|&version| {
+            if language {
+                versions.language(version).is_some()
+            } else {
+                versions.api(version).is_some()
             }
-        },
-        None => None,
+        });
+        if declared.is_none() {
+            unknown_levels.push(format!(
+                "unknown {what} version: {text}\nSupported {what} versions: {}",
+                LanguageVersion::supported_text_for(reference_version)
+            ));
+        }
+        declared
     };
-    let language_level = level(parsed.language_version.take(), "language", true);
-    let api_version = level(parsed.api_version.take(), "API", false);
-    if let Some(retired) = retired.filter(|_| opts.errors.len() == errors_before_levels) {
-        opts.errors.push(retired);
+    let language_version = level(parsed.language_version.take(), "language", true)
+        .unwrap_or_else(|| LanguageVersion::default_for(reference_version));
+    let api_version = level(parsed.api_version.take(), "API", false).unwrap_or(language_version);
+    let retired_level = [
+        (
+            language_version,
+            versions.language(language_version),
+            "Language",
+        ),
+        (api_version, versions.api(api_version), "API"),
+    ]
+    .into_iter()
+    .find(|(_, status, _)| status.is_some_and(|status| status.unsupported));
+    if let Some((version, _, kind)) = retired_level {
+        let first = versions.supported()[0];
+        let message = format!(
+            "{kind} version {version} is no longer supported; use version {first} or greater instead."
+        );
+        opts.retired_version_error = Some(
+            krusty::diag::render_message(
+                Some(krusty::diag::names::UNSUPPORTED_LANGUAGE_VERSION),
+                &message,
+                opts.diagnostic_names,
+            )
+            .into_owned(),
+        );
+        opts.configuration_errors.extend(unknown_levels);
+    } else {
+        opts.errors.extend(unknown_levels);
     }
-    let language_version =
-        language_level.unwrap_or_else(|| LanguageVersion::default_for(reference_version));
     let feature_arguments = language_features::feature_arguments(explicit);
     let common = language_features::common_settings(&feature_arguments);
     let progressive = if parsed.progressive {
@@ -658,68 +664,83 @@ pub(super) fn finish_language_settings(
     };
     let settings =
         language_features::ordered_settings(common.clone(), progressive.clone(), &manual);
-    match LanguageSettings::for_release(reference_version, language_version, api_version, &settings)
-    {
-        Ok(settings) => {
-            for refusal in language_features::unmodeled_feature_errors(
-                &feature_arguments,
-                &settings.features,
-                target,
-            ) {
-                opts.refuse(refusal);
+    // A retired level still participates in configuration so the diagnostics describe the
+    // requested language and API levels. The final report rejects it before opening sources.
+    let settings = match LanguageSettings::for_release(
+        reference_version,
+        language_version,
+        Some(api_version),
+        &settings,
+    ) {
+        Ok(settings) => settings,
+        Err(error) if retired_level.is_some() => {
+            opts.configuration_errors.push(error);
+            let mut features =
+                LangFeatures::for_release(reference_version, language_version, api_version);
+            for setting in &settings {
+                features.set(&setting.feature, setting.enabled);
             }
-            let (cannot_disable, pre_release) = language_features::manual_setting_checks(
-                &manual,
-                table,
-                versions,
-                settings.features.reference(),
+            LanguageSettings {
                 language_version,
-            );
-            opts.configuration_errors.extend(cannot_disable);
-            let defaults = LangFeatures::for_release(
-                reference_version,
-                settings.language_version,
-                settings.api_version,
-            );
-            let mut before_progressive = defaults.clone();
-            for setting in &common {
-                before_progressive.set(&setting.feature, setting.enabled);
+                api_version,
+                features,
             }
-            if let Some(refusal) = language_features::unmodeled_progressive_error(
-                &progressive,
-                &before_progressive,
-                target,
-            ) {
-                opts.refuse(refusal);
-            }
-            let redundant = language_features::redundancy_warnings(
-                &feature_arguments,
-                &defaults,
-                settings.api_version,
-            );
-            opts.warnings = settings_warnings(
-                &settings,
-                pre_release,
-                redundant,
-                parsed.progressive,
-                opts.suppress_version_warnings,
-                lifecycle,
-            );
-            opts.install_language_settings(settings);
         }
         Err(error) => {
-            let features = LangFeatures::for_release(
-                reference_version,
-                language_version,
-                api_version.unwrap_or(language_version),
-            );
+            let features =
+                LangFeatures::for_release(reference_version, language_version, api_version);
             for refusal in
                 language_features::unmodeled_feature_errors(&feature_arguments, &features, target)
             {
                 opts.refuse(refusal);
             }
             opts.errors.push(error);
+            return;
         }
+    };
+    let (cannot_disable, pre_release) = language_features::manual_setting_checks(
+        &manual,
+        table,
+        versions,
+        settings.features.reference(),
+        language_version,
+    );
+    opts.configuration_errors.extend(cannot_disable);
+    let defaults = LangFeatures::for_release(
+        reference_version,
+        settings.language_version,
+        settings.api_version,
+    );
+    let redundant =
+        language_features::redundancy_warnings(&feature_arguments, &defaults, settings.api_version);
+    opts.warnings = settings_warnings(
+        &settings,
+        pre_release,
+        redundant,
+        parsed.progressive,
+        opts.suppress_version_warnings,
+        lifecycle,
+    );
+    if retired_level.is_none() {
+        for refusal in language_features::unmodeled_feature_errors(
+            &feature_arguments,
+            &settings.features,
+            target,
+        ) {
+            opts.refuse(refusal);
+        }
+        let mut before_progressive = defaults.clone();
+        for setting in &common {
+            before_progressive.set(&setting.feature, setting.enabled);
+        }
+        if let Some(refusal) = language_features::unmodeled_progressive_error(
+            &progressive,
+            &before_progressive,
+            target,
+        ) {
+            opts.refuse(refusal);
+        }
+        opts.install_language_settings(settings);
     }
 }
 

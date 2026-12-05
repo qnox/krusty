@@ -4,7 +4,7 @@ use crate::backend::FloatingPointText;
 use crate::libraries::{ExternalCallableRealization, FnKind, SemanticPlatform};
 use crate::types::{type_name, SemanticCallableOwner, Ty};
 
-pub(super) struct SelectedFloatingPointText {
+pub(crate) struct SelectedFloatingPointText {
     pub bindings: FloatingPointText,
     pub realizations: [ExternalCallableRealization; 2],
 }

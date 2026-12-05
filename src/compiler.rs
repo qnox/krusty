@@ -11,7 +11,6 @@ mod dependency_inline_serialization;
 mod dependency_inline_templates;
 mod diagnostic_recovery;
 mod emission_session;
-mod floating_point_text;
 mod local_visibility;
 mod lowering_failure;
 mod metadata_handoff;

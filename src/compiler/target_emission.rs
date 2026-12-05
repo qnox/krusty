@@ -145,26 +145,25 @@ pub(super) fn emit_program<B: Backend>(
         target.state,
         &checked.iter().map(|(_, _, file)| file).collect::<Vec<_>>(),
     );
-    let floating_text = checked.last().and_then(|(_, state, source)| {
-        if !backend.supports_library_floating_point_text()
-            || !source
-                .ir
-                .reference
-                .at_least(crate::kotlin_version::KotlinVersion::V2_5_0)
-        {
-            return None;
-        }
-        let text = super::floating_point_text::selected(last.symbols.semantic_platform())?;
-        backend.enable_library_floating_point_text(target.state);
-        let anchor = dependency_body_emission::DependencyAnchor {
-            module_name: &state.module_name,
-            source: source.source,
-            stems: &state.stems,
-            origins: state.source_map.origins(),
-            facts: &state.facts,
-        };
-        Some((anchor, text))
-    });
+    let floating_text_anchor = checked
+        .last()
+        .filter(|(_, _, source)| {
+            backend.supports_library_floating_point_text()
+                && source
+                    .ir
+                    .reference
+                    .at_least(crate::kotlin_version::KotlinVersion::V2_5_0)
+        })
+        .map(|(_, state, source)| {
+            backend.enable_library_floating_point_text(target.state);
+            dependency_body_emission::DependencyAnchor {
+                module_name: &state.module_name,
+                source: source.source,
+                stems: &state.stems,
+                origins: state.source_map.origins(),
+                facts: &state.facts,
+            }
+        });
     let uses = checked
         .iter()
         .map(|(_, state, file)| dependency_body_emission::DependencyUse {
@@ -208,9 +207,16 @@ pub(super) fn emit_program<B: Backend>(
             .into_iter()
             .for_each(|artifact| artifacts(ArtifactOrigin::Source(raw_source), artifact));
     }
-    if let Some((anchor, text)) = floating_text
+    if let Some(anchor) = floating_text_anchor
         .filter(|_| !diags.has_errors() && backend.needs_library_floating_point_text(target.state))
     {
+        let Some(text) = last.symbols.floating_point_text() else {
+            diags.error(
+                Span::new(0, 0),
+                "the Wasm standard library has no unique floating-point formatter for Float and Double",
+            );
+            return;
+        };
         dependency_body_emission::emit_dependency_roots(
             dependency_body_emission::DependencyRoots {
                 uses: &[],

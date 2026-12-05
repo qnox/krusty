@@ -396,6 +396,7 @@ fn parsed(argv: Vec<String>) -> Result<(Vec<String>, cli::Options), String> {
         .chain(&options.argument_errors)
         .chain(&options.errors)
         .chain(&options.configuration_errors)
+        .chain(&options.retired_version_error)
         .chain(&options.plugins.errors)
         .cloned()
         .collect::<Vec<_>>();
