@@ -57,6 +57,62 @@ pub(super) fn defaulted_primitive_bounds(
         .collect()
 }
 
+/// The physical positions of `function`'s defaulted parameters that are a non-null type parameter
+/// bounded by a value class over a JVM primitive. kotlinc's `$default` stub takes such a parameter
+/// as the value class's box, where the real method takes the carrier, exactly as a
+/// primitive-bounded one takes the JDK wrapper. A reference-carried value-class bound erases to
+/// that reference on both.
+pub(super) fn defaulted_value_class_bounds(ir: &IrFile, function: u32) -> Vec<usize> {
+    let Some(defaults) = ir
+        .fn_params
+        .get(&function)
+        .and_then(|parameters| parameters.defaults.as_ref())
+    else {
+        return Vec::new();
+    };
+    let declaration = &ir.functions[function as usize];
+    let receivers = usize::from(declaration.is_static && declaration.dispatch_receiver.is_some())
+        + usize::from(ir.extension_receiver_fns.contains(&function));
+    declaration
+        .params
+        .iter()
+        .enumerate()
+        .filter(|&(index, &parameter)| {
+            index
+                .checked_sub(receivers)
+                .and_then(|index| defaults.get(index))
+                .is_some_and(Option::is_some)
+                && primitive_carried_value_class_bound(ir, parameter).is_some()
+        })
+        .map(|(index, _)| index)
+        .collect()
+}
+
+/// The value class a non-null type parameter is bounded by, along its bound chain, when its carrier
+/// is a JVM primitive.
+pub(super) fn primitive_carried_value_class_bound(ir: &IrFile, declared: Ty) -> Option<Ty> {
+    if declared.is_nullable() {
+        return None;
+    }
+    let mut bound = declared;
+    let mut seen = Vec::new();
+    while let TyKind::TyParam(name, next) = bound.kind() {
+        if seen.contains(&name) {
+            return None;
+        }
+        seen.push(name);
+        bound = next;
+    }
+    if !matches!(declared.kind(), TyKind::TyParam(..)) || bound.is_nullable() {
+        return None;
+    }
+    let TyKind::Obj(classifier, _) = bound.kind() else {
+        return None;
+    };
+    let carrier = crate::value_classes::boxed_value_class_carrier(ir, classifier)?;
+    primitive_wrapper(ir_ty_to_jvm(&carrier)).map(|_| bound)
+}
+
 /// Whether a `$default` stub takes a defaulted parameter of type `parameter` as its box: a non-null
 /// value class whose carrier can hold `null`, so the stub's placeholder stays distinct from a
 /// supplied value. A sibling-file or dependency declaration follows the rule a same-file one records.

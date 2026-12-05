@@ -191,11 +191,18 @@ pub(super) fn lower_function_type_parameters(ir: &mut IrFile) {
             continue;
         }
         let erasures = parameter_erasures_with(&parameters, &referenced);
+        let kept =
+            crate::default_parameter_representation::defaulted_value_class_bounds(ir, function);
         let Some(function) = ir.functions.get_mut(function as usize) else {
             continue;
         };
-        for parameter in &mut function.params {
-            *parameter = physical_type(*parameter, &erasures);
+        for (index, parameter) in function.params.iter_mut().enumerate() {
+            // The value-class pass maps this occurrence to its carrier and records the box its
+            // `$default` stub takes; erasing it to the bound here would hide that it was a type
+            // parameter.
+            if !kept.contains(&index) {
+                *parameter = physical_type(*parameter, &erasures);
+            }
         }
         function.ret = physical_type(function.ret, &erasures);
     }
