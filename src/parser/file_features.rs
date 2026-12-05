@@ -120,6 +120,8 @@ pub(super) fn apply_file_features(file: &mut File, features: &LangFeatures) {
     file.language
         .forbid_upper_bounds_violation_on_type_operator_and_parameter_bounds =
         features.has("ForbidUpperBoundsViolationOnTypeOperatorAndParameterBounds");
+    file.language.enforce_implicit_argument_upper_bounds =
+        features.has("DontIgnoreUpperBoundViolatedOnImplicitArguments");
     let useless_type_arguments = features
         .table()
         .spellings_in_release("ForbidUselessTypeArgumentsIn25")[0];
