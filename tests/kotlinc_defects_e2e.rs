@@ -681,6 +681,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         Quirk::ParcelizeCreatorIsLastDeclaration
         | Quirk::ScriptUsesExperimentalTemplate
         | Quirk::JvmMandatoryOptimizationUsesInlineCopyName
+        | Quirk::JvmCallableReferenceAdapterReturnHasSourceLine
         | Quirk::JvmPrivateInlineScopePublishesGeneratedClass
         | Quirk::JvmAnonymousIndyFunctionSkipsParameterChecks
         | Quirk::ScriptPropertyReferenceUsesTypedReceiver
@@ -711,6 +712,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         | Quirk::SerializationMetadataIncludesSealedPropertyOrder
         | Quirk::FragmentSessionLacksJvmStandardLibrary
         | Quirk::DefinitelyNonNullTypeHasVersionRequirement
+        | Quirk::NumberedInlineRootFollowsBytecodeOrder
         | Quirk::InlineCallableReferenceReceiverHasDollarPrefix
         | Quirk::UnresolvedClassLiteralArgumentMustBeConst
         | Quirk::AnnotationArgumentDiagnosedOnWholeExpression

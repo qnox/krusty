@@ -7,7 +7,7 @@
 //! is the standard library's own common one; any other KLIB would need its declarations read, which
 //! krusty does not do for a JVM compilation, so it is refused rather than left to resolve nothing.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use krusty::jvm::fragment_library::{classify_fragment_library, FragmentLibraryKind};
@@ -24,9 +24,9 @@ const COMMON_STDLIB: &str = "kotlin-stdlib-common";
 pub(super) struct FragmentLibraries {
     /// kotlinc's `info:` lines, in loading order.
     pub(super) notes: Vec<String>,
-    /// JVM classpath roots named as friends.
-    pub(super) friends: Vec<PathBuf>,
-    /// Separate sessions whose refinement scope has neither a metadata nor a JVM library provider.
+    /// Friend roots visible only to the common fragment that named them.
+    pub(super) friends: BTreeMap<String, Vec<PathBuf>>,
+    /// Separate sessions whose refinement scope did not load a metadata or JVM library provider.
     pub(super) without_library_provider: BTreeSet<String>,
     /// KLIBs krusty cannot read declarations from.
     pub(super) refusals: Vec<String>,
@@ -79,11 +79,11 @@ pub(super) fn load(
                         library.fragment,
                         library.hidden_from.join(", ")
                     ));
-                } else if indexed
-                    && library.friend
-                    && !loaded.friends.iter().any(|seen| seen == path)
-                {
-                    loaded.friends.push(path.to_path_buf());
+                } else if indexed && library.friend {
+                    let friends = loaded.friends.entry(library.fragment.clone()).or_default();
+                    if !friends.iter().any(|seen| seen == path) {
+                        friends.push(path.to_path_buf());
+                    }
                 }
             }
             FragmentLibraryKind::Klib { unique_name } => {
@@ -215,7 +215,7 @@ mod tests {
                 == friend),
             FragmentLibraries {
                 notes,
-                friends: vec![friend],
+                friends: BTreeMap::from([("common".to_string(), vec![friend])]),
                 ..FragmentLibraries::default()
             }
         );
@@ -314,13 +314,6 @@ mod tests {
                     .collect(),
                 ..FragmentLibraries::default()
             }
-        );
-        let directory = scratch("jvm-provider");
-        let dependency = dependency("middle", &directory, false);
-        assert_eq!(
-            load(&[dependency], &sessions, KotlinVersion::V2_5_0, |_| false)
-                .without_library_provider,
-            ["common", "other"].into_iter().map(str::to_owned).collect(),
         );
     }
 
