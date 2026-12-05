@@ -88,6 +88,9 @@ pub struct Options {
     pub classpath: Vec<PathBuf>,
     /// Classpath entries whose Kotlin `internal` declarations are visible to this module.
     pub friend_paths: Vec<PathBuf>,
+    /// Friend paths for sources checked in a separate common fragment. An empty scope must
+    /// still be recorded so it does not inherit the platform fragment's friends.
+    pub source_friend_paths: std::collections::HashMap<String, Vec<PathBuf>>,
     /// Batch-compilable Kotlin and Java source inputs (directories already expanded). Java files
     /// contribute source headers to Kotlin analysis; their executable bodies remain javac's work.
     pub sources: Vec<String>,
@@ -234,6 +237,7 @@ impl Default for Options {
             dest: PathBuf::from("krusty-out"),
             classpath: Vec::new(),
             friend_paths: Vec::new(),
+            source_friend_paths: std::collections::HashMap::new(),
             sources: Vec::new(),
             common_sources: Vec::new(),
             source_fragments: std::collections::HashMap::new(),
@@ -509,10 +513,26 @@ fn read(
         );
         for library in libraries.classpath {
             if !opts.classpath.contains(&library) {
-                opts.classpath.push(library.clone());
+                opts.classpath.push(library);
             }
-            if libraries.friends.contains(&library) && !opts.friend_paths.contains(&library) {
-                opts.friend_paths.push(library);
+        }
+        for source in &opts.sources {
+            let Some(name) = opts
+                .source_fragments
+                .get(source)
+                .and_then(|fragment| fragment.name())
+            else {
+                continue;
+            };
+            if fragments
+                .common_sessions
+                .iter()
+                .any(|session| session.fragment == name)
+            {
+                opts.source_friend_paths.insert(
+                    source.clone(),
+                    libraries.friends.get(name).cloned().unwrap_or_default(),
+                );
             }
         }
         opts.fragment_library_notes = libraries.notes;
