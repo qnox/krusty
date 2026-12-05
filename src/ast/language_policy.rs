@@ -151,6 +151,8 @@ pub struct FileLanguagePolicy {
     /// `+ReturnValueCheckerIsStable`: the ignorability annotations are accepted whatever the
     /// checker mode, as the checker is no longer experimental.
     pub return_value_checker_is_stable: bool,
+    /// `+StrictEquals`: recognize a declared equality bound in this source's checker.
+    pub strict_equality: bool,
     /// `+StrictEquals` on a release with strict equality for structural classes: the generated
     /// `equals` of a data or value class is bound to its own class, so an equality that holds
     /// proves the other operand has that class.
