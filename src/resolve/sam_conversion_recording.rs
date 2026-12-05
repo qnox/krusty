@@ -63,6 +63,10 @@ impl Checker<'_> {
             }
             return Ok(None);
         };
+        let contextual_java_result = explicit_target.is_none()
+            && contextual_target.is_some()
+            && signature.java_result_variable_enhanced;
+        let signature = signature.for_constructor_application(explicit_target.is_some());
         let expected_callable = Ty::fun_with_shape(
             signature.params.clone(),
             signature.ret,
@@ -94,15 +98,19 @@ impl Checker<'_> {
             self.set(*argument, expected_callable)
         } else {
             let checked = self.expr_types[argument.0 as usize];
+            let recheck_result = contextual_java_result
+                || (explicit_target.is_some()
+                    && signature.java_result_variable_enhanced
+                    && self.postponed_diagnostics.was_captured(*argument));
             self.expression_function_type(scope, *argument, checked)
-                .filter(|function| *function == expected_callable)
+                .filter(|function| !recheck_result && *function == expected_callable)
                 .unwrap_or_else(|| {
-                    self.check_argument_expected(
+                    self.check_sam_constructor_operand(
                         scope,
                         *argument,
                         expected_callable,
-                        signature.has_receiver,
                         label,
+                        contextual_java_result,
                     )
                 })
         };
@@ -129,12 +137,12 @@ impl Checker<'_> {
         // and the diagnostic survives the later check against the selected application.
         if lambda && !postpone_lambda_body && !same_lambda_inputs(actual, specialized_callable) {
             actual = crate::types::ty_declared_at_call(
-                self.check_argument_expected(
+                self.check_sam_constructor_operand(
                     scope,
                     *argument,
                     specialized_callable,
-                    selected.signature.has_receiver,
                     label,
+                    contextual_java_result,
                 ),
                 site,
             );
@@ -169,6 +177,24 @@ impl Checker<'_> {
             },
         );
         Ok(Some(self.set(call, selected.result)))
+    }
+
+    fn check_sam_constructor_operand(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        argument: ExprId,
+        expected: Ty,
+        label: Option<&str>,
+        contextual_java_result: bool,
+    ) -> Ty {
+        let previous = std::mem::replace(
+            &mut self.lambda_returns.contextual_java_sam_constructor,
+            contextual_java_result.then_some(argument),
+        );
+        let has_receiver = matches!(expected.kind(), TyKind::Fun(shape) if shape.has_receiver);
+        let checked = self.check_argument_expected(scope, argument, expected, has_receiver, label);
+        self.lambda_returns.contextual_java_sam_constructor = previous;
+        checked
     }
 
     /// A contextually checked local may carry the target function shape in the expression cache.
@@ -548,6 +574,7 @@ mod tests {
             dispatch_methods: Vec::new(),
             default_methods: Vec::new(),
             kotlin_interface: true,
+            java_result_variable_enhanced: false,
             parameter_identities: Box::new([]),
             type_parameters: Vec::new(),
         }
