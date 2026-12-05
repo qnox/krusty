@@ -943,6 +943,10 @@ impl<'a> Parser<'a> {
     fn eat_span(&mut self, k: TokenKind) -> Option<Span> {
         self.at(k).then(|| self.bump().span)
     }
+    fn syntactic_ident_span(&self, token: Token) -> Span {
+        token.syntactic_span(self.src)
+    }
+
     fn expect(&mut self, k: TokenKind, what: &str) -> bool {
         if self.eat(k) {
             true
@@ -2251,7 +2255,7 @@ impl<'a> Parser<'a> {
         self.skip_semicolons();
         while !self.at(TokenKind::RParen) && !self.at(TokenKind::Eof) {
             if self.at_named_arg() {
-                let name_span = self.tok().syntactic_span(self.src);
+                let name_span = self.syntactic_ident_span(self.tok());
                 let n = self.text().to_string();
                 self.bump(); // name
                 self.bump(); // '='
