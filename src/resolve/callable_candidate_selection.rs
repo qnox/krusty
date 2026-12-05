@@ -1549,41 +1549,44 @@ impl Checker<'_> {
         // members above ordinary extensions, and skip a rung whose only candidates lack context.
         // Later rules share one rung. Argument score there is type fit and omitted defaults;
         // a vararg loses only after element specificity, as a tie-break among equal shapes.
-        let tower_rank = |candidate: &SelectedCallable| {
-            crate::symbol_resolver::site_tower_rank(
-                crate::symbol_resolver::callable_tower_rank(candidate),
-                self.candidate_visible(candidate, extension_receiver),
+        let tower_rank = |index: usize, candidate: &SelectedCallable| {
+            // Kotlin continues up the tower when only an empty-intersection candidate applies.
+            // A regular applicable candidate wins even when its scope rung is farther away.
+            (
+                empty_intersection_diagnostics.contains_key(&index),
+                crate::symbol_resolver::site_tower_rank(
+                    crate::symbol_resolver::callable_tower_rank(candidate),
+                    self.candidate_visible(candidate, extension_receiver),
+                ),
             )
         };
         let nearest_available_rung = applicable
             .iter()
             .filter(|(_, _, _, missing_context, ..)| !missing_context)
-            .map(|(_, _, _, _, _, candidate, _, _)| tower_rank(candidate))
+            .map(|(_, _, index, _, _, candidate, _, _)| tower_rank(*index, candidate))
             .min()
             .or_else(|| {
                 applicable
                     .iter()
-                    .map(|(_, _, _, _, _, candidate, _, _)| tower_rank(candidate))
+                    .map(|(_, _, index, _, _, candidate, _, _)| tower_rank(*index, candidate))
                     .min()
             })?;
-        applicable.retain(|(_, _, _, _, _, candidate, _, _)| {
-            tower_rank(candidate) == nearest_available_rung
+        applicable.retain(|(_, _, index, _, _, candidate, _, _)| {
+            tower_rank(*index, candidate) == nearest_available_rung
         });
         let low_priority_annotation =
             crate::types::type_name("kotlin/internal/LowPriorityInOverloadResolution");
-        let ordinary_priority = |index: &usize, candidate: &SelectedCallable| {
-            !empty_intersection_diagnostics.contains_key(index)
-                && !candidate
-                    .callable
-                    .annotations
-                    .contains(&low_priority_annotation)
+        let ordinary_priority = |candidate: &SelectedCallable| {
+            !candidate
+                .callable
+                .annotations
+                .contains(&low_priority_annotation)
         };
         if applicable
             .iter()
-            .any(|(_, _, index, _, _, candidate, _, _)| ordinary_priority(index, candidate))
+            .any(|(_, _, _, _, _, candidate, _, _)| ordinary_priority(candidate))
         {
-            applicable
-                .retain(|(_, _, index, _, _, candidate, _, _)| ordinary_priority(index, candidate));
+            applicable.retain(|(_, _, _, _, _, candidate, _, _)| ordinary_priority(candidate));
         }
         call_applicability::retain_eager_fits(self.file, &mut applicable, |c| {
             !misfits.contains(&c.2)
