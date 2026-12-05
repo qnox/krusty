@@ -14646,9 +14646,13 @@ impl<'a> Checker<'a> {
                 })
                 .collect(),
         );
-        self.lexical_type_parameter_bounds
-            .record(&f.type_params, &f.type_param_bounds, &semantic_tparams);
-        let owned_type_parameters = self.publish_function_type_parameter_owner(&annotation_scope, f);
+        self.lexical_type_parameter_bounds.record(
+            &f.type_params,
+            &f.type_param_bounds,
+            &semantic_tparams,
+        );
+        let owned_type_parameters =
+            self.publish_function_type_parameter_owner(&annotation_scope, f);
         // Collect outer local names. A parameter hides an outer same-spelled binding only after
         // its own default has been checked, so capture discovery applies that declaration order
         // below instead of removing every parameter up front.
