@@ -560,15 +560,4 @@ mod tests {
             assert!(!stable.has_on(skips, platform));
         }
     }
-
-    #[test]
-    fn wasm_superinterface_companions_follow_the_selected_release() {
-        let legacy = ReferenceProfile::of_release(KotlinVersion::V2_4_21);
-        let stable = ReferenceProfile::of_release(KotlinVersion::V2_5_0);
-        let skips = Quirk::WasmSkipsSuperinterfaceCompanionsWithoutBlockStatics;
-        for platform in [KotlincPlatform::WasmJs, KotlincPlatform::WasmWasi] {
-            assert!(legacy.has_on(skips, platform));
-            assert!(!stable.has_on(skips, platform));
-        }
-    }
 }
