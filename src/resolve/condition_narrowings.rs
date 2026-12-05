@@ -120,6 +120,23 @@ impl Checker<'_> {
                 self.collect_condition_narrowings(scope, rhs, truth, out, declined);
                 return;
             }
+            // `a || b` holding (or `a && b` failing) proves only what each operand proves alone.
+            let alternatives = (truth && op == BinOp::Or) || (!truth && op == BinOp::And);
+            if alternatives {
+                let sides = [lhs, rhs].map(|side| {
+                    let mut facts = Vec::new();
+                    self.collect_condition_narrowings(
+                        scope,
+                        side,
+                        truth,
+                        &mut facts,
+                        &mut Vec::new(),
+                    );
+                    facts
+                });
+                out.extend(self.join_alternative_narrowings(&sides));
+                return;
+            }
         }
         self.contract_condition_narrowings(scope, cond, truth, out, declined);
         self.implied_condition_narrowings(scope, cond, truth, out, declined);
