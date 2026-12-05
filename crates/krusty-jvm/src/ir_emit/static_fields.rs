@@ -1147,6 +1147,71 @@ pub(super) enum ClassInitializerStep<'ir> {
     CompanionBody,
 }
 
+/// Enum entries are initialized separately. The remaining statics follow declaration order
+/// when the JVM reference profile uses that order. The earlier enum convention constructs the
+/// companion before its statics, including compiler-generated readers of that companion.
+fn enum_initializer_steps<'ir>(
+    ir: &IrFile,
+    statics: &[(u32, &'ir krusty::ir::IrStatic, krusty::ir::ExprId)],
+) -> Vec<ClassInitializerStep<'ir>> {
+    use krusty::kotlin_version::{KotlincPlatform, Quirk};
+    if !ir.reference.has_on(
+        Quirk::ClassStaticsInitializeBeforeCompanionBody,
+        KotlincPlatform::Jvm,
+    ) {
+        return class_initializer_steps(ir, statics);
+    }
+    let mut steps = Vec::with_capacity(statics.len() + 2);
+    steps.push(ClassInitializerStep::ConstructCompanion);
+    steps.extend(
+        statics
+            .iter()
+            .map(|&(index, property, _)| ClassInitializerStep::Store(index, property)),
+    );
+    steps.push(ClassInitializerStep::CompanionBody);
+    steps
+}
+
+impl Emitter<'_> {
+    /// Emit the stores after the entries and retain the enum's line-table rules.
+    /// Whether a generated store stepped away from the entries' line determines the return line.
+    pub(super) fn emit_enum_static_initializers(
+        &mut self,
+        class: &IrClass,
+        owner: &str,
+        statics: &[(u32, &krusty::ir::IrStatic, krusty::ir::ExprId)],
+        clinit: &mut CodeBuilder,
+        lines: &mut Vec<(u16, u32)>,
+    ) -> bool {
+        let ir = self.ir;
+        let mut stepped_away = false;
+        for step in enum_initializer_steps(ir, statics) {
+            match step {
+                ClassInitializerStep::Store(index, property) => {
+                    let init = stored_clinit_initializer(ir, property)
+                        .expect("an enum initializer step stores an initialized static");
+                    if property.line != 0
+                        && lines.last().map(|&(_, line)| line) != Some(property.line)
+                    {
+                        lines.push((clinit.bytes.len() as u16, property.line));
+                        stepped_away |= !ir.is_jvm_companion_hoisted_static(index);
+                    }
+                    self.emit_static_initializer_store(owner, index, init, clinit);
+                }
+                ClassInitializerStep::ConstructCompanion => {
+                    emit_companion_init(self.cw, clinit, owner, class);
+                }
+                ClassInitializerStep::CompanionBody => {
+                    if let Some(body) = ir.companion_clinit_body(class.fq_name) {
+                        self.emit_companion_clinit_body(class, owner, body, clinit, lines);
+                    }
+                }
+            }
+        }
+        stepped_away
+    }
+}
+
 /// The steps of a class's `<clinit>`: the `Companion`'s construction and initialization among the
 /// stores of the class's own statics.
 ///
