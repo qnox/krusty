@@ -86,7 +86,7 @@ fn validate_intrinsic(operation: &IrIntrinsic) -> Result<(), UndeterminedIrType>
         | IrIntrinsic::StringLength
         | IrIntrinsic::EnumOrdinal
         | IrIntrinsic::EnumName
-        | IrIntrinsic::NullableAnyToString
+        | IrIntrinsic::NullableAnyToString { .. }
         | IrIntrinsic::CoroutineContext => Ok(()),
     }
 }
