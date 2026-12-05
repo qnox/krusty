@@ -93,9 +93,9 @@ use postponed_argument_mapping::MappedTopLevelSelection;
 pub(crate) use source_contracts::{extract_source_contract_candidates, SourceContractCandidate};
 use type_resolution::SelectedTypeSite;
 
-struct ProductionSignatureSemantics<'a> {
-    headers: &'a crate::fir::StreamedHeaderModule,
-    table: &'a SymbolTable,
+pub(super) struct ProductionSignatureSemantics<'a> {
+    pub(super) headers: &'a crate::fir::StreamedHeaderModule,
+    pub(super) table: &'a SymbolTable,
     classifier_types: &'a HashMap<crate::fir::DeclarationId, crate::types::TypeName>,
     classifier_parents: &'a classifier_parents::ParentInventory,
     parameters: HashMap<crate::fir::DeclarationId, Box<[crate::fir::ResolvedTy]>>,
@@ -134,9 +134,9 @@ struct ProductionSignatureSemantics<'a> {
 }
 
 #[derive(Clone)]
-struct DeclarationTypeParameters {
-    formals: Vec<crate::types::TyParamName>,
-    bounds: Vec<Vec<Ty>>,
+pub(super) struct DeclarationTypeParameters {
+    pub(super) formals: Vec<crate::types::TyParamName>,
+    pub(super) bounds: Vec<Vec<Ty>>,
 }
 
 struct ExplicitContextCall {
@@ -150,7 +150,10 @@ impl ProductionSignatureSemantics<'_> {
         crate::fir::DiagnosticId::from_raw(0)
     }
 
-    fn classifier_signature(&self, declaration: crate::fir::DeclarationId) -> Option<&ClassSig> {
+    pub(super) fn classifier_signature(
+        &self,
+        declaration: crate::fir::DeclarationId,
+    ) -> Option<&ClassSig> {
         self.classifier_types
             .get(&declaration)
             .and_then(|classifier| self.table.class_by_type_name(*classifier))
@@ -366,7 +369,10 @@ impl ProductionSignatureSemantics<'_> {
             .map_err(|_| Self::failure())
     }
 
-    fn declaration_extension_receiver(&self, declaration: crate::fir::DeclarationId) -> Option<Ty> {
+    pub(super) fn declaration_extension_receiver(
+        &self,
+        declaration: crate::fir::DeclarationId,
+    ) -> Option<Ty> {
         if let Some(receiver) = self
             .callable_signature(declaration)
             .and_then(|signature| signature.source_receiver)

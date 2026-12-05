@@ -324,7 +324,7 @@ impl ProductionSignatureSemantics<'_> {
         })?
     }
 
-    pub(super) fn with_signature_type_scope<T>(
+    pub(in crate::resolve) fn with_signature_type_scope<T>(
         &self,
         scope: crate::fir::SignatureScope,
         resolve: impl FnOnce(&super::super::CheckerScope<'_>) -> T,

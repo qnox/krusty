@@ -83,7 +83,9 @@ impl super::Emitter<'_> {
             IrExpr::BottomValue { producer, .. } => {
                 let baseline = code.stack_height();
                 self.emit_value(*producer, code);
-                bottom_values::finish(self.cw, code, baseline, true);
+                if self.completes_bottom_value(e) {
+                    bottom_values::finish(self.cw, code, baseline, true);
+                }
             }
             // `break`/`continue` are `Nothing`-typed: in value position (e.g. `x ?: break`) they diverge
             // — emit the jump and push nothing; the consuming branch is dead past this point.

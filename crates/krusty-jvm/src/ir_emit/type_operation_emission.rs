@@ -337,13 +337,27 @@ impl Emitter<'_> {
         type_operand: Ty,
         code: &mut CodeBuilder,
     ) {
-        let null = code.new_label();
+        let other_arm = code.new_label();
         let end = code.new_label();
         code.dup();
-        code.ifnull(null);
+        if !self
+            .ir
+            .reference
+            .has(krusty::kotlin_version::Quirk::NullableInstanceOfTestsNonNullFirst)
+        {
+            code.ifnonnull(other_arm);
+            code.pop();
+            code.push_int(1, self.cw);
+            code.goto(end);
+            code.bind(other_arm);
+            self.emit_instance_check(internal, type_operand, code);
+            code.bind(end);
+            return;
+        }
+        code.ifnull(other_arm);
         self.emit_instance_check(internal, type_operand, code);
         code.goto(end);
-        code.bind(null);
+        code.bind(other_arm);
         code.pop();
         code.push_int(1, self.cw);
         code.bind(end);

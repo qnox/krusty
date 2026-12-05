@@ -253,6 +253,7 @@ use inline_call::{bind_inline_handlers, parse_descriptor_params, InlineStaticTar
 use member_schedule::{
     source_ordered_members, split_around_primary_constructor, SourceOrderedMember,
 };
+pub(crate) use metadata_policy::inline_class_is_public;
 pub use metadata_policy::KotlinMetadata;
 use metadata_policy::{
     continuation_class_xi, finish_local_synthetic_class, synthetic_class_xi, SYNTHETIC_LOCAL,
@@ -4227,6 +4228,8 @@ struct Emitter<'a> {
     metadata_stamp: krusty::jvm::classfile::MetadataStamp,
     property_realizations: &'a crate::property_realizations::PropertyRealizations,
     default_call_operands: &'a crate::default_call_operands::DefaultCallOperands,
+    /// Kotlin's Nothing-value completion pass leaves parameter defaults to the generated stub.
+    in_default_argument: bool,
     sam_wrapper_realizations: &'a crate::sam_wrappers::SamWrapperRealizations,
     local_delegate_access: &'a crate::local_delegate_accessors::HelperAccess,
     suspended_result_returns: &'a crate::suspend::SuspendedResultReturns,
@@ -4463,6 +4466,7 @@ impl<'a> Emitter<'a> {
             metadata_stamp: env.metadata_stamp,
             property_realizations: env.property_realizations,
             default_call_operands: env.default_call_operands,
+            in_default_argument: false,
             sam_wrapper_realizations: env.sam_wrapper_realizations,
             local_delegate_access: env.local_delegate_access,
             suspended_result_returns: env.suspended_result_returns,
@@ -4903,6 +4907,17 @@ impl<'a> Emitter<'a> {
 
     fn emit_value(&mut self, e: u32, code: &mut CodeBuilder) {
         self.with_copied_private_access(e, |emitter| emitter.emit_value_expression(e, code));
+    }
+
+    fn with_parameter_default<T>(&mut self, emit: impl FnOnce(&mut Self) -> T) -> T {
+        let saved = std::mem::replace(&mut self.in_default_argument, true);
+        let result = emit(self);
+        self.in_default_argument = saved;
+        result
+    }
+
+    fn completes_bottom_value(&self, expression: u32) -> bool {
+        !self.in_default_argument || self.ir.is_inline_copy(expression)
     }
 
     fn emit_value_expression(&mut self, e: u32, code: &mut CodeBuilder) {
@@ -5492,15 +5507,24 @@ impl<'a> Emitter<'a> {
     /// Whether emitting `e` as a value always transfers control away (returns/throws), so control
     /// never falls through past it. Used to suppress dead `goto`s and unreachable merge frames.
     fn diverges(&self, e: u32) -> bool {
-        self.ir
-            .expr_diverges_by(e, &|_, value| matches!(value, IrExpr::BottomValue { .. }))
+        self.ir.expr_diverges_with_completion(
+            e,
+            false,
+            &|id| self.completes_bottom_value(id),
+            &|_, _| false,
+        )
     }
 
     /// Whether statement-form emission of `e` transfers control. A generic call whose inferred
     /// result is `Nothing` is physically an erased value call and falls through after its result is
     /// discarded; only value-form emission synthesizes `KotlinNothingValueException`.
     fn discarding_diverges(&self, e: u32) -> bool {
-        self.ir.expr_discarding_diverges_by(e, &|_, _| false)
+        self.ir.expr_diverges_with_completion(
+            e,
+            true,
+            &|id| self.completes_bottom_value(id),
+            &|_, _| false,
+        )
     }
 
     fn record_label_assignment_state(&mut self, label: Label, code: &CodeBuilder) {
@@ -5593,6 +5617,12 @@ impl<'a> Emitter<'a> {
             return jvm_declared_ty(&result);
         }
         match self.ir.expr(e) {
+            IrExpr::BottomValue { producer, .. } if !self.completes_bottom_value(e) => {
+                match self.value_ty(*producer) {
+                    Ty::Nothing => Ty::obj("java/lang/Void"),
+                    ty => ty,
+                }
+            }
             IrExpr::StringConcat(..) => Ty::String,
             // A JVM class literal is a reference, so equality uses reference comparison.
             IrExpr::ClassConst { .. } => Ty::obj("java/lang/Class"),

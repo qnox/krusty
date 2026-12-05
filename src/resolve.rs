@@ -2827,6 +2827,7 @@ pub enum ExprLowering {
     AssociatedPropertyRead {
         stable_declaration: Option<crate::fir::DeclarationId>,
         external_identity: Option<crate::fir::ExternalPropertyId>,
+        mutable: bool,
         /// A receiver-less source spelling can still select a property dispatched on a companion
         /// singleton. This is the semantic value receiver; a backend chooses its storage.
         singleton_dispatch: Option<SingletonValue>,
@@ -5316,6 +5317,7 @@ impl<'a> Checker<'a> {
             ExprLowering::AssociatedPropertyRead {
                 stable_declaration: property.property.stable_declaration,
                 external_identity: None,
+                mutable: false,
                 singleton_dispatch: None,
                 owner: property.property.owner,
                 name: name.to_string(),
@@ -8907,7 +8909,7 @@ impl<'a> Checker<'a> {
                     "member call={name} arguments={args:?} types={arg_tys:?} kinds={provider_member_arg_kinds:?}",
                 );
                 if rt == Ty::Error {
-                    if let Some(ty) = self.bind_error_receiver_call(call, &name) {
+                    if let Some(ty) = self.bind_error_receiver_call(call, &name, &arg_tys) {
                         return ty;
                     }
                     if !self.error_receiver_expression_flavored(scope, receiver, receiver_diag_mark)
@@ -14647,8 +14649,13 @@ impl<'a> Checker<'a> {
                 })
                 .collect(),
         );
-        self.lexical_type_parameter_bounds
-            .record(&f.type_params, &semantic_tparams);
+        self.lexical_type_parameter_bounds.record(
+            &f.type_params,
+            &f.type_param_bounds,
+            &semantic_tparams,
+        );
+        let owned_type_parameters =
+            self.publish_function_type_parameter_owner(&annotation_scope, f);
         // Collect outer local names. A parameter hides an outer same-spelled binding only after
         // its own default has been checked, so capture discovery applies that declaration order
         // below instead of removing every parameter up front.
@@ -14993,7 +15000,6 @@ impl<'a> Checker<'a> {
             scope.declare_tparams(&f.type_params, &semantic_tparams, |name| {
                 f.reified_type_params.contains(name)
             });
-            let owned_type_parameters = c.publish_function_type_parameter_owner(scope, f);
             for (index, (p, &ty)) in f.params.iter().zip(&semantic_params).enumerate() {
                 if p.name != "_" {
                     c.declare_function_parameter(scope, p, ty, None, index < f.context_count);
@@ -15018,8 +15024,8 @@ impl<'a> Checker<'a> {
                 c.this_labels.pop();
             }
             c.this_extension_receiver = previous_extension_receiver;
-            c.restore_type_parameter_owners(owned_type_parameters);
         });
+        self.restore_type_parameter_owners(owned_type_parameters);
 
         // A statement-position local class is emitted as its own body unit, so the generic AST child
         // walk above intentionally stops at that declaration. Its exact checked capture list is now
@@ -27126,13 +27132,18 @@ impl<'a> Checker<'a> {
     }
 
     /// Bind `Any` members and visible extensions on the compiler's error receiver.
-    fn bind_error_receiver_call(&mut self, call: ExprId, name: &str) -> Option<Ty> {
+    fn bind_error_receiver_call(&mut self, call: ExprId, name: &str, arg_tys: &[Ty]) -> Option<Ty> {
         use crate::symbol_resolver::ErrorReceiverSelection;
         let candidate = match self.resolver().error_receiver_functions(name) {
             ErrorReceiverSelection::Absent => return None,
             ErrorReceiverSelection::Silent => return Some(Ty::Error),
             ErrorReceiverSelection::Bind(candidates) => candidates.into_iter().next()?,
         };
+        // Recovery can ignore argument compatibility, but an argument with no type leaves the
+        // call unresolved. Publishing a fallback result would add diagnostics on that result.
+        if arg_tys.contains(&Ty::Error) {
+            return Some(Ty::Error);
+        }
         let signature = candidate.semantic_signature().into_owned();
         let bindings = crate::symbol_resolver::seeded_gsig_binds(&signature, &[]);
         let ret = crate::symbol_resolver::ty_subst_keep_unbound(candidate.callable.ret, &bindings);
