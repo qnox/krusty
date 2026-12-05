@@ -35,6 +35,8 @@ pub(crate) struct LibraryBehavior {
     pub(crate) string_compare_answers_only_the_sign: bool,
     /// A `StringBuilder` range checks itself and calls a reversed range an illegal argument.
     pub(crate) builder_reversed_range_is_illegal_argument: bool,
+    /// The Wasm library reuses boxes for the small signed integers and characters.
+    pub(crate) reuses_small_integer_boxes: bool,
 }
 
 use krusty::fx_hash::HashMap;
@@ -796,6 +798,7 @@ pub(super) const GE_U32: u8 = 0x4f;
 pub(super) const EQ64: u8 = 0x51;
 pub(super) const NE64: u8 = 0x52;
 pub(super) const LT_S64: u8 = 0x53;
+pub(super) const LT_U64: u8 = 0x54;
 pub(super) const GT_S64: u8 = 0x55;
 pub(super) const LE_S64: u8 = 0x57;
 pub(super) const GE_S64: u8 = 0x59;
