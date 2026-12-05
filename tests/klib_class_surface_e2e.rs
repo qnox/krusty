@@ -725,6 +725,63 @@ fn executable_dependency_support_does_not_become_a_klib_fragment() {
     );
 }
 
+#[test]
+fn annotation_fields_match_kotlinc_native_and_round_trip() {
+    if kotlin_native_root().is_none() {
+        return;
+    }
+    const SOURCE: &str = include_str!("box_regressions/KlibAnnotationFields.kt");
+    let work = common::scratch_dir().expect("allocate an annotation oracle directory");
+    let source = work.join("KlibAnnotationFields.kt");
+    std::fs::write(&source, SOURCE).expect("write the shared annotation fixture");
+    let library = common::kotlinc_native_library(&[&source], &[], &work.join("lib"));
+    let archive = KlibArchive::open(&library).expect("open the kotlinc-native library");
+    let reference = archive
+        .package_fragments()
+        .iter()
+        .map(|fragment| {
+            archive
+                .read(&fragment.entry)
+                .expect("read the reference metadata")
+        })
+        .collect::<Vec<_>>();
+
+    let mut diags = DiagSink::new();
+    let (analysis, stems) =
+        common::native_analysis(&[("KlibAnnotationFields", SOURCE)], None, "lib", &mut diags)
+            .expect("analyze the annotation fixture with the selected Native toolchain");
+    let (messages, fragments) = written_fragments(analysis, &stems, diags);
+    assert_eq!(messages, Vec::<String>::new());
+    assert_eq!(fragments.len(), 1);
+    assert_eq!(fragments, reference);
+
+    let package = parse_package_fragment_checked(&fragments[0]).expect("read the written metadata");
+    let mark = krusty::types::type_name("annotationwire/Mark");
+    let result = &package.classes["annotationwire/Result"];
+    assert_eq!(
+        result.annotations,
+        [krusty::metadata::semantic::AnnotationApplication {
+            identity: mark,
+            arguments: Vec::new(),
+        }]
+    );
+    let [property] = result.properties.as_slice() else {
+        panic!("one annotated property was expected");
+    };
+    assert_eq!(property.name, "value");
+    assert_eq!(property.annotations, [mark]);
+    assert_eq!(property.getter_modifiers.annotations, [mark]);
+    assert_eq!(property.setter_modifiers.annotations, [mark]);
+    let [function, entry] = package.functions.as_slice() else {
+        panic!("the annotated function and box entry were expected");
+    };
+    assert_eq!(function.name, "result");
+    assert_eq!(function.annotations, [mark]);
+    assert_eq!(entry.name, "box");
+    assert!(entry.annotations.is_empty());
+    std::fs::remove_dir_all(&work).expect("remove the annotation oracle directory");
+}
+
 /// A `@Serializable` class's library declarations are what kotlinx.serialization's frontend
 /// generates, exactly as kotlinc-native writes them: the serializer object and the companion with
 /// their members and no source file, and the class's deserialization constructor. `write$Self`
