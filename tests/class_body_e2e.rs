@@ -106,6 +106,9 @@ fn deferred_open_val_initialization_follows_the_selected_release() {
     use krusty::kotlin_version::{environment_release, KotlinVersion};
 
     if environment_release() < KotlinVersion::V2_5_0 {
+        if !common::corpus_ready() {
+            return;
+        }
         assert_eq!(
             common::run_box_corpus_case("operatorConventions/augmentedAssignmentInInitializer.kt")
                 .as_deref(),
