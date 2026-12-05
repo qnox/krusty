@@ -27,7 +27,7 @@ use super::builder::{
 };
 use super::class_builder::{class_message, ClassDeclaration, KlibCarrier};
 use super::protobuf::Pb;
-use super::type_encoder::StringTable;
+use super::type_encoder::{MetadataTypeLookups, StringTable};
 use super::version_requirements::VersionRequirementTable;
 use crate::kotlin_version::ReferenceProfile;
 
@@ -66,8 +66,7 @@ pub(crate) fn package_fragment(
         classes,
         annotations_in_metadata,
         ReferenceProfile::default(),
-        crate::metadata::MetadataTypeLookups::default().classifier_applications,
-        None,
+        MetadataTypeLookups::default(),
     )
     .expect("valid metadata fixture declarations")
 }
@@ -79,12 +78,12 @@ pub(crate) fn package_fragment_with_classifier_applications(
     classes: &[KlibClass<'_>],
     annotations_in_metadata: bool,
     reference: ReferenceProfile,
-    classifier_applications: crate::metadata::ClassifierApplications<'_>,
-    intersection_approximation: Option<&dyn Fn(crate::types::Ty) -> Option<crate::types::Ty>>,
+    lookups: MetadataTypeLookups<'_>,
 ) -> Result<Vec<u8>, crate::metadata::class_id::ClassIdError> {
-    let mut st = StringTable::klib(classifier_applications);
+    let mut st = StringTable::klib(lookups.classifier_applications);
+    st.declaration_names = lookups.declaration_names;
     st.set_klib_annotation_fields(reference);
-    if let Some(approximate) = intersection_approximation {
+    if let Some(approximate) = lookups.intersection_approximation {
         st = st.with_intersection_approximation(approximate);
     }
     let mut requirements = VersionRequirementTable::for_reference(reference);
@@ -290,8 +289,7 @@ mod tests {
             &[],
             true,
             ReferenceProfile::of_release(crate::kotlin_version::KotlinVersion::new(2, 4, 21)),
-            crate::metadata::MetadataTypeLookups::default().classifier_applications,
-            None,
+            MetadataTypeLookups::default(),
         )
         .expect("valid Kotlin 2.4 metadata fixture declarations");
         let decoded = crate::metadata::decode::decode_package_fragment(&fragment).unwrap();
@@ -362,8 +360,10 @@ mod tests {
             &[],
             true,
             ReferenceProfile::default(),
-            &lexical,
-            None,
+            MetadataTypeLookups {
+                classifier_applications: &lexical,
+                ..MetadataTypeLookups::default()
+            },
         )
         .unwrap();
         let expected = package_fragment_with_classifier_applications(
@@ -372,8 +372,10 @@ mod tests {
             &[],
             true,
             ReferenceProfile::default(),
-            &direct,
-            None,
+            MetadataTypeLookups {
+                classifier_applications: &direct,
+                ..MetadataTypeLookups::default()
+            },
         )
         .unwrap();
         assert_eq!(actual, expected);
@@ -417,8 +419,10 @@ mod tests {
             &[],
             true,
             ReferenceProfile::default(),
-            &lookup,
-            None,
+            MetadataTypeLookups {
+                classifier_applications: &lookup,
+                ..MetadataTypeLookups::default()
+            },
         )
         .expect("valid declared metadata class names");
         let package = parse_package_fragment_checked(&fragment).expect("a decodable fragment");

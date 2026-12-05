@@ -1451,6 +1451,7 @@ pub fn build_package_with_intersection_approximation(
         lookups.intersection_approximation,
         lookups.classifier_applications,
     );
+    st.declaration_names = lookups.declaration_names;
     let mut requirements = VersionRequirementTable::for_reference(reference);
     let mut contract_types = ContractTypeTable::default();
     let mut package = Pb::new();

@@ -168,6 +168,7 @@ fn direct_classifier_application(_: TypeName) -> Result<ClassifierApplication, T
 /// Checked type facts supplied by a metadata-emitting target.
 #[derive(Clone)]
 pub struct MetadataTypeLookups<'a> {
+    pub declaration_names: Option<DeclarationNameLookup<'a>>,
     pub intersection_approximation: Option<&'a dyn Fn(Ty) -> Option<Ty>>,
     pub classifier_applications: ClassifierApplications<'a>,
     pub local_classifiers: crate::fx_hash::HashSet<TypeName>,
@@ -178,6 +179,7 @@ pub struct MetadataTypeLookups<'a> {
 impl Default for MetadataTypeLookups<'_> {
     fn default() -> Self {
         Self {
+            declaration_names: None,
             intersection_approximation: None,
             // Standalone metadata-builder tests declare no inner classifiers. Production emitters
             // replace this with their frozen checked classifier view.

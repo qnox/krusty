@@ -14,8 +14,10 @@ object Proxy {
         }
 }
 
+fun currentEndpoint() = Proxy.resolve()
+
 fun box(): String {
-    val resolved = Proxy.resolve()
+    val resolved = currentEndpoint()
     val posted = Proxy.post(resolved)
     if (posted != resolved || posted.first != "a" || posted.second != null) return "post"
     if (Proxy.current() != resolved || Proxy.choose(true, "b" to null) != resolved) return "alias"

@@ -341,8 +341,12 @@ impl KlibBackend {
             &declarations,
             self.annotations_in_metadata,
             ir.reference,
-            &classifier_application,
-            Some(&approximate),
+            crate::metadata::MetadataTypeLookups {
+                declaration_names: Some(&declaration_names),
+                intersection_approximation: Some(&approximate),
+                classifier_applications: &classifier_application,
+                ..crate::metadata::MetadataTypeLookups::default()
+            },
         ) {
             Ok(fragment) => fragment,
             Err(error) => {
