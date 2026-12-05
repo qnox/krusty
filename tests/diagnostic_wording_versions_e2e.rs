@@ -65,6 +65,10 @@ fun <T : Bound<Int>, U : T> local(x: U) {
     fun <V : U> inner(value: V) { value.missing }
     x.missing
 }
+fun localIndirect() {
+    fun <U : CharSequence, T : U> block(value: T) { value.missing }
+    fun <U : CharSequence, T : U> inferred(value: T) = value.missing
+}
 "#,
     );
 }

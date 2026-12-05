@@ -302,7 +302,11 @@ impl Checker<'_> {
             return None;
         }
         let (parameter, occurrence_bound) = receiver_type_parameter(receiver)?;
-        let declared = self.declared_tparam_bounds(parameter.as_str());
+        let identity = parameter.as_str();
+        let declared = self
+            .lexical_type_parameter_bounds
+            .written(identity)
+            .unwrap_or_else(|| self.declared_tparam_bounds(identity));
         let lexical_bound = scope
             .map_tparam_identity(parameter, |ty, _, _| ty.ty_param_bound())
             .flatten();

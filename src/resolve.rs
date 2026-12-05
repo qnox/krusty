@@ -14648,7 +14648,8 @@ impl<'a> Checker<'a> {
                 .collect(),
         );
         self.lexical_type_parameter_bounds
-            .record(&f.type_params, &semantic_tparams);
+            .record(&f.type_params, &f.type_param_bounds, &semantic_tparams);
+        let owned_type_parameters = self.publish_function_type_parameter_owner(&annotation_scope, f);
         // Collect outer local names. A parameter hides an outer same-spelled binding only after
         // its own default has been checked, so capture discovery applies that declaration order
         // below instead of removing every parameter up front.
@@ -14993,7 +14994,6 @@ impl<'a> Checker<'a> {
             scope.declare_tparams(&f.type_params, &semantic_tparams, |name| {
                 f.reified_type_params.contains(name)
             });
-            let owned_type_parameters = c.publish_function_type_parameter_owner(scope, f);
             for (index, (p, &ty)) in f.params.iter().zip(&semantic_params).enumerate() {
                 if p.name != "_" {
                     c.declare_function_parameter(scope, p, ty, None, index < f.context_count);
@@ -15018,8 +15018,8 @@ impl<'a> Checker<'a> {
                 c.this_labels.pop();
             }
             c.this_extension_receiver = previous_extension_receiver;
-            c.restore_type_parameter_owners(owned_type_parameters);
         });
+        self.restore_type_parameter_owners(owned_type_parameters);
 
         // A statement-position local class is emitted as its own body unit, so the generic AST child
         // walk above intentionally stops at that declaration. Its exact checked capture list is now
