@@ -1914,17 +1914,18 @@ fn a_class_may_have_more_than_one_constructor() {
 
 #[test]
 fn an_enum_class_is_built_whole_when_it_is_touched() {
-    if host().is_none() {
-        eprintln!("skipping: this build of krusty has no prebuilt native runtime for the host");
+    use common::native_backend::{native_image, run_native_image, NativeBox};
+
+    let Some(target) = NativeTarget::host().filter(|target| krusty_native::can_link(*target))
+    else {
         return;
-    }
+    };
     // Kotlin initializes an enum as a whole: every constant in declaration order, then the
     // companion — so a program that only ever mentions one constant still runs every constructor,
     // and in that order. Each constant is a singleton, so identity answers as equality does;
     // `toString` is the name, not the identity `kotlin.Any` would give; and `values()` hands back a
     // fresh array each call.
-    assert_eq!(
-        run("var order = \"\"\n\
+    let source = "var order = \"\"\n\
              enum class Step(val weight: Int) {\n\
              \x20   FIRST(1), SECOND(2);\n\
              \x20   init { order += name + \"(\" + weight + \")\" }\n\
@@ -1946,7 +1947,21 @@ fn an_enum_class_is_built_whole_when_it_is_touched() {
              \x20   println(Step.values().size)\n\
              \x20   println(Step.values()[0].weight)\n\
              \x20   println(Step.valueOf(\"SECOND\").ordinal)\n\
-             }\n"),
+             }\n";
+    let stem = "EnumInitialization";
+    let image = match native_image(&[(stem, source)], target) {
+        Ok(image) => image,
+        Err(NativeBox::Unavailable) => return,
+        Err(reason) => panic!("the Native enum fixture must compile and link: {reason:?}"),
+    };
+    let output = run_native_image(&image, stem, &[], b"").expect("run the Native enum fixture");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
         "SECOND\nFIRST(1)SECOND(2)|companion\n1\nFIRST\ntrue\nfalse\ntwo\n2\n1\n1\n"
     );
 }

@@ -142,6 +142,13 @@ fn runtime_objects() -> &'static Result<Vec<PathBuf>, String> {
         sources.push(function_protocol_stubs());
         sources.sort();
         let scratch = common::scratch_dir().expect("scratch directory");
+        let profile = krusty::kotlin_version::ReferenceProfile::of_release(
+            krusty::kotlin_version::environment_release(),
+        );
+        let library_quirks = format!(
+            "-DKT_DEFAULT_LIBRARY_QUIRKS={}",
+            krusty_native::library_quirks(profile)
+        );
         let compiles: Vec<(PathBuf, std::process::Child)> = sources
             .iter()
             .map(|source| {
@@ -150,6 +157,7 @@ fn runtime_objects() -> &'static Result<Vec<PathBuf>, String> {
                     .with_extension("o");
                 let child = Command::new("clang")
                     .args(compile_flags())
+                    .arg(&library_quirks)
                     .arg("-I")
                     .arg(runtime_dir())
                     .arg("-c")

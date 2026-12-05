@@ -5,23 +5,7 @@
 //! exits through the runtime ABI.
 
 use super::*;
-use krusty::kotlin_version::{Quirk, ReferenceProfile};
-
-/// The runtime's bit for each library behaviour of kotlinc-native that differs from the JVM's,
-/// as `krusty_rt.h` numbers them (`KT_LIBRARY_*`).
-const LIBRARY_QUIRKS: [(Quirk, i64); 3] = [
-    (Quirk::StringCompareToAnswersOnlyTheSign, 1),
-    (Quirk::StringBuilderReversedRangeIsIllegalArgument, 2),
-    (Quirk::FunctionReferenceEqualityAsksItsReceiver, 4),
-];
-
-/// The runtime library behaviours a program reproduces, as `kt_runtime_library_quirks` takes them.
-fn library_quirks(profile: ReferenceProfile) -> i64 {
-    LIBRARY_QUIRKS
-        .iter()
-        .filter(|(quirk, _)| profile.has(*quirk))
-        .fold(0, |bits, (_, bit)| bits | bit)
-}
+use crate::runtime::library_quirks;
 
 impl<'a> FileLowering<'a> {
     /// `kt_program_entry`: what the runtime's `_start` calls. Records the stack bottom for the
