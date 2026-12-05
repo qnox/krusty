@@ -1244,18 +1244,21 @@ pub(super) fn generic_bounds_admit_slots(
         return true;
     };
     let mut binds = seeded_gsig_binds(gsig, type_args);
-    let mut inferred = GSigBinds::default();
-    if let Some(declared_receiver) = gsig.receiver {
-        unify_inferred_ty_impl(Some(src), declared_receiver, receiver, &mut inferred);
-    }
-    for (index, (&parameter, argument)) in gsig.params.iter().zip(slots).enumerate() {
-        if !call_sig.parameter_contributes_to_inference(index) {
-            continue;
-        }
-        if let Some(argument) = argument {
-            unify_inferred_ty_impl(Some(src), parameter, *argument, &mut inferred);
-        }
-    }
+    // The receiver and the value arguments are one constraint set: a lambda parameter declared as a
+    // supertype of the receiver (`closeable.use { g: Supertype -> }`) is a contravariant use that
+    // bounds `T` from above, not a lower bound that widens `T` past its declared bound.
+    let inferred = infer_generic_call_bindings_with_receiver_from_symbols(
+        src,
+        gsig,
+        gsig.receiver.map(|_| receiver),
+        slots.iter().enumerate().filter_map(|(index, argument)| {
+            call_sig
+                .parameter_contributes_to_inference(index)
+                .then(|| argument.map(|argument| (index, argument, false)))
+                .flatten()
+        }),
+        call_sig.vararg_index,
+    );
     merge_generic_bindings_from(Some(src), gsig, type_args, &mut binds, inferred);
     let actuals = slots
         .iter()

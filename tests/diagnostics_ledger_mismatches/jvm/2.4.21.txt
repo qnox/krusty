@@ -2957,7 +2957,6 @@ compiler/testData/diagnostics/tests/inference/underscoredTypeArgumentInErroneous
 compiler/testData/diagnostics/tests/inference/underscoredTypeArgumentInTypeAliasedConstructor.kt
 compiler/testData/diagnostics/tests/inference/underscoredTypeArgumentInTypeAliasedSamConstructor.kt
 compiler/testData/diagnostics/tests/inference/underscoredTypeInForbiddenPositions.kt
-compiler/testData/diagnostics/tests/inference/unitUpperBound.kt
 compiler/testData/diagnostics/tests/inference/unsoundness1.kt
 compiler/testData/diagnostics/tests/inference/unsoundness2.kt
 compiler/testData/diagnostics/tests/inference/upperBounds/doNotInferFromBoundsOnly.kt
