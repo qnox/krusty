@@ -376,7 +376,6 @@ properties/lateinit/overrideException.kt
 ranges/contains/smartCastOnBothEndsGeneric.kt
 ranges/forInCharSequenceWithCustomIterator.kt
 ranges/forInDownTo/forNullableIntInDownTo.kt
-ranges/forInIndices/forInArrayListIndices.kt
 ranges/forInIndices/forNullableIntInArrayIndices.kt
 ranges/forInIndices/forNullableIntInCollectionIndices.kt
 ranges/forInUntil/forInUntilChar.kt
