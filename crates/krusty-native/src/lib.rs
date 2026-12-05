@@ -32,6 +32,7 @@ mod laid_out_classes;
 mod linker;
 mod prebuilt;
 mod runtime;
+mod runtime_quirks;
 mod symbols;
 
 #[cfg(feature = "test-support")]
@@ -48,7 +49,7 @@ pub use linker::{
 };
 pub use prebuilt::{prebuilt_available, runtime_objects};
 #[cfg(feature = "test-support")]
-pub use runtime::library_quirks;
+pub use runtime_quirks::library_quirks;
 
 /// The C compiler the build script built the embedded runtime with (`KRUSTY_RUNTIME_CC`, else
 /// clang), for tests that compile against the runtime's headers.
