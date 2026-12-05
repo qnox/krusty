@@ -161,7 +161,7 @@ impl<'a> FileLowering<'a> {
                     let started = body.builder.ins().icmp_imm_s(IntCC::NotEqual, state, 0);
                     body.builder.ins().bor(started, unfinished)
                 } else {
-                    body.builder.ins().icmp_imm_u(
+                    body.builder.ins().icmp_imm_s(
                         IntCC::UnsignedGreaterThanOrEqual,
                         state,
                         STATICS_STARTED,

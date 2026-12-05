@@ -588,8 +588,7 @@ fn native_a_collection_keeps_every_reachable_object() {
 /// its block initializers. A reference published by an entry still belongs to the owner.
 #[test]
 fn native_enum_entries_can_publish_roots_before_class_initialization() {
-    if !krusty::kotlin_version::environment_release()
-        .at_least(krusty::kotlin_version::KotlinVersion::V2_5_0)
+    if krusty::kotlin_version::environment_release() < krusty::kotlin_version::KotlinVersion::V2_5_0
     {
         return;
     }
