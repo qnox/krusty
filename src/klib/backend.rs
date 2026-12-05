@@ -279,6 +279,7 @@ impl KlibBackend {
             .map(|(record, (secondary, nested))| {
                 record.tail(
                     ClassTailOptions {
+                        reference: ir.reference,
                         param_assertions: false,
                         annotations_in_metadata: self.annotations_in_metadata,
                         annotation_defaults_in_metadata,
@@ -337,6 +338,7 @@ impl KlibBackend {
             &members,
             &declarations,
             self.annotations_in_metadata,
+            ir.reference,
             &classifier_application,
             Some(&approximate),
         ) {
@@ -376,11 +378,23 @@ impl KlibBackend {
                     .insert(*callable, (signature.clone(), declared.dispatch_receiver));
             }
         }
+        let checked_dependencies = file.klib_dependency_inline_bodies.and_then(|prepare| {
+            let roots = super::dependency_inline_bodies::serialized_roots(
+                ir,
+                &classes,
+                &package_exports.declarations,
+            );
+            prepare(ir, &roots)
+        });
+        let dependency_inline_bodies = checked_dependencies
+            .as_ref()
+            .map(super::dependency_inline_bodies::DependencyInlineBodies::new);
         let facts = super::inline_ir::BodyFacts {
             callables: &file.callables,
             builtins: super::inline_ir::builtin_operators(),
             exports: &package_exports.executables,
             inline_file: file.klib_first_stage_inlining.then_some(file_name.as_str()),
+            dependency_inline_bodies: dependency_inline_bodies.as_ref(),
         };
         let inline_functions =
             super::inline_ir::collect(ir, &file_name, &package_exports.declarations, &facts);
@@ -548,6 +562,10 @@ impl Default for KlibModule {
 }
 
 impl Backend for KlibBackend {
+    fn writes_klib_ir(&self) -> bool {
+        true
+    }
+
     type State = KlibModule;
 
     fn compilation_target(&self) -> CompilationTarget {
@@ -586,6 +604,10 @@ impl Backend for KlibBackend {
 }
 
 impl DependencyMetadata for KlibBackend {
+    fn writes_klib_ir(&self) -> bool {
+        true
+    }
+
     type State = KlibModule;
 
     fn compilation_target(&self) -> CompilationTarget {
@@ -1102,12 +1124,7 @@ fn record_constructor_exports(
             class.constructors.len(),
         ));
     }
-    if source.is_interface
-        || source.is_object
-        || source.is_companion
-        || source.is_enum
-        || source.is_annotation
-    {
+    if source.is_interface || source.is_object || source.is_companion {
         return Ok(());
     }
     let primary = record
@@ -1125,7 +1142,8 @@ fn record_constructor_exports(
         .skip(skipped)
         .zip(primary.into_iter().chain(secondaries))
     {
-        if declaration.visibility == crate::types::Visibility::Private {
+        // An enum's private constructor is a declaration its own constants call.
+        if declaration.visibility == crate::types::Visibility::Private && !source.is_enum {
             continue;
         }
         let signature = constructor_signature(container, declaration)
@@ -1138,7 +1156,8 @@ fn record_constructor_exports(
             module: module_name.to_owned(),
             declaration: crate::libraries::KlibDeclarationSignature::Public(signature),
         };
-        if source.is_abstract || source.is_sealed {
+        // An enum's constructor creates only its own constants, so it is a declaration only.
+        if source.is_abstract || source.is_sealed || source.is_enum {
             exports
                 .record_constructor_declaration(constructor, identity)
                 .map_err(str::to_owned)?;

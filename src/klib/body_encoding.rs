@@ -245,6 +245,10 @@ impl<'t> BodyEncoder<'t> {
                 operation.field_varint(1, self.tables.class_symbol(*class));
                 17
             }
+            BodyKind::GetEnumValue { classifier, name } => {
+                operation.field_varint(1, self.tables.enum_entry_symbol(*classifier, name));
+                20
+            }
             BodyKind::ConstructorCall {
                 target,
                 constructor_type_arguments,
@@ -270,6 +274,23 @@ impl<'t> BodyEncoder<'t> {
                 self.arguments(body, arguments, 3, &mut operation);
                 self.type_arguments(type_arguments, 4, &mut operation);
                 26
+            }
+            BodyKind::EnumConstructorCall {
+                target,
+                type_arguments,
+                arguments,
+                omitted_arguments,
+            } => {
+                operation.field_varint(1, self.callee(target, CONSTRUCTOR_SYMBOL));
+                self.arguments(body, arguments, 3, &mut operation);
+                // An argument the call leaves out is an `IrMissingExpression`.
+                for _ in 0..*omitted_arguments {
+                    let mut missing = Pb::new();
+                    missing.field_message(44, &Pb::new());
+                    operation.repeated_message(3, &missing);
+                }
+                self.type_arguments(type_arguments, 4, &mut operation);
+                27
             }
             BodyKind::InstanceInitializerCall(class) => {
                 let signature =
@@ -406,7 +427,7 @@ impl<'t> BodyEncoder<'t> {
         // undefined offset, while the entry still names the source the inlined body came from.
         inlined.field_varint(4, u64::MAX);
         inlined.field_varint(5, u64::MAX);
-        inlined.field_varint(6, u64::from(self.tables.file_entry(&expansion.file_name)));
+        inlined.field_varint(6, u64::from(self.tables.source_file_entry(&expansion.file)));
 
         let mut return_body = Pb::new();
         return_body.repeated_message(1, &expression_statement(ty, 43, &inlined));

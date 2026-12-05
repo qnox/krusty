@@ -797,6 +797,8 @@ pub enum FirCallableReferenceTarget {
         /// the leading unbound reference parameter; ordinary/nested constructors leave it absent.
         outer: Option<ResolvedTy>,
         parameters: Box<[ResolvedTy]>,
+        /// Position of the vararg in `parameters`, excluding the enclosing instance.
+        vararg_parameter: Option<u32>,
         result: ResolvedTy,
     },
     External {
@@ -811,6 +813,8 @@ pub enum FirCallableReferenceTarget {
         declared_receiver: Option<ResolvedTy>,
         extension_receiver: bool,
         parameters: Box<[ResolvedTy]>,
+        /// Position of the vararg in `parameters`, excluding dispatch or extension receivers.
+        vararg_parameter: Option<u32>,
         result: ResolvedTy,
         /// The provider's declared result before call-site substitution.
         declared_result: Option<ResolvedTy>,

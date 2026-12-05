@@ -147,7 +147,7 @@ fn a_script_class_name_comes_from_its_file_like_kotlinc() {
 }
 
 #[test]
-fn a_script_without_its_template_on_the_classpath_extends_nothing_like_kotlinc() {
+fn script_template_selection_without_the_script_runtime_matches_kotlinc() {
     let classes = common::classes_against_kotlinc_module_without_script_runtime(&[(
         "bare.kts",
         "fun f() = 1\nprintln(f())\n",

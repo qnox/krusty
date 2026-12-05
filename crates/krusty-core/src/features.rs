@@ -296,6 +296,7 @@ const MODELED_FEATURES: &[&str] = &[
     "ReportDeprecationsOfClassifiersInImplicitInvokes",
     "ReportDeprecationsOfOuterImportedClasses",
     "ReportReificationProblemsInDnnAndFlexible",
+    "ReportSubclassCantCallCompanionProtectedNonStaticWithGenerics",
     "ReportTypeVarianceConflictsInDnnAndFlexible",
     "UnitConversionsOnArbitraryExpressions",
     "WhenGuards",
@@ -521,10 +522,12 @@ impl LangFeatures {
     /// by kotlinc's rules in the command line's `language_settings`, never here.
     pub fn apply_directive(&mut self, payload: &str) {
         for tok in payload.split([' ', ',', '\t']).filter(|s| !s.is_empty()) {
-            if let Some(name) = tok.strip_prefix('+') {
-                self.enable(name);
-            } else if let Some(name) = tok.strip_prefix('-') {
-                self.disable(name);
+            let (sign, name) = match tok.as_bytes().first() {
+                Some(b'+' | b'-') => tok.split_at(1),
+                _ => continue,
+            };
+            for spelling in self.table().spellings_in_release(name) {
+                self.set(spelling, sign == "+");
             }
         }
     }
@@ -707,6 +710,20 @@ impl LangFeatures {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn source_directives_follow_the_selected_release_feature_names() {
+        let mut current = LangFeatures::for_release_default(KotlinVersion::V2_5_0);
+        current.apply_directive("+CompanionBlocksAndExtensions -CompanionBlocks");
+        assert!(current.has("CompanionExtensions"));
+        assert!(!current.has("CompanionBlocks"));
+
+        let mut older = LangFeatures::for_release_default(KotlinVersion::V2_4_21);
+        older.apply_directive("+CompanionBlocks");
+        assert!(older.has("CompanionBlocksAndExtensions"));
+        older.apply_directive("-CompanionExtensions");
+        assert!(!older.has("CompanionBlocksAndExtensions"));
+    }
 
     #[test]
     fn a_release_default_uses_that_releases_latest_stable_language_level() {

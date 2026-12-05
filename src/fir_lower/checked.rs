@@ -182,6 +182,7 @@ impl BodyLowering<'_> {
             classifier,
             outer,
             parameters,
+            vararg_parameter,
             result,
         } = &target
         {
@@ -191,6 +192,7 @@ impl BodyLowering<'_> {
                     classifier: *classifier,
                     outer: *outer,
                     parameters,
+                    vararg_parameter: *vararg_parameter,
                     result: *result,
                 },
                 binding,
@@ -431,6 +433,11 @@ impl BodyLowering<'_> {
             return Ok(None);
         }
 
+        let vararg_parameter = (0..signature_parameters.len() as u32).find(|&parameter| {
+            self.index
+                .callable_parameter(callable.id, parameter)
+                .is_some_and(|parameter| parameter.flags().is_vararg())
+        });
         let arguments = if let Some(adaptation) = adaptation {
             if adaptation.arguments.len() != signature_parameters.len() {
                 return Ok(None);
@@ -443,15 +450,19 @@ impl BodyLowering<'_> {
                         let Some(&source_ty) = reference.params.get(*source as usize) else {
                             return Ok(None);
                         };
-                        IrCheckedArgument::Expression {
+                        let ty = signature_parameters[parameter as usize];
+                        let value = self.adapted_reference_argument_read(
+                            own_start + *source,
+                            source_ty,
+                            ty,
+                        );
+                        super::checked_arguments::reference_argument(
+                            self.ir,
                             parameter,
-                            value: self.adapted_reference_argument_read(
-                                own_start + *source,
-                                source_ty,
-                                signature_parameters[parameter as usize],
-                            ),
-                            context: Default::default(),
-                        }
+                            value,
+                            ty,
+                            vararg_parameter,
+                        )
                     }
                     crate::fir::FirAdaptedReferenceArgument::Context => {
                         let Some(&slot) = context_capture_slots.get(parameter as usize) else {
@@ -509,17 +520,18 @@ impl BodyLowering<'_> {
                 .iter()
                 .zip(own_parameter_slots)
                 .enumerate()
-                .map(
-                    |(parameter, (&source_type, source))| IrCheckedArgument::Expression {
-                        parameter: parameter as u32,
-                        value: self.adapted_reference_argument_read(
-                            own_start + source,
-                            source_type,
-                            signature_parameters[parameter],
-                        ),
-                        context: Default::default(),
-                    },
-                )
+                .map(|(parameter, (&source_type, source))| {
+                    let ty = signature_parameters[parameter];
+                    let value =
+                        self.adapted_reference_argument_read(own_start + source, source_type, ty);
+                    super::checked_arguments::reference_argument(
+                        self.ir,
+                        parameter as u32,
+                        value,
+                        ty,
+                        vararg_parameter,
+                    )
+                })
                 .collect::<Vec<_>>()
         };
         // The adapter body is a separate JVM method. Its value slots start with the captured

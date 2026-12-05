@@ -392,6 +392,7 @@ mod lambda_exit_checks;
 mod package_qualifier_forms;
 mod package_qualifier_type_arguments;
 mod receiver_tower;
+pub use receiver_tower::ImplicitReceiverSelection;
 mod receiver_uses;
 mod reflection_locals;
 mod reified_type_arguments;
@@ -17664,14 +17665,7 @@ fun box(): String {
                     | "Factory"
                     | "JavaState"
             ) {
-                return std::rc::Rc::new(crate::libraries::ResolvedSymbols {
-                    builtin_classifier: false,
-                    classifier_name: None,
-                    classifier_declaration: None,
-                    classifier: None,
-                    callables: crate::libraries::Callables::None,
-                    importable_declaration: false,
-                });
+                return std::rc::Rc::new(crate::libraries::ResolvedSymbols::default());
             }
             if matches!(name, "conflictingNames" | "conflictingNamesExt") {
                 let extension = name.ends_with("Ext");
@@ -17708,10 +17702,6 @@ fun box(): String {
                     info
                 };
                 return std::rc::Rc::new(crate::libraries::ResolvedSymbols {
-                    builtin_classifier: false,
-                    classifier_name: None,
-                    classifier_declaration: None,
-                    classifier: None,
                     callables: crate::libraries::Callables::Functions(
                         crate::libraries::FunctionSet {
                             overloads: vec![
@@ -17736,7 +17726,7 @@ fun box(): String {
                             ],
                         },
                     ),
-                    importable_declaration: false,
+                    ..Default::default()
                 });
             }
             let (kind, receiver, owner, name, params, ret, descriptor) = match name {
@@ -17879,14 +17869,10 @@ fun box(): String {
                 ..Default::default()
             };
             std::rc::Rc::new(crate::libraries::ResolvedSymbols {
-                builtin_classifier: false,
-                classifier_name: None,
-                classifier_declaration: None,
-                classifier: None,
                 callables: crate::libraries::Callables::Functions(crate::libraries::FunctionSet {
                     overloads: vec![info],
                 }),
-                importable_declaration: false,
+                ..Default::default()
             })
         }
 
@@ -23384,6 +23370,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         field_receiver_identity: None,
         expr_lowers: selected_external_members::SelectionTable::new(&selected_external_members),
         selected_callable_reference_diagnostics: HashMap::default(),
+        selected_callable_reference_parameters: HashMap::default(),
         resolved_sam_conversions: selected_external_members::SelectionTable::new(
             &selected_external_members,
         ),
@@ -25002,36 +24989,6 @@ fn receiver_label_identity(index: usize) -> (usize, usize) {
     (usize::MAX, index)
 }
 
-/// Runtime identity of the implicit receiver selected by semantic resolution.
-///
-/// `ty` is the receiver type used to select the member. `current` is deliberately separate: a
-/// generated subclass can implement the current receiver at runtime (an enum-entry body is checked
-/// as `A` but lowered with `this: A$Entry`). Lowering must load that receiver by identity instead of
-/// repeating a subtype search from the physical scope.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ImplicitReceiverSelection {
-    pub ty: Ty,
-    pub current: bool,
-    /// Position in the checker receiver tower, nearest first. Lowering consumes this stable scope
-    /// coordinate instead of searching same-typed receivers again.
-    pub receiver_depth: usize,
-    /// Exact stable classifier declaration for a class-receiver rung. This makes labeled and
-    /// captured enclosing `this` values independent of unrelated receiver-tower rungs.
-    pub classifier: Option<crate::fir::DeclarationId>,
-    /// Exact lexical binding for a context receiver parameter. Ordinary dispatch/extension receivers
-    /// leave this unset and use their receiver coordinate.
-    pub context_binding: Option<ContextBinding>,
-    /// Exact singleton declaration when the selected receiver is a lexical object rather than a
-    /// scoped `this` value. `None` means lowering must materialize the selected scoped receiver.
-    pub singleton: Option<SingletonValue>,
-    /// The selected rung is a context parameter rather than a dispatch, extension or lambda
-    /// receiver. kotlinc reads a context parameter passed as an implicit context argument with no
-    /// source offsets, while it reads a receiver at the call's own.
-    pub context_parameter: bool,
-    /// Role-authenticated frame changes, consumed only for construction-site forwards.
-    pub(crate) construction_sites: Vec<constructor_receiver_frames::ConstructorReceiverProjection>,
-}
-
 pub use crate::context_parameters::ContextBindingSource;
 pub use context_argument_selection::{ContextBinding, ResolvedContextArgument};
 
@@ -25419,6 +25376,8 @@ struct Checker<'a> {
     expr_lowers: selected_external_members::SelectionTable<ExprId, ExprLowering>,
     selected_callable_reference_diagnostics:
         HashMap<ExprId, callable_reference_publication::SelectedReferenceDiagnostic>,
+    selected_callable_reference_parameters:
+        HashMap<ExprId, Box<[crate::fir::ResolvedParameterIdentity]>>,
     resolved_sam_conversions:
         selected_external_members::SelectionTable<ExprId, ResolvedSamConversion>,
     inferred_fun_rets: HashMap<(u32, u32), Ty>,
@@ -28105,6 +28064,9 @@ impl<'a> Checker<'a> {
             context_parameter: receiver
                 .receiver_role
                 .is_some_and(ReceiverDeclarationRole::is_context_parameter),
+            context_receiver_role: receiver
+                .receiver_role
+                .filter(|role| role.is_context_parameter()),
             construction_sites: self
                 .constructor_receiver_frames
                 .iter()
@@ -28323,14 +28285,6 @@ impl<'a> Checker<'a> {
             .get(&value.0)
             .copied()
             .unwrap_or_else(|| self.span(value))
-    }
-
-    fn value_diagnostic_span(&self, value: ExprId, actual: Ty) -> Span {
-        if actual == Ty::Null {
-            self.span(value)
-        } else {
-            self.value_operator_span(value)
-        }
     }
 
     fn member_name_span(&self, member: ExprId, name: &str) -> Span {
@@ -43262,11 +43216,8 @@ impl<'a> Checker<'a> {
         receiver: Option<ExprId>,
         name: String,
     ) -> Ty {
-        self.selected_callable_reference_diagnostics.remove(&e);
-        self.callable_reference_types.remove(&e);
-        // Reflection classifiers inherit one callable
-        // signature in metadata. Overload selection consumes that semantic signature; the original
-        // nominal expectation remains below to determine the expression's reflection API type.
+        self.clear_callable_reference_publication(e);
+        // Selection uses the inherited callable signature of a reflection classifier.
         let selection_expected = expected.and_then(|expected| match expected.non_null() {
             function if function.is_fun() => Some(function),
             _ => {

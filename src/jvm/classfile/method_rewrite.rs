@@ -43,7 +43,7 @@ pub(super) enum BodyStage {
 }
 
 impl CodeBuilder {
-    /// Keep this body as written for an inlining caller: kotlinc writes it unoptimized.
+    /// Record that the body retains the suspension markers an inlining caller reads.
     pub fn keep_for_inlining(&mut self) {
         self.kept_for_inlining = true;
     }
@@ -475,8 +475,11 @@ impl ClassWriter {
             post_coroutine: stage == BodyStage::Transformed,
             kept_for_inlining: stage == BodyStage::KeptForInlining,
         };
+        let laid_out_inline_locals =
+            crate::jvm::bytecode_passes::spliced_locals::sort_scoped_locals(&mut node);
         let removed_locals = match pipeline::optimize(&mut node, &context) {
             Outcome::Changed { removed_locals } => removed_locals,
+            Outcome::Unchanged if laid_out_inline_locals => vec![false; node.local_variables.len()],
             Outcome::Unchanged => return None,
             Outcome::Declined => {
                 self.trace_as_emitted(source, format_args!("a pass declined the body"));

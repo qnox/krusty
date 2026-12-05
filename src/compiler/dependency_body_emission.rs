@@ -948,6 +948,7 @@ pub(super) fn emit_dependencies<B: Backend>(
             classifiers: CheckedBackendClassifiers::new(module_facts, platform),
             callables,
             klib_first_stage_inlining: false,
+            klib_dependency_inline_bodies: None,
             dependency_exports: exports,
             native_plugins: symbols.native_plugins(),
             module_name: &support_module,

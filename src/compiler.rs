@@ -7,6 +7,7 @@ mod capture_storage;
 mod checked_body_observer;
 mod declaration_metadata;
 mod dependency_body_emission;
+mod dependency_inline_serialization;
 mod dependency_inline_templates;
 mod diagnostic_recovery;
 mod emission_session;
@@ -86,6 +87,7 @@ pub fn emit_analyzed_with_origins_to<B: Backend>(
         &mut target,
         diags,
         PassTwoHooks {
+            writes_dependency_klib_ir: false,
             before_target: &mut |_, _| {},
             checked_bodies: &mut NoObserver,
             artifacts: &mut *sink,
@@ -121,6 +123,7 @@ struct CompletedSourceIr {
 
 /// What a caller of [`emit_analyzed_into`] sees of Pass 2.
 struct PassTwoHooks<'a> {
+    writes_dependency_klib_ir: bool,
     /// Observes each immutable checked file and may attach dependency-export facts before target
     /// representation consumes it.
     before_target: &'a mut dyn FnMut(&mut CheckedIrFile<'_>, &mut DiagSink),
@@ -143,6 +146,7 @@ fn emit_analyzed_into<B: Backend>(
 ) -> Option<target_emission::CheckedModule> {
     let backend = emission.backend;
     let PassTwoHooks {
+        writes_dependency_klib_ir,
         before_target,
         checked_bodies,
         artifacts,
@@ -236,6 +240,10 @@ fn emit_analyzed_into<B: Backend>(
         source_map: &source_map,
         sources: &observed_sources,
     });
+    let dependency_platform = symbols.shared_semantic_platform();
+    let prepare_dependency_bodies = |file: &crate::ir::IrFile, roots: &[crate::ir::ExprId]| {
+        dependency_inline_serialization::for_roots(file, roots, dependency_platform.as_ref())
+    };
     let mut retained = target_emission::RetainedFiles::default();
     for (raw_source, source) in reparse_sources.iter().enumerate() {
         // Java declaration headers participated in Pass 1 through the platform provider. Java
@@ -266,8 +274,14 @@ fn emit_analyzed_into<B: Backend>(
         let features = reparse_sources.features().for_source(source.text());
         ir.recursive_type_of = features.has("JvmSupportRecursiveTypeOf");
         ir.wraps_tail_call_continuations = features.has("WrapContinuationForTailCallFunctions");
+        // `CompanionBlocks` is a feature of its own only from the release that split it from
+        // `CompanionBlocksAndExtensions`; kotlinc-native's order follows the feature, not the
+        // combined one an older release has.
+        ir.companion_blocks_enabled =
+            features.table().get("CompanionBlocks").is_some() && features.has("CompanionBlocks");
         ir.reference = features.reference();
-        ir.record_floating_point_text(target);
+        ir.source_language = features.language_version();
+        ir.record_body_constant_folding(target);
         ir.source_debug =
             crate::ir::SourceDebug::from_map(&source_map, source_id, &source_line_counts);
         let mut sink = match crate::fir_lower::CommonIrBodySink::new(&index, source_id, &mut ir) {
@@ -498,7 +512,17 @@ fn emit_analyzed_into<B: Backend>(
         ) else {
             continue;
         };
+        let writes_target_klib_ir = backend.writes_klib_ir();
+        if file.klib_first_stage_inlining
+            && features.has("IrCrossModuleInlinerBeforeKlibSerialization")
+            && (writes_target_klib_ir || writes_dependency_klib_ir)
+        {
+            file.klib_dependency_inline_bodies = Some(&prepare_dependency_bodies);
+        }
         before_target(&mut file, diags);
+        if !writes_target_klib_ir {
+            file.klib_dependency_inline_bodies = None;
+        }
         if diags.has_errors() {
             continue;
         }
@@ -601,6 +625,7 @@ pub(crate) fn lower_analyzed_observing(
         },
         diags,
         PassTwoHooks {
+            writes_dependency_klib_ir: false,
             before_target: &mut |_, _| {},
             checked_bodies: observer,
             artifacts: &mut |_, _| {

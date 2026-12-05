@@ -34,7 +34,7 @@ pub(in crate::codegen) use class_statics::FileInitialization;
 mod dependency_exports;
 mod enums;
 mod exceptions;
-mod function_values;
+pub(super) mod function_values;
 mod generated_members;
 mod host_imports;
 mod intrinsic_operations;
@@ -1737,6 +1737,15 @@ impl<'a> Body<'a> {
                 self.intrinsic(operation, dispatch_receiver, &args)?;
             }
             IrExpr::Call {
+                callee: ref call_callee,
+                dispatch_receiver: Some(receiver),
+                args,
+            } if function_values::is_function_value_invocation(self.ir, self.callables, id)
+                && let Callee::External { params, ret, .. } = &**call_callee =>
+            {
+                self.invoke_function(receiver, &args, params, *ret)?;
+            }
+            IrExpr::Call {
                 dispatch_receiver: Some(receiver),
                 args,
                 ..
@@ -2321,10 +2330,12 @@ impl<'a> Body<'a> {
                 }
             }
         }
-        if !exhaustive && carried.is_some() {
-            // A `when` used as a value covers every case; the frontend proved the last condition
-            // holds whenever the earlier ones do not.
-            self.code.unreachable();
+        if !exhaustive && (carried.is_some() || self.ir.whens.exhaustive.contains_key(&id)) {
+            // A `when` the frontend proved exhaustive has no `else`: the last condition holds
+            // whenever the earlier ones do not, unless the hierarchy it was checked against
+            // gained a member after it was compiled. Kotlin's answer to that is
+            // `NoWhenBranchMatchedException`, which a program may catch.
+            self.no_when_branch_matched()?;
         }
         for _ in 0..open {
             self.close();

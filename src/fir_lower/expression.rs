@@ -1469,6 +1469,9 @@ impl BodyLowering<'_> {
                     let recorded =
                         super::generics::type_parameters_by_identity(self.index, type_parameters);
                     self.ir.record_lambda_type_parameters(impl_fn, recorded);
+                    let closure = self.lambda_closure_type_parameters(body);
+                    self.ir
+                        .record_lambda_closure_type_parameters(impl_fn, closure);
                     self.ir.record_lambda_class_provenance(
                         impl_fn,
                         crate::ir::type_reflection::LambdaClassProvenance::SourceFunction,

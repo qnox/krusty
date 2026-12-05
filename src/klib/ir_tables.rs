@@ -11,6 +11,7 @@ use crate::types::{Ty, TyKind, TypeName};
 
 pub(super) const FUNCTION_SYMBOL: u64 = 0;
 pub(super) const CONSTRUCTOR_SYMBOL: u64 = 1;
+pub(super) const ENUM_ENTRY_SYMBOL: u64 = 2;
 pub(super) const FIELD_SYMBOL: u64 = 3;
 pub(super) const VALUE_PARAMETER_SYMBOL: u64 = 4;
 pub(super) const RETURNABLE_BLOCK_SYMBOL: u64 = 5;
@@ -151,6 +152,12 @@ impl IrTables {
         let signature = KlibPublicIdSignature::classifier(classifier);
         let slot = self.public_signature(&signature);
         symbol(slot, CLASS_SYMBOL)
+    }
+
+    pub(super) fn enum_entry_symbol(&mut self, classifier: TypeName, name: &str) -> u64 {
+        let signature = KlibPublicIdSignature::enum_entry(classifier, name);
+        let slot = self.public_signature(&signature);
+        symbol(slot, ENUM_ENTRY_SYMBOL)
     }
 
     pub(super) fn public_signature(&mut self, signature: &KlibPublicIdSignature) -> u32 {
@@ -301,8 +308,31 @@ impl IrTables {
     }
 
     pub(super) fn file_entry(&mut self, name: &str) -> u32 {
+        self.file_entry_with_lines(name, &[], 0)
+    }
+
+    pub(super) fn source_file_entry(
+        &mut self,
+        file: &crate::metadata::klib_ir::tree::KlibIrFileEntry,
+    ) -> u32 {
+        self.file_entry_with_lines(
+            &file.name,
+            &file.line_start_offsets,
+            file.first_relevant_line_index,
+        )
+    }
+
+    fn file_entry_with_lines(&mut self, name: &str, offsets: &[i32], first_line: i32) -> u32 {
         let name = self.string(name);
         let mut entry = Pb::new();
+        let offsets = offsets
+            .iter()
+            .map(|&offset| offset as u64)
+            .collect::<Vec<_>>();
+        entry.field_packed_varints(2, &offsets);
+        if first_line != 0 {
+            entry.field_varint(3, first_line as u64);
+        }
         entry.field_varint(4, u64::from(name));
         let bytes = entry.into_bytes();
         if let Some(index) = self

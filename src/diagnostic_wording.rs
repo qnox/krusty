@@ -274,6 +274,10 @@ pub fn java_field_shadowed_by_kotlin_property(property: &str) -> NamedMessage {
     }
 }
 
+/// kotlinc's text of the diagnostic `ReportSubclassCantCallCompanionProtectedNonStaticWithGenerics`
+/// turns from a warning into an error.
+pub const SUBCLASS_COMPANION_PROTECTED_MESSAGE: &str = "Using protected members that are not '@JvmStatic' in the superclass companion is not yet supported.";
+
 #[cfg(test)]
 mod tests {
     use super::*;

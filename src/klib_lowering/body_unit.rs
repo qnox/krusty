@@ -357,7 +357,7 @@ enum PendingInitialization<'a> {
     },
     /// The arguments of each constant of a materialized enum class, in declaration order, which
     /// lower to the constants' own rather than to the function's body.
-    EnumEntries(Vec<Vec<crate::metadata::klib_ir::tree::KlibIrExprId>>),
+    EnumEntries(Vec<super::enum_classes::EnumEntryInitialization>),
 }
 
 /// The declaration of a body this unit emits, and for a value class member, its class.
@@ -987,19 +987,10 @@ impl DependencyBodyUnit {
                 KlibBodyDeclineReason::CalleeDeclined(decline) => *decline,
                 reason => KlibBodyDecline::new(body.identity.declaration.clone(), reason),
             };
-            if let Some((class, PendingInitialization::EnumEntries(arguments))) =
-                &body.initialization
+            if linker
+                .lower_enum_entry_arguments(&mut self.ir, &self.builtins, &body)
+                .map_err(declined)?
             {
-                BodyLowering::new(
-                    body.arena,
-                    function,
-                    &body.header,
-                    &self.builtins,
-                    &mut self.ir,
-                    &mut linker,
-                )
-                .enum_entry_arguments(*class, arguments)
-                .map_err(declined)?;
                 continue;
             }
             // The secondary constructor a class initialization materialized, which carries its
@@ -1035,6 +1026,7 @@ impl DependencyBodyUnit {
                         &self.builtins,
                         &mut self.ir,
                         &mut linker,
+                        local.member_fields(),
                     )
                     .map(|()| lowered)
                 })
@@ -1112,6 +1104,7 @@ impl DependencyBodyUnit {
                             &self.builtins,
                             &mut self.ir,
                             &mut linker,
+                            None,
                         )
                         .map(|()| lowered)
                     }),
@@ -1539,7 +1532,28 @@ impl<'s> CallLinker for Linker<'_, 's> {
                     declaration: KlibDeclarationSignature::FileLocal { .. },
                     ..
                 },
-            ) => self.link_file_private(ir, signature, identity),
+            ) => {
+                if let Some(intrinsic) = self.sources.intrinsics.get(&identity) {
+                    // The stdlib spells this private function as one compiler operation: a call
+                    // of its declaration the target emitter realizes, never a lowered body.
+                    let (arena, declaration) =
+                        self.sources.bodies.function(&identity).ok_or_else(|| {
+                            KlibBodyDeclineReason::CalleeDeclined(Box::new(KlibBodyDecline::new(
+                                signature.clone(),
+                                KlibBodyDeclineReason::Unjoined,
+                            )))
+                        })?;
+                    return self.link_target_intrinsic(
+                        &signature,
+                        &identity,
+                        None,
+                        arena,
+                        declaration,
+                        intrinsic,
+                    );
+                }
+                self.link_file_private(ir, signature, identity)
+            }
             // A fake override links to the member it inherits only as a call of that member
             // (`inherited_member`); any other use of it names no declaration of this module.
             KlibCalleeOrigin::Exact(_) | KlibCalleeOrigin::Missing => {
@@ -1924,45 +1938,14 @@ impl<'s> CallLinker for Linker<'_, 's> {
             .function(&identity)
             .ok_or_else(|| callee_declined(KlibBodyDeclineReason::Unjoined))?;
         if let Some(intrinsic) = self.sources.intrinsics.get(&identity) {
-            let selected = selected_callable_for_header_purpose(
+            return self.link_target_intrinsic(
+                &signature,
+                &identity,
                 selected,
-                HeaderPurpose::External,
                 arena,
                 declaration,
-                Some(self.sources.bodies),
-            )
-            .map_err(callee_declined)?;
-            self.cross_check_intrinsic(callee, selected, intrinsic)?;
-            // A target intrinsic stays an ordinary call of its declaration; only the target's
-            // emitter realizes it, through the provider fact frozen on the external handle. The
-            // authenticated record, not the serialized header, fixes the call's shape.
-            let Some(emitted) = self.sources.externals.get(&identity) else {
-                return Err(KlibBodyDeclineReason::SignatureMismatch(
-                    "an authenticated target intrinsic has no provider external handle".to_owned(),
-                ));
-            };
-            return Ok(LinkedCallee {
-                callee: Callee::External {
-                    target: emitted.target(),
-                    default_provider: None,
-                    params: intrinsic.params().to_vec(),
-                    ret: intrinsic.ret(),
-                    substitutions: Vec::new(),
-                    defaults: Vec::new(),
-                    extension_receiver_parameter: None,
-                    operator: None,
-                },
-                receiver: intrinsic.receiver(),
-                params: intrinsic.params().to_vec(),
-                ret: intrinsic.ret(),
-                context_count: 0,
-                singleton_dispatch: None,
-                type_parameters: Vec::new(),
-                type_parameter_bounds: Some(Vec::new()),
-                class_type_parameters: self.class_type_parameters(selected)?,
-                parameter_defaults: Vec::new(),
-                edge: super::CallEdge::default(),
-            });
+                intrinsic,
+            );
         }
         if let Some(&emitted) = self.sources.externals.get(&identity) {
             if emitted.is_constructor() || emitted.constructor_initializer_target().is_some() {
@@ -2511,9 +2494,65 @@ impl<'s> Linker<'_, 's> {
         }
     }
 
+    /// A call of an authenticated target intrinsic. It stays an ordinary call of its declaration;
+    /// only the target's emitter realizes it, through the provider fact frozen on the external
+    /// handle. The authenticated record, not the serialized header, fixes the call's shape.
+    fn link_target_intrinsic(
+        &self,
+        signature: &KlibDeclarationSignature,
+        identity: &KlibDependencyCallable,
+        selected: Option<SelectedKlibCallables<'s, '_>>,
+        arena: &'s KlibIrArena,
+        declaration: &'s KlibIrFunction,
+        intrinsic: &KlibIntrinsicCallable,
+    ) -> Result<LinkedCallee, KlibBodyDeclineReason> {
+        let callee_declined = |reason| {
+            KlibBodyDeclineReason::CalleeDeclined(Box::new(KlibBodyDecline::new(
+                signature.clone(),
+                reason,
+            )))
+        };
+        let selected = selected_callable_for_header_purpose(
+            selected,
+            HeaderPurpose::External,
+            arena,
+            declaration,
+            Some(self.sources.bodies),
+        )
+        .map_err(callee_declined)?;
+        self.cross_check_intrinsic(signature, selected, intrinsic)?;
+        let Some(emitted) = self.sources.externals.get(identity) else {
+            return Err(KlibBodyDeclineReason::SignatureMismatch(
+                "an authenticated target intrinsic has no provider external handle".to_owned(),
+            ));
+        };
+        Ok(LinkedCallee {
+            callee: Callee::External {
+                target: emitted.target(),
+                default_provider: None,
+                params: intrinsic.params().to_vec(),
+                ret: intrinsic.ret(),
+                substitutions: Vec::new(),
+                defaults: Vec::new(),
+                extension_receiver_parameter: None,
+                operator: None,
+            },
+            receiver: intrinsic.receiver(),
+            params: intrinsic.params().to_vec(),
+            ret: intrinsic.ret(),
+            context_count: 0,
+            singleton_dispatch: None,
+            type_parameters: Vec::new(),
+            type_parameter_bounds: Some(Vec::new()),
+            class_type_parameters: self.class_type_parameters(selected)?,
+            parameter_defaults: Vec::new(),
+            edge: super::CallEdge::default(),
+        })
+    }
+
     fn cross_check_intrinsic(
         &self,
-        callee: &KlibPublicIdSignature,
+        callee: &KlibDeclarationSignature,
         selected: Option<KlibBodyCallable<'s>>,
         intrinsic: &KlibIntrinsicCallable,
     ) -> Result<(), KlibBodyDeclineReason> {
@@ -2527,7 +2566,7 @@ impl<'s> Linker<'_, 's> {
         {
             return Err(KlibBodyDeclineReason::CalleeDeclined(Box::new(
                 KlibBodyDecline::new(
-                    KlibDeclarationSignature::Public(callee.clone()),
+                    callee.clone(),
                     KlibBodyDeclineReason::SignatureMismatch(
                         "an authenticated intrinsic disagrees with its selected provider record"
                             .to_owned(),

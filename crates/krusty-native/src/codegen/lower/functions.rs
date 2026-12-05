@@ -441,13 +441,15 @@ impl<'a> FileLowering<'a> {
                 arity: declared, ..
             } = &self.ir.exprs[index]
             {
-                // The adapter around a function value counts only the interface method's checked
-                // parameters; the continuation its suspend implementation takes follows them. A
-                // suspend lambda written at the conversion already counts it.
-                let continuation = usize::from(sam.as_ref().is_some_and(|target| {
-                    target.suspend && (target.wraps_function_value || target.function_adapter)
-                }));
-                if usize::from(*declared) + continuation != arity {
+                // The physical frame of a suspend implementation is the interface method's checked
+                // parameters and then its continuation, whichever way the conversion was written;
+                // the lambda node's own arity counts the continuation in some of those forms and
+                // not in others.
+                let expected = match sam.as_ref().filter(|target| target.suspend) {
+                    Some(target) => target.parameters.len() + 1,
+                    None => usize::from(*declared),
+                };
+                if expected != arity {
                     return Err(declined!(
                         "a lambda of arity {declared} whose body takes {} parameters for {} \
                          captures",
@@ -734,7 +736,15 @@ impl<'a> FileLowering<'a> {
                 .function_carriers(PlanKey::Callable(callable))
                 .map(|(parameters, result)| (parameters.to_vec(), result))
                 .ok_or("a functional interface method with no module-wide carriers")?,
-            None => (target.declared_parameters.clone(), target.declared_result),
+            None => {
+                // The interface is itself a suspend function type: its one `invoke` takes the
+                // caller's continuation after the declared parameters, as a suspend lambda's does.
+                let mut parameters = target.declared_parameters.clone();
+                if target.suspend {
+                    parameters.push(any());
+                }
+                (parameters, target.declared_result)
+            }
         };
         let mut signature = vec![any()];
         signature.extend(parameters.iter().copied());
@@ -843,6 +853,30 @@ impl<'a> FileLowering<'a> {
             for descriptor in self.dependency_interface_memberships(interface, &local_interfaces)? {
                 if !interfaces.contains(&descriptor) {
                     interfaces.push(descriptor);
+                }
+            }
+        }
+        // `KType.interfaces` is flat, so an object that is itself a function value names the
+        // markers an `is` against its function type asks about, as a plain lambda does: the
+        // physical `FunctionN`, bare `Function`, and a suspend function's source arity.
+        if object.function_invoke {
+            let physical = parameters.len();
+            if physical <= 22 {
+                for marker in [
+                    format!("kt_type_function{physical}"),
+                    "kt_type_function".into(),
+                ] {
+                    let marker = self.import_data(&marker)?;
+                    if !interfaces.contains(&marker) {
+                        interfaces.push(marker);
+                    }
+                }
+                if target.suspend && physical > 0 {
+                    let marker =
+                        self.import_data(&format!("kt_type_suspend_function{}", physical - 1))?;
+                    if !interfaces.contains(&marker) {
+                        interfaces.push(marker);
+                    }
                 }
             }
         }

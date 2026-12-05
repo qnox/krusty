@@ -185,7 +185,6 @@ callableReference/function/local/enumExtendsTrait.kt
 callableReference/function/local/extensionToLocalClass.kt
 callableReference/function/local/extensionWithClosure.kt
 callableReference/function/local/localLocal.kt
-callableReference/function/local/withValueArguments.kt
 callableReference/function/nestedExtensionInSAMInterface.kt
 callableReference/function/referenceToStaticOrStaticLike.kt
 callableReference/function/sortListOfStrings.kt
@@ -925,7 +924,6 @@ increment/classVarargGetSet.kt
 increment/classVarargGetSetEvaluationOrder.kt
 increment/classWithGetSet.kt
 increment/genericClassWithGetSet.kt
-increment/memberExtOnLong.kt
 increment/mutableListElement.kt
 increment/postfixIncrementOnClass.kt
 inference/capturedSelfInsideIntersection.kt
@@ -998,7 +996,6 @@ inline/inline26.kt
 inline/inline5.kt
 inline/inlineCallInsideStringTemplate.kt
 inline/iteratorOnInlineFunctionResult.kt
-inline/kt26117.kt
 inline/kt67024.kt
 inline/kt67866.kt
 inline/kt69041.kt
@@ -1730,7 +1727,6 @@ regressions/NestedLambdaResultRejectsMismatchedParameter.kt
 regressions/NullableFunctionValueSuspendConversion.kt
 regressions/ReceiverLifetimeContrast.kt
 regressions/SpacedTypeAnnotationParenthesizedFunctionType.kt
-regressions/StringConcatIndyChunkedAtTheSlotLimit.kt
 regressions/anonymousInterfaceDelegateOperands.kt
 regressions/anyMembersOfLibraryDeclarations.kt
 regressions/arrayElementWriteOrder.kt
@@ -1777,7 +1773,6 @@ regressions/immediateFunctionLiteralOperands.kt
 regressions/immediateLambdaEscapingOperands.kt
 regressions/implicitItContext.kt
 regressions/inaccessibleOperatorRanksBelowResolved.kt
-regressions/inferredDeclarationOpenDependencyBranch.kt
 regressions/inlineCallsInInitializerLambda.kt
 regressions/inlineCompiledSuspendObjects.kt
 regressions/inlineDefaultCallsFilePrivate.kt
@@ -1816,7 +1811,6 @@ regressions/librarySuspendCoroutine.kt
 regressions/lineBreakWhereKotlinEndsAnExpression.kt
 regressions/lineBreakWhereKotlinIgnoresIt.kt
 regressions/listIteratorPastItsEnds.kt
-regressions/localFunctionReferenceInInlineLambdaCopies.kt
 regressions/localInnerSuperclassProjection.kt
 regressions/localObjectExtensionReceiver.kt
 regressions/loneCarriageReturnLineBreaks.kt

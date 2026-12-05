@@ -515,7 +515,17 @@ impl Checker<'_> {
         } else {
             self.type_ref_ty_reported(scope, &reference)
         };
-        let internal = owner.kotlin_class_internal()?;
+        let Some(internal) = owner.kotlin_class_internal() else {
+            // kotlinc still resolves the arguments of an annotation that failed to resolve, and
+            // reports what is wrong with them.
+            if owner == Ty::Error {
+                for &argument in arguments {
+                    self.check_annotation_argument_value(scope, argument, Ty::Error);
+                }
+                self.report_non_constant_annotation_arguments(arguments);
+            }
+            return None;
+        };
         if !self.file.is_common
             && self.is_optional_expectation_classifier(internal)
             && !self.suppresses_diagnostic("OPTIONAL_DECLARATION_USAGE_IN_NON_COMMON_SOURCE")

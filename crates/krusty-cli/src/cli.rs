@@ -648,6 +648,18 @@ impl Options {
                 }
             }
         }
+        // The JVM scripting compiler supplies its experimental default script template even
+        // when -no-stdlib disables the legacy script runtime.
+        let reference = self.language_settings.features.reference();
+        if reference.has(krusty::kotlin_version::Quirk::ScriptUsesExperimentalTemplate)
+            && self.sources.iter().any(|source| source.ends_with(".kts"))
+        {
+            if let Some(scripting) = krusty::jvm::kotlin_scripting_common_jar(reference.release())
+                .filter(|scripting| !cp.contains(scripting))
+            {
+                cp.push(scripting);
+            }
+        }
         if self.no_jdk {
             return Ok(JvmCompilationInputInventory::from_effective_classpath(&cp));
         }

@@ -99,7 +99,7 @@ pub use range_runtime::{IrRangeRuntime, IrRuntimeProperty};
 pub use specialized_copies::{IrInlineCallee, IrSpecializedAnonymousClass, IrSpecializedFunction};
 mod suspension_points;
 pub use suspension_points::{IrIntrinsicSuspensionPoint, IrValueClassSuspendResult};
-mod floating_point_text;
+mod body_constant_folding;
 mod intrinsic;
 mod klib_checks;
 pub use klib_checks::{IrKlibChecks, IrTypeCheck};
@@ -1472,15 +1472,23 @@ pub struct IrFile {
     /// a tail call hands each callee its completion wrapped with the function's frame. The JVM
     /// realizes this per-file language decision; it does not select it itself.
     pub wraps_tail_call_continuations: bool,
+    /// The file compiles under `CompanionBlocks`. Kotlin/Native then initializes a class as the
+    /// JVM does, in the language rule's order; without it kotlinc-native initializes each class
+    /// alone ([`crate::kotlin_version::Quirk::NativeClassInitializesAlone`]).
+    pub companion_blocks_enabled: bool,
     /// What this file's compilation reproduces of kotlinc. Backends read their quirks from here,
     /// never from a process setting.
     pub reference: crate::kotlin_version::ReferenceProfile,
+    /// The compilation's source language level, used when writing its metadata.
+    pub source_language: crate::language_version::LanguageVersion,
     /// Whether common lowering leaves the text of a `Float` or `Double` constant to the run time
     /// instead of folding it outside a `const val` initializer, as kotlinc-wasm does while the
     /// profile has [`crate::kotlin_version::Quirk::WasmFloatingPointTextIsNotConstantFolded`].
-    /// [`IrFile::record_floating_point_text`] decides it before any body is lowered; a file built
+    /// [`IrFile::record_body_constant_folding`] decides it before any body is lowered; a file built
     /// without the compiler folds it as the JVM does.
     pub floating_point_text_at_run_time: bool,
+    /// Whether ordinary bodies read a string constant's `length` at run time.
+    pub(crate) string_length_at_run_time: bool,
     /// Where a call on a `null` receiver checks nothing, as kotlinc-native and kotlinc-wasm do
     /// ([`crate::kotlin_version::Quirk::NullReceiverIsNotChecked`]), instead of throwing the JVM's
     /// `NullPointerException`. [`IrFile::record_klib_checks`] decides it for the file's
@@ -2549,6 +2557,9 @@ pub struct IrFile {
     /// result and the checked semantic result, keyed by that coercion. Like
     /// `declaration_result_coercions`, the mark comes from where the boundary was made.
     pub jvm_external_result_coercions: crate::fx_hash::HashSet<ExprId>,
+    /// Conversions from an erased JVM storage slot to the value type owned by the load. A later
+    /// consumer may erase its parameter again, but the storage load has its own conversion.
+    pub jvm_storage_coercions: crate::fx_hash::HashSet<ExprId>,
     /// Call-owned supplied-argument edges whose declaration parameters mention type parameters.
     /// A target may adapt only these exact edges, and only when its own carrier rules select them.
     pub declaration_argument_boundaries:

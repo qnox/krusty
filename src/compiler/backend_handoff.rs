@@ -179,6 +179,7 @@ pub(super) fn checked_ir_file<'a>(
         classifiers,
         callables,
         klib_first_stage_inlining: module.klib_first_stage_inlining,
+        klib_dependency_inline_bodies: None,
         dependency_exports: Default::default(),
         native_plugins: symbols.native_plugins(),
         module_name: module.module_name,

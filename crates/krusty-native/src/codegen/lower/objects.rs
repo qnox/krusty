@@ -1824,6 +1824,19 @@ impl<'a> FileLowering<'a> {
             .and_then(|outer| self.ir.enum_initializers().get(&outer))
             .and_then(|&initializer| self.functions[initializer as usize]);
 
+        // The class a companion object belongs to is initialized with it: reaching the companion
+        // first runs what the class initializes ahead of it ([`IrActivationTriggers::before_companion`]).
+        // An enum's companion stays with the enum initializer.
+        let owner = self
+            .ir
+            .classes
+            .iter()
+            .position(|candidate| {
+                candidate.companion_class == Some(self.ir.classes[class as usize].fq_name_id())
+                    && !model::is_enum(candidate)
+            })
+            .map(|owner| owner as ClassId);
+
         // A `ThreadLocal` object keeps one instance on every thread, in the slot the runtime gives
         // each thread for this declaration, which the program's own slot identifies. The runtime
         // roots every such slot for as long as its thread lives.
@@ -1854,6 +1867,21 @@ impl<'a> FileLowering<'a> {
             body.builder.ins().brif(is_null, construct, &[], done, &[]);
 
             body.continue_in(construct);
+            // Initializing the owner may reach this getter and build the instance; that one stands.
+            if let Some(owner) = owner {
+                body.activate_class(owner, |triggers| &triggers.before_companion)?;
+                if body.terminated {
+                    return Ok(());
+                }
+                let current = body
+                    .builder
+                    .ins()
+                    .load(types::I64, trusted(), slot_address, 0);
+                let is_null = body.is_null(current);
+                let build = body.builder.create_block();
+                body.builder.ins().brif(is_null, build, &[], done, &[]);
+                body.continue_in(build);
+            }
             if !per_thread {
                 body.runtime_call("kt_gc_add_global_root", &[any()], Ty::Unit, &[slot_address])?;
             }

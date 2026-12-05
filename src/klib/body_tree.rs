@@ -34,6 +34,7 @@ use loops::{EnclosingLoop, RangeLoop};
 
 /// What a body's nodes are translated against: the file, the identities its calls name, and the
 /// declaring function's own parameters.
+#[derive(Clone, Copy)]
 pub(super) struct BodyScope<'a> {
     pub(super) ir: &'a IrFile,
     pub(super) declarations: &'a DeclarationSignatures,
@@ -42,6 +43,8 @@ pub(super) struct BodyScope<'a> {
     /// The identities this file publishes for its classes, constructors and properties.
     pub(super) exports: &'a crate::backend::DependencyExportSignatures,
     pub(super) inline_file: Option<&'a str>,
+    pub(super) dependency_inline_bodies:
+        Option<&'a super::dependency_inline_bodies::DependencyInlineBodies<'a>>,
     /// The declared type of each physical parameter slot; the dispatch receiver is slot zero.
     pub(super) parameters: &'a [Ty],
     pub(super) type_parameters: &'a [IrTypeParameter],
@@ -193,6 +196,11 @@ pub(super) enum BodyKind {
     },
     /// The value of the singleton class (`kotlin.Unit`).
     GetObject(crate::types::TypeName),
+    /// The constant `name` of the enum class `classifier`, `IrGetEnumValue`.
+    GetEnumValue {
+        classifier: crate::types::TypeName,
+        name: Box<str>,
+    },
     Block {
         statements: Vec<BodyStatement>,
         origin: Option<&'static str>,
@@ -250,6 +258,15 @@ pub(super) enum BodyKind {
         target: CallTarget,
         type_arguments: Vec<Ty>,
         arguments: Vec<BodyExprId>,
+    },
+    /// An enum constructor's call of `kotlin.Enum`'s constructor, whose `omitted_arguments` (the
+    /// name and ordinal) the target supplies, or an enum entry's call of its enum's constructor,
+    /// `IrEnumConstructorCall`.
+    EnumConstructorCall {
+        target: CallTarget,
+        type_arguments: Vec<Ty>,
+        arguments: Vec<BodyExprId>,
+        omitted_arguments: u32,
     },
     /// A primary constructor's run of its class's property initializers and `init` blocks.
     InstanceInitializerCall(crate::types::TypeName),
@@ -422,6 +439,56 @@ pub(super) fn constructor_body(
     Some(body)
 }
 
+/// An enum constructor's block body: its call of `kotlin.Enum<enum_type>`'s constructor, which
+/// takes the constant's name and ordinal from the target, then the run of the enum's property
+/// initializers.
+pub(super) fn enum_constructor_body(
+    enum_constructor: CallTarget,
+    enum_type: Ty,
+    initialized: crate::types::TypeName,
+) -> FunctionBody {
+    let mut body = FunctionBody::default();
+    let delegation = body.push(
+        Ty::Unit,
+        BodyKind::EnumConstructorCall {
+            target: enum_constructor,
+            type_arguments: vec![enum_type],
+            arguments: Vec::new(),
+            omitted_arguments: 2,
+        },
+    );
+    body.statements.push(BodyStatement::Expression(delegation));
+    let initializer = body.push(Ty::Unit, BodyKind::InstanceInitializerCall(initialized));
+    body.statements.push(BodyStatement::Expression(initializer));
+    body
+}
+
+/// An enum constant's initializer: its call of `target`, the enum's constructor, with the
+/// constant's `arguments`. `None` when an argument is not translated yet.
+pub(super) fn enum_entry_initializer(
+    scope: &BodyScope<'_>,
+    target: CallTarget,
+    enum_type: Ty,
+    arguments: &[ExprId],
+) -> Option<(FunctionBody, BodyExprId)> {
+    let mut translation = Translation::new(scope, HashSet::default());
+    let arguments = arguments
+        .iter()
+        .map(|argument| translation.expr(*argument))
+        .collect::<Option<Vec<_>>>()?;
+    let mut body = translation.body;
+    let call = body.push(
+        enum_type,
+        BodyKind::EnumConstructorCall {
+            target,
+            type_arguments: Vec::new(),
+            arguments,
+            omitted_arguments: 0,
+        },
+    );
+    Some((body, call))
+}
+
 /// Every local a `SET_VAR` in the body writes, which Kotlin declares `var`.
 fn assigned_locals(ir: &IrFile, root: ExprId) -> HashSet<u32> {
     let mut assigned = HashSet::default();
@@ -435,8 +502,8 @@ fn assigned_locals(ir: &IrFile, root: ExprId) -> HashSet<u32> {
     assigned
 }
 
-struct Translation<'s, 'a> {
-    scope: &'s BodyScope<'a>,
+struct Translation<'a> {
+    scope: BodyScope<'a>,
     body: FunctionBody,
     /// The common-IR function whose body is being translated: the declaring function, or a
     /// lambda's implementation inside it.
@@ -447,7 +514,7 @@ struct Translation<'s, 'a> {
     next_local: u32,
     next_lambda: u32,
     next_inline_block: u32,
-    active_inline_functions: HashSet<crate::ir::FunId>,
+    active_inline_functions: HashSet<(bool, crate::ir::FunId)>,
 }
 
 /// The values one common-IR function body reads by slot.
@@ -467,12 +534,12 @@ struct Frame {
     inline_return: Option<u32>,
 }
 
-impl<'s, 'a> Translation<'s, 'a> {
+impl<'a> Translation<'a> {
     /// A translation of a declaration's own body, which reads its parameters by slot and declares
     /// `var` each local slot in `assigned`.
-    fn new(scope: &'s BodyScope<'a>, assigned: HashSet<u32>) -> Self {
+    fn new(scope: &BodyScope<'a>, assigned: HashSet<u32>) -> Self {
         Translation {
-            scope,
+            scope: *scope,
             body: FunctionBody::default(),
             frame: Frame {
                 parameters: (0u32..)
@@ -494,7 +561,7 @@ impl<'s, 'a> Translation<'s, 'a> {
     }
 }
 
-impl Translation<'_, '_> {
+impl Translation<'_> {
     fn statement(&mut self, statement: ExprId) -> Option<BodyStatement> {
         if let IrExpr::Variable {
             index,
@@ -759,6 +826,21 @@ impl Translation<'_, '_> {
                 }
                 self.push(logical, BodyKind::GetObject(*classifier))
             }
+            // An enum constant read: Kotlin IR's `IrGetEnumValue` of the entry's own symbol.
+            IrExpr::EnumEntry { classifier, name } => {
+                let logical = ir.logical_type(expression)?;
+                if !matches!(logical.kind(), TyKind::Obj(owner, arguments) if owner == *classifier && arguments.is_empty())
+                {
+                    return None;
+                }
+                self.push(
+                    logical,
+                    BodyKind::GetEnumValue {
+                        classifier: *classifier,
+                        name: name.clone(),
+                    },
+                )
+            }
             IrExpr::While {
                 cond,
                 body,
@@ -968,6 +1050,22 @@ impl Translation<'_, '_> {
         };
         if !self.supported(ty) {
             return None;
+        }
+        // A `when` proven exhaustive without an `else` gets the failure its fall-through is, as
+        // kotlinc's `else -> noWhenBranchMatchedException()`.
+        if branches.iter().all(|(condition, _)| condition.is_some())
+            && self.scope.ir.whens.exhaustive.contains_key(&expression)
+        {
+            let condition = self
+                .body
+                .push(Ty::Boolean, BodyKind::Const(IrConst::Boolean(true)));
+            let failure = call(
+                self.builtin(BuiltinOperator::NoWhenBranchMatched)?,
+                Vec::new(),
+                None,
+            );
+            let failure = self.push(Ty::Nothing, failure)?;
+            translated.push((condition, failure));
         }
         self.push(
             ty,
@@ -1439,6 +1537,23 @@ impl Translation<'_, '_> {
                 return Some(expansion);
             }
         }
+        if let (
+            Callee::External {
+                target: identity,
+                defaults,
+                ..
+            },
+            None,
+        ) = (callee, dispatch_receiver)
+        {
+            if defaults.is_empty() {
+                if let Some(expansion) =
+                    self.inline_dependency_call(*identity, &target, &arguments, ty)
+                {
+                    return Some(expansion);
+                }
+            }
+        }
         self.push(ty, call(target, arguments, None))
     }
 
@@ -1638,7 +1753,7 @@ impl Translation<'_, '_> {
             return None;
         }
         let selected = *ir.construction_targets.get(&expression)?;
-        let target = constructor_target(self.scope, class, selected)?;
+        let target = constructor_target(&self.scope, class, selected)?;
         let declaration = ir.classes.get(ir.class_id_by_name(class)? as usize)?;
         let parameters = match selected.ordinal.checked_sub(1) {
             None => declaration

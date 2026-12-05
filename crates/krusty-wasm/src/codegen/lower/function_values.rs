@@ -11,6 +11,38 @@ use crate::encode::{CompositeType, SubType};
 use crate::function_value_names;
 use crate::objects::immutable;
 
+/// Whether the dependency call `expression` is, by its checked selection, the invocation of a
+/// function value: its declaration or its call edge carries the Kotlin function invocation role.
+/// An object of a `fun interface` extending a function type is invoked through the protocol a
+/// lambda is, so the call needs no dependency entry of its own.
+pub(in crate::codegen) fn is_function_value_invocation(
+    ir: &IrFile,
+    callables: &CheckedBackendCallables,
+    expression: u32,
+) -> bool {
+    let IrExpr::Call {
+        callee,
+        dispatch_receiver: Some(_),
+        ..
+    } = ir.expr(expression)
+    else {
+        return false;
+    };
+    let Callee::External {
+        target, defaults, ..
+    } = &**callee
+    else {
+        return false;
+    };
+    defaults.is_empty()
+        && ir
+            .semantic_call_roles
+            .get(&expression)
+            .copied()
+            .or_else(|| callables.callable(*target)?.semantic_role)
+            == Some(krusty::types::SemanticCallRole::KotlinFunctionInvoke)
+}
+
 /// The class of a new function value, the entry its table names and how many operands that entry
 /// takes after the value itself.
 pub(super) struct FunctionValueClass {
@@ -436,9 +468,6 @@ impl Body<'_> {
         if target.requires_object_dispatch {
             return Err("a functional interface whose method is a `kotlin.Any` member".into());
         }
-        if target.method_target == krusty::ir::IrSamMethod::FunctionTypeInvoke {
-            return Err("a functional interface implementing a function type's `invoke`".into());
-        }
         if !target
             .dispatch_methods
             .iter()
@@ -473,11 +502,10 @@ impl Body<'_> {
                     // Function-value construction already installed this checked family's erased
                     // invocation protocol. It is not a nominal interface member needing a new
                     // thunk.
-                    let protocol = self
-                        .runtime
-                        .objects
-                        .interfaces
-                        .function_invoke(self.module, frame.parameters.len());
+                    let protocol = self.runtime.objects.interfaces.function_invoke(
+                        self.module,
+                        frame.parameters.len() + usize::from(target.suspend),
+                    );
                     if !self.runtime.objects.interfaces.implements(record, protocol) {
                         return Err("a SAM function frame without its invocation protocol".into());
                     }
