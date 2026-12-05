@@ -18,10 +18,13 @@
 use krusty::fx_hash::HashMap;
 use krusty::types::{Ty, TyKind, TypeName};
 
-use super::encode::{BlockType, Code, CompositeType, Function, HeapType, Module, SubType, ValType};
+use super::encode::{
+    BlockType, Code, CompositeType, FieldType, Function, HeapType, Module, StorageType, SubType,
+    ValType,
+};
 use super::interface_dispatch::ClassRef;
 use super::objects::immutable;
-use super::runtime::{Runtime, AND32, EQ32, EQ64, OR32};
+use super::runtime::{Runtime, AND32, EQ32, EQ64, LT_U32, LT_U64, OR32, SUB32, SUB64, WRAP_I64};
 
 /// A scalar type's box struct and the global holding its dispatch table.
 #[derive(Clone, Copy)]
@@ -34,6 +37,8 @@ pub(super) struct BoxForm {
     /// The globals holding the only two `Boolean` boxes, `false` then `true`: the JVM's
     /// `Boolean.valueOf` answers one instance per value, which `===` observes.
     pub(super) booleans: Option<[u32; 2]>,
+    /// A module-local boxing function shared by all uses of a cached scalar type.
+    cached_box: Option<u32>,
 }
 
 /// The program-owned operations a generated bridge needs from a box, without retaining the
@@ -43,6 +48,7 @@ pub(super) struct BoxAdapter {
     structure: u32,
     table: u32,
     booleans: Option<[u32; 2]>,
+    cached_box: Option<u32>,
 }
 
 /// The value field of a box struct, after the dispatch table.
@@ -55,11 +61,11 @@ impl BoxForm {
             structure: self.structure,
             table: self.table,
             booleans: self.booleans,
+            cached_box: self.cached_box,
         }
     }
 
-    /// Whether boxing needs a scratch local of the value's carrier: every box but a `Boolean`'s,
-    /// which is one of two existing instances.
+    /// Whether boxing needs a scratch local to allocate the object directly.
     pub(super) fn needs_scratch(&self) -> bool {
         self.adapter().needs_scratch()
     }
@@ -76,10 +82,9 @@ impl BoxForm {
 }
 
 impl BoxAdapter {
-    /// Whether boxing needs a scratch local of the value's carrier: every box but a `Boolean`'s,
-    /// which is one of two existing instances.
+    /// Whether boxing needs a scratch local to allocate the object directly.
     pub(super) fn needs_scratch(self) -> bool {
-        self.booleans.is_none()
+        self.booleans.is_none() && self.cached_box.is_none()
     }
 
     /// Replace the value on the stack with its box, through `scratch` when
@@ -91,6 +96,10 @@ impl BoxAdapter {
                 .else_()
                 .global_get(no)
                 .end();
+            return;
+        }
+        if let Some(function) = self.cached_box {
+            code.call(function);
             return;
         }
         let scratch = scratch.expect("a box built through a scratch local");
@@ -204,18 +213,112 @@ impl Runtime {
                 module.constant_global(ValType::reference(structure), init)
             })
         });
+        let cached_box = if self.library().reuses_small_integer_boxes {
+            match ty {
+                Ty::Byte | Ty::Short | Ty::Int | Ty::Long => {
+                    Some(small_box_cache(module, structure, table, value, -128, 256))
+                }
+                Ty::Char => Some(small_box_cache(module, structure, table, value, 0, 128)),
+                _ => None,
+            }
+        } else {
+            None
+        };
         let form = BoxForm {
             structure,
             table,
             boxed: ty,
             class,
             booleans,
+            cached_box,
         };
         self.boxes.forms.insert(identity, form);
         self.box_instances(form);
         self.implement_box_members(module, form)?;
         Ok(Some(form))
     }
+}
+
+/// Box an integer through a cache allocated on its first in-range use. Each cache owns the
+/// instances of one classifier, so equal payloads in different scalar types keep separate boxes.
+fn small_box_cache(
+    module: &mut Module,
+    structure: u32,
+    table: u32,
+    carrier: ValType,
+    minimum: i32,
+    length: i32,
+) -> u32 {
+    let result = ValType::reference(structure);
+    let slot = ValType::Ref {
+        nullable: true,
+        heap: HeapType::Concrete(structure),
+    };
+    let storage = module.ty(CompositeType::Array(FieldType {
+        storage: StorageType::Val(slot),
+        mutable: true,
+    }));
+    let cache = module.global(ValType::Ref {
+        nullable: true,
+        heap: HeapType::Concrete(storage),
+    });
+    let signature = module.func_type(vec![carrier], vec![result]);
+    let mut code = Code::default();
+    let index = 1;
+    let boxed = 2;
+
+    // Checking the biased index as unsigned also rejects values below the lower bound.
+    code.local_get(0);
+    if carrier == ValType::I64 {
+        code.i64_const(i64::from(minimum))
+            .op(SUB64)
+            .local_tee(index)
+            .i64_const(i64::from(length))
+            .op(LT_U64);
+    } else {
+        code.i32_const(minimum)
+            .op(SUB32)
+            .local_tee(index)
+            .i32_const(length)
+            .op(LT_U32);
+    }
+    let push_index = |code: &mut Code| {
+        code.local_get(index);
+        if carrier == ValType::I64 {
+            code.op(WRAP_I64);
+        }
+    };
+    code.if_(BlockType::Value(result))
+        .global_get(cache)
+        .ref_is_null()
+        .if_(BlockType::Empty)
+        .i32_const(length)
+        .array_new_default(storage)
+        .global_set(cache)
+        .end()
+        .global_get(cache);
+    push_index(&mut code);
+    code.array_get(storage)
+        .local_tee(boxed)
+        .ref_is_null()
+        .if_(BlockType::Empty)
+        .global_get(table)
+        .local_get(0)
+        .struct_new(structure)
+        .local_set(boxed)
+        .global_get(cache);
+    push_index(&mut code);
+    code.local_get(boxed)
+        .array_set(storage)
+        .end()
+        .local_get(boxed)
+        .ref_as_non_null()
+        .else_()
+        .global_get(table)
+        .local_get(0)
+        .struct_new(structure)
+        .end();
+    define(module, signature, (vec![carrier, slot], code))
 }
 
 impl Runtime {
