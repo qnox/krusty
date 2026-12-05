@@ -102,7 +102,7 @@ fun box(): String {
 }
 
 /// `+JvmSupportRecursiveTypeOf` stores a self-recursive parameter and reloads it for its bound and
-/// for the type that names it. Without the flag the same source is rejected.
+/// for the type that names it. In 2.4 language mode the feature can be enabled explicitly.
 #[test]
 fn type_of_recursive_bound_prints_the_parameter() {
     const MAIN: &str = r#"
@@ -133,23 +133,27 @@ fun box(): String {
     assert_eq!(run(&[("main.kt", MAIN)]).expect("recursive typeOf"), "OK");
 }
 
-/// The language feature is a frontend policy. Without it, reject the selected call at its source
-/// span with kotlinc's complete diagnostic rather than letting JVM emission discover the cycle.
+/// Check the complete frontend diagnostic in 2.4 language mode and acceptance with the Kotlin
+/// 2.5 language defaults.
 #[test]
 fn recursive_type_of_requires_the_language_feature() {
     const SOURCE: &str = "import kotlin.reflect.typeOf\n\nfun <T : Comparable<T>> rejected() =\n    typeOf<List<T>>()\n";
+    let legacy = ["-language-version", "2.4"].map(str::to_owned);
+    let sources = [("main.kt", SOURCE)];
     let expected = vec![
         "main.kt:4:5: non-reified type parameters with recursive bounds are not supported yet: T"
             .to_owned(),
     ];
+    assert_eq!(common::reference_error_ledger(&sources, &legacy), expected);
     assert_eq!(
-        common::reference_error_ledger(&[("main.kt", SOURCE)], &[]),
+        common::krusty_error_ledger_with_args(&sources, &legacy),
         expected
     );
-    assert_eq!(
-        common::krusty_error_ledger_with_args(&[("main.kt", SOURCE)], &[]),
-        expected
-    );
+    if krusty::kotlin_version::environment_release()
+        >= krusty::kotlin_version::KotlinVersion::V2_5_0
+    {
+        common::assert_sources_accepted_like_kotlinc(&sources, &[]);
+    }
 }
 
 /// A source-local test directive must not enable a sibling file. This guards the compiler boundary
@@ -158,10 +162,11 @@ fn recursive_type_of_requires_the_language_feature() {
 fn recursive_type_of_feature_does_not_leak_between_files() {
     const ENABLED: &str = "// LANGUAGE: +JvmSupportRecursiveTypeOf\nimport kotlin.reflect.typeOf\nfun <T : Comparable<T>> accepted() = typeOf<List<T>>()\n";
     const DISABLED: &str = "import kotlin.reflect.typeOf\n\nfun <U : Comparable<U>> rejected() =\n    typeOf<List<U>>()\n";
+    let legacy = ["-language-version", "2.4"].map(str::to_owned);
     assert_eq!(
         common::krusty_error_ledger_with_args(
             &[("enabled.kt", ENABLED), ("disabled.kt", DISABLED)],
-            &[],
+            &legacy,
         ),
         vec![
             "disabled.kt:4:5: non-reified type parameters with recursive bounds are not supported yet: U"
