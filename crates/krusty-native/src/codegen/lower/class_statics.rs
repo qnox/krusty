@@ -393,6 +393,25 @@ impl BodyLowering<'_, '_, '_> {
         Ok(())
     }
 
+    /// Complete the owner's remaining statics after the companion body returns, including when
+    /// the companion getter itself was the class's first use.
+    pub(super) fn initialize_statics_after_companion_of(
+        &mut self,
+        class: ClassId,
+    ) -> Result<(), Unsupported> {
+        let phase = StaticsPhase::AfterCompanion;
+        if !self.file.ir.classes[class as usize].is_enum
+            && self
+                .file
+                .class_statics
+                .initializers
+                .contains_key(&(class, phase))
+        {
+            self.initialize_own_statics(class, phase)?;
+        }
+        Ok(())
+    }
+
     /// The constructor entry of `class`, which a subclass reaches through `super(…)` even when it
     /// was laid out in another file.
     pub(super) fn enter_constructor(&mut self, class: ClassId) -> Result<(), Unsupported> {
