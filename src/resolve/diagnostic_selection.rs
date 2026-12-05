@@ -187,12 +187,15 @@ impl Checker<'_> {
                 Ok(ResolvedQualifier::Classifier(_))
             )
         });
-        // An intersection that names a class nothing declares is reported on the read. kotlinc
-        // then prints the member as an unresolved reference with no receiver type.
-        let missing_intersection = self.intersection_names_missing_class(receiver_ty);
+        let omit_missing_intersection = self
+            .file
+            .language
+            .reference
+            .has(Quirk::MissingIntersectionMemberOmitsReceiver)
+            && self.intersection_names_missing_class(receiver_ty);
         if qualifier
             || (self.omit_unshaped_any_receiver_type > 0 && receiver_ty == Ty::obj("kotlin/Any"))
-            || missing_intersection
+            || omit_missing_intersection
         {
             crate::diagnostic_wording::unresolved_reference(name)
         } else {
