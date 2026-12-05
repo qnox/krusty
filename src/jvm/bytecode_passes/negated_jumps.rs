@@ -4,7 +4,7 @@
 //! kotlinc requires the `goto` to be the jump's next node and the jump's label the `goto`'s next
 //! one. Its labels are normalized first, and ASM only creates a label something refers to, so a
 //! label no jump, switch, line number, protected range or local variable names does not separate
-//! the three here, and labels standing together count as one.
+//! the three here, and labels at the same original bytecode position count as one.
 //!
 //! A label a jump, line number, protected range or local variable named when the method arrived
 //! stays a node of kotlinc's list however its references change, so `retained` labels keep
@@ -12,11 +12,29 @@
 //!
 //! A jump or `goto` to a `pinned` label is left alone (see `redundant_gotos`).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::jvm::method_node::{Insn, LabelId, MethodNode, Node};
 
 const GOTO: u8 = 0xa7;
+
+/// ASM reads one label per original bytecode offset. Record which referenced labels shared that
+/// offset before later optimization passes delete instructions between them.
+pub(super) fn arrival_label_positions(method: &MethodNode) -> BTreeMap<LabelId, usize> {
+    let referenced = method.referenced_labels();
+    let mut positions = BTreeMap::new();
+    let mut position = 0;
+    for node in &method.nodes {
+        match node {
+            Node::Label(label) if referenced.contains(label) => {
+                positions.insert(*label, position);
+            }
+            Node::Insn(_) => position += 1,
+            _ => {}
+        }
+    }
+    positions
+}
 
 fn negated(op: u8) -> Option<u8> {
     Some(match op {
@@ -35,7 +53,7 @@ fn negatable(
     method: &MethodNode,
     at: usize,
     pinned: &BTreeSet<LabelId>,
-    retained: &BTreeSet<LabelId>,
+    retained: &BTreeMap<LabelId, usize>,
 ) -> Option<(LabelId, usize)> {
     let nodes = &method.nodes;
     let Node::Insn(Insn::Jump { op, target: over }) = nodes[at] else {
@@ -64,16 +82,15 @@ fn negatable(
         let referenced = method.referenced_labels();
         let separated = nodes[at + 1..goto]
             .iter()
-            .any(|node| matches!(node, Node::Label(label) if referenced.contains(label) || retained.contains(label)));
+            .any(|node| matches!(node, Node::Label(label) if referenced.contains(label) || retained.contains_key(label)));
         if separated {
             return None;
         }
     }
     // The jump's own label is the node right after the `goto`: kotlinc compares that node with the
-    // jump's label. Labels the method arrived with that stand together are one node, so those
-    // never separate them, but a label named by anything, or one the method arrived with, stands
-    // between them as a node of its own when only one of the two is a label the optimizer made
-    // (the label after a threaded comparison).
+    // jump's label. Labels from one original offset stand for the same node. Labels from another
+    // offset, or a label the optimizer made and referenced, can still separate them after
+    // intervening instructions have disappeared.
     let referenced = method.referenced_labels();
     let mut follows = false;
     for node in &nodes[goto + 1..] {
@@ -83,8 +100,10 @@ fn negatable(
                 break;
             }
             Node::Label(label)
-                if (referenced.contains(label) || retained.contains(label))
-                    && !(retained.contains(label) && retained.contains(&over)) =>
+                if (referenced.contains(label) || retained.contains_key(label))
+                    && !retained
+                        .get(label)
+                        .is_some_and(|position| retained.get(&over) == Some(position)) =>
             {
                 break
             }
@@ -100,7 +119,7 @@ fn negatable(
 pub(crate) fn negate(
     method: &mut MethodNode,
     pinned: &BTreeSet<LabelId>,
-    retained: &BTreeSet<LabelId>,
+    retained: &BTreeMap<LabelId, usize>,
 ) -> bool {
     let mut changed = false;
     let mut at = 0;
@@ -162,7 +181,7 @@ mod tests {
     #[test]
     fn a_null_check_over_a_goto_becomes_its_negation() {
         let (mut method, labels) = null_check();
-        assert!(negate(&mut method, &BTreeSet::new(), &BTreeSet::new()));
+        assert!(negate(&mut method, &BTreeSet::new(), &BTreeMap::new()));
         let insns: Vec<Insn> = method.instructions().cloned().collect();
         assert_eq!(
             insns,
@@ -194,14 +213,14 @@ mod tests {
                 start: labels[2],
             },
         );
-        assert!(!negate(&mut method, &BTreeSet::new(), &BTreeSet::new()));
+        assert!(!negate(&mut method, &BTreeSet::new(), &BTreeMap::new()));
     }
 
     #[test]
     fn an_unreferenced_label_between_them_does_not_separate_them() {
         // The `goto`'s own label is named by nothing, as ASM would not have created it.
         let (mut method, _) = null_check();
-        assert!(negate(&mut method, &BTreeSet::new(), &BTreeSet::new()));
+        assert!(negate(&mut method, &BTreeSet::new(), &BTreeMap::new()));
     }
 
     #[test]
@@ -212,7 +231,7 @@ mod tests {
         assert!(!negate(
             &mut method,
             &BTreeSet::new(),
-            &BTreeSet::from([labels[2]])
+            &BTreeMap::from([(labels[2], 2)])
         ));
     }
 
@@ -222,13 +241,13 @@ mod tests {
         assert!(!negate(
             &mut method,
             &BTreeSet::from([labels[5]]),
-            &BTreeSet::new()
+            &BTreeMap::new()
         ));
         let (mut method, labels) = null_check();
         assert!(!negate(
             &mut method,
             &BTreeSet::from([labels[3]]),
-            &BTreeSet::new()
+            &BTreeMap::new()
         ));
     }
 
@@ -242,7 +261,7 @@ mod tests {
             Ok(0xac),
             Ok(0xb1),
         ]);
-        assert!(!negate(&mut method, &BTreeSet::new(), &BTreeSet::new()));
+        assert!(!negate(&mut method, &BTreeSet::new(), &BTreeMap::new()));
     }
 
     /// `if<cond> over; goto exit; <labels>; over:` with `labels` between the `goto` and `over`.
@@ -271,8 +290,27 @@ mod tests {
     #[test]
     fn arrival_labels_standing_together_are_one_node() {
         let (mut method, between, over) = jump_over_goto_before(2);
-        let arrived = BTreeSet::from([between[0], between[1], over]);
+        let arrived = BTreeMap::from([(between[0], 2), (between[1], 2), (over, 2)]);
         assert!(negate(&mut method, &BTreeSet::new(), &arrived));
+    }
+
+    #[test]
+    fn labels_that_become_adjacent_after_cleanup_remain_separate() {
+        let (mut method, between, _) = jump_over_goto_before(1);
+        let start = between[0];
+        let at = method
+            .nodes
+            .iter()
+            .position(|node| *node == Node::Label(start))
+            .expect("placed");
+        method.nodes.splice(
+            at + 1..at + 1,
+            [Node::Line { line: 7, start }, Node::Insn(Insn::Op(0))],
+        );
+        let arrived = arrival_label_positions(&method);
+        method.nodes.drain(at + 1..at + 3);
+
+        assert!(!negate(&mut method, &BTreeSet::new(), &arrived));
     }
 
     #[test]
@@ -280,7 +318,7 @@ mod tests {
         // The label a threaded `goto` jumps to is made by the optimizer; the labels the method
         // arrived with before it stay separate nodes, so kotlinc's next-node test fails.
         let (mut method, between, _) = jump_over_goto_before(2);
-        let arrived = BTreeSet::from([between[0], between[1]]);
+        let arrived = BTreeMap::from([(between[0], 2), (between[1], 2)]);
         assert!(!negate(&mut method, &BTreeSet::new(), &arrived));
     }
 }

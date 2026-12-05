@@ -41,13 +41,7 @@ fn a_contravariant_sam_adapter_is_byte_identical_to_kotlinc() {
     let (library, _) =
         common::javac_compile(&java, &[]).expect("javac builds the repository-owned SAM");
 
-    common::assert_classes_identical_to_kotlinc_against(
-        "ProjectedSam",
-        SOURCE,
-        &[
-            "sample/ProjectedSamKt",
-            "sample/ProjectedSamKt$projectedReference$1",
-        ],
-        &[library],
-    );
+    let classes =
+        common::classes_against_kotlinc_module_cp(&[("ProjectedSam.kt", SOURCE)], &[library]);
+    assert_eq!(classes.differences(), Vec::<String>::new());
 }
