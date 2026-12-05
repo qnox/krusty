@@ -534,6 +534,47 @@ fn kotlinc_native_inlines_krusty_written_inline_functions() {
     kotlinc_native_runs(INLINE_FUNCTIONS, "inline-functions");
 }
 
+#[test]
+fn prepared_inline_declarations_follow_the_releases_source_file_layout() {
+    use krusty::klib::KlibArchive;
+    use krusty::kotlin_version::{environment_release, KotlinVersion};
+
+    // Two files in the same package and one in another distinguish source-file ownership from
+    // package grouping. Put the sources in an order different from their names.
+    let files = [
+        ("Gamma", "example", "last"),
+        ("Alpha", "example", "first"),
+        ("Beta", "other", "middle"),
+    ]
+    .map(|(stem, package, name)| {
+        (
+            stem.to_string(),
+            format!("package {package}\ninline fun <reified T> {name}(value: Any?): Boolean = value is T\n"),
+        )
+    });
+    let work = scratch("prepared-inline-source-files");
+    let product = write_library(&work, &files);
+    let reference = kotlinc_library(&work, &files);
+    let count = if environment_release() >= KotlinVersion::V2_5_0 {
+        3
+    } else {
+        1
+    };
+    for library in [&product, &reference] {
+        let archive = KlibArchive::open(library).expect("open the library with prepared IR");
+        let files = archive
+            .read("default/ir_inlinable_functions/files.knf")
+            .expect("read the prepared file table");
+        assert_eq!(
+            u32::from_be_bytes(files[..4].try_into().expect("prepared file count")),
+            count,
+            "{}",
+            library.display(),
+        );
+    }
+    assert_eq!(dump_inlinable(&product), dump_inlinable(&reference));
+}
+
 /// The prepared inline copies krusty writes are the ones kotlinc-native writes, as its own
 /// `klib dump-ir-inlinable-functions` prints them, and the library's declarations match too.
 #[test]

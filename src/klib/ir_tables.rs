@@ -34,6 +34,7 @@ pub(super) struct IrTables {
     /// Loops written so far. Kotlin IR identifies a loop, the target of its jumps, within its whole
     /// file.
     loops: u32,
+    file_local_ids: u32,
     /// The type parameters a prepared inline copy erases, each with the type it writes instead.
     /// Empty outside such a copy.
     pub(super) erasures: Vec<(String, Ty)>,
@@ -184,6 +185,37 @@ impl IrTables {
         }
         let mut encoded = Pb::new();
         encoded.field_message(1, &common);
+        self.signature(encoded.canonical().into_bytes())
+    }
+
+    /// A package container has no declaration name or member id. The wire encodes its absent
+    /// name as one empty segment, including for the root package.
+    pub(super) fn package_signature(&mut self, package: &[String]) -> u32 {
+        let empty = u64::from(self.string(""));
+        let package = if package.is_empty() {
+            vec![empty]
+        } else {
+            package
+                .iter()
+                .map(|segment| u64::from(self.string(segment)))
+                .collect()
+        };
+        let mut common = Pb::new();
+        common.field_packed_varints(1, &package);
+        common.field_packed_varints(2, &[empty]);
+        let mut encoded = Pb::new();
+        encoded.field_message(1, &common);
+        self.signature(encoded.canonical().into_bytes())
+    }
+
+    /// The next file-local declaration or type parameter beneath `container`.
+    pub(super) fn file_local_signature(&mut self, container: u32) -> u32 {
+        self.file_local_ids += 1;
+        let mut local = Pb::new();
+        local.field_varint(1, u64::from(container));
+        local.field_varint(2, u64::from(self.file_local_ids));
+        let mut encoded = Pb::new();
+        encoded.field_message(2, &local);
         self.signature(encoded.canonical().into_bytes())
     }
 
