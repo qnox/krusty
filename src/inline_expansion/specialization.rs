@@ -213,6 +213,7 @@ fn specialize_typed_expression(
         | IrExpr::NotNullAssert { .. }
         | IrExpr::LateinitCheck { .. }
         | IrExpr::ExternalStaticInstance { .. }
+        | IrExpr::RunClassActivation(_)
         | IrExpr::Throw { .. } => {}
     }
 }
