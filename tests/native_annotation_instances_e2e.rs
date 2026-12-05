@@ -7,9 +7,8 @@
 //!
 //! `hashCode` is a contract a program can read rather than an implementation detail: it is the sum
 //! of `(127 * name.hashCode()) xor value.hashCode()` over the members, and the corpus's
-//! `annotations/instances/annotationEqHc.kt` computes that sum in Kotlin and compares. The member
-//! name's hash is taken at run time so it is the same `String.hashCode` the program's own
-//! `name.hashCode()` reaches.
+//! `annotations/instances/annotationEqHc.kt` compares the generated result with that sum computed
+//! in Kotlin. The checked member plan computes the member-name contribution from UTF-16 units.
 //!
 //! Every expectation is kotlinc's, taken by running the same program under it.
 
