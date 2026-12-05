@@ -431,9 +431,9 @@ quirks! {
         kind: Output,
         platforms: [Jvm],
     }
-    /// A JVM signature clash on a source field points to the start of its property declaration,
+    /// A JVM signature clash on a written declaration points to its start,
     /// including annotations and modifiers.
-    JvmFieldClashPointsToDeclarationStart {
+    JvmSourceClashPointsToDeclarationStart {
         since: Some(KotlinVersion::V2_5_0),
         fixed_in: None,
         kind: Output,

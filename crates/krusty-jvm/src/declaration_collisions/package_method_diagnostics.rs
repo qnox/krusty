@@ -368,7 +368,14 @@ fn push(
 
 fn declaration_span(ir: &IrFile, declaration: Declaration) -> Span {
     match declaration {
-        Declaration::Function(index) => ir.package_functions[index].signature_span,
+        Declaration::Function(index) => {
+            let function = &ir.package_functions[index];
+            let span = function.signature_span;
+            Span::new(
+                super::function_clash_offset(ir, function.function).unwrap_or(span.lo),
+                span.hi,
+            )
+        }
         Declaration::PropertyAccessor {
             property, setter, ..
         } => property_accessor_span(ir, property, setter),
@@ -389,7 +396,13 @@ fn property_accessor_span(ir: &IrFile, property: usize, setter: bool) -> Span {
     } else {
         checked.getter_diagnostic_span
     })
-    .or(checked.diagnostic_span)
+    .or_else(|| {
+        super::source_clash_span(
+            ir,
+            checked.diagnostic_span,
+            checked.declaration_source.map(|source| source.declaration),
+        )
+    })
     .expect("a source package property retains its diagnostic span")
 }
 
