@@ -602,3 +602,50 @@ fn expression_statement(ty: u32, field: u32, operation: &Pb) -> Pb {
     statement.field_message(3, &expression);
     statement
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::metadata::id_signature::KlibPublicIdSignature;
+
+    #[test]
+    fn nested_prepared_functions_are_owned_by_the_enclosing_function() {
+        let mut tables = IrTables::default();
+        let package = tables.package_signature(&[]);
+        tables.prepared_package = Some(package);
+        let root = tables.file_local_signature(package);
+        let function = symbol(root, FUNCTION_SYMBOL);
+        let mut body = FunctionBody::default();
+        let function_class =
+            KlibPublicIdSignature::classifier(crate::types::TypeName::from("kotlin/Function0"));
+        let lambda = |id, statements| BodyLambda {
+            id,
+            name: "<anonymous>".to_string(),
+            parameters: Vec::new(),
+            result: Ty::Unit,
+            statements,
+            overridden: function_class.member_function("invoke", "invoke(){}"),
+            reflection_target: None,
+            origin: None,
+        };
+        let nested = body.push(
+            Ty::fun(Vec::new(), Ty::Unit),
+            BodyKind::Lambda(Box::new(lambda(1, Vec::new()))),
+        );
+        let outer = lambda(0, vec![BodyStatement::Expression(nested)]);
+        let mut encoder = BodyEncoder::new(&mut tables, function, &[], &[]);
+        let _ = encoder.local_function(&body, &outer);
+
+        let outer = (encoder.lambdas[&0] >> 8) as usize;
+        let nested = (encoder.lambdas[&1] >> 8) as usize;
+        assert_eq!(
+            encoder.tables.signatures[outer],
+            [0x12, 4, 8, root as u8, 16, 2],
+        );
+        assert_eq!(
+            encoder.tables.signatures[nested],
+            [0x12, 4, 8, outer as u8, 16, 3],
+        );
+        assert_eq!(encoder.local_function_owner, Some(root));
+    }
+}
