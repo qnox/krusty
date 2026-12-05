@@ -310,6 +310,14 @@ quirks! {
         kind: Output,
         platforms: [],
     }
+    /// Folding an inline operation to a literal drops its JVM debug-line boundary.
+    /// Kotlin 2.5 preserves the boundary at the folded value.
+    FoldedInlineCallDropsLineBoundary {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [Jvm],
+    }
     /// Nullable type checks put the non-null instance test before the null arm.
     NullableInstanceOfTestsNonNullFirst {
         since: None,
