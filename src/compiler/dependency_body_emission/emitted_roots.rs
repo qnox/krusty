@@ -417,12 +417,7 @@ pub(super) fn declarations(
                 .class_contract()
                 .filter(|class| class.emits_members())
                 .cloned();
-            state.pending.extend(
-                dispatched
-                    .iter()
-                    .map(|member| (member.clone(), member_class.clone())),
-            );
-            state.dispatched.extend(dispatched);
+            state.enqueue_dispatched(dispatched, member_class.as_ref());
             // Its inherited interface defaults wait, as an object's do, for a walked body to call
             // a declaration one implements.
             for default in facts
@@ -672,6 +667,23 @@ struct ClosureState<'c, 'u> {
     capabilities: &'c super::DependencyLeafCapabilities<'u>,
 }
 
+impl ClosureState<'_, '_> {
+    /// Queue bodies reached through the materialized class's dispatch table. An inherited body
+    /// need not be called by the class's initialization or by any of its own methods.
+    fn enqueue_dispatched(
+        &mut self,
+        members: Vec<KlibDependencyCallable>,
+        class: Option<&crate::libraries::KlibBodyClassContract>,
+    ) {
+        self.pending.extend(
+            members
+                .iter()
+                .map(|member| (member.clone(), class.cloned())),
+        );
+        self.dispatched.extend(members);
+    }
+}
+
 /// Record the library objects `objects` a walked body or initialization reads as values, and walk
 /// each one's initialization. An object the target represents itself, or one an earlier unit
 /// materialized and exports the instance of, is read as it is and needs no walk.
@@ -855,11 +867,10 @@ fn walk_declared_instances(
             .into_iter()
             .map(|callee| (callee, Some(class.clone()))),
     );
-    walk.dispatched.extend(
-        facts
-            .declared_instances_dispatched_members(&class, bodies)
-            .map_err(|reason| format!("an invalid object member: {reason:?}"))?,
-    );
+    let dispatched = facts
+        .declared_instances_dispatched_members(&class, bodies)
+        .map_err(|reason| format!("an invalid object member: {reason:?}"))?;
+    walk.enqueue_dispatched(dispatched, Some(&class));
     walk.inherited_defaults.extend(
         facts
             .object_inherited_defaults(&class, bodies)
