@@ -350,6 +350,7 @@ impl Checker<'_> {
             // A nested generic call is completed against its parameter only once that parameter
             // is a type of this site. Until the enclosing call solves the selected call's open
             // variables, the nested call keeps its own and joins that enclosing system instead.
+            let parameter_is_inferred = crate::types::ty_names_call_formal(declared, site);
             let open_at_call = call_site_params
                 .and_then(|call_site| call_site.get(parameter))
                 .is_some_and(|&call_site| {
@@ -450,7 +451,15 @@ impl Checker<'_> {
                 scope,
                 ParameterTypeExpectation { expected, declared },
                 argument,
-                actual,
+                self.captured_call_argument(
+                    scope,
+                    argument,
+                    actual,
+                    super::receiver_capture::InferredParameter {
+                        expected,
+                        inferred: parameter_is_inferred,
+                    },
+                ),
                 call_sig
                     .lambda_receiver_params
                     .get(parameter)

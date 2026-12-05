@@ -38447,18 +38447,7 @@ impl<'a> Checker<'a> {
     }
 
     fn call_arg_kinds(&mut self, scope: &CheckerScope<'_>, args: &[ExprId]) -> Vec<CallArgKind> {
-        // Ensure each non-contextual argument has been type-checked so the lowerer sees real types.
-        // Lambdas and callable references are postponed: both require the selected function/SAM
-        // shape, and checking either eagerly can publish diagnostics for an interpretation that
-        // overload selection never chooses. Checked arguments are skipped to avoid duplicate work.
-        for &arg in args {
-            if !self.file.is_callable_syntax(arg)
-                && self.expr_types[arg.0 as usize] == Ty::Error
-                && self.postponed_context_sensitive_name(scope, arg).is_none()
-            {
-                self.expr(scope, arg);
-            }
-        }
+        self.check_eager_call_arguments(scope, args);
         args.iter()
             .map(|&arg| self.call_arg_kind(scope, arg))
             .collect()

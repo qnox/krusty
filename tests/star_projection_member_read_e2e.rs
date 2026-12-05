@@ -148,3 +148,30 @@ fn a_definitely_non_null_member_keeps_its_and_any_through_a_projected_receiver()
         "ProjectedDefinitelyNonNullMember",
     );
 }
+
+#[test]
+fn an_invariant_argument_does_not_equal_the_projection_its_capture_was_made_from() {
+    // `Outer` is invariant: `Outer<Inner<Cap>>` is not `Outer<Inner<*>>`, which kotlinc rejects.
+    const SOURCE: &str = r#"
+        class Inner<T>
+        class Outer<A>(val a: A)
+        class Holder<T>(val o: Outer<Inner<T>>)
+        fun f(h: Holder<*>): Outer<Inner<*>> = h.o
+    "#;
+    let (code, kotlinc) = common::kotlinc_source_result("InvariantNestedCapture", SOURCE);
+    assert_ne!(code, 0, "kotlinc must reject the invariant nested capture");
+    let krusty = common::front_end_diagnostics_located(
+        SOURCE,
+        std::slice::from_ref(&common::stdlib_jar()),
+        Some(common::jdk_modules().as_path()),
+    );
+    let kotlinc = kotlinc
+        .lines()
+        .filter(|line| line.contains(": error: "))
+        .map(|line| {
+            line.split_once("InvariantNestedCapture.kt:")
+                .map_or(line, |(_, rest)| rest)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(krusty, kotlinc);
+}
