@@ -112,9 +112,8 @@ fn signature_receiver_type(
     }
     let (parameter, occurrence_bound) = receiver_type_parameter(receiver)?;
     let mut declared = context.table.type_parameter_bounds(parameter.as_str());
-    if let Some((owner, ordinal)) =
-        signature_parameter_declaration(context, scope, parameter.as_str())
-    {
+    let declaration = signature_parameter_declaration(context, scope, parameter.as_str());
+    if let Some((owner, ordinal)) = declaration {
         if let Some(&count) = signature_written_bound_counts(context, owner).get(ordinal) {
             declared.truncate(count);
         }
@@ -127,6 +126,9 @@ fn signature_receiver_type(
         })
         .ok()
         .flatten();
+    if declaration.is_none() && lexical_bound.is_none() {
+        return None;
+    }
     let module = crate::module_symbols::ModuleSymbols::for_file(context.table, scope.source.raw());
     let type_parameter = |identity: &str| {
         let name = crate::types::type_parameter_source_name(identity);
@@ -303,13 +305,16 @@ impl Checker<'_> {
         }
         let (parameter, occurrence_bound) = receiver_type_parameter(receiver)?;
         let identity = parameter.as_str();
-        let declared = self
-            .lexical_type_parameter_bounds
-            .written(identity)
-            .unwrap_or_else(|| self.declared_tparam_bounds(identity));
+        let written = self.lexical_type_parameter_bounds.written(identity);
         let lexical_bound = scope
             .map_tparam_identity(parameter, |ty, _, _| ty.ty_param_bound())
             .flatten();
+        // An unsolved callable formal can leak into an argument being checked. The formal's
+        // upper bound is useful for lookup, but the missing member has no settled receiver type.
+        if written.is_none() && lexical_bound.is_none() {
+            return None;
+        }
+        let declared = written.unwrap_or_else(|| self.declared_tparam_bounds(identity));
         let fallback = lexical_bound.unwrap_or(occurrence_bound);
         Some(render_declared_bounds(
             &declared,
