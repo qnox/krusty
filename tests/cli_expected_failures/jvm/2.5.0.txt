@@ -116,7 +116,6 @@ jvmDefaultIncorrectValueOld.args
 jvmRecordWrongTarget.args
 k2SimpleMultiplatformGenericClass.args
 kmpDifferentAnnotationsSuppressed.args
-kmpMissingActual.args
 kotlinHomeWithoutStdlib.args
 kt51846_backendThreadsValidation1.args
 kt51846_backendThreadsValidation2.args
