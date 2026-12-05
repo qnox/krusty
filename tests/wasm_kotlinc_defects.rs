@@ -91,12 +91,6 @@ const DEFECTS: &[WasmDefect] = &[
         targets: BOTH,
     },
     WasmDefect {
-        stem: "wasmNullReceiverThroughAdapter",
-        source: include_str!("kotlinc_defects/nullReceiverThroughAdapter.kt"),
-        observed: Observed::Trap,
-        targets: BOTH,
-    },
-    WasmDefect {
         stem: "wasmLambdaRunInitializesItsFile",
         source: include_str!("kotlinc_defects/lambdaRunInitializesItsFile.kt"),
         observed: Observed::Answer("S;built;initialized;lambda;called;"),
@@ -123,6 +117,28 @@ fn each_program_observes_what_kotlinc_wasm_observes() {
         for &target in defect.targets {
             reproduces(defect, target);
         }
+    }
+}
+
+/// A nullable function held by a type parameter stays null when suspend-converted in Kotlin 2.5.
+#[test]
+fn suspend_conversion_of_a_null_type_parameter_function_follows_the_release() {
+    use krusty::kotlin_version::{environment_release, KotlinVersion, ReleaseRecords};
+
+    let observed = *ReleaseRecords::new(&[
+        (KotlinVersion::V2_4_21, Observed::Trap),
+        (KotlinVersion::V2_5_0, Observed::Answer("null")),
+    ])
+    .get(environment_release())
+    .expect("the selected Kotlin release has a recorded Wasm adapter outcome");
+    let defect = WasmDefect {
+        stem: "wasmNullReceiverThroughAdapter",
+        source: include_str!("kotlinc_defects/nullReceiverThroughAdapter.kt"),
+        observed,
+        targets: BOTH,
+    };
+    for &target in defect.targets {
+        reproduces(&defect, target);
     }
 }
 
