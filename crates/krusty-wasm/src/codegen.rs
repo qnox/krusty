@@ -191,11 +191,8 @@ impl Backend for WasmBackend {
         true
     }
 
-    fn uses_library_floating_point_text(
-        &self,
-        reference: krusty::kotlin_version::ReferenceProfile,
-    ) -> bool {
-        reference.release() >= krusty::kotlin_version::KotlinVersion::V2_5_0
+    fn supports_library_floating_point_text(&self) -> bool {
+        true
     }
 
     fn enable_library_floating_point_text(&self, state: &mut Self::State) {

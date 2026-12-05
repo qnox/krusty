@@ -140,9 +140,9 @@ pub type Artifact = (String, Vec<u8>);
 
 /// Exact declarations the selected standard library uses to format floating-point values.
 pub struct FloatingPointText {
-    pub companion: crate::types::TypeName,
-    pub float: crate::libraries::KlibDependencyCallable,
-    pub double: crate::libraries::KlibDependencyCallable,
+    pub companion: DependencyClassifier,
+    pub float: KlibDependencyCallable,
+    pub double: KlibDependencyCallable,
 }
 
 /// Target-owned policy for common IR lowerings which run before emission closure.
@@ -311,10 +311,7 @@ pub trait Backend {
     }
 
     /// Whether this target takes floating-point formatting from its selected standard library.
-    fn uses_library_floating_point_text(
-        &self,
-        _reference: crate::kotlin_version::ReferenceProfile,
-    ) -> bool {
+    fn supports_library_floating_point_text(&self) -> bool {
         false
     }
 

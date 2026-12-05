@@ -662,3 +662,45 @@ fun p() = (kotlin).collections.listOf(1)
     }
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn written_value_mismatches_on_literals_point_to_the_equals_sign() {
+    let source = "\
+package model.nested
+import kotlin.reflect.KClass
+class A
+class B
+val reference: KClass<B> = A::class
+fun assign() {
+    var value = object {}
+    value = object {}
+}
+";
+    let result = common::compiler_diagnostics_with_shared_args(
+        &[("WrittenForms.kt", source)],
+        &[common::stdlib_jar(), common::jdk_modules()],
+        &[
+            "-Xrender-internal-diagnostic-names".to_owned(),
+            "-no-reflect".to_owned(),
+        ],
+    );
+    let expected = vec![
+        common::CompilerError {
+            file: "WrittenForms.kt".to_owned(),
+            line: 5,
+            column: 26,
+            message: "[INITIALIZER_TYPE_MISMATCH] Initializer type mismatch: expected 'KClass<B>', actual 'KClass<A>'.".to_owned(),
+        },
+        common::CompilerError {
+            file: "WrittenForms.kt".to_owned(),
+            line: 8,
+            column: 11,
+            message: "[ASSIGNMENT_TYPE_MISMATCH] Assignment type mismatch: actual type is 'model.nested.<anonymous>', but 'model.nested.<anonymous>' was expected.".to_owned(),
+        },
+    ];
+    assert_eq!(result.reference_code, 1);
+    assert_eq!(result.krusty_code, 1);
+    assert_eq!(common::compiler_errors(&result.reference_stderr), expected);
+    assert_eq!(common::compiler_errors(&result.krusty_stderr), expected);
+    assert!(result.krusty_stdout.is_empty());
+}

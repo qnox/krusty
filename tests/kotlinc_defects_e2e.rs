@@ -447,17 +447,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             ),
             fixed: Outcome::Answer("BDa".to_string()),
             wasm: None,
-            otherwise: &[(Quirk::NativeClassInitializesAfterArguments, "aBD")],
-        }),
-        Quirk::NativeClassInitializesAfterArguments => Some(Defect {
-            fixed_on: &[KotlincPlatform::Jvm],
-            source: CLASS_INITIALIZATION_ORDER,
-            java: &[],
-            separate_fragments: false,
-            with_defect: Outcome::Answer("aBD".to_string()),
-            fixed: Outcome::Answer("BDa".to_string()),
-            wasm: None,
-            otherwise: &[(Quirk::NativeClassInitializesAlone, "aDB")],
+            otherwise: &[],
         }),
         Quirk::WasmKeepsDefaultFieldInitializers => Some(Defect {
             fixed_on: &[KotlincPlatform::Jvm, KotlincPlatform::Native],

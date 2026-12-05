@@ -146,7 +146,12 @@ pub(super) fn emit_program<B: Backend>(
         &checked.iter().map(|(_, _, file)| file).collect::<Vec<_>>(),
     );
     let floating_text = checked.last().and_then(|(_, state, source)| {
-        if !backend.uses_library_floating_point_text(source.ir.reference) {
+        if !backend.supports_library_floating_point_text()
+            || !source
+                .ir
+                .reference
+                .at_least(crate::kotlin_version::KotlinVersion::V2_5_0)
+        {
             return None;
         }
         let text = super::floating_point_text::selected(last.symbols.semantic_platform())?;

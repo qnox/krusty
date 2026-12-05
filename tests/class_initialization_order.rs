@@ -12,8 +12,8 @@
 //! * Kotlin/Wasm initializes a class on entry to its constructor, after the arguments. A supertype
 //!   with statics initializes before the class, with its companion object; a supertype with only a
 //!   companion object initializes when its own constructor runs.
-//! * Kotlin/Native 2.4 initializes each class alone. Kotlin/Native 2.5 initializes the hierarchy
-//!   in JVM order. In both releases the constructor's arguments are evaluated first.
+//! * Kotlin/Native initializes each class alone, on entry to its constructor: a superclass when the
+//!   subclass's constructor calls its constructor, a superinterface at its own first use.
 //!
 //! `program.kt` records the trace of every first use, and each platform's test appends the trace
 //! its own kotlinc produces. Shared programs that pin the JVM order name the behavior keys they
@@ -42,7 +42,7 @@ pub const WASM: &str = "construct a subclass=BD; \
     read the abstract superinterface=Q";
 
 /// The trace kotlinc-native 2.4.21 produces.
-const NATIVE_2_4: &str = "construct a subclass=DB; \
+pub const NATIVE: &str = "construct a subclass=DB; \
     construct the subclass of a class with a companion object=HW; \
     read the subclass of a class with a companion object=h; \
     read the subclass of a class with statics and a companion object=TU; then construct it=SP; \
@@ -51,27 +51,6 @@ const NATIVE_2_4: &str = "construct a subclass=DB; \
     construct with an argument and a companion object=4K; \
     construct a class with superinterfaces=C; \
     read the abstract superinterface=Q";
-
-/// The trace kotlinc-native 2.5.0 produces.
-const NATIVE_2_5: &str = "construct a subclass=BD; \
-    construct the subclass of a class with a companion object=WH; \
-    read the subclass of a class with a companion object=wh; \
-    read the subclass of a class with statics and a companion object=SPTU; then construct it=; \
-    read a class whose grandparent has statics=13; then construct it=; \
-    construct with an argument=2G; construct a subclass, both with companion objects=EY; \
-    construct with an argument and a companion object=4K; \
-    construct a class with superinterfaces=IC; \
-    read the abstract superinterface=Q";
-
-pub fn native_trace() -> &'static str {
-    use krusty::kotlin_version::{environment_release, Quirk, ReferenceProfile};
-
-    if ReferenceProfile::of_release(environment_release()).has(Quirk::NativeClassInitializesAlone) {
-        NATIVE_2_4
-    } else {
-        NATIVE_2_5
-    }
-}
 
 /// The program, answering `OK` when its trace is `expected`.
 pub fn program(expected: &str) -> String {

@@ -694,10 +694,7 @@ fn report_unmatched_expect_roots(
             .and_then(|input| input.fragment)
             .and_then(crate::source::SourceFragment::name)
             .unwrap_or(compilation_module);
-        let package = headers
-            .sources
-            .get(stub.source)
-            .map_or(crate::types::TypeName::ROOT, |file| file.package);
+        let package = headers.sources.get(stub.source).map(|file| file.package);
         diags.error_kind(
             range,
             crate::diag::DiagnosticKind::Actualization,

@@ -212,7 +212,6 @@ compiler/testData/diagnostics/tests/companionBlocks/operators.kt
 compiler/testData/diagnostics/tests/companionBlocks/valueClassCompanionBlockMembers.kt
 compiler/testData/diagnostics/tests/companionExtensions/annotationsOnCompanionExtensionReceiver.kt
 compiler/testData/diagnostics/tests/companionExtensions/companionExtensionOnObjectAlias.kt
-compiler/testData/diagnostics/tests/companionExtensions/companionExtensionsWithoutLf.kt
 compiler/testData/diagnostics/tests/companionExtensions/expectActualCompanionExtensionInvalid.kt
 compiler/testData/diagnostics/tests/companionExtensions/infix.kt
 compiler/testData/diagnostics/tests/companionExtensions/operators.kt

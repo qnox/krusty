@@ -10,13 +10,12 @@ use krusty::fx_hash::{HashMap, HashSet};
 use krusty::backend::instance_links::InstanceEntry;
 use krusty::backend::module_links::ModuleLinks;
 use krusty::backend::{
-    CheckedBackendCallables, DependencyExportSignatures, DependencyFunctionSignature,
-    DependencyMemberReceiver, KlibDependencyCallable, SingletonExtensionUnreadReceiver,
-    SingletonMemberReceiver,
+    CheckedBackendCallables, DependencyClassifier, DependencyExportSignatures,
+    DependencyFunctionSignature, DependencyMemberReceiver, KlibDependencyCallable,
+    SingletonExtensionUnreadReceiver, SingletonMemberReceiver,
 };
 use krusty::fir::{CallableId, ExternalCallableId, ResolvedFunctionOverrideTarget};
 use krusty::ir::{Callee, ExprId, IrExpr, IrFile, IrSuperCallKind};
-use krusty::types::TypeName;
 
 use super::super::encode::Module;
 use super::lower::Unsupported;
@@ -805,7 +804,7 @@ impl CallableRegistry {
     }
 
     /// The entry that returns the instance of an already emitted dependency object.
-    pub(super) fn dependency_object(&self, classifier: TypeName) -> Option<u32> {
+    pub(super) fn dependency_object(&self, classifier: DependencyClassifier) -> Option<u32> {
         self.instances.defined(&InstanceEntry::Object(classifier))
     }
 

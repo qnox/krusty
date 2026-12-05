@@ -1276,13 +1276,27 @@ fn prepare_bodyless_externals(
         if !visited.insert(identity.clone()) {
             continue;
         }
-        if externals
+        if let Some(target) = externals
             .get(&identity)
             .and_then(|external| external.constructor_initializer_target())
-            .is_some()
         {
+            let realization = platform.external_callable(target);
+            let Some(declaration) = realization
+                .as_ref()
+                .and_then(|realization| realization.klib_body_callable())
+                .filter(|declaration| declaration.identity() == &identity)
+            else {
+                diags.error(
+                    Span::new(0, 0),
+                    "an emitted initializer lost its exact provider",
+                );
+                return false;
+            };
+            // A later support closure may reach this initializer without selecting its
+            // declaration in source. The retained target authenticates that exact declaration.
             match capabilities
                 .callees
+                .with_declaration(declaration)
                 .authenticates_retained_constructor(&identity, bodies)
             {
                 Ok(true) => continue,
