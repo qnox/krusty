@@ -8,6 +8,8 @@
 //! `@Suppress` on any enclosing element: its type reference and its default are checked inside
 //! their policies.
 
+mod version_validation;
+
 use std::cmp::Ordering;
 use std::rc::Rc;
 
@@ -15,7 +17,7 @@ use krusty_core::maven_version::ComparableVersion;
 
 use super::{Checker, CheckerScope, PlatformNarrowing};
 use crate::ast::{AnnotationRef, ExprId};
-use crate::diag::names::INVALID_DEFAULT_VALUE_DEPENDENCY;
+use crate::diag::{names::INVALID_DEFAULT_VALUE_DEPENDENCY, Span};
 use crate::fir::{DeclarationId, DeclarationKind};
 use crate::fx_hash::{HashMap, HashSet};
 use crate::types::{AnnotationValue, Ty, TyKind};
@@ -35,7 +37,8 @@ struct ActiveDefaultVersion {
 }
 
 struct VersionedParameter {
-    identity: u32,
+    identity: Option<u32>,
+    annotation: Span,
     spelling: String,
     version: ComparableVersion,
 }
@@ -46,7 +49,7 @@ impl ActiveDefaultVersion {
             .parameters
             .iter()
             .flatten()
-            .find(|parameter| parameter.identity == identity)?;
+            .find(|parameter| parameter.identity == Some(identity))?;
         let current = self.parameters[self.position].as_ref();
         current
             .is_none_or(|current| {
@@ -71,9 +74,13 @@ fn version_argument(arguments: &[(String, AnnotationValue)]) -> Option<&str> {
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum ParameterDefaultFlow {
+pub(super) enum ParameterDefaultFlow<'a> {
     Function,
-    Constructor,
+    Member(&'a crate::ast::FunDecl),
+    LocalFunction(crate::diag::Span),
+    Constructor {
+        annotation: Option<crate::diag::Span>,
+    },
 }
 
 /// One declared parameter: its identity, its default, and the annotations written on it, whose
@@ -82,6 +89,7 @@ pub(super) enum ParameterDefaultFlow {
 pub(super) struct DeclaredParameter<'p> {
     pub(super) name: &'p str,
     pub(super) default: Option<ExprId>,
+    is_vararg: bool,
     pub(super) declaration: crate::diag::Span,
     pub(super) name_span: Option<crate::diag::Span>,
     pub(super) annotations: &'p [AnnotationRef],
@@ -93,6 +101,7 @@ impl<'p> From<&'p crate::ast::Param> for DeclaredParameter<'p> {
         Self {
             name: &parameter.name,
             default: parameter.default,
+            is_vararg: parameter.is_vararg,
             declaration: parameter.span,
             name_span: parameter.name_span,
             annotations: &parameter.annotations,
@@ -106,6 +115,7 @@ impl<'p> From<&'p crate::ast::PropParam> for DeclaredParameter<'p> {
         Self {
             name: &parameter.name,
             default: parameter.default,
+            is_vararg: parameter.is_vararg,
             declaration: parameter.declaration_span,
             name_span: (!parameter.is_script_parameter).then_some(parameter.span),
             annotations: &parameter.annotations,
@@ -114,9 +124,9 @@ impl<'p> From<&'p crate::ast::PropParam> for DeclaredParameter<'p> {
     }
 }
 
-impl ParameterDefaultFlow {
+impl ParameterDefaultFlow<'_> {
     fn checks_definite_assignment(self) -> bool {
-        matches!(self, Self::Constructor)
+        matches!(self, Self::Constructor { .. })
     }
 }
 
@@ -179,7 +189,7 @@ impl Checker<'_> {
         parameters: impl ExactSizeIterator<Item = DeclaredParameter<'p>>,
         parameter_types: &[Ty],
         declaration: Option<DeclarationId>,
-        flow: ParameterDefaultFlow,
+        flow: ParameterDefaultFlow<'_>,
     ) {
         assert_eq!(
             parameters.len(),
@@ -222,20 +232,32 @@ impl Checker<'_> {
             .zip(&identities)
             .enumerate()
             .map(|(position, (&parameter, &identity))| {
-                let identity = identity?;
-                let spelling = self.parameter_version(scope, declaration, position, parameter)?;
+                let (spelling, annotation) =
+                    self.parameter_version(scope, declaration, position, parameter)?;
                 let version = ComparableVersion::new(&spelling);
                 Some(VersionedParameter {
                     identity,
+                    annotation,
                     spelling,
                     version,
                 })
             })
             .collect::<Vec<_>>();
-        let versions: Option<Rc<[Option<VersionedParameter>]>> = versions
-            .iter()
-            .any(Option::is_some)
-            .then(|| versions.into());
+        let has_versions = versions.iter().any(Option::is_some);
+        let invalid_owner = has_versions
+            && !self.signature_defaults_only
+            && self.check_introduced_parameter_owner(declaration, flow);
+        if has_versions && !invalid_owner && !self.signature_defaults_only {
+            self.check_introduced_parameter_layout(
+                scope,
+                declaration,
+                &parameters,
+                parameter_types,
+                &versions,
+            );
+        }
+        let versions: Option<Rc<[Option<VersionedParameter>]>> =
+            (has_versions && !invalid_owner).then(|| versions.into());
         for (position, ((parameter, &ty), identity)) in parameters
             .into_iter()
             .zip(parameter_types)
@@ -295,22 +317,7 @@ impl Checker<'_> {
         declaration: Option<DeclarationId>,
         position: usize,
         parameter: DeclaredParameter<'_>,
-    ) -> Option<String> {
-        if parameter.annotations.is_empty() {
-            return None;
-        }
-        if let Some((index, declaration)) = self.resolved_index.zip(declaration) {
-            let position = u32::try_from(position).ok()?;
-            if let Some(version) = index
-                .parameter_applied_annotations(declaration, position)
-                .iter()
-                .find(|applied| applied.annotation.matches(INTRODUCED_AT))
-                .and_then(|applied| version_argument(&applied.arguments))
-            {
-                return Some(version.to_owned());
-            }
-        }
-        // Body-local parameters can be checked before their applications have been published.
+    ) -> Option<(String, Span)> {
         let (annotation, arguments) = parameter
             .annotations
             .iter()
@@ -319,11 +326,29 @@ impl Checker<'_> {
                 self.annotation_identity_in_scope(scope, annotation)
                     .is_some_and(|resolved| resolved.matches(INTRODUCED_AT))
             })?;
+        let end = arguments
+            .iter()
+            .filter_map(|&argument| self.file.expr_span(argument))
+            .map(|span| span.hi)
+            .fold(annotation.name_end, u32::max);
+        let span = Span::new(annotation.at, end);
+        if let Some((index, declaration)) = self.resolved_index.zip(declaration) {
+            let position = u32::try_from(position).ok()?;
+            if let Some(version) = index
+                .parameter_applied_annotations(declaration, position)
+                .iter()
+                .find(|applied| applied.annotation.matches(INTRODUCED_AT))
+                .and_then(|applied| version_argument(&applied.arguments))
+            {
+                return Some((version.to_owned(), span));
+            }
+        }
+        // Body-local parameters can be checked before their applications have been published.
         let diagnostic_count = self.diags.diags.len();
         let application = self.use_site_application_values(scope, annotation, arguments);
         self.diags.diags.truncate(diagnostic_count);
         let (_, arguments) = application?;
-        version_argument(&arguments).map(str::to_owned)
+        version_argument(&arguments).map(|version| (version.to_owned(), span))
     }
 
     fn check_versioned_default_parameter_read(&mut self, expression: ExprId, flow_identity: u32) {

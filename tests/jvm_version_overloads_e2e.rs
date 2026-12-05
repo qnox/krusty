@@ -154,3 +154,45 @@ fun calculate(@Since(version = VERSION) added: () -> Int = { 42 }, initial: Int 
         common::compiler_errors(&format!("{}{}", result.krusty_stderr, result.krusty_stdout));
     assert_eq!(actual, reference);
 }
+
+#[test]
+fn introduced_parameters_follow_kotlincs_parameter_layout_rules() {
+    let source = r#"@file:OptIn(kotlin.ExperimentalVersionOverloading::class)
+fun withoutDefault(@IntroducedAt("1") x: Int) = x
+fun variadic(@IntroducedAt("1") vararg x: Int) = x.size
+fun descending(@IntroducedAt("2") a: Int = 0, @IntroducedAt("1") b: Int = 1) = a + b
+fun requiredAfter(@IntroducedAt("1") a: Int = 0, b: Int) = a + b
+class Constructor(@IntroducedAt("1") val x: Int)
+fun allowed(@IntroducedAt("2") a: Int = 0, @IntroducedAt("2") b: Int = 0, body: () -> Int) = a + b + body()
+"#;
+    common::assert_named_error_blocks_match_kotlinc(&[("ParameterLayout.kt", source)]);
+}
+
+#[test]
+fn introduced_parameters_follow_kotlincs_callable_owner_rules() {
+    let source = r#"@file:OptIn(ExperimentalVersionOverloading::class)
+import kotlin.IntroducedAt
+
+abstract class AbstractOwner {
+    abstract fun abstractMember(@IntroducedAt("1") x: Int = 0): Int
+    fun finalMember(@IntroducedAt("1") x: Int = 0) = x
+}
+interface InterfaceOwner {
+    fun withBody(@IntroducedAt("1") x: Int = 0) = x
+    private fun helper(@IntroducedAt("1") x: Int = 0) = x
+}
+open class OpenOwner(@IntroducedAt("1") x: Int = 0) {
+    open fun openMember(@IntroducedAt("1") x: Int = 0) = x
+}
+annotation class AnnotationOwner(@IntroducedAt("1") val x: Int = 0)
+annotation class ExplicitConstructor constructor(@IntroducedAt("1") val x: Int = 0)
+fun enclosing(): Int {
+    fun local(@IntroducedAt("1") x: Int = 0) = x
+    return local()
+}
+class FinalOwner {
+    fun allowed(@IntroducedAt("1") x: Int = 0) = x
+}
+"#;
+    common::assert_named_error_blocks_match_kotlinc(&[("VersionedOwners.kt", source)]);
+}
