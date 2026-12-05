@@ -1150,6 +1150,8 @@ extern const KType kt_type_runtime_exception;
 extern const KType kt_type_illegal_state_exception;
 extern const KType kt_type_illegal_argument_exception;
 extern const KType kt_type_assertion_error;
+extern const KType kt_type_exception_in_initializer_error;
+extern const KType kt_type_no_class_def_found_error;
 extern const KType kt_type_null_pointer_exception;
 extern const KType kt_type_class_cast_exception;
 extern const KType kt_type_index_out_of_bounds_exception;
