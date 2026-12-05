@@ -126,7 +126,6 @@ sam/indySamConversionViaProxyFun.kt
 sam/nonApproxToValidSupertype.kt
 sam/nonApproxToValidSupertype2.kt
 sam/reusedSamWrapperClasses.kt
-sam/samWithContravariantProjection.kt
 sam/severalProxyFunsInInit.kt
 sam/wrapperInlinedFromAnotherClass.kt
 sealed/annotationsOnSealedConstructor.kt

@@ -935,7 +935,6 @@ compiler/testData/diagnostics/tests/properties/kt47621.kt
 compiler/testData/diagnostics/tests/properties/lateinitOnTopLevel.kt
 compiler/testData/diagnostics/tests/publishedApi.kt
 compiler/testData/diagnostics/tests/rawTypes/overrideRawTypedJavaMethodWithGenericTyped.kt
-compiler/testData/diagnostics/tests/recursiveTypealiasWithProjection.kt
 compiler/testData/diagnostics/tests/redeclarations/DuplicateParameterNamesInFunctionType.kt
 compiler/testData/diagnostics/tests/redeclarations/EnumName.kt
 compiler/testData/diagnostics/tests/redeclarations/MultiFilePackageRedeclaration.kt
