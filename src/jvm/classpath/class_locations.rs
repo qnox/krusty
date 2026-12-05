@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 use super::{Classpath, Entry, JarId, PackageNode, PackageTree};
 use crate::name_tree::{NameId, NameTree};
-use crate::types::{existing_type_name_in, type_name, TypeName};
+use crate::types::{TypeName, existing_type_name_in, type_name};
 
 impl Classpath {
     /// The named JDK module declaring `internal` when that module does not export the classifier's
@@ -286,7 +286,8 @@ mod tests {
         let child = physical_parent.join("child");
         std::fs::create_dir_all(&child).expect("create the symlink destination");
         std::os::unix::fs::symlink(child, lexical_parent.join("link")).expect("link the parents");
-        std::fs::write(physical_classes.join("sample/Hidden.class"), b"").expect("write catalog entry");
+        std::fs::write(physical_classes.join("sample/Hidden.class"), b"")
+            .expect("write catalog entry");
 
         let path = lexical_parent.join("link/../classes");
         let classpath = Classpath::new(vec![path])
