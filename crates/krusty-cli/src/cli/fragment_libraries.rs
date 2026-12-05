@@ -1,7 +1,8 @@
 //! The libraries `-Xfragment-dependency` and `-Xfragment-friend-dependency` give a common
 //! fragment. kotlinc's session for that fragment loads each one as a metadata KLIB and reports what
-//! it cannot load as `info: KLIB loader: …`. Since 2.5 an existing path that is not a KLIB (a jar
-//! or a class directory) is that fragment's JVM classpath instead. A KLIB's declarations come from
+//! it cannot load as `info: KLIB loader: …`. Since 2.5 a non-KLIB dependency selects a root from
+//! the already indexed JVM classpath. Mentioning a root as a fragment dependency never adds it to
+//! the compilation's classpath. A KLIB's declarations come from
 //! the metadata of the JVM standard library already on the compilation classpath only when the KLIB
 //! is the standard library's own common one; any other KLIB would need its declarations read, which
 //! krusty does not do for a JVM compilation, so it is refused rather than left to resolve nothing.
@@ -23,8 +24,6 @@ const COMMON_STDLIB: &str = "kotlin-stdlib-common";
 pub(super) struct FragmentLibraries {
     /// kotlinc's `info:` lines, in loading order.
     pub(super) notes: Vec<String>,
-    /// Libraries that are the JVM classpath of a common fragment.
-    pub(super) classpath: Vec<PathBuf>,
     /// Friend roots visible only to the common fragment that named them.
     pub(super) friends: BTreeMap<String, Vec<PathBuf>>,
     /// KLIBs krusty cannot read declarations from.
@@ -39,6 +38,7 @@ pub(super) fn load(
     libraries: &[FragmentLibrary],
     sessions: &[CommonSession],
     release: KotlinVersion,
+    mut is_indexed: impl FnMut(&Path) -> bool,
 ) -> FragmentLibraries {
     let mut loaded = FragmentLibraries::default();
     let quirks = ReferenceProfile::of_release(release);
@@ -62,7 +62,9 @@ pub(super) fn load(
                     "KLIB loader: Not a Kotlin library, or a library with invalid format: {}",
                     library.path
                 ));
-                if !library.hidden_from.is_empty() {
+                let indexed =
+                    (library.friend || !library.hidden_from.is_empty()) && is_indexed(path);
+                if indexed && !library.hidden_from.is_empty() {
                     loaded.refusals.push(format!(
                         "krusty folds the fragments into one compilation, so it cannot keep the \
                          JVM classpath entry {} of fragment `{}` out of fragment(s) {} that do \
@@ -71,15 +73,10 @@ pub(super) fn load(
                         library.fragment,
                         library.hidden_from.join(", ")
                     ));
-                } else {
-                    if !loaded.classpath.iter().any(|seen| seen == path) {
-                        loaded.classpath.push(path.to_path_buf());
-                    }
-                    if library.friend {
-                        let friends = loaded.friends.entry(library.fragment.clone()).or_default();
-                        if !friends.iter().any(|seen| seen == path) {
-                            friends.push(path.to_path_buf());
-                        }
+                } else if indexed && library.friend {
+                    let friends = loaded.friends.entry(library.fragment.clone()).or_default();
+                    if !friends.iter().any(|seen| seen == path) {
+                        friends.push(path.to_path_buf());
                     }
                 }
             }
@@ -155,7 +152,7 @@ mod tests {
     fn a_missing_library_is_reported_and_otherwise_ignored() {
         let missing = scratch("missing").join("nowhere/");
         let libraries = [dependency("common", &missing, false)];
-        let loaded = load(&libraries, &[], KotlinVersion::V2_5_0);
+        let loaded = load(&libraries, &[], KotlinVersion::V2_5_0, |_| false);
         assert_eq!(
             loaded,
             FragmentLibraries {
@@ -168,13 +165,13 @@ mod tests {
         );
         // kotlinc 2.4 said nothing about it.
         assert_eq!(
-            load(&libraries, &[], KotlinVersion::V2_4_21),
+            load(&libraries, &[], KotlinVersion::V2_4_21, |_| false),
             FragmentLibraries::default()
         );
     }
 
     #[test]
-    fn a_class_directory_or_jar_is_the_fragments_jvm_classpath_from_2_5() {
+    fn kotlin_2_5_attempts_to_load_non_klib_fragment_libraries() {
         let directory = scratch("classes");
         let jar = directory.join("dep.jar");
         std::fs::write(&jar, b"not a zip").expect("write jar");
@@ -194,17 +191,17 @@ mod tests {
         let notes = vec![invalid(&directory), invalid(&jar), invalid(&friend)];
 
         assert_eq!(
-            load(&libraries, &[], KotlinVersion::V2_5_0),
+            load(&libraries, &[], KotlinVersion::V2_5_0, |path| path
+                == friend),
             FragmentLibraries {
-                notes: notes.clone(),
-                classpath: vec![directory, jar, friend.clone()],
+                notes,
                 friends: BTreeMap::from([("common".to_string(), vec![friend])]),
                 refusals: Vec::new(),
             }
         );
         // kotlinc 2.4 left the library out of the fragment's session without a note.
         assert_eq!(
-            load(&libraries, &[], KotlinVersion::V2_4_21),
+            load(&libraries, &[], KotlinVersion::V2_4_21, |_| false),
             FragmentLibraries::default()
         );
     }
@@ -214,7 +211,16 @@ mod tests {
         let directory = scratch("hidden");
         let mut library = dependency("middle", &directory, false);
         library.hidden_from = vec!["common".to_string()];
-        let loaded = load(&[library], &[], KotlinVersion::V2_5_0);
+        let unindexed = load(
+            std::slice::from_ref(&library),
+            &[],
+            KotlinVersion::V2_5_0,
+            |_| false,
+        );
+        assert!(unindexed.refusals.is_empty());
+        let loaded = load(&[library], &[], KotlinVersion::V2_5_0, |path| {
+            path == directory
+        });
         assert_eq!(
             loaded,
             FragmentLibraries {
@@ -241,7 +247,8 @@ mod tests {
             load(
                 &[dependency("common", &stdlib, false)],
                 &[session("common", &["common"])],
-                KotlinVersion::V2_4_21
+                KotlinVersion::V2_4_21,
+                |_| false,
             ),
             FragmentLibraries::default()
         );
@@ -267,7 +274,7 @@ mod tests {
             session("other", &["other"]),
         ];
         assert_eq!(
-            load(&libraries, &sessions, KotlinVersion::V2_4_21),
+            load(&libraries, &sessions, KotlinVersion::V2_4_21, |_| false),
             FragmentLibraries {
                 refusals: vec![
                     "kotlinc 2.4.21 analyzes common fragment `other` without a standard library \
@@ -279,7 +286,7 @@ mod tests {
             }
         );
         assert_eq!(
-            load(&[], &sessions, KotlinVersion::V2_5_0),
+            load(&[], &sessions, KotlinVersion::V2_5_0, |_| false),
             FragmentLibraries::default()
         );
     }
@@ -292,7 +299,8 @@ mod tests {
             load(
                 &[dependency("common", &other, true)],
                 &[],
-                KotlinVersion::newest()
+                KotlinVersion::newest(),
+                |_| false,
             ),
             FragmentLibraries {
                 refusals: vec![format!(
