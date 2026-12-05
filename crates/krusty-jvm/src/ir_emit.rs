@@ -253,6 +253,7 @@ use inline_call::{bind_inline_handlers, parse_descriptor_params, InlineStaticTar
 use member_schedule::{
     source_ordered_members, split_around_primary_constructor, SourceOrderedMember,
 };
+pub(crate) use metadata_policy::inline_class_is_public;
 pub use metadata_policy::KotlinMetadata;
 use metadata_policy::{
     continuation_class_xi, finish_local_synthetic_class, synthetic_class_xi, SYNTHETIC_LOCAL,

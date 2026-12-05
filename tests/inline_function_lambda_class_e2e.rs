@@ -1,8 +1,8 @@
 //! A lambda written in an `inline` function compiles to a class of its own, never to an
 //! `invokedynamic`: `inline fun plain() = take { "plain$it" }` writes `InlineScopeKt$plain$1`. The
 //! rule reaches through an enclosing lambda (`nested$1$1`, enclosed by `nested$1.invoke`) and an
-//! anonymous object's method (`inObject$1$area$1`). Each class is public, and one written directly
-//! in the inline function carries the source map of a class generated for inlining. A caller that
+//! anonymous object's method (`inObject$1$area$1`). Class visibility follows the inline scope and
+//! compiler release. A class written directly in the inline function carries a source map. A caller that
 //! inlines the function, in the same file or another, constructs the declaring file's class. A
 //! generic mutable capture keeps that foreign constructor's erased `Ref$ObjectRef` contract.
 
