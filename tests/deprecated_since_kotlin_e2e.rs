@@ -58,22 +58,29 @@ fn compile_caller_at(api: &str) -> common::CompilerDiagnosticResult {
     compile_at(GATED, CALLER, api)
 }
 
-#[test]
-fn a_callable_is_visible_below_its_hidden_since_level() {
-    let result = compile_caller_at("2.2");
+fn assert_visible_at_api_2_2(result: &common::CompilerDiagnosticResult, declaration: &str) {
+    use krusty::kotlin_version::{environment_release, KotlinVersion};
+
+    let expected_stderr = if environment_release() >= KotlinVersion::V2_5_0 {
+        "warning: API version 2.2 is deprecated and its support will be removed in a future version of Kotlin. Update the version to 2.3.\n"
+    } else {
+        ""
+    };
     assert_eq!(
         (result.reference_code, result.reference_stderr.as_str()),
-        (0, ""),
-        "kotlinc at API 2.2"
+        (0, expected_stderr),
+        "kotlinc sees {declaration} below hiddenSince"
     );
     assert_eq!(
-        (
-            result.krusty_code,
-            common::compiler_errors(&result.krusty_stderr)
-        ),
-        (0, Vec::new()),
-        "krusty at API 2.2"
+        (result.krusty_code, result.krusty_stderr.as_str()),
+        (0, expected_stderr),
+        "krusty sees {declaration} below hiddenSince"
     );
+}
+
+#[test]
+fn a_callable_is_visible_below_its_hidden_since_level() {
+    assert_visible_at_api_2_2(&compile_caller_at("2.2"), "callable");
 }
 
 #[test]
@@ -99,19 +106,7 @@ fn an_import_of_a_hidden_declaration_resolves() {
 
 fn assert_hidden_since_boundary(library: &str, caller: &str, declaration: &str) {
     let visible = compile_at(library, caller, "2.2");
-    assert_eq!(
-        (visible.reference_code, visible.reference_stderr.as_str()),
-        (0, ""),
-        "kotlinc sees {declaration} below hiddenSince"
-    );
-    assert_eq!(
-        (
-            visible.krusty_code,
-            common::compiler_errors(&visible.krusty_stderr)
-        ),
-        (0, Vec::new()),
-        "krusty sees {declaration} below hiddenSince"
-    );
+    assert_visible_at_api_2_2(&visible, declaration);
 
     let hidden = compile_at(library, caller, "2.3");
     let expected = common::compiler_errors(&hidden.reference_stderr);
