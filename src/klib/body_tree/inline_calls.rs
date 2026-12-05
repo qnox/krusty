@@ -3,7 +3,7 @@
 
 use super::{
     assigned_locals, function_statements, BodyExprId, BodyKind, BodyScope, BodyStatement,
-    BodyVariable, CallTarget, Frame, Translation, ValueRef, VariableName,
+    BodyVariable, CallTarget, Frame, Translation, TypeOperator, ValueRef, VariableName,
 };
 use crate::fir::ExternalCallableId;
 use crate::fx_hash::HashMap;
@@ -132,6 +132,20 @@ impl Translation<'_> {
             .zip(names)
             .enumerate()
         {
+            let operand_type = self.ty(operand);
+            let operand =
+                if operand_type == ty || (ty.is_nullable() && operand_type == ty.non_null()) {
+                    operand
+                } else {
+                    self.body.push(
+                        ty,
+                        BodyKind::TypeOperator {
+                            operator: TypeOperator::ImplicitCast,
+                            operand: ty,
+                            argument: operand,
+                        },
+                    )
+                };
             let argument = self.fresh_local();
             let parameter = self.fresh_local();
             let copied = self
