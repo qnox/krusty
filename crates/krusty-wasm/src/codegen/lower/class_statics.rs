@@ -114,7 +114,8 @@ impl ClassInitializers {
                         (owner, ClassEntry::OwnStaticsAfterCompanion)
                     }
                     IrClassActivationStep::Companion(owner) => (owner, ClassEntry::Companion),
-                    IrClassActivationStep::Dependency(_) => continue,
+                    IrClassActivationStep::Dependency(_)
+                    | IrClassActivationStep::CheckFailure(_) => continue,
                 };
                 if ir.class_id_by_name(owner).is_none() {
                     let function = properties.class_entry(owner, entry, || module.declare());
@@ -573,6 +574,11 @@ impl Body<'_> {
                     Some(owner) => self.initialize_companion(owner)?,
                     None => self.call_external(owner, ClassEntry::Companion)?,
                 },
+                IrClassActivationStep::CheckFailure(owner) => {
+                    if let Some(class) = self.ir.class_id_by_name(owner) {
+                        self.check_failed_class_initialization(class)?;
+                    }
+                }
                 IrClassActivationStep::Dependency(superclass) => {
                     self.activate_dependency_superclass(superclass)?;
                 }

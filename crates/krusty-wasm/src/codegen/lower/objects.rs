@@ -1598,15 +1598,9 @@ impl Body<'_> {
             .referenced_module_properties
             .get(&target)
             .ok_or_else(|| "a cross-file property with no module record".to_string())?;
-        // A `companion { }` block property's checked receiver is the class that declared the
-        // block, which names its storage's owner rather than an operand of the access.
-        let block_member = matches!(
-            reference.placement,
-            krusty::ir::IrStaticPlacement::CompanionBlock { .. }
-        );
         if reference.owner.is_some()
-            || (reference.extension_receiver.is_some() && !block_member)
-            || !reference.context_parameters.is_empty()
+            || !krusty::backend::receiver_property_accessors::record_parameters(reference)
+                .is_empty()
         {
             return Err("a cross-file property storage with a receiver".to_string());
         }
@@ -2085,7 +2079,7 @@ pub(super) fn define_class_functions(
             }
             // A direct use of an enum's companion first runs the enum's guarded initializer.
             // That initializer reaches this getter again after constructing the constants.
-            let owner = match owner {
+            let activation_owner = match owner {
                 Some(owner) if body.run_enum_initializer(owner)? => None,
                 owner => owner,
             };
@@ -2104,15 +2098,15 @@ pub(super) fn define_class_functions(
                     .if_(BlockType::Empty);
             }
             body.guard_class_initialization(owner, Some(singleton.global), |body| {
-                for activated in owner.into_iter().chain([id]) {
-                    body.activate_class_fully(activated, owner)?;
+                for activated in activation_owner.into_iter().chain([id]) {
+                    body.activate_class_fully(activated, activation_owner)?;
                 }
                 body.allocate(id)?;
                 body.code
                     .global_set(singleton.global)
                     .global_get(singleton.global)
                     .call(constructor);
-                if let Some(owner) = owner {
+                if let Some(owner) = activation_owner {
                     body.initialize_statics_after_companion_of(owner)?;
                 }
                 Ok(())

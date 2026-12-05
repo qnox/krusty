@@ -451,6 +451,11 @@ impl BodyLowering<'_, '_, '_> {
                     self.run_class_statics(owner, StaticsPhase::AfterCompanion)?
                 }
                 IrClassActivationStep::Companion(owner) => self.initialize_companion(owner)?,
+                IrClassActivationStep::CheckFailure(owner) => {
+                    if let Some(class) = self.file.ir.class_id_by_name(owner) {
+                        self.check_failed_class_initialization(class)?;
+                    }
+                }
                 IrClassActivationStep::Dependency(superclass) => {
                     self.activate_dependency_superclass(superclass)?;
                 }
