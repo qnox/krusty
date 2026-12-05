@@ -590,12 +590,7 @@ impl ProductionSignatureSemantics<'_> {
             by_span,
             dispatch_receiver,
             extension_receiver,
-            dispatch_diagnostic_name: site.dispatch_diagnostic_name.as_ref().map(|name| match name {
-                crate::fir::ResolvedDelegateDispatchName::Source(name) =>
-                    crate::resolve::delegated_properties::DelegateDispatchDiagnosticName::Source(name.clone()),
-                crate::fir::ResolvedDelegateDispatchName::Anonymous =>
-                    crate::resolve::delegated_properties::DelegateDispatchDiagnosticName::Anonymous,
-            }),
+            dispatch_diagnostic_name: site.dispatch_diagnostic_name.clone(),
             is_var: site.mutable,
             written_property_type: None,
             failed_property_display: None,

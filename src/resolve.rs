@@ -35296,9 +35296,9 @@ impl<'a> Checker<'a> {
                             self.file.language.reference,
                         );
                         site.dispatch_diagnostic_name = Some(if is_anonymous_object {
-                            delegated_properties::DelegateDispatchDiagnosticName::Anonymous
+                            crate::fir::ResolvedDelegateDispatchName::Anonymous
                         } else {
-                            delegated_properties::DelegateDispatchDiagnosticName::Source(
+                            crate::fir::ResolvedDelegateDispatchName::Source(
                                 class_declaration_label(&cl.name).into(),
                             )
                         });
