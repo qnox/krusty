@@ -158,19 +158,23 @@ impl Body<'_> {
                 let (None, [value]) = (receiver, args) else {
                     return Err("a malformed generated property hash".to_string());
                 };
-                self.generated_property_hash(*value, ty)
+                self.generated_property_hash(Operand::Expression(*value), ty)
             }
             IrIntrinsic::GeneratedPropertyEquals { ty } => {
                 let (None, [left, right]) = (receiver, args) else {
                     return Err("a malformed generated property comparison".to_string());
                 };
-                self.generated_property_equals(*left, *right, ty)
+                self.generated_property_equals(
+                    Operand::Expression(*left),
+                    Operand::Expression(*right),
+                    ty,
+                )
             }
             IrIntrinsic::GeneratedPropertyArrayToString { ty } => {
                 let (None, [value]) = (receiver, args) else {
                     return Err("a malformed generated array rendering".to_string());
                 };
-                self.generated_array_to_string(*value, ty)
+                self.generated_array_to_string(Operand::Expression(*value), ty)
             }
             IrIntrinsic::Ieee754Equals { operand } => {
                 let (None, [left, right]) = (receiver, args) else {

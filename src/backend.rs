@@ -2,6 +2,7 @@
 //!
 //! A backend consumes checked frontend output and emits target artifacts.
 
+pub mod annotation_members;
 pub mod class_names;
 pub mod class_statics;
 pub mod class_tables;

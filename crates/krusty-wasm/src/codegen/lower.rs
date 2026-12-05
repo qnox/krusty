@@ -36,6 +36,7 @@ mod enums;
 mod exceptions;
 pub(super) mod function_values;
 mod generated_members;
+use generated_members::Operand;
 mod host_imports;
 mod intrinsic_operations;
 mod js_code_functions;
