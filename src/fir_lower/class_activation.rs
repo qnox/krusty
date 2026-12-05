@@ -296,7 +296,7 @@ fn writes_after_companion(index: &ResolvedModuleIndex, declaration: &IrStatic) -
     declaration
         .owner
         .and_then(|owner| index.classifier_declaration(owner))
-        .and_then(|owner| companion_of(index, owner))
+        .and_then(|owner| index.companion_declaration(owner))
         .and_then(|companion| source_order(index, companion))
         .is_some_and(|order| declaration.source_order > order)
 }
