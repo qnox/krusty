@@ -393,6 +393,13 @@ quirks! {
         kind: Defect,
         platforms: [Jvm],
     }
+    /// Clashes on generated JVM facade methods point at the source package directive.
+    JvmFacadeClashPointsToPackageDirective {
+        since: Some(KotlinVersion::V2_5_0),
+        fixed_in: None,
+        kind: Output,
+        platforms: [Jvm],
+    }
     /// Generated and inherited JVM signature clashes point to the owning classifier's name.
     JvmClashPointsToClassName {
         since: Some(KotlinVersion::V2_5_0),

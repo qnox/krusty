@@ -62,11 +62,60 @@ impl EmittedShape for Emitter<'_> {
                 let function = self.ir.classes[*class as usize].methods[*index as usize];
                 args.iter().all(Option::is_some) && !self.ir.suspend_funs.contains(&function)
             }
-            IrExpr::Call { callee, .. } => match &**callee {
+            IrExpr::Call {
+                callee,
+                dispatch_receiver,
+                args,
+                ..
+            } => match &**callee {
                 Callee::Local(function) | Callee::ClassStatic { function, .. } => {
                     !self.ir.suspend_funs.contains(function)
                 }
-                Callee::Static { inline, .. } => *inline == InlineKind::None,
+                Callee::Static { inline: InlineKind::None, .. } => true,
+                Callee::Static {
+                    owner,
+                    name,
+                    descriptor,
+                    inline,
+                } => {
+                    // Kotlin evaluates nested in-place arguments before deciding whether the
+                    // enclosing argument contains any local stores. A mandatory classpath splice
+                    // can move with the argument when neither its operand transport nor its body
+                    // writes a local.
+                    if dispatch_receiver.is_some()
+                        || self.default_call_operands.contains(call)
+                        || args.iter().any(|&argument| {
+                            self.ir
+                                .logical_type(argument)
+                                .unwrap_or_else(|| self.value_ty(argument))
+                                .non_null()
+                                .is_fun()
+                        })
+                    {
+                        return false;
+                    }
+                    let owner = owner.render();
+                    if !super::bytecode_inline_call::declaration_is_inline_only(
+                        self.bodies,
+                        &owner,
+                        name,
+                        descriptor,
+                        *inline,
+                    ) {
+                        return false;
+                    }
+                    self.bodies
+                        .body(&owner, name, descriptor)
+                        .and_then(|body| {
+                            krusty::jvm::method_node::MethodNode::read(
+                                0x0008, name, descriptor, &body,
+                            )
+                            .ok()
+                        })
+                        .is_some_and(|body| {
+                            krusty::jvm::inliner::inline_only_body_moves_with_its_arguments(&body)
+                        })
+                },
                 // A sibling file's function is one `invokestatic`, and a member of a sibling-file
                 // or classpath class one `invokevirtual`/`invokeinterface` (or the `invokestatic`
                 // of a `@JvmStatic` or access bridge) over its sequenced operands.
