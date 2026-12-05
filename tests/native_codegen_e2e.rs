@@ -1914,10 +1914,11 @@ fn a_class_may_have_more_than_one_constructor() {
 
 #[test]
 fn an_enum_class_is_built_whole_when_it_is_touched() {
-    use common::native_backend::{native_image, run_native_image, NativeBox};
+    use common::native_backend::{native_image, run_native_image};
 
     let Some(target) = NativeTarget::host().filter(|target| krusty_native::can_link(*target))
     else {
+        eprintln!("skipping: this build of krusty has no prebuilt native runtime for the host");
         return;
     };
     // Kotlin initializes an enum as a whole: every constant in declaration order, then the
@@ -1949,11 +1950,8 @@ fn an_enum_class_is_built_whole_when_it_is_touched() {
              \x20   println(Step.valueOf(\"SECOND\").ordinal)\n\
              }\n";
     let stem = "EnumInitialization";
-    let image = match native_image(&[(stem, source)], target) {
-        Ok(image) => image,
-        Err(NativeBox::Unavailable) => return,
-        Err(reason) => panic!("the Native enum fixture must compile and link: {reason:?}"),
-    };
+    let image = native_image(&[(stem, source)], target)
+        .expect("the Native enum fixture requires the selected Native stdlib KLIB and must compile and link");
     let output = run_native_image(&image, stem, &[], b"").expect("run the Native enum fixture");
     assert!(
         output.status.success(),

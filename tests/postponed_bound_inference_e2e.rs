@@ -9,10 +9,10 @@ fn inner_generic_bound_constrains_an_outer_postponed_receiver_type() {
         ) {}
 
         fun box(): String {
-            buildSet {
+            val result = buildSet {
                 collectInto(this) { it }
             }
-            return "OK"
+            return if (result.isEmpty()) "OK" else "unexpected contents"
         }
     "#;
 
