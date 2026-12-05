@@ -336,7 +336,7 @@ fun box(): String {
     return "OK"
 }
 "#;
-    common::assert_error_blocks_match_kotlinc(&[("MixedInterfaceCompanion.kt", src)], &[]);
+    common::assert_named_error_blocks_match_kotlinc(&[("MixedInterfaceCompanion.kt", src)]);
 }
 
 /// Kotlin rejects a value-class-typed `@JvmField` property. This is a declaration-semantic error,
@@ -351,9 +351,10 @@ class C {
         @JvmField val a: V = V(41)
     }
 }
+@JvmField val topLevel = V(42)
 fun box(): String = if (C.a.x == 41) "OK" else "F:" + C.a.x
 "#;
-    common::assert_error_blocks_match_kotlinc(&[("ValueClassJvmField.kt", src)], &[]);
+    common::assert_named_error_blocks_match_kotlinc(&[("ValueClassJvmField.kt", src)]);
 }
 
 // ---- Runtime: write receiver side effects --------------------------------------------------------

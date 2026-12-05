@@ -72,11 +72,12 @@ pub(crate) fn publish_file_annotations(
                     "kotlin/jvm/JvmField",
                 ) {
                     diags.set_file(file_index as u32);
-                    diags.error(
+                    diags.report_error(
                         Span::new(annotation.at, annotation.span.hi),
-                        "jvmField cannot be applied to top level property of a file annotated \
-                         with JvmMultifileClass."
-                            .to_string(),
+                        crate::diagnostic_wording::inapplicable_jvm_field(
+                            file.language.reference,
+                            crate::diagnostic_wording::InapplicableJvmField::MultifileTopLevelProperty,
+                        ),
                     );
                 }
             }

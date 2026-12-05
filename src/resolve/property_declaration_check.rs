@@ -403,9 +403,12 @@ impl Checker<'_> {
             .map(|annotation| Span::new(annotation.at, annotation.span.hi));
         if let Some(span) = jvm_field_span.filter(|_| self.ty_is_value_class(resolved_property_ty))
         {
-            self.diags.error(
+            self.diags.report_error(
                 span,
-                "jvmField cannot be applied to a property of a value class type.".to_string(),
+                crate::diagnostic_wording::inapplicable_jvm_field(
+                    self.file.language.reference,
+                    crate::diagnostic_wording::InapplicableJvmField::ValueClassType,
+                ),
             );
         }
         self.this_extension_receiver = prev_extension_receiver;

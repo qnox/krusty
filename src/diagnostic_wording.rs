@@ -73,6 +73,50 @@ pub fn expected_delegated_property() -> &'static str {
     "'expect' property cannot be delegated."
 }
 
+/// The checked reason an application of `@JvmField` is invalid.
+pub(crate) enum InapplicableJvmField {
+    ValueClassType,
+    InterfaceCompanion,
+    MultifileTopLevelProperty,
+}
+
+/// `INAPPLICABLE_JVM_FIELD`. Kotlin 2.5 quotes annotation names and rewords some reasons.
+pub(crate) fn inapplicable_jvm_field(
+    reference: ReferenceProfile,
+    reason: InapplicableJvmField,
+) -> NamedMessage {
+    use InapplicableJvmField::{InterfaceCompanion, MultifileTopLevelProperty, ValueClassType};
+
+    let message = match (reason, reference.at_least(KotlinVersion::V2_5_0)) {
+        (ValueClassType, false) => {
+            "JvmField cannot be applied to a property of a value class type."
+        }
+        (ValueClassType, true) => {
+            "'@JvmField' cannot be applied to a property of a value class type."
+        }
+        (InterfaceCompanion, false) => {
+            "JvmField could be applied only if all interface companion \
+            properties are 'public final val' with '@JvmField' annotation."
+        }
+        (InterfaceCompanion, true) => {
+            "'@JvmField' can only be applied if all interface companion \
+            properties are 'public final val' annotated with '@JvmField'."
+        }
+        (MultifileTopLevelProperty, false) => {
+            "JvmField cannot be applied to top level property of \
+            a file annotated with JvmMultifileClass."
+        }
+        (MultifileTopLevelProperty, true) => {
+            "'@JvmField' cannot be applied to a top level property \
+            of a file annotated with 'JvmMultifileClass'."
+        }
+    };
+    NamedMessage {
+        name: names::INAPPLICABLE_JVM_FIELD,
+        message: message.to_string(),
+    }
+}
+
 /// `UNRESOLVED_REFERENCE_WRONG_RECEIVER`: a candidate rejected by its receiver type alone.
 /// Kotlin 2.5 also names the actual receiver type.
 pub fn unresolved_reference_wrong_receiver(
