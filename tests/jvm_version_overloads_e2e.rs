@@ -104,6 +104,18 @@ fn assert_classes_identical_on_2_5(stem: &str, src: &str, classes: &[&str]) {
 }
 
 #[test]
+fn later_default_parameters_keep_their_named_flow_diagnostic() {
+    let source = r#"fun direct(a: Int = later, later: Int = 0): Int = a
+fun closure(a: () -> Int = { later }, later: Int = 0): Int = a()
+
+@OptIn(ExperimentalVersionOverloading::class)
+fun versioned(@IntroducedAt("1") a: Int = later, @IntroducedAt("2") later: Int = 0): Int = a
+"#;
+    let args = ["-Xrender-internal-diagnostic-names".into()];
+    common::assert_error_blocks_match_kotlinc(&[("DefaultParameterReads.kt", source)], &args);
+}
+
+#[test]
 fn version_wrappers_match_kotlinc() {
     assert_classes_identical_on_2_5(
         "VersionWrappers",
