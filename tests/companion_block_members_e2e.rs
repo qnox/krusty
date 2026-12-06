@@ -1957,3 +1957,33 @@ interface Interface {
     let args = common::language_directives::kotlinc_args(LANGUAGE);
     common::assert_errors_match_kotlinc(&[("Main.kt", source)], &args);
 }
+
+#[test]
+fn protected_companion_block_members_use_the_classifier_access_scope() {
+    let source = r#"
+open class Base {
+    companion {
+        protected var storage: String = "value"
+        protected fun read() = storage
+    }
+    fun own() = read()
+}
+
+class Child : Base() {
+    fun inherited(): String {
+        Base.storage = "updated"
+        return Base.read()
+    }
+}
+enum class Choice {
+    First;
+    companion {
+        protected var storage = "enum"
+        protected fun read() = storage
+    }
+    fun own() = read()
+}
+"#;
+    let args = common::language_directives::kotlinc_args(LANGUAGE);
+    common::assert_errors_match_kotlinc(&[("ProtectedAssociated.kt", source)], &args);
+}
