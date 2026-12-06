@@ -426,17 +426,18 @@ fn open_klib_inputs(
         .map_err(|error| error.to_string())
 }
 
+type DecodedStdlib = (
+    krusty::compilation_target::CompilationTarget,
+    krusty::kotlin_version::KotlinVersion,
+    krusty::klib_libraries::KlibLibraries,
+    Vec<krusty_native::ImportLibrary>,
+);
+
 thread_local! {
-    /// Each target's stdlib KLIB, opened once per worker thread: opening decodes and signs every
-    /// declaration, which `for_compilation` then shares with each case.
-    static STDLIB_KLIBS: std::cell::RefCell<
-        Vec<(
-            krusty::compilation_target::CompilationTarget,
-            krusty::kotlin_version::KotlinVersion,
-            krusty::klib_libraries::KlibLibraries,
-            Vec<krusty_native::ImportLibrary>,
-        )>,
-    > = const { std::cell::RefCell::new(Vec::new()) };
+    /// Each target and release's stdlib KLIB, opened once per worker thread. Compilations
+    /// share the decoded declarations and the matching Native import libraries.
+    static STDLIB_KLIBS: std::cell::RefCell<Vec<DecodedStdlib>> =
+        const { std::cell::RefCell::new(Vec::new()) };
 }
 
 thread_local! {
