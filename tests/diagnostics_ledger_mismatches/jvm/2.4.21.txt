@@ -3571,7 +3571,6 @@ compiler/testData/diagnostics/tests/lambdaPropertyTypeInference.kt
 compiler/testData/diagnostics/tests/lateinit/local/inapplicableLateinitModifier.kt
 compiler/testData/diagnostics/tests/lateinit/local/loopParameter.kt
 compiler/testData/diagnostics/tests/lateinit/modifierApplicability_lv12.kt
-compiler/testData/diagnostics/tests/lateinit/setter.kt
 compiler/testData/diagnostics/tests/library/Collections.kt
 compiler/testData/diagnostics/tests/localClasses/implicitInLocalClasses.kt
 compiler/testData/diagnostics/tests/localClasses/inCallableReferenceLHS/insideGenericClass.kt
