@@ -19,13 +19,10 @@ basics/superSetterCall.kt
 basics/unchecked_cast11.kt
 basics/unchecked_cast12.kt
 basics/unchecked_cast13.kt
-basics/unchecked_cast2.kt
 basics/unchecked_cast5.kt
 basics/unchecked_cast6.kt
 basics/unchecked_cast6x.kt
-basics/unchecked_cast7.kt
 basics/unchecked_cast8.kt
-basics/unchecked_cast9.kt
 boxing/kt84727_if.kt
 bridges/delegationComplexWithList.kt
 bridges/internalMethodOverrideInFriendModule.kt
@@ -48,7 +45,6 @@ callableReference/function/kt32462.kt
 callableReference/function/local/enumExtendsTrait.kt
 casts/kt65197.kt
 casts/kt80795.kt
-casts/kt89267.kt
 casts/mutableCollections/asWithMutable.kt
 casts/mutableCollections/isWithMutable.kt
 casts/mutableCollections/reifiedAsWithMutable.kt
