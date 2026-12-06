@@ -459,18 +459,21 @@ fn native_fragments_use_builtin_members_of_the_actual_typealias() {
         return;
     }
     let source = include_str!("fixtures/actualAliasBuiltinCrossWidthMembers.kt");
-    if let Some(reference) = common::kotlin_native_multimodule_outcome(source) {
-        assert!(
-            matches!(reference, common::NativeModulesOutcome::Answer(answer) if answer == "OK")
-        );
-    }
+    // The fixture is PLATFORM-SPECIFIC (kotlinc's JVM and Native orderings of -0.0 differ), so
+    // kotlinc-native's own answer is the oracle, and it must exist.
+    let reference = common::kotlin_native_multimodule_outcome(source)
+        .expect("the kotlinc-native oracle runs the fixture");
+    assert!(
+        matches!(reference, common::NativeModulesOutcome::Answer(answer) if answer == "OK"),
+        "kotlinc-native must answer OK"
+    );
     let modules =
         krusty::conformance::split_modules(source).expect("the fixture declares its fragments");
     let [common, platform] = modules.as_slice() else {
         panic!("the fixture has one common and one platform fragment");
     };
     let platform = format!("{}\nfun main() {{ println(box()) }}", platform.files[0].1);
-    assert_native_fragments(&common.files[0].1, &platform, "OK");
+    assert_native_fragments(&common.files[0].1, &platform, "OK\n");
 }
 
 fn assert_native_fragments(common_text: &str, native_text: &str, expected: &str) {
@@ -511,7 +514,7 @@ fn assert_native_fragments(common_text: &str, native_text: &str, expected: &str)
         .expect("run the Native program");
     let (status, stdout, stderr) = completed(run);
     assert_eq!(
-        (status, stdout.trim_end(), stderr.as_str()),
+        (status, stdout.as_str(), stderr.as_str()),
         (Some(0), expected, "")
     );
     std::fs::remove_dir_all(&scratch).expect("remove the compiler command's directory");

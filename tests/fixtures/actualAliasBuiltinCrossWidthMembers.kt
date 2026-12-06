@@ -1,3 +1,6 @@
+// PLATFORM-SPECIFIC: `Reading < 0.0` is a call of the actual `Float.compareTo(Double)` member. kotlinc's
+// Native backend orders -0.0 before 0.0 there while its JVM backend compares IEEE values, so only the
+// byte-for-byte JVM comparison and the Native run use this program.
 // LANGUAGE: +MultiPlatformProjects
 // MODULE: common
 // FILE: Common.kt
