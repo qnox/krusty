@@ -830,15 +830,6 @@ struct NestedClassifierSpelling {
     identity: TypeName,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum NestedDependency {
-    /// A sibling or enclosing alias named by this target is not seeded yet.
-    Pending,
-    /// That alias cannot expand, so this target must not fall through to an outer classifier.
-    Blocked,
-    Clear,
-}
-
 fn seed_source_alias_expansions(
     file_class_names: &mut [ClassNames],
     file_type_aliases: &[Vec<(String, Vec<String>, TypeRef)>],
@@ -912,20 +903,25 @@ fn seed_source_alias_expansions(
                 {
                     continue;
                 }
-                match nested_dependency(
+                let alias = &nested_aliases[file_index][alias_index];
+                // A sibling that is not seeded yet must not expand against a same-named
+                // top-level class. The target's parts use the same wait as a top-level alias.
+                if let Some(dependency) = nearest_nested_alias(
                     &nested_aliases[file_index],
+                    alias.owner,
+                    &alias.target.name,
                     alias_index,
-                    &nested_seeded[file_index],
-                    &nested_skipped[file_index],
                 ) {
-                    NestedDependency::Pending => continue,
-                    NestedDependency::Blocked => {
+                    if nested_seeded[file_index][dependency].is_none()
+                        && !nested_skipped[file_index][dependency]
+                    {
+                        continue;
+                    }
+                    if nested_skipped[file_index][dependency] {
                         nested_skipped[file_index][alias_index] = true;
                         continue;
                     }
-                    NestedDependency::Clear => {}
                 }
-                let alias = &nested_aliases[file_index][alias_index];
                 let mut scope_names = names.clone();
                 install_nested_scope(
                     &mut scope_names,
@@ -1163,32 +1159,6 @@ fn nested_alias_scopes(
     (aliases, classifiers)
 }
 
-fn nested_dependency(
-    aliases: &[NestedSourceAlias],
-    index: usize,
-    seeded: &[Option<crate::libraries::AliasExpansion>],
-    skipped: &[bool],
-) -> NestedDependency {
-    let alias = &aliases[index];
-    let mut state = NestedDependency::Clear;
-    visit_simple_names(&alias.target, &mut |name| {
-        if state == NestedDependency::Blocked {
-            return;
-        }
-        let Some(dependency) = nearest_nested_alias(aliases, alias.owner, name, index) else {
-            return;
-        };
-        if seeded[dependency].is_none() && !skipped[dependency] {
-            if state == NestedDependency::Clear {
-                state = NestedDependency::Pending;
-            }
-        } else if skipped[dependency] {
-            state = NestedDependency::Blocked;
-        }
-    });
-    state
-}
-
 fn nearest_nested_alias(
     aliases: &[NestedSourceAlias],
     owner: TypeName,
@@ -1205,30 +1175,6 @@ fn nearest_nested_alias(
         current = candidate.nested_owner();
     }
     None
-}
-
-fn visit_simple_names(target: &TypeRef, visit: &mut impl FnMut(&str)) {
-    if !target.name.is_empty()
-        && target.name != "<fun>"
-        && !target.name.contains('.')
-        && !target.name.contains('/')
-    {
-        visit(&target.name);
-    }
-    if let Some(argument) = &target.arg {
-        visit_simple_names(argument, visit);
-    }
-    for argument in &target.targs {
-        visit_simple_names(argument, visit);
-    }
-    for parameter in target.fun_params.iter() {
-        visit_simple_names(parameter, visit);
-    }
-    for arguments in target.qualifier_arguments.iter() {
-        for argument in arguments.arguments.iter() {
-            visit_simple_names(argument, visit);
-        }
-    }
 }
 
 fn install_nested_scope(
