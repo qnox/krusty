@@ -450,7 +450,7 @@ impl ProductionSignatureSemantics<'_> {
             })
         })?;
         let ty = resolved?;
-        if !ty.mentions_error() || self.diagnosed_alias(lookup_scope, &reference.name) {
+        if !ty.mentions_error() || self.diagnosed_alias(lookup_scope, reference) {
             return Ok(ty);
         }
         if let Some(diagnostic) = self.recorded_type_diagnostic(
