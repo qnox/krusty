@@ -3,6 +3,15 @@
 use super::{ClassId, FunId, IrFile};
 use crate::fx_hash::HashMap;
 
+/// How a library function is bound to the Native runtime's C symbols.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum RuntimeBinding {
+    /// The function has no body: it calls this runtime symbol, the receiver first.
+    Entry(String),
+    /// The runtime calls the function through this exported symbol, the receiver first.
+    Export(String),
+}
+
 impl IrFile {
     /// Allocating and singleton entries, keyed by their realized function identity.
     pub fn construction_entries(&self) -> &HashMap<FunId, ClassId> {
