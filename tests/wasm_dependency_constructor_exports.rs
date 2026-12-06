@@ -292,14 +292,6 @@ struct OfficialConsumer {
     artifacts: Vec<krusty::compiler::Artifact>,
 }
 
-fn compile_against_official_producer(
-    source: &str,
-    name: &str,
-    target: WasmTarget,
-) -> OfficialConsumer {
-    compile_against_official_producer_with(source, name, target, &[])
-}
-
 fn compile_against_official_producer_with(
     source: &str,
     name: &str,
