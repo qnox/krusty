@@ -695,8 +695,7 @@ fn attach_synth_nullability(
         .map(|parameter| nullability_annotation(parameter.nullability))
         .collect();
     let ctor_desc = primary_ctor_descriptor(ir, c);
-    // kotlinc annotates none of a script's constructor parameters. A private primary `<init>`
-    // already has its parameter nullability cleared, so it contributes no annotation either.
+    // kotlinc omits nullability annotations on script and private primary constructor parameters.
     if !c.is_script && ctor_params.iter().any(|p| p.is_some()) {
         cw.set_method_nullability("<init>", &ctor_desc, None, &ctor_params);
     }

@@ -516,12 +516,11 @@ fn a_null_safe_unsigned_array_box_returned_as_any_stays() {
 }
 
 #[test]
-fn an_unbox_immediately_reboxed_leaves_the_generic_unbox() {
-    // A value already held as Integer is unboxed and boxed again before the inlined lambda
-    // unboxes through Number. The pair is the identity; the Number unbox is the one that stays.
-    let mut method = MethodNode::new(0, "getNext", "()I");
+fn a_proven_nonnull_integer_can_be_unboxed_and_reboxed_without_an_extra_box() {
+    let mut method = MethodNode::new(0x0009, "m", "()I");
     method.nodes = vec![
-        Node::Insn(var(ALOAD, 0)),
+        Node::Insn(op(ICONST_1)),
+        Node::Insn(int_value_of()),
         Node::Insn(call(INVOKEVIRTUAL, "java/lang/Integer", "intValue", "()I")),
         Node::Insn(int_value_of()),
         Node::Insn(checkcast("java/lang/Number")),
@@ -530,16 +529,27 @@ fn an_unbox_immediately_reboxed_leaves_the_generic_unbox() {
     ];
     assert!(eliminate(&mut method, "A", &NoValueClasses).expect("the analysis completes"));
     assert_eq!(
-        method.instructions().cloned().collect::<Vec<_>>(),
-        vec![
-            var(ALOAD, 0),
-            op(NOP),
-            op(NOP),
-            checkcast("java/lang/Number"),
-            number_int_value(),
-            op(IRETURN),
-        ]
+        method
+            .instructions()
+            .filter(|insn| **insn != op(NOP))
+            .cloned()
+            .collect::<Vec<_>>(),
+        [op(ICONST_1), op(IRETURN)],
     );
+}
+
+#[test]
+fn a_null_integer_still_throws_at_the_unbox_before_its_rebox() {
+    let mut method = MethodNode::new(0x0009, "m", "()Ljava/lang/Integer;");
+    method.nodes = vec![
+        Node::Insn(op(ACONST_NULL)),
+        Node::Insn(call(INVOKEVIRTUAL, "java/lang/Integer", "intValue", "()I")),
+        Node::Insn(int_value_of()),
+        Node::Insn(op(ARETURN)),
+    ];
+    let before = method.instructions().cloned().collect::<Vec<_>>();
+    eliminate(&mut method, "A", &NoValueClasses).expect("the analysis completes");
+    assert_eq!(method.instructions().cloned().collect::<Vec<_>>(), before);
 }
 
 #[test]
