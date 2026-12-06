@@ -33,6 +33,7 @@ mod safe_calls;
 mod sam_conversions;
 use safe_calls::NullProvenRead;
 mod string_templates;
+pub(super) mod termination;
 mod try_catch;
 mod type_operators;
 
@@ -211,6 +212,12 @@ pub(super) trait CallLinker {
         _callee: &crate::libraries::KlibDeclarationSignature,
     ) -> Lowered<Option<super::continuation_intrinsics::ContinuationIntrinsicCall>> {
         Ok(None)
+    }
+
+    /// What decides whether a call of an inline function never returns. A linker that expands
+    /// no dependency inline function proves none.
+    fn inline_completion(&self) -> &dyn termination::InlineCompletion {
+        &termination::NoInlineExpansion
     }
 
     /// Whether a checked source edge or retained external export needs this exact declaration.
