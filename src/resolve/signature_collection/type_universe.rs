@@ -903,25 +903,49 @@ fn seed_source_alias_expansions(
                 {
                     continue;
                 }
-                let alias = &nested_aliases[file_index][alias_index];
+                let owner = nested_aliases[file_index][alias_index].owner;
+                let target = nested_aliases[file_index][alias_index].target.clone();
+                // Every part of the target, including a type argument, uses the one alias walk.
                 // A sibling that is not seeded yet must not expand against a same-named
-                // top-level class. The target's parts use the same wait as a top-level alias.
-                if let Some(dependency) = nearest_nested_alias(
-                    &nested_aliases[file_index],
-                    alias.owner,
-                    &alias.target.name,
-                    alias_index,
-                ) {
-                    if nested_seeded[file_index][dependency].is_none()
-                        && !nested_skipped[file_index][dependency]
-                    {
-                        continue;
+                // top-level class.
+                let mut blocked = false;
+                let waits = reference_waits_for_alias(&target, &mut |name| {
+                    if module.target_waits_for_alias(file_index, name, &seeded, &skipped) {
+                        return true;
                     }
-                    if nested_skipped[file_index][dependency] {
-                        nested_skipped[file_index][alias_index] = true;
-                        continue;
+                    let mut current = Some(owner);
+                    while let Some(candidate) = current {
+                        if let Some((index, _)) = nested_aliases[file_index]
+                            .iter()
+                            .enumerate()
+                            .find(|(index, other)| {
+                                *index != alias_index
+                                    && other.owner == candidate
+                                    && other.name == name
+                            })
+                        {
+                            if nested_seeded[file_index][index].is_none()
+                                && !nested_skipped[file_index][index]
+                            {
+                                return true;
+                            }
+                            if nested_skipped[file_index][index] {
+                                blocked = true;
+                            }
+                            return false;
+                        }
+                        current = candidate.nested_owner();
                     }
+                    false
+                });
+                if waits {
+                    continue;
                 }
+                if blocked {
+                    nested_skipped[file_index][alias_index] = true;
+                    continue;
+                }
+                let alias = &nested_aliases[file_index][alias_index];
                 let mut scope_names = names.clone();
                 install_nested_scope(
                     &mut scope_names,
@@ -930,12 +954,6 @@ fn seed_source_alias_expansions(
                     &nested_classifiers[file_index],
                     &nested_seeded[file_index],
                     alias_index,
-                );
-                let waits = module.target_waits_for_alias(
-                    file_index,
-                    &alias.target.name,
-                    &seeded,
-                    &skipped,
                 );
                 match source_alias_expansion(
                     &scope_names,
@@ -1157,24 +1175,6 @@ fn nested_alias_scopes(
         classifiers.push(file_classifiers);
     }
     (aliases, classifiers)
-}
-
-fn nearest_nested_alias(
-    aliases: &[NestedSourceAlias],
-    owner: TypeName,
-    name: &str,
-    self_index: usize,
-) -> Option<usize> {
-    let mut current = Some(owner);
-    while let Some(candidate) = current {
-        if let Some(index) = aliases.iter().enumerate().position(|(index, alias)| {
-            index != self_index && alias.owner == candidate && alias.name == name
-        }) {
-            return Some(index);
-        }
-        current = candidate.nested_owner();
-    }
-    None
 }
 
 fn install_nested_scope(
