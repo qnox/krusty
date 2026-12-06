@@ -209,6 +209,8 @@ void kt_gc_collect(void);
 void Kotlin_native_internal_GC_collect(void *receiver);
 /* The Native standard library's `getTimeNanos`, by the symbol its `@GCUnsafeCall` names. */
 kt_long Kotlin_system_getSteadyTimeNanos(void);
+/* `GCInfoBuilder.fill`: hands the last collection's statistics to the builder's exported setters. */
+void Kotlin_Internal_GC_GCInfoBuilder_Fill(void *builder, int32_t id);
 
 /* Register a global slot that may hold a reference, so it is treated as a root. Static storage
    is not scanned — a freestanding program has no portable way to find its own data section. The
@@ -1184,6 +1186,12 @@ extern const KType kt_type_result_failure;
 KRef kt_result_failure_new(KRef exception);
 KRef kt_result_failure_exception(KRef failure);
 KRef kt_check_result_is_failure(KRef expected, KRef message, KRef result);
+/* An address held as an object, with its platform pointer class as the descriptor. */
+extern const KType kt_type_native_ptr;
+extern const KType kt_type_c_pointer;
+KRef kt_address_box(kt_long address, const KType *type);
+kt_long kt_address_unbox(KRef box, const KType *type);
+
 /* A `Result` held where its class is not known statically, and the value back out of one. */
 extern const KType kt_type_result;
 KRef kt_result_box(KRef value);
