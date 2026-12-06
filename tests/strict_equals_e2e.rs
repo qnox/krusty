@@ -449,3 +449,59 @@ class NestedUse : Parent<Int>() {
     args.push("-Xrender-internal-diagnostic-names".into());
     common::assert_error_blocks_match_kotlinc(&[("AliasBounds.kt", source)], &args);
 }
+
+#[test]
+fn equality_use_sites_preserve_smartcast_intersections() {
+    if !kotlinc_admits_equality_bound() {
+        return;
+    }
+    let source = r#"// LANGUAGE: +StrictEquals
+
+interface A {
+    override fun equals(@EqualityBound(A::class) other: Any?): Boolean
+}
+
+open class B
+open class C {
+    override fun equals(@EqualityBound(C::class) other: Any?): Boolean = true
+}
+class Unrelated
+
+fun suspicious(x: Any, y: Any): Boolean {
+    if (x !is A || x !is B || y !is C) return false
+    return x == y
+}
+
+fun incompatible(x: Any, y: Any): Boolean {
+    if (x !is A || x !is B || y !is Unrelated) return false
+    return x == y
+}
+
+fun compatible(x: Any, y: Any): Boolean {
+    if (x !is A || x !is C || y !is B) return false
+    return x == y
+}
+
+@Suppress("EQUALITY_SUSPICIOUS_BY_EQUALITY_BOUNDS")
+fun suppressed(x: Any, y: Any): Boolean {
+    if (x !is A || x !is B || y !is C) return false
+    return x == y
+}
+"#;
+    let args = common::language_directives::kotlinc_args(source);
+    let diagnostics = common::compiler_diagnostics_with_reference_args(
+        &[("IntersectionEqualityBounds.kt", source)],
+        &[common::stdlib_jar()],
+        &args,
+    );
+    assert_eq!(
+        diagnostics.reference_code, 0, "{}", diagnostics.reference_stderr
+    );
+    assert_eq!(diagnostics.krusty_code, 0, "{}", diagnostics.krusty_stderr);
+    let expected = common::compiler_warnings(&diagnostics.reference_stderr);
+    assert_eq!(expected.len(), 2, "{expected:#?}");
+    assert_eq!(
+        common::compiler_warnings(&diagnostics.krusty_stderr),
+        expected
+    );
+}
