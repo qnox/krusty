@@ -219,6 +219,13 @@ fn platform_type_arguments_can_match_the_vararg_result() {
         "of_flexible_argument",
         &[
             (
+                "NotNull.java",
+                r#"package org.jetbrains.annotations;
+
+public @interface NotNull {}
+"#,
+            ),
+            (
                 "Intermediate.java",
                 r#"import org.jetbrains.annotations.NotNull;
 public class Intermediate {
