@@ -8,14 +8,49 @@
 //! template with its first letter lowered.
 
 use crate::diag::{names, NamedMessage};
+use crate::kotlin_version::{KotlinVersion, ReferenceProfile};
 
-/// `NO_ACTUAL_FOR_EXPECT`, from IR actualization (`IrActualizationErrors`): it quotes the
-/// declaration and the module and ends in a full stop.
-pub fn no_actual_for_expect(name: &str, module_name: &str, target: &str) -> String {
-    format!(
-        "the 'expect' declaration '{name}' has no 'actual' declaration in module \
-         '<{module_name}> for {target}'."
-    )
+/// The message shared by the warning and error for an invalid initialization annotation.
+pub(crate) const INAPPLICABLE_EAGER_INITIALIZATION: &str =
+    "'@EagerInitialization' is only applicable to a top-level property with an initializer.";
+
+/// `NO_ACTUAL_FOR_EXPECT` from IR actualization. Kotlin 2.5 qualifies the declaration name,
+/// names the two modules separately, and uses one display name for both Wasm targets.
+pub fn no_actual_for_expect(
+    reference: ReferenceProfile,
+    name: &str,
+    package: Option<crate::types::TypeName>,
+    declaration_module: &str,
+    compilation_module: &str,
+    target: crate::compilation_target::CompilationTarget,
+) -> String {
+    use crate::compilation_target::CompilationTarget;
+
+    let names_origin = reference.at_least(KotlinVersion::V2_5_0);
+    let platform = match target {
+        CompilationTarget::Jvm => "JVM",
+        CompilationTarget::Js => "JS",
+        CompilationTarget::Native => "Native",
+        CompilationTarget::WasmJs | CompilationTarget::WasmWasi if names_origin => "Wasm",
+        CompilationTarget::WasmJs => "wasm-js",
+        CompilationTarget::WasmWasi => "wasm-wasi",
+    };
+    if names_origin {
+        let name = package
+            .filter(|&package| package != crate::types::TypeName::ROOT)
+            .map_or(std::borrow::Cow::Borrowed(name), |package| {
+                std::borrow::Cow::Owned(format!("{}.{name}", package.render().replace('/', ".")))
+            });
+        format!(
+            "the 'expect' declaration '{name}' from '<{declaration_module}> for {platform}' has no \
+             'actual' declaration in module '<{compilation_module}> for {platform}'."
+        )
+    } else {
+        format!(
+            "the 'expect' declaration '{name}' has no 'actual' declaration in module \
+             '<{declaration_module}> for {platform}'."
+        )
+    }
 }
 
 /// `ACTUAL_WITHOUT_EXPECT`, with its platform-incompatibility suffix already rendered by the caller;
@@ -44,14 +79,66 @@ pub fn expected_delegated_property() -> &'static str {
     "'expect' property cannot be delegated."
 }
 
-/// `UNRESOLVED_REFERENCE_WRONG_RECEIVER`: the one candidate a call or reference names, rejected
-/// by its receiver type alone.
-pub fn unresolved_reference_wrong_receiver(candidate: &str) -> NamedMessage {
+/// The checked reason an application of `@JvmField` is invalid.
+pub(crate) enum InapplicableJvmField {
+    ValueClassType,
+    InterfaceCompanion,
+    MultifileTopLevelProperty,
+}
+
+/// `INAPPLICABLE_JVM_FIELD`. Kotlin 2.5 quotes annotation names and rewords some reasons.
+pub(crate) fn inapplicable_jvm_field(
+    reference: ReferenceProfile,
+    reason: InapplicableJvmField,
+) -> NamedMessage {
+    use InapplicableJvmField::{InterfaceCompanion, MultifileTopLevelProperty, ValueClassType};
+
+    let message = match (reason, reference.at_least(KotlinVersion::V2_5_0)) {
+        (ValueClassType, false) => {
+            "JvmField cannot be applied to a property of a value class type."
+        }
+        (ValueClassType, true) => {
+            "'@JvmField' cannot be applied to a property of a value class type."
+        }
+        (InterfaceCompanion, false) => {
+            "JvmField could be applied only if all interface companion \
+            properties are 'public final val' with '@JvmField' annotation."
+        }
+        (InterfaceCompanion, true) => {
+            "'@JvmField' can only be applied if all interface companion \
+            properties are 'public final val' annotated with '@JvmField'."
+        }
+        (MultifileTopLevelProperty, false) => {
+            "JvmField cannot be applied to top level property of \
+            a file annotated with JvmMultifileClass."
+        }
+        (MultifileTopLevelProperty, true) => {
+            "'@JvmField' cannot be applied to a top level property \
+            of a file annotated with 'JvmMultifileClass'."
+        }
+    };
+    NamedMessage {
+        name: names::INAPPLICABLE_JVM_FIELD,
+        message: message.to_string(),
+    }
+}
+
+/// `UNRESOLVED_REFERENCE_WRONG_RECEIVER`: a candidate rejected by its receiver type alone.
+/// Kotlin 2.5 also names the actual receiver type.
+pub fn unresolved_reference_wrong_receiver(
+    reference: ReferenceProfile,
+    candidate: &str,
+    actual_receiver: &str,
+) -> NamedMessage {
+    let mut message =
+        format!("Candidate '{candidate}' is inapplicable because of a receiver type mismatch.");
+    if reference.at_least(KotlinVersion::V2_5_0) {
+        use std::fmt::Write as _;
+        let _ = write!(message, " Actual receiver type is '{actual_receiver}'.");
+    }
     NamedMessage {
         name: names::UNRESOLVED_REFERENCE_WRONG_RECEIVER,
-        message: format!(
-            "Candidate '{candidate}' is inapplicable because of a receiver type mismatch."
-        ),
+        message,
     }
 }
 
@@ -64,12 +151,12 @@ pub fn inapplicable_candidate(candidate: &str) -> NamedMessage {
     }
 }
 
-/// Where a type argument outside its bound was found. kotlinc reports the classifier an alias
-/// expands to directly under its own name; every other application keeps the plain name.
+/// Where kotlinc found a type argument outside its bound.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BoundViolationSite {
     Application,
     TypealiasExpansion,
+    ImplicitTypealiasExpansionWarning,
 }
 
 /// `UPPER_BOUND_VIOLATED` or `UPPER_BOUND_VIOLATED_IN_TYPEALIAS_EXPANSION`: a type argument that
@@ -87,10 +174,18 @@ pub fn upper_bound_violated(
             BoundViolationSite::TypealiasExpansion => {
                 names::UPPER_BOUND_VIOLATED_IN_TYPEALIAS_EXPANSION
             }
+            BoundViolationSite::ImplicitTypealiasExpansionWarning => {
+                names::UPPER_BOUND_VIOLATED_IN_TYPEALIAS_EXPANSION_DEPRECATION_WARNING
+            }
         },
         message: format!(
             "Type argument is not within its bounds: type parameter '{parameter}' must be \
-             subtype of '{bound}', but actual: '{actual}'."
+             subtype of '{bound}', but actual: '{actual}'.{}",
+            if site == BoundViolationSite::ImplicitTypealiasExpansionWarning {
+                " This will become an error in future releases."
+            } else {
+                ""
+            }
         ),
     }
 }
@@ -191,13 +286,22 @@ pub fn conflicting_overloads<S: AsRef<str>>(
 }
 
 /// `UNSAFE_CALL`: a member that exists only on the non-null type, called on a nullable receiver.
-pub fn unsafe_call(receiver: &str) -> NamedMessage {
-    NamedMessage {
-        name: names::UNSAFE_CALL,
-        message: format!(
+/// Kotlin 2.5 rewords it.
+pub fn unsafe_call(reference: ReferenceProfile, receiver: &str) -> NamedMessage {
+    let message = if reference.at_least(KotlinVersion::V2_5_0) {
+        format!(
+            "Unsafe call on receiver of nullable type '{receiver}'. Consider using a safe call \
+             '?.' or non-null asserted call '!!.'."
+        )
+    } else {
+        format!(
             "Only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver \
              of type '{receiver}'."
-        ),
+        )
+    };
+    NamedMessage {
+        name: names::UNSAFE_CALL,
+        message,
     }
 }
 
@@ -257,5 +361,28 @@ pub fn java_field_shadowed_by_kotlin_property(property: &str) -> NamedMessage {
              generation and failure at runtime. So such calls are prohibited until corresponding \
              bug will be fixed. See https://youtrack.jetbrains.com/issue/KT-56386 for more details."
         ),
+    }
+}
+
+/// kotlinc's text of the diagnostic `ReportSubclassCantCallCompanionProtectedNonStaticWithGenerics`
+/// turns from a warning into an error.
+pub const SUBCLASS_COMPANION_PROTECTED_MESSAGE: &str = "Using protected members that are not '@JvmStatic' in the superclass companion is not yet supported.";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unsafe_call_is_reworded_from_kotlin_2_5() {
+        let before = ReferenceProfile::of_release(KotlinVersion::V2_4_21);
+        let after = ReferenceProfile::of_release(KotlinVersion::V2_5_0);
+        assert_eq!(
+            unsafe_call(before, "String?").message,
+            "Only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'String?'."
+        );
+        assert_eq!(
+            unsafe_call(after, "String?").message,
+            "Unsafe call on receiver of nullable type 'String?'. Consider using a safe call '?.' or non-null asserted call '!!.'."
+        );
     }
 }

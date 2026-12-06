@@ -24,6 +24,7 @@ pub use descriptor_types::desc_to_ty;
 pub(crate) use descriptor_types::descriptor_narrowing;
 mod facade_package_callables;
 mod mapped_builtin_faces;
+mod package_companion_extensions;
 mod symbol_source;
 use classpath_annotation_classes::{
     annotation_element_defaults, classpath_annotation_targets, java_annotation_parameter_list,
@@ -83,9 +84,7 @@ use generic_signatures::{
 pub use generic_signatures::{parse_class_gsig, parse_method_gsig};
 use inline_capability::{metadata_inline, property_accessor_inline, property_getter_inline};
 use java_field_types::parse_declared_concrete_field_gsig;
-use java_nullability::{
-    java_result_enhancement, java_type_nullability, supertype_template_nullability,
-};
+use java_nullability::{java_type_nullability, supertype_template_nullability};
 use mapped_builtin_member_status::{
     mapped_builtin_member_status, retain_joined_mapped_members, MappedBuiltinMemberStatus,
 };
@@ -143,6 +142,18 @@ pub struct JvmLibraries {
     /// not a lookup fallback: recursive metadata reads observe the same immutable raw signature.
     building_types:
         std::cell::RefCell<crate::fx_hash::HashMap<TypeName, std::sync::Arc<LibraryType>>>,
+    /// Kotlin metadata for selecting a member read's stability in separate friend scopes, keyed
+    /// by accessor owner, name and JVM descriptor. The shared property record carries the
+    /// compilation-wide answer for ordinary source sets.
+    scoped_property_stability: std::cell::RefCell<PropertyStabilityByAccessor>,
+}
+
+type PropertyStabilityByAccessor =
+    crate::fx_hash::HashMap<(TypeName, String, String), PropertyStabilityByModule>;
+
+struct PropertyStabilityByModule {
+    within_module: crate::libraries::PropertyReadStability,
+    across_modules: crate::libraries::PropertyReadStability,
 }
 
 /// JVM-only description of a classfile field used to realize an already-normalized Kotlin
@@ -247,6 +258,7 @@ impl JvmLibraries {
             TyKind::OutProjection(inner) => Ty::out_projection(self.semanticize_jvm_type(inner)),
             TyKind::StarProjection(inner) => Ty::star_projection(self.semanticize_jvm_type(inner)),
             TyKind::TyParam(name, bound) => Ty::ty_param(&name, self.semanticize_jvm_type(bound)),
+            TyKind::DefinitelyNotNull(inner) => self.semanticize_definitely_not_null(inner),
             _ => ty,
         }
     }
@@ -468,15 +480,14 @@ impl JvmLibraries {
             // included; the representation pass filters it through the actual value-class inventory. The old
             // `value_class_ret` projection necessarily returned `None` for the ambiguous Object/Object
             // shape and lost the one fact capable of resolving that ambiguity.
-            let declared_ret = (!ret_metadata.nullable)
-                .then_some(
-                    meta.declared_ret
-                        .or_else(|| ret_metadata.class.map(Ty::non_null)),
-                )
-                .flatten();
+            let declared_ret = meta
+                .declared_ret
+                .or_else(|| ret_metadata.class.map(Ty::non_null))
+                .filter(|_| !ret_metadata.nullable);
             let mut callable = LibraryCallable {
                 declaration_owner: Some(SemanticCallableOwner::Package(pkg)),
                 annotations: meta.annotations.clone(),
+                return_value_status: meta.return_value_status,
                 inline: inline_kind,
                 suspend,
                 default_call: is_default,
@@ -535,9 +546,10 @@ impl JvmLibraries {
                     deprecated_hidden: false,
                     inherited_by_delegation: false,
                     signature_polymorphic: false,
-                    return_value_status: None,
+                    return_value_status: meta.return_value_status,
                     realizes_kotlin_property: false,
                 },
+                associated_classifier: meta.associated_classifier,
                 ..FunctionInfo::plain(kind, None, callable)
             };
             self.publish_function_deprecation(Some(&mut function), meta.deprecation.as_deref());
@@ -575,6 +587,7 @@ impl JvmLibraries {
             callable.suspend = builtin.is_suspend;
             callable.source_receiver = builtin.generic_sig.receiver;
             callable.generic_sig = Some(Box::new(builtin.generic_sig.clone()));
+            callable.return_value_status = Some(builtin.return_value_status);
             callable.reified_type_parameter_ordinals = builtin
                 .reified_type_parameter_ordinals
                 .clone()
@@ -621,7 +634,7 @@ impl JvmLibraries {
                 deprecated_hidden: false,
                 inherited_by_delegation: false,
                 signature_polymorphic: false,
-                return_value_status: None,
+                return_value_status: Some(builtin.return_value_status),
                 realizes_kotlin_property: false,
             };
             function.callable.annotations = builtin.annotations;
@@ -985,6 +998,7 @@ impl JvmLibraries {
             concurrent_map_purely_implemented: false,
             api_withheld: Default::default(),
             building_types: Default::default(),
+            scoped_property_stability: Default::default(),
         })
     }
 
@@ -1298,18 +1312,12 @@ impl JvmLibraries {
                 // dedicated constructor metadata below; the enum entries accessor is retained only as
                 // an explicit classifier capability and is not published as a member.
                 let platform_nullable_params = uses_java_type_semantics.then(|| {
-                    params
-                        .iter()
-                        .enumerate()
-                        .map(|(index, parameter)| {
-                            parameter.is_reference()
-                                && m.parameter_nullability
-                                    .get(index + constructor_enclosing_prefix)
-                                    .copied()
-                                    .flatten()
-                                    != Some(JavaNullability::NotNull)
-                        })
-                        .collect::<Vec<_>>()
+                    java_nullability::java_platform_nullable_parameters(
+                        &params,
+                        m,
+                        constructor_enclosing_prefix,
+                        ci.this_class,
+                    )
                 });
                 let mut member =
                     LibraryMember::new(m.name.clone(), params, ret, m.descriptor.clone());
@@ -1590,17 +1598,16 @@ impl JvmLibraries {
                     } else {
                         Visibility::PackagePrivate
                     };
-                    // `<init>` is the classfile constructor. Its signature returns void and omits
-                    // the class type parameters; publication turns those into the result.
                     member.generic_sig = self.publish_java_member_generic_signature(
                         m.signature.as_deref(),
                         &class_bounds,
                         m.parameter_nullability_after(constructor_enclosing_prefix),
                         m.return_nullability,
                         &m.type_argument_nullability_after(constructor_enclosing_prefix),
-                        (uses_java_type_semantics && m.name == "<init>").then_some((
+                        uses_java_type_semantics.then_some((
                             ci.signature.as_deref(),
-                            internal_name,
+                            ci.this_class,
+                            m.name.as_str(),
                             m.descriptor.as_str(),
                         )),
                     );
@@ -1668,9 +1675,7 @@ impl JvmLibraries {
                     );
                 }
                 if let Some(java_nullable) = platform_nullable_params {
-                    member.call_sig.platform_nullable_params = java_nullable.into();
-                    member.call_sig.result_enhancement =
-                        java_result_enhancement(internal_name, m.return_nullability);
+                    java_nullability::publish_call(&mut member, java_nullable, internal_name, m);
                 }
                 let is_constructor = constructor_declaration.is_some()
                     || (!has_kotlin_metadata && m.name == "<init>");
@@ -2161,7 +2166,7 @@ impl JvmLibraries {
                         vec![crate::types::TypeVariance::Invariant; type_params.len()]
                     })
             };
-            if is_mapped_builtin && !has_kotlin_metadata {
+            if !has_kotlin_metadata {
                 let physical_type_params = ci
                     .signature
                     .as_deref()
@@ -2890,6 +2895,7 @@ impl JvmLibraries {
                     attach_interface_holder(&self.cp, cn, &mut setter);
                     Some(setter)
                 });
+                let read_stability = self.module_read_stability(mp, cn, &getter);
                 let mut property = PropertyInfo {
                     stores_backing_field: mp.field.as_ref().is_some_and(|field| {
                         ci.fields.iter().any(|stored| stored.name == field.name)
@@ -2938,7 +2944,7 @@ impl JvmLibraries {
                     setter_declaration: None,
                     source_member: None,
                     producer: PropertyProducer::KotlinAccessor,
-                    read_stability: self.module_read_stability(mp, cn),
+                    read_stability,
                 };
                 crate::libraries::realize_class_name_property(
                     cn,
@@ -3466,15 +3472,8 @@ impl JvmLibraries {
             self.merge_top_level_field_property(name, field, &mut props);
         }
         let hidden = self.withhold_hidden_declarations(package, name, &mut props);
-        let platform_callables = match (overloads.is_empty(), props.is_empty()) {
-            (false, false) => Callables::Both {
-                functions: FunctionSet { overloads },
-                properties: PropertySet { overloads: props },
-            },
-            (false, true) => Callables::Functions(FunctionSet { overloads }),
-            (true, false) => Callables::Properties(PropertySet { overloads: props }),
-            (true, true) => Callables::None,
-        };
+        let (platform_callables, companion_extensions) =
+            self.split_companion_extensions(package, overloads, props);
         // Language builtin classifiers exist independently of whether the target classpath contains
         // stdlib. Federate that classifier source with the platform record here; platform metadata wins
         // when present, while callables remain exclusively metadata/platform declarations.
@@ -3519,6 +3518,7 @@ impl JvmLibraries {
                 classifier,
                 builtin_classifier,
                 callables,
+                companion_extensions,
                 importable_declaration,
             },
         )
@@ -3627,6 +3627,33 @@ impl crate::libraries::SemanticPlatform for JvmLibraries {
 
     fn dependency_access_policy(&self) -> &dyn crate::libraries::DependencyAccessPolicy {
         self
+    }
+
+    fn member_read_stability(
+        &self,
+        file: u32,
+        property: &PropertyInfo,
+    ) -> crate::libraries::PropertyReadStability {
+        let stability = self.scoped_property_stability.borrow();
+        if stability.is_empty() {
+            return property.read_stability;
+        }
+        let accessor = (
+            property.owner,
+            property.getter.name.clone(),
+            property.getter.descriptor.clone(),
+        );
+        let Some(stability) = stability.get(&accessor) else {
+            return property.read_stability;
+        };
+        if self
+            .cp
+            .grants_internal_access_in(Some(file), property.owner)
+        {
+            stability.within_module
+        } else {
+            stability.across_modules
+        }
     }
 
     fn validate_initialization(&self) -> Result<(), crate::libraries::PlatformInitializationError> {

@@ -616,7 +616,9 @@ impl<'a> JvmSignatureFormatter<'a> {
         }
         let semantic = ty.non_null();
         match semantic.kind() {
-            TyKind::TyParam(..) | TyKind::Fun(_) => self.ty_at(ty, wildcards),
+            TyKind::TyParam(..) | TyKind::Fun(_) | TyKind::DefinitelyNotNull(_) => {
+                self.ty_at(ty, wildcards)
+            }
             TyKind::Intersection(_) => {
                 let approximated = self.declaration_approximation(semantic)?;
                 self.method_ty(&approximated, wildcards)
@@ -654,7 +656,8 @@ impl<'a> JvmSignatureFormatter<'a> {
     pub(super) fn ty_at(&self, ty: &Ty, wildcards: Wildcards) -> Option<String> {
         if let TyKind::Nullable(inner)
         | TyKind::PlatformNullable(inner)
-        | TyKind::MutabilityFlexible(inner) = ty.kind()
+        | TyKind::MutabilityFlexible(inner)
+        | TyKind::DefinitelyNotNull(inner) = ty.kind()
         {
             return self.ty_at(&inner, wildcards);
         }

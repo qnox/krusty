@@ -1,0 +1,32 @@
+0: iload 0
+1: ldc "BKt"
+2: ldc "tail"
+3: ldc "B.kt"
+4: iconst_2
+5: iconst_4
+6: anewarray java/lang/Object
+7: dup
+8: iconst_0
+9: ldc "v"
+10: aastore
+11: dup
+12: iconst_1
+13: iload 0
+14: invokestatic java/lang/Integer.valueOf(I)Ljava/lang/Integer;
+15: aastore
+16: dup
+17: iconst_2
+18: ldc "s"
+19: aastore
+20: dup
+21: iconst_3
+22: aload 1
+23: aastore
+24: aload 2
+25: invokestatic kotlin/coroutines/jvm/internal/TailCallAsyncStackTraceEntryKt.wrapContinuation(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;I[Ljava/lang/Object;Lkotlin/coroutines/Continuation;)Lkotlin/coroutines/Continuation;
+26: invokestatic BKt.one(ILkotlin/coroutines/Continuation;)Ljava/lang/Object;
+27: areturn
+line 2: 0
+local v I 0..28 slot 0
+local s Ljava/lang/String; 0..28 slot 1
+local $completion Lkotlin/coroutines/Continuation; 0..28 slot 2

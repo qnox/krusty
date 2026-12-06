@@ -2,7 +2,7 @@
 
 use crate::language_version::LanguageVersion;
 use crate::libraries::{CallSig, ReturnInfo};
-use crate::types::{Ty, TypeName, Visibility};
+use crate::types::{ReturnValueStatus, Ty, TypeName, Visibility};
 
 use super::value_class_erasure::{value_class_param_types, value_class_return_type};
 use super::{
@@ -53,6 +53,8 @@ pub struct MetadataCallFacts {
     /// which annotations affect resolution/emission; the classpath layer only records their
     /// qualified identities.
     pub annotations: Vec<TypeName>,
+    /// The selected Kotlin declaration's return-value checking policy.
+    pub return_value_status: Option<ReturnValueStatus>,
     /// The callable's declared contract, decoded from `@Metadata` (`None` when it has none).
     pub contract: Option<std::sync::Arc<crate::contracts::Contract>>,
     /// Leading context parameters (supplied implicitly by the caller, not positionally).
@@ -85,6 +87,9 @@ pub struct MetadataCallFacts {
     /// a nullable value class stays boxed; a nullable value class erased to a reference carrier is
     /// recorded here as its nullable source type.
     pub value_class_ret: Option<Ty>,
+    /// For a written `companion fun C.name`, the classifier `C` it is reached through. The
+    /// declaration is a facade static with no receiver parameter.
+    pub associated_classifier: Option<TypeName>,
 }
 
 impl MetadataCallFacts {
@@ -105,6 +110,7 @@ impl MetadataCallFacts {
             is_operator: false,
             is_infix: false,
             annotations: Vec::new(),
+            return_value_status: None,
             contract: None,
             context_count: 0,
             deprecated_hidden: false,
@@ -113,6 +119,7 @@ impl MetadataCallFacts {
             deprecation: None,
             value_class_params: Vec::new(),
             value_class_ret: None,
+            associated_classifier: None,
         }
     }
 }
@@ -165,6 +172,7 @@ pub(super) fn for_callable(
         is_operator: callable.is_operator(),
         is_infix: callable.is_infix(),
         annotations: callable.annotations.clone(),
+        return_value_status: Some(callable.return_value_status),
         contract: callable.contract.clone(),
         context_count: callable.context_count(),
         deprecated_hidden: callable.deprecated_hidden(),
@@ -181,5 +189,9 @@ pub(super) fn for_callable(
             value_underlying,
         ),
         value_class_ret: value_class_return_type(callable, desc_ret, value_underlying),
+        associated_classifier: callable
+            .is_companion_extension()
+            .then_some(callable.receiver_class)
+            .flatten(),
     }
 }

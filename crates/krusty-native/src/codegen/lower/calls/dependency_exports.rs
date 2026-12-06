@@ -1,6 +1,7 @@
 //! Calls into a previously emitted dependency use its declaration-owned ABI, never the
 //! specialized types of the current call. Checked instantiation validates operand roles first.
 
+use super::super::implementor_dispatch::DependencyInterfaceMember;
 use super::*;
 
 impl BodyLowering<'_, '_, '_> {
@@ -53,18 +54,28 @@ impl BodyLowering<'_, '_, '_> {
                 access.writes(),
             )
             .ok_or("a dependency interface property without an accessor identity")?;
+            let name: &str = if access.writes() {
+                &realization.name
+            } else {
+                &access.property.name
+            };
             let signature = super::super::super::super::intrinsics::FunctionSignature::new(
                 super::super::super::super::intrinsics::DeclarationOwner::callable(
                     realization.physical_owner,
                     realization.declaration_owner,
                 ),
-                &realization.name,
+                name,
                 declared_params,
                 declared_ret,
             );
+            let accessor = if access.writes() {
+                DependencyInterfaceMember::Function(signature)
+            } else {
+                DependencyInterfaceMember::Getter(signature)
+            };
             self.dependency_interface_stub(
                 member,
-                signature,
+                accessor,
                 receiver,
                 access.arguments,
                 params,
@@ -247,7 +258,11 @@ impl BodyLowering<'_, '_, '_> {
             extension_receiver_parameter: *semantic_extension_receiver_parameter,
             has_dispatch_receiver: dispatch_receiver.is_some(),
             unread_receiver,
-            companion_receiver_position: realization.klib_body_companion_receiver_position(),
+            companion_receiver_position: realization.exported_companion_receiver_position(
+                unread_receiver.is_some(),
+                export.signature.parameters().len(),
+                params.len(),
+            ),
             member_receiver: export
                 .member_receiver
                 .map(|receiver| receiver.semantic_type()),

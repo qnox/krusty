@@ -8,6 +8,7 @@
 //! written when the result is needed twice.
 
 use super::common;
+use super::diagnostics_parity_support::expected_unsafe_call;
 
 fn assert_both_accept(source: &str, what: &str) {
     let result = common::compiler_diagnostics(&[("Use.kt", source)], &[common::stdlib_jar()]);
@@ -101,7 +102,7 @@ fn a_branch_local_result_cannot_narrow_an_outer_same_named_binding() {
          fun use(a: Item?, n: String?, flag: Boolean): String? {\n\
          \x20 if (flag) {\n\
          \x20\x20 val n = a?.name\n\
-         \x20\x20 n?.length\n\
+         \x20\x20 check(n?.length == null)\n\
          \x20 }\n\
          \x20 return n?.let { a.name }\n\
          }\n",
@@ -110,8 +111,8 @@ fn a_branch_local_result_cannot_narrow_an_outer_same_named_binding() {
         krusty_column: 20,
         source_line: "  return n?.let { a.name }",
         reference_marker_width: 1,
-        reference_message: "only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'Item?'.",
-        krusty_message: "only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'Item?'.",
+        reference_message: &expected_unsafe_call("Item?"),
+        krusty_message: &expected_unsafe_call("Item?"),
     });
 }
 
@@ -131,8 +132,8 @@ fn a_loop_local_result_cannot_escape_the_loop_body() {
         krusty_column: 20,
         source_line: "  return n?.let { a.name }",
         reference_marker_width: 1,
-        reference_message: "only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'Item?'.",
-        krusty_message: "only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'Item?'.",
+        reference_message: &expected_unsafe_call("Item?"),
+        krusty_message: &expected_unsafe_call("Item?"),
     });
 }
 
@@ -153,8 +154,8 @@ fn an_origin_shadow_is_not_the_binding_the_result_proves() {
         krusty_column: 21,
         source_line: "   return n?.let { a.name }",
         reference_marker_width: 1,
-        reference_message: "only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'Item?'.",
-        krusty_message: "only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'Item?'.",
+        reference_message: &expected_unsafe_call("Item?"),
+        krusty_message: &expected_unsafe_call("Item?"),
     });
 }
 
@@ -173,8 +174,8 @@ fn a_mutable_origin_is_not_recorded() {
         krusty_column: 20,
         source_line: "  return n?.let { a.name }",
         reference_marker_width: 1,
-        reference_message: "only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'Nothing?'.",
-        krusty_message: "only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'Nothing?'.",
+        reference_message: &expected_unsafe_call("Nothing?"),
+        krusty_message: &expected_unsafe_call("Nothing?"),
     });
 }
 
@@ -193,8 +194,9 @@ fn a_delegated_origin_is_not_recorded() {
         krusty_column: 32,
         source_line: "    return result?.let { origin.name }",
         reference_marker_width: 6,
-        reference_message: "smart cast to 'Item' is impossible, because 'origin' is a delegated property.",
-        krusty_message: "only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'Item?'.",
+        reference_message:
+            "smart cast to 'Item' is impossible, because 'origin' is a delegated property.",
+        krusty_message: &expected_unsafe_call("Item?"),
     });
 }
 
@@ -212,8 +214,9 @@ fn a_delegated_result_is_not_stable_inside_its_own_safe_call() {
         krusty_column: 32,
         source_line: "    return result?.let { result.name }",
         reference_marker_width: 6,
-        reference_message: "smart cast to 'Item' is impossible, because 'result' is a delegated property.",
-        krusty_message: "only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'Item?'.",
+        reference_message:
+            "smart cast to 'Item' is impossible, because 'result' is a delegated property.",
+        krusty_message: &expected_unsafe_call("Item?"),
     });
 }
 
@@ -225,7 +228,7 @@ fn an_outer_relation_survives_an_inner_non_safe_shadow() {
          \x20 val n = a?.name\n\
          \x20 if (flag) {\n\
          \x20\x20 val n: String? = null\n\
-         \x20\x20 n?.length\n\
+         \x20\x20 check(n?.length == null)\n\
          \x20 }\n\
          \x20 return n?.let { a.name }\n\
          }\n",
@@ -340,7 +343,7 @@ fn a_mutable_receiver_still_proves_nothing() {
         source_line: "   return n?.let { a.name }",
         reference_marker_width: 1,
         reference_message: "smart cast to 'Item' is impossible, because 'a' is a mutable property that could be mutated concurrently.",
-        krusty_message: "only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'Item?'.",
+        krusty_message: &expected_unsafe_call("Item?"),
     });
 }
 
@@ -361,8 +364,8 @@ fn a_reassigned_local_drops_the_implication() {
         krusty_column: 20,
         source_line: "  return n?.let { a.name }",
         reference_marker_width: 1,
-        reference_message: "only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'Item?'.",
-        krusty_message: "only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'Item?'.",
+        reference_message: &expected_unsafe_call("Item?"),
+        krusty_message: &expected_unsafe_call("Item?"),
     });
 }
 

@@ -64,7 +64,9 @@ pub use deprecation_migrations::DeprecationMigration;
 pub use deprecation_migrations::DeprecationMigrations;
 pub use language_versions::{vendored_language_versions, LanguageVersionPolicy, VersionStatus};
 pub use session::Session;
-pub use table::{vendored_table, BehaviorAfterSinceVersion, FeatureTable, LanguageFeature};
+pub use table::{
+    vendored_table, BehaviorAfterSinceVersion, DeprecationLinkStyle, FeatureTable, LanguageFeature,
+};
 
 /// One explicit language-feature state, as kotlinc's `specificFeatures` map holds it: the effect of
 /// an `@Enables`/`@Disables` argument, a `-XXLanguage:` argument, or a `// LANGUAGE:` directive.
@@ -231,7 +233,11 @@ impl LangFeatures {
         self.specific.iter().any(|(name, &enabled)| {
             enabled
                 && table.get(name).is_some_and(|feature| {
-                    feature.forces_pre_release_binaries_if_enabled(versions, self.language_version)
+                    feature.forces_pre_release_binaries_if_enabled(
+                        versions,
+                        self.reference,
+                        self.language_version,
+                    )
                 })
         })
     }
@@ -264,13 +270,17 @@ const MODELED_FEATURES: &[&str] = &[
     "ForbidArrayOfNothingInLhsOfClassLiteral",
     "ForbidExternalEnumEntriesAndPrimaryConstructorProperties",
     "ForbidJavaClassPropertyReferences",
+    "ForbidNonTopLevelEagerInitialization",
     "ForbidOperatorEqualsInEnumEntriesAndAnonymousObjects",
+    "ForbidSamConstructorCallsWithMissingDependencySupertype",
     "ForbidUpperBoundsViolationOnTypeOperatorAndParameterBounds",
     "ForbidUselessTypeArgumentsIn25",
+    "ForbidUselessTypeArgumentsIn26",
     "ForbidValueClassRecursionViaTypeParameters",
     "FullValueClasses",
     "ImplicitSignedToUnsignedIntegerConversion",
     "ImprovedCapturedTypeApproximationInInference",
+    "JvmInlineScopesNumbers",
     "JvmSupportRecursiveTypeOf",
     "MultiDollarInterpolation",
     "MultiPlatformProjects",
@@ -278,16 +288,20 @@ const MODELED_FEATURES: &[&str] = &[
     "NestedTypeAliases",
     "NormalizeNaNValuesInConstContext",
     "NullableNothingInReifiedPosition",
+    "PreciseSimplificationToFlexibleLowerConstraint",
     "PrioritizedEnumEntries",
     "ProhibitIntersectionReifiedTypeParameter",
+    "ProhibitVarInJsModuleFile",
     "PropertyParamAnnotationDefaultTargetMode",
     "ReportDeprecatedCompanionInDelegation",
     "ReportDeprecationsOfClassifiersInImplicitInvokes",
     "ReportDeprecationsOfOuterImportedClasses",
     "ReportReificationProblemsInDnnAndFlexible",
+    "ReportSubclassCantCallCompanionProtectedNonStaticWithGenerics",
     "ReportTypeVarianceConflictsInDnnAndFlexible",
     "UnitConversionsOnArbitraryExpressions",
     "WhenGuards",
+    "WrapContinuationForTailCallFunctions",
 ];
 
 /// Features kotlinc consults only while the second feature is disabled, so they have no effect
@@ -439,25 +453,20 @@ impl LangFeatures {
             .map(|format| format.message(message))
     }
 
-    /// [`Self::deprecation_warning_message`] for a diagnostic worded `See: <url>` with no closing
-    /// period.
-    pub fn labelled_deprecation_warning_message(
-        &self,
-        feature: &str,
-        message: &str,
-    ) -> Option<String> {
-        self.table()
-            .get(feature)
-            .map(LanguageFeature::labelled_deprecation_warning_format)
-            .map(|format| format.message(message))
-    }
-
     /// The release-owned formatting policy for a deprecation diagnostic whose leading message is
     /// only known when the checker has selected the declaration involved.
     pub fn deprecation_warning_format(&self, feature: &str) -> Option<DeprecationWarningFormat> {
+        let link = if self
+            .reference
+            .has(crate::kotlin_version::Quirk::DeprecationWarningLinkEndsTheSentence)
+        {
+            DeprecationLinkStyle::Sentence
+        } else {
+            DeprecationLinkStyle::Labelled
+        };
         self.table()
             .get(feature)
-            .map(LanguageFeature::deprecation_warning_format)
+            .map(|feature| feature.deprecation_warning_format(link))
     }
 
     /// The explicitly set features and their states, by name.
@@ -514,10 +523,12 @@ impl LangFeatures {
     /// by kotlinc's rules in the command line's `language_settings`, never here.
     pub fn apply_directive(&mut self, payload: &str) {
         for tok in payload.split([' ', ',', '\t']).filter(|s| !s.is_empty()) {
-            if let Some(name) = tok.strip_prefix('+') {
-                self.enable(name);
-            } else if let Some(name) = tok.strip_prefix('-') {
-                self.disable(name);
+            let (sign, name) = match tok.as_bytes().first() {
+                Some(b'+' | b'-') => tok.split_at(1),
+                _ => continue,
+            };
+            for spelling in self.table().spellings_in_release(name) {
+                self.set(spelling, sign == "+");
             }
         }
     }
@@ -702,11 +713,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn source_directives_follow_the_selected_release_feature_names() {
+        let mut current = LangFeatures::for_release_default(KotlinVersion::V2_5_0);
+        current.apply_directive("+CompanionBlocksAndExtensions -CompanionBlocks");
+        assert!(current.has("CompanionExtensions"));
+        assert!(!current.has("CompanionBlocks"));
+
+        let mut older = LangFeatures::for_release_default(KotlinVersion::V2_4_21);
+        older.apply_directive("+CompanionBlocks");
+        assert!(older.has("CompanionBlocksAndExtensions"));
+        older.apply_directive("-CompanionExtensions");
+        assert!(!older.has("CompanionBlocksAndExtensions"));
+    }
+
+    #[test]
     fn a_release_default_uses_that_releases_latest_stable_language_level() {
         // `UnnamedLocalVariables` is stable since 2.5: a 2.5.0 compiler enables it by default,
         // a 2.4 one does not.
-        assert!(LangFeatures::for_release_default(KotlinVersion::V2_5_0_RC2)
-            .has("UnnamedLocalVariables"));
+        assert!(
+            LangFeatures::for_release_default(KotlinVersion::V2_5_0).has("UnnamedLocalVariables")
+        );
         assert!(
             !LangFeatures::for_release_default(KotlinVersion::V2_4_21).has("UnnamedLocalVariables")
         );
@@ -933,15 +959,20 @@ mod tests {
     fn value_class_recursion_deprecation_is_reported() {
         const FEATURE: &str = "ForbidValueClassRecursionViaTypeParameters";
         const MESSAGE: &str = "value class cannot be recursive.";
-        for release in KotlinVersion::supported() {
+        for release in KotlinVersion::modeled() {
+            // The link ends the sentence until 2.5.0, which labels it and drops the period.
+            let link = if release >= KotlinVersion::V2_5_0 {
+                "See: https://youtrack.jetbrains.com/issue/KT-85848"
+            } else {
+                "See https://youtrack.jetbrains.com/issue/KT-85848."
+            };
             assert_eq!(
                 LangFeatures::for_release(release, LanguageVersion::V2_4, LanguageVersion::V2_4)
                     .deprecation_warning_message(FEATURE, MESSAGE),
-                Some(
+                Some(format!(
                     "value class cannot be recursive. This will become an error in language \
-                     version 2.5. See https://youtrack.jetbrains.com/issue/KT-85848."
-                        .to_string()
-                ),
+                     version 2.5. {link}"
+                )),
                 "{release}"
             );
         }

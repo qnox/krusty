@@ -33,6 +33,7 @@ pub(in crate::codegen) fn target_owns_call(
     fact: &BackendCallableFact,
 ) -> bool {
     super::declared_by_string_builder(fact)
+        || super::array_storage::calls::call_of(fact).is_some()
         || super::any_members::call_member(ir, callables, expression).is_some()
 }
 

@@ -290,9 +290,11 @@ impl Lowering<'_> {
             .ir
             .add_expr(IrExpr::Checked(Box::new(IrCheckedOperation::AtomicField {
                 operation,
-                receiver: instance,
-                class: self.operation.class,
-                index: self.operation.field,
+                storage: crate::ir::IrAtomicFieldStorage::Instance {
+                    receiver: instance,
+                    class: self.operation.class,
+                    index: self.operation.field,
+                },
                 operands,
             })));
         self.ir.set_logical_type(access, result);

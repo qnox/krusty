@@ -514,9 +514,10 @@ fn superclass_delegation(
 pub(super) struct OwnDelegation<'a, 'b> {
     /// The secondary constructor's own header; its parameters are the constructor's.
     pub(super) header: ClassMemberHeader<'a, 'b>,
-    /// The constructor of the class it delegates to, and the declaration selected for it.
+    /// The constructor of the class it delegates to, and its selected declaration. The private
+    /// primary constructor of an enum is authenticated through the class instead.
     pub(super) target: KlibDependencyCallable,
-    pub(super) target_selected: KlibBodyCallable<'a>,
+    pub(super) target_selected: Option<KlibBodyCallable<'a>>,
     /// The delegation's arguments, in the target constructor's parameter order; none for each
     /// parameter it leaves to its default.
     pub(super) arguments: Vec<Option<KlibIrExprId>>,
@@ -616,14 +617,32 @@ fn own_delegation_from<'a, 'b>(
     // An inner class's delegation forwards the outer instance first, as its constructors take it.
     let inner = header.outer.is_some();
     let arguments = super::constructor_calls::constructor_arguments(access, inner)?;
-    let Some(super::callee_facts::KlibCalleeFact::Selected(target_selected)) = callees.get(&target)
-    else {
-        return Ok(None);
+    let (target_selected, defaults) = if target == primary && contract.kind == TypeKind::Enum {
+        let Some(plan) = declared_instances_plan(contract, bodies, callees)? else {
+            return Ok(None);
+        };
+        let defaults = plan
+            .header
+            .function
+            .regular_parameters
+            .iter()
+            .map(|parameter| parameter.default_value.is_some())
+            .collect::<crate::libraries::ParamFlags>();
+        (None, defaults)
+    } else {
+        let Some(super::callee_facts::KlibCalleeFact::Selected(target_selected)) =
+            callees.get(&target)
+        else {
+            return Ok(None);
+        };
+        let target_selected = target_selected[0];
+        let defaults = target_selected.parameter_defaults().ok_or_else(|| {
+            mismatch(
+                "a delegation within the class reaches a constructor without declared defaults",
+            )
+        })?;
+        (Some(target_selected), defaults)
     };
-    let target_selected = target_selected[0];
-    let defaults = target_selected.parameter_defaults().ok_or_else(|| {
-        mismatch("a delegation within the class reaches a constructor without declared defaults")
-    })?;
     if arguments.len() != usize::from(inner) + defaults.len()
         || arguments
             .iter()
@@ -634,10 +653,10 @@ fn own_delegation_from<'a, 'b>(
             "a delegation within the class omits a parameter without a declared default",
         ));
     }
-    let admitted = if target == primary {
-        plan(target_selected, bodies, callees)?.is_some()
-    } else {
-        own_delegation_from(target_selected, bodies, callees, visited)?.is_some()
+    let admitted = match target_selected {
+        Some(selected) if target == primary => plan(selected, bodies, callees)?.is_some(),
+        Some(selected) => own_delegation_from(selected, bodies, callees, visited)?.is_some(),
+        None => true,
     };
     if !admitted {
         return Ok(None);
@@ -779,18 +798,21 @@ fn initialization_callees(
         .as_ref()
         .filter(|superclass| superclass.materialized)
         .map(|superclass| superclass.constructor.clone());
-    plan.header
-        .arena
-        .emitted_callable_symbols_from(roots, super::EMITTED_CALL_FORMS)
-        .into_iter()
-        // The class's dispatched members are always emitted with it, as dispatch reaches them,
-        // and so are the accessors of the storage it owns.
-        .chain(
-            plan.dispatched
-                .iter()
-                .chain(&plan.storage_accessors)
-                .map(|function| &function.base.symbol),
-        )
+    // What the initializers reach, with each local class they construct or read, as the body of
+    // a function is walked.
+    let reached = bodies.emitted_roots_callables(
+        &plan.header.contract.module,
+        plan.header.arena,
+        roots,
+        super::EMITTED_CALL_FORMS,
+    );
+    // The class's dispatched members are always emitted with it, as dispatch reaches them, and
+    // so are the accessors of the storage it owns.
+    let owned = plan
+        .dispatched
+        .iter()
+        .chain(&plan.storage_accessors)
+        .map(|function| &function.base.symbol)
         .filter_map(|symbol| match &symbol.signature {
             KlibIrSignature::Public(signature) => {
                 Some(KlibDeclarationSignature::Public(signature.clone()))
@@ -805,9 +827,17 @@ fn initialization_callees(
                 KlibCalleeOrigin::Exact(identity) => Some(identity),
                 KlibCalleeOrigin::Missing | KlibCalleeOrigin::Ambiguous => None,
             }
-        })
+        });
+    reached
+        .into_iter()
+        .chain(owned)
         // A materialized superclass is initialized first, through its own constructor.
         .chain(superclass)
+        .chain(
+            plan.entries
+                .iter()
+                .filter_map(|entry| entry.secondary.clone()),
+        )
         .chain(entries_factory(plan, callees).cloned())
         .collect()
 }
@@ -840,7 +870,7 @@ fn own_delegation_callees(
                     KlibCalleeOrigin::Missing | KlibCalleeOrigin::Ambiguous => None,
                 }
             })
-            .chain(std::iter::once(delegation.target))
+            .chain(delegation.target_selected.map(|_| delegation.target))
             .collect(),
     ))
 }

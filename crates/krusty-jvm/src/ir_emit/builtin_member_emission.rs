@@ -70,7 +70,7 @@ impl Emitter<'_> {
                 let method = self.cw.methodref(&owner, "name", "()Ljava/lang/String;");
                 code.invokevirtual(method, 0, 1);
             }
-            krusty::ir::IrIntrinsic::NullableAnyToString => {
+            krusty::ir::IrIntrinsic::NullableAnyToString { .. } => {
                 self.emit_string_conversion(expression, receiver, code)
             }
             _ => unreachable!("{operation:?} is not a builtin member operation"),

@@ -204,8 +204,11 @@ impl Emitter<'_> {
         let inline_cleanup_result = self.ir.inline_cleanup_results.contains(&expression);
         let physical_result = self.try_physical_result(expression, result);
         let rt = ir_ty_to_jvm(&physical_result);
-        // A discarded `try` runs its branches as statements: no value reaches the result temporary.
-        let is_stmt = !inline_cleanup_result && (discarded || matches!(rt, Ty::Unit | Ty::Nothing));
+        // A typed join containing a void signature-polymorphic call must still receive Unit
+        // from that path. Other discarded branches can be emitted directly as statements.
+        let is_stmt = !inline_cleanup_result
+            && (matches!(rt, Ty::Unit | Ty::Nothing)
+                || (discarded && !self.ends_in_polymorphic_call(expression)));
         // A `finally` that diverges (`finally { throw }`) never falls through to `after`.
         let fin_diverges = finally.is_some_and(|f| self.discarding_diverges(f));
 
@@ -544,7 +547,7 @@ impl Emitter<'_> {
             // numeric key into the semantic slot map.
             let result_lease = result_slot.map(|slot| self.lease_temporary(slot, rt));
             self.bind(after, code);
-            if let Some(slot) = result_slot.filter(|_| !inline_cleanup_result) {
+            if let Some(slot) = result_slot.filter(|_| !inline_cleanup_result && !discarded) {
                 // A declaration's initializer line is marked before its saved value is read.
                 if self.declared_try == Some(expression) {
                     self.mark_expression_start(expression, code);

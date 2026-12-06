@@ -1,7 +1,7 @@
 //! An interface member whose return type does not resolve, delegated with `by`.
 //!
 //! `StoreBridge` implements `Store` by delegation. `StoreImpl`, in another file, is a concrete
-//! object extending that bridge. kotlinc 2.4.21 reports only the unresolved type. The delegation
+//! object extending that bridge. kotlinc reports only the unresolved type. The delegation
 //! still implements the member, so the object is not also rejected as missing it. Declaring the
 //! return type makes both compilers accept the object.
 
@@ -27,13 +27,6 @@ fun get(name: String): String?\n\
 }\n\
 abstract class StoreBridge(val store: Store) : Store by store\n";
 
-fn assert_reference_is_2_4_21() {
-    assert_eq!(
-        krusty::kotlin_version::environment_release(),
-        krusty::kotlin_version::KotlinVersion::V2_4_21
-    );
-}
-
 /// Complete diagnostics of one stream: file, line, column, message, and continuation lines, in
 /// emission order. Source excerpts and carets are not part of the diagnostic.
 fn complete_diagnostics(output: &str) -> Vec<String> {
@@ -41,7 +34,6 @@ fn complete_diagnostics(output: &str) -> Vec<String> {
 }
 
 fn assert_same_diagnostics(tag: &str, iface: &str, expected: &[&str]) {
-    assert_reference_is_2_4_21();
     let result = common::compiler_diagnostics(
         &[("iface.kt", iface), ("impl.kt", IMPL)],
         &[common::stdlib_jar()],
@@ -88,8 +80,10 @@ fn assert_same_diagnostics(tag: &str, iface: &str, expected: &[&str]) {
         result.krusty_stderr
     );
     assert_eq!(
-        reference, expected,
-        "{tag}: kotlinc diagnostics differ from kotlinc 2.4.21:\n{}",
+        reference,
+        expected,
+        "{tag}: unexpected Kotlin {} diagnostics:\n{}",
+        krusty::kotlin_version::environment_release(),
         result.reference_stderr
     );
     assert_eq!(
@@ -120,7 +114,6 @@ fn a_delegated_property_with_an_unresolved_type_reports_only_that_type() {
 /// The same object, once the return type resolves. Both compilers accept it.
 #[test]
 fn a_delegated_function_with_a_resolved_return_type_is_accepted() {
-    assert_reference_is_2_4_21();
     let result = common::compiler_diagnostics(
         &[("iface.kt", RESOLVED_FUNCTION), ("impl.kt", IMPL)],
         &[common::stdlib_jar()],

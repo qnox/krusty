@@ -53,5 +53,5 @@ fn jvm_targets_through_26_match_kotlinc_2_4() {
 
 #[test]
 fn jvm_targets_27_and_28_match_kotlinc_2_5() {
-    assert_targets_match_kotlinc(krusty::kotlin_version::KotlinVersion::V2_5_0_RC2);
+    assert_targets_match_kotlinc(krusty::kotlin_version::KotlinVersion::V2_5_0);
 }

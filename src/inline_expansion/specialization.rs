@@ -88,6 +88,7 @@ fn specialize_typed_expression(
             }
             specialize_ty(&mut reference.function_type, bindings);
             specialize_tys(&mut reference.declaration_parameters, bindings);
+            specialize_tys(&mut reference.adapter_input_types, bindings);
             specialize_ty(&mut reference.declaration_result, bindings);
             specialize_reference_adaptation(&mut reference.adaptation, bindings);
         }
@@ -215,6 +216,7 @@ fn specialize_typed_expression(
         | IrExpr::NotNullAssert { .. }
         | IrExpr::LateinitCheck { .. }
         | IrExpr::ExternalStaticInstance { .. }
+        | IrExpr::RunClassActivation(_)
         | IrExpr::Throw { .. } => {}
     }
 }
@@ -379,7 +381,7 @@ fn intrinsic_type_operand_mut(operation: &mut IrIntrinsic) -> Option<&mut Ty> {
         | IrIntrinsic::StringLength
         | IrIntrinsic::EnumOrdinal
         | IrIntrinsic::EnumName
-        | IrIntrinsic::NullableAnyToString
+        | IrIntrinsic::NullableAnyToString { .. }
         | IrIntrinsic::CoroutineContext => None,
     }
 }

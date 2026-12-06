@@ -395,7 +395,8 @@ pub(crate) fn companion_default_accessor_bridge_signature(
 }
 
 /// Where a clash of `outer`'s static bridge for companion member `function` is reported: the
-/// member's signature, or for a property accessor the accessor, else its property.
+/// member's signature, or for a property accessor the accessor, else its property. The bridge
+/// retains that source anchor even in releases that prefer declaration starts for written members.
 pub(crate) fn companion_bridge_diagnostic_offset(
     ir: &IrFile,
     outer: &IrClass,

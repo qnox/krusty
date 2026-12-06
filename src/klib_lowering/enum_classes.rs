@@ -12,7 +12,7 @@ use super::class_initialization::SuperclassCall;
 use super::decline::KlibBodyDeclineReason;
 use super::klib_types::semantic_type;
 use crate::klib_libraries::{KlibCalleeOrigin, KlibDeclarationBodies};
-use crate::libraries::KlibDeclarationSignature;
+use crate::libraries::{KlibDeclarationSignature, KlibDependencyCallable};
 use crate::metadata::id_signature::KlibPublicIdSignature;
 use crate::metadata::klib_ir::tree::{
     KlibIrArguments, KlibIrExprId, KlibIrExprKind, KlibIrMember, KlibIrMemberAccess,
@@ -22,8 +22,11 @@ use crate::types::{Ty, TypeName};
 
 /// One constant of an admitted enum class, in declaration order: its name, and the arguments its
 /// declaration passes to the enum's constructor, in that constructor's parameter order.
+#[derive(Clone)]
 pub(super) struct EnumEntryInitialization {
     pub(super) name: String,
+    /// A secondary constructor of this enum. `None` uses the primary initialization's constructor.
+    pub(super) secondary: Option<KlibDependencyCallable>,
     pub(super) arguments: Vec<KlibIrExprId>,
 }
 
@@ -69,11 +72,18 @@ pub(super) fn authenticate_entry(
 }
 
 /// The entries of the enum class `header` initializes, in declaration order. Each must call the
-/// constructor `header` authenticates with a value for every parameter, and declare no body.
+/// one of the constructors declared by `header`'s enum, with a value for every parameter. An
+/// entry cannot declare a body of its own.
 pub(super) fn entries(
     header: &ClassMemberHeader<'_, '_>,
 ) -> Result<Vec<EnumEntryInitialization>, KlibBodyDeclineReason> {
-    let parameters = header.function.regular_parameters.len();
+    let constructors = header.class.members.iter().filter_map(|member| {
+        let KlibIrMember::Function(function) = member else {
+            return None;
+        };
+        let function = header.arena.function(*function);
+        function.constructor.then_some(function)
+    });
     let mut entries = Vec::new();
     for member in &header.class.members {
         let KlibIrMember::EnumEntry(entry) = member else {
@@ -93,21 +103,37 @@ pub(super) fn entries(
                 "an enum entry does not call its enum's constructor",
             ));
         };
-        if access.symbol != header.function.base.symbol || !access.type_arguments.is_empty() {
-            return Err(mismatch(
-                "an enum entry's constructor call disagrees with its enum's constructor",
-            ));
-        }
+        let constructor = constructors
+            .clone()
+            .find(|function| function.base.symbol == access.symbol)
+            .filter(|_| access.type_arguments.is_empty())
+            .ok_or_else(|| {
+                mismatch("an enum entry does not call a declared constructor of its enum")
+            })?;
+        let secondary = if constructor.base.symbol == header.function.base.symbol {
+            None
+        } else {
+            let KlibIrSignature::Public(signature) = &constructor.base.symbol.signature else {
+                return Err(mismatch(
+                    "an enum entry calls a constructor without a public identity",
+                ));
+            };
+            Some(KlibDependencyCallable {
+                module: header.contract.module.clone(),
+                declaration: KlibDeclarationSignature::Public(signature.clone()),
+            })
+        };
         let arguments = value_operands(access)?
             .iter()
             .copied()
             .collect::<Option<Vec<_>>>()
-            .filter(|arguments| arguments.len() == parameters)
+            .filter(|arguments| arguments.len() == constructor.regular_parameters.len())
             .ok_or_else(|| {
                 mismatch("an enum entry does not pass a value for each constructor parameter")
             })?;
         entries.push(EnumEntryInitialization {
             name: entry.name.clone(),
+            secondary,
             arguments,
         });
     }

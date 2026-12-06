@@ -12,8 +12,8 @@ use super::constant_pool_queries::PoolLookup;
 use super::method_rewrite::{BodyStage, MethodIdentity};
 use super::ClassWriter;
 use crate::jvm::bytecode_passes::coroutines::{
-    transform_named_function, transform_suspend_lambda, CoroutineError, DebugMetadata,
-    DeclaredSpillFields, NamedFunction, SpillField, SuspendLambda, Transformed,
+    transform_named_function, transform_suspend_lambda, CoroutineError, CoroutinePolicy,
+    DebugMetadata, DeclaredSpillFields, NamedFunction, SpillField, SuspendLambda, Transformed,
 };
 
 /// A method the emitter asks the transformer to rewrite, and what the transformer needs about it
@@ -34,9 +34,8 @@ pub struct CoroutineRequest {
     /// the class declares for the lambda's parameters, by normalized descriptor with the highest
     /// index of each.
     pub suspend_lambda: Option<Vec<(String, usize)>>,
-    /// Whether the reference release checks a suspend lambda's resumption result once, before
-    /// the `tableswitch`, when no suspension point lies inside a protected range.
-    pub lambda_checks_unprotected_result_once: bool,
+    /// The machine shape the reference release selects.
+    pub policy: CoroutinePolicy,
 }
 
 /// What the transformation of one function found.
@@ -145,7 +144,9 @@ impl ClassWriter {
                     .line_number
                     .ok_or("a suspend lambda's invokeSuspend has no declaration line")?,
                 declared_spill_fields: &declared_spill_fields,
-                checks_unprotected_result_once: request.lambda_checks_unprotected_result_once,
+                checks_unprotected_result_once: request
+                    .policy
+                    .lambda_checks_unprotected_result_once,
             };
             let machine =
                 transform_suspend_lambda(node, &lambda).map_err(|error| describe(&error))?;
@@ -182,6 +183,7 @@ impl ClassWriter {
             line_number: request.line_number,
             completion_slot: request.completion_slot,
             dispatch_receiver: request.dispatch_receiver.as_deref(),
+            wraps_tail_call_continuations: request.policy.wraps_tail_call_continuations,
         };
         let (node, outcome) =
             match transform_named_function(node, &function).map_err(|error| describe(&error))? {

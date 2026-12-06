@@ -102,3 +102,78 @@ fn a_negated_containment_call_records_its_boolean_operand() {
         (Some(Ty::Boolean), Some(Ty::Boolean))
     );
 }
+
+/// `b - a` inside `Comparator { a, b -> b - a }` subtracts scalars. Both parameters arrive as the
+/// platform box the Java method selected; each operand is coerced to `Int` before `isub`. The
+/// argument keeps the platform null check and unboxes after it.
+#[test]
+fn a_comparator_lambda_unboxes_its_platform_parameters() {
+    let ir = lower_single_source_with_jvm_stdlib(
+        "fun test(list: MutableList<Int>) {\n\
+             list.sortWith(Comparator { a, b -> b - a })\n\
+         }\n",
+        "ComparatorParameterUnbox",
+    );
+    let (lhs, rhs) = ir
+        .exprs
+        .iter()
+        .find_map(|expression| match expression {
+            IrExpr::PrimitiveBinOp {
+                op: IrBinOp::Sub,
+                lhs,
+                rhs,
+                ..
+            } => Some((*lhs, *rhs)),
+            _ => None,
+        })
+        .expect("lowered comparator subtraction");
+    assert_eq!(
+        (unbox_chain(&ir, lhs), unbox_chain(&ir, rhs)),
+        (
+            UnboxChain {
+                coerced_to_int: true,
+                null_checked: false,
+            },
+            UnboxChain {
+                coerced_to_int: true,
+                null_checked: true,
+            }
+        )
+    );
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct UnboxChain {
+    coerced_to_int: bool,
+    null_checked: bool,
+}
+
+fn unbox_chain(ir: &IrFile, mut expression: u32) -> UnboxChain {
+    let mut coerced_to_int = false;
+    let mut null_checked = false;
+    loop {
+        match ir.expr(expression) {
+            IrExpr::TypeOp {
+                op: IrTypeOp::ImplicitCoercion,
+                arg,
+                type_operand,
+                ..
+            } if *type_operand == Ty::Int => {
+                coerced_to_int = true;
+                expression = *arg;
+            }
+            IrExpr::TypeOp { arg, .. } => expression = *arg,
+            IrExpr::NotNullAssert { operand, .. } => {
+                null_checked = true;
+                expression = *operand;
+            }
+            IrExpr::GetValue(_) => {
+                return UnboxChain {
+                    coerced_to_int,
+                    null_checked,
+                };
+            }
+            other => panic!("operand chain ended at {other:?}"),
+        }
+    }
+}

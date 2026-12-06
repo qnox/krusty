@@ -19,6 +19,7 @@ use super::type_parameter_owners::{
 use super::{function_type_ref_shape, Checker, CheckerScope, ScopeKind};
 use crate::ast::TypeRef;
 use crate::diag::Span;
+use crate::diagnostic_wording::BoundViolationSite;
 use crate::libraries::LibraryType;
 use crate::spelling::Spelled;
 use crate::symbol_source::SymbolSource as _;
@@ -116,9 +117,26 @@ pub(super) struct UpperBoundViolationState {
     /// A typealias declaration's right-hand side is being checked: an argument that is a type
     /// parameter or carries arguments is checked only through its nested applications.
     alias_declaration: bool,
+    /// The outer written type supplying fallback source for synthesized nested alias arguments.
+    written_source: Option<Span>,
 }
 
 impl Checker<'_> {
+    /// Resolve a written type and retain the root location while walking its arguments.
+    pub(super) fn with_upper_bound_source<R>(
+        &mut self,
+        anchor: Span,
+        resolve: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        if self.upper_bound_violations.written_source.is_some() {
+            return resolve(self);
+        }
+        self.upper_bound_violations.written_source = Some(written_type_span(self.file, anchor));
+        let result = resolve(self);
+        self.upper_bound_violations.written_source = None;
+        result
+    }
+
     /// Check the written arguments of `reference`, which the checker resolved to the classifier
     /// application `resolved`. Arguments nested in `reference` are applications of their own.
     pub(super) fn check_type_reference_bounds(&mut self, reference: &TypeRef, resolved: Ty) {
@@ -199,6 +217,17 @@ impl Checker<'_> {
         resolved: Ty,
         spelled: &Spelled,
     ) {
+        self.with_upper_bound_source(reference.span, |checker| {
+            checker.check_finalized_type_bounds_inner(reference, resolved, spelled);
+        });
+    }
+
+    fn check_finalized_type_bounds_inner(
+        &mut self,
+        reference: &TypeRef,
+        resolved: Ty,
+        spelled: &Spelled,
+    ) {
         if reference.is_star_projection() {
             return;
         }
@@ -213,10 +242,11 @@ impl Checker<'_> {
                 .iter()
                 .map(|(resolved, _)| *resolved)
                 .collect::<Vec<_>>();
-            if let Some((formals, template)) = self.source_alias_expansion(alias) {
+            if let Some(binding) = self.source_alias_binding(alias) {
                 self.check_alias_application_bounds(
-                    &formals,
-                    template,
+                    &binding.formals,
+                    binding.expansion,
+                    &binding.expansion_spelling,
                     &reference.targs,
                     &arguments,
                     reference.span,
@@ -224,7 +254,7 @@ impl Checker<'_> {
             }
             // The written arguments of an alias application are applications of their own.
             for (argument, (resolved, spelled)) in reference.targs.iter().zip(&spelled.alias_args) {
-                self.check_finalized_type_bounds(argument, *resolved, spelled);
+                self.check_finalized_type_bounds_inner(argument, *resolved, spelled);
             }
             return;
         }
@@ -235,7 +265,7 @@ impl Checker<'_> {
             let components = shape.params.iter().zip(signature.params.iter().copied());
             let ret = shape.ret.map(|ret| (ret, signature.ret));
             for (index, (component, resolved)) in components.chain(ret).enumerate() {
-                self.check_finalized_type_bounds(component, resolved, spelled.arg(index));
+                self.check_finalized_type_bounds_inner(component, resolved, spelled.arg(index));
             }
             return;
         }
@@ -251,22 +281,21 @@ impl Checker<'_> {
             );
         }
         for (index, (argument, resolved)) in reference.targs.iter().zip(arguments).enumerate() {
-            self.check_finalized_type_bounds(argument, *resolved, spelled.arg(index));
+            self.check_finalized_type_bounds_inner(argument, *resolved, spelled.arg(index));
         }
     }
 
     /// Check the application of a typealias with `formals` and expansion `template` to the written
     /// `arguments`, which resolved to `resolved` (projections kept), at `reference`.
     ///
-    /// kotlinc checks the expansion's outermost application in full. Below it, only the arguments
-    /// that are exactly a formal are checked, and only the applications that mention a formal are
-    /// entered: the rest of the expansion is the declaration's own, checked where it is declared.
-    /// A violating argument that is exactly a formal is reported at the use-site argument written
-    /// for it; any other at the alias reference.
+    /// A violating argument supplied by the use site keeps its written span. Arguments created by
+    /// expansion fall back to the alias reference. The outermost arguments receive this fallback
+    /// as source, while deeper implicit arguments follow the release's deprecation cycle.
     pub(super) fn check_alias_application_bounds(
         &mut self,
         formals: &[String],
         template: Ty,
+        spelling: &Spelled,
         arguments: &[TypeRef],
         resolved: &[Ty],
         reference: Span,
@@ -279,19 +308,25 @@ impl Checker<'_> {
             .map(crate::types::TyParamName::from)
             .zip(resolved.iter().copied())
             .collect::<crate::symbol_resolver::GSigBinds>();
+        let reference = written_type_span(self.file, reference);
         let application = AliasApplication {
             formals,
             bindings: &bindings,
             arguments,
             reference,
+            fallback: self
+                .upper_bound_violations
+                .written_source
+                .unwrap_or(reference),
         };
-        self.check_alias_template_bounds(&application, template, true);
+        self.check_alias_template_bounds(&application, template, spelling, true);
     }
 
     fn check_alias_template_bounds(
         &mut self,
         application: &AliasApplication<'_>,
         template: Ty,
+        spelling: &Spelled,
         outermost: bool,
     ) {
         let template = match template.kind() {
@@ -313,18 +348,43 @@ impl Checker<'_> {
                                 )
                             })
                             .collect::<Vec<_>>();
-                        let spans = template_arguments
+                        let locations = template_arguments
                             .iter()
                             .zip(&resolved)
                             .map(|(argument, resolved)| {
-                                let span = match application.formal_argument(*argument) {
-                                    Some(written) => type_argument_span(written),
-                                    None => outermost.then_some(application.reference),
+                                if self.upper_bound_violations.alias_declaration
+                                    && !is_alias_checked(*resolved)
+                                {
+                                    return None;
+                                }
+                                let (span, site) = match application.formal_argument(*argument) {
+                                    Some(written) => (
+                                        type_argument_span(self.file, written)?,
+                                        if outermost || spelling.alias.is_some() {
+                                            BoundViolationSite::TypealiasExpansion
+                                        } else {
+                                            BoundViolationSite::Application
+                                        },
+                                    ),
+                                    None => (
+                                        if outermost {
+                                            application.reference
+                                        } else {
+                                            application.fallback
+                                        },
+                                        if outermost
+                                            || self
+                                                .file
+                                                .language
+                                                .enforce_implicit_argument_upper_bounds
+                                        {
+                                            BoundViolationSite::TypealiasExpansion
+                                        } else {
+                                            BoundViolationSite::ImplicitTypealiasExpansionWarning
+                                        },
+                                    ),
                                 };
-                                span.filter(|_| {
-                                    !self.upper_bound_violations.alias_declaration
-                                        || is_alias_checked(*resolved)
-                                })
+                                Some(BoundArgumentLocation { span, site })
                             })
                             .collect::<Vec<_>>();
                         let owner = classifier_type_parameter_owner(
@@ -332,19 +392,11 @@ impl Checker<'_> {
                             classifier,
                             &declaration,
                         );
-                        let site = if outermost {
-                            crate::diagnostic_wording::BoundViolationSite::TypealiasExpansion
-                        } else {
-                            crate::diagnostic_wording::BoundViolationSite::Application
-                        };
                         self.check_type_argument_bounds(
                             &formals,
-                            BoundsOwner {
-                                display: &owner,
-                                site,
-                            },
+                            &owner,
                             &resolved,
-                            &spans,
+                            &locations,
                             &classifier_argument_bindings(&declaration, &resolved),
                         );
                     }
@@ -359,10 +411,8 @@ impl Checker<'_> {
                 .collect(),
             _ => Vec::new(),
         };
-        for component in components {
-            if application.mentions_formal(component) {
-                self.check_alias_template_bounds(application, component, false);
-            }
+        for (index, component) in components.into_iter().enumerate() {
+            self.check_alias_template_bounds(application, component, spelling.arg(index), false);
         }
     }
 
@@ -434,11 +484,11 @@ impl Checker<'_> {
         if formals.iter().all(|formal| formal.bounds.is_empty()) {
             return false;
         }
-        let spans = arguments
+        let locations = arguments
             .iter()
             .zip(resolved.iter().copied().chain(std::iter::repeat(Ty::Error)))
             .map(|(argument, resolved)| {
-                type_argument_span(argument).filter(|_| {
+                BoundArgumentLocation::written(self.file, argument).filter(|_| {
                     !self.upper_bound_violations.alias_declaration || is_alias_checked(resolved)
                 })
             })
@@ -446,13 +496,7 @@ impl Checker<'_> {
         let owner = classifier_type_parameter_owner(&self.fed_source(), classifier, declaration);
         let mut bindings = context.clone();
         bindings.extend(classifier_argument_bindings(declaration, resolved));
-        self.check_type_argument_bounds(
-            &formals,
-            BoundsOwner::application(&owner),
-            resolved,
-            &spans,
-            &bindings,
-        )
+        self.check_type_argument_bounds(&formals, &owner, resolved, &locations, &bindings)
     }
 
     /// Report a constructor call whose explicit type arguments violate `classifier`'s bounds;
@@ -504,10 +548,10 @@ impl Checker<'_> {
         let Some(written) = self.file.call_type_args.get(&call.0) else {
             return false;
         };
-        let spans = written
+        let locations = written
             .arguments
             .iter()
-            .map(type_argument_span)
+            .map(|argument| BoundArgumentLocation::written(self.file, argument))
             .collect::<Vec<_>>();
         let formals = bound
             .signature
@@ -522,9 +566,9 @@ impl Checker<'_> {
         let owner = Self::bound_constructor_type_parameter_owner(bound.outer, &bound.signature);
         if !self.check_type_argument_bounds(
             &formals,
-            BoundsOwner::application(&owner),
+            &owner,
             explicit,
-            &spans,
+            &locations,
             &Default::default(),
         ) {
             return false;
@@ -536,14 +580,14 @@ impl Checker<'_> {
     }
 
     /// Report each argument of `resolved` (parallel to `formals`, projections kept) that violates
-    /// its formal's substituted bounds, at the parallel `spans`; a `None` span is not checked.
-    /// `owner` words the formals' declaration.
+    /// its formal's substituted bounds using the parallel source locations. Returns whether a
+    /// bound caused an error.
     fn check_type_argument_bounds(
         &mut self,
         formals: &[BoundedFormal<'_>],
-        owner: BoundsOwner<'_>,
+        owner: &str,
         resolved: &[Ty],
-        spans: &[Option<Span>],
+        locations: &[Option<BoundArgumentLocation>],
         context: &crate::symbol_resolver::GSigBinds,
     ) -> bool {
         let mut violated = false;
@@ -551,8 +595,10 @@ impl Checker<'_> {
         bindings.extend(formals.iter().zip(resolved).map(|(formal, argument)| {
             (crate::types::TyParamName::from(formal.identity), *argument)
         }));
-        for ((formal, argument), span) in formals.iter().zip(resolved).zip(spans) {
-            let Some(span) = *span else { continue };
+        for ((formal, argument), location) in formals.iter().zip(resolved).zip(locations) {
+            let Some(BoundArgumentLocation { span, site }) = *location else {
+                continue;
+            };
             let actual = {
                 let other = *argument;
                 match other.kind() {
@@ -581,9 +627,14 @@ impl Checker<'_> {
                 continue;
             }
             let message =
-                self.upper_bound_violation_message(formal.identity, owner, &bounds, actual);
-            self.diags.report_error(span, message);
-            violated = true;
+                self.upper_bound_violation_message(formal.identity, owner, site, &bounds, actual);
+            if site == BoundViolationSite::ImplicitTypealiasExpansionWarning {
+                self.diags
+                    .warning_named(span, message.name, message.message);
+            } else {
+                self.diags.report_error(span, message);
+                violated = true;
+            }
         }
         violated
     }
@@ -593,7 +644,8 @@ impl Checker<'_> {
     fn upper_bound_violation_message(
         &self,
         parameter: &'static str,
-        owner: BoundsOwner<'_>,
+        owner: &str,
+        site: BoundViolationSite,
         bounds: &[Ty],
         actual: Ty,
     ) -> crate::diag::NamedMessage {
@@ -615,8 +667,8 @@ impl Checker<'_> {
             .collect::<Vec<_>>()
             .join(" & ");
         crate::diagnostic_wording::upper_bound_violated(
-            owner.site,
-            &format!("{} (of {})", numbering.name(parameter), owner.display),
+            site,
+            &format!("{} (of {owner})", numbering.name(parameter)),
             &bound,
             &self.numbered_diagnostic_type_name(actual, &context, &numbering),
         )
@@ -1091,20 +1143,19 @@ impl<'a> Checker<'a> {
     }
 }
 
-/// The declaration whose type parameters are checked, as diagnostics word it, and where the
-/// application was found.
+/// The source and diagnostic factory for one checked type argument.
 #[derive(Clone, Copy)]
-struct BoundsOwner<'a> {
-    display: &'a str,
-    site: crate::diagnostic_wording::BoundViolationSite,
+struct BoundArgumentLocation {
+    span: Span,
+    site: BoundViolationSite,
 }
 
-impl<'a> BoundsOwner<'a> {
-    fn application(display: &'a str) -> Self {
-        Self {
-            display,
-            site: crate::diagnostic_wording::BoundViolationSite::Application,
-        }
+impl BoundArgumentLocation {
+    fn written(file: &crate::ast::File, argument: &TypeRef) -> Option<Self> {
+        type_argument_span(file, argument).map(|span| Self {
+            span,
+            site: BoundViolationSite::Application,
+        })
     }
 }
 
@@ -1116,24 +1167,24 @@ struct BoundedFormal<'a> {
     bounds: &'a [Ty],
 }
 
-/// Where kotlinc reports a violating argument: the written type, or the projection keyword that
-/// starts a projected one. A star projection is never checked.
-fn type_argument_span(argument: &TypeRef) -> Option<Span> {
+fn written_type_span(file: &crate::ast::File, anchor: Span) -> Span {
+    file.written_type_spans
+        .get(&anchor)
+        .copied()
+        .unwrap_or(anchor)
+}
+
+/// Where kotlinc reports a violating argument: the written type, including its projection if any.
+fn type_argument_span(file: &crate::ast::File, argument: &TypeRef) -> Option<Span> {
     if argument.is_star_projection() {
-        None
-    } else if argument.in_projection() {
-        Some(Span::new(
-            argument.span.lo.saturating_sub(3),
-            argument.span.hi,
-        ))
-    } else if argument.out_projection() {
-        Some(Span::new(
-            argument.span.lo.saturating_sub(4),
-            argument.span.hi,
-        ))
-    } else {
-        Some(argument.span)
+        return None;
     }
+    let full = written_type_span(file, argument.span);
+    let start = file
+        .type_projection_spans
+        .get(&argument.span)
+        .map_or(full.lo, |projection| projection.lo);
+    Some(Span::new(start, full.hi))
 }
 
 /// A type the check can decide: resolved and no longer pending inference.
@@ -1188,24 +1239,22 @@ struct AliasApplication<'a> {
     bindings: &'a crate::symbol_resolver::GSigBinds,
     arguments: &'a [TypeRef],
     reference: Span,
+    fallback: Span,
 }
 
 impl AliasApplication<'_> {
     /// The written use-site argument when the template argument `template` is exactly a formal.
     fn formal_argument(&self, template: Ty) -> Option<&TypeRef> {
-        let (TyKind::TyParam(parameter, _) | TyKind::Var(parameter, _)) = template.kind() else {
+        let template = match template.kind() {
+            TyKind::InProjection(inner) | TyKind::OutProjection(inner) => inner,
+            _ => template,
+        };
+        let (TyKind::TyParam(parameter, _) | TyKind::Var(parameter, _)) =
+            template.non_null().kind()
+        else {
             return None;
         };
         let index = self.formals.iter().position(|formal| formal == parameter)?;
         self.arguments.get(index)
-    }
-
-    /// Whether `template` mentions one of the alias's formals.
-    fn mentions_formal(&self, template: Ty) -> bool {
-        let mut mentioned = Vec::new();
-        mentioned_type_parameters(template, &mut mentioned);
-        mentioned
-            .iter()
-            .any(|parameter| self.formals.iter().any(|formal| formal == parameter))
     }
 }

@@ -1,3 +1,12 @@
-// A body template over a `Double` constant: the JVM and kotlinc-native fold its text, kotlinc-wasm
-// leaves it to the run-time `toString`.
-fun box(): String = "${1e-5}"
+private const val foldedInitializer = "${1e-5}"
+
+fun box(): String {
+    val template = "${1e-5}"
+    val concatenation = "" + 1e-5
+    val conversion = (1e-5).toString()
+    if (foldedInitializer != "1.0E-5") return "initializer: $foldedInitializer"
+    if (concatenation != template || conversion != template) {
+        return "template: $template, concatenation: $concatenation, conversion: $conversion"
+    }
+    return template
+}
