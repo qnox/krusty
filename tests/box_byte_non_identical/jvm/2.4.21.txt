@@ -298,7 +298,6 @@ companionBlocksAndExtensions/lateinit.kt
 companionBlocksAndExtensions/propertyDelegation_block.kt
 companionBlocksAndExtensions/typeAlias.kt
 compileKotlinAgainstKotlin/coroutinesBinary.kt
-compileKotlinAgainstKotlin/doublyNestedClass.kt
 compileKotlinAgainstKotlin/inlineClasses/inlineClassInlineProperty.kt
 compileKotlinAgainstKotlin/inlineClasses/privateCompanionObjectValInDifferentModule.kt
 compileKotlinAgainstKotlin/internalSetterOverridden.kt
@@ -729,8 +728,6 @@ elvis/ofNonNullableResultType.kt
 elvis/withNothingConstraintAndExpectedType.kt
 enum/deepInnerClassInEnumEntryClass.kt
 enum/deepInnerClassInEnumEntryClass2.kt
-enum/enumEntriesCompatibilityCheck.kt
-enum/enumEntriesCompatibilityCheckPrioritized.kt
 enum/enumEntriesNameClashes.kt
 enum/enumEntryReferenceFromInnerClassConstructor1.kt
 enum/enumEntryReferenceFromInnerClassConstructor2.kt

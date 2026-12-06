@@ -208,8 +208,6 @@ inlineClasses/inlineClassCollection/inlineMutableCollectionBulkAdd.kt
 inlineClasses/kt25771.kt
 inlineClasses/kt27140Generic.kt
 inlineClasses/toStringCallingPrivateFunGeneric.kt
-inlineClasses/unboxParameterOfSuspendLambdaBeforeInvoke.kt
-inlineClasses/unboxParameterOfSuspendLambdaBeforeInvokeGeneric.kt
 inlineClasses/unboxResultParameterWhenCapturingToCrossinlineLambda.kt
 innerClass/inheritanceMultipleModules1.kt
 innerClass/multipleModules.kt
@@ -321,7 +319,6 @@ regressions/kt5056.kt
 regressions/kt6434.kt
 reified/callableReferenceInlinedFun.kt
 reified/callableReferenceInlinedFunFromOtherModule.kt
-reified/catchParameter/nestedReifiedCatch.kt
 reified/reifiedIntersectionTypeArgumentCrossModule.kt
 safeCall/kt3430.kt
 safeCall/primitive.kt

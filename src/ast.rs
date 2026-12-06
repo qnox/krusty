@@ -713,6 +713,8 @@ pub struct FunDecl {
     pub body: FunBody,
     /// Generic type-parameter names (`fun <T, U> …`), erased to `Any`/`Object`.
     pub type_params: Vec<String>,
+    /// The complete written `<...>` type-parameter list, including its delimiters.
+    pub type_parameter_list_span: Option<Span>,
     /// Declared non-`Any` upper bounds (`fun <T: Int> …` → `("T", Int)`). A PRIMITIVE bound makes the
     /// parameter specialized to that primitive (kotlinc emits `(I)I`, not `(Object)Object`), like a
     /// value class's underlying type — see `ClassDecl::type_param_bounds`.

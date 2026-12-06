@@ -69,6 +69,7 @@ fn two_interface_object_records_each_declaring_owner() {
             references: libraries.reference_bindings(),
             source: &libraries,
             dependency_facts: &hierarchy,
+            compiler_implemented: &|_| false,
         },
     )
     .expect("a klib declaration")

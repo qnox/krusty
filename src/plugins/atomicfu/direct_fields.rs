@@ -44,6 +44,11 @@ pub(super) fn rewrite(
             stmts: statements,
             value,
         };
+        // The replacement answers what the read it replaces answered: at an inlined function's
+        // erased type parameter, the reference the field holds.
+        if let Some(erased) = ir.erased_inline_declaration_type(operation.expression) {
+            ir.set_logical_type(operation.expression, erased);
+        }
     }
 }
 
@@ -231,10 +236,16 @@ impl Lowering<'_> {
     }
 
     /// A value the field held, as the atomic's own type: a reference narrowed to its type
-    /// argument, unboxing a primitive one.
+    /// argument, unboxing a primitive one. A read an inlined function makes at its own erased type
+    /// parameter keeps that erasure, as kotlinc's inliner leaves it: the reference the field holds,
+    /// which a `compareAndSet` of that value then finds by identity.
     fn loaded(&mut self, value: u32) -> u32 {
         let value = self.operation.value.boolean_read(self.ir, value);
-        self.coerced(value, self.operation.value.ty())
+        let ty = self
+            .ir
+            .erased_inline_declaration_type(self.operation.expression)
+            .unwrap_or(self.operation.value.ty());
+        self.coerced(value, ty)
     }
 
     fn coerced(&mut self, value: u32, ty: Ty) -> u32 {

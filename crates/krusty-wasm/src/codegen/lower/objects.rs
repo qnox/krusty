@@ -2074,11 +2074,12 @@ pub(super) fn define_class_functions(
                 .flatten()
                 .map(|owner| owner as ClassId);
             if let Some(owner) = owner {
+                body.check_failed_class_initialization(owner)?;
                 body.return_current_companion_during_statics(owner, singleton.global);
             }
             // A direct use of an enum's companion first runs the enum's guarded initializer.
             // That initializer reaches this getter again after constructing the constants.
-            let owner = match owner {
+            let activation_owner = match owner {
                 Some(owner) if body.run_enum_initializer(owner)? => None,
                 owner => owner,
             };
@@ -2096,17 +2097,20 @@ pub(super) fn define_class_functions(
                     .ref_is_null()
                     .if_(BlockType::Empty);
             }
-            for activated in owner.into_iter().chain([id]) {
-                body.activate_class_fully(activated, owner)?;
-            }
-            body.allocate(id)?;
-            body.code
-                .global_set(singleton.global)
-                .global_get(singleton.global)
-                .call(constructor);
-            if let Some(owner) = owner {
-                body.initialize_statics_after_companion_of(owner)?;
-            }
+            body.guard_class_initialization(owner, Some(singleton.global), |body| {
+                for activated in activation_owner.into_iter().chain([id]) {
+                    body.activate_class_fully(activated, activation_owner)?;
+                }
+                body.allocate(id)?;
+                body.code
+                    .global_set(singleton.global)
+                    .global_get(singleton.global)
+                    .call(constructor);
+                if let Some(owner) = activation_owner {
+                    body.initialize_statics_after_companion_of(owner)?;
+                }
+                Ok(())
+            })?;
             body.code.end().global_get(singleton.global);
             let (code, locals) = body.finish();
             let ty = module.func_type(Vec::new(), vec![REFERENCE]);

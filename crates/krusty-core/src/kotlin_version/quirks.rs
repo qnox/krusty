@@ -220,6 +220,22 @@ quirks! {
         kind: Output,
         platforms: [],
     }
+    /// KLIB initializers use the old platform failure protocol before the libraries provide
+    /// the authenticated `ExceptionInInitializerError` and `NoClassDefFoundError` classes.
+    KlibInitializersUseLegacyFailureProtocol {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [Native, WasmJs, WasmWasi],
+    }
+    /// Kotlin/Native and Kotlin/Wasm leave the message of `AssertionError(null as Any?)`
+    /// absent. The JVM's Java constructor renders that operand as the string `"null"`.
+    NullAssertionErrorObjectMessageIsAbsent {
+        since: None,
+        fixed_in: None,
+        kind: PlatformBehavior,
+        platforms: [Native, WasmJs, WasmWasi],
+    }
     /// Kotlin/Native throws its integer divide-by-zero exception without a message.
     NativeIntegerDivisionByZeroHasNoMessage {
         since: None,
@@ -233,6 +249,13 @@ quirks! {
         fixed_in: None,
         kind: PlatformBehavior,
         platforms: [WasmJs, WasmWasi],
+    }
+    /// Before Kotlin 2.5, Wasm WASI prints the simple class name in `Throwable.toString()`.
+    WasmWasiThrowableUsesSimpleName {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: PlatformBehavior,
+        platforms: [WasmWasi],
     }
     /// JVM, JS and WASI fold a string constant's `length` in an ordinary body before 2.5.
     /// A `const val` initializer folds it in every release.
@@ -719,6 +742,14 @@ quirks! {
         fixed_in: None,
         kind: Defect,
         platforms: [WasmJs, WasmWasi],
+    }
+    /// Kotlin/Native and Kotlin/Wasm use a new identity closure for a conversion to a suspend
+    /// function. The JVM retains a callable reference that compares its bound function.
+    KlibSuspendConversionProducesIdentityClosure {
+        since: None,
+        fixed_in: None,
+        kind: Defect,
+        platforms: [Native, WasmJs, WasmWasi],
     }
     /// A Kotlin subclass of a Java class that realizes a builtin under another JVM name and also
     /// declares a method under the builtin's Kotlin name (`charAt(int)` beside its own

@@ -5,6 +5,14 @@ use crate::types::{Ty, TyKind, TypeName};
 
 use super::{infer_generic_return_bindings_from_symbols, semantic_arg_assignable};
 
+/// The other integer types a literal of the default signed or unsigned type can use.
+pub(super) fn integer_literal_type_adapts_to(default: Ty, parameter: Ty) -> bool {
+    matches!(
+        (default, parameter),
+        (Ty::Int, Ty::Byte | Ty::Short | Ty::Long) | (Ty::UInt, Ty::UByte | Ty::UShort | Ty::ULong)
+    )
+}
+
 #[derive(Clone, Debug)]
 pub(crate) enum CallArgKind {
     /// A fully inferred non-lambda expression type.
@@ -358,12 +366,7 @@ impl CallArgKind {
         };
         // A nullable parameter hosts the literal too: `Short?` takes `1`, `UShort?` takes `1u`.
         let parameter = parameter.non_null();
-        let family = matches!(
-            (*ty, parameter),
-            (Ty::Int, Ty::Byte | Ty::Short | Ty::Long)
-                | (Ty::UInt, Ty::UByte | Ty::UShort | Ty::ULong)
-        );
-        family && constant.fits(parameter)
+        integer_literal_type_adapts_to(*ty, parameter) && constant.fits(parameter)
     }
 
     pub(crate) fn adapts_signed_integer_literal_to_unsigned(&self, parameter: Ty) -> bool {

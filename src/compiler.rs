@@ -242,8 +242,14 @@ fn emit_analyzed_into<B: Backend>(
         sources: &observed_sources,
     });
     let dependency_platform = symbols.shared_semantic_platform();
+    let dependency_plugins = symbols.native_plugins().host(&module_name);
     let prepare_dependency_bodies = |file: &crate::ir::IrFile, roots: &[crate::ir::ExprId]| {
-        dependency_inline_serialization::for_roots(file, roots, dependency_platform.as_ref())
+        dependency_inline_serialization::for_roots(
+            file,
+            roots,
+            dependency_platform.as_ref(),
+            &dependency_plugins,
+        )
     };
     let mut retained = target_emission::RetainedFiles::default();
     for (raw_source, source) in reparse_sources.iter().enumerate() {
@@ -302,12 +308,11 @@ fn emit_analyzed_into<B: Backend>(
             &index,
             sink.ir_mut(),
         );
-        if backend.same_module_inlining() == crate::ir::SameModuleInlining::ExpandInIr
-            && backend.expands_dependency_inline_calls()
-        {
+        if backend.same_module_inlining() == crate::ir::SameModuleInlining::ExpandInIr {
             if let Some(templates) = dependency_inline_templates::KlibInlineTemplates::of(
                 symbols.shared_semantic_platform(),
                 symbols.native_plugins().host(&module_name),
+                backend.expands_dependency_inline_calls(),
             ) {
                 sink.provide_dependency_templates(std::rc::Rc::new(templates));
             } else {

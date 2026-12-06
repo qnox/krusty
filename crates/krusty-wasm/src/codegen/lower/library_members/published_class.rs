@@ -79,12 +79,25 @@ pub(in crate::codegen) fn select(
         }
         let callee = application()?;
         let applied = instantiate_dependency_signature(fact, &callee).map_err(str::to_owned)?;
-        let Callee::External { params, ret, .. } = &callee else {
+        let Callee::External {
+            params,
+            ret,
+            extension_receiver_parameter,
+            ..
+        } = &callee
+        else {
             return Err("a published member without its checked external call".into());
+        };
+        let receiver_matches = match (*extension_receiver_parameter, applied.receiver) {
+            (None, None) => true,
+            (Some(position), Some(ty)) if position as usize == fact.context_count => {
+                params.get(position as usize) == Some(&ty)
+            }
+            _ => false,
         };
         if applied.parameters.as_ref() != params.as_slice()
             || applied.result != *ret
-            || applied.receiver.is_some()
+            || !receiver_matches
         {
             return Err("a published class member disagrees with its checked application".into());
         }

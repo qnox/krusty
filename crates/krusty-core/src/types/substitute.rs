@@ -111,11 +111,16 @@ where
             narrowing,
         )),
         TyKind::PlatformNullable(inner) => {
-            let inner = substitute_type_parameters(inner, lookup, preserve_unbound, narrowing);
-            if ty.spells_enhanced_flexible() {
-                Ty::enhanced_flexible(inner)
+            let substituted =
+                substitute_type_parameters(inner, lookup, preserve_unbound, narrowing);
+            // `(T..T?)[T := String?]` is `String?`. Both faces of the interval are that
+            // nullable type, so the flexible wrapper does not survive.
+            if substituted.is_nullable() {
+                substituted
+            } else if ty.spells_enhanced_flexible() {
+                Ty::enhanced_flexible(substituted)
             } else {
-                Ty::platform_nullable(inner)
+                Ty::platform_nullable(substituted)
             }
         }
         TyKind::MutabilityFlexible(inner) => Ty::mutability_flexible(substitute_type_parameters(
@@ -788,6 +793,31 @@ mod tests {
         assert_eq!(
             ty_subst_alias_expansion(template, &bindings),
             Ty::fun(vec![star, Ty::obj_args("sample/Box", &[star])], star)
+        );
+    }
+
+    #[test]
+    fn a_nullable_binding_of_a_flexible_type_parameter_stays_nullable() {
+        let any = Ty::nullable(Ty::obj("kotlin/Any"));
+        let flexible = Ty::platform_nullable(Ty::ty_param("T", any));
+        let string_nullable = Ty::nullable(Ty::String);
+        let nullable = HashMap::from_iter([("T".to_string(), string_nullable)]);
+
+        // `(T..T?)[T := String?]` is `String?`, including when `T!` is a type argument.
+        assert_eq!(ty_subst_keep_unbound(flexible, &nullable), string_nullable);
+        assert_eq!(
+            ty_subst_keep_unbound(
+                Ty::obj_args("kotlin/collections/List", &[flexible]),
+                &nullable
+            ),
+            Ty::obj_args("kotlin/collections/List", &[string_nullable])
+        );
+        assert_eq!(
+            ty_subst_keep_unbound(
+                flexible,
+                &HashMap::from_iter([("T".to_string(), Ty::String)])
+            ),
+            Ty::platform_nullable(Ty::String)
         );
     }
 

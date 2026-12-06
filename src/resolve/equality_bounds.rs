@@ -1,16 +1,38 @@
 //! The compiler-known equality bound a receiver's `equals` declaration carries.
 
-use super::{Checker, CheckerScope, QualifierInput, ResolvedQualifier, Ty};
+use super::{Checker, CheckerScope, Ty};
 use crate::ast::{AnnotationRef, Expr, ExprId, Param};
 use crate::diag::{names, Span};
 use crate::fir::{DeclarationId, ResolvedFunctionOverrideTarget, ResolvedParameterIdentity};
 use crate::symbol_source::SymbolSource;
 
 impl Checker<'_> {
+    pub(super) fn check_equality_bound_feature(
+        &mut self,
+        annotation: &AnnotationRef,
+        identity: crate::types::TypeName,
+    ) {
+        if !identity.matches("kotlin/EqualityBound")
+            || self.suppresses_diagnostic(names::UNSUPPORTED_FEATURE.as_str())
+        {
+            return;
+        }
+        if let Some(report) = &self.file.language.unsupported_strict_equality {
+            self.diags.report_error(
+                Span::new(annotation.at, annotation.application_end),
+                report.clone(),
+            );
+        }
+    }
+
     /// Compiler-known equality bound selected by the receiver's semantic `equals` declaration.
     /// The closest declaration wins; inherited bounds remain available when an override omits the
     /// annotation because the bound is part of the overridden parameter contract.
     pub(super) fn equality_bound_for_receiver(&self, receiver: Ty) -> Option<Ty> {
+        if !self.file.language.strict_equality {
+            return None;
+        }
+
         receiver.non_null().obj_internal()?;
         // Current-module and dependency classifiers share the federated semantic provider. Walk
         // that one hierarchy so an inherited bound survives module boundaries without reopening a
@@ -169,6 +191,9 @@ impl Checker<'_> {
         scope: &CheckerScope<'_>,
         parameter: &Param,
     ) -> Option<Ty> {
+        if !self.file.language.strict_equality {
+            return None;
+        }
         let (_, arguments) = self.explicit_equality_bound(scope, parameter)?;
         let argument = *arguments.first()?;
         let receiver = self.equality_bound_class_literal(argument)?;
@@ -184,10 +209,11 @@ impl Checker<'_> {
         match self.file.expr(receiver) {
             Expr::Name(name) => self.class_literal_unbound_ty(scope, argument, name),
             _ => self
-                .qualifier(scope, QualifierInput::Expression(receiver))
+                .callable_ref_lhs_classifier_type(scope, receiver, argument)
                 .ok()
-                .and_then(ResolvedQualifier::classifier)
-                .map(Ty::obj_name),
+                .flatten()
+                .map(|(_, ty, _)| ty)
+                .filter(|&ty| ty != Ty::Error),
         }
     }
 
@@ -223,6 +249,9 @@ impl Checker<'_> {
         parameter: &Param,
         equals_owner: Option<Ty>,
     ) -> Option<Ty> {
+        if !self.file.language.strict_equality {
+            return None;
+        }
         let (annotation, arguments) = self.explicit_equality_bound(scope, parameter)?;
         let check = !self.signature_defaults_only
             && names::EQUALITY_BOUND_NOT_SUPERTYPE_OF_CONTAINING_CLASS
@@ -246,6 +275,40 @@ impl Checker<'_> {
         let argument = *arguments.first()?;
         let receiver = self.equality_bound_class_literal(argument)?;
         let bound = self.resolve_equality_bound_class_literal(scope, argument, receiver)?;
+        if check
+            && bound
+                .type_args()
+                .iter()
+                .any(|arg| !arg.is_star_projection())
+        {
+            // Generated stars fill omitted alias parameters. Arguments fixed by the alias remain
+            // in the expansion. A directly written parameterized literal has its own diagnostic.
+            let alias = match self.file.expr(receiver) {
+                Expr::Name(name) => self.select_type_classifier_binding(scope, name).2.is_some(),
+                _ => self
+                    .bound_qualifier_segments
+                    .get(&receiver)
+                    .is_some_and(|segment| segment.alias && !segment.type_arguments),
+            };
+            let written_arguments = self
+                .file
+                .call_type_args
+                .get(&receiver.0)
+                .is_some_and(|arguments| !arguments.is_empty());
+            if alias && !written_arguments {
+                let name = names::EQUALITY_BOUND_ARGUMENT_EXPANDS_TO_NON_STAR_PROJECTED;
+                if !self.suppresses_diagnostic(name.as_str()) {
+                    let display = self.diagnostic_type_name(bound, &[bound]);
+                    self.diags.error_named(
+                        self.span(receiver),
+                        name,
+                        format!("Equality bound argument must be a star-projected type, but expands to '{display}'."),
+                    );
+                }
+                return Some(bound);
+            }
+        }
+
         if let Some(owner) = equals_owner
             .and_then(|owner| owner.obj_internal())
             .filter(|_| {
