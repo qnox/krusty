@@ -160,6 +160,22 @@ impl<'a> ExplicitReceiverPostponed<'a> {
             arg_tys,
             self.state(),
         );
+        // A formal no lambda solved leaves those bodies checked against open variables only, where
+        // an unresolved member is not final; selection checks them against the formals.
+        if checker
+            .unbound_value_lambda_call_formals
+            .contains_key(&self.call)
+        {
+            for (index, argument_ty) in arg_tys.iter().enumerate() {
+                if argument_ty.mentions_ty_param()
+                    && args.get(index).is_some_and(|argument| {
+                        matches!(checker.file.expr(*argument), Expr::Lambda { .. })
+                    })
+                {
+                    checker.provisional_postponed_lambdas.insert(args[index]);
+                }
+            }
+        }
     }
 }
 

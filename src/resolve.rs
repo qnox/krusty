@@ -23350,6 +23350,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         resolved_calls: selected_external_members::SelectionTable::new(&selected_external_members),
         rejected_dependency_signatures: HashMap::default(),
         unbound_value_lambda_call_formals: HashMap::default(),
+        provisional_postponed_lambdas: crate::fx_hash::HashSet::default(),
         open_lambda_result_call_formals: HashMap::default(),
         postponed_diagnostics: PostponedDiagnostics::default(),
         eager_eliminated_members: HashMap::default(),
@@ -25453,6 +25454,10 @@ struct Checker<'a> {
     /// result solution still depends on another call's open variable. Receiver-lambda builder
     /// inference has separate body-constraint semantics and is deliberately absent here.
     unbound_value_lambda_call_formals: HashMap<ExprId, Vec<crate::types::TyParamName>>,
+    /// Lambdas whose body was checked under inference variables the call never solved. Member
+    /// applicability is final only in a concrete visit, so selection checks such a body again
+    /// against the declared formals.
+    provisional_postponed_lambdas: crate::fx_hash::HashSet<ExprId>,
     /// The subset of [`Self::unbound_value_lambda_call_formals`] whose provisional lambda result
     /// solution depends on another call's open variable; its resolved type argument is not
     /// completion evidence.
@@ -36222,6 +36227,9 @@ impl<'a> Checker<'a> {
         let Expr::Lambda { .. } = self.file.expr(expression) else {
             return false;
         };
+        if self.provisional_postponed_lambdas.contains(&expression) {
+            return true;
+        }
         let expected = self.declared_function_semantic_type(expected);
         let TyKind::Fun(expected) = expected.non_null().kind() else {
             return false;
