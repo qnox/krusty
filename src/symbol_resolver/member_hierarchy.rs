@@ -623,7 +623,7 @@ pub(crate) fn has_hidden_deprecated_member(
         if !seen.insert(internal) {
             continue;
         }
-        let Some(classifier) = source.classifier(internal) else {
+        let Some(classifier) = source.classifier_for_hierarchy(internal) else {
             continue;
         };
         if classifier.hidden_deprecated_callables.contains(name)
@@ -659,7 +659,7 @@ pub(crate) fn has_hidden_deprecated_property_accessor(
         if !seen.insert(internal) {
             continue;
         }
-        let Some(classifier) = source.classifier(internal) else {
+        let Some(classifier) = source.classifier_for_hierarchy(internal) else {
             continue;
         };
         let (_, properties) = declared_callables(source, &classifier, current, name).into_parts();
@@ -772,7 +772,7 @@ fn members_in_hierarchy_for(
         if !seen.insert(current) {
             continue;
         }
-        let Some(classifier) = source.classifier(internal) else {
+        let Some(classifier) = source.classifier_for_hierarchy(internal) else {
             continue;
         };
         // This is the classifier the walk just loaded. Whether the root hides `name` is read

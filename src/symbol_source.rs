@@ -151,18 +151,13 @@ pub trait SymbolSource {
         (record.classifier_name == Some(internal))
             .then(|| record.classifier.clone())
             .flatten()
-            .or_else(|| self.fragment_hidden_classifier(internal))
     }
 
-    /// The classifier `internal` of a fragment that refines the one this source resolves for. A
-    /// name reference there does not bind it ([`Self::symbols`] carries no such classifier), yet a
-    /// classifier it does see, an `actual` class, reaches it as a supertype, and member lookup
-    /// walks that rung by identity.
-    fn fragment_hidden_classifier(
-        &self,
-        _internal: TypeName,
-    ) -> Option<std::sync::Arc<LibraryType>> {
-        None
+    /// The declaration at an already-resolved hierarchy identity. A platform superclass
+    /// can implement a common expect member without being in the common source-name scope.
+    /// This operation is only for walking those checked supertype edges.
+    fn classifier_for_hierarchy(&self, internal: TypeName) -> Option<std::sync::Arc<LibraryType>> {
+        self.classifier(internal)
     }
 
     /// The classifier an `expect` classifier `internal` stands for in the source this provider
@@ -400,13 +395,11 @@ impl SymbolSource for CompositeSource<'_> {
             .find_map(|child| child.actualized_expect(internal))
     }
 
-    fn fragment_hidden_classifier(
-        &self,
-        internal: TypeName,
-    ) -> Option<std::sync::Arc<LibraryType>> {
+    fn classifier_for_hierarchy(&self, internal: TypeName) -> Option<std::sync::Arc<LibraryType>> {
+        let internal = self.actualized_expect(internal).unwrap_or(internal);
         self.children
             .iter()
-            .find_map(|child| child.fragment_hidden_classifier(internal))
+            .find_map(|child| child.classifier_for_hierarchy(internal))
     }
 
     fn sees_function(&self, function: &crate::libraries::FunctionInfo) -> bool {
@@ -675,11 +668,8 @@ impl SymbolSource for CachedCompositeSource<'_> {
         self.source.actualized_expect(internal)
     }
 
-    fn fragment_hidden_classifier(
-        &self,
-        internal: TypeName,
-    ) -> Option<std::sync::Arc<LibraryType>> {
-        self.source.fragment_hidden_classifier(internal)
+    fn classifier_for_hierarchy(&self, internal: TypeName) -> Option<std::sync::Arc<LibraryType>> {
+        self.source.classifier_for_hierarchy(internal)
     }
 
     fn sees_function(&self, function: &crate::libraries::FunctionInfo) -> bool {

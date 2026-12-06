@@ -101,13 +101,13 @@ impl SymbolSource for CheckerModuleSymbols<'_> {
         }
     }
 
-    fn fragment_hidden_classifier(
+    fn classifier_for_hierarchy(
         &self,
         internal: TypeName,
     ) -> Option<std::sync::Arc<crate::libraries::LibraryType>> {
         match self {
-            Self::Legacy(source) => source.fragment_hidden_classifier(internal),
-            Self::Streamed(source) => source.fragment_hidden_classifier(internal),
+            Self::Legacy(source) => source.classifier_for_hierarchy(internal),
+            Self::Streamed(source) => source.classifier_for_hierarchy(internal),
         }
     }
 

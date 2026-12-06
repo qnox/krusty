@@ -1000,3 +1000,22 @@ fn an_unindexed_middle_fragment_dependency_is_unresolved_as_in_kotlinc() {
     assert_eq!(compiled.kotlinc.0, 1, "kotlinc: {}", compiled.kotlinc.1);
     assert_eq!(compiled.krusty, compiled.kotlinc);
 }
+
+#[test]
+fn a_common_subclass_cannot_name_an_actual_only_nested_class() {
+    let compiled = compile_sources(
+        "package p\nexpect open class A()\nclass C : A() { fun leaked(): PlatformOnly? = null }\n",
+        "package p\nactual open class A { class PlatformOnly }\n",
+        common_and_jvm,
+    );
+    assert_eq!(compiled.kotlinc.0, 1, "kotlinc: {}", compiled.kotlinc.1);
+    assert!(
+        compiled
+            .kotlinc
+            .1
+            .contains("unresolved reference 'PlatformOnly'"),
+        "{}",
+        compiled.kotlinc.1,
+    );
+    assert_eq!(compiled.krusty, compiled.kotlinc);
+}
