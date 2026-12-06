@@ -4,7 +4,7 @@
 //!
 //! **Objects.** A class's struct is `$Identified`'s two fields — the dispatch table, then the
 //! object's identity hash — then the fields of the base no file declares: `kotlin.Enum`'s for an
-//! enum class, a runtime exception's message and cause for a class extending one. The fields of its
+//! enum class, Throwable storage for a class extending a runtime exception. The fields of its
 //! superclasses in this file follow, root first, then its own: the tables' field order.
 //! It is declared a subtype of its superclass's struct, so `ref.test` and `ref.cast` answer `is` and
 //! `as` along the class hierarchy directly.
@@ -346,13 +346,13 @@ impl FileClasses {
 
     /// How many fields of `class`'s struct, after the identity prefix, a base outside this file
     /// contributes: a superclass an earlier file laid out, `kotlin.Enum`'s `name` and `ordinal`,
-    /// or a runtime exception's message and cause.
+    /// or its runtime exception's Throwable storage.
     pub(super) fn base_fields(&self, class: ClassId) -> u32 {
         match (self.laid_out_superclass(class), self.bases[class as usize]) {
             (Some(superclass), _) => superclass.fields.len() as u32,
             (None, OwnedBase::None) => 0,
             (None, OwnedBase::Enum) => ENUM_BASE_FIELDS,
-            (None, OwnedBase::Exception(_)) => EXCEPTION_BASE_FIELDS,
+            (None, OwnedBase::Exception(_)) => ExceptionTransport::BASE_FIELD_COUNT as u32,
         }
     }
 
@@ -558,10 +558,6 @@ impl FileClasses {
 
 /// `kotlin.Enum`'s `name` and `ordinal`: the fields of `$Enum` after the identity prefix.
 pub(super) const ENUM_BASE_FIELDS: u32 = 2;
-
-/// A runtime exception's message and cause: the fields of its runtime struct after the identity
-/// prefix.
-const EXCEPTION_BASE_FIELDS: u32 = 2;
 
 /// The type a method of `owner` receives its receiver at: a builtin value's own type, which it is
 /// carried as, and otherwise the class's.

@@ -149,6 +149,9 @@ fn class_initialization_parameters<'a>(
             let ty = info
                 .resolved_type(&parameter.ty)
                 .ok_or(CheckedBodyDriverFailure::ParameterShapeMismatch)?;
+            // The type occurrence spells one vararg element. The slot shared with the
+            // constructor body holds the semantic array, including primitive arrays.
+            let ty = crate::types::semantic_value_parameter_ty(ty, parameter.is_vararg);
             let ty = crate::fir::ResolvedTy::new(ty).map_err(|error| {
                 CheckedBodyDriverFailure::Check(BodyCheckFailure {
                     span: Some(parameter.ty.span),

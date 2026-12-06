@@ -1975,6 +1975,13 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             index,
             self.file.ir.classes[class as usize].fields[index as usize].ty,
         );
+        // An unsigned array's one value is the signed array its runtime view retains, which the
+        // view holds apart from the layout this class declares for it.
+        if self.unsigned_array_carrier(classifier).is_some()
+            && model::value_field(self.file.ir, class)? == index
+        {
+            return self.unsigned_storage_read(receiver, ty);
+        }
         if let Some(value) = self.frame_field_read(receiver, class, index, ty)? {
             return Ok(Some(value));
         }
@@ -2171,10 +2178,11 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         site: u32,
         internal: TypeName,
         args: &[u32],
-        selected: Option<&[Ty]>,
+        constructor: ConstructorParams<'_>,
         defaulted: Option<&[u32]>,
         placement: super::frame_objects::Placement,
     ) -> Result<Option<Value>, Unsupported> {
+        let ConstructorParams { selected, declared } = constructor;
         // A class another file declares is constructed through the entry its declaring file
         // realizes for the selected constructor (see `krusty::backend::instance_links`); its
         // layout and constructor are that file's.
@@ -2223,7 +2231,9 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             return constructed;
         }
         if let Some(constructed) =
-            self.unsigned_array_carrier_construction(internal, args, selected)
+            // A construction a phase synthesized from the declaration may record only the
+            // declaration's own parameters, which name the constructor it selected.
+            self.unsigned_array_carrier_construction(internal, args, selected.or(declared))
         {
             return constructed;
         }
@@ -2864,4 +2874,13 @@ impl BodyLowering<'_, '_, '_> {
         }
         Ok(self.builder.inst_results(call).first().copied())
     }
+}
+
+/// The constructor parameter types a construction records: those of the selected constructor at
+/// the call site and those of the declaration's own constructor. A construction a phase
+/// synthesized may record only one of them (`krusty::ir::IrExpr::New`).
+#[derive(Clone, Copy)]
+pub(super) struct ConstructorParams<'a> {
+    pub(super) selected: Option<&'a [Ty]>,
+    pub(super) declared: Option<&'a [Ty]>,
 }

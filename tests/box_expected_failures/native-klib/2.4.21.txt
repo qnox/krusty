@@ -46,7 +46,6 @@ callableReference/bound/companionObjectReceiverInheritsFromOuter.kt
 callableReference/funInterfaceConstructor/funInterfaceConstructorEquality.kt
 callableReference/function/kt32462.kt
 callableReference/function/local/enumExtendsTrait.kt
-callableReference/property/accessorForPropertyWithPrivateSetter.kt
 casts/kt65197.kt
 casts/kt80795.kt
 casts/kt89267.kt
@@ -59,7 +58,6 @@ casts/mutableCollections/safeAsWithMutable.kt
 casts/mutableCollections/weirdMutableCasts.kt
 classDelegation/multipleModules.kt
 classes/kt2566_2.kt
-collectionLiterals/stdlibSequence.kt
 collections/clashWithInternalMapMethod.kt
 collections/inheritFromAbstractMutableListInt.kt
 compileKotlinAgainstKotlin/delegatedDefault.kt
@@ -257,7 +255,6 @@ objects/companionObjectAccess/multipleCompanionsWithAccessors/fromInitBlock.kt
 objects/companionObjectAccess/multipleCompanionsWithAccessors/fromInitBlockOfNestedClass.kt
 operatorConventions/kt20387.kt
 operatorConventions/kt44647.kt
-operatorConventions/plusAssignWithComplexRHS.kt
 package/packageLocalClassNotImportedWithDefaultImport.kt
 primitiveTypes/equalsHashCodeToString.kt
 primitiveTypes/kt3517.kt
@@ -364,7 +361,6 @@ typeErasure/outerClassWithTypeParameterWithUpperBoundAndInlineFunctionWithReifie
 typeErasure/twoFunWithReifiedTypeParametersInlineFunWithTwoTypeParameters.kt
 typeErasure/twoFunWithTypeParametersInlineFunWithReifiedTypeParameters.kt
 typeErasure/twoFunWithTypeParametersWithUpperBoundsInlineFunWithReifiedTypeParameters.kt
-typealias/abbreviationWithCapturedType.kt
 volatile/atomicArrayIntrinsics.kt
 volatile/intrinsicWithInlineFunction.kt
 volatile/intrinsics.kt

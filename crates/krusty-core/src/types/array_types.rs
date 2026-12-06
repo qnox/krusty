@@ -17,14 +17,17 @@ impl Ty {
 
     /// The element type if this is an array — a primitive specialized array (`IntArray` → `Int`) or a
     /// Kotlin `Array<T>` carried as `Obj("kotlin/Array", [T])` (its *logical* element, e.g. `Int` for
-    /// `Array<Int>`; the wrapper boxing is the backend's concern, not the type's).
+    /// `Array<Int>`; the wrapper boxing is the backend's concern, not the type's). A non-null flexible
+    /// Java array is [`TyKind::MutabilityFlexible`] of that array; the element is the invariant lower
+    /// bound's element.
     pub fn array_elem(self) -> Option<Ty> {
         match self.kind() {
             TyKind::Obj(n, args) if n == wk::array() => args.first().copied(),
             TyKind::Obj(n, _) => prim_array_element(n),
-            TyKind::TyParam(_, b) | TyKind::Var(_, b) | TyKind::PlatformNullable(b) => {
-                b.array_elem()
-            }
+            TyKind::TyParam(_, inner)
+            | TyKind::Var(_, inner)
+            | TyKind::PlatformNullable(inner)
+            | TyKind::MutabilityFlexible(inner) => inner.array_elem(),
             _ => None,
         }
     }
@@ -33,29 +36,42 @@ impl Ty {
     /// classifier argument exactly, including a use-site projection; an expression cannot itself
     /// have that projection wrapper. Reading `Array<out T>` yields `T`, while an `in`-projected
     /// array exposes only nullable `Any`. Primitive and invariant arrays keep their declared element.
+    /// A [`TyKind::MutabilityFlexible`] array is read through its lower bound, so a Java
+    /// `String @NotNull ...` still yields the element an expanded call passes.
     pub fn array_read_elem(self) -> Option<Ty> {
-        Some({
-            let element = self.array_elem()?;
-            match element.kind() {
-                TyKind::OutProjection(inner) | TyKind::StarProjection(inner) => inner,
-                TyKind::InProjection(_) => Ty::nullable(Ty::obj("kotlin/Any")),
-                _ => element,
-            }
+        if let TyKind::MutabilityFlexible(inner) = self.kind() {
+            return inner.array_read_elem();
+        }
+        let element = self.array_elem()?;
+        Some(match element.kind() {
+            TyKind::OutProjection(inner) | TyKind::StarProjection(inner) => inner,
+            TyKind::InProjection(_) => Ty::nullable(Ty::obj("kotlin/Any")),
+            _ => element,
         })
     }
 
     /// Whether this type is any array — a primitive specialized array (`kotlin/IntArray`, …) or a boxed
     /// `Array<T>` (`Obj("kotlin/Array", [T])`). The single array-ness predicate; consumers must use this
     /// instead of pattern-matching a specific spelling so the representation can migrate under them.
+    /// A [`TyKind::MutabilityFlexible`] array is an array: the interval does not hide the classifier.
     pub fn is_array(self) -> bool {
-        matches!(self.kind(), TyKind::Obj(n, _) if n == wk::array() || prim_array_element(n).is_some())
+        match self.kind() {
+            TyKind::MutabilityFlexible(inner) => inner.is_array(),
+            TyKind::Obj(n, _) => n == wk::array() || prim_array_element(n).is_some(),
+            _ => false,
+        }
     }
 
     /// Whether this is a boxed `Array<T>` (`aaload`/`aastore`, elements stored as objects) as opposed to
     /// a primitive specialized array (`IntArray` → `iaload`/`iastore`). The only bit the backend needs to
     /// pick array opcodes; a reference array boxes primitive [`array_elem`]s at the store boundary.
+    /// A [`TyKind::MutabilityFlexible`] reference array stays a reference array.
     pub fn is_reference_array(self) -> bool {
-        matches!(self.kind(), TyKind::Obj(n, _) if n == wk::array())
+        match self.kind() {
+            TyKind::MutabilityFlexible(inner) => inner.is_reference_array(),
+            TyKind::Obj(n, _) => n == wk::array(),
+            _ => false,
+        }
     }
 
     /// Whether this is an unsigned specialized array (`UIntArray`, …): a value class over the
@@ -108,5 +124,36 @@ mod tests {
             assert!(!Ty::nullable(unsigned).renders_array_contents(), "{name}?");
         }
         assert!(!Ty::String.renders_array_contents());
+    }
+
+    #[test]
+    fn mutability_flexible_array_is_read_through_its_lower_bound() {
+        let element = Ty::platform_nullable(Ty::String);
+        let array = Ty::mutability_flexible(Ty::array(element));
+        assert_eq!(array.array_elem(), Some(element));
+        assert_eq!(array.array_read_elem(), Some(element));
+        assert!(array.is_array());
+        assert!(array.is_reference_array());
+
+        let projected = Ty::mutability_flexible(Ty::obj_args(
+            "kotlin/Array",
+            &[Ty::out_projection(Ty::String)],
+        ));
+        assert_eq!(projected.array_elem(), Some(Ty::out_projection(Ty::String)));
+        assert_eq!(projected.array_read_elem(), Some(Ty::String));
+        assert!(projected.is_array());
+        assert!(projected.is_reference_array());
+
+        let primitive = Ty::mutability_flexible(Ty::obj("kotlin/IntArray"));
+        assert_eq!(primitive.array_elem(), Some(Ty::Int));
+        assert_eq!(primitive.array_read_elem(), Some(Ty::Int));
+        assert!(primitive.is_array());
+        assert!(!primitive.is_reference_array());
+
+        let list = Ty::mutability_flexible(Ty::obj("kotlin/collections/MutableList"));
+        assert_eq!(list.array_elem(), None);
+        assert_eq!(list.array_read_elem(), None);
+        assert!(!list.is_array());
+        assert!(!list.is_reference_array());
     }
 }
