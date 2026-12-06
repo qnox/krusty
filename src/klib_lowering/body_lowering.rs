@@ -1187,9 +1187,19 @@ impl<'a> BodyLowering<'a> {
         if let Some(read) = self.atomic_reference_read(lowered, actual, expected) {
             return Ok(read);
         }
-        let upcast = self
-            .upcast(lowered, actual, expected)
-            .ok_or(KlibBodyDeclineReason::ImplicitConversion)?;
+        let upcast = self.upcast(lowered, actual, expected).ok_or_else(|| {
+            crate::trace_compiler!(
+                "lower",
+                "unsupported operand conversion {actual:?} -> {expected:?}"
+            );
+            crate::trace_compiler!(
+                "lower",
+                "unsupported serialized conversion at {}:{}",
+                file!(),
+                line!()
+            );
+            super::decline::KlibBodyDeclineReason::ImplicitConversion
+        })?;
         if upcast != lowered {
             let IrExpr::TypeOp {
                 klib_operand_coercion,
@@ -1373,7 +1383,19 @@ impl<'a> BodyLowering<'a> {
         if actual != self.header.erased(declared)
             && !self.linker.is_subtype(parameters, declared, actual)
         {
-            return Err(KlibBodyDeclineReason::ImplicitConversion);
+            crate::trace_compiler!(
+                "lower",
+                "unsupported declared conversion {actual:?} -> {declared:?}"
+            );
+            return Err({
+                crate::trace_compiler!(
+                    "lower",
+                    "unsupported serialized conversion at {}:{}",
+                    file!(),
+                    line!()
+                );
+                super::decline::KlibBodyDeclineReason::ImplicitConversion
+            });
         }
         Ok(self.declared_value(lowered, declared))
     }

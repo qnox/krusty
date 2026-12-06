@@ -187,7 +187,15 @@ impl BodyLowering<'_> {
                 .linker
                 .is_subtype(self.header.type_parameters(), proven, target)
         {
-            return Err(super::KlibBodyDeclineReason::ImplicitConversion);
+            return Err({
+                crate::trace_compiler!(
+                    "lower",
+                    "unsupported serialized conversion at {}:{}",
+                    file!(),
+                    line!()
+                );
+                super::super::decline::KlibBodyDeclineReason::ImplicitConversion
+            });
         }
         let coerced = if target == Ty::Unit {
             let unit = self.ir.add_expr(IrExpr::UnitInstance);

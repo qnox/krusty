@@ -1384,7 +1384,15 @@ impl BodyLowering<'_> {
                     .linker
                     .is_subtype(self.header.type_parameters(), value, bound)
                 {
-                    return Err(KlibBodyDeclineReason::ImplicitConversion);
+                    return Err({
+                        crate::trace_compiler!(
+                            "lower",
+                            "unsupported serialized conversion at {}:{}",
+                            file!(),
+                            line!()
+                        );
+                        super::super::decline::KlibBodyDeclineReason::ImplicitConversion
+                    });
                 }
             }
         }
@@ -1539,11 +1547,25 @@ impl BodyLowering<'_> {
             .kotlin_class_internal()
             .ok_or_else(|| mismatch("a generic member's receiver is not a class"))?;
         if actual.is_nullable() {
-            return Err(KlibBodyDeclineReason::ImplicitConversion);
+            return Err({
+                crate::trace_compiler!(
+                    "lower",
+                    "unsupported serialized conversion at {}:{}",
+                    file!(),
+                    line!()
+                );
+                super::super::decline::KlibBodyDeclineReason::ImplicitConversion
+            });
         }
-        let applied = self
-            .applied_supertype(actual, owner)
-            .ok_or(KlibBodyDeclineReason::ImplicitConversion)?;
+        let applied = self.applied_supertype(actual, owner).ok_or_else(|| {
+            crate::trace_compiler!(
+                "lower",
+                "unsupported serialized conversion at {}:{}",
+                file!(),
+                line!()
+            );
+            super::super::decline::KlibBodyDeclineReason::ImplicitConversion
+        })?;
         if applied.type_args().len() != declared.type_args().len() {
             return Err(mismatch(
                 "a generic member's receiver applies another number of type arguments",

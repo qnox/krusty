@@ -93,7 +93,15 @@ impl BodyLowering<'_> {
             (true, Some((otherwise, conditions))) => {
                 let marker = self.arena.expr(otherwise.condition);
                 if self.ty(marker, "`else` condition")? != Ty::Boolean {
-                    return Err(KlibBodyDeclineReason::ImplicitConversion);
+                    return Err({
+                        crate::trace_compiler!(
+                            "lower",
+                            "unsupported serialized conversion at {}:{}",
+                            file!(),
+                            line!()
+                        );
+                        super::super::decline::KlibBodyDeclineReason::ImplicitConversion
+                    });
                 }
                 (conditions, Some(otherwise.result))
             }
@@ -278,7 +286,14 @@ impl BodyLowering<'_> {
         if let Some(widened) = self.nullable_widening(lowered, actual, ty) {
             return Ok(widened);
         }
-        self.upcast(lowered, actual, ty)
-            .ok_or(KlibBodyDeclineReason::ImplicitConversion)
+        self.upcast(lowered, actual, ty).ok_or_else(|| {
+            crate::trace_compiler!(
+                "lower",
+                "unsupported serialized conversion at {}:{}",
+                file!(),
+                line!()
+            );
+            super::super::decline::KlibBodyDeclineReason::ImplicitConversion
+        })
     }
 }

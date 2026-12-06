@@ -79,7 +79,15 @@ impl BodyLowering<'_> {
             let value = self.expression(receiver.operand)?;
             let value = self
                 .upcast(value, actual, header.params()[0])
-                .ok_or(KlibBodyDeclineReason::ImplicitConversion)?;
+                .ok_or_else(|| {
+                    crate::trace_compiler!(
+                        "lower",
+                        "unsupported serialized conversion at {}:{}",
+                        file!(),
+                        line!()
+                    );
+                    super::super::decline::KlibBodyDeclineReason::ImplicitConversion
+                })?;
             Some(self.typed(value, header.params()[0]))
         } else {
             None

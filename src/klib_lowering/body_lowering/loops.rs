@@ -496,8 +496,15 @@ impl BodyLowering<'_> {
         let init = if super::is_value_of(element_ty, ty) {
             element
         } else {
-            self.upcast(element, element_ty, ty)
-                .ok_or(KlibBodyDeclineReason::ImplicitConversion)?
+            self.upcast(element, element_ty, ty).ok_or_else(|| {
+                crate::trace_compiler!(
+                    "lower",
+                    "unsupported serialized conversion at {}:{}",
+                    file!(),
+                    line!()
+                );
+                super::super::decline::KlibBodyDeclineReason::ImplicitConversion
+            })?
         };
         let symbol = variable.base.symbol.clone();
         if destructured {
