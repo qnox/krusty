@@ -503,7 +503,7 @@ fn remove_identity_unbox_rebox(
             id: receiver,
             tainted: false,
             ..
-        }) = frames[unbox].as_ref().and_then(|frame| frame.stack.last())
+        }) = frames.get(unbox).and_then(|frame| frame.stack.last())
         else {
             continue;
         };
