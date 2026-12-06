@@ -42233,13 +42233,14 @@ impl<'a> Checker<'a> {
             candidates
                 .property
                 .or(candidates.extension_property)
-                .filter(|property| stable_is_lateinit_var(property.stable_declaration))
                 .map(|property| property.stable_declaration)
         };
         if receiver.is_none() || bound_to_this {
             for implicit in self.implicit_receivers(scope) {
                 if let Some(selected) = selected_on_receiver(self, implicit.ty) {
-                    return Some(selected);
+                    // A selected property shadows outer scopes even when it cannot supply an
+                    // initialization check. The ordinary property read diagnoses that target.
+                    return stable_is_lateinit_var(selected).then_some(selected);
                 }
             }
         } else if receiver.is_some() {
@@ -42257,7 +42258,7 @@ impl<'a> Checker<'a> {
             if let Some(selected) =
                 explicit_classifier.and_then(|ty| selected_on_receiver(self, ty))
             {
-                return Some(selected);
+                return stable_is_lateinit_var(selected).then_some(selected);
             }
             return None;
         }
