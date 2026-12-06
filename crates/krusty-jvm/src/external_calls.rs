@@ -1202,6 +1202,7 @@ fn realize_expressions(
                 | krusty::libraries::CompilerIntrinsic::StringSubSequence
                 | krusty::libraries::CompilerIntrinsic::CharArrayToString(_)
                 | krusty::libraries::CompilerIntrinsic::CollectionSizeOrDefault
+                | krusty::libraries::CompilerIntrinsic::NativeIntegerConversion { .. }
                 | krusty::libraries::CompilerIntrinsic::StartCoroutineUninterceptedOrReturn,
             ) => {
                 unreachable!("a target KLIB library helper cannot reach JVM call realization")

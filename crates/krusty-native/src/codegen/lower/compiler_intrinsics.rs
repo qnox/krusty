@@ -39,6 +39,36 @@ impl<'a> BodyLowering<'a, '_, '_> {
         Ok(Some(self.bits_of(value, clif)))
     }
 
+    /// C promotes a signed operand with its sign intact even when the destination is unsigned.
+    fn c_integer_conversion(
+        &mut self,
+        receiver: u32,
+        operand: Ty,
+        ret: Ty,
+    ) -> Result<Option<Value>, Unsupported> {
+        let target = ret.canonical_semantic();
+        if !matches!(
+            target,
+            Ty::Byte
+                | Ty::Short
+                | Ty::Int
+                | Ty::Long
+                | Ty::UByte
+                | Ty::UShort
+                | Ty::UInt
+                | Ty::ULong
+        ) {
+            return Err(declined!("a C integer conversion to `{ret:?}`"));
+        }
+        let Some(value) = self.coerce(receiver, operand)? else {
+            return Err("a C integer conversion of `Unit`".into());
+        };
+        if self.terminated {
+            return Ok(None);
+        }
+        self.convert_carriers(value, Some(operand), target)
+    }
+
     /// Whether a `Char` code unit lies in one half of the UTF-16 surrogate block: one unsigned
     /// comparison of its offset from the half's first code unit.
     fn char_is_surrogate(
@@ -114,7 +144,7 @@ impl<'a> BodyLowering<'a, '_, '_> {
             _ => {
                 return Err(declined!(
                     "the primitive operator `{operation:?}` on `{ret:?}`"
-                ))
+                ));
             }
         }))
     }
@@ -320,7 +350,7 @@ impl<'a> BodyLowering<'a, '_, '_> {
                 _ => {
                     return Some(Err(
                         "an exact scalar reinterpretation with malformed operands".into(),
-                    ))
+                    ));
                 }
             };
             let from = match self.checked_type(operand) {
@@ -328,7 +358,7 @@ impl<'a> BodyLowering<'a, '_, '_> {
                 None => {
                     return Some(Err(
                         "an exact scalar reinterpretation without a checked operand type".into(),
-                    ))
+                    ));
                 }
             };
             return Some(self.reinterpret_bits(operand, from, ret));
@@ -356,6 +386,17 @@ impl<'a> BodyLowering<'a, '_, '_> {
                 ));
             };
             return Some(self.primitive_unary(operation, operand, ret));
+        }
+        if let Some(krusty::backend::BackendCompilerIntrinsic::NativeIntegerConversion {
+            operand,
+        }) = intrinsic
+        {
+            let Some(receiver) =
+                exact_extension_operand(receiver, args, extension_receiver_parameter)
+            else {
+                return Some(Err("a C integer conversion with malformed operands".into()));
+            };
+            return Some(self.c_integer_conversion(receiver, operand, ret));
         }
         let scalar_extension_operand = |operand: Ty| {
             let value = exact_extension_operand(receiver, args, extension_receiver_parameter)?;
@@ -468,7 +509,7 @@ impl<'a> BodyLowering<'a, '_, '_> {
                     _ => {
                         return Some(Err(
                             "a String range comparison with malformed operands".into()
-                        ))
+                        ));
                     }
                 };
                 if ret != Ty::Boolean {
@@ -608,7 +649,7 @@ impl<'a> BodyLowering<'a, '_, '_> {
                     _ => {
                         return Some(Err(
                             "an exact adjacent floating-point value of another type".into(),
-                        ))
+                        ));
                     }
                 };
                 return Some(self.scalar_runtime_call(symbol, operand, value, ret));
@@ -636,7 +677,7 @@ impl<'a> BodyLowering<'a, '_, '_> {
                     Ty::Int => "kt_count_leading_zero_bits_int",
                     Ty::Long => "kt_count_leading_zero_bits_long",
                     _ => {
-                        return Some(Err("an exact `countLeadingZeroBits` of another type".into()))
+                        return Some(Err("an exact `countLeadingZeroBits` of another type".into()));
                     }
                 };
                 return Some(self.scalar_runtime_call(symbol, operand, value, ret));
