@@ -97,6 +97,12 @@ const DEFECTS: &[WasmDefect] = &[
         targets: BOTH,
     },
     WasmDefect {
+        stem: "wasmSuspendConversionIdentity",
+        source: include_str!("wasm_regressions/suspendConversionIdentity.kt"),
+        observed: Observed::Answer("false/null/value"),
+        targets: BOTH,
+    },
+    WasmDefect {
         stem: "wasmClassInitializationOrder",
         source: include_str!("kotlinc_defects/classInitializationOrder.kt"),
         observed: Observed::Answer("aBD"),

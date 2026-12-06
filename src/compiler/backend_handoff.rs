@@ -327,6 +327,7 @@ pub(super) fn prepare_common_ir(
         },
         &exported_constructors,
     );
+    crate::backend::function_value_conversions::realize_suspend_closures(&mut file.ir);
     crate::backend::coroutines::add_continuation_parameters(&mut file.ir)
         .map_err(crate::backend::CommonIrPreparationError::Suspend)?;
 
