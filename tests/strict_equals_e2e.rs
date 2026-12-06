@@ -155,6 +155,32 @@ fn kotlinc_admits_equality_bound() -> bool {
     ])
 }
 
+#[test]
+fn equality_bound_annotations_require_the_strict_equals_feature() {
+    if !kotlinc_admits_equality_bound() {
+        return;
+    }
+    let source = r#"import kotlin.EqualityBound as Bound
+import kotlin.reflect.KClass
+
+annotation class EqualityBound(val type: KClass<*>)
+
+interface Abstract {
+    override fun equals(@Bound(Abstract::class) other: Any?): Boolean
+}
+
+class Concrete {
+    override fun equals(@Bound(Concrete::class) other: Any?): Boolean = true
+}
+
+class OwnAnnotation {
+    override fun equals(@EqualityBound(OwnAnnotation::class) other: Any?): Boolean = true
+}
+"#;
+    let args = ["-Xrender-internal-diagnostic-names".into()];
+    common::assert_error_blocks_match_kotlinc(&[("DisabledStrictEquals.kt", source)], &args);
+}
+
 /// From 2.5.0-RC kotlinc binds the generated `equals` of a data class, data object and value class
 /// to its own class under `StrictEquals`; 2.4 leaves it unbound.
 fn generated_equals_is_bound() -> bool {
