@@ -797,6 +797,41 @@ fn native_official_dependency_file_private_class_inherited_property_runs() {
 fn run_native_against_official_producer(source: &str, stem: &str) {
     super::box_reference_classes::checked_box(source, stem)
         .expect("pinned kotlinc must run the whole producer and consumer");
+    compile_native_against_official_producer(source, stem);
+}
+
+// PLATFORM-SPECIFIC: kotlinx.cinterop.convert is provided by Kotlin/Native.
+#[test]
+fn native_c_integer_conversions_link_from_an_official_klib_body() {
+    let producer = r#"
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+import kotlinx.cinterop.convert
+
+@Suppress("NOTHING_TO_INLINE")
+inline fun widenSigned(value: Int): Long = value.convert<Long>()
+
+@Suppress("NOTHING_TO_INLINE")
+inline fun widenUnsigned(value: UInt): Long = value.convert<Long>()
+"#;
+    let consumer = r#"
+fun box(): String {
+    if (widenSigned(-3) != -3L) return "signed widening"
+    if (widenUnsigned(0xFFFFFFFDu) != 4294967293L) return "unsigned widening"
+    return "OK"
+}
+"#;
+    let source = format!("// MODULE: lib\n{producer}// MODULE: main(lib)\n{consumer}");
+    use super::kotlin_native_multimodule_support::{
+        kotlin_native_multimodule_outcome, NativeModulesOutcome,
+    };
+    assert_eq!(
+        kotlin_native_multimodule_outcome(&source),
+        Some(NativeModulesOutcome::Answer("OK".into())),
+    );
+    compile_native_against_official_producer(&source, "integerConversionsFromOfficialKlib");
+}
+
+fn compile_native_against_official_producer(source: &str, stem: &str) {
     let Some(target) = host() else {
         if std::env::var_os("KRUSTY_REQUIRE_NATIVE_CONFORMANCE").is_some() {
             panic!("required Native target/KLIB setup is unavailable");
