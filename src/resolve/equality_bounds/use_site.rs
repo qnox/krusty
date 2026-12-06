@@ -94,6 +94,9 @@ impl Checker<'_> {
             operands.map(|ty| self.equality_comparison_head(scope, ty, &mut HashSet::default()));
         let left_bound = self.comparison_bound(left, left_type);
         let right_bound = self.comparison_bound(right, right_type);
+        if std::env::var_os("KRUSTY_TRACE_EQUALITY_BOUNDS").is_some() {
+            eprintln!("equality operands {operands:?}, type heads {left_type:?} {right_type:?}, declared bounds {left_bound:?} {right_bound:?}");
+        }
         let bounds = [left_bound, right_bound];
         if bounds == [None; 2] {
             return None;
