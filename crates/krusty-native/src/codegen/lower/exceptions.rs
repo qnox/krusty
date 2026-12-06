@@ -150,7 +150,6 @@ impl BodyLowering<'_, '_, '_> {
         let target = self.unwind_target();
         self.builder.ins().jump(target, &[]);
         self.terminate();
-        Ok(())
     }
 
     /// Where an exception in flight goes from here: the innermost enclosing `try`'s dispatch
