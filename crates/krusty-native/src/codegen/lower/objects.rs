@@ -1812,39 +1812,24 @@ impl<'a> FileLowering<'a> {
             .define_data(slot, &description)
             .map_err(|error| format!("defining the singleton slot ({error})"))?;
 
-        // A companion of an ENUM: touching it touches the enum, so the constants are built first.
-        // The enum's initializer calls this getter in turn, and its flag ends the recursion there.
-        let enclosing_enum = self
-            .ir
-            .classes
-            .iter()
-            .position(|candidate| {
-                candidate.companion_class == Some(self.ir.classes[class as usize].fq_name_id())
-                    && model::is_enum(candidate)
-            })
-            .map(|outer| outer as ClassId)
-            .and_then(|outer| self.ir.enum_initializers().get(&outer))
-            .and_then(|&initializer| self.functions[initializer as usize]);
-
-        // The class a companion object belongs to is initialized with it: reaching the companion
-        // first runs what the class initializes ahead of it ([`IrActivationTriggers::before_companion`]).
-        // An enum's companion stays with the enum initializer.
         let owner = self
             .ir
             .classes
             .iter()
             .position(|candidate| {
                 candidate.companion_class == Some(self.ir.classes[class as usize].fq_name_id())
-                    && !model::is_enum(candidate)
-            })
-            .filter(|&owner| {
-                !self.ir.classes[owner]
-                    .activation
-                    .native
-                    .before_companion
-                    .is_empty()
             })
             .map(|owner| owner as ClassId);
+        // An enum builds its constants first. The enum initializer then calls this getter,
+        // and its own flag keeps that second call from starting the enum again.
+        let enclosing_enum = owner
+            .and_then(|owner| self.ir.enum_initializers().get(&owner))
+            .and_then(|&initializer| self.functions[initializer as usize]);
+        let activate_owner = owner.filter(|&owner| {
+            let declaration = &self.ir.classes[owner as usize];
+            !model::is_enum(declaration)
+                && !declaration.activation.native.before_companion.is_empty()
+        });
 
         // A `ThreadLocal` object keeps one instance on every thread, in the slot the runtime gives
         // each thread for this declaration, which the program's own slot identifies. The runtime
@@ -1871,7 +1856,7 @@ impl<'a> FileLowering<'a> {
                 .ins()
                 .load(types::I64, trusted(), slot_address, 0);
             let mut can_construct = body.is_null(current);
-            if owner.is_some() {
+            if activate_owner.is_some() {
                 let activating =
                     body.builder
                         .ins()
@@ -1892,7 +1877,7 @@ impl<'a> FileLowering<'a> {
             body.continue_in(construct);
             // An owner initializer can reach this getter before the slot is published.
             // Its recursive read sees the same slot while the outer activation proceeds.
-            if let Some(owner) = owner {
+            if let Some(owner) = activate_owner {
                 let one = body.builder.ins().iconst(types::I8, 1);
                 body.builder
                     .ins()

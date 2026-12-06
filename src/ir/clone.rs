@@ -669,6 +669,7 @@ fn remap_direct_children(expression: &mut IrExpr, mut map: impl FnMut(ExprId) ->
         | IrExpr::EnumSwitchKey { .. }
         | IrExpr::EnumEntries { .. }
         | IrExpr::EnumAllocation { .. }
+        | IrExpr::RunClassActivation(_)
         | IrExpr::ReifiedClassMarker { .. }
         | IrExpr::UnitInstance
         | IrExpr::NoResult

@@ -279,6 +279,7 @@ pub fn for_each_child(exprs: &[IrExpr], e: ExprId, f: &mut impl FnMut(ExprId)) {
         | IrExpr::EnumSwitchKey { .. }
         | IrExpr::EnumEntries { .. }
         | IrExpr::EnumAllocation { .. }
+        | IrExpr::RunClassActivation(_)
         | IrExpr::ReifiedClassMarker { .. }
         | IrExpr::UnitInstance
         | IrExpr::NoResult

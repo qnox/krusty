@@ -73,7 +73,13 @@ pub(super) fn record(index: &ResolvedModuleIndex, ir: &mut IrFile) {
         );
         let steps = activation(index, class.fq_name, wasm_sequence);
         class.activation = IrClassActivation {
-            native: native_triggers(profile, ir_companion_blocks, class.fq_name, &native_steps),
+            native: native_triggers(
+                profile,
+                ir_companion_blocks,
+                class.is_enum,
+                class.fq_name,
+                &native_steps,
+            ),
             wasm: wasm_triggers(profile, class.fq_name, &steps, |owner| {
                 has_class_static_initializers(index, owner)
             }),
@@ -114,15 +120,16 @@ fn hierarchy_on_constructor_entry(
 fn native_triggers(
     profile: ReferenceProfile,
     companion_blocks: bool,
+    enum_class: bool,
     class: TypeName,
     steps: &[IrClassActivationStep],
 ) -> IrActivationTriggers {
     if !profile.has(Quirk::NativeClassInitializesAlone) {
         return language_triggers(class, steps);
     }
-    if companion_blocks {
-        // With `CompanionBlocks` kotlinc-native initializes a class as the language rule does,
-        // supertypes first, but still on entry to its constructor, after the arguments.
+    if companion_blocks && (!enum_class || profile.at_least(KotlinVersion::V2_5_0)) {
+        // With `CompanionBlocks` kotlinc-native initializes supertypes before the class,
+        // on constructor entry after arguments. The enum initializer gains this rule in 2.5.
         return hierarchy_on_constructor_entry(class, steps);
     }
     // The constructor initializes the class's companion object itself, so entering it runs only
@@ -214,15 +221,14 @@ fn waits_for_its_class(index: &ResolvedModuleIndex, ir: &IrFile, position: usize
     }
 }
 
-/// Classes and interfaces have a static phase. Enum, object, and value-class storage participates
+/// Classes, interfaces, and enums have a static phase. Object and value-class storage participates
 /// in those declarations' separate initialization.
 fn records_default_block_storage(index: &ResolvedModuleIndex, classifier: TypeName) -> bool {
     index
         .classifier_declaration(classifier)
         .is_some_and(|class| {
             !flags(index, class).has(
-                DeclarationFlags::ENUM
-                    | DeclarationFlags::SINGLETON
+                DeclarationFlags::SINGLETON
                     | DeclarationFlags::VALUE
                     | DeclarationFlags::VALUE_KEYWORD,
             )
@@ -293,8 +299,8 @@ fn own_steps(
     if has_class_statics(index, classifier) {
         steps.push(IrClassActivationStep::OwnStatics(classifier));
     }
-    let companion = companion_of(index, declaration);
-    if companion.is_some() {
+    let companion = index.companion_declaration(declaration);
+    if companion_of(index, declaration).is_some() {
         steps.push(IrClassActivationStep::Companion(classifier));
     }
     if let (true, Some(companion)) = (program_order, companion) {
@@ -513,7 +519,10 @@ mod tests {
         let fixed = ReferenceProfile::of_release(KotlinVersion::newest())
             .with_quirk(Quirk::NativeClassInitializesAlone, false)
             .with_quirk(Quirk::WasmClassInitializesInItsConstructor, false);
-        assert_eq!(native_triggers(fixed, false, class, &steps), triggers);
+        assert_eq!(
+            native_triggers(fixed, false, false, class, &steps),
+            triggers
+        );
         assert_eq!(wasm_fixture_triggers(fixed, class, &steps), triggers);
     }
 
@@ -523,7 +532,7 @@ mod tests {
         let profile = ReferenceProfile::of_release(KotlinVersion::newest())
             .with_quirk(Quirk::NativeClassInitializesAlone, true)
             .with_quirk(Quirk::WasmClassInitializesInItsConstructor, false);
-        let triggers = native_triggers(profile, false, class, &steps);
+        let triggers = native_triggers(profile, false, false, class, &steps);
         assert!(triggers.before_arguments.is_empty());
         assert_eq!(&*triggers.on_constructor_entry, [OwnStatics(class)]);
         assert_eq!(
@@ -541,7 +550,7 @@ mod tests {
         let (class, steps) = leaf();
         let profile = ReferenceProfile::of_release(KotlinVersion::newest())
             .with_quirk(Quirk::NativeClassInitializesAlone, true);
-        let triggers = native_triggers(profile, true, class, &steps);
+        let triggers = native_triggers(profile, true, false, class, &steps);
         assert!(triggers.before_arguments.is_empty());
         assert_eq!(&*triggers.on_constructor_entry, steps.as_slice());
         assert_eq!(
@@ -551,6 +560,23 @@ mod tests {
         assert_eq!(
             triggers.before_companion,
             language_triggers(class, &steps).before_companion
+        );
+    }
+
+    #[test]
+    fn native_enum_hierarchy_activation_follows_the_reference_release() {
+        let enum_class = type_name("p/Choice");
+        let base = type_name("p/Base");
+        let steps = [OwnStatics(base), OwnStatics(enum_class)];
+        let old = ReferenceProfile::of_release(KotlinVersion::V2_4_21);
+        let stable = ReferenceProfile::of_release(KotlinVersion::V2_5_0);
+        assert_eq!(
+            &*native_triggers(old, true, true, enum_class, &steps).on_static_use,
+            [OwnStatics(enum_class)]
+        );
+        assert_eq!(
+            &*native_triggers(stable, true, true, enum_class, &steps).on_static_use,
+            steps
         );
     }
 
@@ -592,7 +618,7 @@ mod tests {
         assert_eq!(&*triggers.on_constructor_entry, constructed.as_slice());
         assert_eq!(&*triggers.on_static_use, with_statics);
         assert_eq!(
-            native_triggers(profile, false, class, &steps),
+            native_triggers(profile, false, false, class, &steps),
             language_triggers(class, &steps)
         );
     }
