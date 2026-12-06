@@ -66,6 +66,12 @@ fun localClassDeclaredInMember(value: String): String {
     }
     return enclosing.read()
 }
+fun namedLocalClassifier(): Any {
+    class Named
+    return Named()
+}
+
+fun anonymousLocalClassifier(): Any = object {}
 // MODULE: main(lib)
 // FILE: Consumer.kt
 package fixture
@@ -124,5 +130,7 @@ fun box(): String {
     if (boundReferenceThenLocalClass("O")("K") != "OK") return "local class after a reference"
     if (localClassUsedFromProperties("K") != "KKK!") return "local constructor capture in a property"
     if (localClassDeclaredInMember("OK") != "OK") return "local class nested in a member"
+    if (namedLocalClassifier()::class.simpleName != "Named") return "local classifier name"
+    if (anonymousLocalClassifier()::class.simpleName != null) return "anonymous classifier name"
     return "OK"
 }

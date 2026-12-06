@@ -218,7 +218,7 @@ impl<'a> BodyLowering<'a> {
         declared.declaration_context = Some(crate::ir::IrClassDeclarationContext::Executable);
         declared.enclosure = Some(crate::ir::IrEnclosure::Function(self.function.function));
         declared.is_source_declared = true;
-        declared.is_anonymous_object = true;
+        declared.is_anonymous_object = class.name == crate::ir::IrSiteClassName::ANONYMOUS_OBJECT;
         declared.site_name =
             self.linker
                 .site_container()
