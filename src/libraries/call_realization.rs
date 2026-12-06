@@ -472,6 +472,10 @@ pub struct ExternalCallableRealization {
     pub default_parameters: crate::libraries::ParamFlags,
     /// Per logical parameter, whether its declared type is a function type annotated `@Composable`.
     pub composable_parameters: crate::libraries::ParamFlags,
+    /// The applier scheme a Compose compiler recorded on the compiled declaration
+    /// (`@ComposableInferredTarget`'s scheme, or `@ComposableTarget`'s applier as a one-applier
+    /// scheme), which a caller's applier inference reads. `None` when it recorded none.
+    pub target_scheme: Option<Box<str>>,
 }
 
 impl ExternalCallableRealization {
