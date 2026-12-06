@@ -256,7 +256,6 @@ extern const KType kt_type_boolean;
 extern const KType kt_type_float;
 extern const KType kt_type_double;
 extern const KType kt_type_unit;
-extern const KType kt_type_nothing;
 /* `Nothing` has no instances; its descriptor exists for the classifier of a `KType` that names it. */
 extern const KType kt_type_nothing;
 
