@@ -21,12 +21,11 @@ use crate::jvm::bytecode_passes::coroutines::{
 use crate::jvm::bytecode_passes::descriptors;
 use crate::jvm::class_node::{ClassMethod, ClassNode};
 use crate::jvm::method_node::{Insn, MethodNode, Node};
+use crate::jvm::names::FOR_INLINE_SUFFIX;
 
 use super::super::local_sorter::Sorter;
 use super::RegenerationError;
 
-/// kotlinc's `FOR_INLINE_SUFFIX`.
-const FOR_INLINE_SUFFIX: &str = "$$forInline";
 const NEW: u8 = 0xbb;
 const GETFIELD: u8 = 0xb4;
 /// `INVOKE_SUSPEND_METHOD_NAME`.
@@ -161,9 +160,8 @@ pub struct CallSiteSource<'a> {
     pub file: &'a str,
     /// The call's line as kotlinc's IR reports it to the transformer: zero-based.
     pub line: Option<u16>,
-    /// Whether the compiling release checks a regenerated suspend lambda's resumption result
-    /// once, before the `tableswitch`, when no suspension point lies inside a protected range.
-    pub lambda_checks_unprotected_result_once: bool,
+    /// The machine shape the compiling release selects for a regenerated suspend method.
+    pub policy: crate::jvm::bytecode_passes::coroutines::CoroutinePolicy,
 }
 
 /// What a copied suspend method's state machine adds to its continuation: the spill fields and
@@ -192,6 +190,7 @@ pub(super) fn transform(
         line_number: source.line,
         completion_slot,
         dispatch_receiver: Some(owner),
+        wraps_tail_call_continuations: source.policy.wraps_tail_call_continuations,
     };
     let (body, machine) =
         match transform_named_function(body, &function).map_err(RegenerationError::Coroutine)? {
@@ -235,7 +234,7 @@ pub(super) fn transform_lambda(
         source_file: source.file,
         line_number,
         declared_spill_fields: &declared_spill_fields,
-        checks_unprotected_result_once: source.lambda_checks_unprotected_result_once,
+        checks_unprotected_result_once: source.policy.lambda_checks_unprotected_result_once,
     };
     let machine = transform_suspend_lambda(body, &lambda).map_err(RegenerationError::Coroutine)?;
     Ok((

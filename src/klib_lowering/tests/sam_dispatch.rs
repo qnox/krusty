@@ -204,6 +204,7 @@ fn official_sam_dispatch_families_preserve_headers_frames_and_copy_without_body_
                     references: libraries.reference_bindings(),
                     source: &libraries,
                     dependency_facts: &checked,
+                    compiler_implemented: &|_| false,
                 },
             )
             .unwrap()

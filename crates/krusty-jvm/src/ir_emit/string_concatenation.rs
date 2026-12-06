@@ -278,8 +278,9 @@ impl Emitter<'_> {
     fn try_emit_indy_concat(&mut self, parts: &[u32], code: &mut CodeBuilder) -> bool {
         const TAG_ARG: char = '\u{1}';
         const TAG_CONST: char = '\u{2}';
-        // The bootstrap takes at most 200 argument slots (`long` and `double` take two).
-        const MAX_ARGUMENT_SLOTS: i32 = 200;
+        // The reference generator closes a chunk after it reaches 199 slots. Its last operand
+        // can take two slots, so a call can use the bootstrap's full 200-slot limit.
+        const CHUNK_FLUSH_SLOTS: i32 = 199;
         // JVM 9 = major 53; kotlinc's `-Xstring-concat` default flips to `indy-with-constants` there,
         // unless the invocation selects `inline`.
         let mode = self.string_concat;
@@ -336,27 +337,35 @@ impl Emitter<'_> {
         let mut recipe = KtStringBuf::new();
         let mut arg_descs = String::new();
         let mut arg_words = 0i32;
+        let mut just_flushed = false;
         for &part in parts {
-            if with_constants {
-                if let IrExpr::Const(IrConst::String(string)) = self.ir.expr(part) {
+            just_flushed = false;
+            let ty = if let IrExpr::Const(IrConst::String(string)) = self.ir.expr(part) {
+                if with_constants {
                     recipe.push_kt(string);
                     continue;
                 }
-            }
-            let words = slot_words(self.value_ty(part)) as i32;
-            if arg_words > 0 && arg_words + words > MAX_ARGUMENT_SLOTS {
+                // Constants enter the generator directly, without visiting their expression line.
+                krusty::jvm::string_constant::push_string(string, code, self.cw);
+                Ty::String
+            } else {
+                self.emit_indy_concat_operand(part, code)
+            };
+            recipe.push(TAG_ARG);
+            arg_descs.push_str(&type_descriptor(ty));
+            arg_words += slot_words(ty) as i32;
+            if arg_words >= CHUNK_FLUSH_SLOTS {
                 self.emit_indy_concat_call(mode, &recipe.finish(), &arg_descs, arg_words, code);
                 recipe = KtStringBuf::new();
                 recipe.push(TAG_ARG);
                 arg_descs = "Ljava/lang/String;".to_string();
                 arg_words = 1;
+                just_flushed = true;
             }
-            let ty = self.emit_indy_concat_operand(part, code);
-            recipe.push(TAG_ARG);
-            arg_descs.push_str(&type_descriptor(ty));
-            arg_words += slot_words(ty) as i32;
         }
-        self.emit_indy_concat_call(mode, &recipe.finish(), &arg_descs, arg_words, code);
+        if !just_flushed {
+            self.emit_indy_concat_call(mode, &recipe.finish(), &arg_descs, arg_words, code);
+        }
         true
     }
 

@@ -208,6 +208,15 @@ impl BodyLowering<'_> {
             .and_then(|arity| u8::try_from(arity).ok())
             .ok_or(FirLoweringFailure::MissingExpression(callee))?;
         if reflective {
+            let adapter_input_types = reference_parameters
+                .iter()
+                .zip(target_parameters)
+                .map(|(input, target)| {
+                    let mut input = input.get();
+                    IrCallableReference::apply_adapter_target_type(&mut input, target.get());
+                    input
+                })
+                .collect();
             let function_type = if suspend {
                 Ty::fun_suspend(
                     reference_parameters
@@ -241,6 +250,7 @@ impl BodyLowering<'_> {
                     declaration_result: target_result.get(),
                     declaration_suspend: target_suspend,
                     adaptation: None,
+                    adapter_input_types,
                     reflection_owner: None,
                 }))))
         } else {

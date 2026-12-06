@@ -46,6 +46,10 @@ pub struct IrTypeCheck {
     /// `NullPointerException` ([`Quirk::NullCastToNonNullTypeIsClassCast`]): a non-null `as`, or
     /// a generic declaration's result read at a non-null substitution, which then rejects `null`.
     pub null_is_class_cast: bool,
+    /// Whether a non-null `as` to a type parameter accepts `null` unchecked, as kotlinc-wasm does
+    /// ([`Quirk::NullCastToNonNullTypeParameterIsUnchecked`]); else it throws
+    /// `NullPointerException`.
+    pub null_passes_to_type_parameter: bool,
 }
 
 impl IrFile {
@@ -57,6 +61,8 @@ impl IrFile {
         let null_cast = IrKlibChecks::reproducing(profile, Quirk::NullCastToNonNullTypeIsClassCast);
         let suspend_cast =
             IrKlibChecks::reproducing(profile, Quirk::SuspendFunctionCastChecksSuspendInterface);
+        let unchecked_parameter_cast =
+            IrKlibChecks::reproducing(profile, Quirk::NullCastToNonNullTypeParameterIsUnchecked);
         self.null_receiver_is_unchecked =
             IrKlibChecks::reproducing(profile, Quirk::NullReceiverIsNotChecked);
         for position in 0..self.exprs.len() {
@@ -66,7 +72,11 @@ impl IrFile {
                     op, type_operand, ..
                 } => {
                     let (op, type_operand) = (*op, *type_operand);
-                    let check = |suspend_checked: bool, null_is_class_cast: bool| IrTypeCheck {
+                    let to_type_parameter =
+                        op == IrTypeOp::CastNonNull && type_operand.non_null().is_ty_param();
+                    let check = |suspend_checked: bool,
+                                 null_is_class_cast: bool,
+                                 unchecked: bool| IrTypeCheck {
                         function_interface: self.cast_function_interface(
                             id,
                             op,
@@ -74,11 +84,21 @@ impl IrFile {
                             suspend_checked,
                         ),
                         null_is_class_cast: null_is_class_cast
+                            && !to_type_parameter
                             && self.rejects_null_as_class_cast(id, op, type_operand),
+                        null_passes_to_type_parameter: unchecked && to_type_parameter,
                     };
                     let checks = IrKlibChecks {
-                        native: check(suspend_cast.native, null_cast.native),
-                        wasm: check(suspend_cast.wasm, null_cast.wasm),
+                        native: check(
+                            suspend_cast.native,
+                            null_cast.native,
+                            unchecked_parameter_cast.native,
+                        ),
+                        wasm: check(
+                            suspend_cast.wasm,
+                            null_cast.wasm,
+                            unchecked_parameter_cast.wasm,
+                        ),
                     };
                     if let IrExpr::TypeOp { klib, .. } = &mut self.exprs[position] {
                         *klib = checks;

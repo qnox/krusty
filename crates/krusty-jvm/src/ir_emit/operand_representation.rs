@@ -296,6 +296,9 @@ impl Emitter<'_> {
         &self,
         expression: krusty::ir::ExprId,
     ) -> Option<ErasedResult> {
+        if self.ir.jvm_storage_coercions.contains(&expression) {
+            return None;
+        }
         let narrows = |slot: Ty, target: Ty| {
             ir_ty_to_jvm(&slot).is_reference()
                 && ir_ty_to_jvm(&target).is_reference()

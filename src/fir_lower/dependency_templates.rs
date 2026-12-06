@@ -44,6 +44,11 @@ pub trait DependencyInlineTemplates {
     /// target may realize only in part, keeps its template. A declaration whose calls a compiler
     /// plugin replaces is the compiler's too, as kotlinc runs that plugin before its inliner.
     fn compiler_implemented(&self, target: ExternalCallableId) -> bool;
+
+    /// Whether this source expands every inline dependency call, so that a must-inline call
+    /// without a template is unsupported. A compilation that writes a library expands only the
+    /// calls a compiler plugin lowers, and keeps the others for the program that links it.
+    fn expands_every_call(&self) -> bool;
 }
 
 /// The templates one file's lowering has asked for, each lowered at most once.
@@ -68,10 +73,13 @@ impl DependencyTemplateCache {
         self.source = Some(source);
     }
 
-    /// Whether this compilation has a template source. A compilation without one, such as one
-    /// whose dependencies are classfiles, calls every dependency function as declared.
+    /// Whether this compilation expands every inline dependency call from a template. A
+    /// compilation without a template source, such as one whose dependencies are classfiles, calls
+    /// every dependency function as declared.
     pub(crate) fn provides_templates(&self) -> bool {
-        self.source.is_some()
+        self.source
+            .as_ref()
+            .is_some_and(|source| source.expands_every_call())
     }
 
     /// Whether `target`'s call is the compiler's to realize rather than its body's to expand.

@@ -7,7 +7,7 @@ use crate::fir::{
     FirBody, FirCapture, FirImplicitReceiverCapture, FirLocalCallableRef, FirStatementId,
     FirStatementKind, LocalCallableId,
 };
-use crate::ir::{Callee, ExprId, IrExpr, IrFunction};
+use crate::ir::{Callee, ExprId, IrCallableReference, IrExpr, IrFunction};
 use crate::types::{Ty, TyKind};
 
 use super::tailrec::{finish_tailrec_body, Frame as TailrecFrame};
@@ -655,6 +655,18 @@ impl BodyLowering<'_> {
         }
         let own_start = u32::try_from(context_count + capture_count + bound_receiver_count)
             .map_err(|_| FirLoweringFailure::MissingLocalCallable(target.clone()))?;
+        let mut adapter_input_types = reference.params.clone();
+        if unbound_receiver_count != 0 {
+            let receiver = realization.context_parameter_count as usize;
+            let Some(input) = adapter_input_types.get_mut(receiver.saturating_sub(context_count))
+            else {
+                return Ok(None);
+            };
+            IrCallableReference::apply_adapter_target_type(
+                input,
+                self.ir.functions[realization.function as usize].params[capture_count + receiver],
+            );
+        }
         let identity_arguments;
         let adapted_arguments = if let Some(adaptation) = adaptation {
             adaptation.arguments.as_ref()
@@ -675,6 +687,11 @@ impl BodyLowering<'_> {
                 .collect::<Vec<_>>();
             &identity_arguments
         };
+        let vararg_parameter = self
+            .ir
+            .declared_parameters(realization.function)
+            .vararg
+            .map(|vararg| u32::try_from(vararg.index).expect("too many local parameters"));
         let mut arguments = Vec::with_capacity(adapted_arguments.len());
         for (parameter, argument) in adapted_arguments.iter().enumerate() {
             let parameter = u32::try_from(parameter).expect("too many local parameters");
@@ -697,16 +714,25 @@ impl BodyLowering<'_> {
                     else {
                         return Ok(None);
                     };
+                    IrCallableReference::apply_adapter_target_type(
+                        &mut adapter_input_types[*source as usize],
+                        adaptation
+                            .and_then(|adaptation| adaptation.parameter_types.get(declaration))
+                            .map_or(declared, |parameter| parameter.get()),
+                    );
                     let value = self.ir.add_expr(IrExpr::GetValue(
                         own_start
                             .checked_add(*source)
                             .expect("adapted reference parameter overflow"),
                     ));
-                    crate::ir::IrCheckedArgument::Expression {
+                    let value = self.coerce_to_declared(value, actual, declared);
+                    super::checked_arguments::reference_argument(
+                        self.ir,
                         parameter,
-                        value: self.coerce_to_declared(value, actual, declared),
-                        context: Default::default(),
-                    }
+                        value,
+                        actual,
+                        vararg_parameter,
+                    )
                 }
                 crate::fir::FirAdaptedReferenceArgument::Context => {
                     if parameter as usize >= context_count {
@@ -744,6 +770,10 @@ impl BodyLowering<'_> {
                         let Some(actual) = reference.params.get(source as usize).copied() else {
                             return Ok(None);
                         };
+                        IrCallableReference::apply_adapter_target_type(
+                            &mut adapter_input_types[source as usize],
+                            declared,
+                        );
                         let value = self.ir.add_expr(IrExpr::GetValue(
                             own_start
                                 .checked_add(source)
@@ -888,6 +918,7 @@ impl BodyLowering<'_> {
                     declaration_result: selected_result,
                     declaration_suspend: realization.suspend,
                     adaptation: adaptation.cloned().map(Box::new),
+                    adapter_input_types: adapter_input_types.into_boxed_slice(),
                     reflection_owner: None,
                 },
             ))),

@@ -25,6 +25,7 @@ pub(crate) use field_layout::property_stores_field;
 mod header;
 mod identities;
 mod inherited_defaults;
+mod inherited_superclass_members;
 mod inline_body;
 mod interface_delegation;
 mod local_callables;
@@ -70,6 +71,7 @@ pub(crate) use header::actualization::{
     ShapeMismatch,
 };
 pub use inherited_defaults::*;
+pub use inherited_superclass_members::*;
 pub use inline_body::*;
 pub use interface_delegation::*;
 pub use local_callables::BodyLocalCallableDeclarationId;

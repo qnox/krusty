@@ -579,6 +579,7 @@ pub fn translate(arguments: &[String]) -> Result<WorkUnit, Refusal> {
         .filter(|problem| problem.is_error)
         .map(|problem| problem.message.as_str())
         .chain(parsed.configuration_errors.iter().map(String::as_str))
+        .chain(parsed.retired_version_error.as_deref())
         .collect();
     if !feature_errors.is_empty() {
         return Err(Refusal::Unsupported(feature_errors.join("; ")));
@@ -1023,6 +1024,8 @@ mod tests {
             "indy",
             "--x_sam_conversions",
             "indy",
+            "--kotlinc-arg",
+            "-Xkotlin-reference-version=2.4.21",
             "--progressive",
             "--warn",
             "off",

@@ -160,6 +160,7 @@ pub(crate) fn declared_function(
     callable.inline_modifiers = function.inline_modifiers.clone().into_boxed_slice();
     callable.context_count = function.context_count;
     callable.annotations = function.annotations.clone();
+    callable.return_value_status = Some(function.return_value_status);
     callable.contract = function
         .contract
         .as_ref()

@@ -18,10 +18,11 @@ pub enum RuntimeExceptionKind {
     NoSuchElement,
     ConcurrentModification,
     UninitializedPropertyAccess,
+    NoWhenBranchMatched,
 }
 
 impl RuntimeExceptionKind {
-    const ALL: [Self; 14] = [
+    const ALL: [Self; 15] = [
         Self::Throwable,
         Self::Exception,
         Self::RuntimeException,
@@ -36,6 +37,7 @@ impl RuntimeExceptionKind {
         Self::NoSuchElement,
         Self::ConcurrentModification,
         Self::UninitializedPropertyAccess,
+        Self::NoWhenBranchMatched,
     ];
 
     /// The role whose language-runtime declaration is `classifier`, if any.
@@ -63,6 +65,7 @@ impl RuntimeExceptionKind {
             Self::NoSuchElement => "kotlin/NoSuchElementException",
             Self::ConcurrentModification => "kotlin/ConcurrentModificationException",
             Self::UninitializedPropertyAccess => "kotlin/UninitializedPropertyAccessException",
+            Self::NoWhenBranchMatched => "kotlin/NoWhenBranchMatchedException",
         })
     }
 }
@@ -98,12 +101,13 @@ mod tests {
             RuntimeExceptionKind::NoSuchElement => 11,
             RuntimeExceptionKind::ConcurrentModification => 12,
             RuntimeExceptionKind::UninitializedPropertyAccess => 13,
+            RuntimeExceptionKind::NoWhenBranchMatched => 14,
         };
         let positions: Vec<usize> = RuntimeExceptionKind::ALL
             .into_iter()
             .map(position)
             .collect();
-        assert_eq!(positions, (0..14).collect::<Vec<_>>());
+        assert_eq!(positions, (0..15).collect::<Vec<_>>());
         for kind in RuntimeExceptionKind::ALL {
             assert_eq!(RuntimeExceptionKind::of(kind.classifier()), Some(kind));
         }

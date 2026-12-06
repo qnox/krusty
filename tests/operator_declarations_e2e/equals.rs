@@ -4,8 +4,10 @@
 
 use super::common;
 use krusty::compilation_target::CompilationTarget;
+use krusty::kotlin_version::{environment_release, KotlinVersion};
 use krusty::language_version::LanguageVersion;
 
+const LEGACY_MODE: &[&str] = &["-language-version", "2.4"];
 const FORBID: &str = "-XXLanguage:+ForbidOperatorEqualsInEnumEntriesAndAnonymousObjects";
 const NOT_OVERRIDING: &str = "'operator' modifier is not applicable to function: must override \
                               'equals()' in Any.";
@@ -128,18 +130,39 @@ fun test(): Any {
 }
 ";
 
+fn legacy_features() -> krusty::features::LangFeatures {
+    common::lane_features(LanguageVersion::V2_4, LanguageVersion::V2_4)
+}
+
+fn anonymous_owner_warning() -> String {
+    legacy_features()
+        .deprecation_warning_message(
+            "ForbidOperatorEqualsInEnumEntriesAndAnonymousObjects",
+            NOT_OVERRIDING,
+        )
+        .expect("the legacy mode has an operator equals deprecation warning")
+}
+
 #[test]
 fn anonymous_owner_warning_matches_kotlinc() {
-    let warning = format!(
-        "{NOT_OVERRIDING} This will become an error in language version 2.5. See \
-         https://youtrack.jetbrains.com/issue/KT-86143."
-    );
+    let warning = anonymous_owner_warning();
     assert_matches_kotlinc(
         ANONYMOUS,
-        &[],
+        LEGACY_MODE,
         &[],
         &[&format!("3:9: {warning}"), &format!("9:9: {warning}")],
     );
+    if environment_release() >= KotlinVersion::V2_5_0 {
+        assert_matches_kotlinc(
+            ANONYMOUS,
+            &[],
+            &[
+                &format!("3:9: {NOT_OVERRIDING}"),
+                &format!("9:9: {NOT_OVERRIDING}"),
+            ],
+            &[],
+        );
+    }
 }
 
 #[test]
@@ -156,7 +179,7 @@ fn forbidden_anonymous_owner_failure_is_an_error() {
 }
 
 fn diagnostics(source: &str) -> Vec<krusty::diag::Diagnostic> {
-    let features = common::lane_features(LanguageVersion::V2_4, LanguageVersion::V2_4);
+    let features = legacy_features();
     common::front_end_diagnostic_records_with_features_for(
         CompilationTarget::Jvm,
         source,
@@ -180,12 +203,7 @@ fn anonymous_owner_policy_is_owned_by_the_lane_release() {
         Some(krusty::diag::names::INAPPLICABLE_OPERATOR_MODIFIER_WARNING)
     );
     assert_eq!(diagnostic.kind, krusty::diag::DiagnosticKind::Compiler);
-    assert_eq!(
-        diagnostic.msg,
-        "'operator' modifier is not applicable to function: must override 'equals()' in Any. \
-         This will become an error in language version 2.5. See \
-         https://youtrack.jetbrains.com/issue/KT-86143."
-    );
+    assert_eq!(diagnostic.msg, anonymous_owner_warning());
     assert_eq!(diagnostic.identity, None);
     assert_eq!(diagnostic.file, 0);
 }
@@ -194,7 +212,7 @@ fn anonymous_owner_policy_is_owned_by_the_lane_release() {
 fn suppression_hides_only_the_warning_phase() {
     let source = "@Suppress(\"INAPPLICABLE_OPERATOR_MODIFIER_WARNING\")\n\
                   fun make() = object { operator fun equals(other: Int) = true }\n";
-    assert_matches_kotlinc(source, &[], &[], &[]);
+    assert_matches_kotlinc(source, LEGACY_MODE, &[], &[]);
     assert_matches_kotlinc(
         source,
         &[FORBID],
@@ -210,17 +228,22 @@ fn named_warning_policy_controls_the_exact_operator_diagnostic() {
                   }\n";
     assert_matches_kotlinc(
         source,
-        &["-Xwarning-level=INAPPLICABLE_OPERATOR_MODIFIER_WARNING:disabled"],
+        &[
+            "-language-version",
+            "2.4",
+            "-Xwarning-level=INAPPLICABLE_OPERATOR_MODIFIER_WARNING:disabled",
+        ],
         &[],
         &[],
     );
-    let warning = format!(
-        "{NOT_OVERRIDING} This will become an error in language version 2.5. See \
-         https://youtrack.jetbrains.com/issue/KT-86143."
-    );
+    let warning = anonymous_owner_warning();
     assert_matches_kotlinc(
         source,
-        &["-Xwarning-level=INAPPLICABLE_OPERATOR_MODIFIER_WARNING:error"],
+        &[
+            "-language-version",
+            "2.4",
+            "-Xwarning-level=INAPPLICABLE_OPERATOR_MODIFIER_WARNING:error",
+        ],
         &[&format!("2:1: {warning}")],
         &[],
     );
@@ -246,7 +269,24 @@ fn custom_typed_equals_uses_the_selected_value_class_representation() {
                 }\n\
                 value class Generic<T>(val x: T) {\n\
                     operator fun equals(other: Generic<T>): Int = 0\n\
+                }\n\
+                @JvmInline value class Inline(val x: Int) {\n\
+                    operator fun equals(other: Int): Boolean = x == other\n\
                 }\n";
+    let (full_error, generic_error) =
+        if environment_release() >= KotlinVersion::V2_5_0 {
+            (
+                format!("2:1: {NOT_OVERRIDING}"),
+                format!("5:1: {NOT_OVERRIDING}"),
+            )
+        } else {
+            (
+            "2:1: 'operator' modifier is not applicable to function: must override 'equals()' in \
+             Any or define 'equals(other: Full): Boolean'.".to_owned(),
+            "5:1: 'operator' modifier is not applicable to function: must override 'equals()' in \
+             Any or define 'equals(other: Generic<*>): Boolean'.".to_owned(),
+        )
+        };
     assert_matches_kotlinc(
         full,
         &[
@@ -254,10 +294,10 @@ fn custom_typed_equals_uses_the_selected_value_class_representation() {
             "-XXLanguage:+CustomEqualsInValueClasses",
         ],
         &[
-            "2:1: 'operator' modifier is not applicable to function: must override 'equals()' in \
-           Any or define 'equals(other: Full): Boolean'.",
-            "5:1: 'operator' modifier is not applicable to function: must override 'equals()' in \
-             Any or define 'equals(other: Generic<*>): Boolean'.",
+            &full_error,
+            &generic_error,
+            "8:1: 'operator' modifier is not applicable to function: must override 'equals()' in \
+             Any or define 'equals(other: Inline): Boolean'.",
         ],
         &[],
     );

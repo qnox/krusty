@@ -11,6 +11,15 @@
 use super::*;
 use krusty::types::TyKind;
 
+/// The `LambdaMetafactory.altMetafactory` bootstrap-method descriptor: the call site carries flags
+/// and extra arguments (here the bridges) in a trailing array.
+pub(super) const LMF_ALT_METAFACTORY_DESC: &str =
+    "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;\
+Ljava/lang/invoke/MethodType;[Ljava/lang/Object;)Ljava/lang/invoke/CallSite;";
+
+/// `LambdaMetafactory.FLAG_BRIDGES`: the call site lists additional method types to bridge.
+pub(super) const LMF_FLAG_BRIDGES: i32 = 4;
+
 /// Write the class of the lambda `c` realizes.
 pub(super) fn emit_lambda_class(
     ir: &IrFile,
@@ -84,11 +93,9 @@ pub(super) fn emit_lambda_class(
     if let Some(signature) = &signature {
         cw.set_signature(signature);
     }
+    let public_class = super::inline_class_is_public(ir, c.enclosure, lambda.public_inline);
     cw.set_access(
-        0x0010
-            | 0x0020
-            | u16::from(lambda.public_inline)
-            | if lambda.sam_reference { 0x1000 } else { 0 },
+        0x0010 | 0x0020 | u16::from(public_class) | if lambda.sam_reference { 0x1000 } else { 0 },
     ); // FINAL | SUPER | publication | SYNTHETIC reference
     if let Some((owner, method)) = class_enclosure(ir, env.override_results, c, facade) {
         let method = lambda
@@ -346,11 +353,15 @@ pub(super) fn emit_lambda_class(
         cw.seed_inner_class_names();
     }
     if lambda.public_inline {
-        let mut xi =
-            super::metadata_policy::synthetic_class_xi(super::metadata_policy::SYNTHETIC_PUBLIC);
-        // A private `inline` function's default lambda is public on the JVM but not part of the
-        // public ABI. Public and internal owners set the flag.
-        if lambda.public_inline_abi {
+        let visibility = if public_class {
+            super::metadata_policy::SYNTHETIC_PUBLIC
+        } else {
+            super::metadata_policy::SYNTHETIC_LOCAL
+        };
+        let mut xi = super::metadata_policy::synthetic_class_xi(visibility);
+        if lambda.public_inline_abi
+            && super::metadata_policy::in_public_inline_scope(ir, c.enclosure)
+        {
             xi |= super::metadata_policy::METADATA_PUBLIC_ABI_FLAG;
         }
         // A `-Xlambdas=class` default lambda records its source function like any other.
@@ -524,7 +535,9 @@ fn erased_sam_slots(ir: &IrFile, impl_fn: u32, target: &krusty::ir::IrSamTarget)
         ));
     let mut parameters = krusty::jvm::method_descriptors::jvm_tys(parameters);
     let result = if target.suspend {
-        parameters.push(Ty::obj("kotlin/coroutines/Continuation"));
+        parameters.push(crate::sam_slots::continuation_slot(Some(
+            target.method_target,
+        )));
         Ty::obj("java/lang/Object")
     } else if crate::override_results::boxes_sam_result(target) {
         krusty::jvm::method_descriptors::jvm_declared_ty(&Ty::nullable(result))
@@ -556,19 +569,7 @@ fn emit_sam_bridges(
     // checker froze (a generic parent's erased member), as kotlinc bridges every overridden
     // signature the class's method does not already wear.
     let mut slots = vec![erased_sam_slots(ir, invoke, target)];
-    for frame in &target.dispatch_methods {
-        if !matches!(
-            frame.method,
-            Some(krusty::ir::IrSamMethod::Module(_) | krusty::ir::IrSamMethod::External(_))
-        ) || frame.method == Some(target.method_target)
-            || frame.parameters.len() != target.declared_parameters.len()
-        {
-            continue;
-        }
-        let erased = (
-            krusty::jvm::method_descriptors::jvm_tys(&frame.parameters),
-            jvm_declared_ty(&frame.result),
-        );
+    for erased in sam_family_slots(target) {
         if !slots.contains(&erased) {
             slots.push(erased);
         }
@@ -718,6 +719,40 @@ pub(super) fn unrealized(ir: &IrFile, lambda: u32) -> String {
 pub(super) struct SamBootstrapDescriptors {
     pub(super) erased_method: String,
     pub(super) instantiated_method: String,
+}
+
+/// The erased slots of the declarations of `target`'s override family other than its own method,
+/// as the checker froze them: a generic parent's member the interface method overrides. Both
+/// realizations of a SAM conversion bridge exactly these, the class strategy as methods
+/// ([`emit_sam_bridges`]) and `altMetafactory` as the call site's bridge list
+/// ([`sam_bridge_descriptors`]).
+fn sam_family_slots(target: &krusty::ir::IrSamTarget) -> Vec<(Vec<Ty>, Ty)> {
+    crate::sam_slots::family_slots(target, krusty::jvm::method_descriptors::jvm_tys, |result| {
+        krusty::jvm::method_descriptors::jvm_declared_ty(&result)
+    })
+}
+
+/// The erased descriptors, other than the interface method's own (`erased`), under which the
+/// interface's override family declares the method: `Local.value(): String` overriding
+/// `Root<T>.value(): T` also answers `value()Ljava/lang/Object;`.
+/// `LambdaMetafactory.altMetafactory` implements each as a bridge, as kotlinc's call site asks
+/// for them. A conversion whose bridges the metafactory cannot adapt is a class
+/// (`factory_adaptation::sam_conflict`), so none reaches this call site.
+pub(super) fn sam_bridge_descriptors(
+    target: &krusty::ir::IrSamTarget,
+    erased: &str,
+) -> Vec<String> {
+    if target.suspend || target.has_receiver || target.context_count != 0 {
+        return Vec::new();
+    }
+    let mut bridges = Vec::new();
+    for (parameters, result) in sam_family_slots(target) {
+        let descriptor = krusty::jvm::names::method_descriptor(&parameters, result);
+        if descriptor != erased && !bridges.contains(&descriptor) {
+            bridges.push(descriptor);
+        }
+    }
+    bridges
 }
 
 /// Build the erased SAM and instantiated method descriptors once for class-mode selection and

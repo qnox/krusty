@@ -133,7 +133,10 @@ impl StableFunctionIndex {
 }
 
 impl ProductionSignatureSemantics<'_> {
-    pub(super) fn callable_signature(&self, declaration: DeclarationId) -> Option<&Signature> {
+    pub(in crate::resolve) fn callable_signature(
+        &self,
+        declaration: DeclarationId,
+    ) -> Option<&Signature> {
         // The index contains exactly the tables the former scan searched. Its insertion order keeps
         // the old first match, and an index miss is therefore conclusive.
         self.stable_functions

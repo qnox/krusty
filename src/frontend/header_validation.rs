@@ -87,13 +87,9 @@ pub(super) fn validate_after_parsing(
         }
     }
     for span in file.destructuring.ungated_unnamed_locals.iter().copied() {
-        diags.error(
-            span,
-            "the feature \"unnamed local variables\" is experimental and should be enabled \
-             explicitly. This can be done by supplying the compiler argument \
-             '-XXLanguage:+UnnamedLocalVariables', but note that no stability guarantees are \
-             provided.",
-        );
+        if let Some(report) = crate::diag::unsupported_feature(features, "UnnamedLocalVariables") {
+            diags.report_error(span, report);
+        }
     }
     for span in file.destructuring.ungated_short_form_spans.iter().copied() {
         if let Some(report) =
@@ -205,13 +201,33 @@ fn validate_interface_block_members(
         let Decl::Property(property) = file.decl(member.declaration) else {
             continue;
         };
-        if let Some(diagnostic) =
+        if file.language.interface_companion_block_members_are_static {
+            if let Some(span) = member.lateinit_modifier {
+                diagnostics.error_named(
+                    span,
+                    crate::diag::names::COMPANION_BLOCK_LATEINIT_IN_INTERFACE,
+                    "'lateinit' properties are not supported in companion blocks of interfaces."
+                        .to_string(),
+                );
+            }
+            if let Some(span) = member.private_modifier.filter(|_| property.is_const) {
+                diagnostics.error_named(
+                    span,
+                    crate::diag::names::PRIVATE_CONST_IN_INTERFACE,
+                    "'const' properties in interfaces must be public or internal.".to_string(),
+                );
+            }
+        } else if let Some(diagnostic) =
             crate::declaration_validation::interface_block_property_diagnostics(
                 property,
                 member.private_modifier,
             )
         {
-            diagnostics.error(diagnostic.span, diagnostic.message.to_string());
+            diagnostics.error_named(
+                diagnostic.span,
+                crate::diag::names::PRIVATE_PROPERTY_IN_INTERFACE,
+                diagnostic.message.to_string(),
+            );
         }
     }
 }
