@@ -241,6 +241,39 @@ fn a_box_returning_a_nullable_string_is_the_box_entry() {
 }
 
 #[test]
+fn a_box_returning_an_expect_type_actualized_as_string_is_an_entry() {
+    use crate::features::LangFeatures;
+    use crate::source::SourceFragment;
+
+    let common = SourceInput::kotlin("expect class ResultText\nexpect fun answer(): ResultText")
+        .with_file_stem("Common")
+        .with_fragment(SourceFragment::new(0, []).with_name("common"))
+        .common();
+    let platform = SourceInput::kotlin(
+        "actual typealias ResultText = String\nactual fun answer(): ResultText = \"OK\"\nfun box() = answer()",
+    )
+    .with_file_stem("Platform")
+    .with_fragment(SourceFragment::new(1, [0]).with_name("platform"));
+    let mut features = LangFeatures::from_environment();
+    features.enable("MultiPlatformProjects");
+    let mut diagnostics = DiagSink::new();
+    let analysis = crate::frontend::analyze_source_set_in(
+        &[common, platform],
+        crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
+        &Session::new(features, "entry"),
+        &mut diagnostics,
+    );
+    assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
+    let index = analysis
+        .streamed
+        .as_ref()
+        .expect("Pass 1 must finalize")
+        .module
+        .index();
+    assert!(index.source_box_entry(SourceFileId::from_raw(1)).is_some());
+}
+
+#[test]
 fn each_unit_records_its_own_box_entry() {
     let units = analyze(&[
         "package a\nfun box(): String = \"OK\"\n",

@@ -72,7 +72,14 @@ pub(crate) fn finalize_streamed_top_level_conflicts(
         };
         let entry_point = shape.entry_parameters();
         let box_entry = shape.is_box_entry(|result| {
-            let oracle = crate::symbol_resolver::SourceOracle(&*table.libraries);
+            // A platform source can infer an expect return type whose actual typealias names
+            // String. Use the same source-scoped type relation as ordinary checking.
+            let module = crate::module_symbols::ModuleSymbols::for_file(table, stub.source.raw());
+            let source = crate::symbol_source::CompositeSource::new(vec![
+                &module as &dyn crate::symbol_source::SymbolSource,
+                &*table.libraries as &dyn crate::symbol_source::SymbolSource,
+            ]);
+            let oracle = crate::symbol_resolver::SourceOracle(&source);
             crate::assignable::is_subtype(
                 &crate::assignable::TyCtx::new(),
                 &oracle,
