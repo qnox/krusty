@@ -1080,7 +1080,7 @@ impl<'a> FileLowering<'a> {
                 body.terminate();
                 Ok(())
             } else {
-                body.runtime_call_unchecked("kt_abstract_method_called", &[], Ty::Unit, &[])?;
+                body.runtime_call("kt_abstract_method_called", &[], Ty::Unit, &[])?;
                 body.builder.ins().trap(TrapCode::unwrap_user(1));
                 body.terminate();
                 Ok(())
