@@ -71,10 +71,10 @@ impl BodyLowering<'_> {
                     .contains_key(&self.function.function),
             )? {
                 parameter
-            } else if let Some(alias) = self.compiler_aliases.get(symbol) {
+            } else if let Some((_, initializer)) = self.compiler_alias(symbol) {
                 CaptureParameter {
                     symbol: symbol.clone(),
-                    ty: self.ty(self.arena.expr(*alias), "capture")?,
+                    ty: self.ty(self.arena.expr(initializer), "capture")?,
                     identity: IrParameterIdentity::captured_value(
                         None,
                         ordinal,
