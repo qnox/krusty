@@ -431,3 +431,21 @@ class NestedUse : Parent<Int>() {
     args.push("-Xrender-internal-diagnostic-names".into());
     common::assert_error_blocks_match_kotlinc(&[("AliasBounds.kt", source)], &args);
 }
+
+#[test]
+fn a_generic_inner_class_is_its_own_equality_bound() {
+    if !kotlinc_admits_equality_bound() {
+        return;
+    }
+    let source = r#"// LANGUAGE: +StrictEquals
+class Outer<T : CharSequence>(private val value: T) {
+    inner class Inner {
+        val content = value
+        override fun equals(@EqualityBound(Inner::class) other: Any?): Boolean = true
+        fun length(other: Any): Int = if (this == other) other.content.length else 0
+    }
+}
+"#;
+    let args = common::language_directives::kotlinc_args(source);
+    common::assert_errors_match_kotlinc(&[("InnerEqualityBound.kt", source)], &args);
+}

@@ -320,12 +320,16 @@ impl Checker<'_> {
                     )
             })
         {
-            let owner = self.equality_bound_type(Ty::obj_name(owner));
+            let owner_type = self.equality_bound_type(Ty::obj_name(owner));
             let checked_bound = self.equality_bound_type(bound);
-            if !self.receiver_is_assignable(owner, checked_bound) {
-                let types = [checked_bound, owner];
+            // The class literal of the exact owner always admits that owner, including an
+            // inner class that carries its enclosing classifier's type arguments.
+            if checked_bound.obj_internal() != Some(owner)
+                && !self.receiver_is_assignable(owner_type, checked_bound)
+            {
+                let types = [checked_bound, owner_type];
                 let bound_name = self.diagnostic_type_name(checked_bound, &types);
-                let owner_name = self.diagnostic_type_name(owner, &types);
+                let owner_name = self.diagnostic_type_name(owner_type, &types);
                 self.diags.error_named(
                     self.span(receiver),
                     names::EQUALITY_BOUND_NOT_SUPERTYPE_OF_CONTAINING_CLASS,
