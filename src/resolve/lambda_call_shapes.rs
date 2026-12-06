@@ -737,21 +737,9 @@ impl Checker<'_> {
                         // two-parameter function/SAM shape, while a lambda with no declared
                         // parameters still fits arity 0/1 (implicit `it`). Context and receiver
                         // slots are not value parameters a lambda arrow declares.
-                        let expected_arity = {
-                            let shape = expected.non_null();
-                            match shape.kind() {
-                                TyKind::Fun(signature) => Some(
-                                    signature.params.len()
-                                        - signature.context_count.min(signature.params.len())
-                                        - usize::from(signature.has_receiver),
-                                ),
-                                _ => self.semantic_sam_signature(shape).map(|sam| {
-                                    sam.params.len()
-                                        - sam.context_count.min(sam.params.len())
-                                        - usize::from(sam.has_receiver)
-                                }),
-                            }
-                        };
+                        let expected_arity =
+                            crate::symbol_resolver::lambda_shape(&self.fed_source(), expected)
+                                .map(|shape| shape.value_arity());
                         match expected_arity {
                             Some(arity) => {
                                 if params.is_empty() {
@@ -1077,7 +1065,7 @@ impl Checker<'_> {
             .map(|(&argument_parameter, &parameter)| {
                 Some(argument_parameter)
                     .map(|parameter| {
-                        crate::symbol_resolver::function_input_types(
+                        crate::symbol_resolver::lambda_input_types(
                             &self.fed_source(),
                             parameter,
                             &binds,
