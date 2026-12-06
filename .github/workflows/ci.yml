@@ -144,6 +144,8 @@ jobs:
           bin=$(scripts/cargo-test-binary.sh --build conformance -p krusty --test conformance --features krusty/trace)
           phase_end conformance-tracing
           cp "$bin" conformance-bin
+      - name: test classifier ownership in annotation argument diagnostics
+        run: ./run-tests.sh --lib annotation_arguments_retain_their_local_classifier_owners -- --nocapture
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: conformance-bin
