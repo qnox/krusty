@@ -310,7 +310,8 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             otherwise: &[],
         }),
         Quirk::InlineObjectInnerClassKeepsOriginalSingletonName
-        | Quirk::InlineObjectInnerClassKeepsOriginalSamWrapperName => None,
+        | Quirk::InlineObjectInnerClassKeepsOriginalSamWrapperName
+        | Quirk::InternalInterfaceCompanionBlockMemberIsRejected => None,
         Quirk::NativeIntegerDivisionByZeroHasNoMessage => Some(Defect {
             fixed_on: &[KotlincPlatform::Jvm],
             source: INTEGER_DIVISION_BY_ZERO_MESSAGE,
