@@ -1914,8 +1914,21 @@ enum class Choice {
     fun own() = read()
 }
 "#;
-    let args = common::language_directives::kotlinc_args(LANGUAGE);
-    common::assert_errors_match_kotlinc(&[("ProtectedAssociated.kt", source)], &args);
+    use krusty::kotlin_version::{environment_release, KotlinVersion};
+
+    let mut args = common::language_directives::kotlinc_args(LANGUAGE);
+    args.push("-Xrender-internal-diagnostic-names".into());
+    let result = common::compiler_diagnostics_with_shared_args(
+        &[("ProtectedAssociated.kt", source)],
+        &[common::stdlib_jar()],
+        &args,
+    );
+    if environment_release() >= KotlinVersion::V2_5_0 {
+        assert_eq!(result.reference_code, 0, "{}", result.reference_stderr);
+        assert_eq!(result.krusty_code, 0, "{}", result.krusty_stderr);
+    } else {
+        common::expect_identical_rejection(&result, "protected companion block subclass access");
+    }
 }
 
 #[test]
