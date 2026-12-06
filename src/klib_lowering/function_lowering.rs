@@ -173,6 +173,11 @@ impl FunctionHeader {
         &self.params
     }
 
+    /// The declared result type.
+    pub(super) fn ret(&self) -> Ty {
+        self.ret
+    }
+
     /// The position of the extension receiver among [`Self::params`], when there is one.
     pub(super) fn extension_receiver_index(&self) -> Option<usize> {
         self.extension_receiver.then_some(self.context_count)

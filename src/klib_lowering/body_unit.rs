@@ -51,6 +51,7 @@ mod local_class;
 mod pending_bodies;
 use pending_bodies::{lower_pending_body, PendingBody, PendingInitialization};
 mod private_members;
+mod replacement;
 mod sam_placement;
 mod static_properties;
 mod super_calls;
@@ -224,6 +225,11 @@ impl EmittedDependencyCallable {
 /// Lowered dependency bodies in one common-IR file, one function per declaration signature.
 pub struct DependencyBodyUnit {
     ir: IrFile,
+    /// The first expression this unit lowered: the ones below it are the checked IR of the module
+    /// a unit lowers over ([`Self::over`]), whose inline calls the unit does not expand. A call an
+    /// earlier lowering of the unit made may reach a template only a later lowering lowers, so the
+    /// bound is the unit's, not one lowering's.
+    first_own_expression: usize,
     functions: HashMap<KlibDependencyCallable, FunId>,
     classes: HashMap<KlibDependencyCallable, crate::ir::ClassId>,
     /// The initialization each materialized constructor of an ordinary class runs.
@@ -289,6 +295,7 @@ impl Default for DependencyBodyUnit {
     fn default() -> Self {
         Self {
             ir: IrFile::default(),
+            first_own_expression: 0,
             functions: HashMap::default(),
             classes: HashMap::default(),
             constructors: HashMap::default(),
@@ -948,7 +955,8 @@ impl DependencyBodyUnit {
         }
         let decline = |reason| KlibBodyDecline::new(identity.declaration.clone(), reason);
         super::class_hierarchies::publish(&mut self.ir, first_class, classes).map_err(decline)?;
-        inline_functions::expand_calls(&mut self.ir).map_err(decline)?;
+        inline_functions::expand_calls_from(&mut self.ir, self.first_own_expression)
+            .map_err(decline)?;
         super::atomic_references::resolve_all(&mut self.ir).map_err(decline)?;
         Ok(root)
     }
