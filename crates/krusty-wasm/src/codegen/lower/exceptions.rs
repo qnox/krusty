@@ -5,6 +5,7 @@ use krusty::fir::ExternalCallableId;
 use krusty::ir::IrCatch;
 use krusty::types::TypeName;
 
+use super::objects::any;
 use super::*;
 use krusty::libraries::RuntimeExceptionKind;
 
@@ -46,14 +47,15 @@ fn constructor_frame(
 
 /// What `Throwable`'s storage receives from the operands of an authenticated runtime exception
 /// constructor, read from that declaration's own parameters: `()`, `(message: String?)`,
-/// `(cause: Throwable?)` or `(message: String?, cause: Throwable?)`, the four the provider
-/// authenticates.
+/// `(cause: Throwable?)`, `(message: String?, cause: Throwable?)`, or `AssertionError`'s
+/// `(message: Any?)`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum ThrowableOperands {
     Nothing,
     Message,
     Cause,
     MessageAndCause,
+    ObjectMessage,
 }
 
 impl ThrowableOperands {
@@ -64,8 +66,7 @@ impl ThrowableOperands {
 
     /// The runtime exception class `declaration` constructs and the operands it takes. The
     /// declaration is recognized by its exact signature: a constructor declared by one of the
-    /// classes the runtime lays out itself, with one of the four parameter lists the stdlib
-    /// declares for it.
+    /// classes the runtime lays out itself, with a parameter list the stdlib declares for it.
     pub(super) fn of_constructor(
         declaration: &krusty::backend::BackendCallableFact,
     ) -> Option<(RuntimeExceptionKind, Self)> {
@@ -84,6 +85,9 @@ impl ThrowableOperands {
             [] => Self::Nothing,
             [only] if *only == message => Self::Message,
             [only] if *only == cause => Self::Cause,
+            [only] if kind == RuntimeExceptionKind::Assertion && *only == Ty::nullable(any()) => {
+                Self::ObjectMessage
+            }
             [first, second] if *first == message && *second == cause => Self::MessageAndCause,
             _ => return None,
         };
@@ -433,17 +437,30 @@ impl Body<'_> {
             }
             (ThrowableOperands::Cause, [cause]) => {
                 self.value(*cause, cause_type)?;
+                self.code.local_set(cause_local);
+                self.nullable_object_message(cause_local);
+                self.code.local_set(message_local);
+            }
+            (ThrowableOperands::ObjectMessage, [message]) => {
+                let value = self.local(REFERENCE);
+                self.value(*message, Ty::nullable(any()))?;
+                self.code.local_set(value);
+                self.nullable_object_message(value);
+                let throwable = self.runtime.exception_class(
+                    self.module,
+                    self.classifiers,
+                    RuntimeExceptionKind::Throwable.classifier(),
+                )?;
                 self.code
-                    .local_set(cause_local)
-                    .local_get(cause_local)
-                    .ref_is_null()
-                    .if_(BlockType::Value(STRING))
-                    .ref_null(string)
+                    .local_set(message_local)
+                    .local_get(value)
+                    .ref_test(false, HeapType::Concrete(throwable))
+                    .if_(BlockType::Value(REFERENCE))
+                    .local_get(value)
                     .else_()
-                    .local_get(cause_local)
-                    .call(self.runtime.object_strings.any_to_string)
+                    .ref_null(HeapType::Eq)
                     .end()
-                    .local_set(message_local);
+                    .local_set(cause_local);
             }
             (ThrowableOperands::MessageAndCause, [message, cause]) => {
                 self.value(*message, message_type)?;
@@ -456,6 +473,19 @@ impl Body<'_> {
             }
         }
         Ok((message_local, cause_local))
+    }
+
+    /// Emit `value?.toString()` for a reference already evaluated into a local.
+    fn nullable_object_message(&mut self, value: u32) {
+        self.code
+            .local_get(value)
+            .ref_is_null()
+            .if_(BlockType::Value(STRING))
+            .ref_null(HeapType::Concrete(self.runtime.string))
+            .else_()
+            .local_get(value)
+            .call(self.runtime.object_strings.any_to_string)
+            .end();
     }
 
     /// Which of the platform's two `Throwable` fields the authenticated getter `target` reads.
