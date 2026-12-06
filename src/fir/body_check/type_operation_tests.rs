@@ -214,3 +214,22 @@ fn a_cast_to_an_unbounded_parameter_or_a_class_records_no_erasure() {
         vec![None, None]
     );
 }
+
+#[test]
+fn a_cast_records_whether_its_operand_and_target_erase_to_one_classifier() {
+    let plans = cast_plans(
+        "class Box<T>(val value: T)\n\
+         fun test(star: Box<*>?, any: Any?): Any? {\n\
+             val sameClass = star as Box<String>\n\
+             val otherClass = any as Box<String>\n\
+             return sameClass\n\
+         }\n",
+    );
+    assert_eq!(
+        plans
+            .iter()
+            .map(|(plan, _)| plan.same_erased_upper_bound)
+            .collect::<Vec<_>>(),
+        vec![true, false]
+    );
+}

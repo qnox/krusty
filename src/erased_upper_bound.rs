@@ -1,8 +1,8 @@
 //! Provider-backed planning facts for checked runtime type operations.
 //!
-//! The resolver owns declaration lookup. This module reduces both sides of an `is` operation to
-//! the declaration-published classifier role that Kotlin compares after erasure, then hands only
-//! the finalized equality decision to checked FIR.
+//! This module reduces both sides of an `is` or `as` operation to the declaration-published
+//! classifier role that Kotlin compares after erasure. The resolver plans a source operation with
+//! it and library body lowering plans the same decision for a KLIB body's, from one rule.
 
 use std::collections::HashSet;
 
@@ -15,7 +15,7 @@ enum ErasedBound {
     Function(ClassifierRole),
 }
 
-pub(super) fn same_erased_upper_bound(source: &dyn SymbolSource, operand: Ty, target: Ty) -> bool {
+pub(crate) fn same_erased_upper_bound(source: &dyn SymbolSource, operand: Ty, target: Ty) -> bool {
     erased_bound(source, operand)
         .is_some_and(|operand| Some(operand) == erased_bound(source, target))
 }

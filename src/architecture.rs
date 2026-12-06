@@ -903,6 +903,9 @@ mod tests {
         // provider (`symbol_source`) and consumes the class hierarchy facts frozen by resolution.
         let allowed = [
             "assignable",
+            // A library body's cast plans its erasure with the rule the resolver plans a source
+            // cast with.
+            "erased_upper_bound",
             "fir",
             // A call of an inline function is expanded by the IR splice checked lowering shares.
             "inline_expansion",

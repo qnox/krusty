@@ -517,6 +517,9 @@ pub enum IrExpr {
         erased: Option<Ty>,
         /// A subtype operand the KLIB already accepts directly, coerced for execution.
         klib_operand_coercion: bool,
+        /// A cast whose operand type and target erase to one classifier, as the checker planned:
+        /// it changes only type arguments or nullability. `false` for every other operation.
+        same_erased_upper_bound: bool,
         /// What the operation checks on each KLIB platform, recorded by
         /// [`IrFile::record_klib_checks`].
         klib: IrKlibChecks<IrTypeCheck>,

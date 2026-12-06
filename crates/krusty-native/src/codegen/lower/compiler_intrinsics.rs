@@ -4,6 +4,9 @@
 //! declaration, and every call of a target-stdlib intrinsic such as a bit reinterpretation, arrives
 //! as an external call instead, retaining the provider's exact compiler-intrinsic fact. This
 //! boundary consumes that identity; it never reconstructs one from an owner or callable spelling.
+//! The one exception is the raw pointer operations (`native_pointers`), which the platform stdlib
+//! declares as bodyless externals without a provider fact: Native recognizes each by the complete
+//! declaration signature of its callee.
 
 use super::*;
 
@@ -158,6 +161,15 @@ impl<'a> BodyLowering<'a, '_, '_> {
         extension_receiver_parameter: Option<u32>,
         ret: Ty,
     ) -> Option<Result<Option<Value>, Unsupported>> {
+        if let Some(operation) = super::native_pointers::pointer_operation(
+            realization.declaration_owner,
+            &realization.name,
+            realization.source_receiver,
+            &realization.params,
+            realization.ret,
+        ) {
+            return Some(self.native_pointer(operation, dispatch_receiver, args, ret));
+        }
         let intrinsic = realization
             .compiler_intrinsic
             .or(realization.member_realization.compiler_intrinsic())
