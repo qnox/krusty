@@ -93,20 +93,16 @@ impl BodyLowering<'_, '_, '_> {
     }
 
     /// Invoked by an initializer's exception path while the original cause is still pending.
-    pub(super) fn wrap_pending_class_initialization_failure(&mut self) -> Result<(), Unsupported> {
-        self.runtime_call_unchecked("kt_wrap_class_initialization_failure", &[], Ty::Unit, &[])?;
+    pub(super) fn wrap_pending_initialization_failure(&mut self) -> Result<(), Unsupported> {
+        self.runtime_call_unchecked("kt_wrap_initialization_failure", &[], Ty::Unit, &[])?;
         Ok(())
     }
 
     /// Propagate the failure of a previous initialization attempt.
-    pub(super) fn throw_failed_class_initialization(
-        &mut self,
-        owner: &str,
-    ) -> Result<(), Unsupported> {
-        let message =
-            self.string_literal(format!("Could not initialize class {owner}").as_bytes())?;
+    pub(super) fn throw_failed_initialization(&mut self, message: &str) -> Result<(), Unsupported> {
+        let message = self.string_literal(message.as_bytes())?;
         self.runtime_call_unchecked(
-            "kt_throw_failed_class_initialization",
+            "kt_throw_failed_initialization",
             &[Ty::String],
             Ty::Unit,
             &[message],

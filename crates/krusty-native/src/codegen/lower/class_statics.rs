@@ -8,7 +8,7 @@
 use super::super::super::symbols::{module_class_activation_symbol, ClassActivationEntry};
 use super::*;
 use krusty::backend::class_statics::{
-    remembers_class_initialization_failure, ClassStaticPlan, ClassStaticTarget,
+    remembers_initialization_failure, ClassStaticPlan, ClassStaticTarget,
 };
 use krusty::ir::IrClassActivationStep;
 
@@ -353,7 +353,7 @@ impl BodyLowering<'_, '_, '_> {
     }
 
     fn class_initialization_failure_flag(&self, class: ClassId) -> Option<DataId> {
-        remembers_class_initialization_failure(self.file.ir)
+        remembers_initialization_failure(self.file.ir)
             .then(|| {
                 self.file
                     .class_statics
@@ -385,7 +385,7 @@ impl BodyLowering<'_, '_, '_> {
         let owner = self.file.ir.classes[class as usize]
             .fq_name()
             .replace('/', ".");
-        self.throw_failed_class_initialization(&owner)?;
+        self.throw_failed_initialization(&format!("Could not initialize class {owner}"))?;
         self.continue_in(proceed);
         Ok(())
     }
@@ -411,7 +411,7 @@ impl BodyLowering<'_, '_, '_> {
             let address = self.data_address(flag);
             let failed = self.builder.ins().iconst(types::I8, STATICS_FAILED);
             self.builder.ins().store(trusted(), failed, address, 0);
-            self.wrap_pending_class_initialization_failure()?;
+            self.wrap_pending_initialization_failure()?;
         }
         Ok(())
     }

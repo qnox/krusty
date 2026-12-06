@@ -1227,8 +1227,8 @@ extern KRef kt_pending;
 
 /* The same slot through a call, for the runtime's own use. */
 KRef kt_pending_exception(void);
-void kt_wrap_class_initialization_failure(void);
-void kt_throw_failed_class_initialization(KRef message);
+void kt_wrap_initialization_failure(void);
+void kt_throw_failed_initialization(KRef message);
 
 /* A clause took it; nothing is in flight any more. */
 void kt_clear_pending(void);
