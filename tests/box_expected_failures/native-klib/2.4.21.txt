@@ -115,7 +115,6 @@ coroutines/suspendFunctionAsCoroutine/superCallInterface.kt
 coroutines/suspendFunctionAsCoroutine/superCallOverload.kt
 coroutines/suspensionInsideSafeCallWithElvis.kt
 coroutines/tailCallOptimizations/crossinline.kt
-coroutines/tailCallOptimizations/innerObjectRetransformation.kt
 coroutines/tailCallOptimizations/tryCatch.kt
 coroutines/tailCallOptimizations/unit/functionReference.kt
 coroutines/tailCallToNothing.kt
@@ -178,7 +177,6 @@ inlineClasses/privateConstructorFunInterfaceMultiModuleGeneric.kt
 inlineClasses/removeInInlineCollectionOfInlineClassAsInt.kt
 inlineClasses/samWrapperDifferentModule.kt
 inlineClasses/samWrapperDifferentModuleGeneric.kt
-inlineClasses/unboxResultParameterWhenCapturingToCrossinlineLambda.kt
 inlineEvaluationOrder/inlineFunctionAsParameterOfQualifiedCall.kt
 innerClass/inheritanceMultipleModules1.kt
 innerClass/multipleModules.kt
@@ -192,7 +190,6 @@ ktype/nonReified_equality.kt
 ktype/nonReified_fun.kt
 ktype/nonReified_recursionInReified.kt
 ktype/nonReified_reifiedUpperBound.kt
-lambda/lambda_kt49360_withFlow.kt
 multiplatform/k2/basic/expectActualIntersectionOverride2.kt
 multiplatform/k2/basic/interfaceMethodFromSuperTypeIsImplementedInOtherExpectSuperClass.kt
 multiplatform/k2/hmpp/defaultImplsMultiInheritance.kt
