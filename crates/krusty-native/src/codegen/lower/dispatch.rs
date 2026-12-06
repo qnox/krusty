@@ -701,13 +701,17 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         } = target;
         // `kotlin.Any` and the bases the runtime lays out fill `Any`'s three slots with runtime
         // functions of their own, so a `super` call to one of those members is a call of the
-        // function the base's slot holds.
+        // function the base's slot holds. The call runs the declaration it selected, which the
+        // qualifier may inherit from such a base through classes that do not override it.
+        let implementer = self
+            .selected_declaration_owner(declaration)
+            .unwrap_or(owner);
         let runtime_slots = if kind != krusty::ir::IrSuperCallKind::Function {
             None
-        } else if super::super::super::intrinsics::is_any(owner) {
+        } else if super::super::super::intrinsics::is_any(implementer) {
             Some(model::KOTLIN_ANY_SLOTS)
         } else {
-            model::external_base(owner).map(|base| base.any_slots)
+            model::external_base(implementer).map(|base| base.any_slots)
         };
         if let Some(slots) = runtime_slots {
             let Some(member) = self.selected_any_member(declaration) else {
@@ -842,6 +846,21 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         match self.builder.inst_results(call).first().copied() {
             Some(value) => self.convert(value, Some(result), selected_result),
             None => Ok(None),
+        }
+    }
+
+    /// The class declaring the dependency declaration a `super` call selected.
+    fn selected_declaration_owner(
+        &self,
+        declaration: Option<krusty::fir::ResolvedFunctionOverrideTarget>,
+    ) -> Option<TypeName> {
+        let Some(krusty::fir::ResolvedFunctionOverrideTarget::External(member)) = declaration
+        else {
+            return None;
+        };
+        match self.file.callables.callable(member)?.declaration_owner? {
+            krusty::types::SemanticCallableOwner::Classifier(owner) => Some(owner),
+            _ => None,
         }
     }
 
