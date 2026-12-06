@@ -212,3 +212,31 @@ fun enclosing() {
     assert_eq!(reference.len(), 4, "reference ledger: {reference:#?}");
     assert_eq!(actual, reference);
 }
+
+#[test]
+fn platform_type_arguments_can_match_the_vararg_result() {
+    assert_same(
+        "of_flexible_argument",
+        &[
+            (
+                "Intermediate.java",
+                r#"import org.jetbrains.annotations.NotNull;
+public class Intermediate {
+    @NotNull static Holder<String> holder() { return new Holder<String>(); }
+}
+"#,
+            ),
+            (
+                "Main.kt",
+                r#"class Holder<T> {
+    companion object {
+        operator fun of() = Intermediate.holder()
+        operator fun of(vararg values: String): Holder<String> = Holder()
+    }
+}
+"#,
+            ),
+        ],
+        0,
+    );
+}
