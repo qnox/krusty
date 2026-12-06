@@ -18,6 +18,7 @@ pub(super) struct SuperTarget<'c> {
 
 /// One authenticated dependency operation that may be consumed by a published source-class slot.
 pub(super) struct PublishedDependencyCall<'a> {
+    pub(super) site: u32,
     pub(super) target: krusty::fir::ExternalCallableId,
     pub(super) key: krusty::backend::class_tables::module_slots::PlanKey,
     pub(super) slot_identity: krusty::fir::ExternalCallableId,
@@ -39,6 +40,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         use krusty::types::SemanticCallableOwner;
 
         let PublishedDependencyCall {
+            site,
             target,
             key,
             slot_identity,
@@ -96,6 +98,19 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 owner.render()
             )));
         }
+        let callee = match callee {
+            Ok(callee) => callee,
+            Err(reason) => return Some(Err(Unsupported::from(reason))),
+        };
+        let frame = match krusty::backend::published_dependency_member_frame(
+            self.file.ir,
+            site,
+            &fact,
+            &callee,
+        ) {
+            Ok(frame) => frame,
+            Err(reason) => return Some(Err(Unsupported::from(reason))),
+        };
         let (slot, slot_parameters, slot_result) = match self.file.slot_plan.table(owner) {
             Some(Ok(table)) => {
                 let Some(&slot) = table.slots.get(&key) else {
@@ -145,56 +160,31 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                         owner.render()
                     )));
                 };
-                let parameters = fact
-                    .declared_params
-                    .as_deref()
-                    .unwrap_or(fact.params.as_slice())
-                    .to_vec();
-                (slot, parameters, fact.declared_ret.unwrap_or(fact.ret))
+                (
+                    slot,
+                    frame.declared_parameters.to_vec(),
+                    frame.declared_result,
+                )
             }
         };
-        let callee = match callee {
-            Ok(callee) => callee,
-            Err(reason) => return Some(Err(Unsupported::from(reason))),
-        };
-        let selected = krusty::backend::instantiate_dependency_signature(&fact, &callee)
-            .map_err(Unsupported::from);
-        let selected = match selected {
-            Ok(selected) => selected,
-            Err(error) => return Some(Err(error)),
-        };
-        let declared_parameters = fact
-            .declared_params
-            .as_deref()
-            .unwrap_or(fact.params.as_slice());
-        let declared_result = fact.declared_ret.unwrap_or(fact.ret);
-        let krusty::ir::Callee::External {
-            params: checked_parameters,
-            ret: checked_result,
-            ..
-        } = &callee
-        else {
-            return Some(Err(declined!("a checked external member call")));
-        };
-        if selected.parameters.as_ref() != checked_parameters.as_slice()
-            || selected.result != *checked_result
-            || declared_parameters != slot_parameters.as_slice()
-            || declared_result != slot_result
+        if frame.declared_parameters.as_ref() != slot_parameters.as_slice()
+            || frame.declared_result != slot_result
         {
             return Some(Err(declined!(
                 "a selected call frame that disagrees with the published slot for `{}`",
                 owner.render()
             )));
         }
-        let checked_result = *checked_result;
-        let physical_result = fact.physical_ret;
-        let mut physical_parameters = Vec::with_capacity(fact.physical_params.len() + 1);
-        physical_parameters.push(Ty::obj_name(owner));
-        physical_parameters.extend(fact.physical_params.iter().copied());
-        let expected = match self
-            .file
-            .signature_of(&physical_parameters, physical_result)
-        {
+        let checked_result = frame.applied_result;
+        let (physical_parameters, physical_result) =
+            krusty::backend::class_tables::module_slots::carried(
+                &fact.physical_params,
+                fact.physical_ret,
+                frame.suspend,
+            );
+        let mut physical_frame = vec![Ty::obj_name(owner)];
+        physical_frame.extend(physical_parameters.iter().copied());
+        let expected = match self.file.signature_of(&physical_frame, physical_result) {
             Ok(expected) => expected,
             Err(error) => return Some(Err(error)),
         };
