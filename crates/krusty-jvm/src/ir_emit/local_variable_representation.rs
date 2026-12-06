@@ -267,7 +267,11 @@ impl Emitter<'_> {
     ) {
         // A guard receiver's declaration ends here however it is emitted, so the guard state is
         // taken before an operand binding that shares its local returns.
-        let declared_in_guard = self.guard_receiver_declaration.take() == Some(declaration);
+        let guard = self
+            .guard_receiver_declaration
+            .take()
+            .filter(|&(receiver, _)| receiver == declaration)
+            .map(|(_, guard)| guard);
         if self.shares_local_operand(declaration, index, initializer) {
             return;
         }
@@ -285,7 +289,9 @@ impl Emitter<'_> {
             })
             .unwrap_or_else(|| slot_type(self.ir, declaration, semantic_ty));
 
-        if declared_in_guard && self.reuse_stable_guard_receiver(index, initializer, slot_ty) {
+        if guard.is_some_and(|guard| {
+            self.reuse_stable_guard_receiver(guard, index, initializer, slot_ty)
+        }) {
             return;
         }
 
@@ -357,7 +363,7 @@ impl Emitter<'_> {
                 self.ir.expr(initializer),
                 IrExpr::Block { value: Some(guard), .. } if self.ir.null_guards.contains(guard)
             );
-            let inside_condition = declared_in_guard
+            let inside_condition = guard.is_some()
                 || self.ir.elvis_temporaries.contains_key(&declaration) && !over_safe_call;
             let materialize = |emitter: &mut Self, code: &mut CodeBuilder| {
                 emitter.materialize_initializer(
