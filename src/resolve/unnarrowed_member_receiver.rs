@@ -117,6 +117,8 @@ impl Checker<'_> {
             self.unnarrowed_read_type(scope, operand, (actual, any), true)
         });
         let actual = operands.map(|(_, actual)| actual);
+        let original = [0, 1].map(|side| declared[side].unwrap_or(actual[side]));
+        self.check_equality_bound_comparison(scope, equality, original, actual);
         let numeric = |ty: Ty| {
             let ty = ty.canonical_semantic();
             ty.nullable_primitive().unwrap_or(ty)
