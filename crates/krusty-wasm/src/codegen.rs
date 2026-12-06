@@ -108,9 +108,9 @@ impl Started {
     fn new(target: WasmTarget, library: crate::runtime::LibraryBehavior) -> Self {
         let mut module = Module::default();
         // The object model's types come first, so their indices are the ones `lower` names.
-        Runtime::declare_types(&mut module);
-        let mut host = Host::import(&mut module, target);
-        host.declare(&mut module);
+        let strings = Runtime::declare_types(&mut module);
+        let mut host = Host::import(&mut module, target, strings.1);
+        host.declare(&mut module, strings);
         let runtime = Runtime::start(&mut module, &host, library);
         Self {
             module,
@@ -266,6 +266,7 @@ impl Backend for WasmBackend {
         lower::array_storage::calls::recognize(signature).is_some()
             || krusty::backend::throwable_storage::SuppressionAccessor::from_declaration(signature)
                 .is_some()
+            || krusty::backend::throwable_storage::is_stack_getter(signature)
     }
 
     /// An array classifier's `storage` property is this target's own array storage, and an
