@@ -157,13 +157,13 @@ impl SymbolSource for ResolverSource<'_> {
         }
     }
 
-    fn fragment_hidden_classifier(
+    fn classifier_for_hierarchy(
         &self,
         internal: TypeName,
     ) -> Option<std::sync::Arc<crate::libraries::LibraryType>> {
         match self {
-            Self::Direct(source) => source.fragment_hidden_classifier(internal),
-            Self::Memoized(source) => source.fragment_hidden_classifier(internal),
+            Self::Direct(source) => source.classifier_for_hierarchy(internal),
+            Self::Memoized(source) => source.classifier_for_hierarchy(internal),
         }
     }
 

@@ -1020,3 +1020,22 @@ fn a_context_property_expect_has_no_default_accessor_storage() {
     assert_eq!(compiled.krusty.0, 0, "krusty: {}", compiled.krusty.1);
     assert_eq!(compiled.krusty.2, compiled.kotlinc.2);
 }
+
+#[test]
+fn a_common_subclass_cannot_name_an_actual_only_nested_class() {
+    let compiled = compile_sources(
+        "package p\nexpect open class A()\nclass C : A() { fun leaked(): PlatformOnly? = null }\n",
+        "package p\nactual open class A { class PlatformOnly }\n",
+        common_and_jvm,
+    );
+    assert_eq!(compiled.kotlinc.0, 1, "kotlinc: {}", compiled.kotlinc.1);
+    assert!(
+        compiled
+            .kotlinc
+            .1
+            .contains("unresolved reference 'PlatformOnly'"),
+        "{}",
+        compiled.kotlinc.1,
+    );
+    assert_eq!(compiled.krusty, compiled.kotlinc);
+}
