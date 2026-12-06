@@ -293,6 +293,10 @@ impl Checker<'_> {
                 .setter
                 .as_ref()
                 .map_or(&[][..], |setter| &setter.annotations[..]),
+            PropertyAnnotationSite::SetterParameter => property
+                .setter
+                .as_ref()
+                .map_or(&[][..], |setter| &setter.param_annotations[..]),
             _ => &[],
         };
         for entry in accessor {

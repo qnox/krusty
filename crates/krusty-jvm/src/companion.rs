@@ -724,29 +724,13 @@ pub(super) fn lower_companion_properties(
             .initializer
             .filter(|_| !retain_initializer_stores.contains(&candidate.companion));
         ir.statics[static_index as usize].init = None;
-        if let Some((mut initializer, _)) = separate_initializer {
-            if krusty::ir::read_values(ir, initializer).contains(&0) {
-                let outer = ir.classes[candidate.outer as usize].fq_name;
-                let companion = ir.classes[candidate.companion as usize].fq_name;
-                let singleton = ir.add_expr(IrExpr::ExternalStaticInstance {
-                    owner: outer,
-                    ty: companion,
-                    field: super::companion_storage::field_name(outer, companion).to_string(),
-                });
-                let binding = ir.add_expr(IrExpr::Variable {
-                    index: 0,
-                    ty: Ty::obj_name(companion),
-                    init: Some(singleton),
-                    named: false,
-                });
-                initializer = ir.add_expr(IrExpr::Block {
-                    stmts: vec![binding],
-                    value: Some(initializer),
-                });
-            }
+        if let Some((initializer, _)) = separate_initializer {
+            let outer = ir.classes[candidate.outer as usize].fq_name;
+            // Hoisting moves this initializer into the same outer static scope as the companion
+            // body. Its receiver reads the already-published singleton field in that scope.
+            reload_companion_instance(ir, outer, candidate.companion, initializer);
             ir.statics[static_index as usize].init = Some(initializer);
             // The outer `<clinit>` now evaluates the initializer, so it owns the lambdas too.
-            let outer = ir.classes[candidate.outer as usize].fq_name;
             move_initializer_lambdas(
                 ir,
                 candidate.companion,
