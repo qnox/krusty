@@ -1031,6 +1031,20 @@ fn wasm_library_suspend_coroutine_runs() {
     );
 }
 
+#[test]
+fn wasm_annotation_and_data_class_equality_canonicalizes_nan_payloads() {
+    let source = include_str!("fixtures/annotation_float_equality/FloatEquality.kt");
+    let program = format!(
+        r#"{source}
+fun box(): String {{
+    val actual = floatingEquality()
+    return if (actual == "true,true,true,true,true,true,false,false") "OK" else actual
+}}
+"#
+    );
+    expect_wasm_box(&program, "AnnotationFloatPayloads");
+}
+
 /// Run `src` directly against both Wasm targets' KLIBs and runtimes; every target must answer `OK`.
 /// Skips only where a directly invoked lane cannot run; target-owned harness passes require it.
 fn expect_wasm_box(src: &str, stem: &str) {

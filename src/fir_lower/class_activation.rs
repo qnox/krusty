@@ -40,7 +40,7 @@ pub(super) fn record(index: &ResolvedModuleIndex, ir: &mut IrFile) {
         program_order(KotlincPlatform::WasmJs),
     );
     for position in 0..ir.statics.len() {
-        let deferred = waits_for_its_class(ir, &ir.statics[position]);
+        let deferred = waits_for_its_class(index, ir, position);
         let after = writes_after_companion(index, &ir.statics[position]);
         let phase = |program_order| match (program_order, after) {
             (false, _) => IrStaticPhase::WithCompanion,
@@ -73,8 +73,16 @@ pub(super) fn record(index: &ResolvedModuleIndex, ir: &mut IrFile) {
         );
         let steps = activation(index, class.fq_name, wasm_sequence);
         class.activation = IrClassActivation {
-            native: native_triggers(profile, ir_companion_blocks, class.fq_name, &native_steps),
-            wasm: wasm_triggers(profile, class.fq_name, &steps),
+            native: native_triggers(
+                profile,
+                ir_companion_blocks,
+                class.is_enum,
+                class.fq_name,
+                &native_steps,
+            ),
+            wasm: wasm_triggers(profile, class.fq_name, &steps, |owner| {
+                has_class_static_initializers(index, owner)
+            }),
             native_steps: native_steps.into_boxed_slice(),
             steps: steps.into_boxed_slice(),
         };
@@ -112,15 +120,16 @@ fn hierarchy_on_constructor_entry(
 fn native_triggers(
     profile: ReferenceProfile,
     companion_blocks: bool,
+    enum_class: bool,
     class: TypeName,
     steps: &[IrClassActivationStep],
 ) -> IrActivationTriggers {
     if !profile.has(Quirk::NativeClassInitializesAlone) {
         return language_triggers(class, steps);
     }
-    if companion_blocks {
-        // With `CompanionBlocks` kotlinc-native initializes a class as the language rule does,
-        // supertypes first, but still on entry to its constructor, after the arguments.
+    if companion_blocks && (!enum_class || profile.at_least(KotlinVersion::V2_5_0)) {
+        // With `CompanionBlocks` kotlinc-native initializes supertypes before the class,
+        // on constructor entry after arguments. The enum initializer gains this rule in 2.5.
         return hierarchy_on_constructor_entry(class, steps);
     }
     // The constructor initializes the class's companion object itself, so entering it runs only
@@ -150,6 +159,7 @@ fn wasm_triggers(
     profile: ReferenceProfile,
     class: TypeName,
     steps: &[IrClassActivationStep],
+    has_initializers: impl Fn(TypeName) -> bool,
 ) -> IrActivationTriggers {
     if !profile.has(Quirk::WasmClassInitializesInItsConstructor) {
         return language_triggers(class, steps);
@@ -159,9 +169,7 @@ fn wasm_triggers(
     }
     let (with_statics, companions): (Vec<_>, Vec<_>) =
         steps.iter().copied().partition(|&step| match step {
-            IrClassActivationStep::Companion(owner) => {
-                steps.contains(&IrClassActivationStep::OwnStatics(owner))
-            }
+            IrClassActivationStep::Companion(owner) => has_initializers(owner),
             IrClassActivationStep::OwnStatics(_)
             | IrClassActivationStep::OwnStaticsAfterCompanion(_)
             | IrClassActivationStep::Dependency(_) => true,
@@ -188,20 +196,41 @@ fn own_statics(class: TypeName, steps: &[IrClassActivationStep]) -> Box<[IrClass
         .collect()
 }
 
-/// Whether `declaration`'s initializer runs with its class rather than with the file.
-///
-/// Two initializers cannot tell the difference, so they stay with the file. A `const val`'s is a
-/// compile-time constant. A delegated property's `KProperty` metadata is a property reference: one
-/// emitted object per property with no state of its own, the same value however early it is asked
-/// for. A static with no initializer has nothing to run.
-fn waits_for_its_class(ir: &IrFile, declaration: &IrStatic) -> bool {
-    declaration.owner.is_some()
-        && !declaration.is_const
-        && declaration.init.is_some_and(|init| {
-            !matches!(
-                ir.expr(init),
-                IrExpr::Checked(checked)
-                    if matches!(&**checked, IrCheckedOperation::PropertyReference { .. })
+/// Whether storage and its initializer belong to the owning class's static phase.
+fn waits_for_its_class(index: &ResolvedModuleIndex, ir: &IrFile, position: usize) -> bool {
+    let declaration = &ir.statics[position];
+    let Some(owner) = declaration.owner else {
+        return false;
+    };
+    if declaration.is_const {
+        return false;
+    }
+    // A delegate's KProperty object has no state of its own and remains file-owned.
+    match declaration.init {
+        Some(init) => !matches!(
+            ir.expr(init),
+            IrExpr::Checked(checked)
+                if matches!(&**checked, IrCheckedOperation::PropertyReference { .. })
+        ),
+        // Storage without an initializer still triggers the class on access. Keeping the slot
+        // in that phase also registers it as a Native GC root before the first assignment.
+        None => {
+            ir.companion_blocks.is_storage(position as u32)
+                && records_default_block_storage(index, owner)
+        }
+    }
+}
+
+/// Classes, interfaces, and enums have a static phase. Object and value-class storage participates
+/// in those declarations' separate initialization.
+fn records_default_block_storage(index: &ResolvedModuleIndex, classifier: TypeName) -> bool {
+    index
+        .classifier_declaration(classifier)
+        .is_some_and(|class| {
+            !flags(index, class).has(
+                DeclarationFlags::SINGLETON
+                    | DeclarationFlags::VALUE
+                    | DeclarationFlags::VALUE_KEYWORD,
             )
         })
 }
@@ -270,8 +299,8 @@ fn own_steps(
     if has_class_statics(index, classifier) {
         steps.push(IrClassActivationStep::OwnStatics(classifier));
     }
-    let companion = companion_of(index, declaration);
-    if companion.is_some() {
+    let companion = index.companion_declaration(declaration);
+    if companion_of(index, declaration).is_some() {
         steps.push(IrClassActivationStep::Companion(classifier));
     }
     if let (true, Some(companion)) = (program_order, companion) {
@@ -296,7 +325,7 @@ fn writes_after_companion(index: &ResolvedModuleIndex, declaration: &IrStatic) -
     declaration
         .owner
         .and_then(|owner| index.classifier_declaration(owner))
-        .and_then(|owner| companion_of(index, owner))
+        .and_then(|owner| index.companion_declaration(owner))
         .and_then(|companion| source_order(index, companion))
         .is_some_and(|order| declaration.source_order > order)
 }
@@ -314,7 +343,7 @@ fn writes_statics_after(
     index
         .companion_block_properties(classifier)
         .iter()
-        .filter(|&&property| runs_with_class(index, property))
+        .filter(|&&property| runs_with_class(index, classifier, property))
         .filter_map(|&property| source_order(index, property))
         .any(|order| order > companion_order)
 }
@@ -341,8 +370,10 @@ fn enumerate_superinterface(
     let initializes = index
         .classifier_identity(interface)
         .is_some_and(|classifier| {
-            has_class_statics(index, classifier)
-                || (rule.interface_companions && companion_of(index, interface).is_some())
+            has_class_static_initializers(index, classifier)
+                || (rule.interface_companions
+                    && (has_class_statics(index, classifier)
+                        || companion_of(index, interface).is_some()))
         })
         && declares_non_abstract_member(index, interface);
     if initializes && !order.contains(&interface) {
@@ -356,15 +387,32 @@ fn has_class_statics(index: &ResolvedModuleIndex, classifier: TypeName) -> bool 
     index
         .companion_block_properties(classifier)
         .iter()
-        .any(|&property| runs_with_class(index, property))
+        .any(|&property| runs_with_class(index, classifier, property))
 }
 
-/// Whether a block property's initializer runs with its class: it has an initializer or a
-/// delegate that is not a compile-time constant.
-fn runs_with_class(index: &ResolvedModuleIndex, property: DeclarationId) -> bool {
+/// Whether a block property owns storage in the class's static phase.
+fn runs_with_class(
+    index: &ResolvedModuleIndex,
+    classifier: TypeName,
+    property: DeclarationId,
+) -> bool {
     let flags = flags(index, property);
-    (flags.has(DeclarationFlags::HAS_INITIALIZER) || flags.has(DeclarationFlags::DELEGATED))
-        && !flags.has(DeclarationFlags::CONST)
+    initializes_with_class(flags)
+        || (flags.has(DeclarationFlags::LATEINIT)
+            && records_default_block_storage(index, classifier))
+}
+
+/// In Kotlin/Wasm 2.4, storage at its default value does not make the companion eager.
+fn has_class_static_initializers(index: &ResolvedModuleIndex, classifier: TypeName) -> bool {
+    index
+        .companion_block_properties(classifier)
+        .iter()
+        .any(|&property| initializes_with_class(flags(index, property)))
+}
+
+fn initializes_with_class(flags: DeclarationFlags) -> bool {
+    !flags.has(DeclarationFlags::CONST)
+        && flags.has(DeclarationFlags::HAS_INITIALIZER | DeclarationFlags::DELEGATED)
 }
 
 /// Whether `interface` declares a member function or property that is not abstract.
@@ -451,6 +499,16 @@ mod tests {
         (leaf, steps)
     }
 
+    fn wasm_fixture_triggers(
+        profile: ReferenceProfile,
+        class: TypeName,
+        steps: &[IrClassActivationStep],
+    ) -> IrActivationTriggers {
+        wasm_triggers(profile, class, steps, |owner| {
+            steps.contains(&OwnStatics(owner))
+        })
+    }
+
     #[test]
     fn the_language_rule_initializes_the_whole_class_before_the_arguments() {
         let (class, steps) = leaf();
@@ -461,8 +519,11 @@ mod tests {
         let fixed = ReferenceProfile::of_release(KotlinVersion::newest())
             .with_quirk(Quirk::NativeClassInitializesAlone, false)
             .with_quirk(Quirk::WasmClassInitializesInItsConstructor, false);
-        assert_eq!(native_triggers(fixed, false, class, &steps), triggers);
-        assert_eq!(wasm_triggers(fixed, class, &steps), triggers);
+        assert_eq!(
+            native_triggers(fixed, false, false, class, &steps),
+            triggers
+        );
+        assert_eq!(wasm_fixture_triggers(fixed, class, &steps), triggers);
     }
 
     #[test]
@@ -471,7 +532,7 @@ mod tests {
         let profile = ReferenceProfile::of_release(KotlinVersion::newest())
             .with_quirk(Quirk::NativeClassInitializesAlone, true)
             .with_quirk(Quirk::WasmClassInitializesInItsConstructor, false);
-        let triggers = native_triggers(profile, false, class, &steps);
+        let triggers = native_triggers(profile, false, false, class, &steps);
         assert!(triggers.before_arguments.is_empty());
         assert_eq!(&*triggers.on_constructor_entry, [OwnStatics(class)]);
         assert_eq!(
@@ -479,7 +540,7 @@ mod tests {
             [OwnStatics(class), Companion(class)]
         );
         assert_eq!(
-            wasm_triggers(profile, class, &steps),
+            wasm_fixture_triggers(profile, class, &steps),
             language_triggers(class, &steps)
         );
     }
@@ -489,7 +550,7 @@ mod tests {
         let (class, steps) = leaf();
         let profile = ReferenceProfile::of_release(KotlinVersion::newest())
             .with_quirk(Quirk::NativeClassInitializesAlone, true);
-        let triggers = native_triggers(profile, true, class, &steps);
+        let triggers = native_triggers(profile, true, false, class, &steps);
         assert!(triggers.before_arguments.is_empty());
         assert_eq!(&*triggers.on_constructor_entry, steps.as_slice());
         assert_eq!(
@@ -499,6 +560,23 @@ mod tests {
         assert_eq!(
             triggers.before_companion,
             language_triggers(class, &steps).before_companion
+        );
+    }
+
+    #[test]
+    fn native_enum_hierarchy_activation_follows_the_reference_release() {
+        let enum_class = type_name("p/Choice");
+        let base = type_name("p/Base");
+        let steps = [OwnStatics(base), OwnStatics(enum_class)];
+        let old = ReferenceProfile::of_release(KotlinVersion::V2_4_21);
+        let stable = ReferenceProfile::of_release(KotlinVersion::V2_5_0);
+        assert_eq!(
+            &*native_triggers(old, true, true, enum_class, &steps).on_static_use,
+            [OwnStatics(enum_class)]
+        );
+        assert_eq!(
+            &*native_triggers(stable, true, true, enum_class, &steps).on_static_use,
+            steps
         );
     }
 
@@ -525,7 +603,7 @@ mod tests {
         let profile = ReferenceProfile::of_release(KotlinVersion::V2_4_21)
             .with_quirk(Quirk::NativeClassInitializesAlone, false)
             .with_quirk(Quirk::WasmClassInitializesInItsConstructor, true);
-        let triggers = wasm_triggers(profile, class, &steps);
+        let triggers = wasm_fixture_triggers(profile, class, &steps);
         let [base, middle] = ["p/Base", "p/Middle"].map(type_name);
         let with_statics = [
             Dependency(type_name("q/Root")),
@@ -540,16 +618,28 @@ mod tests {
         assert_eq!(&*triggers.on_constructor_entry, constructed.as_slice());
         assert_eq!(&*triggers.on_static_use, with_statics);
         assert_eq!(
-            native_triggers(profile, false, class, &steps),
+            native_triggers(profile, false, false, class, &steps),
             language_triggers(class, &steps)
         );
+    }
+
+    #[test]
+    fn kotlin_wasm_2_4_keeps_a_companion_lazy_with_only_default_storage() {
+        let (class, steps) = leaf();
+        let profile = ReferenceProfile::of_release(KotlinVersion::V2_4_21);
+        let triggers = wasm_triggers(profile, class, &steps, |owner| {
+            owner != class && steps.contains(&OwnStatics(owner))
+        });
+        assert!(triggers.on_static_use.contains(&OwnStatics(class)));
+        assert!(!triggers.on_static_use.contains(&Companion(class)));
+        assert!(triggers.on_constructor_entry.contains(&Companion(class)));
     }
 
     #[test]
     fn kotlin_wasm_2_5_initializes_the_hierarchy_after_constructor_arguments() {
         let (class, steps) = leaf();
         let profile = ReferenceProfile::of_release(KotlinVersion::V2_5_0);
-        let triggers = wasm_triggers(profile, class, &steps);
+        let triggers = wasm_fixture_triggers(profile, class, &steps);
         assert!(triggers.before_arguments.is_empty());
         assert_eq!(&*triggers.on_constructor_entry, steps.as_slice());
         assert_eq!(&*triggers.on_static_use, steps.as_slice());

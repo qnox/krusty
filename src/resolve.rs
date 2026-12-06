@@ -14862,6 +14862,7 @@ impl<'a> Checker<'a> {
                                     p,
                                     ty,
                                     None,
+                                    None,
                                     index < f.context_count,
                                 );
                             }
@@ -15051,7 +15052,7 @@ impl<'a> Checker<'a> {
             });
             for (index, (p, &ty)) in f.params.iter().zip(&semantic_params).enumerate() {
                 if p.name != "_" {
-                    c.declare_function_parameter(scope, p, ty, None, index < f.context_count);
+                    c.declare_function_parameter(scope, p, ty, None, None, index < f.context_count);
                 }
             }
             match &f.body.clone() {
@@ -31864,40 +31865,6 @@ impl<'a> Checker<'a> {
             .collect::<Vec<_>>();
         for (annotation, arguments) in applications {
             self.check_type_parameter_annotation_application(scope, &annotation, &arguments);
-        }
-    }
-
-    /// Kotlin's strict-equality contract keeps the declared `equals(Any?)` ABI while making an
-    /// `@EqualityBound(C::class)` parameter read as `C` inside the body. Return only the semantic
-    /// class-literal type; the lexical binding remains declared as `Any?`, so checked FIR emits an
-    /// explicit smart-cast conversion instead of changing the function signature.
-    fn equality_bound_parameter_ty(
-        &mut self,
-        scope: &CheckerScope<'_>,
-        parameter: &Param,
-    ) -> Option<Ty> {
-        let annotation = parameter.annotations.iter().position(|annotation| {
-            self.annotation_identity_in_scope(scope, annotation)
-                .is_some_and(|identity| identity.matches("kotlin/EqualityBound"))
-        })?;
-        let argument = *parameter.annotation_args.get(annotation)?.first()?;
-        let Expr::CallableRef {
-            receiver: Some(receiver),
-            name,
-        } = self.file.expr(argument)
-        else {
-            return None;
-        };
-        if name != "class" {
-            return None;
-        }
-        match self.file.expr(*receiver) {
-            Expr::Name(name) => self.class_literal_unbound_ty(scope, argument, name),
-            _ => self
-                .qualifier(scope, QualifierInput::Expression(*receiver))
-                .ok()
-                .and_then(ResolvedQualifier::classifier)
-                .map(Ty::obj_name),
         }
     }
 

@@ -39,6 +39,7 @@ use super::{carrier, Body, FileContext, Unsupported, STRING};
 /// The heap type of the runtime's `String`, type 1 (see `STRING`).
 pub(super) const STRING_HEAP: HeapType = HeapType::Concrete(1);
 
+mod annotation_members;
 mod override_bridges;
 mod root_any;
 mod unrealized_members;
@@ -1598,16 +1599,7 @@ impl Body<'_> {
             .referenced_module_properties
             .get(&target)
             .ok_or_else(|| "a cross-file property with no module record".to_string())?;
-        // A `companion { }` block property's checked receiver is the class that declared the
-        // block, which names its storage's owner rather than an operand of the access.
-        let block_member = matches!(
-            reference.placement,
-            krusty::ir::IrStaticPlacement::CompanionBlock { .. }
-        );
-        if reference.owner.is_some()
-            || (reference.extension_receiver.is_some() && !block_member)
-            || !reference.context_parameters.is_empty()
-        {
+        if !super::super::property_registry::receiverless_storage(reference) {
             return Err("a cross-file property storage with a receiver".to_string());
         }
         if reference.ty != storage.ty || reference.mutable != storage.mutable {
@@ -2067,6 +2059,27 @@ pub(super) fn define_class_functions(
                 krusty::fx_hash::HashMap::default(),
                 Ty::Unit,
             );
+            // A companion's getter is its owner's initialization: the owner's superclasses
+            // initialize first, then the companion's own superclasses, then the companion. The
+            // owner itself is in progress here, so the companion's chain does not re-enter it.
+            let owner = class
+                .is_companion
+                .then(|| {
+                    ir.classes
+                        .iter()
+                        .position(|owner| owner.companion_class == Some(class.fq_name_id()))
+                })
+                .flatten()
+                .map(|owner| owner as ClassId);
+            if let Some(owner) = owner {
+                body.return_current_companion_during_statics(owner, singleton.global);
+            }
+            // A direct use of an enum's companion first runs the enum's guarded initializer.
+            // That initializer reaches this getter again after constructing the constants.
+            let owner = match owner {
+                Some(owner) if body.run_enum_initializer(owner)? => None,
+                owner => owner,
+            };
             // A recursive getter returns the same slot. Mark activation before it can call a
             // superclass or superinterface, while that slot is still unpublished.
             if let Some(started) = started {
@@ -2081,18 +2094,6 @@ pub(super) fn define_class_functions(
                     .ref_is_null()
                     .if_(BlockType::Empty);
             }
-            // A companion's getter is its owner's initialization: the owner's superclasses
-            // initialize first, then the companion's own superclasses, then the companion. The
-            // owner itself is in progress here, so the companion's chain does not re-enter it.
-            let owner = class
-                .is_companion
-                .then(|| {
-                    ir.classes
-                        .iter()
-                        .position(|owner| owner.companion_class == Some(class.fq_name_id()))
-                })
-                .flatten()
-                .map(|owner| owner as ClassId);
             for activated in owner.into_iter().chain([id]) {
                 body.activate_class_fully(activated, owner)?;
             }
@@ -2135,6 +2136,7 @@ pub(super) fn define_class_functions(
             },
         );
     }
+    annotation_members::define_annotation_members(context, classes, module, runtime)?;
     override_bridges::define_override_bridges(context, classes, module, runtime)
 }
 

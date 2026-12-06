@@ -5,7 +5,8 @@
 //! `TokenKind::Unknown` with a diagnostic, so later stages can still make progress.
 
 use crate::diag::{DiagSink, Span};
-use crate::token::{decode_char_literal_content, keyword, Token, TokenKind};
+pub(crate) use crate::token::Token;
+use crate::token::{decode_char_literal_content, keyword, TokenKind};
 
 pub fn lex(src: &str, diags: &mut DiagSink) -> Vec<Token> {
     lexer(src, diags).run()

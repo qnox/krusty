@@ -382,6 +382,9 @@ impl Body<'_> {
         class: ClassId,
         steps: fn(&krusty::ir::IrActivationTriggers) -> &[IrClassActivationStep],
     ) -> Result<(), Unsupported> {
+        if self.run_enum_initializer(class)? {
+            return Ok(());
+        }
         let steps = steps(&self.ir.classes[class as usize].activation.wasm).to_vec();
         self.run_activation_steps(&steps, None)
     }
@@ -394,6 +397,9 @@ impl Body<'_> {
         class: ClassId,
         initializing: Option<ClassId>,
     ) -> Result<(), Unsupported> {
+        if self.run_enum_initializer(class)? {
+            return Ok(());
+        }
         let steps = self.ir.classes[class as usize].activation.steps.clone();
         // The owner's statics written after its companion object run when the companion has been
         // constructed, not before it: the companion's getter runs them itself.
@@ -408,6 +414,27 @@ impl Body<'_> {
             })
             .collect();
         self.run_activation_steps(&steps, initializing)
+    }
+
+    /// A read during the earlier static phase observes the existing companion slot. Let the
+    /// outer activation finish that phase before the getter constructs the companion.
+    pub(super) fn return_current_companion_during_statics(&mut self, owner: ClassId, slot: u32) {
+        let statics = self.class_initializers;
+        if !statics
+            .plan
+            .own_statics_precede_companion(self.ir, owner, ClassStaticTarget::Wasm)
+        {
+            return;
+        }
+        let flag = statics.classes[&owner].flag;
+        self.code
+            .global_get(flag)
+            .i32_const(STATICS_STARTED)
+            .op(EQ32)
+            .if_(BlockType::Empty)
+            .global_get(slot)
+            .return_()
+            .end();
     }
 
     /// Run the statics of `class` written after its companion object, when its recorded
@@ -429,7 +456,18 @@ impl Body<'_> {
         Ok(())
     }
 
-    fn run_activation_steps(
+    /// Run the shared initializer when a use reaches an enum.
+    pub(super) fn run_enum_initializer(&mut self, class: ClassId) -> Result<bool, Unsupported> {
+        let Some(initializer) = self.ir.enum_initializers().get(&class) else {
+            return Ok(false);
+        };
+        let function = self.functions[*initializer as usize]
+            .ok_or("an enum initializer without an emitted body")?;
+        self.code.call(function);
+        Ok(true)
+    }
+
+    pub(super) fn run_activation_steps(
         &mut self,
         steps: &[IrClassActivationStep],
         initializing: Option<ClassId>,
