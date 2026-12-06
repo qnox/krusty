@@ -118,7 +118,9 @@ pub use property_accessor_role::{PropertyAccessorCandidate, PropertyAccessorRole
 pub use property_producer::PropertyProducer;
 pub use provider_override::ProviderOverrideSlot;
 pub use result_nullability::{ResultEnhancement, ReturnInfo};
-pub use runtime_exception::{RuntimeExceptionKind, RuntimeExceptionLayout};
+pub use runtime_exception::{
+    null_assertion_message_is_absent, RuntimeExceptionKind, RuntimeExceptionLayout,
+};
 pub(crate) use sam_application::{sam_application_bindings, sam_substitute};
 pub use singleton_dispatch::SingletonDispatch;
 pub(crate) use source_inputs::{ReceiverInputBounds, SourceInputDeclaration};

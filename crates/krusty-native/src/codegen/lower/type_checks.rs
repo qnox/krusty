@@ -1056,8 +1056,14 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                     return Ok(None);
                 }
                 let object = object.ok_or_else(|| declined!("a `Unit` message for `{name}`"))?;
-                let message =
-                    self.runtime_call("kt_throwable_render_message", &[any()], any(), &[object])?;
+                let render = if krusty::libraries::null_assertion_message_is_absent(
+                    self.file.ir.reference,
+                ) {
+                    "kt_throwable_render_message"
+                } else {
+                    "kt_to_string"
+                };
+                let message = self.runtime_call(render, &[any()], any(), &[object])?;
                 if self.terminated {
                     return Ok(None);
                 }

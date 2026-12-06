@@ -297,6 +297,16 @@ fn defect(quirk: Quirk) -> Option<Defect> {
     match quirk {
         Quirk::InlineObjectInnerClassKeepsOriginalSingletonName
         | Quirk::InlineObjectInnerClassKeepsOriginalSamWrapperName => None,
+        Quirk::NullAssertionErrorObjectMessageIsAbsent => Some(Defect {
+            fixed_on: &[KotlincPlatform::Jvm],
+            source: r#"fun box(): String = AssertionError(null as Any?).message ?: "<absent>""#,
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Answer("<absent>".to_string()),
+            fixed: Outcome::Answer("null".to_string()),
+            wasm: None,
+            otherwise: &[],
+        }),
         Quirk::NativeIntegerDivisionByZeroHasNoMessage => Some(Defect {
             fixed_on: &[KotlincPlatform::Jvm],
             source: INTEGER_DIVISION_BY_ZERO_MESSAGE,

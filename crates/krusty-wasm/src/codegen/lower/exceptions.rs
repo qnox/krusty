@@ -453,7 +453,13 @@ impl Body<'_> {
                 let value = self.local(REFERENCE);
                 self.value(*message, Ty::nullable(any()))?;
                 self.code.local_set(value);
-                self.nullable_object_message(value);
+                if krusty::libraries::null_assertion_message_is_absent(self.ir.reference) {
+                    self.nullable_object_message(value);
+                } else {
+                    self.code
+                        .local_get(value)
+                        .call(self.runtime.object_strings.any_to_string);
+                }
                 let throwable = self.runtime.exception_class(
                     self.module,
                     self.classifiers,
