@@ -297,6 +297,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
     match quirk {
         Quirk::InlineObjectInnerClassKeepsOriginalSingletonName
         | Quirk::InlineObjectInnerClassKeepsOriginalSamWrapperName
+        | Quirk::ProtectedCompanionBlockAccessIsOwnerOnly
         | Quirk::InternalInterfaceCompanionBlockMemberIsRejected => None,
         Quirk::NativeIntegerDivisionByZeroHasNoMessage => Some(Defect {
             fixed_on: &[KotlincPlatform::Jvm],
