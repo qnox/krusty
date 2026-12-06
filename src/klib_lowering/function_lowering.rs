@@ -99,6 +99,10 @@ impl FunctionHeader {
             .collect()
     }
 
+    pub(super) fn suspends(&self) -> bool {
+        self.suspend
+    }
+
     pub(super) fn result(&self) -> Ty {
         self.ret
     }
@@ -1207,6 +1211,38 @@ pub(super) fn plain_function_type(ty: Ty) -> Ty {
         TyKind::Nullable(inner) => Ty::nullable(plain_function_type(inner)),
         _ => ty,
     }
+}
+
+/// Realize a bound declaration identity in a generated continuation's generic frame.
+pub(super) fn continuation_type_parameter(
+    types: &KlibTypeParameters,
+    name: &str,
+    is_interface: impl Fn(TypeName) -> Result<bool, KlibBodyDeclineReason>,
+) -> Result<crate::ir::IrTypeParameter, KlibBodyDeclineReason> {
+    let declared = types
+        .declared_bounds(name)
+        .ok_or_else(|| mismatch("a continuation formal has no declaration".to_owned()))?;
+    let mut bounds = Vec::new();
+    for &bound in declared {
+        if bound == Ty::nullable(Ty::obj_name(crate::types::wk::any())) {
+            continue;
+        }
+        let interface = match bound.non_null().kotlin_class_internal() {
+            Some(classifier) => is_interface(classifier)?,
+            None => false,
+        };
+        bounds.push((bound, interface));
+    }
+    let erased_upper_bound = crate::ir::erased_upper_bound(&bounds);
+    Ok(crate::ir::IrTypeParameter {
+        name: crate::types::type_parameter_source_name(name).to_owned(),
+        semantic_name: name.to_owned(),
+        bounds,
+        variance: types.declared_variance(name),
+        reified: false,
+        captured_from_enclosing: false,
+        erased_upper_bound,
+    })
 }
 
 fn mismatch(detail: String) -> KlibBodyDeclineReason {

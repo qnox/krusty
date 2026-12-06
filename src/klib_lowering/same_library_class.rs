@@ -785,6 +785,7 @@ pub(super) struct PreparedLocalInterface<'a> {
     pub(super) supertypes: Vec<Ty>,
     pub(super) interfaces: Vec<TypeName>,
     pub(super) formals: Vec<Ty>,
+    pub(super) types: KlibTypeParameters,
     pub(super) class_type_parameters: Vec<String>,
     /// The declared bounds of each interface type parameter, in its order.
     pub(super) class_type_parameter_bounds: Vec<Vec<Ty>>,
@@ -894,6 +895,7 @@ fn prepare_interface<'a>(
         supertypes,
         interfaces: interfaces.iter().map(|interface| interface.name).collect(),
         formals,
+        types,
         class_type_parameters,
         class_type_parameter_bounds: bounds,
         members,

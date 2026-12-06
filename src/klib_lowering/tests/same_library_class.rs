@@ -2008,14 +2008,14 @@ fn a_body_reads_the_value_of_an_object_private_to_its_enclosing_class() {
 fn official_klib_materialized_suspend_members_keep_their_continuation_signature() {
     let source = r#"
         package fixture
-        private interface Reader {
-            suspend fun read(value: Int): Int
+        private interface Reader<T> {
+            suspend fun <U : T> read(value: U): T
         }
-        private class Local : Reader {
-            override suspend fun read(value: Int): Int = value + 1
+        private class Local<T> : Reader<T> {
+            override suspend fun <U : T> read(value: U): T = value
         }
-        suspend fun runReader(value: Int): Int {
-            val reader: Reader = Local()
+        suspend fun runReader(value: String): String {
+            val reader: Reader<String> = Local()
             return reader.read(value)
         }
     "#;
@@ -2039,5 +2039,8 @@ fn official_klib_materialized_suspend_members_keep_their_continuation_signature(
             ir.suspend_funs.contains(&method),
             "the installed member must pass its continuation"
         );
+        let owner = ir.functions[method as usize].dispatch_receiver.unwrap();
+        assert_eq!(ir.class_signature_name(owner).unwrap().type_params.len(), 1);
+        assert_eq!(ir.signatures[&method].type_params.len(), 1);
     }
 }
