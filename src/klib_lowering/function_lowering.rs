@@ -653,7 +653,7 @@ pub(super) fn raw_function_header_with_class(
     }
     validate_selected_function_modifiers(selected, function)?;
     let type_parameters =
-        declared_type_parameters::bind(selected, arena, function, class_parameters)?;
+        declared_type_parameters::bind(selected, purpose, arena, function, class_parameters)?;
     header(selected, purpose, type_parameters, arena, function)
 }
 
