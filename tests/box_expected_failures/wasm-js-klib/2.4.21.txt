@@ -20,11 +20,8 @@ basics/superSetterCall.kt
 basics/unchecked_cast11.kt
 basics/unchecked_cast12.kt
 basics/unchecked_cast13.kt
-basics/unchecked_cast2.kt
 basics/unchecked_cast5.kt
 basics/unchecked_cast6x.kt
-basics/unchecked_cast7.kt
-basics/unchecked_cast9.kt
 binaryOp/eqNullableDoublesWithTP.kt
 binaryOp/kt44402.kt
 boxing/kt53100_casts.kt
