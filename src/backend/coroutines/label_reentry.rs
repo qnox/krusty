@@ -342,22 +342,19 @@ impl Split<'_> {
                             stmts: Vec::new(),
                             value: None,
                         });
-                        let guarded = when(ir, vec![(Some(paused), nothing), (None, finally)]);
+                        let finishing = self.with_forward_label(ir, finally);
+                        let guarded = when(ir, vec![(Some(paused), nothing), (None, finishing)]);
                         ir.set_logical_type(guarded, Ty::Unit);
                         (Some(guarded), Some(declared))
                     }
                     _ => (finally, None),
                 };
                 // A suspend call that throws instead of returning has stored its label and never
-                // reached the reset after the call, so a handler starts from the forward label.
+                // reached the reset after the call. A catch or non-paused finally can transfer
+                // control to forward-only statements, so both start with the forward label.
                 let mut catches = catches;
                 for catch in &mut catches {
-                    let zero = int_const(ir, 0);
-                    let reset = self.storage.write_label(ir, zero);
-                    catch.body = ir.add_expr(IrExpr::Block {
-                        stmts: vec![reset, catch.body],
-                        value: None,
-                    });
+                    catch.body = self.with_forward_label(ir, catch.body);
                 }
                 let logical = ir.checked_type(stmt);
                 let attempt = ir.add_expr(IrExpr::Try {
@@ -387,6 +384,15 @@ impl Split<'_> {
 
     /// A branch body: rewritten when it suspends, else run as it is (its guard already tested the
     /// label).
+    fn with_forward_label(&self, ir: &mut IrFile, body: ExprId) -> ExprId {
+        let zero = int_const(ir, 0);
+        let reset = self.storage.write_label(ir, zero);
+        ir.add_expr(IrExpr::Block {
+            stmts: vec![reset, body],
+            value: None,
+        })
+    }
+
     fn stmt_or_plain(&mut self, ir: &mut IrFile, body: ExprId) -> Result<ExprId, ReentryDecline> {
         match self.suspends(ir, body) {
             true => self.stmt(ir, body),

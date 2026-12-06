@@ -6,6 +6,7 @@ import kotlin.coroutines.intrinsics.*
 var pending: Continuation<String>? = null
 suspend fun park(): String =
     suspendCoroutineUninterceptedOrReturn { c -> pending = c; COROUTINE_SUSPENDED }
+suspend fun failSynchronously(): String = throw IllegalStateException("before pause")
 // MODULE: main(lib)
 // FILE: Main.kt
 import lib.*
@@ -50,5 +51,16 @@ fun box(): String {
     if (log != "[af1") return "fail: after first resume: $log"
     pending!!.resumeWith(Result.failure(IllegalStateException("b")))
     if (log != "[af1f2<bf3|") return "fail: $log"
+    launch {
+        while (true) {
+            try {
+                log += failSynchronously()
+            } finally {
+                break
+            }
+        }
+        log += "forward"
+    }
+    if (log != "[af1f2<bf3|forward") return "fail: synchronous exit: $log"
     return "OK"
 }
