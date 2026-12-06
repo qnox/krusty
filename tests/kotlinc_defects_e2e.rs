@@ -296,7 +296,8 @@ const INTERFACE_BLOCK_STORED_PROPERTY: &str = "// LANGUAGE: +CompanionBlocksAndE
 fn defect(quirk: Quirk) -> Option<Defect> {
     match quirk {
         Quirk::InlineObjectInnerClassKeepsOriginalSingletonName
-        | Quirk::InlineObjectInnerClassKeepsOriginalSamWrapperName => None,
+        | Quirk::InlineObjectInnerClassKeepsOriginalSamWrapperName
+        | Quirk::InternalInterfaceCompanionBlockMemberIsRejected => None,
         Quirk::NullAssertionErrorObjectMessageIsAbsent => Some(Defect {
             fixed_on: &[KotlincPlatform::Jvm],
             source: r#"fun box(): String = AssertionError(null as Any?).message ?: "<absent>""#,

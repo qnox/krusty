@@ -421,12 +421,12 @@ impl Checker<'_> {
                 .parameter_applied_annotations(declaration, position)
                 .iter()
                 .find(|applied| {
-                    DeclaredParameter::accepts_use_site(
-                        applied
+                    applied.annotation.matches(INTRODUCED_AT)
+                        && applied
                             .written
                             .as_ref()
-                            .and_then(|written| written.use_site),
-                    ) && applied.annotation.matches(INTRODUCED_AT)
+                            .and_then(|written| written.use_site)
+                            == annotation.property_site
                 })
                 .and_then(|applied| version_argument(&applied.arguments))
             {
