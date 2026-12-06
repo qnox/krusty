@@ -333,6 +333,29 @@ impl CodeBuilder {
         })
     }
 
+    /// Place the inlined call's resumption line on the next instruction, leaving its preceding
+    /// `nop` anchored. Move the repeated caller entry when both entries sit on the anchor.
+    pub fn resume_inlined_line_after_trailing_nop(&mut self, line: u16) {
+        if self.dead || !self.line_anchored_by_trailing_nop(line) {
+            return;
+        }
+        let Ok(next) = u16::try_from(self.bytes.len()) else {
+            return;
+        };
+        let anchor = (next - 1, line);
+        if self.line_marks.ends_with(&[anchor, anchor]) {
+            self.line_marks.pop();
+            if let Some(position) = self
+                .inlined_line_marks
+                .iter()
+                .rposition(|mark| *mark == anchor)
+            {
+                self.inlined_line_marks.remove(position);
+            }
+        }
+        self.inlined_line(line);
+    }
+
     /// The recorded `LineNumberTable` marks (empty for a body emitted without line info).
     pub fn line_marks(&self) -> &[(u16, u16)] {
         &self.line_marks
@@ -356,6 +379,20 @@ pub(super) fn interleave_dropped_lines(marks: &[(u16, u16)], dropped: &[(usize, 
 #[cfg(test)]
 mod tests {
     use super::super::{ClassWriter, CodeBuilder, ACC_PUBLIC, ACC_STATIC};
+
+    #[test]
+    fn a_repeated_inline_line_moves_to_the_instruction_after_its_anchor() {
+        let mut code = CodeBuilder::new(0);
+        code.inlined_line(4);
+        code.inlined_line(4);
+        code.nop();
+        code.resume_inlined_line_after_trailing_nop(4);
+        assert_eq!(code.line_marks(), &[(0, 4), (1, 4)]);
+        assert_eq!(
+            code.inlined_line_marks().collect::<Vec<_>>(),
+            [(0, 4), (1, 4)]
+        );
+    }
 
     #[test]
     fn a_line_mark_can_identify_its_trailing_nop_anchor() {
