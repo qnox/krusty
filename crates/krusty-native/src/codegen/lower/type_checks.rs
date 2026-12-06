@@ -456,9 +456,9 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         self.convert(value, Some(carrier), selected)
     }
 
-    /// Check the runtime constraints of a specialized function parameter while its value is
-    /// still boxed in the overridden declaration's slot.
-    pub(super) fn check_override_parameter(
+    /// Check the runtime constraints of a selected type while its value is still boxed in
+    /// the erased declaration's slot.
+    pub(super) fn check_specialized_reference(
         &mut self,
         mut value: Value,
         parameter: Ty,

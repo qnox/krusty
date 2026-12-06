@@ -431,11 +431,16 @@ impl FileLowering<'_> {
                         .declared_parameters
                         .iter()
                         .zip(&edge.implementation_parameters)
-                        .chain([(&edge.declared_result, &edge.implementation_result)])
-                        .all(|(declared, implementation)| {
-                            model::representation(self.values, *declared)
-                                == model::representation(self.values, *implementation)
-                        });
+                        .all(|(&declared, &implementation)| {
+                            model::representation(self.values, declared)
+                                == model::representation(self.values, implementation)
+                                && !model::override_parameter_requires_check(
+                                    implementation,
+                                    declared,
+                                )
+                        })
+                    && model::representation(self.values, edge.declared_result)
+                        == model::representation(self.values, edge.implementation_result);
                 let implementation = match edge.implementation {
                     ResolvedFunctionOverrideTarget::Module(callable) => Some(callable),
                     // A dependency class's member a class here inherits: the record of the

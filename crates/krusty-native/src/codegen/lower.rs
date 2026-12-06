@@ -1902,6 +1902,23 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         let (Some(value), Some(logical)) = (value, logical) else {
             return Ok(value);
         };
+        // An erased storage slot still carries its box. Check the type selected for the read
+        // before any downstream operation can unbox or access that object.
+        let erased_read = match self.file.ir.expr(id) {
+            IrExpr::GetField { .. } | IrExpr::GetValue(_) => true,
+            IrExpr::Checked(operation) => {
+                matches!(&**operation, IrCheckedOperation::PropertyRead { .. })
+            }
+            _ => false,
+        };
+        if !self.terminated
+            && erased_read
+            && self.physical_type(id).is_some_and(|declared| {
+                super::super::classes::override_parameter_requires_check(logical, declared)
+            })
+        {
+            return self.check_specialized_reference(value, logical).map(Some);
+        }
         // A `UByte` or `UShort` arrives already widened into an `Int` — the erasure's doing — with
         // the checked type saying how narrow it really is. Narrowing it back here is what keeps the
         // value and its type agreeing from this point on, and reading a `UShort` out of an `Int` is

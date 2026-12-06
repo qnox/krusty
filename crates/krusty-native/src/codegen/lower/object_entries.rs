@@ -140,7 +140,7 @@ impl FileLowering<'_> {
                 let declared = carried[index];
                 let mut value = values[index + 1];
                 if super::super::super::classes::override_parameter_requires_check(want, declared) {
-                    value = body.check_override_parameter(value, want)?;
+                    value = body.check_specialized_reference(value, want)?;
                 }
                 let Some(value) =
                     body.convert(value, Some(parameter_slot(declared)), parameter_slot(want))?
