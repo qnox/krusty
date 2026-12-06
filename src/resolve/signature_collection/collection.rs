@@ -1275,6 +1275,12 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                             parameter_count: classifier_header.primary_parameters.len(),
                             jvm_inline: has_jvm_inline,
                             final_class: classifier_flags.has(ClassFlags::FINAL),
+                            constructor_optional: file
+                                .language
+                                .expect_value_classes_without_primary_constructor
+                                && classifier_declaration_flags.is_some_and(|flags| {
+                                    flags.has(crate::fir::DeclarationFlags::EXPECT)
+                                }),
                         }
                         .representation(
                             target,
