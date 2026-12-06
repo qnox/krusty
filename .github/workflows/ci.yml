@@ -125,6 +125,10 @@ jobs:
       # separate jobs the conformance build compiled krusty a second time, with its test
       # dependencies' features.
       - name: Build KLIB reflection regression executables
+        env:
+          RUSTC_WORKSPACE_WRAPPER: ${{ github.workspace }}/scripts/rustc-without-pipelining.sh
+          KRUSTY_UNPIPELINED_CRATES: krusty
+          CARGO_BUILD_JOBS: "2"
         run: |
           bin=$(scripts/cargo-test-binary.sh --build e2e -p krusty --test e2e)
           cp "$bin" e2e-bin
