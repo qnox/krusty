@@ -374,11 +374,6 @@ impl ReferenceProfile {
         self.release >= version
     }
 
-    /// Whether a subclass can use protected members of its superclass's companion block.
-    pub fn inherits_protected_companion_block_access(&self) -> bool {
-        self.release >= KotlinVersion::V2_5_0
-    }
-
     /// What the compiler plugins bundled with this release generate, where it differs between
     /// releases. A kotlinc defect is a [`Quirk`]; this is the shape of the release's own plugin
     /// output.

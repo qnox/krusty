@@ -57,7 +57,7 @@ impl<'a> SymbolResolver<'a> {
         reference: crate::kotlin_version::ReferenceProfile,
     ) -> Self {
         self.inherits_protected_companion_block_access =
-            reference.inherits_protected_companion_block_access();
+            !reference.has(crate::kotlin_version::Quirk::ProtectedCompanionBlockAccessIsOwnerOnly);
         self
     }
 
