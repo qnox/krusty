@@ -308,15 +308,31 @@ fn ensure_invoke(
         member.set_is_operator(true);
         member.set_suspend(suspend);
         member.semantic_role = role;
+        // The selected declaration's own parameters (the class's type parameters) are the
+        // representation boundary of every argument, as at any dependency member.
+        member.declared_params = Some(parameters.to_vec().into_boxed_slice());
         // kotlinc synthesizes these classifiers inside the standard library's must-use scope, and
         // an override inherits the status of the declaration it overrides.
         member.return_value_status = Some(crate::types::ReturnValueStatus::MustUse);
         if suspend {
+            // The descriptor is the logical one, as every provider-normalized suspend member
+            // publishes it; the backend's CPS lowering appends the continuation slot.
+            member.descriptor =
+                crate::jvm::names::method_descriptor(&member.physical_params, member.physical_ret);
             // A suspend member publishes its CPS continuation as its final physical parameter.
             member
                 .physical_params
                 .push(Ty::obj("kotlin/coroutines/Continuation"));
             member.physical_ret = Ty::obj("kotlin/Any");
+            member.physical_parameter_plan = Some(
+                crate::libraries::physical_parameter_plan::parameter_plan(
+                    member.params.len(),
+                    member.physical_params.len(),
+                    false,
+                    true,
+                )
+                .expect("a suspend invoke is its source parameters then the continuation"),
+            );
         }
         member.call_sig = synthesized_invoke_call_sig(parameters.len());
         shape.members.push(member);
