@@ -1,6 +1,9 @@
-// TARGET_BACKEND: NATIVE
-// PLATFORM-SPECIFIC: Kotlin/Native supplies the kotlinx.cinterop integer conversion intrinsics.
+use super::common::{expect_native_box, kotlin_native_box};
 
+// PLATFORM-SPECIFIC: Kotlin/Native supplies the kotlinx.cinterop integer conversion declarations.
+#[test]
+fn native_c_integer_conversions_follow_c_width_and_signedness() {
+    let source = r#"
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.convert
 
@@ -23,4 +26,10 @@ fun box(): String {
     if (unsignedInt.convert<Long>() != 4294967293L) return "unsigned int widening"
     if (unsignedLong.convert<UByte>() != 4u.toUByte()) return "unsigned long narrowing"
     return "OK"
+}
+"#;
+    if let Some(answer) = kotlin_native_box(source) {
+        assert_eq!(answer, "OK");
+    }
+    expect_native_box(source, "NativeCIntegerConversion", "OK");
 }

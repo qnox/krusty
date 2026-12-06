@@ -21,6 +21,9 @@ pub(super) enum DependencyOperation {
     AssertionSwitch,
     /// One integral scalar's own equality of two operands of the same type.
     ScalarEquality,
+    NativeIntegerConversion {
+        operand: krusty::types::Ty,
+    },
 }
 
 pub(super) fn operation_plan(operation: CompilerIntrinsic) -> Option<DependencyOperation> {
@@ -38,6 +41,9 @@ pub(super) fn operation_plan(operation: CompilerIntrinsic) -> Option<DependencyO
             Some(DependencyOperation::ResultFailureException)
         }
         CompilerIntrinsic::AssertionSwitch => Some(DependencyOperation::AssertionSwitch),
+        CompilerIntrinsic::NativeIntegerConversion { operand } => {
+            Some(DependencyOperation::NativeIntegerConversion { operand })
+        }
         CompilerIntrinsic::ScalarInstruction(ScalarInstruction::Compare(
             ScalarComparison::Equal,
         )) => Some(DependencyOperation::ScalarEquality),

@@ -461,7 +461,10 @@ impl CompilerIntrinsic {
     /// the compiler supplies the whole behavior from the selected type argument. Such a call is
     /// never expanded from that body, even where the library serializes it as an inline template.
     pub fn replaces_its_body(self) -> bool {
-        matches!(self, Self::TypeOf | Self::EnumEntries)
+        matches!(
+            self,
+            Self::TypeOf | Self::EnumEntries | Self::NativeIntegerConversion { .. }
+        )
     }
 }
 

@@ -280,6 +280,14 @@ impl<'a> BodyLowering<'a, '_, '_> {
                     }
                     self.string_compare(left, *right)
                 }
+                DependencyOperation::NativeIntegerConversion { operand } => {
+                    let Some(receiver) =
+                        exact_extension_operand(receiver, args, extension_receiver_parameter)
+                    else {
+                        return Some(Err("a C integer conversion with malformed operands".into()));
+                    };
+                    self.c_integer_conversion(receiver, operand, ret)
+                }
                 DependencyOperation::PrimitiveHashCode => {
                     let (Some(operand), [], None) = (receiver, args, extension_receiver_parameter)
                     else {
@@ -386,17 +394,6 @@ impl<'a> BodyLowering<'a, '_, '_> {
                 ));
             };
             return Some(self.primitive_unary(operation, operand, ret));
-        }
-        if let Some(krusty::backend::BackendCompilerIntrinsic::NativeIntegerConversion {
-            operand,
-        }) = intrinsic
-        {
-            let Some(receiver) =
-                exact_extension_operand(receiver, args, extension_receiver_parameter)
-            else {
-                return Some(Err("a C integer conversion with malformed operands".into()));
-            };
-            return Some(self.c_integer_conversion(receiver, operand, ret));
         }
         let scalar_extension_operand = |operand: Ty| {
             let value = exact_extension_operand(receiver, args, extension_receiver_parameter)?;
