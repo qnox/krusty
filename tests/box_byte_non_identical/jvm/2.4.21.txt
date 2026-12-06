@@ -91,7 +91,6 @@ boxingOptimization/safeCallWithElvisMultipleFiles.kt
 boxingOptimization/unsignedArrayForEach.kt
 bridges/delegationComplex.kt
 bridges/delegationComplexWithList.kt
-bridges/fakeGenericCovariantOverride.kt
 bridges/fakeOverride/abstractFakeOverride.kt
 bridges/fakeOverride/fakeOverrideAbstractAndConcreteDeclarations.kt
 bridges/fakeOverride/fakeOverrideInheritsBridgeFromFakeOverride.kt
@@ -690,7 +689,6 @@ delegatedProperty/provideDelegate/inlineProvideDelegate.kt
 delegatedProperty/provideDelegate/kt16441.kt
 delegatedProperty/provideDelegate/kt39588.kt
 delegatedProperty/provideDelegate/local.kt
-delegatedProperty/referenceEnclosingClassFieldInReceiver.kt
 delegatedProperty/referenceEnclosingClassFieldInReceiver2.kt
 delegatedProperty/useKPropertyLater.kt
 delegatedProperty/valByMapDelegatedProperty.kt
@@ -887,7 +885,6 @@ functions/invoke/implicitInvokeInCompanionObjectWithFunctionalArgument.kt
 functions/invoke/implicitInvokeWithFunctionLiteralArgument.kt
 functions/invoke/invoke.kt
 functions/invoke/kt3190.kt
-functions/kt1199.kt
 functions/kt1413.kt
 functions/kt2481.kt
 functions/kt47449.kt
