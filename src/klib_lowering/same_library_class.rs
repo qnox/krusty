@@ -547,11 +547,15 @@ pub(super) struct MaterializedClassModel<'a> {
 }
 
 impl MaterializedClassModel<'_> {
-    /// Whether `sub` is a subtype of `sup`. Without the calling compilation's model, only a
-    /// relation rooted at a materialized class is proven, from the supertypes written on it.
+    /// Whether `sub` is a subtype of `sup`. Without the calling compilation's model, the unit
+    /// proves relations from its materialized classes and the upper bounds recorded in its frame.
     pub(super) fn is_subtype(&self, parameters: &KlibTypeParameters, sub: Ty, sup: Ty) -> bool {
         let model: &dyn crate::assignable::TypeOracle = self;
-        let known = self.public.is_some() || self.names_materialized(sub);
+        let has_bound_evidence = matches!(
+            sub.non_null().kind(),
+            TyKind::TyParam(name, _) if parameters.declared_bounds(name.as_str()).is_some()
+        );
+        let known = self.public.is_some() || self.names_materialized(sub) || has_bound_evidence;
         super::type_evidence::ordinary_subtype(known.then_some(model), parameters, sub, sup)
     }
 
