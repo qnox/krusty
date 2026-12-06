@@ -1,8 +1,21 @@
 //! Declaration-side most-specific selection and the genericity tiebreaker.
 
+use super::CallArgKind;
 use crate::libraries::{FunctionInfo, GenericSig};
 use crate::symbol_source::SymbolSource;
 use crate::types::{Ty, TypeName};
+
+pub(super) fn parameter_at_least_as_specific(
+    src: &dyn SymbolSource,
+    left: Ty,
+    right: Ty,
+    arg: CallArgKind,
+) -> bool {
+    left == right
+        || (left == arg.ty() && arg.adapts_integer_literal_to(right))
+        || super::semantic_arg_assignable(src, &right, &left)
+        || crate::numeric_class::is_more_specific(src, left, right)
+}
 
 /// A declaration as kotlinc's declaration comparison reads it at a call of `arguments` value
 /// arguments: its receiver and value parameters over its own type variables, without its context
