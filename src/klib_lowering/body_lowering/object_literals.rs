@@ -779,6 +779,9 @@ impl<'a> BodyLowering<'a> {
             dispatch_receiver: Some(owner),
             param_checks: vec![None; params.len()],
         });
+        if function.base.flags & crate::metadata::function_flags::IS_SUSPEND != 0 {
+            self.ir.suspend_funs.push(fun);
+        }
         self.ir.fn_source_names.insert(fun, function.name.clone());
         self.ir.fn_params.insert(
             fun,
