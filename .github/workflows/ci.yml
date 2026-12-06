@@ -132,7 +132,7 @@ jobs:
         run: |
           cargo build --profile gate -p krusty-cli --bin krusty
           cp target/gate/krusty krusty
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22964f4752f3646cd9
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: tool-bins
           path: krusty
