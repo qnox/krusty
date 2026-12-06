@@ -22,10 +22,14 @@ pub(crate) fn eliminate(
     owner: &str,
     value_classes: &dyn ValueClasses,
 ) -> Result<bool, AnalyzerError> {
+    // An unbox of a wrapper immediately boxed again is the same reference. It appears when a
+    // value that is already boxed is unboxed to a primitive and then boxed to pass to an inlined
+    // lambda, whose body unboxes through `Number`. kotlinc keeps the reference and unboxes once.
+    let removed_rebox = remove_identity_unbox_rebox(method);
     if !method.instructions().any(|insn| {
         recognizers::is_boxing(insn, value_classes) || recognizers::is_interface_next(insn)
     }) {
-        return Ok(false);
+        return Ok(removed_rebox);
     }
     let mut interpreter = BoxingInterpreter::new(value_classes);
     let frames = analyze(method, owner, &mut interpreter)?;
@@ -34,7 +38,7 @@ pub(crate) fn eliminate(
     let tainted_iterators = std::mem::take(&mut interpreter.tainted_iterators);
     let mut candidates = std::mem::take(&mut interpreter.candidates);
     if candidates.is_empty() {
-        return Ok(false);
+        return Ok(removed_rebox);
     }
     for id in candidates.safe() {
         if candidates.values[id]
@@ -468,4 +472,91 @@ fn adapt_are_equal(
         }
     }
     Ok(())
+}
+
+/// The primitive a wrapper's `valueOf` boxes, and the virtual unbox that produces it.
+fn wrapper_value_of(insn: &Insn) -> Option<(&str, &str, &str)> {
+    let Insn::Method {
+        op: INVOKESTATIC,
+        owner,
+        name,
+        desc,
+        ..
+    } = insn
+    else {
+        return None;
+    };
+    if name != "valueOf" {
+        return None;
+    }
+    match (owner.as_str(), desc.as_str()) {
+        ("java/lang/Integer", "(I)Ljava/lang/Integer;") => {
+            Some(("java/lang/Integer", "intValue", "()I"))
+        }
+        ("java/lang/Long", "(J)Ljava/lang/Long;") => Some(("java/lang/Long", "longValue", "()J")),
+        ("java/lang/Short", "(S)Ljava/lang/Short;") => {
+            Some(("java/lang/Short", "shortValue", "()S"))
+        }
+        ("java/lang/Byte", "(B)Ljava/lang/Byte;") => Some(("java/lang/Byte", "byteValue", "()B")),
+        ("java/lang/Double", "(D)Ljava/lang/Double;") => {
+            Some(("java/lang/Double", "doubleValue", "()D"))
+        }
+        ("java/lang/Float", "(F)Ljava/lang/Float;") => {
+            Some(("java/lang/Float", "floatValue", "()F"))
+        }
+        ("java/lang/Boolean", "(Z)Ljava/lang/Boolean;") => {
+            Some(("java/lang/Boolean", "booleanValue", "()Z"))
+        }
+        ("java/lang/Character", "(C)Ljava/lang/Character;") => {
+            Some(("java/lang/Character", "charValue", "()C"))
+        }
+        _ => None,
+    }
+}
+
+fn is_matching_unbox(insn: &Insn, owner: &str, name: &str, desc: &str) -> bool {
+    matches!(
+        insn,
+        Insn::Method {
+            op: INVOKEVIRTUAL,
+            owner: unbox_owner,
+            name: unbox_name,
+            desc: unbox_desc,
+            ..
+        } if unbox_owner == owner && unbox_name == name && unbox_desc == desc
+    )
+}
+
+/// Replace `wrapper.xValue; wrapper.valueOf` with `nop`s. A label between them stays: a branch
+/// could land on the box. Line numbers and `nop`s do not.
+fn remove_identity_unbox_rebox(method: &mut MethodNode) -> bool {
+    let mut changed = false;
+    let mut index = 0;
+    while index < method.nodes.len() {
+        let boxed = match &method.nodes[index] {
+            Node::Insn(insn) => wrapper_value_of(insn)
+                .map(|(owner, name, desc)| (owner.to_string(), name.to_string(), desc.to_string())),
+            _ => None,
+        };
+        let Some((owner, name, desc)) = boxed else {
+            index += 1;
+            continue;
+        };
+        let unbox = (0..index)
+            .rev()
+            .find_map(|before| match &method.nodes[before] {
+                Node::Line { .. } | Node::Insn(Insn::Op(NOP)) => None,
+                Node::Insn(insn) if is_matching_unbox(insn, &owner, &name, &desc) => {
+                    Some(Some(before))
+                }
+                _ => Some(None),
+            });
+        if let Some(Some(unbox)) = unbox {
+            method.nodes[unbox] = Node::Insn(Insn::Op(NOP));
+            method.nodes[index] = Node::Insn(Insn::Op(NOP));
+            changed = true;
+        }
+        index += 1;
+    }
+    changed
 }

@@ -49,12 +49,17 @@ pub(super) struct SourceCtorParameter<'a> {
 }
 
 /// Whether the primary constructor's parameters carry `@NotNull`/`@Nullable`. kotlinc annotates no
-/// private declaration: a declared `private constructor`, a value class's synthetic primary, and a
-/// primary hidden behind a marker accessor are all invisible from outside.
+/// private `<init>`: a declared `private constructor`, a sealed class, an enum, a value class, and
+/// a primary hidden behind a marker accessor are all invisible from outside. The annotation
+/// descriptors must not be interned with that constructor either, or they shift the pool ahead of
+/// the constructor's own `()V`.
 fn annotates_parameter_nullability(ir: &IrFile, c: &IrClass) -> bool {
-    !c.is_value
-        && !ir.has_value_param_ctor(&c.fq_name())
-        && ir.ctor_visibilities.get(&c.fq_name_id()) != Some(&krusty::types::Visibility::Private)
+    !super::method_access::primary_constructor_is_private(
+        ir,
+        c,
+        crate::coroutine_classes::is_continuation_class(c),
+        ir.has_value_param_ctor(&c.fq_name()),
+    )
 }
 
 pub(super) fn primary_ctor_source_parameters<'a>(
