@@ -247,6 +247,11 @@ impl SourceFragments {
         self.aliased_expects.contains(&identity)
     }
 
+    /// Whether any `expect` classifier is actualized by an `actual typealias`.
+    pub(crate) fn has_aliased_expects(&self) -> bool {
+        !self.aliased_expects.is_empty()
+    }
+
     pub(crate) fn actualizes_expect(
         &self,
         from: Option<u32>,

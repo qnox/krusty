@@ -435,6 +435,81 @@ fun main() {
 }
 ";
 
+const ALIASED_COMMON: &str = "\
+expect class Count {
+    operator fun compareTo(other: Long): Int
+    fun toLong(): Long
+}
+
+expect fun makeCount(): Count
+
+fun isPositive(): Boolean {
+    val count: Count = makeCount()
+    return count > 0 && count.toLong() == 7L
+}
+";
+
+const ALIASED_NATIVE: &str = "\
+actual typealias Count = Long
+
+actual fun makeCount(): Count = 7L
+
+fun box(): String = if (isPositive()) \"OK\" else \"fail\"
+
+fun main() {
+    val result = box()
+    if (result != \"OK\") throw IllegalStateException(result)
+}
+";
+
+/// A member of an `expect` class that an `actual typealias` actualizes is bound by the common
+/// fragment's own declaration and realized as the aliased class's member, as kotlinc does.
+#[test]
+fn a_member_of_an_expect_class_realizes_as_its_typealiased_actual() {
+    if !native_compiler_available() {
+        return;
+    }
+    // PLATFORM-SPECIFIC: the program actualizes an `expect class` by `typealias Count = Long`, whose
+    // members the JVM's `Long` does not provide as one Kotlin declaration each; the reference is the
+    // real `kotlinc-native`, which compiles and runs it with exit code 0.
+    let scratch = common::scratch_dir().expect("allocate the compiler command's directory");
+    let common_source = scratch.join("common.kt");
+    let native_source = scratch.join("native.kt");
+    std::fs::write(&common_source, ALIASED_COMMON).expect("write common.kt");
+    std::fs::write(&native_source, ALIASED_NATIVE).expect("write native.kt");
+    let compiled = Command::new(common::krusty_binary())
+        .args([
+            "kotlinc-native",
+            "-Xmulti-platform",
+            "-Xexpect-actual-classes",
+            "-Xfragments=common,native",
+            "-Xfragment-refines=native:common",
+        ])
+        .arg(format!(
+            "-Xfragment-sources=common:{}",
+            common_source.display()
+        ))
+        .arg(format!(
+            "-Xfragment-sources=native:{}",
+            native_source.display()
+        ))
+        .arg("-o")
+        .arg(scratch.join("app"))
+        .arg(&common_source)
+        .arg(&native_source)
+        .output()
+        .expect("run krusty kotlinc-native");
+    assert_eq!(
+        completed(compiled),
+        (Some(0), String::new(), String::new()),
+        "the program compiles and links silently"
+    );
+    let run = common::run_freshly_written(&mut Command::new(scratch.join("app.kexe")))
+        .expect("run the Native program");
+    assert_eq!(completed(run), (Some(0), String::new(), String::new()));
+    std::fs::remove_dir_all(&scratch).expect("remove the compiler command's directory");
+}
+
 /// A multiplatform source set as a build tool passes it: the common fragment's `expect`
 /// declarations are actualized by the platform fragment that refines it.
 #[test]

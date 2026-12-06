@@ -165,6 +165,7 @@ mod explicit_import_selection;
 pub(crate) use explicit_import_selection::explicit_classifier_selection;
 pub use explicit_import_selection::import_map;
 use explicit_import_selection::{classifier_from_imports, imported_classifier_selection};
+mod expect_member_realization;
 mod expression_finalization;
 mod receiverless_reference_selection;
 mod reference_array_spread;
@@ -24388,6 +24389,7 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
     }
     c.narrow_value_class_receivers();
     c.narrow_script_template_receivers();
+    c.realize_expect_member_calls();
     c.publish_member_declaring_receivers();
     c.report_operator_of_overloads();
     c.report_unshaped_lambda_parameters();
