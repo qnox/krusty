@@ -624,6 +624,88 @@ impl crate::assignable::TypeOracle for MaterializedClassModel<'_> {
 
 /// The supertypes the materialized class `sub` names declares, at the type arguments `sub`
 /// applies to the class. `None` when `sub` is not a materialized local class.
+/// Constructor bounds use serialized local class headers before any instance of the argument
+/// class is needed. A private argument's place in the producer's hierarchy does not depend on
+/// the order in which the consumer links executable bodies.
+pub(super) struct ConstructorClassModel<'a> {
+    pub(super) bodies: &'a KlibDeclarationBodies,
+    pub(super) module: &'a str,
+    pub(super) materialized: MaterializedClassModel<'a>,
+}
+
+impl ConstructorClassModel<'_> {
+    fn local_header(&self, name: TypeName) -> Option<(&KlibIrArena, &KlibIrClass)> {
+        self.bodies
+            .module_local_classes(self.module)
+            .find(|(_, class)| {
+                classifier_name(self.module, &class.base.symbol.signature) == Some(name)
+            })
+    }
+
+    fn local_formals(&self, arena: &KlibIrArena, class: &KlibIrClass) -> Option<ClassFormals> {
+        let outer = if crate::metadata::semantic::class_is_inner(class.base.flags) {
+            Some(arena.enclosing_class(class)?)
+        } else {
+            None
+        };
+        let resolve = |signature: &KlibIrSignature| classifier(self.bodies, self.module, signature);
+        class_formals(arena, class, outer, &resolve).ok()
+    }
+}
+
+impl crate::assignable::TypeOracle for ConstructorClassModel<'_> {
+    fn direct_supertypes(&self, ty: Ty) -> Vec<Ty> {
+        let TyKind::Obj(name, arguments) = ty.kind() else {
+            return self.materialized.direct_supertypes(ty);
+        };
+        let Some((arena, class)) = self.local_header(name) else {
+            return self.materialized.direct_supertypes(ty);
+        };
+        let Some(formals) = self.local_formals(arena, class) else {
+            return Vec::new();
+        };
+        let resolve = |signature: &KlibIrSignature| classifier(self.bodies, self.module, signature);
+        let Ok(headers) = authenticate_supertypes(
+            self.bodies,
+            self.module,
+            arena,
+            class,
+            &formals.types,
+            &resolve,
+        ) else {
+            return Vec::new();
+        };
+        substitute_local_supertypes(&formals.formals, &arguments, &headers.supertypes)
+            .unwrap_or_default()
+    }
+
+    fn same_class_name(&self, left: TypeName, right: TypeName) -> bool {
+        self.materialized.same_class_name(left, right)
+    }
+
+    fn type_param_variance(&self, owner: TypeName, index: usize) -> TypeVariance {
+        let Some((arena, class)) = self.local_header(owner) else {
+            return self.materialized.type_param_variance(owner, index);
+        };
+        self.local_formals(arena, class)
+            .and_then(|formals| formals.variances.get(index).copied())
+            .unwrap_or(TypeVariance::Invariant)
+    }
+
+    fn type_param_upper_bounds(&self, owner: TypeName, index: usize) -> Vec<Ty> {
+        let Some((arena, class)) = self.local_header(owner) else {
+            return self.materialized.type_param_upper_bounds(owner, index);
+        };
+        self.local_formals(arena, class)
+            .and_then(|formals| formals.bounds.get(index).cloned())
+            .unwrap_or_default()
+    }
+
+    fn platform_flexible_upper_bound(&self, lower: Ty) -> Ty {
+        self.materialized.platform_flexible_upper_bound(lower)
+    }
+}
+
 fn applied_local_supertypes(
     classes: &HashMap<LocalIdentity, MaterializedLocalClass>,
     sub: Ty,
@@ -632,19 +714,26 @@ fn applied_local_supertypes(
         return None;
     };
     let local = classes.values().find(|class| class.classifier == name)?;
-    if arguments.len() != local.formals.len() {
+    substitute_local_supertypes(&local.formals, &arguments, &local.supertypes)
+}
+
+fn substitute_local_supertypes(
+    formals: &[Ty],
+    arguments: &[Ty],
+    supertypes: &[Ty],
+) -> Option<Vec<Ty>> {
+    if arguments.len() != formals.len() {
         return None;
     }
     let mut bindings = HashMap::default();
-    for (formal, argument) in local.formals.iter().zip(arguments.iter()) {
+    for (formal, argument) in formals.iter().zip(arguments) {
         let TyKind::TyParam(identity, _) = formal.kind() else {
             return None;
         };
         bindings.insert(identity.as_str().to_owned(), *argument);
     }
     Some(
-        local
-            .supertypes
+        supertypes
             .iter()
             .map(|declared| crate::types::ty_subst_applied_arguments(*declared, &bindings))
             .collect(),

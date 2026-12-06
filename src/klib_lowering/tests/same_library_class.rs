@@ -2021,8 +2021,7 @@ fn official_klib_materialized_suspend_members_keep_their_continuation_signature(
         }
         suspend fun runReader(value: String): String {
             val reader: Reader = Local()
-            val bound: Bound = Value()
-            GenericReader<Bound>().readGeneric(bound)
+            GenericReader<Value>().readGeneric(Value())
             return reader.read(value)
         }
     "#;
