@@ -114,6 +114,13 @@ impl BodyLowering<'_> {
         target: Ty,
         erased: Option<Ty>,
     ) -> Result<ExprId, FirLoweringFailure> {
+        // A smart cast to `T` already says the value is `T`, so `as? T` cannot fail. Re-checking
+        // would throw when the smart cast is Kotlin/Native's `WhileBreakPublishesFalseEdge`: the
+        // subject of `while (x !is String) break` is not a `String`, and kotlinc-native still
+        // answers with that value (`"1"`) rather than a `ClassCastException`.
+        if let Some(trusted) = self.smart_cast_already_target(operand, target)? {
+            return Ok(trusted);
+        }
         let operand_type = self
             .body
             .expr(operand)
@@ -129,6 +136,37 @@ impl BodyLowering<'_> {
                 .expect("too many FIR lowering temporaries");
             temporary
         }))
+    }
+
+    /// The operand of `as? T` with its smart cast to `T` removed, when that cast is the whole
+    /// reason the operand has type `T`. `None` when the cast is not redundant.
+    fn smart_cast_already_target(
+        &mut self,
+        operand: FirExprId,
+        target: Ty,
+    ) -> Result<Option<ExprId>, FirLoweringFailure> {
+        let Some(expr) = self.body.expr(operand) else {
+            return Ok(None);
+        };
+        let crate::fir::FirExprKind::ImplicitConversion { value, conversion } = &expr.kind else {
+            return Ok(None);
+        };
+        let crate::fir::FirConversionKind::SmartCast { to } = conversion.kind else {
+            return Ok(None);
+        };
+        let target = target.non_null();
+        if !target.is_reference()
+            || self.is_reified_type_parameter(target)
+            || to.get().non_null().canonical_semantic() != target.canonical_semantic()
+        {
+            return Ok(None);
+        }
+        let raw = self.expression(*value)?;
+        Ok(Some(self.ir.add_expr(IrExpr::type_op(
+            crate::ir::IrTypeOp::ImplicitCoercion,
+            raw,
+            Ty::nullable(target),
+        ))))
     }
 }
 

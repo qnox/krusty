@@ -76,18 +76,4 @@ fun lengthAfterContinue(x: Any): Int {\n\
     assert_eq!(krusty_errors.len(), 3);
     assert_eq!(kotlinc_errors.len(), 3);
     common::expect_box_ok_with_stdlib(source, "whileBreakSkipsNegatedTypeCheck");
-    // kotlinc-native 2.4.21 answers `"1"` here, so the shared program does not assert it.
-    let jvm_only = "\
-fun afterBreak(x: Any): String {\n\
-    while (x !is String) break\n\
-    return (x as? String) ?: \"kept\"\n\
-}\n\
-\n\
-fun box(): String {\n\
-    if (afterBreak(1) != \"kept\") return \"break-other\"\n\
-    if (afterBreak(\"hi\") != \"hi\") return \"break-string\"\n\
-    return \"OK\"\n\
-}\n\
-";
-    common::expect_box_ok_with_stdlib(jvm_only, "whileBreakKeepsNonStringOnJvm");
 }

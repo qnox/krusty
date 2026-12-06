@@ -883,6 +883,15 @@ quirks! {
         kind: PlatformBehavior,
         platforms: [Native, WasmJs, WasmWasi],
     }
+    /// Kotlin/Native smart-casts the subject of `while (x !is String) break` to `String` after the
+    /// loop, as if the condition had been false. An `Int` then answers `"1"` from `(x as? String)`.
+    /// kotlinc on the JVM leaves the value as `Any` and answers `"kept"`.
+    WhileBreakPublishesFalseEdge {
+        since: None,
+        fixed_in: None,
+        kind: Defect,
+        platforms: [Native],
+    }
     /// On Kotlin/Native and Kotlin/Wasm an explicit `as` to a suspend function type asks for the
     /// `SuspendFunctionN` interface, so an ordinary function value fails it with
     /// `ClassCastException`. The JVM erases `suspend () -> R` to `Function1` and lets a
