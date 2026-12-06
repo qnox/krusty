@@ -118,6 +118,7 @@ pub use local_delegates::IrLocalDelegateAccess;
 pub use local_delegates::{IrInlineDeclaration, IrLocalDelegateAccessorPlan, IrLocalDelegatePlan};
 mod declared_parameters;
 pub use declared_parameters::IrDeclaredParameters;
+mod function_bridge_parameters;
 mod function_positions;
 pub use function_positions::IrFunctionPosition;
 pub mod local_property_references;
@@ -1506,6 +1507,8 @@ pub struct IrFile {
     /// Guards the active-unit metadata handoff when a source is checked in several body groups.
     pub(crate) file_annotations_attached: bool,
     pub functions: Vec<IrFunction>,
+    /// Per-parameter runtime types checked at the erased entry to a function-value adapter.
+    pub(crate) function_bridge_parameters: crate::fx_hash::HashMap<FunId, Box<[Option<Ty>]>>,
     /// Target-neutral selected-call templates for local delegated properties. These are semantic
     /// plans, not function declarations: a backend may realize them without repeating resolution.
     pub local_delegate_plans: Vec<IrLocalDelegatePlan>,

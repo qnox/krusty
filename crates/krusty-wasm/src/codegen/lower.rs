@@ -980,6 +980,24 @@ impl<'a> Body<'a> {
         self.next_local - 1
     }
 
+    /// Emit a synthetic function with a separate instruction stream and local indices.
+    fn synthetic_code<T>(
+        &mut self,
+        parameters: u32,
+        emit: impl FnOnce(&mut Self) -> T,
+    ) -> (T, Code, Vec<ValType>) {
+        let saved_code = std::mem::take(&mut self.code);
+        let saved_locals = std::mem::take(&mut self.locals);
+        let saved_next = std::mem::replace(&mut self.next_local, parameters);
+        let saved_depth = std::mem::replace(&mut self.depth, 0);
+        let result = emit(self);
+        let code = std::mem::replace(&mut self.code, saved_code);
+        let locals = std::mem::replace(&mut self.locals, saved_locals);
+        self.next_local = saved_next;
+        self.depth = saved_depth;
+        (result, code, locals)
+    }
+
     /// The checked Kotlin type of an expression, or `None` when it does not complete (`return`,
     /// `break`, a call answering `Nothing`).
     ///

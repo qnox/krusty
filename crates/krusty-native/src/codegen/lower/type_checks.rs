@@ -402,6 +402,28 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         else {
             return Ok(value);
         };
+        self.checked_reference(value, ty, descriptor)
+    }
+
+    /// Check the argument a boxed function invocation gives to its typed body. The argument
+    /// stays boxed here so that the ordinary carrier conversion can also read a primitive.
+    pub(super) fn check_function_argument(
+        &mut self,
+        value: Value,
+        tested: Ty,
+    ) -> Result<Value, Unsupported> {
+        let Some(descriptor) = self.instance_check_descriptor(tested)? else {
+            return Ok(value);
+        };
+        self.checked_reference(value, tested, descriptor)
+    }
+
+    fn checked_reference(
+        &mut self,
+        value: Value,
+        ty: Ty,
+        descriptor: DataId,
+    ) -> Result<Value, Unsupported> {
         // The bound of a type parameter keeps its own nullability: `T : CharSequence?` admits null
         // although the bare `T` does not say so.
         let helper = if ty.is_nullable() {
