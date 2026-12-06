@@ -192,10 +192,15 @@ impl Runtime {
         let string_builders =
             StringBuilders::declare(module, &mut objects, &identity, chars, string);
         let object_equals = module.declare();
-        let callable_references =
-            CallableReferences::declare(module, &objects, object_equals, references);
-        let string_concat = module.declare();
         let hashing = Hashing::declare(module);
+        let callable_references = CallableReferences::declare(
+            module,
+            &objects,
+            object_equals,
+            hashing.hash_code,
+            references,
+        );
+        let string_concat = module.declare();
         let floating_remainder = FloatingRemainder::declare(module);
         let class_tokens = ClassTokens::declare(
             module,
