@@ -24,29 +24,37 @@ const DEPRECATION_LEVEL: &str = "kotlin/DeprecationLevel";
 /// introduced.
 pub(super) fn parameter_versions(ir: &IrFile, fid: u32) -> Vec<Option<String>> {
     let declared = ir.declared_parameters(fid);
+    // Most functions introduce nothing; those are never asked for their physical parameters.
+    let recorded = declared.recorded_annotation_count();
+    if (0..recorded).all(|parameter| introduced_at(declared.annotations_of(parameter)).is_none()) {
+        return Vec::new();
+    }
     (0..jvm_function_params(ir, fid).len())
-        .map(|parameter| {
-            let applied = declared.annotations_of(parameter)?;
-            let annotation = applied
-                .applications()
-                .find(|annotation| annotation.internal.matches(INTRODUCED_AT))?;
-            annotation
-                .values
-                .iter()
-                .find_map(|(name, value)| match (name.as_str(), value) {
-                    (
-                        "version",
-                        krusty::ir::AnnoValue::Const(krusty::ir::IrConst::String(text)),
-                    ) => text.as_str().map(str::to_string),
-                    _ => None,
-                })
-        })
+        .map(|parameter| introduced_at(declared.annotations_of(parameter)))
         .collect()
+}
+
+/// The version a parameter with `annotations` was introduced at.
+pub(super) fn introduced_at(
+    annotations: Option<&krusty::ir::DeclarationAnnotations>,
+) -> Option<String> {
+    let annotation = annotations?
+        .applications()
+        .find(|annotation| annotation.internal.matches(INTRODUCED_AT))?;
+    annotation
+        .values
+        .iter()
+        .find_map(|(name, value)| match (name.as_str(), value) {
+            ("version", krusty::ir::AnnoValue::Const(krusty::ir::IrConst::String(text))) => {
+                text.as_str().map(str::to_string)
+            }
+            _ => None,
+        })
 }
 
 /// The annotations of the wrapper for `version`: the declaration's, then the deprecation that hides
 /// it from Kotlin callers.
-fn wrapper_annotations(
+pub(super) fn wrapper_annotations(
     declared: &krusty::ir::DeclarationAnnotations,
     version: Option<&str>,
 ) -> krusty::ir::DeclarationAnnotations {

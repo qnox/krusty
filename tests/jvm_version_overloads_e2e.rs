@@ -1,4 +1,4 @@
-//! `@IntroducedAt` on a function's parameters: from Kotlin 2.5 kotlinc's JVM backend publishes, for
+//! `@IntroducedAt` on a function's or constructor's parameters: from Kotlin 2.5 kotlinc's JVM backend publishes, for
 //! each release before a parameter was introduced, a deprecated wrapper keeping the parameters
 //! introduced up to that release. Wrappers follow every declared member, newest first, and the
 //! initial version's last. A wrapper is a function of its own: it forwards to the declaration's
@@ -231,4 +231,58 @@ value class BoxedSingle(@IntroducedAt("2.0") val x: Int = 0)
     let mut args = common::language_directives::kotlinc_args(source);
     args.push("-Xrender-internal-diagnostic-names".into());
     common::assert_error_blocks_match_kotlinc(&[("ValueClassVersions.kt", source)], &args);
+}
+
+const SECONDARY_CONSTRUCTOR: &str = r#"@file:OptIn(ExperimentalVersionOverloading::class)
+package p
+
+class SecondaryConstructor {
+    val value: String
+
+    constructor(
+        prefix: String = "O",
+        @IntroducedAt("1") suffix: String = "K",
+        @IntroducedAt("2") punctuation: String = "!",
+    ) {
+        value = prefix + suffix + punctuation
+    }
+
+    constructor(flag: Boolean) : this("O", if (flag) "K" else "X")
+}
+"#;
+
+#[test]
+fn secondary_constructor_wrappers_match_kotlinc() {
+    assert_classes_identical_on_2_5(
+        "SecondaryConstructor",
+        SECONDARY_CONSTRUCTOR,
+        &["p/SecondaryConstructor"],
+    );
+}
+
+const PRIMARY_CONSTRUCTOR: &str = r#"@file:OptIn(ExperimentalVersionOverloading::class)
+package p
+
+private fun privateConstructorDefault(): String = "K"
+
+class PrimaryVersionedConstructor(
+    val prefix: String,
+    @IntroducedAt("1") suffix: String = privateConstructorDefault(),
+) {
+    val value: String = prefix + suffix
+}
+
+class AllVersioned(
+    @IntroducedAt("1") val first: Int = 1,
+    @IntroducedAt("2") val second: Int = first + 1,
+)
+"#;
+
+#[test]
+fn primary_constructor_wrappers_match_kotlinc() {
+    assert_classes_identical_on_2_5(
+        "PrimaryConstructor",
+        PRIMARY_CONSTRUCTOR,
+        &["p/PrimaryVersionedConstructor", "p/AllVersioned"],
+    );
 }

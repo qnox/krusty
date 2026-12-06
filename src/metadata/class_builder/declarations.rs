@@ -191,6 +191,8 @@ pub struct CtorMeta<'a> {
     /// BINARY/RUNTIME-retained annotations applied to the constructor — `Constructor.annotation`
     /// (f3), the constructor analogue of [`FnMeta::annotations`].
     pub annotations: &'a crate::metadata::MetadataAnnotations,
+    /// What each parameter applies, parallel to `params`; empty when none applies any.
+    pub param_annotations: &'a [crate::metadata::MetadataAnnotations],
 }
 
 /// Source declaration order across the protobuf's separately stored function/property lists. The

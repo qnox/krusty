@@ -356,6 +356,8 @@ pub struct IrCheckedConstructorBody {
     /// metadata handoff attaches them by stable declaration identity before finalization turns a
     /// secondary constructor into its durable common-IR form.
     pub annotations: DeclarationAnnotations,
+    /// The annotations each source parameter applies, in declaration order; empty when none does.
+    pub parameter_annotations: Vec<DeclarationAnnotations>,
     pub parameters: Vec<(String, Ty)>,
     pub defaults: Vec<Option<ExprId>>,
     pub delegation: Option<ExprId>,
@@ -2404,6 +2406,12 @@ pub struct IrFile {
     /// them onto the constructor it builds, which happens after that unit's syntax is gone.
     pub secondary_ctor_lines:
         crate::fx_hash::HashMap<crate::fir::DeclarationId, IrSecondaryCtorLines>,
+    /// The annotations each source parameter of a SECONDARY constructor applies, by its class and
+    /// its ordinal among the class's secondary constructors; absent when no parameter applies one.
+    /// A side table for the reason [`IrFile::function_annotations`] is one: nearly no constructor
+    /// has any.
+    pub secondary_ctor_parameter_annotations:
+        crate::fx_hash::HashMap<(ClassId, u32), Vec<DeclarationAnnotations>>,
     /// Declared PRIMARY-constructor visibility per class (`class C protected constructor(…)`);
     /// absent = public, or private for a singleton, whose constructor only a generated singleton
     /// records as public. It sets `@Metadata` `Constructor.flags` and the JVM access.

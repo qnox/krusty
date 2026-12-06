@@ -392,6 +392,7 @@ fn expression_facts(ir: &mut IrFile, source: ExprId, target: ExprId, action: Exp
         ctor_close_lines: _,
         ctor_open_lines: _,
         secondary_ctor_lines: _,
+        secondary_ctor_parameter_annotations: _,
         ctor_visibilities: _,
         ctor_return_value_statuses: _,
         declared_class_statics: _,

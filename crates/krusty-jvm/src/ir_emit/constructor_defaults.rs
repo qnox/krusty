@@ -50,6 +50,20 @@ pub(super) fn emit_ctor_default_stub_with_prefix(
     cw: &mut ClassWriter,
     env: &EmitEnv,
 ) {
+    emit_ctor_default_stub_keeping(ir, stub, None, cw, env);
+}
+
+/// The `$default` constructor of a version wrapper that keeps only the declared parameters
+/// `kept_parameters` names, in order: `stub.real_params` and `stub.defaults` are those parameters',
+/// while a default expression still names the declaration's own parameters. `None` is the declaration's own
+/// stub, which keeps every parameter.
+pub(super) fn emit_ctor_default_stub_keeping(
+    ir: &IrFile,
+    stub: ConstructorDefaultStub<'_>,
+    kept_parameters: Option<&[usize]>,
+    cw: &mut ClassWriter,
+    env: &EmitEnv,
+) {
     let ConstructorDefaultStub {
         owner,
         owner_identity,
@@ -121,7 +135,8 @@ pub(super) fn emit_ctor_default_stub_with_prefix(
     }
     let mut param_slots: Vec<(u16, Ty)> = Vec::new();
     for (i, t) in real_params.iter().enumerate() {
-        let value = (logical_prefix_count + i + 1) as u32;
+        let declared = kept_parameters.map_or(i, |kept| kept[i]);
+        let value = (logical_prefix_count + declared + 1) as u32;
         let slot = e.frame.enter(FrameKey::Value(value), *t);
         e.slots.insert(value, (slot, *t));
         param_slots.push((slot, *t));

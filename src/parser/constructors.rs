@@ -25,7 +25,8 @@ impl Parser<'_> {
         let params = self.parse_param_list();
         let signature_end = self.t[self.i.saturating_sub(1)].span.hi;
         let mut delegation = CtorDelegation::None;
-        let mut delegation_offset = 0;
+        // kotlinc builds an implicit delegation at the `)` that closes the parameter list.
+        let mut delegation_offset = signature_end.saturating_sub(1);
         let mut delegation_keyword = Span::new(0, 0);
         let mut delegation_argument_name_spans = Vec::new();
         if self.eat(TokenKind::Colon) {

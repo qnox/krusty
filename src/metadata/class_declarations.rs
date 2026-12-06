@@ -67,6 +67,8 @@ pub(crate) struct SecondaryConstructorRecord {
     pub(crate) vararg_index: Option<usize>,
     pub(crate) flags: u64,
     pub(crate) annotations: MetadataAnnotations,
+    /// What each source parameter applies, parallel to `params`; empty when none applies any.
+    pub(crate) param_annotations: Vec<MetadataAnnotations>,
 }
 
 /// Everything a class's `Class` record is built from, owned, with the declaration behind each entry.
@@ -219,6 +221,10 @@ impl ClassDeclarationRecord {
                 .iter_mut()
                 .for_each(|spelled| renaming.spelled(spelled));
             annotations(&mut constructor.annotations);
+            constructor
+                .param_annotations
+                .iter_mut()
+                .for_each(annotations);
         }
         self.ctor_param_annotations.iter_mut().for_each(annotations);
         if let Some((_, Some((underlying, spelling)))) = &mut self.inline_underlying {
@@ -474,6 +480,7 @@ impl ClassDeclarationRecord {
                 vararg_index: shape.vararg_index,
                 flags: shape.flags,
                 annotations: &shape.annotations,
+                param_annotations: &shape.param_annotations,
             })
             .collect()
     }
@@ -1791,7 +1798,7 @@ fn secondary_constructors(c: &IrClass, ir: &IrFile) -> Vec<(SecondaryConstructor
         .iter()
         .enumerate()
         .filter_map(|(ordinal, constructor)| {
-            let mut record = secondary_constructor(c, constructor)?;
+            let mut record = secondary_constructor(ir, c, ordinal, constructor)?;
             // The serialization plugin's deserializing constructor takes every property, present or
             // not in the input, so each of its reference parameters admits null.
             if serialization == Some(ordinal) {
@@ -1815,7 +1822,9 @@ fn secondary_constructors(c: &IrClass, ir: &IrFile) -> Vec<(SecondaryConstructor
 
 /// A secondary constructor's record; `None` for a constructor the declaration does not publish.
 fn secondary_constructor(
+    ir: &IrFile,
     class: &IrClass,
+    ordinal: usize,
     constructor: &IrSecondaryCtor,
 ) -> Option<SecondaryConstructorRecord> {
     // Every enum constructor is private, as the primary's record says too: entries are the only
@@ -1834,6 +1843,14 @@ fn secondary_constructor(
         vararg_index: constructor.vararg_index,
         flags: secondary_constructor_flags(visibility, constructor.return_value_status),
         annotations: MetadataAnnotations::of(&constructor.annotations),
+        param_annotations: ir
+            .class_id_by_name(class.fq_name)
+            .and_then(|class_id| {
+                ir.secondary_ctor_parameter_annotations
+                    .get(&(class_id, ordinal as u32))
+            })
+            .map(|parameters| parameters.iter().map(MetadataAnnotations::of).collect())
+            .unwrap_or_default(),
     })
 }
 
@@ -1955,20 +1972,20 @@ mod tests {
         let mut unpublished = constructor(None);
         unpublished.synthetic = false;
         assert!(
-            secondary_constructor(&class, &unpublished).is_none(),
+            secondary_constructor(&IrFile::default(), &class, 0, &unpublished).is_none(),
             "a non-synthetic classfile method does not publish a constructor"
         );
 
         let mut empty_published = constructor(Some(Visibility::Internal));
         empty_published.named_params.clear();
         assert!(
-            secondary_constructor(&class, &empty_published).is_some(),
+            secondary_constructor(&IrFile::default(), &class, 0, &empty_published).is_some(),
             "an explicit zero-parameter publication does not need a spelling sentinel"
         );
 
         let source = constructor(Some(Visibility::Internal));
-        let published =
-            secondary_constructor(&class, &source).expect("explicitly published constructor");
+        let published = secondary_constructor(&IrFile::default(), &class, 0, &source)
+            .expect("explicitly published constructor");
         assert_eq!(published.params, source.named_params);
         assert_eq!(published.param_defaults, [true, false]);
         assert_eq!(published.vararg_index, Some(1));

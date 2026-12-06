@@ -787,6 +787,7 @@ fn secondary_ctor_metadata_byte_matches_kotlinc() {
                 vararg_index: None,
                 flags: 22,
                 annotations: &crate::metadata::NO_ANNOTATIONS,
+                param_annotations: &[],
             }],
             ..Default::default()
         },

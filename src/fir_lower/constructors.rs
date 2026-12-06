@@ -79,6 +79,7 @@ pub(super) fn predeclare_constructors(
                         class,
                         ordinal: anchor.sibling,
                         annotations: Default::default(),
+                        parameter_annotations: Vec::new(),
                         defaults: vec![None; parameters.len()],
                         parameters,
                         delegation: None,
@@ -1065,6 +1066,12 @@ fn push_secondary_constructor(
         .skip(classifier_context_count)
         .collect::<Vec<_>>();
     let class_is_sealed = ir.classes[constructor.class as usize].is_sealed;
+    if !constructor.parameter_annotations.is_empty() {
+        ir.secondary_ctor_parameter_annotations.insert(
+            (constructor.class, secondary_ordinal),
+            constructor.parameter_annotations,
+        );
+    }
     ir.classes[constructor.class as usize]
         .secondary_ctors
         .push(crate::ir::IrSecondaryCtor {

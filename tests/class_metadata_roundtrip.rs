@@ -167,6 +167,7 @@ fn secondary_constructor_default_flags_round_trip() {
         vararg_index: None,
         flags: krusty::metadata::class_builder::SECONDARY_CTOR_FLAGS,
         annotations: &krusty::metadata::NO_ANNOTATIONS,
+        param_annotations: &[],
     }];
     let (d1, d2) = build_class(
         &krusty::metadata::class_id::ResolvedClassId::declared(

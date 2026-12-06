@@ -146,15 +146,16 @@ pub struct IrSecondaryCtor {
 pub struct IrSecondaryCtorLines {
     /// The `constructor` keyword — where the synthetic default overload enters.
     pub decl_line: u32,
-    /// The `this`/`super` keyword this constructor delegates through.
+    /// The `this`/`super` keyword this constructor delegates through, or the `)` closing its
+    /// parameter list when the delegation is implicit.
     pub delegation_line: u32,
     /// The declaration's last line — its delegation's closing `)` or its block's `}`.
     pub decl_end_line: u32,
 }
 
 impl IrSecondaryCtorLines {
-    /// The line kotlinc builds the delegating call at: the `this`/`super` keyword, or the
-    /// `constructor` keyword when the delegation is implicit.
+    /// The line kotlinc builds the delegating call at: the `this`/`super` keyword, or the `)` closing
+    /// the parameter list when the delegation is implicit.
     pub fn delegation_call_line(&self) -> Option<u32> {
         [self.delegation_line, self.decl_line]
             .into_iter()

@@ -237,6 +237,18 @@ impl SecondaryConstructorEmitter<'_, '_, '_> {
             &reserved_annotations,
             &method_parameters,
         );
+        let declared_parameter_annotations =
+            if super::constructor_accessors::secondary_annotations_ride_accessor(c, sc) {
+                None
+            } else {
+                ir.class_id_by_name(c.fq_name).and_then(|class_id| {
+                    ir.secondary_ctor_parameter_annotations
+                        .get(&(class_id, secondary_ordinal as u32))
+                })
+            };
+        if let Some(parameters) = declared_parameter_annotations {
+            cw.reserve_method_parameter_annotation_pool(None, parameters, &[], false);
+        }
         let sc_words: u16 = sc_param_tys.iter().map(|t| slot_words(*t)).sum();
         let mut sctor = CodeBuilder::new(1 + sc_words);
         let sec_max;
@@ -620,6 +632,9 @@ impl SecondaryConstructorEmitter<'_, '_, '_> {
         }
         if nullability.iter().any(Option::is_some) {
             cw.set_method_nullability("<init>", &sc_desc, None, &nullability);
+        }
+        if let Some(parameters) = declared_parameter_annotations {
+            cw.set_method_param_annotations("<init>", &sc_desc, parameters);
         }
         cw.set_method_parameters("<init>", &sc_desc, &method_parameters);
         if let Some(locals) = &debug_locals {

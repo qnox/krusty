@@ -62,6 +62,11 @@ impl IrDeclaredParameters {
         self.annotations.get(index)
     }
 
+    /// How many leading parameters have annotations recorded.
+    pub fn recorded_annotation_count(&self) -> usize {
+        self.annotations.len()
+    }
+
     /// The lengths of the per-parameter lists that are recorded (non-empty).
     pub(crate) fn recorded_lengths(&self) -> impl Iterator<Item = usize> {
         [
