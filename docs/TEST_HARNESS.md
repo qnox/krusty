@@ -303,7 +303,9 @@ for example `regressions/multimodule/multimoduleTopLevelDependency.kt`. Discover
 keys before the normal `BOX_ONLY`/`BOX_LIMIT` selection. There is no separate runner or ratchet.
 
 Every owned portable case first requires the actual JVM/kotlinc oracle to return `OK`, on every
-backend. Native module graphs also require the Native oracle. JVM is strict: krusty must return
+backend. A fixture whose `// REASON:` begins with `red code` is a negative diagnostic program:
+it stays in this directory so one source is the whole program, and discovery leaves it out of
+every positive box lane. The diagnostic test owns that kotlinc comparison. Native module graphs also require the Native oracle. JVM is strict: krusty must return
 `OK`. Native/Wasm use the existing `tests/box_expected_failures/` inventories and canonical release
 inheritance. An owned source leaves a target only by naming its backends with `// TARGET_BACKEND:`,
 as a fixture for a JVM-only compiler argument (`-Xuse-inline-scopes-numbers`) does. It is then

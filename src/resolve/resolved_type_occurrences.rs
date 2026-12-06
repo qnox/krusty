@@ -512,11 +512,8 @@ impl Checker<'_> {
             return self.record_finalized_parameter_type(reference, is_vararg, semantic, spelling);
         }
         if !self.active_deferred_spelling_owner(declaration) {
-            // The spelling sidecar is absent, but Pass 1 already resolved this parameter.
-            // Recording the failed binding must not replace that type with an error receiver:
-            // the body would then report an unresolved member kotlinc accepts.
             self.failed_local_declaration_bindings.insert(declaration);
-            return self.resolved_parameter_type_after_inactive_spelling_owner(is_vararg, semantic);
+            return Ty::Error;
         }
         let expected = if is_vararg {
             semantic.non_null().array_read_elem().unwrap_or(semantic)
@@ -534,21 +531,6 @@ impl Checker<'_> {
             return Ty::Error;
         }
         semantic
-    }
-
-    /// Body type for a parameter whose deferred-spelling owner is inactive.
-    ///
-    /// The failed binding stays recorded. A signature type that already resolved is what the
-    /// body reads; only an unresolved signature stays an error.
-    fn resolved_parameter_type_after_inactive_spelling_owner(
-        &self,
-        is_vararg: bool,
-        semantic: Ty,
-    ) -> Ty {
-        if semantic.mentions_error() {
-            return Ty::Error;
-        }
-        super::semantic_value_parameter_ty(semantic, is_vararg)
     }
 
     /// Bind the single written type occurrence shared by a primary-constructor parameter and its

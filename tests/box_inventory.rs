@@ -223,6 +223,9 @@ fn within_kotlinc_releases(owned: Vec<PathBuf>) -> Result<Vec<PathBuf>, String> 
     for file in owned {
         let source = std::fs::read_to_string(&file)
             .map_err(|error| format!("reading {}: {error}", file.display()))?;
+        if krusty::conformance::red_code_diagnostic(&source) {
+            continue;
+        }
         if krusty::conformance::kotlinc_release_applicable(&source, release)
             .map_err(|error| format!("{}: {error}", file.display()))?
         {
