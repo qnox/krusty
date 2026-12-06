@@ -1118,13 +1118,10 @@ impl<'a> Parser<'a> {
                     self.file.decls.push(id);
                 }
                 TokenKind::KwClass => {
-                    let is_value = mods.iter().any(|m| m == "inline" || m == "value");
-                    let value_modifier_span = self.take_value_modifier_span(&mods);
-                    let mut d = self.parse_class();
+                    let mut d = self.parse_value_marked(&mods, Self::parse_class);
                     d.modality = modality_from_modifiers(&mods);
                     d.final_modifier = mods.iter().any(|modifier| modifier == "final");
-                    d.is_value = is_value;
-                    d.value_modifier_span = value_modifier_span;
+                    d.is_value = mods.iter().any(|m| m == "inline" || m == "value");
                     self.register_top_level_classifier(d, &mods, decls_before);
                 }
                 // top-level property: `val`/`var name (: Type)? = init`
@@ -1173,10 +1170,7 @@ impl<'a> Parser<'a> {
                             .get(self.i + 1)
                             .is_some_and(|t| t.kind == TokenKind::Ident) =>
                 {
-                    let value_modifier_span = self.take_value_modifier_span(&mods);
-                    let mut d = self.parse_object();
-                    d.is_value = value_modifier_span.is_some();
-                    d.value_modifier_span = value_modifier_span;
+                    let d = self.parse_value_marked(&mods, Self::parse_object);
                     self.register_top_level_classifier(d, &mods, decls_before);
                 }
                 // `annotation class Name(...)` — emitted as an interface extending

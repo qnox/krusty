@@ -8,7 +8,7 @@
 //! missing constructor, feature or annotation is reported at the keyword, a wrong parameter count
 //! at the primary-constructor parameter list.
 
-use crate::ast::ValueClassKeyword;
+use crate::ast::{ClassDecl, File, ValueClassKeyword};
 use crate::compilation_target::CompilationTarget;
 use crate::diag::{DiagSink, Span};
 
@@ -35,6 +35,26 @@ pub(super) enum ValueClassRepresentation {
 }
 
 impl ValueClassDeclaration {
+    /// The written shape of `declaration`, when it is a value class: `parameter_count` primary
+    /// constructor parameters, `jvm_inline` when it is annotated `@JvmInline`, and `final_class`
+    /// when it is final.
+    pub(super) fn of(
+        declaration: &ClassDecl,
+        file: &File,
+        parameter_count: usize,
+        jvm_inline: bool,
+        final_class: bool,
+    ) -> Option<Self> {
+        Some(Self {
+            keyword: declaration.value_class_keyword(file)?,
+            parameters: declaration.primary_constructor_parameters_span,
+            parameter_count,
+            jvm_inline,
+            final_class,
+            singleton: declaration.is_singleton(),
+        })
+    }
+
     pub(super) fn representation(
         &self,
         target: CompilationTarget,

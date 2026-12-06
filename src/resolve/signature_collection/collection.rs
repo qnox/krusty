@@ -1268,16 +1268,15 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                     let copy_annotations = DataCopyAnnotations::of(&table, i as u32, c);
                     let respects_ctor_visibility = file.language.data_copy_respects_ctor_visibility;
                     copy_annotations.check(classifier_is_data, respects_ctor_visibility, diags);
-                    let value_representation = c.value_class_keyword(file).map(|keyword| {
-                        ValueClassDeclaration {
-                            keyword,
-                            parameters: c.primary_constructor_parameters_span,
-                            parameter_count: classifier_header.primary_parameters.len(),
-                            jvm_inline: has_jvm_inline,
-                            final_class: classifier_flags.has(ClassFlags::FINAL),
-                            singleton: c.is_singleton(),
-                        }
-                        .representation(
+                    let value_representation = ValueClassDeclaration::of(
+                        c,
+                        file,
+                        classifier_header.primary_parameters.len(),
+                        has_jvm_inline,
+                        classifier_flags.has(ClassFlags::FINAL),
+                    )
+                    .map(|declaration| {
+                        declaration.representation(
                             target,
                             file.language.unsupported_full_value_classes.as_ref(),
                             diags,
