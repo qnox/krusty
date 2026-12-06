@@ -79,14 +79,11 @@ constants/kt9532.kt
 contracts/referenceToGenericInDeserializedContract.kt
 controlStructures/breakContinueInExpressions/breakInLoopConditions.kt
 controlStructures/kt416.kt
-controlflow/for_loops_coroutines.kt
 coroutines/asyncIteratorNullMerge_1_3.kt
 coroutines/asyncIteratorToList_1_3.kt
 coroutines/asyncIterator_1_3.kt
-coroutines/captureMutableLocalVariableInsideCoroutineBlock.kt
 coroutines/controlFlow/breakFinally.kt
 coroutines/controlFlow/doWhileStatement.kt
-coroutines/controlFlow/kt22694_1_3.kt
 coroutines/controlFlow/throwFromCatch.kt
 coroutines/controlFlow/whileStatement.kt
 coroutines/controlFlow_finally1.kt
@@ -110,8 +107,6 @@ coroutines/inlineClasses/resume/boxUnboxInsideCoroutine_nonLocalReturn.kt
 coroutines/inlineClasses/resumeWithException/boxUnboxInsideCoroutine_nonLocalReturn.kt
 coroutines/inlineGenericFunCalledFromSubclass.kt
 coroutines/inlinedTryCatchFinally.kt
-coroutines/intLikeVarSpilling/listThrowablePairInOneSlot.kt
-coroutines/intLikeVarSpilling/unusedCatchVar.kt
 coroutines/intrinsicSemantics/intercepted.kt
 coroutines/intrinsicSemantics/releaseIntercepted.kt
 coroutines/intrinsicSemantics/startCoroutineUninterceptedOrReturnInterception.kt
@@ -126,7 +121,6 @@ coroutines/nestedTryCatch.kt
 coroutines/returnsNothing1.kt
 coroutines/stopAfter.kt
 coroutines/suspendFunctionAsCoroutine/handleException.kt
-coroutines/suspendFunctionAsCoroutine/ifExpressionInsideCoroutine_1_3.kt
 coroutines/suspendFunctionAsCoroutine/superCall.kt
 coroutines/suspendFunctionAsCoroutine/superCallAbstractClass.kt
 coroutines/suspendFunctionAsCoroutine/superCallInterface.kt
@@ -166,7 +160,6 @@ extensionFunctions/thisMethodInObjectLiteral.kt
 extensionProperties/extensionPropertyDifferentReceiver.kt
 extensionProperties/genericContextOverride.kt
 fakeOverride/intersectionInLocal.kt
-fir/kt68806.kt
 fir/multipleDefaultsFalsePositiveDelegation.kt
 fullValueClasses/construction.kt
 fullValueClasses/inapplicableTypes.kt
@@ -178,11 +171,7 @@ ieee754/equalsNaN_properIeeeComparisons.kt
 ieee754/inline.kt
 inference/builderInferenceLeakingVariable.kt
 inference/overrideDefaultProperty.kt
-inference/pcla/callableReferencesProperCompletion.kt
-inference/pcla/issues/kt42139.kt
 inference/pcla/memberScope.kt
-inference/pcla/substituteStubTypeIntoCR.kt
-inference/pcla/substitutelambdaExtensionReceiverType.kt
 inline/crossModuleTypeOf.kt
 inline/crossinlineLambdaAllocation.kt
 inline/inline17.kt
@@ -275,7 +264,6 @@ properties/accessorForProtectedPropertyWithPrivateSetter.kt
 properties/accessorForProtectedPropertyWithPrivateSetterInObjectLiteral.kt
 properties/accessorForProtectedPropertyWithPrivateSetterViaSuper.kt
 properties/accessorForProtectedPropertyWithPrivateSetterWithIntermediateClass.kt
-properties/complexPropertyInitializer.kt
 properties/eagerInitializationGlobal2.kt
 properties/genericPropertyMultiModule.kt
 properties/kt4383.kt
