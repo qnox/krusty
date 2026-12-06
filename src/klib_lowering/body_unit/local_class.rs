@@ -559,18 +559,30 @@ impl<'s> Linker<'_, 's> {
         types: &super::super::klib_types::KlibTypeParameters,
         name: TypeName,
     ) -> Result<bool, KlibBodyDeclineReason> {
-        self.is_interface(name).or_else(|missing| {
-            let Some(signature) = types.bound_classifier(name) else {
-                return Err(missing);
-            };
-            let (_, class) = self
-                .sources
-                .bodies
+        use crate::klib_libraries::LocatedClass;
+        let missing = || {
+            KlibBodyDeclineReason::SignatureMismatch(format!(
+                "a continuation bound `{name:?}` has no exact serialized class declaration"
+            ))
+        };
+        let bodies = self.sources.bodies;
+        let class = match types.bound_classifier(name).ok_or_else(missing)? {
+            KlibIrSignature::Public(signature) => match bodies.public_class(module, signature) {
+                LocatedClass::One(class) => class,
+                LocatedClass::Missing => return Err(missing()),
+                LocatedClass::Several => {
+                    return Err(KlibBodyDeclineReason::SignatureMismatch(format!(
+                        "multiple libraries serialize continuation bound `{name:?}`"
+                    )));
+                }
+            },
+            signature => bodies
                 .module_declared_class(module, signature)
-                .ok_or(missing)?;
-            Ok(crate::metadata::semantic::class_kind(class.base.flags)
-                == crate::libraries::TypeKind::Interface)
-        })
+                .map(|(_, class)| class)
+                .ok_or_else(missing)?,
+        };
+        Ok(crate::metadata::semantic::class_kind(class.base.flags)
+            == crate::libraries::TypeKind::Interface)
     }
 
     pub(super) fn link_local_member(
