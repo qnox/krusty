@@ -5641,7 +5641,6 @@ compiler/testData/diagnostics/tests/visibility/privateToThis.kt
 compiler/testData/diagnostics/tests/visibility/privateToThisCallableReference.kt
 compiler/testData/diagnostics/tests/visibility/privateToThisCallableReferenceLegacy.kt
 compiler/testData/diagnostics/tests/visibility/privateToThisExotic.kt
-compiler/testData/diagnostics/tests/visibility/privateToThisK1Crash.kt
 compiler/testData/diagnostics/tests/visibility/privateTypeInProjection.kt
 compiler/testData/diagnostics/tests/visibility/protectedVisibilityAndSmartcast_overrideChangesType.kt
 compiler/testData/diagnostics/tests/visibility/smartCastAndSuppressedVisibility.kt
