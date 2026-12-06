@@ -1081,7 +1081,6 @@ inlineClasses/checkBoxingOnLocalVariableAssignmentsGeneric.kt
 inlineClasses/checkCallingMembersInsideInlineClassGeneric.kt
 inlineClasses/checkCastToInlineClass.kt
 inlineClasses/checkCastToInlineClassGeneric.kt
-inlineClasses/checkUnboxingResultFromTypeVariableGeneric2.kt
 inlineClasses/classInInlineClassInit.kt
 inlineClasses/classInInlineClassInitGeneric.kt
 inlineClasses/constructorCallableReference.kt
@@ -1150,7 +1149,6 @@ inlineClasses/kt27705.kt
 inlineClasses/kt27705Generic.kt
 inlineClasses/kt27706.kt
 inlineClasses/kt27706Generic.kt
-inlineClasses/kt31994.kt
 inlineClasses/kt37998.kt
 inlineClasses/kt37998Generic.kt
 inlineClasses/kt38680b.kt
@@ -1519,7 +1517,6 @@ ranges/multiAssignmentIterationOverIntRange.kt
 ranges/nullableLoopParameter/progressionExpression.kt
 ranges/nullableLoopParameter/rangeExpression.kt
 ranges/nullableLoopParameter/rangeLiteral.kt
-ranges/safeCallRangeTo.kt
 ranges/stepped/expression/downTo/illegalStepNegative.kt
 ranges/stepped/expression/downTo/illegalStepThenLegalStep.kt
 ranges/stepped/expression/downTo/illegalStepZero.kt
@@ -1793,7 +1790,6 @@ regressions/libraryObjectValues.kt
 regressions/librarySamLambdaComparator.kt
 regressions/librarySequenceObject.kt
 regressions/librarySuspendCoroutine.kt
-regressions/lineBreakWhereKotlinEndsAnExpression.kt
 regressions/lineBreakWhereKotlinIgnoresIt.kt
 regressions/listIteratorPastItsEnds.kt
 regressions/localInnerSuperclassProjection.kt
@@ -1895,12 +1891,9 @@ reified/spreads.kt
 reified/vararg.kt
 reified/varargs.kt
 safeCall/kt1572.kt
-safeCall/kt245.kt
 safeCall/kt3430.kt
 safeCall/parenthesizedSafeCallsAndOperators.kt
 safeCall/primitive.kt
-safeCall/primitiveEqSafeCall.kt
-safeCall/primitiveNotEqSafeCall.kt
 safeCall/safeCallOnLong.kt
 safeCall/safeCallWithElvisFolding.kt
 sam/approximation/approxToIntermediateType.kt
