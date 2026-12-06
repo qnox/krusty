@@ -160,6 +160,35 @@ fn suspend_conversion_of_a_null_type_parameter_function_follows_the_release() {
     }
 }
 
+#[test]
+fn wasi_throwable_names_follow_the_release() {
+    use krusty::kotlin_version::{environment_release, KotlinVersion, ReleaseRecords};
+
+    let observed = *ReleaseRecords::new(&[
+        (
+            KotlinVersion::V2_4_21,
+            Observed::Answer("RuntimeException: builtin;CustomException: custom;OverrideException: override"),
+        ),
+        (
+            KotlinVersion::V2_5_0,
+            Observed::Answer(
+                "kotlin.RuntimeException: builtin;traces.CustomException: custom;traces.OverrideException: override",
+            ),
+        ),
+    ])
+    .get(environment_release())
+    .expect("the selected Kotlin release has recorded WASI exception names");
+    reproduces(
+        &WasmDefect {
+            stem: "wasmWasiThrowableNames",
+            source: include_str!("wasm_regressions/wasiThrowableNames.kt"),
+            observed,
+            targets: &[WasmTarget::Wasi],
+        },
+        WasmTarget::Wasi,
+    );
+}
+
 fn reproduces(defect: &WasmDefect, target: WasmTarget) {
     let stem = defect.stem;
     let lane = WasmLane { target };

@@ -19,7 +19,6 @@ use super::*;
 use crate::identity::HASH_FIELD;
 use crate::objects::ENUM_NAME_FIELD;
 use crate::objects::REFERENCE;
-use crate::target::WasmTarget;
 use krusty::backend::class_names::{member_class_names, ClassNames};
 use krusty::fx_hash::HashMap;
 use krusty::types::{Ty, TypeName};
@@ -40,8 +39,8 @@ pub(crate) struct ObjectStrings {
     /// `(this) -> String`: a default rendering of `this` by its own class's name, read from its
     /// table's type information, for a `super` call that reaches the default from an override.
     base_slots: HashMap<Rendering, u32>,
-    /// The target, whose library chooses the name `Throwable.toString` prints.
-    target: WasmTarget,
+    /// Whether this release prints the simple class name in `Throwable.toString`.
+    simple_throwable_names: bool,
 }
 
 /// Which library default a `toString` slot body renders.
@@ -52,7 +51,7 @@ enum Rendering {
 }
 
 impl ObjectStrings {
-    pub(super) fn declare(module: &mut Module, target: WasmTarget) -> Self {
+    pub(super) fn declare(module: &mut Module, simple_throwable_names: bool) -> Self {
         Self {
             any_to_string: module.declare(),
             enum_name: module.declare(),
@@ -60,7 +59,7 @@ impl ObjectStrings {
             throwable_string: module.declare(),
             slots: HashMap::default(),
             base_slots: HashMap::default(),
-            target,
+            simple_throwable_names,
         }
     }
 }
@@ -89,9 +88,10 @@ impl Runtime {
     /// The `toString` slot body of `kotlin.Throwable`'s default for instances of an exception
     /// class which Kotlin names `names`.
     pub(crate) fn throwable_to_string(&mut self, module: &mut Module, names: &ClassNames) -> u32 {
-        let name = match self.object_strings.target {
-            WasmTarget::Js => &names.qualified,
-            WasmTarget::Wasi => &names.simple,
+        let name = if self.object_strings.simple_throwable_names {
+            &names.simple
+        } else {
+            &names.qualified
         };
         let name = name.clone();
         self.named_slot(module, &name, Rendering::Throwable)
@@ -119,10 +119,10 @@ impl Runtime {
             .struct_get(self.objects.any_table, crate::objects::TYPE_INFO_FIELD)
             .ref_as_non_null()
             .local_tee(1);
-        let rendering = match (kind, self.object_strings.target) {
-            // The `wasm-wasi` library names a throwable's class by its `simpleName`, which an
+        let rendering = match (kind, self.object_strings.simple_throwable_names) {
+            // The legacy WASI library names a throwable's class by its `simpleName`, which an
             // anonymous class has none of; the rendered name stands in for it there.
-            (Rendering::Throwable, WasmTarget::Wasi) => {
+            (Rendering::Throwable, true) => {
                 code.struct_get(info, crate::class_tokens::SIMPLE_NAME_FIELD)
                     .local_tee(2)
                     .ref_is_null()
@@ -134,7 +134,7 @@ impl Runtime {
                     .end();
                 self.object_strings.throwable_string
             }
-            (Rendering::Throwable, WasmTarget::Js) => {
+            (Rendering::Throwable, false) => {
                 code.struct_get(info, crate::class_tokens::RENDERED_NAME_FIELD);
                 self.object_strings.throwable_string
             }

@@ -295,6 +295,9 @@ const INTERFACE_BLOCK_STORED_PROPERTY: &str = "// LANGUAGE: +CompanionBlocksAndE
 /// new one has to say here which program shows it, unless it is an output detail.
 fn defect(quirk: Quirk) -> Option<Defect> {
     match quirk {
+        // The JVM and Native have their own names. The Wasm runner checks both releases against
+        // their exact Wasm WASI compiler in tests/wasm_kotlinc_defects.rs.
+        Quirk::WasmWasiThrowableUsesSimpleName => None,
         Quirk::InlineObjectInnerClassKeepsOriginalSingletonName
         | Quirk::InlineObjectInnerClassKeepsOriginalSamWrapperName
         | Quirk::InternalInterfaceCompanionBlockMemberIsRejected => None,
