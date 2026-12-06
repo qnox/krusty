@@ -57,11 +57,13 @@ pub(crate) fn for_checked_klib_bodies_reading<'a>(
         .map(|callable| callable.identity().clone())
         .collect::<Vec<_>>();
     let mut inherited_defaults = Vec::new();
+    let mut read_instances = crate::fx_hash::HashSet::default();
     pending.extend(read_object_callees(
         source,
         bodies,
         entries_factory.as_ref(),
         read_objects.iter().copied(),
+        &mut read_instances,
         &mut inherited_defaults,
     )?);
     let mut visited = crate::fx_hash::HashSet::default();
@@ -109,6 +111,7 @@ pub(crate) fn for_checked_klib_bodies_reading<'a>(
                     .objects
                     .iter()
                     .filter_map(crate::klib_lowering::object_classifier),
+                &mut read_instances,
                 &mut inherited_defaults,
             )?);
 
@@ -153,6 +156,23 @@ pub(crate) fn for_checked_klib_bodies_reading<'a>(
             semantic_types.extend(selected.params().iter().copied());
             semantic_types.push(selected.ret());
             semantic_types.extend(selected.type_parameters().iter().copied());
+            // A member reached on an object or enum can materialize it even when the body graph
+            // never reads the instance as a value. Include its initialization and dispatch just as
+            // when emission walks the class of a reached member.
+            if let Some(class) = selected.class_contract().filter(|class| {
+                selected.kind() == crate::libraries::ExternalCallableKind::Member
+                    && class.declares_instances()
+                    && class.emits_members()
+            }) {
+                pending.extend(read_object_callees(
+                    source,
+                    bodies,
+                    entries_factory.as_ref(),
+                    [class.classifier],
+                    &mut read_instances,
+                    &mut inherited_defaults,
+                )?);
+            }
             // Emission lowers a member of an ordinary class with the class the constructors that
             // initialize it materialize, and closes their initialization with the member: the
             // members dispatch reaches on the class included.
@@ -351,11 +371,11 @@ fn read_object_callees(
     bodies: &crate::klib_libraries::KlibDeclarationBodies,
     entries_factory: Option<&crate::libraries::KlibDependencyCallable>,
     objects: impl IntoIterator<Item = TypeName>,
+    seen: &mut crate::fx_hash::HashSet<TypeName>,
     defaults: &mut Vec<crate::klib_lowering::InheritedDefault>,
 ) -> Result<Vec<crate::libraries::KlibDependencyCallable>, ExternalCallableId> {
     let mut callees = Vec::new();
     let mut pending = objects.into_iter().collect::<Vec<_>>();
-    let mut seen = crate::fx_hash::HashSet::default();
     while let Some(object) = pending.pop() {
         let Some(class) = Some(object)
             .filter(|classifier| seen.insert(*classifier))
@@ -380,9 +400,18 @@ fn read_object_callees(
             declaration: crate::libraries::KlibDeclarationSignature::Public(primary),
         };
         let chain = superclass_realizations(source, bodies, &constructor);
+        let hierarchy = klib_type_facts::freeze(
+            source,
+            [class.classifier]
+                .into_iter()
+                .chain(bodies.type_classifiers_in_body(&constructor)),
+            std::iter::empty(),
+            [Ty::obj_name(class.classifier)],
+        );
         let facts = with_chain(
             crate::klib_lowering::KlibCalleeFacts::new([])
-                .with_enum_entries_factory(entries_factory.cloned()),
+                .with_enum_entries_factory(entries_factory.cloned())
+                .with_type_oracle(&hierarchy),
             &chain,
         );
         if let Ok(Some(initialization)) = facts.declared_instances_callees(&class, bodies) {
