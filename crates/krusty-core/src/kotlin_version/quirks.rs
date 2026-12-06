@@ -220,6 +220,14 @@ quirks! {
         kind: Output,
         platforms: [],
     }
+    /// Kotlin/Native and Kotlin/Wasm leave the message of `AssertionError(null as Any?)`
+    /// absent. The JVM's Java constructor renders that operand as the string `"null"`.
+    NullAssertionErrorObjectMessageIsAbsent {
+        since: None,
+        fixed_in: None,
+        kind: PlatformBehavior,
+        platforms: [Native, WasmJs, WasmWasi],
+    }
     /// Kotlin/Native throws its integer divide-by-zero exception without a message.
     NativeIntegerDivisionByZeroHasNoMessage {
         since: None,
