@@ -2014,12 +2014,15 @@ fn official_klib_materialized_suspend_members_keep_their_continuation_signature(
         private class Local : Reader {
             override suspend fun read(value: String): String = value
         }
-        private class GenericReader<T> {
-            suspend fun <U : T> readGeneric(value: U): T = value
+        private interface Bound
+        private class Value : Bound
+        private class GenericReader<T : Bound> {
+            suspend fun <U : Bound> readGeneric(value: U): U = value
         }
         suspend fun runReader(value: String): String {
             val reader: Reader = Local()
-            return GenericReader<String>().readGeneric(reader.read(value))
+            GenericReader<Value>().readGeneric(Value())
+            return reader.read(value)
         }
     "#;
     let Some((unit, lowered)) =
@@ -2052,6 +2055,19 @@ fn official_klib_materialized_suspend_members_keep_their_continuation_signature(
     let method = method as crate::ir::FunId;
     assert!(ir.suspend_funs.contains(&method));
     let owner = generic.dispatch_receiver.unwrap();
-    assert_eq!(ir.class_signature_name(owner).unwrap().type_params.len(), 1);
-    assert_eq!(ir.signatures[&method].type_params.len(), 1);
+    let [owner_formal] = ir
+        .class_signature_name(owner)
+        .unwrap()
+        .type_params
+        .as_slice()
+    else {
+        panic!("one class formal");
+    };
+    let [member_formal] = ir.signatures[&method].type_params.as_slice() else {
+        panic!("one member formal");
+    };
+    let [(bound, true)] = owner_formal.bounds.as_slice() else {
+        panic!("the owner's private interface bound");
+    };
+    assert_eq!(member_formal.bounds, [(*bound, true)]);
 }

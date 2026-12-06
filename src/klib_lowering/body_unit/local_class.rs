@@ -85,7 +85,12 @@ impl<'s> Linker<'_, 's> {
             .iter()
             .any(|member| member.header.suspends())
         {
-            self.publish_continuation_owner(ir, &class, prepared.init_header.type_parameters())?;
+            self.publish_continuation_owner(
+                ir,
+                &prepared.key.module,
+                &class,
+                prepared.init_header.type_parameters(),
+            )?;
         }
         let class_id = ir.add_class(class);
         if let Some(naming) = prepared.naming.clone() {
@@ -154,7 +159,7 @@ impl<'s> Linker<'_, 's> {
         }
         for member in prepared.members {
             let function = declare_function(ir, &member.header);
-            self.publish_continuation_member(ir, function, &member)?;
+            self.publish_continuation_member(ir, &prepared.key.module, function, &member)?;
             let declaration = match &member.signature {
                 KlibIrSignature::Public(signature) => {
                     Some(KlibDeclarationSignature::Public(signature.clone()))
@@ -438,13 +443,13 @@ impl<'s> Linker<'_, 's> {
             .iter()
             .any(|member| member.header.suspends())
         {
-            self.publish_continuation_owner(ir, &class, &prepared.types)?;
+            self.publish_continuation_owner(ir, &prepared.key.module, &class, &prepared.types)?;
         }
         let class_id = ir.add_class(class);
         ir.record_declared_class_self_type(prepared.classifier, prepared.self_type);
         for member in prepared.members {
             let function = declare_function(ir, &member.header);
-            self.publish_continuation_member(ir, function, &member)?;
+            self.publish_continuation_member(ir, &prepared.key.module, function, &member)?;
             ir.classes[class_id as usize].methods.push(function);
             ir.note_class_method(class_id, function);
             self.local_functions.insert(
@@ -485,6 +490,7 @@ impl<'s> Linker<'_, 's> {
     fn publish_continuation_owner(
         &self,
         ir: &mut IrFile,
+        module: &str,
         class: &crate::ir::IrClass,
         types: &super::super::klib_types::KlibTypeParameters,
     ) -> Result<(), KlibBodyDeclineReason> {
@@ -496,7 +502,7 @@ impl<'s> Linker<'_, 's> {
                     super::super::function_lowering::continuation_type_parameter(
                         types,
                         name,
-                        |bound| self.is_interface(bound),
+                        |bound| self.continuation_bound_is_interface(module, types, bound),
                     )
                 })
                 .collect::<Result<Vec<_>, _>>()?;
@@ -516,6 +522,7 @@ impl<'s> Linker<'_, 's> {
     fn publish_continuation_member(
         &self,
         ir: &mut IrFile,
+        module: &str,
         function: FunId,
         member: &super::super::same_library_class::PreparedMember<'_>,
     ) -> Result<(), KlibBodyDeclineReason> {
@@ -528,7 +535,7 @@ impl<'s> Linker<'_, 's> {
                     super::super::function_lowering::continuation_type_parameter(
                         types,
                         name.as_str(),
-                        |bound| self.is_interface(bound),
+                        |bound| self.continuation_bound_is_interface(module, types, bound),
                     )
                 })
                 .collect::<Result<Vec<_>, _>>()?;
@@ -544,6 +551,26 @@ impl<'s> Linker<'_, 's> {
             );
         }
         Ok(())
+    }
+
+    fn continuation_bound_is_interface(
+        &self,
+        module: &str,
+        types: &super::super::klib_types::KlibTypeParameters,
+        name: TypeName,
+    ) -> Result<bool, KlibBodyDeclineReason> {
+        self.is_interface(name).or_else(|missing| {
+            let Some(signature) = types.bound_classifier(name) else {
+                return Err(missing);
+            };
+            let (_, class) = self
+                .sources
+                .bodies
+                .module_declared_class(module, signature)
+                .ok_or(missing)?;
+            Ok(crate::metadata::semantic::class_kind(class.base.flags)
+                == crate::libraries::TypeKind::Interface)
+        })
     }
 
     pub(super) fn link_local_member(
