@@ -428,22 +428,28 @@ impl ClassWriter {
             annotation_refs.sort();
             referenced.extend(annotation_refs);
             referenced.extend(self.signature_classes());
-            let mut known: HashSet<&str> = self
+            let mut known: HashSet<String> = self
                 .inner_class_candidates
                 .iter()
-                .map(|candidate| candidate.inner.as_str())
+                .map(|candidate| candidate.inner.clone())
                 .collect();
             let mut discovered = Vec::new();
-            for inner in &referenced {
-                if known.contains(inner.as_str()) {
+            // kotlinc lists every enclosing class of a referenced nested class, whether or not
+            // anything else names it: a worklist walks each discovered row's outer chain.
+            let mut pending: Vec<String> = referenced.iter().rev().cloned().collect();
+            while let Some(inner) = pending.pop() {
+                if known.contains(&inner) {
                     continue;
                 }
-                let Some(details) = resolve(inner) else {
+                let Some(details) = resolve(&inner) else {
                     continue;
                 };
-                known.insert(inner);
+                known.insert(inner.clone());
+                if let Some(outer) = &details.outer {
+                    pending.push(outer.clone());
+                }
                 discovered.push(Rc::new(InnerClassSpec {
-                    inner: inner.clone(),
+                    inner,
                     outer: details.outer,
                     name: details.name,
                     access: details.access,
@@ -718,7 +724,83 @@ fn qualified_names(rows: &[Rc<InnerClassSpec>], paths: &HashMap<String, String>)
 #[cfg(test)]
 mod tests {
     use super::{declaration_order, HashMap, HashSet, InnerClassSpec, Rc, TableOrders};
-    use crate::jvm::classfile::{ClassWriter, ACC_FINAL, ACC_PUBLIC, ACC_STATIC};
+    use crate::jvm::classfile::{
+        ClassWriter, InnerClassDetails, InnerClassResolver, ACC_FINAL, ACC_PUBLIC, ACC_STATIC,
+    };
+
+    #[test]
+    fn referenced_inner_classes_are_resolved_from_metadata() {
+        let seen = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen_by_resolver = seen.clone();
+        let resolver: InnerClassResolver = Rc::new(move |internal| {
+            seen_by_resolver.borrow_mut().push(internal.to_string());
+            (internal == "dep/Nested").then(|| InnerClassDetails {
+                outer: Some("dep/Outer".to_string()),
+                name: Some("Nested".to_string()),
+                access: ACC_PUBLIC | ACC_STATIC | ACC_FINAL,
+            })
+        });
+
+        let mut writer = ClassWriter::new("Use", "java/lang/Object");
+        writer.set_inner_class_resolver(Some(resolver));
+        writer.class_ref("dep/Nested");
+        let info = crate::jvm::classreader::parse_class(&writer.finish()).expect("parse class");
+
+        assert_eq!(
+            info.inner_classes,
+            vec![crate::jvm::classreader::InnerClassRef {
+                inner: "dep/Nested".to_string(),
+                outer: Some("dep/Outer".to_string()),
+                name: Some("Nested".to_string()),
+                access: ACC_PUBLIC | ACC_STATIC | ACC_FINAL,
+            }]
+        );
+        // The enclosing class is asked about too; being top level it has no row of its own.
+        let asked: Vec<String> = seen
+            .borrow()
+            .iter()
+            .filter(|name| name.starts_with("dep/"))
+            .cloned()
+            .collect();
+        assert_eq!(asked, ["dep/Nested", "dep/Outer"]);
+    }
+
+    /// kotlinc lists every enclosing class of a referenced nested class, even one nothing else
+    /// names (`A$B$C` brings `A$B`).
+    #[test]
+    fn a_referenced_nested_class_brings_its_enclosing_nested_classes() {
+        let resolver: InnerClassResolver = Rc::new(|internal| match internal {
+            "dep/A$B" => Some(InnerClassDetails {
+                outer: Some("dep/A".to_string()),
+                name: Some("B".to_string()),
+                access: ACC_PUBLIC | ACC_STATIC,
+            }),
+            "dep/A$B$C" => Some(InnerClassDetails {
+                outer: Some("dep/A$B".to_string()),
+                name: Some("C".to_string()),
+                access: ACC_PUBLIC | ACC_STATIC | ACC_FINAL,
+            }),
+            _ => None,
+        });
+        let mut writer = ClassWriter::new("Use", "java/lang/Object");
+        writer.set_inner_class_resolver(Some(resolver));
+        writer.class_ref("dep/A$B$C");
+        let info = crate::jvm::classreader::parse_class(&writer.finish()).expect("parse class");
+        assert_eq!(
+            info.inner_classes
+                .iter()
+                .map(|entry| (
+                    entry.inner.as_str(),
+                    entry.outer.as_deref(),
+                    entry.name.as_deref()
+                ))
+                .collect::<Vec<_>>(),
+            [
+                ("dep/A$B", Some("dep/A"), Some("B")),
+                ("dep/A$B$C", Some("dep/A$B"), Some("C")),
+            ]
+        );
+    }
 
     fn row(key: &str, inner: &str) -> (String, usize, Rc<InnerClassSpec>) {
         (

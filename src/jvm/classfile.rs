@@ -2772,36 +2772,6 @@ mod tests {
     }
 
     #[test]
-    fn referenced_inner_classes_are_resolved_from_metadata() {
-        let seen = Rc::new(std::cell::RefCell::new(Vec::new()));
-        let seen_by_resolver = seen.clone();
-        let resolver: InnerClassResolver = Rc::new(move |internal| {
-            seen_by_resolver.borrow_mut().push(internal.to_string());
-            (internal == "dep/Nested").then(|| InnerClassDetails {
-                outer: Some("dep/Outer".to_string()),
-                name: Some("Nested".to_string()),
-                access: ACC_PUBLIC | ACC_STATIC | ACC_FINAL,
-            })
-        });
-
-        let mut writer = ClassWriter::new("Use", "java/lang/Object");
-        writer.set_inner_class_resolver(Some(resolver));
-        writer.class_ref("dep/Nested");
-        let info = crate::jvm::classreader::parse_class(&writer.finish()).expect("parse class");
-
-        assert_eq!(
-            info.inner_classes,
-            vec![crate::jvm::classreader::InnerClassRef {
-                inner: "dep/Nested".to_string(),
-                outer: Some("dep/Outer".to_string()),
-                name: Some("Nested".to_string()),
-                access: ACC_PUBLIC | ACC_STATIC | ACC_FINAL,
-            }]
-        );
-        assert!(!seen.borrow().iter().any(|name| name == "dep/Outer"));
-    }
-
-    #[test]
     fn header_and_version() {
         let cw = ClassWriter::new("FooKt", "java/lang/Object");
         let bytes = cw.finish();
