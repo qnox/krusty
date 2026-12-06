@@ -1020,7 +1020,7 @@ impl Checker<'_> {
                 f.params.iter().map(DeclaredParameter::from),
                 &parameter_types,
                 stable_declaration,
-                ParameterDefaultFlow::Function,
+                ParameterDefaultFlow::Function(f),
             );
         }
         {
