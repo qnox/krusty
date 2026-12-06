@@ -15,8 +15,6 @@ pub enum SemanticCallRole {
     KotlinFunctionInvoke,
     /// The `name` property declared by Kotlin's callable-reflection contract.
     KotlinCallableReferenceName,
-    /// The `returnType` property declared by Kotlin's callable-reflection contract.
-    KotlinCallableReferenceReturnType,
     /// The `length` property `kotlin.String` declares, its count of UTF-16 code units. The
     /// declaration is `@IntrinsicConstEvaluation`: a read of a constant string is constant.
     KotlinStringLength,

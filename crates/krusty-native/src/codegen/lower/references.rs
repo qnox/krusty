@@ -1066,25 +1066,15 @@ impl<'a> FileLowering<'a> {
         base: &str,
         result: Ty,
     ) -> Result<FuncId, Unsupported> {
-        // A reference remains callable even when this target cannot yet realize its KType, for
-        // example a signature that retains a type parameter. Keep its reflection slot callable
-        // with the right frame and report that limitation only on a read.
-        let reflected = self.type_of_object(result).ok();
+        let reflected = self.type_of_object(result)?;
         let name = format!("{base}_return_type");
         let signature = self.signature_of(&[any()], any())?;
         let getter = self.declare_local_function(&name, &[any()], any())?;
         self.emit_function(getter, signature, any(), &name, &mut |body, _| {
-            if let Some(reflected) = reflected {
-                let value = body.data_address(reflected);
-                body.builder.ins().return_(&[value]);
-                body.terminate();
-                Ok(())
-            } else {
-                body.runtime_call("kt_abstract_method_called", &[], Ty::Unit, &[])?;
-                body.builder.ins().trap(TrapCode::unwrap_user(1));
-                body.terminate();
-                Ok(())
-            }
+            let value = body.data_address(reflected);
+            body.builder.ins().return_(&[value]);
+            body.terminate();
+            Ok(())
         })?;
         Ok(getter)
     }
@@ -1319,13 +1309,28 @@ impl BodyLowering<'_, '_, '_> {
     /// getter carries a reference role that takes no operands. Other getter roles are not this
     /// lowering's, and the read goes on to the path that owns them.
     pub(super) fn reads_reference_slot(&self, target: krusty::fir::ExternalPropertyId) -> bool {
-        self.file
-            .callables
-            .property(target)
-            .and_then(|property| self.file.callables.callable(property.getter))
-            .is_some_and(|getter| {
-                reference_slot(ReferenceSlots::new(), getter.semantic_role, 0).is_some()
-            })
+        self.reference_property_slot(target).is_some()
+    }
+
+    fn reference_property_slot(&self, target: krusty::fir::ExternalPropertyId) -> Option<u32> {
+        let property = self.file.callables.property(target)?;
+        let getter = self.file.callables.callable(property.getter)?;
+        let slots = ReferenceSlots::new();
+        let return_type = Ty::obj("kotlin/reflect/KType");
+        if matches!(getter.declaration_owner, Some(krusty::types::SemanticCallableOwner::Classifier(owner)) if owner.matches("kotlin/reflect/KCallable"))
+            && property.name.as_ref() == "returnType"
+            && property.result == return_type
+            && getter.ret == return_type
+            && getter.source_receiver.is_none()
+            && getter
+                .declared_params
+                .as_deref()
+                .unwrap_or(&getter.params)
+                .is_empty()
+        {
+            return Some(slots.return_type);
+        }
+        reference_slot(slots, getter.semantic_role, 0)
     }
 
     /// A checked read of a dependency property whose selected getter carries a reference role.
@@ -1339,7 +1344,7 @@ impl BodyLowering<'_, '_, '_> {
     ) -> Option<Result<Option<Value>, Unsupported>> {
         let property = self.file.callables.property(target)?;
         let getter = self.file.callables.callable(property.getter)?;
-        let slot = reference_slot(ReferenceSlots::new(), getter.semantic_role, 0)?;
+        let slot = self.reference_property_slot(target)?;
         let owner = getter.physical_owner;
         Some(self.reference_property_read(slot, owner, property.getter, receiver, property.result))
     }
@@ -1472,9 +1477,6 @@ fn reference_slot(
     use krusty::types::SemanticCallRole;
     match role? {
         SemanticCallRole::KotlinCallableReferenceName if operands == 0 => Some(slots.name),
-        SemanticCallRole::KotlinCallableReferenceReturnType if operands == 0 => {
-            Some(slots.return_type)
-        }
         SemanticCallRole::KotlinPropertyReferenceGet(arity) if operands == usize::from(arity) => {
             Some(slots.get)
         }
