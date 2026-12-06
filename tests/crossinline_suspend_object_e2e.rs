@@ -881,3 +881,70 @@ fn a_same_module_caller_of_a_relayed_crossinline_copy_runs() {
         "relayed_for_inline",
     );
 }
+
+const REIFIED_LIB: &str = r#"
+package lib
+
+class Statement {
+    suspend fun <R> execute(block: suspend (Int) -> R): R = block(1)
+}
+
+suspend inline fun <reified T, R> Statement.body(crossinline block: suspend (T) -> R): R =
+    execute { block(it as T) }
+"#;
+
+const REIFIED_MAIN: &str = r#"
+import lib.*
+import kotlin.coroutines.*
+
+var log = ""
+
+suspend fun pause(): Unit = suspendCoroutine { it.resume(Unit) }
+
+suspend fun run() {
+    Statement().body<Int, Unit> { value -> log += "a$value"; pause(); log += "b" }
+}
+
+fun box(): String {
+    suspend { run() }.startCoroutine(Continuation(EmptyCoroutineContext) { it.getOrThrow() })
+    return if (log == "a1b") "OK" else log
+}
+"#;
+
+/// A reified suspend inline function whose compiled body constructs a suspend lambda over its
+/// `crossinline` parameter needs that class specialized for the call. The lambda is placed in the
+/// regenerated object, not in the caller's frame, so the caller's machine owns none of its
+/// suspensions.
+#[test]
+fn a_reified_suspend_inline_body_regenerates_its_suspend_lambda_like_kotlinc() {
+    let classes = common::classes_against_kotlinc_lib(
+        "ReifiedSuspending",
+        &[("Lib.kt", REIFIED_LIB)],
+        REIFIED_MAIN,
+    )
+    .expect("reference kotlinc is provisioned");
+    assert_eq!(
+        classes.reference.keys().collect::<Vec<_>>(),
+        [
+            "ReifiedSuspendingKt",
+            "ReifiedSuspendingKt$box$$inlined$Continuation$1",
+            "ReifiedSuspendingKt$box$1",
+            "ReifiedSuspendingKt$run$$inlined$body$1",
+            "ReifiedSuspendingKt$run$1",
+        ]
+    );
+    let differences = classes.differences();
+    assert!(differences.is_empty(), "{}", differences.join("\n\n"));
+}
+
+/// The regenerated lambda suspends in the middle of its body and resumes through its own machine.
+#[test]
+fn a_reified_regenerated_suspend_lambda_resumes() {
+    let output = common::expect_box_run_against_ref(
+        "reified_crossinline_suspend",
+        REIFIED_LIB,
+        REIFIED_MAIN,
+    )
+    .expect("reference kotlinc is provisioned");
+    assert_eq!(output, "OK");
+}
