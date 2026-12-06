@@ -155,10 +155,7 @@ impl Body<'_> {
             first: first_capture,
             carriers: captured_types.clone(),
         };
-        // The SAM and callable-reference adapters already define the types of their operands.
-        // A Kotlin lambda has a boxed FunctionN boundary before its source body.
-        let check_boxed_arguments = sam.is_none() && matches!(equality, FunctionEquality::Identity);
-        let invoke = self.function_value_entry(function, &layout, check_boxed_arguments)?;
+        let invoke = self.function_value_entry(function, &layout)?;
 
         let [_, _, to_string_ty] = self.runtime.objects.any_slot_types;
         let equals = match equality {
@@ -318,7 +315,6 @@ impl Body<'_> {
         &mut self,
         function: FunId,
         layout: &CaptureLayout,
-        check_boxed_arguments: bool,
     ) -> Result<u32, Unsupported> {
         let declaration = self
             .ir
@@ -354,8 +350,7 @@ impl Body<'_> {
                     .function_bridge_parameters(function)
                     .get(layout.carriers.len() + index)
                     .copied()
-                    .flatten()
-                    .filter(|_| check_boxed_arguments);
+                    .flatten();
                 if let Some(tested) = tested {
                     entry.check_function_argument(slot, tested)?;
                 }
