@@ -20,16 +20,22 @@ impl Body<'_> {
         check: IrTypeCheck,
     ) -> Result<(), Unsupported> {
         let null = NullOperand::of(op, check);
+        // A substituted generic result can carry a value of another type. Check this read the
+        // same way as a source cast, using the conversion the checked IR placed on the call.
+        let checked_read = op == IrTypeOp::ImplicitCoercion
+            && self.ir.declaration_result_coercions.contains(&id)
+            && self.carrier_of(arg)? == Some(REFERENCE);
+        let checked_cast = matches!(op, IrTypeOp::Cast | IrTypeOp::CastNonNull);
         match op {
-            IrTypeOp::Cast | IrTypeOp::CastNonNull if self.is_classifier_cast(type_operand) => {
+            _ if (checked_cast || checked_read) && self.is_classifier_cast(type_operand) => {
                 self.cast(arg, type_operand, null)
             }
             // `as Int` and `as Int?` on a reference check it against the primitive's box.
-            IrTypeOp::Cast | IrTypeOp::CastNonNull if self.is_primitive_cast(arg, type_operand) => {
+            _ if (checked_cast || checked_read) && self.is_primitive_cast(arg, type_operand) => {
                 self.checked_primitive_cast(arg, type_operand)
             }
-            IrTypeOp::Cast | IrTypeOp::CastNonNull
-                if matches!(type_operand.non_null().kind(), TyKind::Fun(_)) =>
+            _ if (checked_cast || (checked_read && check.function_interface.is_some()))
+                && matches!(type_operand.non_null().kind(), TyKind::Fun(_)) =>
             {
                 self.function_cast(arg, null, check)
             }
