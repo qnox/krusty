@@ -176,6 +176,12 @@ class Accepted<T> {
         operator fun <U : CharSequence> of(item: U): Accepted<U> = Accepted()
     }
 }
+class EquivalentBounds<T> {
+    companion object {
+        operator fun <T : Any> of(vararg all: T): EquivalentBounds<T> = EquivalentBounds()
+        operator fun <U> of(item: U): EquivalentBounds<U> where U : Any = EquivalentBounds()
+    }
+}
 "#;
     let (reference, actual) = both(
         "of_compatibility",

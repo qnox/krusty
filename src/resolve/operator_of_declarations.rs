@@ -305,7 +305,6 @@ fn matching_formals(
     main_headers.len() == headers.len()
         && main_headers.iter().zip(headers).all(|(main, other)| {
             main.flags.is_reified() == other.flags.is_reified()
-                && main.flags.is_non_null() == other.flags.is_non_null()
                 && main.bounds.len() == other.bounds.len()
                 && main.bounds.iter().all(|bound| {
                     let expected = ty_canonicalize_params(bound.ty.get(), main_names);
