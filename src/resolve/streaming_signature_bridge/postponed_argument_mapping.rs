@@ -5,12 +5,12 @@
 //!
 //! The ordinary selector takes one parameter-ordered argument list, so candidates that map the
 //! same source arguments onto different parameters (a trailing lambda filling `block` directly, or
-//! filling it after a defaulted `n`) cannot be selected as one family. Each distinct argument
-//! mapping is selected on its own by that selector. When every mapping yields a candidate and all
-//! of them pass every argument to the same parameter type, they are equally specific and Kotlin
-//! prefers the candidate whose call uses no default argument. Any other outcome stays undecided: a
-//! family whose own selection is undecided may hold the call's candidate, and a postponed
-//! argument's own shape may still rule a candidate out.
+//! filling it after a defaulted `n` or an empty vararg) cannot be selected as one family. Each
+//! distinct argument mapping is selected on its own by that selector. When every mapping yields a
+//! candidate and the preferred ones (no vararg, then no omitted default, as Kotlin prefers) pass
+//! every argument to the same parameter type, that candidate is the shape. Any other outcome stays
+//! undecided: a family whose own selection is undecided may hold the call's candidate, and a
+//! postponed argument's own shape may still rule a candidate out.
 
 use super::*;
 
@@ -116,24 +116,45 @@ impl ProductionSignatureSemantics<'_> {
             .iter()
             .map(|family| Self::select_mapping_family(resolver, spelling, family, type_arguments))
             .collect::<Option<Vec<_>>>()?;
-        let first = selections.first()?.argument_parameters(arguments.len());
-        if selections
-            .iter()
-            .any(|selection| selection.argument_parameters(arguments.len()) != first)
-        {
-            return None;
-        }
-        if selections.len() > 1 {
-            selections.retain(|selection| {
-                !selection
+        resolver.retain_preferred_mapped(&mut selections, |selection| {
+            (
+                selection.selected.call_sig.vararg_index.is_none(),
+                selection
                     .kinds
                     .iter()
-                    .any(crate::symbol_resolver::CallArgKind::is_omitted_default)
-            });
+                    .filter(|kind| kind.is_omitted_default())
+                    .count(),
+                selection
+                    .argument_parameters(arguments.len())
+                    .into_iter()
+                    .collect(),
+            )
+        });
+        if selections.len() > 1 {
+            // Equally specific declarations are already decided; what remains differs in
+            // specificity, which the selector final selection uses decides.
+            let source = arguments
+                .iter()
+                .map(Self::probe_argument_kind)
+                .collect::<Vec<_>>();
+            let mappings = selections
+                .iter()
+                .map(|selection| crate::symbol_resolver::MappedDeclaration {
+                    function: &selection.selected,
+                    args: &selection.kinds,
+                    slots: &selection.slots,
+                })
+                .collect::<Vec<_>>();
+            let chosen =
+                resolver.choose_among_mappings(spelling, &mappings, &source, type_arguments)?;
+            let index = selections.iter().position(|selection| {
+                super::super::declaration_rendering::same_function_declaration(
+                    &selection.selected,
+                    &chosen,
+                )
+            })?;
+            return Some(selections.swap_remove(index));
         }
-        let [_] = selections.as_slice() else {
-            return None;
-        };
         selections.pop()
     }
 

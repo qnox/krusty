@@ -6,7 +6,9 @@
 //! are then compared in source-argument order, through each one's own mapping. A top-level family
 //! and a receiver family (the members and extensions at one tower rank) are both selected here.
 
-use super::declaration_specificity::discriminate_generics;
+use super::declaration_specificity::{
+    discriminate_generics, fixed_arity_then_fewer_omitted_defaults, open_type_parameters,
+};
 use super::overload_selection::select_by_priority_tier;
 use super::postponed_lambda_selection::{select_with_postponed_lambda_results, LambdaResults};
 use super::*;
@@ -19,6 +21,34 @@ pub(crate) struct CandidateCall {
     pub(crate) args: Vec<CallArgKind>,
     /// The declaration parameter each source argument maps to.
     pub(crate) parameter_by_argument: Box<[Option<u32>]>,
+}
+
+/// A declaration with the arguments it is called with and the source argument each of its
+/// parameters takes (`None` for one left to its default).
+pub(crate) struct MappedDeclaration<'a> {
+    pub(crate) function: &'a FunctionInfo,
+    pub(crate) args: &'a [CallArgKind],
+    pub(crate) slots: &'a [Option<usize>],
+}
+
+impl CandidateCall {
+    /// A mapping given as the source argument each parameter takes (`slots`, in parameter order).
+    pub(crate) fn from_slots(
+        args: &[CallArgKind],
+        slots: &[Option<usize>],
+        source_arguments: usize,
+    ) -> Self {
+        let parameter_by_argument = (0..source_arguments)
+            .map(|source| {
+                let parameter = slots.iter().position(|slot| *slot == Some(source))?;
+                u32::try_from(parameter).ok()
+            })
+            .collect();
+        Self {
+            args: args.to_vec(),
+            parameter_by_argument,
+        }
+    }
 }
 
 /// The argument list a callable family is selected under.
@@ -178,8 +208,12 @@ fn most_specific_separately_mapped(
         .filter(|(shape, index, omitted)| {
             !shaped.iter().any(|(other_shape, other, other_omitted)| {
                 other_shape == shape
-                    && (entries[*index].function.call_sig.vararg, *omitted)
-                        > (entries[*other].function.call_sig.vararg, *other_omitted)
+                    && fixed_arity_then_fewer_omitted_defaults(
+                        !entries[*other].function.call_sig.vararg,
+                        *other_omitted,
+                        !entries[*index].function.call_sig.vararg,
+                        *omitted,
+                    )
             })
         })
         .map(|(shape, index, _)| (shape.clone(), *index))
@@ -202,6 +236,7 @@ fn most_specific_separately_mapped(
             source,
             |_, param, arg| fits(param, arg),
             |_position, left, right, arg| {
+                let (left, right) = (open_type_parameters(left), open_type_parameters(right));
                 parameter_at_least_as_specific(src, left, right, arg)
                     || resolution_subtype(src, left, right)
             },
@@ -217,7 +252,12 @@ fn most_specific_separately_mapped(
             preferred,
             |position, left, right| {
                 source.get(position).is_some_and(|argument| {
-                    parameter_at_least_as_specific(src, left, right, argument.clone())
+                    parameter_at_least_as_specific(
+                        src,
+                        open_type_parameters(left),
+                        open_type_parameters(right),
+                        argument.clone(),
+                    )
                 })
             },
             distinct_declarations,
