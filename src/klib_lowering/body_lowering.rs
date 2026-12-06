@@ -1273,10 +1273,10 @@ impl<'a> BodyLowering<'a> {
         let (index, stability, erased) = if let Some(local) = self.locals.get(symbol) {
             (local.index, Some(local.stability()), None)
         } else {
-            let parameter = self
-                .header
-                .value(symbol)
-                .ok_or(KlibBodyDeclineReason::ForeignValue)?;
+            let parameter = self.header.value(symbol).ok_or_else(|| {
+                crate::trace_compiler!("lower", "unknown KLIB value read: {symbol:?}");
+                KlibBodyDeclineReason::ForeignValue
+            })?;
             let stability = parameter.stable_read.then_some(IrBindingStability::Stable);
             (parameter.index, stability, parameter.erased)
         };
@@ -1472,7 +1472,10 @@ impl<'a> BodyLowering<'a> {
         let Some(local) = self.locals.get(symbol) else {
             return Err(match self.header.value(symbol) {
                 Some(_) => mismatch("a body assigns a parameter"),
-                None => KlibBodyDeclineReason::ForeignValue,
+                None => {
+                    crate::trace_compiler!("lower", "unknown KLIB value write: {symbol:?}");
+                    KlibBodyDeclineReason::ForeignValue
+                }
             });
         };
         if !local.mutable {
