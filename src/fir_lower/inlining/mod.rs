@@ -1145,7 +1145,11 @@ impl BodyLowering<'_> {
             // rather than to the call site that follows the frame, and the expansion ends on a
             // `nop` at the object's last line. A block body's `return` keeps both after the frame.
             let constructed = |ir: &crate::ir::IrFile, value: ExprId| {
-                close_line.is_none() && matches!(ir.expr(value), IrExpr::New { .. })
+                close_line.is_none()
+                    && matches!(ir.expr(value), IrExpr::New { internal, .. }
+                    if ir.class_id_by_name(*internal).is_some_and(|class| {
+                        ir.classes[class as usize].is_anonymous_object
+                    }))
             };
             let constructs_object = value.is_some_and(|returned| constructed(self.ir, returned));
             let value = value.map(|returned| {
