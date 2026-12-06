@@ -196,7 +196,9 @@ class Properties {
         })
         .collect::<Vec<_>>();
     let range = |text: &str| {
-        let start = source.find(text).expect("a diagnostic range in the fixture");
+        let start = source
+            .find(text)
+            .expect("a diagnostic range in the fixture");
         Span::new(start as u32, (start + text.len()) as u32)
     };
     use crate::diag::{names, Severity};
