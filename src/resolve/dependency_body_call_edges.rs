@@ -57,11 +57,13 @@ pub(crate) fn for_checked_klib_bodies_reading<'a>(
         .map(|callable| callable.identity().clone())
         .collect::<Vec<_>>();
     let mut inherited_defaults = Vec::new();
+    let mut read_instances = crate::fx_hash::HashSet::default();
     pending.extend(read_object_callees(
         source,
         bodies,
         entries_factory.as_ref(),
         read_objects.iter().copied(),
+        &mut read_instances,
         &mut inherited_defaults,
     )?);
     let mut visited = crate::fx_hash::HashSet::default();
@@ -109,6 +111,7 @@ pub(crate) fn for_checked_klib_bodies_reading<'a>(
                     .objects
                     .iter()
                     .filter_map(crate::klib_lowering::object_classifier),
+                &mut read_instances,
                 &mut inherited_defaults,
             )?);
 
@@ -153,6 +156,28 @@ pub(crate) fn for_checked_klib_bodies_reading<'a>(
             semantic_types.extend(selected.params().iter().copied());
             semantic_types.push(selected.ret());
             semantic_types.extend(selected.type_parameters().iter().copied());
+            // Reaching an ordinary object member or an implicit enum accessor also reads
+            // the declared instances, even when the body has no explicit instance read.
+            let member_instance_owner = selected
+                .class_contract()
+                .filter(|class| {
+                    selected.kind() == crate::libraries::ExternalCallableKind::Member
+                        && class.declares_instances()
+                        && class.emits_members()
+                })
+                .map(|class| class.classifier);
+            pending.extend(read_object_callees(
+                source,
+                bodies,
+                entries_factory.as_ref(),
+                member_instance_owner.into_iter().chain(
+                    selected
+                        .implicit_enum_instance_class(source)
+                        .map(|class| class.classifier),
+                ),
+                &mut read_instances,
+                &mut inherited_defaults,
+            )?);
             // Emission lowers a member of an ordinary class with the class the constructors that
             // initialize it materialize, and closes their initialization with the member: the
             // members dispatch reaches on the class included.
@@ -274,6 +299,21 @@ pub(crate) fn for_checked_klib_bodies_reading<'a>(
                     .flatten()
                     .unwrap_or_default(),
             );
+            // A declared object or enum read by a constructor initializer is materialized even
+            // when no ordinary function body contains that read.
+            let objects = facts
+                .constructor_initialization_objects(&identity, bodies)
+                .unwrap_or_default();
+            pending.extend(read_object_callees(
+                source,
+                bodies,
+                entries_factory.as_ref(),
+                objects
+                    .iter()
+                    .filter_map(crate::klib_lowering::object_classifier),
+                &mut read_instances,
+                &mut inherited_defaults,
+            )?);
             // Emission emits each member dispatch reaches with the class, though no walked body
             // calls it.
             pending.extend(
@@ -351,11 +391,11 @@ fn read_object_callees(
     bodies: &crate::klib_libraries::KlibDeclarationBodies,
     entries_factory: Option<&crate::libraries::KlibDependencyCallable>,
     objects: impl IntoIterator<Item = TypeName>,
+    seen: &mut crate::fx_hash::HashSet<TypeName>,
     defaults: &mut Vec<crate::klib_lowering::InheritedDefault>,
 ) -> Result<Vec<crate::libraries::KlibDependencyCallable>, ExternalCallableId> {
     let mut callees = Vec::new();
     let mut pending = objects.into_iter().collect::<Vec<_>>();
-    let mut seen = crate::fx_hash::HashSet::default();
     while let Some(object) = pending.pop() {
         let Some(class) = Some(object)
             .filter(|classifier| seen.insert(*classifier))
@@ -380,14 +420,30 @@ fn read_object_callees(
             declaration: crate::libraries::KlibDeclarationSignature::Public(primary),
         };
         let chain = superclass_realizations(source, bodies, &constructor);
+        let hierarchy = klib_type_facts::freeze(
+            source,
+            [class.classifier]
+                .into_iter()
+                .chain(bodies.type_classifiers_in_body(&constructor)),
+            std::iter::empty(),
+            [Ty::obj_name(class.classifier)],
+        );
         let facts = with_chain(
             crate::klib_lowering::KlibCalleeFacts::new([])
-                .with_enum_entries_factory(entries_factory.cloned()),
+                .with_enum_entries_factory(entries_factory.cloned())
+                .with_type_oracle(&hierarchy),
             &chain,
         );
         if let Ok(Some(initialization)) = facts.declared_instances_callees(&class, bodies) {
             callees.extend(initialization);
         }
+        // The emitted dispatch table may reach an inherited class body that no initializer
+        // calls and that the class does not declare. Freeze the same edges emission walks.
+        callees.extend(
+            facts
+                .declared_instances_dispatched_members(&class, bodies)
+                .unwrap_or_default(),
+        );
         // The interface defaults the object inherits wait for a walked body to call a declaration
         // they implement, as emission releases them.
         defaults.extend(

@@ -93,23 +93,32 @@ fn native_applicability_uses_native_directives_not_jvm_mutes() {
 
 /// Why an applicable case cannot yet be constructed by this runner.
 fn harness_limitation(src: &str) -> Option<&'static str> {
-    // JVM/JS runner switches (`KJS_WITH_FULL_RUNTIME`, `JVM_DEFAULT_MODE`, `LAMBDAS`, …) do not
-    // configure a Native compilation. This option does change this target's semantics, but the
-    // missing option model is our failure and therefore stays in the denominator.
-    if src
-        .lines()
-        .any(|line| line.starts_with("// FREE_COMPILER_ARGS:") && line.contains("genericSafeCasts"))
-    {
-        return Some("Native compiler options are not modeled by the harness");
-    }
-    None
+    let arguments =
+        krusty::conformance::reference_only_kotlinc_arguments_for_target(src, TestTarget::Native)
+            .ok()?;
+    arguments
+        .iter()
+        .filter_map(|arg| arg.strip_prefix("-Xbinary="))
+        .filter_map(|binary| binary.split_once('='))
+        .any(|(option, setting)| {
+            option == "genericSafeCasts" && !krusty_native::supports_binary_option(option, setting)
+        })
+        .then_some("Native compiler options are not modeled by the harness")
 }
 
 #[test]
 fn applicable_harness_gaps_are_expected_failures() {
     assert_eq!(
-        harness_limitation("// FREE_COMPILER_ARGS: -XgenericSafeCasts\nfun box() = \"OK\""),
+        harness_limitation(
+            "// FREE_COMPILER_ARGS: -Xbinary=genericSafeCasts=false\nfun box() = \"OK\""
+        ),
         Some("Native compiler options are not modeled by the harness")
+    );
+    assert_eq!(
+        harness_limitation(
+            "// FREE_COMPILER_ARGS: -Xbinary=genericSafeCasts=true\nfun box() = \"OK\""
+        ),
+        None
     );
 }
 
@@ -957,13 +966,13 @@ fn native_a_declined_required_inline_body_rejects_the_caller() {
     );
 }
 
-/// A required stdlib inline function whose template declines rejects its caller.
-// PLATFORM-SPECIFIC: this tests the Native KLIB template-decline contract, not Kotlin behavior.
+/// A required stdlib inline template must run with its receiver and caller's continuation.
+// PLATFORM-SPECIFIC: this tests the Native KLIB inline entry and its continuation ABI.
 #[test]
-fn native_a_declined_required_stdlib_template_rejects_the_caller() {
-    super::dependency_template_rejections::verify_declined_stdlib_source_with_kotlinc();
-    let src = super::dependency_template_rejections::DECLINED_STDLIB_INLINE_BODY;
-    let stem = "declinedRequiredStdlibTemplate";
+fn native_starts_a_suspend_extension_through_the_required_stdlib_template() {
+    let src = super::dependency_template_rejections::STDLIB_SUSPEND_EXTENSION;
+    let stem = "stdlibSuspendExtension";
+    super::dependency_template_rejections::verify_stdlib_inline_with_kotlinc(stem, src);
     let Some(target) = host() else {
         if std::env::var_os("KRUSTY_REQUIRE_NATIVE_CONFORMANCE").is_some() {
             panic!("{stem}: required Native target/KLIB setup is unavailable");
@@ -979,10 +988,38 @@ fn native_a_declined_required_stdlib_template_rejects_the_caller() {
         &[(format!("{stem}.kt"), src.to_string())],
         src,
     );
-    super::dependency_template_rejections::assert_required_inline_rejection(
-        stem,
+    assert_eq!(outcome, Outcome::Pass, "{stem}");
+}
+
+// PLATFORM-SPECIFIC: pins the Native backend's exact decline after expanding the stdlib template.
+#[test]
+fn native_declines_the_unresolved_type_test_in_a_stdlib_sequence_template() {
+    let case = super::dependency_template_rejections::STDLIB_SEQUENCE_FILTER;
+    super::dependency_template_rejections::verify_stdlib_inline_with_kotlinc(
+        case.stem,
+        case.source,
+    );
+    let Some(target) = host() else {
+        if std::env::var_os("KRUSTY_REQUIRE_NATIVE_CONFORMANCE").is_some() {
+            panic!(
+                "{}: required Native target/KLIB setup is unavailable",
+                case.stem
+            );
+        }
+        return;
+    };
+    let lane = NativeLane {
+        target: Some(target),
+    };
+    let outcome = lane.compile_and_run(
+        &std::env::temp_dir(),
+        case.stem,
+        &[(format!("{}.kt", case.stem), case.source.to_owned())],
+        case.source,
+    );
+    super::dependency_template_rejections::assert_stdlib_sequence_filter_declines(
         &outcome,
-        &super::dependency_template_rejections::declined_start_coroutine("stdlib"),
+        "an `is` check",
     );
 }
 
