@@ -88,16 +88,14 @@ pub(crate) fn add_continuation_parameters_with_runtime(
                     })
             })
     {
-        crate::trace_compiler!(
-            "suspend",
+        eprintln!(
             "the non-suspend function `{}` reaches a suspension",
             declaration.name
         );
         return Err(ContinuationDecline::Suspends);
     }
     if !machine_functions.is_empty() && runtime.is_none() {
-        crate::trace_compiler!(
-            "suspend",
+        eprintln!(
             "a body suspends without a selected coroutine runtime"
         );
         return Err(ContinuationDecline::Suspends);
@@ -112,8 +110,7 @@ pub(crate) fn add_continuation_parameters_with_runtime(
     }
     for function in machine_functions {
         super::state_machine::realize(ir, function, &suspend_set).map_err(|reason| {
-            crate::trace_compiler!(
-                "suspend",
+            eprintln!(
                 "the function `{}` has no state machine: {reason:?}",
                 ir.functions[function as usize].name
             );
