@@ -186,25 +186,41 @@ class Properties {
     let observed = diagnostics
         .diags
         .iter()
-        .filter_map(|diagnostic| {
-            let name = diagnostic.name?.as_str();
-            let source = &source[diagnostic.span.lo as usize..diagnostic.span.hi as usize];
-            Some((name, source))
+        .map(|diagnostic| {
+            (
+                diagnostic.severity,
+                diagnostic.name,
+                diagnostic.span,
+                diagnostic.msg.as_str(),
+            )
         })
         .collect::<Vec<_>>();
-    assert!(
-        observed.contains(&("VAL_WITH_SETTER", "set(value) {}")),
-        "{observed:?}"
-    );
-    assert!(
-        observed.contains(&(
-            "SETTER_VISIBILITY_INCONSISTENT_WITH_PROPERTY_VISIBILITY",
-            "internal"
-        )),
-        "{observed:?}"
-    );
-    assert!(
-        observed.contains(&("INAPPLICABLE_LATEINIT_MODIFIER", "lateinit")),
-        "{observed:?}"
+    let range = |text: &str| {
+        let start = source.find(text).expect("a diagnostic range in the fixture");
+        Span::new(start as u32, (start + text.len()) as u32)
+    };
+    use crate::diag::{names, Severity};
+    assert_eq!(
+        observed,
+        [
+            (
+                Severity::Error,
+                Some(names::VAL_WITH_SETTER),
+                range("set(value) {}"),
+                "A 'val' property cannot have a setter.",
+            ),
+            (
+                Severity::Error,
+                Some(names::SETTER_VISIBILITY_INCONSISTENT_WITH_PROPERTY_VISIBILITY),
+                range("internal"),
+                "Setter visibility cannot be more permissive than property visibility.",
+            ),
+            (
+                Severity::Error,
+                Some(names::INAPPLICABLE_LATEINIT_MODIFIER),
+                range("lateinit"),
+                "'lateinit' modifier is not allowed on properties with a custom getter or setter.",
+            ),
+        ]
     );
 }
