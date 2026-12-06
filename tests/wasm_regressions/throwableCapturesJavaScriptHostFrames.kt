@@ -1,3 +1,5 @@
+// PLATFORM-SPECIFIC: JavaScript host frames exist only on wasm-js
+
 package traces
 
 private class CustomException(message: String) : RuntimeException(message)
