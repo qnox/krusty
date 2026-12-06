@@ -6,6 +6,46 @@
 
 use super::*;
 
+impl SymbolTable {
+    /// Register one extension property, exempting only the exact expect/actual pair from the
+    /// otherwise shared signature-conflict check.
+    pub(super) fn register_top_level_extension_property(
+        &mut self,
+        key: (Ty, String),
+        signature: ExtPropSig,
+        span: Span,
+        diags: &mut DiagSink,
+    ) {
+        let overloads = self.ext_props.entry(key.clone()).or_default();
+        let fragments = &self.source_fragments;
+        let conflicts = overloads.iter().any(|existing| {
+            existing.package == signature.package
+                && extension_property_headers_alpha_equivalent(existing, &signature)
+                && !(existing.visibility.is_private()
+                    && signature.visibility.is_private()
+                    && existing.source.0 != signature.source.0)
+                && !existing
+                    .stable_declaration
+                    .zip(signature.stable_declaration)
+                    .is_some_and(|(left, right)| {
+                        fragments.replacing_actual(left) == Some(right)
+                            || fragments.replacing_actual(right) == Some(left)
+                    })
+        });
+        if conflicts {
+            diags.error(
+                span,
+                format!(
+                    "krusty: conflicting extension property '{}' (same erased receiver)",
+                    key.1
+                ),
+            );
+        } else {
+            overloads.push(signature);
+        }
+    }
+}
+
 /// Declaration identity used to decide Kotlin `conflicting overloads`.
 ///
 /// This is not a backend descriptor key. Generic arguments, nullability, function shapes, and

@@ -3773,28 +3773,7 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                                 ),
                                 stable_declaration: compact_property.map(|stub| stub.id),
                             };
-                            let overloads = table.ext_props.entry(key).or_default();
-                            if overloads.iter().any(|existing| {
-                                existing.package == signature.package
-                                    && extension_property_headers_alpha_equivalent(
-                                        existing, &signature,
-                                    )
-                                    && !(existing.visibility.is_private()
-                                        && signature.visibility.is_private()
-                                        && existing.source.0 != i as u32)
-                                    // An `expect` and the `actual` replacing it are one
-                                    // declaration, not two overloads.
-                                    && ![&existing.stable_declaration, &signature.stable_declaration]
-                                        .into_iter()
-                                        .flatten()
-                                        .any(|declaration| {
-                                            table.source_fragments.is_replaced_expect(*declaration)
-                                        })
-                            }) {
-                                diags.error(property_span, format!("krusty: conflicting extension property '{}' (same erased receiver)", property_name));
-                            } else {
-                                overloads.push(signature);
-                            }
+                            table.register_top_level_extension_property(key, signature, property_span, diags);
                         }
                         continue;
                     }
