@@ -374,12 +374,7 @@ impl Checker<'_> {
                     .annotation_identity_in_scope(scope, annotation)
                     .is_some_and(|resolved| resolved.matches(INTRODUCED_AT))
             })?;
-        let end = arguments
-            .iter()
-            .filter_map(|&argument| self.file.expr_span(argument))
-            .map(|span| span.hi)
-            .fold(annotation.name_end, u32::max);
-        let span = Span::new(annotation.at, end);
+        let span = Span::new(annotation.at, annotation.application_end);
         if let Some((index, declaration)) = self.resolved_index.zip(declaration) {
             let position = u32::try_from(position).ok()?;
             if let Some(version) = index
