@@ -388,6 +388,7 @@ impl<'a> Checker<'a> {
                 let mut member = selected.member_with_return(ret);
                 member.params = params;
                 ResolvedCall::Member(crate::symbol_resolver::ResolvedMember {
+                    actualized_expect_member: false,
                     receiver,
                     declaring_receiver: None,
                     physical_params: selected.callable.physical_params.clone(),
@@ -848,6 +849,7 @@ fn selected_member_call(
     let mut member = selected.member_with_return(ret);
     member.params = params;
     ResolvedCall::Member(crate::symbol_resolver::ResolvedMember {
+        actualized_expect_member: false,
         receiver,
         declaring_receiver: None,
         physical_params: selected.callable.physical_params.clone(),
