@@ -1191,9 +1191,11 @@ extern const KType kt_type_result;
 KRef kt_result_box(KRef value);
 KRef kt_result_unbox(KRef box);
 
-/* `cause?.toString()`, for a subclass of `Throwable` the generator lays out itself: it writes the
-   two fields in place and needs the same rendering `kt_throwable_new_from_cause` performs. */
-KRef kt_throwable_message_of_cause(KRef cause);
+/* The message derived by `Throwable(cause)` and `AssertionError(message)`. */
+KRef kt_throwable_render_message(KRef object);
+
+/* The cause retained by `AssertionError(message)`, the nullable Throwable cast of its argument. */
+KRef kt_throwable_cause_of_message(KRef object);
 
 /* Its `message`, or NULL. */
 KRef kt_throwable_message(KRef self);

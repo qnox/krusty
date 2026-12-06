@@ -516,18 +516,19 @@ KRef kt_throwable_new_with_cause(const KType *type, KRef message, KRef cause) {
    program's exception rather than a throwable built around the `null` the rendering came back
    with. */
 KRef kt_throwable_new_from_cause(const KType *type, KRef cause) {
-    KRef message = cause == NULL ? NULL : kt_to_string(cause);
+    KRef message = kt_throwable_render_message(cause);
     if (kt_raised()) {
         return NULL;
     }
     return kt_throwable_new_with_cause(type, message, cause);
 }
 
-/* The message `Throwable(cause)` gives an object the GENERATOR builds rather than this runtime —
-   a class of the program extending `Throwable`, whose fields the constructor writes in place. The
-   rendering is Kotlin's `cause?.toString()`, and it lives here because `toString` does. */
-KRef kt_throwable_message_of_cause(KRef cause) {
-    return cause == NULL ? NULL : kt_to_string(cause);
+KRef kt_throwable_render_message(KRef object) {
+    return object == NULL ? NULL : kt_to_string(object);
+}
+
+KRef kt_throwable_cause_of_message(KRef object) {
+    return kt_is_instance(object, &kt_type_throwable) ? object : NULL;
 }
 
 KRef kt_throwable_message(KRef self) { return ((KThrowable *)self)->message; }
