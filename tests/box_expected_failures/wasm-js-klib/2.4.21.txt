@@ -332,7 +332,6 @@ regressions/kt5056.kt
 regressions/kt6434.kt
 reified/callableReferenceInlinedFun.kt
 reified/callableReferenceInlinedFunFromOtherModule.kt
-reified/catchParameter/nestedReifiedCatch.kt
 reified/reifiedIntersectionTypeArgumentCrossModule.kt
 safeCall/kt3430.kt
 safeCall/primitive.kt
