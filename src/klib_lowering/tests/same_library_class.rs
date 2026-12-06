@@ -1918,11 +1918,8 @@ fn official_klib_object_captures_the_prepared_inline_argument_alias() {
             }
         fun text(prefix: String, suffix: String): Text = make(prefix) { suffix }
     "#;
-    let Some((unit, lowered)) =
-        lower_fixture_function("object-inline-argument-alias", source, "text")
-    else {
-        return;
-    };
+    let (unit, lowered) = lower_fixture_function("object-inline-argument-alias", source, "text")
+        .expect("the Kotlin/Native fixture library");
     assert_eq!(lowered, Ok(()));
     let ir = unit.ir();
     validated(ir);
@@ -1933,8 +1930,7 @@ fn official_klib_object_captures_the_prepared_inline_argument_alias() {
         .flat_map(|class| &class.fields)
         .map(|field| (field.name.as_str(), field.ty))
         .collect::<Vec<_>>();
-    assert!(captures.contains(&("prefix", Ty::String)));
-    assert!(captures.contains(&("suffix", Ty::String)));
+    assert_eq!(captures, [("prefix", Ty::String), ("suffix", Ty::String)]);
 }
 
 /// A body may test and call a non-public interface of its own library. The interface is
