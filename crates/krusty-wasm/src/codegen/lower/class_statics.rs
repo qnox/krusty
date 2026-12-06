@@ -12,6 +12,7 @@ use super::*;
 use crate::codegen::property_registry::ClassEntry;
 use krusty::backend::class_statics::{ClassStaticPlan, ClassStaticTarget};
 use krusty::ir::IrClassActivationStep;
+use krusty::kotlin_version::{KotlincPlatform, Quirk};
 
 const STATICS_STARTED: i32 = 1;
 const STATICS_COMPLETE: i32 = 2;
@@ -50,6 +51,9 @@ pub(super) struct ClassInitializers {
     defined: Vec<(ClassId, ClassEntry, u32)>,
     /// The entry of another file's class each step of this file's activations calls.
     external: HashMap<(TypeName, ClassEntry), u32>,
+    /// The global set once initializing the class has failed, for each class whose release marks it
+    /// so ([`Quirk::WasmStaticInitializationFailureIsNotReported`]).
+    failed: HashMap<ClassId, u32>,
     /// What initializes this file when it initializes lazily, on its first top-level property
     /// access as in kotlinc, and what initializes each other file whose properties it uses.
     files: Option<FileInitializations>,
@@ -61,6 +65,9 @@ struct FileInitializations {
     own: u32,
     /// Whether the entry runs them, rather than the program's start having run them already.
     lazy: bool,
+    /// The global set once running the file's initializers has failed, from the release that
+    /// reports a failed initialization.
+    failed: Option<u32>,
     /// The function each other file defines, by the file, for the files this one's bodies reach.
     others: HashMap<krusty::fir::SourceFileId, u32>,
 }
@@ -100,8 +107,16 @@ impl ClassInitializers {
         }
         let mut defined = Vec::new();
         let mut external = HashMap::default();
+        let mut failed = HashMap::default();
+        let reports_failure = !ir.reference.has_on(
+            Quirk::WasmStaticInitializationFailureIsNotReported,
+            KotlincPlatform::WasmJs,
+        );
         for (position, declaration) in ir.classes.iter().enumerate() {
             let class = position as ClassId;
+            if reports_failure && !declaration.activation.is_empty() && !declaration.is_enum {
+                failed.insert(class, module.global(ValType::I32));
+            }
             // A local or anonymous class still runs the steps of its superclasses in other
             // files, so it calls their entries.
             for &step in declaration.activation.steps.iter() {
@@ -178,7 +193,13 @@ impl ClassInitializers {
                         others.insert(other, entry);
                     }
                 }
-                Some(FileInitializations { own, lazy, others })
+                let failed = (lazy && reports_failure).then(|| module.global(ValType::I32));
+                Some(FileInitializations {
+                    own,
+                    lazy,
+                    failed,
+                    others,
+                })
             }
         };
         Ok(Self {
@@ -187,6 +208,7 @@ impl ClassInitializers {
             after_companion,
             defined,
             external,
+            failed,
             files,
         })
     }
@@ -274,24 +296,30 @@ impl ClassInitializers {
         }
         let ty = module.func_type(Vec::new(), Vec::new());
         let flag = module.global(ValType::I32);
-        let mut code = Code::default();
-        code.global_get(flag);
-        code.if_(BlockType::Empty);
-        code.return_();
-        code.end();
-        code.i32_const(1);
-        code.global_set(flag);
-        if let Some(initializer) = initializer {
-            code.call(initializer);
+        let mut body = Body::new(context, module, runtime, &[], Default::default(), Ty::Unit);
+        if let Some(failed) = files.failed {
+            body.throw_if_failed_state(failed, "Could not initialize file")?;
         }
-        module.define(
-            files.own,
-            Function {
-                ty,
-                locals: Vec::new(),
-                code,
-            },
-        );
+        body.code
+            .global_get(flag)
+            .if_(BlockType::Empty)
+            .return_()
+            .end()
+            .i32_const(1)
+            .global_set(flag);
+        if let Some(initializer) = initializer {
+            match files.failed {
+                Some(failed) => body.report_failure_of(failed, |body| {
+                    body.code.call(initializer);
+                    Ok(())
+                })?,
+                None => {
+                    body.code.call(initializer);
+                }
+            }
+        }
+        let Body { code, locals, .. } = body;
+        module.define(files.own, Function { ty, locals, code });
         Ok(None)
     }
 
@@ -386,7 +414,10 @@ impl Body<'_> {
             return Ok(());
         }
         let steps = steps(&self.ir.classes[class as usize].activation.wasm).to_vec();
-        self.run_activation_steps(&steps, None)
+        if steps.is_empty() {
+            return Ok(());
+        }
+        self.reporting_failure(class, |body| body.run_activation_steps(&steps, None))
     }
 
     /// Initialize `class` with every step of its recorded activation, for a reference to its
@@ -413,7 +444,109 @@ impl Body<'_> {
                 _ => true,
             })
             .collect();
-        self.run_activation_steps(&steps, initializing)
+        if steps.is_empty() {
+            return Ok(());
+        }
+        self.reporting_failure(class, |body| {
+            body.run_activation_steps(&steps, initializing)
+        })
+    }
+
+    /// Throw `NoClassDefFoundError` when initializing `class` has already failed, as from Kotlin
+    /// 2.5 every later use of the class does. A class that cannot fail records no flag.
+    pub(super) fn throw_if_failed(&mut self, class: ClassId) -> Result<(), Unsupported> {
+        let Some(&failed) = self.class_initializers.failed.get(&class) else {
+            return Ok(());
+        };
+        let name = self.ir.classes[class as usize]
+            .fq_name
+            .kotlin_qualified_name();
+        self.throw_if_failed_state(failed, &format!("Could not initialize class {name}"))
+    }
+
+    fn throw_if_failed_state(&mut self, failed: u32, message: &str) -> Result<(), Unsupported> {
+        let no_class = self.runtime.exception_class(
+            self.module,
+            self.classifiers,
+            krusty::libraries::RuntimeExceptionKind::NoClassDefFound.classifier(),
+        )?;
+        let string = ValType::Ref {
+            nullable: true,
+            heap: HeapType::Concrete(self.runtime.string),
+        };
+        let slot = self.local(string);
+        self.code.global_get(failed).if_(BlockType::Empty);
+        self.string_constant(message);
+        self.code.local_set(slot);
+        self.runtime.exceptions.construct_class(
+            &mut self.code,
+            no_class,
+            Some(slot),
+            self.runtime.string,
+        )?;
+        self.code.throw(self.runtime.exceptions.tag).end();
+        Ok(())
+    }
+
+    /// Run `class`'s activation steps as Kotlin does from 2.5: once initializing the class has
+    /// thrown, that use throws `ExceptionInInitializerError` with the exception as its cause and
+    /// every later use `NoClassDefFoundError`. Releases before 2.5 let the exception escape.
+    fn reporting_failure(
+        &mut self,
+        class: ClassId,
+        run: impl FnOnce(&mut Self) -> Result<(), Unsupported>,
+    ) -> Result<(), Unsupported> {
+        let Some(&failed) = self.class_initializers.failed.get(&class) else {
+            return run(self);
+        };
+        self.throw_if_failed(class)?;
+        self.report_failure_of(failed, run)
+    }
+
+    /// Run `run`, recording in `failed` and rethrowing as `ExceptionInInitializerError` an
+    /// exception it throws.
+    pub(super) fn report_failure_of(
+        &mut self,
+        failed: u32,
+        run: impl FnOnce(&mut Self) -> Result<(), Unsupported>,
+    ) -> Result<(), Unsupported> {
+        let in_initializer = self.runtime.exception_class(
+            self.module,
+            self.classifiers,
+            krusty::libraries::RuntimeExceptionKind::ExceptionInInitializer.classifier(),
+        )?;
+        let string = ValType::Ref {
+            nullable: true,
+            heap: HeapType::Concrete(self.runtime.string),
+        };
+        let no_message = self.local(string);
+        self.code.block(BlockType::Empty);
+        let done = self.open();
+        self.code.block(BlockType::Value(REFERENCE));
+        let handler = self.open();
+        self.code.try_table(
+            BlockType::Empty,
+            self.runtime.exceptions.tag,
+            self.relative(handler),
+        );
+        self.open();
+        run(self)?;
+        self.code.br(self.relative(done));
+        self.close();
+        self.code.unreachable();
+        self.close();
+        let caught = self.local(REFERENCE);
+        self.code.local_set(caught).i32_const(1).global_set(failed);
+        self.runtime.exceptions.construct_class_with_cause(
+            &mut self.code,
+            in_initializer,
+            no_message,
+            caught,
+            self.runtime.string,
+        )?;
+        self.code.throw(self.runtime.exceptions.tag);
+        self.close();
+        Ok(())
     }
 
     /// A read during the earlier static phase observes the existing companion slot. Let the
