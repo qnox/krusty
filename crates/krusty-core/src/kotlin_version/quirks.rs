@@ -909,6 +909,14 @@ quirks! {
         kind: Defect,
         platforms: [Jvm, Native, WasmJs, WasmWasi],
     }
+    /// Earlier implementations of companion blocks reject internal callables inside an interface's
+    /// block. Kotlin 2.5 accepts them while still rejecting internal ordinary interface members.
+    InternalInterfaceCompanionBlockMemberIsRejected {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [Jvm, Native, WasmJs, WasmWasi],
+    }
     /// A stored property of an interface's `companion { … }` block keeps its field in the
     /// interface itself, as a `private static` (`final` for a `val`) field, which the JVM refuses
     /// to load: `ClassFormatError: Illegal field modifiers`. From 2.5 the fields live in
