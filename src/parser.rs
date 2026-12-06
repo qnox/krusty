@@ -2091,18 +2091,10 @@ impl<'a> Parser<'a> {
         // rejects it points at the modifier, not at the function's name.
         let tailrec_span = declaration_modifiers::span(self, modifiers, "tailrec");
         self.bump(); // 'fun'
-        let (type_params, non_null_type_params, reified_type_params, type_param_bounds, _) =
-            if self.at(TokenKind::Lt) {
-                self.parse_type_params(start.lo)
-            } else {
-                (
-                    Vec::new(),
-                    crate::fx_hash::HashSet::default(),
-                    crate::fx_hash::HashSet::default(),
-                    Vec::new(),
-                    Vec::new(),
-                )
-            };
+        let (
+            (type_params, non_null_type_params, reified_type_params, type_param_bounds, _),
+            type_parameter_list_span,
+        ) = self.parse_optional_type_parameter_list(start.lo);
         let lexical_type_param_lens =
             self.push_lexical_type_params(&type_params, &type_param_bounds);
         while self.at(TokenKind::At) {
@@ -2156,6 +2148,7 @@ impl<'a> Parser<'a> {
             ret,
             body,
             type_params,
+            type_parameter_list_span,
             type_param_bounds,
             non_null_type_params,
             reified_type_params,

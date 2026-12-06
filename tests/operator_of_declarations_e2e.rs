@@ -1,4 +1,4 @@
-//! The result type of a companion `operator fun of`, which a collection literal calls.
+//! The overloads of a companion `operator fun of`, which a collection literal calls.
 //!
 //! Each fixture goes through kotlinc and krusty and the complete reports are compared: message,
 //! position and order all come from the reference compiler.
@@ -9,7 +9,7 @@ use common::Reported;
 const LANGUAGE: &str = "-XXLanguage:+CollectionLiterals";
 
 /// Compile `files` with both compilers; return both complete error ledgers.
-fn both(stem: &str, files: &[(&str, &str)]) -> (Vec<Reported>, Vec<Reported>) {
+fn both(stem: &str, files: &[(&str, &str)], flags: &[&str]) -> (Vec<Reported>, Vec<Reported>) {
     let dir = common::scratch_dir().expect("scratch dir");
     let sources: Vec<std::path::PathBuf> = files
         .iter()
@@ -28,6 +28,7 @@ fn both(stem: &str, files: &[(&str, &str)]) -> (Vec<Reported>, Vec<Reported>) {
         "-cp".to_string(),
         common::stdlib_jar().to_string_lossy().into_owned(),
     ];
+    reference_args.extend(flags.iter().map(|flag| (*flag).to_owned()));
     reference_args.extend(
         sources
             .iter()
@@ -36,6 +37,7 @@ fn both(stem: &str, files: &[(&str, &str)]) -> (Vec<Reported>, Vec<Reported>) {
     let (status, reference) =
         common::kotlinc_compile(&reference_args).expect("reference kotlinc available");
     let out = std::process::Command::new(common::krusty_binary())
+        .args(flags)
         .args([LANGUAGE, "-no-stdlib", "-cp"])
         .arg(common::stdlib_jar())
         .arg("-d")
@@ -54,7 +56,7 @@ fn both(stem: &str, files: &[(&str, &str)]) -> (Vec<Reported>, Vec<Reported>) {
 }
 
 fn assert_same(stem: &str, files: &[(&str, &str)], expected_count: usize) {
-    let (reference, krusty) = both(stem, files);
+    let (reference, krusty) = both(stem, files, &[]);
     assert_eq!(
         reference.len(),
         expected_count,
@@ -146,4 +148,46 @@ fn overloads_with_their_own_type_parameters_are_not_compared_by_identity() {
         )],
         0,
     );
+}
+
+#[test]
+fn vararg_overloads_compare_value_types_and_generic_headers() {
+    let source = r#"class Parameters<T> {
+    companion object {
+        operator fun <T> of(vararg all: T): Parameters<T> = Parameters()
+        operator fun <U> of(item: U?): Parameters<U> = Parameters()
+    }
+}
+class Reification<T> {
+    companion object {
+        operator fun <T> of(vararg all: T): Reification<T> = Reification()
+        operator inline fun <reified U> of(): Reification<U> = Reification()
+    }
+}
+class Bounds<T> {
+    companion object {
+        operator fun <T : CharSequence> of(vararg all: T): Bounds<T> = Bounds()
+        operator fun <U : Any> of(): Bounds<U> = Bounds()
+    }
+}
+class Accepted<T> {
+    companion object {
+        operator fun <T : CharSequence> of(vararg all: T): Accepted<T> = Accepted()
+        operator fun <U : CharSequence> of(item: U): Accepted<U> = Accepted()
+    }
+}
+class EquivalentBounds<T> {
+    companion object {
+        operator fun <T : Any> of(vararg all: T): EquivalentBounds<T> = EquivalentBounds()
+        operator fun <U> of(item: U): EquivalentBounds<U> where U : Any = EquivalentBounds()
+    }
+}
+"#;
+    let (reference, actual) = both(
+        "of_compatibility",
+        &[("Main.kt", source)],
+        &["-Xrender-internal-diagnostic-names"],
+    );
+    assert_eq!(reference.len(), 3, "reference ledger: {reference:#?}");
+    assert_eq!(actual, reference);
 }
