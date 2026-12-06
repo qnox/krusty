@@ -780,6 +780,18 @@ fn synthetic_accessor_owner(
     bodies: &KlibDeclarationBodies,
     identity: &KlibDependencyCallable,
 ) -> Option<crate::libraries::KlibBodyClassContract> {
+    let (_, declaring) = declaring_class(bodies, identity)?;
+    platform.klib_body_class_contract(declaring)
+}
+
+/// The serialized class that declares the member `identity`, with its classifier.
+fn declaring_class<'b>(
+    bodies: &'b KlibDeclarationBodies,
+    identity: &KlibDependencyCallable,
+) -> Option<(
+    &'b crate::metadata::klib_ir::tree::KlibIrClass,
+    crate::types::TypeName,
+)> {
     let crate::klib_libraries::LocatedMember::One { class, .. } = bodies.member_owner(identity)
     else {
         return None;
@@ -788,7 +800,7 @@ fn synthetic_accessor_owner(
     else {
         return None;
     };
-    platform.klib_body_class_contract(crate::klib_lowering::object_classifier(signature)?)
+    Some((class, crate::klib_lowering::object_classifier(signature)?))
 }
 
 /// The materialized class declaring `identity`, a private member called from a member of `caller`.
@@ -804,15 +816,7 @@ fn private_member_class(
     if crate::klib_lowering::is_private_class_member(bodies, identity, &caller) {
         return Some(caller);
     }
-    let crate::klib_libraries::LocatedMember::One { class, .. } = bodies.member_owner(identity)
-    else {
-        return None;
-    };
-    let crate::metadata::klib_ir::KlibIrSignature::Public(signature) = &class.base.symbol.signature
-    else {
-        return None;
-    };
-    let declaring = crate::klib_lowering::object_classifier(signature)?;
+    let (class, declaring) = declaring_class(bodies, identity)?;
     let scope = if crate::metadata::semantic::class_is_companion(class.base.flags) {
         declaring.nested_owner()?
     } else {
