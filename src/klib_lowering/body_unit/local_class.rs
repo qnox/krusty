@@ -80,6 +80,13 @@ impl<'s> Linker<'_, 's> {
             class.superclass = name;
             class.super_ctor_params = params;
         }
+        if prepared
+            .members
+            .iter()
+            .any(|member| member.header.suspends())
+        {
+            self.publish_continuation_owner(ir, &class, prepared.init_header.type_parameters())?;
+        }
         let class_id = ir.add_class(class);
         if let Some(naming) = prepared.naming.clone() {
             ir.local_class_name_provenance.insert(class_id, naming);
@@ -147,6 +154,7 @@ impl<'s> Linker<'_, 's> {
         }
         for member in prepared.members {
             let function = declare_function(ir, &member.header);
+            self.publish_continuation_member(ir, function, &member)?;
             let declaration = match &member.signature {
                 KlibIrSignature::Public(signature) => {
                     Some(KlibDeclarationSignature::Public(signature.clone()))
@@ -425,10 +433,18 @@ impl<'s> Linker<'_, 's> {
             ));
         }
         let class = super::super::same_library_class::installed_interface(&prepared);
+        if prepared
+            .members
+            .iter()
+            .any(|member| member.header.suspends())
+        {
+            self.publish_continuation_owner(ir, &class, &prepared.types)?;
+        }
         let class_id = ir.add_class(class);
         ir.record_declared_class_self_type(prepared.classifier, prepared.self_type);
         for member in prepared.members {
             let function = declare_function(ir, &member.header);
+            self.publish_continuation_member(ir, function, &member)?;
             ir.classes[class_id as usize].methods.push(function);
             ir.note_class_method(class_id, function);
             self.local_functions.insert(
@@ -463,6 +479,70 @@ impl<'s> Linker<'_, 's> {
                 class_type_parameters: prepared.class_type_parameters,
             },
         );
+        Ok(())
+    }
+
+    fn publish_continuation_owner(
+        &self,
+        ir: &mut IrFile,
+        class: &crate::ir::IrClass,
+        types: &super::super::klib_types::KlibTypeParameters,
+    ) -> Result<(), KlibBodyDeclineReason> {
+        if !class.type_params.is_empty() {
+            let type_params = class
+                .type_params
+                .iter()
+                .map(|name| {
+                    super::super::function_lowering::continuation_type_parameter(
+                        types,
+                        name,
+                        |bound| self.is_interface(bound),
+                    )
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            ir.insert_class_signature_name(
+                class.fq_name_id(),
+                crate::ir::IrGenericSig {
+                    type_params,
+                    params: Vec::new(),
+                    ret: None,
+                    supers: class.supertypes.clone(),
+                },
+            );
+        }
+        Ok(())
+    }
+
+    fn publish_continuation_member(
+        &self,
+        ir: &mut IrFile,
+        function: FunId,
+        member: &super::super::same_library_class::PreparedMember<'_>,
+    ) -> Result<(), KlibBodyDeclineReason> {
+        if member.header.suspends() && !member.formals.is_empty() {
+            let types = member.header.type_parameters();
+            let type_params = member
+                .formals
+                .iter()
+                .map(|(name, _)| {
+                    super::super::function_lowering::continuation_type_parameter(
+                        types,
+                        name.as_str(),
+                        |bound| self.is_interface(bound),
+                    )
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            let declaration = &ir.functions[function as usize];
+            ir.signatures.insert(
+                function,
+                crate::ir::IrGenericSig {
+                    type_params,
+                    params: declaration.params.clone(),
+                    ret: Some(declaration.ret),
+                    supers: Vec::new(),
+                },
+            );
+        }
         Ok(())
     }
 
