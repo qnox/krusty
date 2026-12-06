@@ -349,6 +349,18 @@ fn native_dependency_interface_aliases_join_by_identity() {
 }
 
 #[test]
+fn native_lambdas_converted_to_a_dependency_fun_interface_answer_by_identity() {
+    let source = include_str!("box_regressions/multimodule/dependencyFunInterfaceLambda.kt");
+    super::box_reference_classes::checked_box(source, "dependencyFunInterfaceLambda")
+        .expect("pinned kotlinc must run the exact KLIB module graph");
+    assert_eq!(
+        run_native_abi_case(source, "dependencyFunInterfaceLambda"),
+        Outcome::Pass,
+        "a lambda converted to a dependency's fun interface must answer the dependency's calls"
+    );
+}
+
+#[test]
 fn native_library_object_values_preserve_identity() {
     let source = include_str!("box_regressions/libraryObjectValues.kt");
     expect_native_klib_box(source, "nativeLibraryObjectValues");

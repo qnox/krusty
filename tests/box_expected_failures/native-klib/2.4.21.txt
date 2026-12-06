@@ -63,7 +63,6 @@ collectionLiterals/stdlibSequence.kt
 collections/clashWithInternalMapMethod.kt
 collections/inheritFromAbstractMutableListInt.kt
 compileKotlinAgainstKotlin/delegatedDefault.kt
-compileKotlinAgainstKotlin/inlineClasses/funInterface.kt
 compileKotlinAgainstKotlin/inlineClasses/suspendFunWithDefaultMangling.kt
 compileKotlinAgainstKotlin/interfaceDelegationAndBridgesProcessing.kt
 compileKotlinAgainstKotlin/jvm8/defaults/enable/superPropAccess.kt
@@ -78,7 +77,6 @@ compileKotlinAgainstKotlin/privateSuperType2.kt
 compileKotlinAgainstKotlin/privateSuperTypeDefaults.kt
 compileKotlinAgainstKotlin/privateSuperTypeDefaults2.kt
 compileKotlinAgainstKotlin/secondaryConstructors.kt
-compileKotlinAgainstKotlin/useDeserializedFunInterface.kt
 contracts/referenceToGenericInDeserializedContract.kt
 controlStructures/breakContinueInExpressions/breakInLoopConditions.kt
 controlflow/for_loops_coroutines.kt
@@ -172,7 +170,6 @@ fir/kt68806.kt
 fir/multipleDefaultsFalsePositiveDelegation.kt
 fir/sourceBinarySource.kt
 fullValueClasses/construction.kt
-funInterface/multimodule.kt
 functions/bigArity/instanceOfCallableReference.kt
 functions/bigArity/subclass.kt
 inference/overrideDefaultProperty.kt
@@ -206,11 +203,7 @@ inlineClasses/inlineClassCollection/inlineMapOfInlineClassGeneric.kt
 inlineClasses/inlineClassCollection/inlineMutableCollectionBulkAdd.kt
 inlineClasses/interfaceDelegation/kt38337.kt
 inlineClasses/interfaceDelegation/kt38337Generic.kt
-inlineClasses/privateConstructorFunInterfaceMultiModule.kt
-inlineClasses/privateConstructorFunInterfaceMultiModuleGeneric.kt
 inlineClasses/removeInInlineCollectionOfInlineClassAsInt.kt
-inlineClasses/samWrapperDifferentModule.kt
-inlineClasses/samWrapperDifferentModuleGeneric.kt
 inlineClasses/unboxParameterOfSuspendLambdaBeforeInvoke.kt
 inlineClasses/unboxParameterOfSuspendLambdaBeforeInvokeGeneric.kt
 inlineClasses/unboxResultParameterWhenCapturingToCrossinlineLambda.kt
@@ -326,8 +319,6 @@ reified/callableReferenceInlinedFunFromOtherModule.kt
 reified/reifiedIntersectionTypeArgumentCrossModule.kt
 sam/constructors/sameWrapperClass2.kt
 sam/funInterfaceExtendsSuspendFunction2.kt
-sam/kt59858.kt
-sam/kt64116.kt
 secondaryConstructors/enums.kt
 secondaryConstructors/innerClassesInheritance.kt
 secondaryConstructors/localClasses.kt
