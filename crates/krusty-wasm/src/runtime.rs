@@ -31,6 +31,7 @@ pub(super) use object_strings::ObjectStrings;
 /// The code generator decides it from the files' kotlinc behaviour; the runtime only builds it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct LibraryBehavior {
+    pub(crate) wasi_throwable_uses_simple_name: bool,
     /// `String.compareTo` answers only the sign of the order on `wasm-js`.
     pub(crate) string_compare_answers_only_the_sign: bool,
     /// A `StringBuilder` range checks itself and calls a reversed range an illegal argument.
@@ -185,7 +186,11 @@ impl Runtime {
             storage: StorageType::Val(super::objects::REFERENCE),
             mutable: true,
         }));
-        let object_strings = ObjectStrings::declare(module, host.target());
+        let object_strings = ObjectStrings::declare(
+            module,
+            host.target() == super::target::WasmTarget::Wasi
+                && library.wasi_throwable_uses_simple_name,
+        );
         let array_to_string = module.declare();
         let arrays =
             ArrayObjects::declare(module, &mut objects, &identity, references, array_to_string);

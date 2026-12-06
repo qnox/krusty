@@ -234,6 +234,13 @@ quirks! {
         kind: PlatformBehavior,
         platforms: [WasmJs, WasmWasi],
     }
+    /// Before Kotlin 2.5, Wasm WASI prints the simple class name in `Throwable.toString()`.
+    WasmWasiThrowableUsesSimpleName {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: PlatformBehavior,
+        platforms: [WasmWasi],
+    }
     /// JVM, JS and WASI fold a string constant's `length` in an ordinary body before 2.5.
     /// A `const val` initializer folds it in every release.
     StringLengthIsFoldedInBodies {
