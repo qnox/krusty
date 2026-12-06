@@ -1945,7 +1945,13 @@ enum class Option {
     companion { protected fun valid() = 0 }
 }
 interface Interface {
-    companion { protected fun invalid() = 0 }
+    internal fun ordinaryInternal() = 0
+
+    companion {
+        protected fun invalid() = 0
+        internal fun blockInternal() = 0
+        internal val storage = 0
+    }
 }
 "#;
     let args = common::language_directives::kotlinc_args(LANGUAGE);
