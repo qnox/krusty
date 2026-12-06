@@ -1,4 +1,3 @@
-// TARGET_BACKEND: WASM_JS
 package traces
 
 private class CustomException(message: String) : RuntimeException(message)
