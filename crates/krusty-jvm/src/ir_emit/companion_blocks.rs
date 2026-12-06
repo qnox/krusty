@@ -1,9 +1,8 @@
 //! JVM realization of `companion { … }` block members, which are static members of the class
 //! that declares the block.
 //!
-//! A block function is a `public static final` method of the class; a block property is a static
-//! field of the class behind `public static` accessors, laid out exactly like a top-level property
-//! on its facade. Both are recorded in the class's `@Metadata` with the companion flag. Field
+//! A block function is a static method of the class. Block properties use static fields and
+//! accessors on the same class. Both are recorded in the class's `@Metadata` with the companion flag. Field
 //! storage and initialization are [`static_fields`]'s; this module owns only what distinguishes a
 //! block member.
 
@@ -27,7 +26,7 @@ pub(super) fn getter_owned(ir: &IrFile, index: u32) -> bool {
 }
 
 /// Whether other classes write block property `index` through its class's compiler-default
-/// public `setX`; each accessor is decided on its own.
+/// `setX`; each accessor is decided on its own.
 pub(super) fn setter_owned(ir: &IrFile, index: u32) -> bool {
     ir.companion_blocks.is_storage(index) && ir.has_jvm_default_static_setter(index)
 }
@@ -269,14 +268,20 @@ fn owning_interface(ir: &IrFile, index: u32) -> Option<&IrClass> {
         .find(|class| class.is_interface && class.fq_name_id() == owner)
 }
 
-/// The access flags of static `index`'s compiler-default accessor: `public static final`, or
-/// `public static` on an interface, where a method cannot be final.
-pub(super) fn default_accessor_access(ir: &IrFile, index: u32) -> u16 {
-    if owning_interface(ir, index).is_some() {
-        0x0009
-    } else {
-        0x0019
-    }
+/// A compiler-default accessor takes the visibility of its checked getter or setter.
+pub(super) fn default_accessor_access(ir: &IrFile, index: u32, side: PropertyAccessorSide) -> u16 {
+    let property = ir
+        .companion_blocks
+        .property_for_storage(index)
+        .expect("a block accessor has a checked property");
+    let visibility = match side {
+        PropertyAccessorSide::Getter => property.visibility,
+        PropertyAccessorSide::Setter => property.setter_visibility,
+    };
+    super::field_visibility::default_accessor_access(
+        visibility,
+        owning_interface(ir, index).is_some(),
+    ) | 0x0008
 }
 
 /// A reference to a compiler-default accessor of block property storage `index` on `owner`: an

@@ -371,7 +371,7 @@ pub(super) fn emit_default_static_accessor(
     let signatures = property_jvm_signatures(&signature_formatter, &s.ty, None);
     let declared = ir.static_accessor_annotations(static_index);
     let storage_class = companion_blocks::storage_class(ir, static_index, owner);
-    let access = companion_blocks::default_accessor_access(ir, static_index);
+    let access = companion_blocks::default_accessor_access(ir, static_index, side);
     if accessor == StaticAccessor::Setter {
         emit_default_static_setter(
             cw,
@@ -1414,11 +1414,7 @@ impl Emitter<'_> {
         if !declaration.is_lateinit || self.ir.lateinit_initialization_probes.contains(&expr) {
             return false;
         }
-        let calls_owner_getter = declaration.owner.is_some_and(|owner| {
-            self.static_owner != Some(StaticOwner::Class(owner))
-                && companion_blocks::getter_owned(self.ir, index)
-        });
-        !calls_owner_getter
+        !companion_blocks::getter_owned(self.ir, index)
             && (declaration.owner.is_some() || !self.ir.has_jvm_default_static_getter(index))
     }
 
@@ -1470,9 +1466,12 @@ impl Emitter<'_> {
         if let Some(owner) = self.ir.statics[i as usize].owner {
             let owner_name = owner.render();
             let emitted_by_owner = self.static_owner == Some(StaticOwner::Class(owner));
-            // A `companion { … }` block property is read like a top-level one, with its
-            // class in the facade's place: another class calls its public getter.
-            if !emitted_by_owner && companion_blocks::getter_owned(self.ir, i) {
+            // A block property's default lateinit getter owns the initialization check even
+            // inside the class. The initialization probe still reads its field.
+            if !probe
+                && (!emitted_by_owner || is_lateinit)
+                && companion_blocks::getter_owned(self.ir, i)
+            {
                 let m = companion_blocks::accessor_methodref(
                     self.ir,
                     self.cw,
@@ -1587,6 +1586,7 @@ impl Emitter<'_> {
         let jt = jvm_declared_ty(&s.ty);
         let name = s.name.clone();
         let is_const = s.is_const;
+        let is_lateinit = s.is_lateinit;
         let directly_writable_lateinit = hoisted_lateinit_field_visibility(self.ir, index)
             .is_some_and(|visibility| {
                 matches!(
@@ -1702,7 +1702,8 @@ impl Emitter<'_> {
         if let Some(owner) = self.ir.statics[index as usize].owner {
             let owner_name = owner.render();
             let emitted_by_owner = self.static_owner == Some(StaticOwner::Class(owner));
-            if !emitted_by_owner && companion_blocks::setter_owned(self.ir, index) {
+            if (!emitted_by_owner || is_lateinit) && companion_blocks::setter_owned(self.ir, index)
+            {
                 let setter = self.ir.jvm_static_setter_name(index);
                 let m = companion_blocks::accessor_methodref(
                     self.ir,
