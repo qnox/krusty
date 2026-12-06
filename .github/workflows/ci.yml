@@ -140,23 +140,11 @@ jobs:
           phase_log_prefix=tool-bins
           PHASE_TIMING_LOG="$(mktemp)"
           trap 'phase_report || true' EXIT
-          phase_begin companion-conformance-e2e-and-cli
-          cp "$(just tool-test-bin conformance)" conformance-bin
-          cp "$(just tool-test-bin e2e)" e2e-bin
-          cp target/gate/krusty krusty
-          phase_end companion-conformance-e2e-and-cli
+          phase_begin klib-census-unit-build
+          cp "$(just compiler-unit-tests)" compiler-unit-bin
+          phase_end klib-census-unit-build
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: conformance-bin
-          path: conformance-bin
-          if-no-files-found: error
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: e2e-bin
-          path: e2e-bin
-          if-no-files-found: error
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: compiler-cli
-          path: krusty
+          name: compiler-unit-bin
+          path: compiler-unit-bin
           if-no-files-found: error
