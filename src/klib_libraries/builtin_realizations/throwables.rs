@@ -60,6 +60,7 @@ pub(in super::super) fn realize_throwable_property(
             None,
             Ty::nullable(Ty::obj_name(owner)),
         ),
+        "stack" => (CompilerIntrinsic::ThrowableStack, None, Ty::String),
         "suppressedExceptionsList" => (
             CompilerIntrinsic::ThrowableSuppressedGet,
             Some(CompilerIntrinsic::ThrowableSuppressedSet),

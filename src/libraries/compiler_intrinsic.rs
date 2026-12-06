@@ -192,6 +192,8 @@ pub enum CompilerIntrinsic {
     ThrowableMessage,
     /// The authenticated `Throwable.cause: Throwable?` getter, not a same-named user property.
     ThrowableCause,
+    /// Capture storage read by the Wasm Throwable formatter.
+    ThrowableStack,
     /// The authenticated getter of the nullable suppression list owned by Throwable storage.
     ThrowableSuppressedGet,
     /// The authenticated setter of that same list.

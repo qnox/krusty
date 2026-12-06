@@ -38,6 +38,7 @@ pub(super) fn binary_operation(intrinsic: CompilerIntrinsic) -> Option<FirBinary
         | CompilerIntrinsic::ThrowableConstructor { .. }
         | CompilerIntrinsic::ThrowableMessage
         | CompilerIntrinsic::ThrowableCause
+        | CompilerIntrinsic::ThrowableStack
         | CompilerIntrinsic::ThrowableSuppressedGet
         | CompilerIntrinsic::ThrowableSuppressedSet
         | CompilerIntrinsic::ClassName(_)

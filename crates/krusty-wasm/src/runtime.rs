@@ -179,8 +179,13 @@ impl Runtime {
         let (chars, string) = Self::declare_types(module);
         let mut objects = ObjectRoot::declare(module, chars, string);
         let identity = IdentityObjects::declare(module, &objects);
-        let exceptions =
-            ExceptionTransport::declare(module, &objects, &identity, ValType::nullable(string));
+        let exceptions = ExceptionTransport::declare(
+            module,
+            &objects,
+            &identity,
+            ValType::nullable(string),
+            host.capture_stack,
+        );
         let references = module.ty(CompositeType::Array(FieldType {
             storage: StorageType::Val(super::objects::REFERENCE),
             mutable: true,

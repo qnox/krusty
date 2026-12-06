@@ -43,6 +43,12 @@ const BOTH: &[WasmTarget] = &[WasmTarget::Js, WasmTarget::Wasi];
 
 const DEFECTS: &[WasmDefect] = &[
     WasmDefect {
+        stem: "wasmThrowableCapturesJavaScriptHostFrames",
+        source: include_str!("wasm_regressions/throwableCapturesJavaScriptHostFrames.kt"),
+        observed: Observed::Answer("OK"),
+        targets: &[WasmTarget::Js],
+    },
+    WasmDefect {
         stem: "wasmBoundReferenceHash",
         source: include_str!("kotlinc_defects/boundReferenceHash.kt"),
         observed: Observed::Answer("OK"),

@@ -108,9 +108,9 @@ impl Started {
     fn new(target: WasmTarget, library: crate::runtime::LibraryBehavior) -> Self {
         let mut module = Module::default();
         // The object model's types come first, so their indices are the ones `lower` names.
-        Runtime::declare_types(&mut module);
-        let mut host = Host::import(&mut module, target);
-        host.declare(&mut module);
+        let strings = Runtime::declare_types(&mut module);
+        let mut host = Host::import(&mut module, target, strings.1);
+        host.declare(&mut module, strings);
         let runtime = Runtime::start(&mut module, &host, library);
         Self {
             module,
