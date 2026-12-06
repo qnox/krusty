@@ -22,7 +22,8 @@ use super::body_lowering::{
 use super::decline::{KlibBodyDecline, KlibBodyDeclineReason};
 use super::function_lowering::function_header;
 use super::function_lowering::{
-    declare_function, prepared_inline_header, selected_function_header, HeaderPurpose,
+    declare_function, prepared_inline_header, selected_function_header, FunctionHeader,
+    HeaderPurpose,
 };
 use super::ir_builtins::IrBuiltinOperators;
 use super::klib_types::{member_owner, semantic_type, KlibTypeParameters};
@@ -362,12 +363,19 @@ fn lower_constructor(
     mut calls: TemplateCalls<'_, '_>,
 ) -> Result<FunId, KlibBodyDeclineReason> {
     let callable = declaration.callable;
-    if statements.len() < 2 {
+    let represents = |classifier| ir.target_represents(classifier);
+    let target = super::class_initialization::ConstructorExpansionTarget {
+        represents: &represents,
+        inlining: ir.same_module_inlining(),
+    };
+    let Some(delegation) =
+        super::class_initialization::expanded_constructor(callable, calls.bodies, target)?
+    else {
         return Err(KlibBodyDeclineReason::UnsupportedDeclaration(
-            "a constructor that only delegates",
+            "a constructor its callers leave to the target",
         ));
-    }
-    let class = super::class_headers::authenticate(callable, calls.bodies)?;
+    };
+    let class = delegation.header;
     let this = class
         .class
         .this_receiver
@@ -381,14 +389,7 @@ fn lower_constructor(
         .symbol
         .clone();
     let header = super::function_lowering::constructor_template_header(&class)?;
-    let template = declare_function(ir, &header);
-    let info = ir
-        .fn_params
-        .get_mut(&template)
-        .expect("a declared function publishes its parameters");
-    info.inline_modifiers = vec![InlineParameterModifier::None; header.params().len()];
-    // A constructor's parameters are all values: its lambda arguments are passed, never spliced.
-    info.expansion_modes = vec![InlineExpansionMode::Materialize; header.params().len()];
+    let template = declare_constructor_template(ir, &header);
     let builtins = IrBuiltinOperators::new();
     let lowered = LoweredFunction {
         symbol: &function.base.symbol,
@@ -398,9 +399,24 @@ fn lower_constructor(
         .constructor_template_body(&this, statements)?;
     ir.functions[template as usize].body = Some(body);
     publish_parameter_defaults(arena, lowered, &header, &builtins, ir, &mut calls, None)?;
+    Ok(template)
+}
+
+/// Declare the template of a constructor of a class the target lays out itself, which every
+/// caller expands as it expands an inline function: the template builds the instance its
+/// delegation names and runs the constructor's own statements on it.
+pub(super) fn declare_constructor_template(ir: &mut IrFile, header: &FunctionHeader) -> FunId {
+    let template = declare_function(ir, header);
+    let info = ir
+        .fn_params
+        .get_mut(&template)
+        .expect("a declared function publishes its parameters");
+    info.inline_modifiers = vec![InlineParameterModifier::None; header.params().len()];
+    // A constructor's parameters are all values: its lambda arguments are passed, never spliced.
+    info.expansion_modes = vec![InlineExpansionMode::Materialize; header.params().len()];
     ir.inline_fns.insert(template);
     ir.inline_only_fns.insert(template);
-    Ok(template)
+    template
 }
 
 /// Record the template's own type parameters, as checked FIR records a source declaration's.
@@ -811,6 +827,7 @@ impl CallLinker for TemplateCalls<'_, '_> {
             target,
             declaration,
             materialized: None,
+            body: None,
         })
     }
 

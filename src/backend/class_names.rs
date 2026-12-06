@@ -217,8 +217,15 @@ pub fn declared_class(ir: &IrFile, class: ClassId) -> ReflectionNames {
         let simple = ir
             .local_class_name_provenance
             .get(&class)
+            .filter(|provenance| provenance.ordinal.is_none())
             .and_then(|provenance| provenance.segments.last())
             .cloned()
+            .or_else(|| {
+                declaration
+                    .site_name
+                    .as_ref()
+                    .map(|site| site.name.to_string())
+            })
             .unwrap_or_else(|| declaration.fq_name.nested_segment_ref().to_string());
         return ReflectionNames {
             package,
