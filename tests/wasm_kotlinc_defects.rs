@@ -43,6 +43,12 @@ const BOTH: &[WasmTarget] = &[WasmTarget::Js, WasmTarget::Wasi];
 
 const DEFECTS: &[WasmDefect] = &[
     WasmDefect {
+        stem: "wasmBoundReferenceHash",
+        source: include_str!("kotlinc_defects/boundReferenceHash.kt"),
+        observed: Observed::Answer("OK"),
+        targets: BOTH,
+    },
+    WasmDefect {
         stem: "wasmInvokeCallOnEqualExtensionProperties",
         source: include_str!("box_regressions/invokeCallOnEqualExtensionProperties.kt"),
         observed: Observed::Answer("OK"),
