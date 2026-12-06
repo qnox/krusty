@@ -826,6 +826,11 @@ fn prepared_getter_only_property(
         || !property.context_params.is_empty()
         || !property.type_params.is_empty()
         || !property.annotations.is_empty()
+        || property.getter.is_some_and(|getter| {
+            ir.function_annotations
+                .get(&getter)
+                .is_some_and(|annotations| annotations.declares_metadata_annotations())
+        })
         || property.needs_access_bridge
         || property.visibility != Visibility::Public
         || property.setter_visibility != property.visibility
