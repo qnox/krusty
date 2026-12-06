@@ -1294,16 +1294,63 @@ fn hoist_expr(
         // arguments, in that order, before the access: hoist their suspensions like a call's
         // operands (`call().value` reads a bound temporary).
         IrExpr::Checked(operation) => {
-            let crate::ir::IrCheckedOperation::PropertyRead {
-                target,
-                dispatch_receiver,
-                extension_receiver,
-                context_arguments,
-                substitutions,
-            } = *operation
-            else {
-                return e;
-            };
+            let (target, dispatch_receiver, extension_receiver, context_arguments, substitutions) =
+                match *operation {
+                    crate::ir::IrCheckedOperation::PropertyRead {
+                        target,
+                        dispatch_receiver,
+                        extension_receiver,
+                        context_arguments,
+                        substitutions,
+                    } => (
+                        target,
+                        dispatch_receiver,
+                        extension_receiver,
+                        context_arguments,
+                        substitutions,
+                    ),
+                    // A checked property write evaluates the same receivers and then its value.
+                    crate::ir::IrCheckedOperation::PropertyWrite {
+                        target,
+                        dispatch_receiver,
+                        extension_receiver,
+                        context_arguments,
+                        value,
+                        substitutions,
+                    } => {
+                        let mut operands = vec![dispatch_receiver, extension_receiver];
+                        operands.extend(context_arguments.iter().map(|&argument| Some(argument)));
+                        operands.push(Some(value));
+                        let Some(mut hoisted) = hoist_operands_in_order(
+                            ir,
+                            &operands,
+                            suspend_set,
+                            typing,
+                            value_types,
+                            prelude,
+                        ) else {
+                            return e;
+                        };
+                        let value = hoisted
+                            .pop()
+                            .flatten()
+                            .expect("a property write keeps its value operand");
+                        let context_arguments =
+                            hoisted.split_off(2).into_iter().flatten().collect();
+                        ir.exprs[e as usize] = IrExpr::Checked(Box::new(
+                            crate::ir::IrCheckedOperation::PropertyWrite {
+                                target,
+                                dispatch_receiver: hoisted[0],
+                                extension_receiver: hoisted[1],
+                                context_arguments,
+                                value,
+                                substitutions,
+                            },
+                        ));
+                        return e;
+                    }
+                    _ => return e,
+                };
             let mut operands = vec![dispatch_receiver, extension_receiver];
             operands.extend(context_arguments.iter().map(|&argument| Some(argument)));
             let Some(mut hoisted) =
@@ -1529,8 +1576,8 @@ mod tests {
     struct SemanticOnly;
 
     impl CoroutineRepresentation for SemanticOnly {
-        fn zero(&self, ty: &Ty) -> IrConst {
-            IrConst::zero_for_value_type(*ty)
+        fn temporary_initializer(&self, _: &Ty) -> Option<IrConst> {
+            None
         }
     }
 

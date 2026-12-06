@@ -301,3 +301,63 @@ fn a_generic_data_class_bound_keeps_the_receivers_type_arguments() {
         &common::language_directives::kotlinc_args(GENERIC_DATA_CLASS_BOUND),
     );
 }
+
+#[test]
+fn explicit_equality_bounds_require_an_equals_override_and_a_supertype() {
+    if !kotlinc_admits_equality_bound() {
+        return;
+    }
+    let source = r#"// LANGUAGE: +StrictEquals
+interface Target
+class Invalid {
+    override fun equals(@EqualityBound(Target::class) other: Any?): Boolean = true
+}
+fun outside(@EqualityBound(Target::class) p: Any?) = p
+class Overloaded {
+    fun equals(@EqualityBound(Target::class) other: String?): Boolean = true
+}
+class Allowed: Target {
+    override fun equals(@EqualityBound(Target::class) other: Any?): Boolean = true
+}
+"#;
+    let mut args = common::language_directives::kotlinc_args(source);
+    args.push("-Xrender-internal-diagnostic-names".into());
+    common::assert_error_blocks_match_kotlinc(&[("ExplicitEqualityBound.kt", source)], &args);
+}
+
+#[test]
+fn explicit_equality_bounds_must_narrow_the_overridden_contract() {
+    if !kotlinc_admits_equality_bound() {
+        return;
+    }
+    let source = r#"// LANGUAGE: +StrictEquals
+interface Related {
+    override fun equals(@EqualityBound(Related::class) other: Any?): Boolean
+}
+
+interface Unrelated
+
+interface InvalidOwner {
+    override fun equals(@EqualityBound(Unrelated::class) other: Any?): Boolean
+}
+
+class Incompatible : Related, Unrelated {
+    override fun equals(@EqualityBound(Unrelated::class) other: Any?): Boolean = true
+}
+
+interface IncompatibleAbstract : Related, Unrelated {
+    override fun equals(@EqualityBound(Unrelated::class) other: Any?): Boolean
+}
+
+class Inherited : Related {
+    override fun equals(other: Any?): Boolean = true
+}
+
+class Narrow : Related {
+    override fun equals(@EqualityBound(Narrow::class) other: Any?): Boolean = true
+}
+"#;
+    let mut args = common::language_directives::kotlinc_args(source);
+    args.push("-Xrender-internal-diagnostic-names".into());
+    common::assert_error_blocks_match_kotlinc(&[("InheritedEqualityBound.kt", source)], &args);
+}

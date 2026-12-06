@@ -36,6 +36,7 @@ mod enums;
 mod exceptions;
 pub(super) mod function_values;
 mod generated_members;
+use generated_members::Operand;
 mod host_imports;
 mod intrinsic_operations;
 mod js_code_functions;
@@ -664,6 +665,7 @@ fn expression_type(
         IrExpr::Variable { .. }
         | IrExpr::SetValue { .. }
         | IrExpr::SetStatic { .. }
+        | IrExpr::RunClassActivation(_)
         | IrExpr::SetField { .. }
         | IrExpr::PropertyWrite { .. }
         | IrExpr::While { .. }
@@ -1265,6 +1267,7 @@ impl<'a> Body<'a> {
                     self.guard_lateinit(reference, &name)?;
                 }
             }
+            IrExpr::RunClassActivation(steps) => self.run_activation_steps(&steps, None)?,
             IrExpr::SetStatic { index, value } => {
                 let ty = self.ir.statics[index as usize].ty;
                 self.value(value, ty)?;

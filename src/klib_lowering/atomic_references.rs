@@ -13,7 +13,6 @@
 use crate::fx_hash::HashSet;
 use crate::ir::{ExprId, IrCheckedOperation, IrExpr, IrFile};
 use crate::libraries::AtomicOperation;
-use crate::types::Ty;
 
 use super::decline::KlibBodyDeclineReason;
 
@@ -78,14 +77,7 @@ pub(super) fn resolve(ir: &mut IrFile, site: ExprId) -> Result<(), KlibBodyDecli
     if final_ && operation != AtomicOperation::Load {
         return Err(mismatch("an atomic field access writes a final field"));
     }
-    let result = match operation {
-        AtomicOperation::Store => Ty::Unit,
-        AtomicOperation::CompareAndSet => Ty::Boolean,
-        AtomicOperation::Load
-        | AtomicOperation::Exchange
-        | AtomicOperation::CompareAndExchange
-        | AtomicOperation::FetchAndAdd => field,
-    };
+    let result = operation.result_type(field);
     let ty = ir
         .logical_type(site)
         .ok_or_else(|| mismatch("an atomic field access has no type"))?;
@@ -104,9 +96,11 @@ pub(super) fn resolve(ir: &mut IrFile, site: ExprId) -> Result<(), KlibBodyDecli
     }
     let access = IrExpr::Checked(Box::new(IrCheckedOperation::AtomicField {
         operation,
-        receiver,
-        class,
-        index,
+        storage: crate::ir::IrAtomicFieldStorage::Instance {
+            receiver,
+            class,
+            index,
+        },
         operands,
     }));
     if statements.is_empty() {
