@@ -72,6 +72,7 @@ pub(super) fn is_direct_operation(operation: krusty::backend::BackendCompilerInt
         || IrBinOp::of_primitive_operator(operation).is_some()
         || operation == krusty::backend::BackendCompilerIntrinsic::ThrowableMessage
         || operation == krusty::backend::BackendCompilerIntrinsic::ThrowableCause
+        || operation == krusty::backend::BackendCompilerIntrinsic::ThrowableStack
         || operation == krusty::backend::BackendCompilerIntrinsic::ThrowableSuppressedGet
         || operation == krusty::backend::BackendCompilerIntrinsic::ThrowableSuppressedSet
         || operation == krusty::backend::BackendCompilerIntrinsic::ArrayGet

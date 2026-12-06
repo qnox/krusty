@@ -2,7 +2,7 @@
 //!
 //! A module reaches the outside world only through what it imports. Both hosts are given the same
 //! narrow surface — "these bytes of linear memory are output" — so the runtime above this file is
-//! written once. Under `wasm-js` that is one function the loader supplies; under `wasm-wasi` it is
+//! written once. The JavaScript host also captures frames for Throwable instances. Under `wasm-js` that is one function the loader supplies; under `wasm-wasi` it is
 //! WASI's own `fd_write`, wrapped so its iovec bookkeeping stays here.
 //!
 //! The JavaScript loader is an artifact of the compilation, as kotlinc's `<module>.mjs` is: it
@@ -18,6 +18,7 @@ use super::target::WasmTarget;
 pub(super) struct Host {
     /// `(length: i32) -> ()`: write `length` bytes staged at [`BUFFER`] to standard output.
     pub(super) flush: u32,
+    pub(super) capture_stack: Option<u32>,
     target: WasmTarget,
     /// The imported function output goes through: the loader's `write(pointer, length)` under
     /// `wasm-js`, WASI's `fd_write` under `wasm-wasi`.
@@ -31,7 +32,7 @@ impl Host {
     }
 
     /// Declare the target's imports. Runs before any function is defined.
-    pub(super) fn import(module: &mut Module, target: WasmTarget) -> Self {
+    pub(super) fn import(module: &mut Module, target: WasmTarget, string: u32) -> Self {
         module.memory(1);
         match target {
             WasmTarget::Js => {
@@ -41,7 +42,14 @@ impl Host {
                     name: "write".to_string(),
                     ty,
                 });
+                let ty = module.func_type(Vec::new(), vec![ValType::reference(string)]);
+                let capture_stack = module.import(FunctionImport {
+                    module: "krusty".to_string(),
+                    name: "captureStack".to_string(),
+                    ty,
+                });
                 Self {
+                    capture_stack: Some(capture_stack),
                     // Declared now, defined by `declare` once the imports are complete.
                     flush: u32::MAX,
                     target,
@@ -59,19 +67,21 @@ impl Host {
                     flush: u32::MAX,
                     target,
                     import: fd_write,
+                    capture_stack: None,
                 }
             }
         }
     }
 
     /// Define `flush` over the target's import. Runs after every import is declared.
-    pub(super) fn declare(&mut self, module: &mut Module) {
+    pub(super) fn declare(&mut self, module: &mut Module, strings: (u32, u32)) {
         self.flush = module.declare();
         let ty = module.func_type(vec![ValType::I32], Vec::new());
         let mut code = Code::default();
         match self.target {
             WasmTarget::Js => {
                 code.i32_const(BUFFER).local_get(0).call(self.import);
+                define_string_writer(module, strings);
             }
             WasmTarget::Wasi => {
                 // iovec { base: BUFFER, length } at address 0, one of them, to fd 1; the count
@@ -108,9 +118,9 @@ impl Host {
             // `console.log` queues its output on a piped stdout, so the module's own writes join
             // the same stream rather than overtaking it with a synchronous write.
             WasmTarget::Js => format!(
-                "{read}let memory;\nlet exports;\n{}\
+                "{read}let memory;\nlet exports;\n{CAPTURE_STACK}\n{}\
                  const imports = {{\n  krusty: {{\n    write: (pointer, length) => {{\n      \
-                 process.stdout.write(new Uint8Array(memory.buffer, pointer, length).slice());\n    }},\n  }},\n{}}};\n\
+                 process.stdout.write(new Uint8Array(memory.buffer, pointer, length).slice());\n    }},\n    captureStack,\n  }},\n{}}};\n\
                  const instance = new WebAssembly.Instance(module, imports);\n\
                  exports = instance.exports;\n\
                  memory = exports.memory;\n\
@@ -126,4 +136,60 @@ impl Host {
             ),
         }
     }
+}
+
+// The Error belongs to the constructor's call stack. The Kotlin library prints Throwable's own
+// header, so transfer only the frames. UTF-16 code units preserve the host's text as a Kotlin String.
+const CAPTURE_STACK: &str = r#"
+function captureStack() {
+  const error = new Error();
+  if (typeof Error.captureStackTrace === 'function') Error.captureStackTrace(error, captureStack);
+  const frames = typeof error.stack === 'string'
+    ? error.stack.replace(/^Error(?:\r?\n|$)/, '').replace(/^captureStack@[^\n]*\n/, '')
+    : '';
+  const text = exports.krusty_new_stack_string(frames.length);
+  for (let index = 0; index < frames.length; index++) {
+    exports.krusty_set_stack_string_unit(text, index, frames.charCodeAt(index));
+  }
+  return text;
+}
+"#;
+
+fn define_string_writer(module: &mut Module, (chars, string): (u32, u32)) {
+    let allocate = module.declare();
+    let ty = module.func_type(vec![ValType::I32], vec![ValType::reference(string)]);
+    let mut code = Code::default();
+    code.local_get(0)
+        .array_new_default(chars)
+        .struct_new(string);
+    module.define(
+        allocate,
+        Function {
+            ty,
+            locals: Vec::new(),
+            code,
+        },
+    );
+    module.export_function("krusty_new_stack_string", allocate);
+
+    let set = module.declare();
+    let ty = module.func_type(
+        vec![ValType::reference(string), ValType::I32, ValType::I32],
+        Vec::new(),
+    );
+    let mut code = Code::default();
+    code.local_get(0)
+        .struct_get(string, 0)
+        .local_get(1)
+        .local_get(2)
+        .array_set(chars);
+    module.define(
+        set,
+        Function {
+            ty,
+            locals: Vec::new(),
+            code,
+        },
+    );
+    module.export_function("krusty_set_stack_string_unit", set);
 }

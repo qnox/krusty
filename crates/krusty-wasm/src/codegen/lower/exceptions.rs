@@ -96,6 +96,7 @@ impl ThrowableOperands {
 pub(super) enum ThrowableField {
     Message,
     Cause,
+    Stack,
     Suppressed,
 }
 
@@ -473,6 +474,7 @@ impl Body<'_> {
         match self.callables.callable(target)?.compiler_operation()? {
             CompilerIntrinsic::ThrowableMessage => Some(ThrowableField::Message),
             CompilerIntrinsic::ThrowableCause => Some(ThrowableField::Cause),
+            CompilerIntrinsic::ThrowableStack => Some(ThrowableField::Stack),
             CompilerIntrinsic::ThrowableSuppressedGet => Some(ThrowableField::Suppressed),
             _ => None,
         }
@@ -502,6 +504,7 @@ impl Body<'_> {
         let declared = match field {
             ThrowableField::Message => Ty::nullable(Ty::String),
             ThrowableField::Cause => Ty::nullable(throwable),
+            ThrowableField::Stack => Ty::String,
             ThrowableField::Suppressed => throwable_suppressed_type(),
         };
         if result != declared {
@@ -511,6 +514,11 @@ impl Body<'_> {
         match field {
             ThrowableField::Message => self.runtime.exceptions.message(&mut self.code),
             ThrowableField::Cause => self.runtime.exceptions.cause(&mut self.code),
+            ThrowableField::Stack => {
+                if !self.runtime.exceptions.stack(&mut self.code) {
+                    self.string_constant("");
+                }
+            }
             ThrowableField::Suppressed => self.runtime.exceptions.suppressed(&mut self.code),
         }
         Ok(())

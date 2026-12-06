@@ -1210,6 +1210,7 @@ fn realize_expressions(
                 krusty::libraries::CompilerIntrinsic::ThrowableConstructor { .. }
                 | krusty::libraries::CompilerIntrinsic::ThrowableMessage
                 | krusty::libraries::CompilerIntrinsic::ThrowableCause
+                | krusty::libraries::CompilerIntrinsic::ThrowableStack
                 | krusty::libraries::CompilerIntrinsic::ThrowableSuppressedGet
                 | krusty::libraries::CompilerIntrinsic::ThrowableSuppressedSet,
             ) => unreachable!("target KLIB Throwable storage cannot reach JVM call realization"),
