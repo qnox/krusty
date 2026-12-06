@@ -940,6 +940,17 @@ impl KlibDeclarationBodies {
         self.libraries[library].local_class(signature)
     }
 
+    /// The exact file-local declaration owners of the types named in `module`'s bodies.
+    pub(crate) fn module_local_classes(
+        &self,
+        module: &str,
+    ) -> impl Iterator<Item = (&KlibIrArena, &KlibIrClass)> {
+        self.modules
+            .get(module)
+            .into_iter()
+            .flat_map(|&library| self.libraries[library].local_classes())
+    }
+
     /// The top-level class private to its file that `module` itself serializes under the
     /// file-local `signature`, with the package of that file.
     pub(crate) fn module_file_private_class<'a>(
