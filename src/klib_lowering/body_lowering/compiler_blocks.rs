@@ -323,6 +323,7 @@ impl BodyLowering<'_> {
             .ok_or_else(|| mismatch("a compiler temporary has no initializer"))?;
         let symbol = variable.base.symbol.clone();
         if variable.base.flags & LOCAL_IS_VAR == 0 && self.reads_immutable_value(initializer) {
+            self.locals.record_name(&symbol, &variable.name);
             if self.compiler_aliases.insert(symbol, initializer).is_some() {
                 return Err(mismatch("a compiler temporary repeats another's identity"));
             }
@@ -361,6 +362,14 @@ impl BodyLowering<'_> {
             init: Some(init),
             named: false,
         }))
+    }
+
+    /// The type captured from an immutable temporary represented by its initializing value.
+    pub(super) fn compiler_alias_type(&self, symbol: &KlibIrSymbol) -> Lowered<Option<Ty>> {
+        self.compiler_aliases
+            .get(symbol)
+            .map(|&initializer| self.ty(self.arena.expr(initializer), "capture"))
+            .transpose()
     }
 
     /// Whether `id` is a value no statement can change: a constant, or a read of a parameter, a
