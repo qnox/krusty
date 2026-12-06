@@ -487,6 +487,24 @@ fn remove_identity_unbox_rebox(
 ) -> bool {
     let mut pairs = Vec::new();
     let mut graph = None;
+    if method.name == "getNextElement" {
+        let diagnostic_graph = ControlFlowGraph::build(method, true);
+        let safe = candidates.safe();
+        for (index, node) in method.nodes.iter().enumerate() {
+            eprintln!(
+                "boxing-trace node={index} {node:?}, predecessors={:?}, operand={:?}",
+                diagnostic_graph.predecessors(index),
+                frames.get(index).and_then(|frame| frame.stack.last())
+            );
+        }
+        for (id, value) in candidates.values.iter().enumerate() {
+            eprintln!(
+                "boxing-trace candidate={id} at={} safe={}",
+                value.boxing,
+                safe.contains(&id)
+            );
+        }
+    }
     for id in candidates.safe() {
         let boxing = candidates.values[id].boxing;
         let Node::Insn(boxed) = &method.nodes[boxing] else {
