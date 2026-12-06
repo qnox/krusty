@@ -8,7 +8,10 @@
 //! classifiers and have no name of this shape; [`source_class_names`] gives every source classifier
 //! of a file the name Kotlin's IR gives it.
 
-use crate::ir::{ClassId, IrFile, IrLocalClassOwner, IrSiteClassContainer, IrSiteClassName};
+use crate::ir::{
+    ClassId, IrClass, IrFile, IrLocalClassNameProvenance, IrLocalClassOwner, IrSiteClassContainer,
+    IrSiteClassName,
+};
 use crate::libraries::ClassifierDeclarationKey;
 use crate::types::{ClassifierDeclarationName, TypeName};
 
@@ -115,13 +118,7 @@ pub fn source_class_names(ir: &IrFile, class: ClassId) -> Option<ClassNames> {
         }
         return Some(member_class_names(declaration.fq_name_id()));
     };
-    let own = if declaration.is_anonymous_object {
-        ANONYMOUS_OBJECT_NAME
-    } else if provenance.ordinal.is_none() {
-        provenance.segments.last()?.as_str()
-    } else {
-        return None;
-    };
+    let own = provenance_own_segment(declaration, provenance)?;
     let mut qualified = match provenance.lexical_owner {
         Some(IrLocalClassOwner::Class(owner)) => source_class_names(ir, owner)?.qualified,
         Some(IrLocalClassOwner::External(owner)) => member_class_names(owner).qualified,
@@ -136,6 +133,22 @@ pub fn source_class_names(ir: &IrFile, class: ClassId) -> Option<ClassNames> {
         qualified,
         simple: own.to_string(),
     })
+}
+
+/// The own segment the naming provenance of `declaration` records: [`ANONYMOUS_OBJECT_NAME`] for an
+/// anonymous object, otherwise its last source segment. `None` for a classifier an ordinal numbers
+/// instead of a source name.
+fn provenance_own_segment<'a>(
+    declaration: &IrClass,
+    provenance: &'a IrLocalClassNameProvenance,
+) -> Option<&'a str> {
+    if declaration.is_anonymous_object {
+        Some(ANONYMOUS_OBJECT_NAME)
+    } else if provenance.ordinal.is_none() {
+        provenance.segments.last().map(String::as_str)
+    } else {
+        None
+    }
 }
 
 /// The names of a local classifier with no source provenance: its container's qualified name,
@@ -213,11 +226,21 @@ pub fn declared_class(ir: &IrFile, class: ClassId) -> ReflectionNames {
             qualified: None,
         };
     }
-    // A local class is named by the names its declaration recorded, as every source name is.
+    // A local class's simple name is the own segment its declaration recorded, as in its source
+    // names, even inside a scope Kotlin gives no qualified name, such as an enum entry body. One
+    // that recorded none has no name, never one spelled from its physical identity.
     if declaration.is_local_class {
+        let simple = match &declaration.site_name {
+            Some(site) => Some(site.name.to_string()),
+            None => ir
+                .local_class_name_provenance
+                .get(&class)
+                .and_then(|provenance| provenance_own_segment(declaration, provenance))
+                .map(str::to_owned),
+        };
         return ReflectionNames {
             package,
-            simple: source_class_names(ir, class).map(|names| names.simple),
+            simple,
             qualified: None,
         };
     }

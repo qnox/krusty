@@ -157,6 +157,32 @@ fn a_local_class_takes_its_simple_name_from_its_recorded_naming_only() {
     );
 }
 
+#[test]
+fn a_local_class_in_an_enum_entry_body_keeps_its_simple_name() {
+    let mut ir = IrFile::default();
+    let mut entry = IrClass::synthetic(type_name("demo/E$A"));
+    entry.is_source_declared = true;
+    entry.is_enum_entry = true;
+    let entry = ir.add_class(entry);
+    // Kotlin gives a class in an enum entry body no qualified name, but its own segment stands.
+    let in_entry = local(
+        &mut ir,
+        "demo/L0",
+        Some(IrLocalClassOwner::Class(entry)),
+        &["local", "Local"],
+        None,
+    );
+    assert!(source_class_names(&ir, in_entry).is_none());
+    assert_eq!(
+        declared_class(&ir, in_entry),
+        ReflectionNames {
+            package: "demo".into(),
+            simple: Some("Local".into()),
+            qualified: None,
+        }
+    );
+}
+
 fn qualified(ir: &IrFile, class: ClassId) -> Option<String> {
     source_class_names(ir, class).map(|names| names.qualified)
 }
