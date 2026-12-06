@@ -148,6 +148,12 @@ impl<'a> FileLowering<'a> {
                 return self.import_data(&symbol).map(Some);
             }
         }
+        if let Some(symbol) = target
+            .obj_internal()
+            .and_then(|name| super::native_pointers::address_box_descriptor(self.classifiers, name))
+        {
+            return self.import_data(symbol).map(Some);
+        }
         // The companion object of a built-in type is the runtime's, with a descriptor of its own.
         if let Some(symbol) = target
             .obj_internal()

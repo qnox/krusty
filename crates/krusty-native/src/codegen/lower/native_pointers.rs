@@ -13,6 +13,23 @@ use super::*;
 
 const NATIVE_PTR: &str = "kotlin/native/internal/NativePtr";
 
+/// The boxed representation of a platform stdlib pointer when its address carrier is erased.
+pub(super) fn address_box_descriptor(
+    classifiers: &dyn krusty::backend::BackendClassifierSource,
+    classifier: TypeName,
+) -> Option<&'static str> {
+    if !krusty::backend::address_carriers::is_declared_address_class(classifiers, classifier) {
+        return None;
+    }
+    if classifier.matches(NATIVE_PTR) {
+        Some("kt_type_native_ptr")
+    } else if classifier.matches("kotlinx/cinterop/CPointer") {
+        Some("kt_type_c_pointer")
+    } else {
+        None
+    }
+}
+
 /// One raw pointer operation the platform stdlib declares without a body.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum NativePointerOperation {

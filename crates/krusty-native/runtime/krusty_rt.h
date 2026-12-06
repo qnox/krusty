@@ -1186,6 +1186,12 @@ extern const KType kt_type_result_failure;
 KRef kt_result_failure_new(KRef exception);
 KRef kt_result_failure_exception(KRef failure);
 KRef kt_check_result_is_failure(KRef expected, KRef message, KRef result);
+/* An address held as an object, with its platform pointer class as the descriptor. */
+extern const KType kt_type_native_ptr;
+extern const KType kt_type_c_pointer;
+KRef kt_address_box(kt_long address, const KType *type);
+kt_long kt_address_unbox(KRef box, const KType *type);
+
 /* A `Result` held where its class is not known statically, and the value back out of one. */
 extern const KType kt_type_result;
 KRef kt_result_box(KRef value);
