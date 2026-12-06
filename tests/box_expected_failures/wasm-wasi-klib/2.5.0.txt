@@ -79,7 +79,6 @@ closures/closuresAsSingleton.kt
 collectionLiterals/stdlibSequence.kt
 collections/clashWithInternalMapMethod.kt
 constants/kt9532.kt
-contextParameters/contextualCallableReferenceEquality.kt
 contracts/referenceToGenericInDeserializedContract.kt
 controlStructures/breakContinueInExpressions/breakInLoopConditions.kt
 controlStructures/kt416.kt
