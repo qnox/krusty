@@ -321,6 +321,7 @@ impl Linker<'_, '_> {
                 value_member: None,
                 local_body: None,
                 static_initialization: Some((field, initializer.initializer)),
+                constructor_instance: None,
             });
             steps.push(initialization_call(ir, function));
         }

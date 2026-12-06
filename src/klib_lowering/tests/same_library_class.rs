@@ -1271,6 +1271,58 @@ fn produce_library(
     Some((directory, libraries))
 }
 
+#[test]
+fn official_klib_private_members_keep_native_runtime_bindings() {
+    let source = r#"
+@file:Suppress("INVISIBLE_REFERENCE", "INVISIBLE_MEMBER")
+@file:OptIn(kotlin.native.internal.InternalForKotlinNative::class)
+package fixture
+
+import kotlin.native.internal.ExportForCppRuntime
+import kotlin.native.internal.GCUnsafeCall
+
+private class Collector {
+    @GCUnsafeCall("Kotlin_native_internal_GC_collect")
+    external fun collect()
+
+    @ExportForCppRuntime("fixture_collector_read")
+    fun read(value: Int): Int = value
+}
+
+fun collectAndRead(value: Int): Int {
+    val collector = Collector()
+    collector.collect()
+    return collector.read(value)
+}
+"#;
+    let Some((unit, lowered)) =
+        lower_fixture_function("private-native-runtime-bindings", source, "collectAndRead")
+    else {
+        return;
+    };
+    assert_eq!(lowered, Ok(()));
+    let ir = unit.ir();
+    let collect = ir
+        .runtime_bindings
+        .iter()
+        .find(|(&method, _)| ir.functions[method as usize].name == "collect");
+    let (&collect, entry) = collect.expect("the private receiver's runtime entry");
+    assert!(
+        matches!(entry, crate::ir::RuntimeBinding::Entry(symbol) if symbol == "Kotlin_native_internal_GC_collect")
+    );
+    assert!(ir.functions[collect as usize].body.is_none());
+
+    let read = ir
+        .runtime_bindings
+        .iter()
+        .find(|(&method, _)| ir.functions[method as usize].name == "read");
+    let (&read, export) = read.expect("the private receiver's exported callback");
+    assert!(
+        matches!(export, crate::ir::RuntimeBinding::Export(symbol) if symbol == "fixture_collector_read")
+    );
+    assert!(ir.functions[read as usize].body.is_some());
+}
+
 fn lower_fixture(
     unit: &mut DependencyBodyUnit,
     libraries: &crate::klib_libraries::KlibLibraries,

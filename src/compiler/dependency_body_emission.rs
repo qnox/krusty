@@ -1354,7 +1354,14 @@ fn prepare_bodyless_externals(
             match capabilities
                 .callees
                 .constructor_initialization_callees(&identity, bodies)
-            {
+                .and_then(|edges| match edges {
+                    Some(edges) => Ok(Some(edges)),
+                    // A class the target lays out runs this constructor's own statements at
+                    // each caller, as the closure walks them.
+                    None => capabilities
+                        .callees
+                        .target_class_constructor_callees(&identity, bodies),
+                }) {
                 Ok(edges) => edges.unwrap_or_default(),
                 Err(reason) => {
                     diags.error(
@@ -1365,7 +1372,22 @@ fn prepare_bodyless_externals(
                 }
             }
         } else {
-            crate::klib_lowering::emitted_body(bodies, &identity).callables
+            let emitted = crate::klib_lowering::emitted_body(bodies, &identity);
+            // A local class's superclass delegation links its constructor in the delegation
+            // role, which this walk decides as the unit's linker does.
+            for delegation in &emitted.superclass_delegations {
+                if let Err(reason) = capabilities
+                    .callees
+                    .check_superclass_delegation(delegation, bodies)
+                {
+                    diags.error(
+                        Span::new(0, 0),
+                        format!("invalid KLIB superclass delegation: {reason:?}"),
+                    );
+                    return false;
+                }
+            }
+            emitted.callables
         };
         let mut edges = edges;
         // The objects the body reads are materialized with the members dispatch reaches on them.

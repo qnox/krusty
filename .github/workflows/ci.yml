@@ -128,6 +128,13 @@ jobs:
         env:
           KRUSTY_REQUIRE_KLIB: "1"
           KRUSTY_REQUIRE_KOTLIN_NATIVE: "1"
+          RUSTC_WORKSPACE_WRAPPER: ${{ github.workspace }}/scripts/rustc-without-pipelining.sh
+          KRUSTY_UNPIPELINED_CRATES: krusty
+          CARGO_BUILD_JOBS: "2"
         run: |
-          export KRUSTY_KOTLIN_NATIVE="$(just kotlin-native "$(just max-version)")"
-          ./run-tests.sh --lib official_klib_ -- --nocapture
+          bin=$(scripts/cargo-test-binary.sh krusty -p krusty --lib)
+          for version in 2.4.21 2.5.0; do
+            export KRUSTY_LANGUAGE_VERSION="$version"
+            export KRUSTY_KOTLIN_NATIVE="$(just kotlin-native "$version")"
+            "$bin" official_klib_ --nocapture
+          done
