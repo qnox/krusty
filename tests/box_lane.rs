@@ -25,13 +25,13 @@ use std::time::{Duration, Instant};
 
 use rayon::prelude::*;
 
-use krusty::backend::{Artifact, Backend, BOX_RESULT_FRAME};
+use krusty::backend::{Artifact, BOX_RESULT_FRAME, Backend};
 use krusty::conformance::TestTarget;
 use krusty::diag::{DiagSink, Severity};
-use krusty::source::SourceInput;
+use krusty::source::{SourceFragment, SourceInput};
 
 use super::box_lane_klib_route::KlibRoute;
-use super::box_lane_profile::{timed, Stage};
+use super::box_lane_profile::{Stage, timed};
 use super::box_ratchet::{self, Platform};
 use krusty::features::Session;
 
@@ -277,7 +277,7 @@ fn directive_plugins(
     target: krusty::compilation_target::CompilationTarget,
 ) -> krusty::plugins::registry::NativePlugins {
     use krusty::compilation_target::CompilationTarget;
-    use krusty::plugins::cli::{PluginConfig, ATOMICFU_PLUGIN_ID, SERIALIZATION_PLUGIN_ID};
+    use krusty::plugins::cli::{ATOMICFU_PLUGIN_ID, PluginConfig, SERIALIZATION_PLUGIN_ID};
     use krusty::plugins::registry::{Activation, PluginRegistry};
     if matches!(target, CompilationTarget::Jvm | CompilationTarget::Js) {
         return krusty::plugins::registry::NativePlugins::none();
@@ -565,6 +565,48 @@ fn module_features(
     features
 }
 
+fn hierarchical_module_fragments(
+    unit: &krusty::conformance::ModuleUnit,
+) -> Result<Vec<SourceFragment>, Outcome> {
+    if unit.fragments.len() > SourceFragment::MAX {
+        return Err(Outcome::Harness(format!(
+            "Module {} exceeds the supported fragment count",
+            unit.name
+        )));
+    }
+    let mut memberships: Vec<Vec<usize>> = Vec::new();
+    let mut files = Vec::new();
+    for (index, fragment) in unit.fragments.iter().enumerate() {
+        let mut refined = Vec::new();
+        for name in &fragment.refines {
+            let Some(parent) = unit.fragments[..index]
+                .iter()
+                .position(|candidate| candidate.name == *name)
+            else {
+                return Err(Outcome::Harness(format!(
+                    "Fragment {} refines unavailable fragment {name}",
+                    fragment.name
+                )));
+            };
+            refined.extend(memberships[parent].iter().copied());
+        }
+        refined.sort_unstable();
+        refined.dedup();
+        let membership =
+            SourceFragment::new(index, refined.iter().copied()).with_name(&fragment.name);
+        files.extend(std::iter::repeat_n(membership, fragment.kotlin_file_count));
+        refined.push(index);
+        memberships.push(refined);
+    }
+    if files.len() != unit.files.len() {
+        return Err(Outcome::Harness(format!(
+            "Fragment file counts do not match module {}",
+            unit.name
+        )));
+    }
+    Ok(files)
+}
+
 pub fn analyze_module(
     unit: &krusty::conformance::ModuleUnit,
     module_name: &str,
@@ -586,12 +628,21 @@ pub fn analyze_module(
             "the {target:?} corpus lane received a {backend_target:?} backend"
         )));
     }
+    let fragments = if unit.fragments.len() > 1 {
+        hierarchical_module_fragments(unit)?
+    } else {
+        Vec::new()
+    };
     let inputs = unit
         .files
         .iter()
         .enumerate()
         .map(|(index, (stem, source))| {
             let input = SourceInput::kotlin(source).with_file_stem(stem);
+            let input = match fragments.get(index) {
+                Some(fragment) => input.with_fragment(*fragment),
+                None => input,
+            };
             if index < unit.common_file_count {
                 input.common()
             } else {
@@ -2112,9 +2163,11 @@ fn runner_bounds_output_while_retaining_the_verdict_tail() {
 
     assert!(captured.truncated);
     assert_eq!(captured.bytes.len(), 64);
-    assert!(captured
-        .bytes
-        .ends_with(format!("{BOX_RESULT_FRAME}OK").as_bytes()));
+    assert!(
+        captured
+            .bytes
+            .ends_with(format!("{BOX_RESULT_FRAME}OK").as_bytes())
+    );
     assert_eq!(captured.result_frames, 1);
 }
 
