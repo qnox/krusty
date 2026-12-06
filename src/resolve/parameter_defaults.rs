@@ -256,7 +256,14 @@ impl Checker<'_> {
         let has_versions = versions.iter().any(Option::is_some);
         let invalid_owner = has_versions
             && !self.signature_defaults_only
-            && self.check_introduced_parameter_owner(declaration, flow);
+            && (self.check_introduced_parameter_owner(declaration, flow)
+                || self.check_introduced_value_class_constructor(
+                    scope,
+                    declaration,
+                    flow,
+                    &parameters,
+                    &versions,
+                ));
         if has_versions && !invalid_owner && !self.signature_defaults_only {
             self.check_introduced_parameter_layout(
                 scope,
