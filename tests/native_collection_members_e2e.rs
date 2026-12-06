@@ -189,17 +189,7 @@ fn dependency_map_and_set_subtypes_do_not_borrow_runtime_properties() {
 /// dependency `ArrayDeque`, which is not one, does not.
 #[test]
 fn a_type_check_against_random_access_asks_the_marker() {
-    let source = "fun box(): String {\n\
-         \x20   val arrayList: Any = ArrayList<String>()\n\
-         \x20   if (arrayList !is RandomAccess) return \"fail array list\"\n\
-         \x20   val built: Any = listOf(1, 2)\n\
-         \x20   if (built !is RandomAccess) return \"fail list\"\n\
-         \x20   val deque: Any = ArrayDeque<String>()\n\
-         \x20   if (deque is RandomAccess) return \"fail deque\"\n\
-         \x20   val set: Any = setOf(1)\n\
-         \x20   if (set is RandomAccess) return \"fail set\"\n\
-         \x20   return \"OK\"\n\
-         }\n";
+    let source = include_str!("box_regressions/randomAccessMarkerTypeCheck.kt");
     expect_box_ok_with_stdlib(source, "RandomAccessCheck");
     expect_native_box(source, "RandomAccessCheck", "OK");
 }
