@@ -33579,36 +33579,14 @@ impl<'a> Checker<'a> {
                             })
                         });
                     }
-                    // An override of a final member is reported even when the frozen plan records
-                    // an edge to an open declaration further up the hierarchy: the final member
-                    // is the one the override replaces.
-                    let declarations = candidates
-                        .iter()
-                        .filter(|candidate| candidate.visibility != Visibility::Private)
-                        .collect::<Vec<_>>();
-                    let final_owner = (!overrides_super)
-                        .then(|| {
-                            self.final_overridden_owner(implementation.as_ref(), &declarations)
-                        })
-                        .flatten();
-                    // A body group may be checked again after publishing a local classifier's
-                    // inherited visibility. Its frozen override plan is then authoritative: do
-                    // not try to rediscover the same edge from the transient local scope, whose
-                    // providers were consumed by the first traversal. Bind this parser method to
-                    // its stable declaration and consume the exact recorded implementation edge.
-                    if !overrides_super && final_owner.is_none() {
-                        overrides_super = self
-                            .resolved_index
-                            .zip(self.active_declarations)
-                            .is_some_and(|(index, active)| {
-                                override_plans::published_function_override_matches(
-                                    index, active, self.file, internal, m,
-                                )
-                            });
-                    }
-                    if !overrides_super {
-                        self.report_unmatched_function_override(cl, m, final_owner, &declarations);
-                    }
+                    self.check_resolved_function_override(
+                        scope,
+                        (cl, internal),
+                        m,
+                        implementation.as_ref(),
+                        overrides_super,
+                        &candidates,
+                    );
                 }
                 if !self.signature_defaults_only || default_owned_class {
                     self.check_final_property_overrides(&cl.body_props, &direct_supertypes);
@@ -38437,18 +38415,7 @@ impl<'a> Checker<'a> {
     }
 
     fn call_arg_kinds(&mut self, scope: &CheckerScope<'_>, args: &[ExprId]) -> Vec<CallArgKind> {
-        // Ensure each non-contextual argument has been type-checked so the lowerer sees real types.
-        // Lambdas and callable references are postponed: both require the selected function/SAM
-        // shape, and checking either eagerly can publish diagnostics for an interpretation that
-        // overload selection never chooses. Checked arguments are skipped to avoid duplicate work.
-        for &arg in args {
-            if !self.file.is_callable_syntax(arg)
-                && self.expr_types[arg.0 as usize] == Ty::Error
-                && self.postponed_context_sensitive_name(scope, arg).is_none()
-            {
-                self.expr(scope, arg);
-            }
-        }
+        self.check_eager_call_arguments(scope, args);
         args.iter()
             .map(|&arg| self.call_arg_kind(scope, arg))
             .collect()
