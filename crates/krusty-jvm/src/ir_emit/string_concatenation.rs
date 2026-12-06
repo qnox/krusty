@@ -55,10 +55,14 @@ impl Emitter<'_> {
             } else {
                 // A reference is passed to `valueOf(Object)`, which a smart cast reaches uncast.
                 self.emit_template_part(part, code);
-                let method = self
-                    .cw
-                    .methodref("java/lang/String", "valueOf", valueof_desc(ty));
-                code.invokestatic(method, slot_words(ty) as i32, 1);
+                // A value class is rendered by its `toString-impl`, which already answers the
+                // `String` the template is.
+                if !self.rendered_by_value_class_to_string(part) {
+                    let method = self
+                        .cw
+                        .methodref("java/lang/String", "valueOf", valueof_desc(ty));
+                    code.invokestatic(method, slot_words(ty) as i32, 1);
+                }
             }
             return;
         }
@@ -144,6 +148,22 @@ impl Emitter<'_> {
             self.value_ty(part)
         };
         self.spill_operand(part, ty, code)
+    }
+
+    /// Whether template `part` is a non-null value class whose rendering through its
+    /// `toString-impl` leaves a `String` on the stack.
+    fn rendered_by_value_class_to_string(&self, part: u32) -> bool {
+        let ty = self.value_ty(part);
+        let semantic = self.ir.logical_type(part).unwrap_or(ty);
+        !semantic.is_nullable()
+            && (self.is_value_class_ty(&semantic)
+                || matches!(
+                    self.ir.expr(part),
+                    IrExpr::Call { callee, .. } if matches!(&**callee, Callee::Intrinsic {
+                        operation: krusty::ir::IrIntrinsic::UnsignedToString { .. },
+                        ..
+                    })
+                ))
     }
 
     fn append(&mut self, concat: u32, expression: u32, code: &mut CodeBuilder) {

@@ -44,8 +44,6 @@ arrays/arrayConstructorWithNonInlineLambda.kt
 arrays/arrayConstructorsSimple.kt
 arrays/arrayGetAssignMultiIndex.kt
 arrays/arraysAreCloneable.kt
-arrays/arraysOfInlineClass/accessArrayOfInlineClass.kt
-arrays/arraysOfInlineClass/accessArrayOfUnsigned.kt
 arrays/arraysOfInlineClass/arrayOfInlineClassOfArrayOfInlineClass.kt
 arrays/collectionAssignGetMultiIndex.kt
 arrays/forInReversed/reversedOriginalUpdatedInLoopBody.kt
@@ -1041,8 +1039,6 @@ inlineClasses/callableReferences/inlineClassPrimaryConstructor.kt
 inlineClasses/callableReferences/inlineClassPrimaryConstructorGeneric.kt
 inlineClasses/callableReferences/inlineClassTypeTopLevelVar.kt
 inlineClasses/callableReferences/inlineClassTypeTopLevelVarGeneric.kt
-inlineClasses/callableReferences/kt37986.kt
-inlineClasses/callableReferences/kt37986Generic.kt
 inlineClasses/callableReferences/let/any.kt
 inlineClasses/callableReferences/let/anyGeneric.kt
 inlineClasses/callableReferences/let/anyN.kt
@@ -1099,10 +1095,6 @@ inlineClasses/initBlockGeneric.kt
 inlineClasses/inlineClassCollection/inlineMapOfInlineClass.kt
 inlineClasses/inlineClassCollection/inlineMapOfInlineClassGeneric.kt
 inlineClasses/inlineClassCollection/inlineMutableCollectionBulkAdd.kt
-inlineClasses/inlineClassInStringTemplate.kt
-inlineClasses/inlineClassInStringTemplateGeneric.kt
-inlineClasses/inlineClassValuesInsideStrings.kt
-inlineClasses/inlineClassValuesInsideStringsGeneric.kt
 inlineClasses/inlineClassesCheckCast.kt
 inlineClasses/inlineClassesCheckCastGeneric.kt
 inlineClasses/interfaceDelegation/kt38337.kt
@@ -1136,8 +1128,6 @@ inlineClasses/kt27705.kt
 inlineClasses/kt27705Generic.kt
 inlineClasses/kt27706.kt
 inlineClasses/kt27706Generic.kt
-inlineClasses/kt37998.kt
-inlineClasses/kt37998Generic.kt
 inlineClasses/kt38680b.kt
 inlineClasses/kt38680bGeneric.kt
 inlineClasses/kt44141.kt
@@ -1166,8 +1156,6 @@ inlineClasses/propertyDelegation/delegatePrivateCompanionVarToInlineClass.kt
 inlineClasses/propertyDelegation/delegatePrivateCompanionVarToInlineClassGeneric.kt
 inlineClasses/removeInInlineCollectionOfInlineClassAsInt.kt
 inlineClasses/result/inlineMethodOnResult.kt
-inlineClasses/result/returnGenericMultiModule.kt
-inlineClasses/result/returnGenericSingleModule.kt
 inlineClasses/resultRunCatchingOrElse.kt
 inlineClasses/safeAsOfTypeParameterWithInlineClassBound.kt
 inlineClasses/safeAsOfTypeParameterWithInlineClassBoundGeneric.kt
@@ -1845,9 +1833,7 @@ regressions/unitLambdaLabeledReturn.kt
 regressions/unitValueMembers.kt
 regressions/unitValuesAndToString.kt
 regressions/unsignedArrayRendering.kt
-regressions/unsignedArraySignedStorage.kt
 regressions/unsignedArrayStorage.kt
-regressions/unsignedDecimalStrings.kt
 regressions/unsignedValueBoxes.kt
 regressions/unsignedVarargReferenceInvoke.kt
 regressions/valueClassArrayToString.kt
@@ -2017,11 +2003,6 @@ unsignedTypes/implicitIntegerCoercionOverloadResolutionAmbiguity.kt
 unsignedTypes/inUnsignedRange.kt
 unsignedTypes/iterateOverArrayOfUnsignedValues.kt
 unsignedTypes/signedToUnsignedConversions.kt
-unsignedTypes/unsignedInStringInterpolation.kt
-unsignedTypes/unsignedIntDivide.kt
-unsignedTypes/unsignedIntRemainder.kt
-unsignedTypes/unsignedLongDivide.kt
-unsignedTypes/unsignedLongRemainder.kt
 unsignedTypes/unsignedRangeIterator.kt
 unsignedTypes/unsignedTypePrefixIncrementDecrementBoxing.kt
 unsignedTypes/varargsOfUnsignedTypes.kt
