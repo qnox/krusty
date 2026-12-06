@@ -104,19 +104,6 @@ pub(in crate::resolve) fn unresolved_alias_expansion(
     }
 }
 
-impl crate::resolve::streaming_signature_bridge::ProductionSignatureSemantics<'_> {
-    /// Whether `reference` names a typealias whose recorded expansion is already an error. The
-    /// alias declaration reported that error; applying the template must not add another name.
-    pub(in crate::resolve) fn diagnosed_alias_expansion(
-        &self,
-        scope: crate::fir::SignatureScope,
-        reference: &crate::ast::TypeRef,
-    ) -> bool {
-        self.signature_source_alias_expansion(scope, &reference.name)
-            .is_some_and(|(_, _, expansion)| expansion.mentions_error())
-    }
-}
-
 /// Keep a typealias whose expansion mentions an error in the source alias tables. No spelling
 /// template is recorded: metadata is not emitted for a failed expansion, and a resolved type
 /// rejects the error. The recorded expansion is [`Ty::Error`](Ty::Error), under the alias's own

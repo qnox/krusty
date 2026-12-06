@@ -602,16 +602,19 @@ impl ProductionSignatureSemantics<'_> {
         Some(crate::types::ty_subst_alias_expansion(expansion, &bindings))
     }
 
-    /// Resolve a source type-alias lookup spelling to its declaration-owned expansion. This is a
-    /// scope operation, not semantic identity: callers immediately use the qualified alias record
-    /// and the expanded `Ty`, and neither value survives signature-graph evaluation.
-    pub(in crate::resolve) fn signature_source_alias_expansion(
+    /// Whether `name` names an alias whose recorded expansion is already an error.
+    pub(super) fn diagnosed_alias(&self, scope: crate::fir::SignatureScope, name: &str) -> bool {
+        self.signature_source_alias_expansion(scope, name)
+            .is_some_and(|(_, _, expansion)| expansion.mentions_error())
+    }
+
+    /// The alias expansion recorded for `spelling`, including a nested alias. Callers use the
+    /// record immediately; it does not survive signature-graph evaluation.
+    pub(super) fn signature_source_alias_expansion(
         &self,
         scope: crate::fir::SignatureScope,
         spelling: &str,
     ) -> Option<(crate::types::TypeName, Vec<String>, Ty)> {
-        // The same complete type path that bound the reference, including a nested alias. A second
-        // spelling lookup would miss that alias and report the use as its own unresolved name.
         self.qualified_type_scoped_classifier_binding(scope, spelling, true)
             .0
             .and_then(|path| path.selected.alias)

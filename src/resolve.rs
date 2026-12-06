@@ -479,7 +479,7 @@ mod primary_constructor_arguments;
 mod source_constructors;
 mod source_package;
 mod stable_path;
-pub(in crate::resolve) mod streaming_signature_bridge;
+mod streaming_signature_bridge;
 #[cfg(test)]
 mod streaming_signature_tests;
 mod super_calls;
