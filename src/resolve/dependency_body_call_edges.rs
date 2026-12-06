@@ -156,23 +156,30 @@ pub(crate) fn for_checked_klib_bodies_reading<'a>(
             semantic_types.extend(selected.params().iter().copied());
             semantic_types.push(selected.ret());
             semantic_types.extend(selected.type_parameters().iter().copied());
-            // A member reached on an object or enum can materialize it even when the body graph
-            // never reads the instance as a value. Include its initialization and dispatch just as
-            // when emission walks the class of a reached member.
-            if let Some(class) = selected.class_contract().filter(|class| {
-                selected.kind() == crate::libraries::ExternalCallableKind::Member
-                    && class.declares_instances()
-                    && class.emits_members()
-            }) {
-                pending.extend(read_object_callees(
-                    source,
-                    bodies,
-                    entries_factory.as_ref(),
-                    [class.classifier],
-                    &mut read_instances,
-                    &mut inherited_defaults,
-                )?);
-            }
+            // Reaching an ordinary object member or an implicit enum accessor also reads
+            // the declared instances, even when the body has no explicit instance read.
+            let member_instance_owner = selected
+                .class_contract()
+                .filter(|class| {
+                    selected.kind() == crate::libraries::ExternalCallableKind::Member
+                        && class.declares_instances()
+                        && class.emits_members()
+                })
+                .map(|class| class.classifier);
+            pending.extend(read_object_callees(
+                source,
+                bodies,
+                entries_factory.as_ref(),
+                member_instance_owner.into_iter().chain(
+                    selected.implicit_enum_instance_owner().filter(|&owner| {
+                        source
+                            .klib_body_class_contract(owner)
+                            .is_some_and(|class| class.kind == crate::libraries::TypeKind::Enum)
+                    }),
+                ),
+                &mut read_instances,
+                &mut inherited_defaults,
+            )?);
             // Emission lowers a member of an ordinary class with the class the constructors that
             // initialize it materialize, and closes their initialization with the member: the
             // members dispatch reaches on the class included.
@@ -294,6 +301,21 @@ pub(crate) fn for_checked_klib_bodies_reading<'a>(
                     .flatten()
                     .unwrap_or_default(),
             );
+            // A declared object or enum read by a constructor initializer is materialized even
+            // when no ordinary function body contains that read.
+            let objects = facts
+                .constructor_initialization_objects(&identity, bodies)
+                .unwrap_or_default();
+            pending.extend(read_object_callees(
+                source,
+                bodies,
+                entries_factory.as_ref(),
+                objects
+                    .iter()
+                    .filter_map(crate::klib_lowering::object_classifier),
+                &mut read_instances,
+                &mut inherited_defaults,
+            )?);
             // Emission emits each member dispatch reaches with the class, though no walked body
             // calls it.
             pending.extend(

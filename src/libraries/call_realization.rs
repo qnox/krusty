@@ -268,6 +268,22 @@ impl<'a> KlibBodyCallable<'a> {
         self.semantic_role
     }
 
+    /// The enum whose declared instances an authenticated implicit enum member reads.
+    pub(crate) fn implicit_enum_instance_owner(self) -> Option<crate::types::TypeName> {
+        use crate::types::{SemanticCallRole, SemanticCallableOwner};
+        match (self.semantic_role(), self.declaration_owner()) {
+            (
+                Some(
+                    SemanticCallRole::KotlinEnumValues
+                    | SemanticCallRole::KotlinEnumValueOf
+                    | SemanticCallRole::KotlinEnumEntries,
+                ),
+                Some(SemanticCallableOwner::Classifier(owner)),
+            ) => Some(owner),
+            _ => None,
+        }
+    }
+
     pub(crate) fn params(self) -> &'a [Ty] {
         self.params
     }
