@@ -440,13 +440,15 @@ impl Checker<'_> {
         else {
             return;
         };
-        if self
-            .reported_uninitialized_default_parameter_reads
-            .insert(expression)
+        if !self.suppresses_diagnostic(crate::diag::names::UNINITIALIZED_PARAMETER.as_str())
+            && self
+                .reported_uninitialized_default_parameter_reads
+                .insert(expression)
         {
-            self.diags.error(
+            self.diags.error_named(
                 self.span(expression),
-                format!("parameter '{name}' is uninitialized here."),
+                crate::diag::names::UNINITIALIZED_PARAMETER,
+                format!("Parameter '{name}' is uninitialized here."),
             );
         }
     }
@@ -464,13 +466,15 @@ impl Checker<'_> {
         else {
             return;
         };
-        if self
-            .reported_uninitialized_default_parameter_writes
-            .insert(statement)
+        if !self.suppresses_diagnostic(crate::diag::names::UNINITIALIZED_PARAMETER.as_str())
+            && self
+                .reported_uninitialized_default_parameter_writes
+                .insert(statement)
         {
-            self.diags.error(
+            self.diags.error_named(
                 self.assignment_target_span(statement),
-                format!("parameter '{name}' is uninitialized here."),
+                crate::diag::names::UNINITIALIZED_PARAMETER,
+                format!("Parameter '{name}' is uninitialized here."),
             );
         }
     }
