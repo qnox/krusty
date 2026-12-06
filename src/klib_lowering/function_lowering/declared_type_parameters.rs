@@ -187,11 +187,12 @@ pub(in super::super) fn own(
     }
     // Bounds may name any formal, so all are bound before any is read.
     for (parameter, formal) in function.type_parameters.iter().zip(formals) {
-        let bounds = parameter
-            .supertypes
-            .iter()
-            .map(|bound| semantic_type_in(arena, &types, *bound, local_class))
-            .collect::<Result<Vec<_>, _>>()?;
+        let mut bounds = Vec::with_capacity(parameter.supertypes.len());
+        for &id in &parameter.supertypes {
+            let bound = semantic_type_in(arena, &types, id, local_class)?;
+            types.record_bound_classifier(arena, id, bound);
+            bounds.push(bound);
+        }
         if !types.record_bounds(formal, bounds) {
             return Err(mismatch(
                 "an unrecorded declaration's type parameter repeats an enclosing formal".to_owned(),

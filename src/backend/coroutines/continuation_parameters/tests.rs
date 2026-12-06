@@ -446,3 +446,68 @@ fn a_call_to_a_closed_suspend_method_passes_a_continuation() {
         ));
     }
 }
+
+fn coroutine_runtime() -> crate::ir::IrCoroutineRuntime {
+    use crate::fir::{ExternalCallableId, ExternalPropertyId};
+    crate::ir::IrCoroutineRuntime {
+        suspended: ExternalPropertyId::from_raw(0),
+        throw_on_failure: ExternalCallableId::from_raw(0),
+        throw_on_failure_receiver: any(),
+        create_failure: ExternalCallableId::from_raw(3),
+        result_constructor: ExternalCallableId::from_raw(4),
+        result_value: ExternalPropertyId::from_raw(2),
+        resume_with: ExternalCallableId::from_raw(1),
+        resume_with_declared_parameter: any(),
+        resume_with_declared_result: Ty::Unit,
+        context: ExternalPropertyId::from_raw(1),
+        context_getter: ExternalCallableId::from_raw(2),
+        context_ty: Ty::obj_name(crate::types::type_name(
+            "kotlin/coroutines/CoroutineContext",
+        )),
+        context_receiver_ty: Ty::obj_name(wk::continuation()),
+    }
+}
+
+/// `suspend fun f(): CoroutineContext = coroutineContext` never suspends, so it keeps no state
+/// machine: the read is the `context` of the `$completion` parameter it was handed, and a caller
+/// has to pass that continuation rather than complete the call in place.
+#[test]
+fn a_context_read_without_a_suspension_reads_the_completion_parameter() {
+    let context = Ty::obj_name(crate::types::type_name(
+        "kotlin/coroutines/CoroutineContext",
+    ));
+    let mut ir = IrFile::default();
+    let read = ir.add_expr(IrExpr::Call {
+        callee: Box::new(Callee::Intrinsic {
+            operation: crate::ir::IrIntrinsic::CoroutineContext,
+            ret: context,
+        }),
+        dispatch_receiver: None,
+        args: Vec::new(),
+    });
+    let f = ir.add_fun(function(Vec::new(), context, Some(read)));
+    ir.suspend_funs.push(f);
+
+    assert_eq!(
+        add_continuation_parameters_with_runtime(&mut ir, Some(coroutine_runtime())),
+        Ok(())
+    );
+
+    let completion = ir.functions[f as usize].params.len() as u32 - 1;
+    assert_eq!(completion, 0);
+    let IrExpr::Checked(operation) = ir.expr(read).clone() else {
+        panic!("the read is a checked property read");
+    };
+    let crate::ir::IrCheckedOperation::ExternalPropertyRead {
+        target, receiver, ..
+    } = *operation
+    else {
+        panic!("the read is a checked property read");
+    };
+    assert_eq!(target, coroutine_runtime().context);
+    assert!(matches!(
+        ir.expr(receiver.expect("the read has a receiver")),
+        IrExpr::GetValue(0)
+    ));
+    assert!(ir.classes.is_empty(), "no continuation class is generated");
+}

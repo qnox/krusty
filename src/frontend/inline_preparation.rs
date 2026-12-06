@@ -349,6 +349,11 @@ fn check_default_source(input: DefaultSourceInput<'_>, state: DefaultSourceState
             diags,
         )
     });
+    if !symbols.native_plugins().is_empty() {
+        store
+            .checked_parameters
+            .record(source, info.checked_parameter_types(file));
+    }
     if let Err(identity) = store.record_builtin_implementations(&info.builtin_implementations) {
         diags.error(
             crate::diag::Span::new(0, 0),
@@ -477,6 +482,11 @@ pub(super) fn from_checked_analysis(
             return None;
         };
         let info = types.get(raw_source).and_then(Option::as_ref)?;
+        if !symbols.native_plugins().is_empty() {
+            inline_bodies
+                .checked_parameters
+                .record(source, info.checked_parameter_types(file));
+        }
         if let Err(identity) =
             inline_bodies.record_builtin_implementations(&info.builtin_implementations)
         {
@@ -697,6 +707,11 @@ pub(super) fn streaming(
                 return None;
             }
             let file = files.get(raw_source)?;
+            if !symbols.native_plugins().is_empty() {
+                inline_bodies
+                    .checked_parameters
+                    .record(source, info.checked_parameter_types(file));
+            }
             if let Err(declarations) = crate::resolve::publish_checked_inline_local_signatures(
                 file,
                 source,

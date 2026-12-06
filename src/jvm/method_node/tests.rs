@@ -245,6 +245,34 @@ fn encodings_follow_asm_and_survive_a_round_trip() {
     );
 }
 
+/// kotlinc's dead-code pass removes the label of a line number it keeps; ASM writes that line at
+/// offset 0, in the place the line number holds among the others.
+#[test]
+fn a_line_whose_label_stands_nowhere_is_written_at_offset_zero_in_its_place() {
+    let mut node = MethodNode::new(0x0009, "f", "()V");
+    let [first, removed, second] = [(); 3].map(|_| node.new_label());
+    node.nodes = vec![
+        Node::Label(first),
+        Node::Line {
+            line: 4,
+            start: first,
+        },
+        Node::Insn(Insn::Op(0x00)),
+        Node::Line {
+            line: 7,
+            start: removed,
+        },
+        Node::Label(second),
+        Node::Line {
+            line: 8,
+            start: second,
+        },
+        Node::Insn(Insn::Op(0xb1)),
+    ];
+    let assembled = node.assemble(&mut TestPool::new()).expect("assembles");
+    assert_eq!(assembled.line_numbers, vec![(0, 4), (0, 7), (1, 8)]);
+}
+
 #[test]
 fn a_label_no_node_places_is_reported() {
     let mut node = MethodNode::new(0x0009, "f", "()V");

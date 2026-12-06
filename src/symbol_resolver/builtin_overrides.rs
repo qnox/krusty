@@ -182,7 +182,18 @@ fn implementation_facts(
                     operation: declaration
                         .callable
                         .compiler_intrinsic
-                        .or(declaration.callable.member_realization.compiler_intrinsic()),
+                        .or(declaration.callable.member_realization.compiler_intrinsic())
+                        .or_else(|| {
+                            (declaration.callable.semantic_role
+                                == Some(crate::types::SemanticCallRole::KotlinUnsignedCompareTo))
+                            .then(|| crate::libraries::CompilerIntrinsic::UnsignedCompare {
+                                carrier: if implementation.receiver == Ty::ULong {
+                                    Ty::Long
+                                } else {
+                                    Ty::Int
+                                },
+                            })
+                        }),
                     params: declaration.identity.params,
                     ret: declaration.identity.ret,
                 }

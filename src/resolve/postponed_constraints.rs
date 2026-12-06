@@ -580,6 +580,7 @@ impl Checker<'_> {
                 super::conditional_branch::terminal_value_expressions(
                     self.file,
                     *body,
+                    &|_| false,
                     &mut values,
                 );
             }

@@ -27,6 +27,7 @@ pub(super) struct ReifiedTarget<'a> {
     pub(super) intrinsic: Option<TypeCheckRole>,
     /// The substituted type as kotlinc renders it in `null cannot be cast to non-null type …`.
     pub(super) rendered: &'a str,
+    pub(super) reference: crate::kotlin_version::ReferenceProfile,
 }
 
 /// Whether marker operation `mode` over the type-bearing instruction `stub` needs code of its own:
@@ -155,13 +156,35 @@ fn cast(target: &ReifiedTarget<'_>) -> Vec<Node> {
 /// `generateIsCheck` for a nullable type: `null` is an instance, so it is accepted before the
 /// instance test sees it.
 fn nullable_instance_check(node: &mut MethodNode, target: &ReifiedTarget<'_>) -> Vec<Node> {
-    let null = node.new_label();
+    let other_arm = node.new_label();
     let end = node.new_label();
+    if !target
+        .reference
+        .has(crate::kotlin_version::Quirk::NullableInstanceOfTestsNonNullFirst)
+    {
+        let mut nodes = vec![
+            Node::Insn(Insn::Op(DUP)),
+            Node::Insn(Insn::Jump {
+                op: IFNONNULL,
+                target: other_arm,
+            }),
+            Node::Insn(Insn::Op(POP)),
+            Node::Insn(Insn::Op(ICONST_1)),
+            Node::Insn(Insn::Jump {
+                op: GOTO,
+                target: end,
+            }),
+            Node::Label(other_arm),
+        ];
+        nodes.extend(instance_check(node, target));
+        nodes.push(Node::Label(end));
+        return nodes;
+    }
     let mut nodes = vec![
         Node::Insn(Insn::Op(DUP)),
         Node::Insn(Insn::Jump {
             op: IFNULL,
-            target: null,
+            target: other_arm,
         }),
     ];
     nodes.extend(instance_check(node, target));
@@ -170,7 +193,7 @@ fn nullable_instance_check(node: &mut MethodNode, target: &ReifiedTarget<'_>) ->
             op: GOTO,
             target: end,
         }),
-        Node::Label(null),
+        Node::Label(other_arm),
         Node::Insn(Insn::Op(POP)),
         Node::Insn(Insn::Op(ICONST_1)),
         Node::Label(end),

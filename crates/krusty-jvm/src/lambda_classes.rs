@@ -828,6 +828,7 @@ pub(super) fn realize(
                     || inline_anonymous
                     || (!ir.lambda_origins.contains_key(&fid) && !sam_reference)
                     || (modes.sam_conversions == crate::ir_emit::LambdaMode::Indy
+                        && !target.suspend
                         && !fun_interface_delegates.contains_key(&fid)
                         && !factory_adaptation::sam_conflict(ir, classifiers, &target)))
             {
@@ -839,7 +840,7 @@ pub(super) fn realize(
                 ret: target.result,
                 context_count: target.context_count as usize,
                 has_receiver: target.has_receiver,
-                suspend: false,
+                suspend: target.suspend,
                 annotations: Vec::new(),
             };
             let lambda_origin = if modes.sam_conversions == crate::ir_emit::LambdaMode::Class {

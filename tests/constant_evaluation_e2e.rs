@@ -2,12 +2,184 @@
 //! call to an `@IntrinsicConstEvaluation` builtin (and `==`, `<`, `&&`, ...) whose arguments are
 //! all constants, and merges the constant parts of a string template.
 use super::common;
+use krusty::compilation_target::CompilationTarget;
+
+const STRING_LENGTH_PROGRAM: &str = include_str!("box_regressions/constantStringLength.kt");
 
 fn assert_matches_kotlinc(name: &str, src: &str) {
     let class = format!("{name}Kt");
     common::byte_diff_against_kotlinc_cp(name, src, &class, &[common::stdlib_jar()])
         .expect("the reference kotlinc is provisioned")
         .unwrap_or_else(|diff| panic!("{class} differs from kotlinc:\n{diff}"));
+}
+
+#[test]
+fn a_string_literal_length_and_a_const_initializer_follow_the_reference_release() {
+    let class = "ConstantStringLengthKt";
+    let source = STRING_LENGTH_PROGRAM;
+    let pair = common::ModuleClassPair::compile(&[("ConstantStringLength.kt", source)], class);
+    for name in ["literalStringLength", "constantStringLength"] {
+        let (reference, actual) = pair.method_code(class, name);
+        assert_eq!(actual, reference, "{name}");
+    }
+}
+
+#[test]
+fn javascript_string_lengths_use_the_reference_operation() {
+    let reference = linked_string_length_reference(CompilationTarget::Js);
+    let actual = common::compile_js_in_process(STRING_LENGTH_PROGRAM, "ConstantStringLength")
+        .expect("krusty's JavaScript program");
+    let returns = |program: &str, name: &str| {
+        let (_, body) = program
+            .split_once(&format!("function {name}() {{"))
+            .unwrap_or_else(|| panic!("missing JavaScript function {name}"));
+        let value = body
+            .lines()
+            .map(str::trim)
+            .find_map(|line| line.strip_prefix("return ")?.strip_suffix(';'))
+            .unwrap_or_else(|| panic!("missing return in {name}"));
+        (value.parse::<i32>().ok(), value.ends_with(".length"))
+    };
+    let literal = returns(&reference, "literalStringLength");
+    assert!(matches!(literal, (Some(3), false) | (None, true)));
+    assert_eq!(returns(&actual, "literalStringLength"), literal);
+    assert_eq!(
+        returns(&reference, "constantStringLength"),
+        (Some(3), false)
+    );
+    assert_eq!(returns(&actual, "constantStringLength"), (Some(3), false));
+}
+
+fn linked_string_length_reference(target: CompilationTarget) -> String {
+    let work = common::scratch_dir().expect("a reference comparison directory");
+    let input = work.join("ConstantStringLength.kt");
+    std::fs::write(
+        &input,
+        format!("{STRING_LENGTH_PROGRAM}\nfun main() {{ println(box()) }}\n"),
+    )
+    .expect("write the reference program");
+    let (library, klib) =
+        crate::reference_invocation_support::run_reference(target, &work, &[input], &[], false)
+            .expect("the reference compiler");
+    assert_eq!(library.status, 0, "{}", library.stderr);
+    let stdlib = krusty::toolchain::kotlin_stdlib_klib(target).expect("the target's stdlib");
+    let output = work.join("linked");
+    let mut args = vec![
+        "-Xir-produce-js".to_owned(),
+        format!("-Xinclude={}", klib.display()),
+        "-libraries".to_owned(),
+        stdlib.display().to_string(),
+        "-ir-output-dir".to_owned(),
+        output.display().to_string(),
+        "-ir-output-name".to_owned(),
+        "reference".to_owned(),
+    ];
+    let artifact = match target {
+        CompilationTarget::Js => "reference.js",
+        CompilationTarget::WasmJs => {
+            args.extend(["-Xwasm-target=wasm-js".into(), "-Xwasm-generate-wat".into()]);
+            "reference.wat"
+        }
+        CompilationTarget::WasmWasi => {
+            args.extend([
+                "-Xwasm-target=wasm-wasi".into(),
+                "-Xwasm-generate-wat".into(),
+            ]);
+            "reference.wat"
+        }
+        _ => unreachable!("only the JS and Wasm targets link these reference KLIBs"),
+    };
+    let (status, diagnostics) =
+        common::kotlinc_server::kotlinc_compile_for_target(target, &args, None, None)
+            .expect("the reference linker");
+    assert_eq!(status, 0, "{diagnostics}");
+    let linked = std::fs::read_to_string(output.join(artifact)).expect("linked reference artifact");
+    std::fs::remove_dir_all(work).expect("remove the reference comparison directory");
+    linked
+}
+
+#[test]
+fn wasm_string_lengths_use_the_reference_operation() {
+    use krusty::backend::Entry;
+    use krusty_wasm::{WasmBackend, WasmTarget};
+
+    let folded_literal = STRING_LENGTH_PROGRAM.replace(
+        "fun literalStringLength(): Int = \"a🙂\".length",
+        "fun literalStringLength(): Int = 3",
+    );
+    let folded_initializer = STRING_LENGTH_PROGRAM.replace(
+        "const val UTF16_LENGTH = \"a🙂\".length",
+        "const val UTF16_LENGTH = 3",
+    );
+    assert_ne!(folded_literal, STRING_LENGTH_PROGRAM);
+    assert_ne!(folded_initializer, STRING_LENGTH_PROGRAM);
+
+    for (target, reference_target) in [
+        (WasmTarget::Js, CompilationTarget::WasmJs),
+        (WasmTarget::Wasi, CompilationTarget::WasmWasi),
+    ] {
+        let reference = linked_string_length_reference(reference_target);
+        assert!(wasm_returns_folded_length(
+            &reference,
+            "constantStringLength"
+        ));
+        let folds_literal = wasm_returns_folded_length(&reference, "literalStringLength");
+        let backend = WasmBackend::new(target).with_entry(Entry::Box);
+        let emit = |source| {
+            let report = common::emit_in_process(
+                source,
+                "ConstantStringLength",
+                Box::new(krusty::libraries::EmptySymbolSource),
+                &backend,
+            );
+            assert!(!report.has_errors, "{:?}", report.diagnostics);
+            report
+                .artifacts
+                .into_iter()
+                .find_map(|(name, bytes)| name.ends_with(".wasm").then_some(bytes))
+                .expect("generated Wasm program")
+        };
+        let actual = emit(STRING_LENGTH_PROGRAM);
+        // A folded read yields the same Wasm program as spelling the constant directly.
+        assert_eq!(
+            actual == emit(&folded_literal),
+            folds_literal,
+            "{} body",
+            target.name()
+        );
+        assert!(
+            actual == emit(&folded_initializer),
+            "{} const initializer",
+            target.name()
+        );
+    }
+}
+
+fn wasm_returns_folded_length(program: &str, name: &str) -> bool {
+    let (_, body) = program
+        .split_once(&format!("(func ${name}___"))
+        .unwrap_or_else(|| panic!("missing Wasm function {name}"));
+    let (body, _) = body
+        .split_once("return)")
+        .expect("the length function returns");
+    let code = body
+        .lines()
+        .skip(1)
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>();
+    if code == ["i32.const 3"] {
+        return true;
+    }
+    assert!(
+        code.iter().any(
+            |line| line.starts_with("call $kotlin.String.<get-length>___")
+                || (line.starts_with("struct.get ")
+                    && line.contains("name: length, type: kotlin.Int"))
+        ),
+        "{name} contains neither a constant nor a string length read: {code:?}"
+    );
+    false
 }
 
 #[test]

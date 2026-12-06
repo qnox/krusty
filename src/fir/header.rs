@@ -2047,9 +2047,7 @@ pub fn extract_file_header_syntax(
         );
         let annotations = annotation_types(headers, names, &property.annotations);
         let setter_parameter_name = property
-            .setter
-            .as_ref()
-            .and_then(|setter| setter.param.as_deref())
+            .legal_setter_parameter()
             .map(|name| names.intern(name));
         let declared_type = property.ty.as_ref().map(|ty| headers.add_type(ty, names));
         let getter_type = property
@@ -2862,10 +2860,9 @@ pub fn stream_file_stub_inventory(
             SourceKind::KotlinScript => crate::frontend::parse_script(
                 source.text,
                 source.file_stem,
-                &source
-                    .script_definition
-                    .cloned()
-                    .unwrap_or_else(crate::script_definitions::ScriptDefinition::standard),
+                &source.script_definition.cloned().unwrap_or_else(|| {
+                    crate::script_definitions::ScriptDefinition::standard_for(features.reference())
+                }),
                 &features,
                 diags,
             ),

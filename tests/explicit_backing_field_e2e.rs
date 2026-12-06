@@ -288,16 +288,11 @@ fn untyped_field_initializer_inferred_from_the_property_type_runs() {
 }
 
 /// `override` without `final` is open, and a member of a final class cannot be overridden.
-/// The program is the shared box regression. kotlinc 2.4.21 accepts it with the explicit
-/// backing-field feature left at its default. The comparison is pinned to that compiler: the
-/// complete diagnostic list, its count, and krusty's stdout. `box()` reads the property through
-/// the open supertype.
+/// The shared box regression uses the selected release's default backing-field feature.
+/// Compare its complete diagnostic list with kotlinc and run `box()`, which reads the property
+/// through the open supertype.
 #[test]
 fn a_non_final_override_val_may_declare_an_explicit_backing_field() {
-    assert_eq!(
-        krusty::kotlin_version::environment_release().to_string(),
-        "2.4.21"
-    );
     const SOURCE: &str = include_str!("box_regressions/OverrideValExplicitBackingField.kt");
     let result =
         common::compiler_diagnostics(&[("OverrideValExplicitBackingField.kt", SOURCE)], &[]);

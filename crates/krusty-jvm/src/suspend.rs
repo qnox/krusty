@@ -113,8 +113,8 @@ const I32_MIN: i32 = i32::MIN;
 struct JvmCoroutineRepresentation;
 
 impl CoroutineRepresentation for JvmCoroutineRepresentation {
-    fn zero(&self, ty: &Ty) -> IrConst {
-        IrConst::zero_for_value_type(krusty::jvm::physical_type::ir_ty_to_jvm(ty))
+    fn temporary_initializer(&self, ty: &Ty) -> Option<IrConst> {
+        Some(jvm_zero(ty))
     }
 }
 
@@ -130,7 +130,11 @@ fn jvm_typing(orig_rets: &[Ty]) -> SuspensionTyping<'_> {
 /// restored from the continuation field at the loop top, so this placeholder is immediately
 /// overwritten (kotlinc passes `iconst_0`).
 pub fn zero_value(ir: &mut IrFile, ty: &Ty) -> ExprId {
-    krusty::backend::coroutines::zero_value(ir, &JvmCoroutineRepresentation, ty)
+    ir.add_expr(IrExpr::Const(jvm_zero(ty)))
+}
+
+fn jvm_zero(ty: &Ty) -> IrConst {
+    IrConst::zero_for_value_type(krusty::jvm::physical_type::ir_ty_to_jvm(ty))
 }
 /// `when` branches: each `(condition, body)` (an `else` branch has `condition = None`).
 type Branches = Vec<(Option<ExprId>, ExprId)>;

@@ -318,7 +318,8 @@ impl ExtensionReferenceRules for super::Checker<'_> {
             || {
                 self.libraries
                     .dependency_access_policy()
-                    .internal_callable_accessible(
+                    .internal_callable_accessible_in(
+                        Some(self.file_index),
                         function.callable.external_identity,
                         function.callable.owner,
                     )

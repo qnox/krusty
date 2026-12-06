@@ -866,15 +866,7 @@ impl<'a> Parser<'a> {
     /// therefore ask this before reading the spelling as a keyword: `` `continue` `` is the
     /// Kubernetes pagination parameter, not a jump.
     fn token_is_escaped_ident(&self, token: Token) -> bool {
-        if token.kind != TokenKind::Ident || token.span.lo == 0 {
-            return false;
-        }
-        // BOTH backticks, as `syntactic_ident_span` requires: in `` `a`b ``, the bare `b` is
-        // byte-preceded by the PREVIOUS name's closing backtick, and treating it as escaped would
-        // stop a real keyword from being read as one.
-        let bytes = self.src.as_bytes();
-        bytes.get(token.span.lo as usize - 1) == Some(&b'`')
-            && bytes.get(token.span.hi as usize) == Some(&b'`')
+        token.syntactic_span(self.src) != token.span
     }
     fn escaped_ident(&self) -> bool {
         self.token_is_escaped_ident(self.t[self.i])
@@ -951,23 +943,10 @@ impl<'a> Parser<'a> {
     fn eat_span(&mut self, k: TokenKind) -> Option<Span> {
         self.at(k).then(|| self.bump().span)
     }
-    /// The lexer exposes an identifier's decoded-content span. Extend it to the raw syntactic token for
-    /// backticked identifiers while the parser still has source access; no source string is retained.
     fn syntactic_ident_span(&self, token: Token) -> Span {
-        let bytes = self.src.as_bytes();
-        let lo = token.span.lo as usize;
-        let hi = token.span.hi as usize;
-        if token.kind == TokenKind::Ident
-            && lo > 0
-            && hi < bytes.len()
-            && bytes[lo - 1] == b'`'
-            && bytes[hi] == b'`'
-        {
-            Span::new(token.span.lo - 1, token.span.hi + 1)
-        } else {
-            token.span
-        }
+        token.syntactic_span(self.src)
     }
+
     fn expect(&mut self, k: TokenKind, what: &str) -> bool {
         if self.eat(k) {
             true
@@ -1025,7 +1004,7 @@ impl<'a> Parser<'a> {
     fn parse_file_with_declaration_sink(&mut self, sink: &mut impl FnMut(&mut Parser<'a>)) {
         self.skip_semicolons();
         if self.at(TokenKind::KwPackage) {
-            self.bump();
+            self.file.package_keyword_span = Some(self.bump().span);
             self.file.package = Some(self.parse_qualified_name());
         }
         loop {
@@ -1093,10 +1072,11 @@ impl<'a> Parser<'a> {
                 // A `package` directive may follow file-level annotations (`@file:...`), so also
                 // accept it here (the common case is consumed before the loop).
                 TokenKind::KwPackage => {
-                    self.bump(); // 'package'
+                    let keyword = self.bump().span;
                     let pkg = self.parse_qualified_name();
                     if self.file.package.is_none() && !pkg.is_empty() {
                         self.file.package = Some(pkg);
+                        self.file.package_keyword_span = Some(keyword);
                     }
                 }
                 TokenKind::Ident if self.at_import_directive() => self.parse_import_directive(),
@@ -1132,7 +1112,7 @@ impl<'a> Parser<'a> {
                     // An `expect val/var` is a HEADER — legally initializer- and accessor-less
                     // (the matched actual supplies them; expect/actual stripping removes it).
                     let mut d = self.parse_top_property_c(
-                        mods.iter().any(|m| m == "lateinit"),
+                        &mods,
                         is_expect,
                         mods.iter().any(|m| m == "const"),
                         false,
@@ -2111,18 +2091,10 @@ impl<'a> Parser<'a> {
         // rejects it points at the modifier, not at the function's name.
         let tailrec_span = declaration_modifiers::span(self, modifiers, "tailrec");
         self.bump(); // 'fun'
-        let (type_params, non_null_type_params, reified_type_params, type_param_bounds, _) =
-            if self.at(TokenKind::Lt) {
-                self.parse_type_params(start.lo)
-            } else {
-                (
-                    Vec::new(),
-                    crate::fx_hash::HashSet::default(),
-                    crate::fx_hash::HashSet::default(),
-                    Vec::new(),
-                    Vec::new(),
-                )
-            };
+        let (
+            (type_params, non_null_type_params, reified_type_params, type_param_bounds, _),
+            type_parameter_list_span,
+        ) = self.parse_optional_type_parameter_list(start.lo);
         let lexical_type_param_lens =
             self.push_lexical_type_params(&type_params, &type_param_bounds);
         while self.at(TokenKind::At) {
@@ -2176,6 +2148,7 @@ impl<'a> Parser<'a> {
             ret,
             body,
             type_params,
+            type_parameter_list_span,
             type_param_bounds,
             non_null_type_params,
             reified_type_params,
@@ -2829,6 +2802,7 @@ impl<'a> Parser<'a> {
                 } else {
                     Vec::new()
                 };
+                self.record_written_type_span(sup_span, sup_span.lo);
                 let has_primitive_targ = targs.iter().any(|ta| {
                     !ta.nullable()
                         && matches!(
@@ -2971,7 +2945,7 @@ impl<'a> Parser<'a> {
                         let explicit_abstract = imods.iter().any(|m| m == "abstract");
                         let override_span = declaration_modifiers::span(self, &imods, "override");
                         let mut p = self.parse_top_property_c(
-                            false,
+                            &[],
                             true,
                             imods.iter().any(|m| m == "const"),
                             explicit_abstract,
@@ -3337,11 +3311,22 @@ impl<'a> Parser<'a> {
     /// the expression guard never sees it. Past [`EXPR_DEPTH_LIMIT`] the type degrades to an error
     /// type with a diagnostic and an angle-aware balanced skip — degrade, never crash.
     fn parse_type(&mut self) -> TypeRef {
-        self.with_nesting_guard(
+        let start = self.tok().span.lo;
+        let reference = self.with_nesting_guard(
             ParserNesting::Type,
             |_parser, span| simple_type_ref("<error>", span),
             Self::parse_type_inner,
-        )
+        );
+        self.record_written_type_span(reference.span, start);
+        reference
+    }
+
+    fn record_written_type_span(&mut self, anchor: Span, start: u32) {
+        let end = self.t[self.i.saturating_sub(1)].span.hi.max(anchor.hi);
+        let full = Span::new(start, end);
+        if full != anchor {
+            self.file.written_type_spans.insert(anchor, full);
+        }
     }
 
     /// Parse a type, folding a trailing definitely-non-null intersection `T & Any` (the only legal
@@ -3460,6 +3445,7 @@ impl<'a> Parser<'a> {
                     self.report_function_type_arrow_expected(span);
                     Self::error_type_ref(span)
                 } else {
+                    self.move_leading_type_annotations(span.lo, inner.span.lo);
                     inner
                 }
             } else {
@@ -3577,8 +3563,7 @@ impl<'a> Parser<'a> {
         if self.at(TokenKind::LParen) {
             let receiver_start = self.tok().span.lo;
             let mut receiver = self.parse_type();
-            let receiver_hi = self.t[self.i.saturating_sub(1)].span.hi;
-            receiver.span = Span::new(receiver_start, receiver_hi);
+            self.widen_receiver_type_span(&mut receiver, receiver_start);
             self.expect(TokenKind::Dot, "'.'");
             return (Some(receiver), self.ident_or_error(name_context));
         }

@@ -21,6 +21,14 @@ pub(super) fn emit_func_ref_class(
     let fr = c.func_ref.as_ref().unwrap();
     let physical_arity = u8::try_from(fr.param_tys.len())
         .expect("JVM function-reference arity must fit its runtime carrier");
+    let bound_receiver = if ir
+        .reference
+        .has(krusty::kotlin_version::Quirk::BoundFunctionReferenceNumbersReceiver)
+    {
+        "receiver0"
+    } else {
+        "receiver"
+    };
     // Structural adapters name their exact common-IR target. Derive the physical JVM parameters
     // from that declaration so sparse representation facts (notably shared mutable-capture cells)
     // cannot disagree between the helper descriptor and the reference carrier's invoke call.
@@ -87,7 +95,8 @@ pub(super) fn emit_func_ref_class(
         fq.rsplit_once('/').map(|(p, _)| p) != facade.rsplit_once('/').map(|(p, _)| p);
     let inline_reachable = super::enclosure::in_inline_function_scope(ir, c);
     // kotlinc marks every callable-reference carrier ACC_SYNTHETIC.
-    cw.set_access(if cross_package || inline_reachable {
+    let public_class = super::inline_class_is_public(ir, c.enclosure, inline_reachable);
+    cw.set_access(if cross_package || public_class {
         0x1000 | 0x0001 | 0x0010 | 0x0020 // SYNTHETIC | PUBLIC | FINAL | SUPER
     } else {
         0x1000 | 0x0010 | 0x0020 // SYNTHETIC | FINAL | SUPER
@@ -249,10 +258,13 @@ pub(super) fn emit_func_ref_class(
                 .zip(ctor_capture_descs.iter().map(String::as_str))
                 .collect::<Vec<_>>();
             if fr.bound_contexts > 0 {
-                parameters.push(("boundContextArguments", "[Ljava/lang/Object;"));
+                parameters.push((
+                    function_reference_invoke::CONTEXT_ARGUMENTS_PARAMETER_NAME,
+                    "[Ljava/lang/Object;",
+                ));
             }
             if fr.bound {
-                parameters.push(("receiver0", "Ljava/lang/Object;"));
+                parameters.push((bound_receiver, "Ljava/lang/Object;"));
             }
             function_reference_invoke::reference_constructor_locals(&mut cw, &fq, &parameters)
         });
@@ -309,9 +321,12 @@ pub(super) fn emit_func_ref_class(
         let sup = cw.methodref(&superclass, "<init>", super_descriptor);
         ctor.invokespecial(sup, if fr.bound { 7 } else { 6 }, 0);
         ctor.ret_void();
-        let mut parameters = vec![("boundContextArguments", "[Ljava/lang/Object;")];
+        let mut parameters = vec![(
+            function_reference_invoke::CONTEXT_ARGUMENTS_PARAMETER_NAME,
+            "[Ljava/lang/Object;",
+        )];
         if fr.bound {
-            parameters.push(("receiver0", "Ljava/lang/Object;"));
+            parameters.push((bound_receiver, "Ljava/lang/Object;"));
         }
         let locals =
             function_reference_invoke::reference_constructor_locals(&mut cw, &fq, &parameters);
@@ -343,7 +358,7 @@ pub(super) fn emit_func_ref_class(
         let locals = function_reference_invoke::reference_constructor_locals(
             &mut cw,
             &fq,
-            &[("receiver0", "Ljava/lang/Object;")],
+            &[(bound_receiver, "Ljava/lang/Object;")],
         );
         // The ctor's access mirrors the class's: a PUBLIC synthetic is constructed from other
         // packages by spliced code.

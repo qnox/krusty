@@ -312,6 +312,10 @@ fn implementation_jar() -> &'static Path {
             });
         command
             .args(["./gradlew", "-q", "jar"])
+            .arg(format!(
+                "-PkotlinVersion={}",
+                crate::support::kotlin_version()
+            ))
             .current_dir(&copy)
             .env("GRADLE_USER_HOME", gradle_user_home);
         if let Some(java_home) = std::env::var_os("KRUSTY_BUILD_TOOLS_JAVA_HOME") {
@@ -340,6 +344,10 @@ pub struct RecordingKrusty;
 impl Compiler for RecordingKrusty {
     fn identity(&self) -> Vec<(String, Vec<u8>)> {
         let mut identity = vec![
+            (
+                "reference release".to_string(),
+                crate::support::kotlin_version().as_bytes().to_vec(),
+            ),
             (
                 "recorder".to_string(),
                 recording_script(RECORDER).into_bytes(),
@@ -414,19 +422,14 @@ fn stdlib_jar() -> String {
 
 impl Compiler for RecordingKrustyCompilingPlugin<'_> {
     fn identity(&self) -> Vec<(String, Vec<u8>)> {
-        let mut identity = vec![
+        let mut identity = RecordingKrusty.identity();
+        identity.extend([
+            ("plugin".to_string(), self.plugin.as_bytes().to_vec()),
             (
-                "recorder".to_string(),
+                "plugin recorder".to_string(),
                 plugin_compiling_recorder().into_bytes(),
             ),
-            ("plugin".to_string(), self.plugin.as_bytes().to_vec()),
-            ("outputs".to_string(), OUTPUTS.as_bytes().to_vec()),
-            (
-                "java recorder".to_string(),
-                recording_script(JAVA_RECORDER).into_bytes(),
-            ),
-        ];
-        identity.extend(implementation_sources());
+        ]);
         identity
     }
 

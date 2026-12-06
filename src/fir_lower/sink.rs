@@ -265,6 +265,7 @@ impl<'a> CommonIrBodySink<'a> {
         finalize_constructor_field_indices(index, self.ir)?;
         super::annotation_constructions::publish_element_defaults(self.ir);
         finalize_interface_delegations(index, self.ir)?;
+        super::inherited_superclass_members::finalize_inherited_superclass_members(index, self.ir)?;
         finalize_data_classes(index, self.ir)?;
         super::module_declarations::publish_referenced(index, self.ir)?;
         super::companion_blocks::realize_companion_block_calls(self.ir);

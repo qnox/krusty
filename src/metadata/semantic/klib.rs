@@ -1546,13 +1546,12 @@ fn semantic_property(
         tables.qnames,
         "property declaration",
     )?;
-    // The property declaration's own annotations: `.kotlin_builtins` writes them to
-    // `BuiltInsProtoBuf.propertyAnnotation` (field 150), the same extension number a function uses,
-    // and a KLIB to `KlibMetadataProtoBuf.propertyAnnotation` (170). The other annotation fields
-    // above are accessor, backing-field and delegate annotations.
+    // Kotlin 2.5 uses the common property annotation field. Built-ins and older KLIBs
+    // use their respective extensions. Accessor, backing-field and delegate annotations
+    // are decoded at their own sites.
     let annotation_applications = annotation_applications(
         body,
-        &[150, 170],
+        &[14, 150, 170],
         tables.strings,
         tables.qnames,
         "property declaration",

@@ -104,6 +104,7 @@ pub(in crate::resolve) fn compact_source_type_annotations(
                     name: String::new(),
                     at: span.lo,
                     name_end: span.hi,
+                    application_end: span.hi,
                     span,
                     property_site: None,
                 };

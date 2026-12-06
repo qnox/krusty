@@ -40,7 +40,7 @@ fun check() {
     let sources = [("declarations.kt", DECLARATIONS), ("usage.kt", usage)];
     common::assert_error_blocks_match_kotlinc(&sources, &[]);
     let mismatch = |line: u32, actual: &str| {
-        format!("usage.kt:{line}:16: initializer type mismatch: expected 'Int', actual '{actual}'.")
+        common::expected_initializer_type_mismatch("usage.kt", line, [16, 18], "Int", actual)
     };
     assert_eq!(
         common::reference_error_blocks(&sources, &[]),

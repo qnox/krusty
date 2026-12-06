@@ -5,6 +5,7 @@
 //! value's `FunctionN`; the continuation stays on the interface method.
 
 use crate::ast::{Expr, ExprId};
+use crate::symbol_resolver::SamSignature;
 use crate::types::{Ty, TyKind, TypeName};
 
 use super::*;
@@ -21,6 +22,21 @@ fn same_lambda_inputs(checked: Ty, expected: Ty) -> bool {
         && checked.context_count == expected.context_count
         && checked.has_receiver == expected.has_receiver
         && checked.suspend == expected.suspend
+}
+
+/// The function type a shaped SAM check published for a lambda, when it is closed and has
+/// the selected method's arity. An unshaped probe (`() -> Unit`, or a parameter that is
+/// still an error) is not that type.
+fn publishable_sam_lambda(ty: Ty, sam: &SamSignature) -> bool {
+    if ty.mentions_error() || ty.mentions_pending() || ty.mentions_type_variable() {
+        return false;
+    }
+    let TyKind::Fun(signature) = ty.non_null().kind() else {
+        return false;
+    };
+    signature.params.len() == sam.params.len()
+        && signature.context_count == sam.context_count
+        && signature.has_receiver == sam.has_receiver
 }
 
 impl Checker<'_> {
@@ -63,6 +79,10 @@ impl Checker<'_> {
             }
             return Ok(None);
         };
+        let contextual_java_result = explicit_target.is_none()
+            && contextual_target.is_some()
+            && signature.java_result_variable_enhanced;
+        let signature = signature.for_constructor_application(explicit_target.is_some());
         let expected_callable = Ty::fun_with_shape(
             signature.params.clone(),
             signature.ret,
@@ -90,26 +110,62 @@ impl Checker<'_> {
             "SAM constructor call={call:?} expected={expected:?} postponed_depth={} postpone_body={postpone_lambda_body}",
             self.postponed_argument_depth,
         );
-        let actual = if postpone_lambda_body {
-            self.set(*argument, expected_callable)
+        // A constructor lambda is typed once before this call is known to be a SAM. That
+        // unshaped type is `() -> Unit` for `{ }` and still carries an uninferred parameter
+        // for `{ value -> }`. The check against the selected method replaces it, including
+        // the diagnostics the unshaped body committed (`it` has no binding yet).
+        let (actual, shaped_recheck) = if postpone_lambda_body {
+            (self.set(*argument, expected_callable), None)
         } else {
             let checked = self.expr_types[argument.0 as usize];
-            self.expression_function_type(scope, *argument, checked)
-                .filter(|function| *function == expected_callable)
-                .unwrap_or_else(|| {
-                    self.check_argument_expected(
-                        scope,
-                        *argument,
-                        expected_callable,
-                        signature.has_receiver,
-                        label,
+            let recheck_result = contextual_java_result
+                || (explicit_target.is_some()
+                    && signature.java_result_variable_enhanced
+                    && self.postponed_diagnostics.was_captured(*argument));
+            match self
+                .expression_function_type(scope, *argument, checked)
+                .filter(|function| !recheck_result && *function == expected_callable)
+            {
+                Some(function) => (function, None),
+                None => {
+                    let mark = self.diags.diags.len();
+                    (
+                        self.check_sam_constructor_operand(
+                            scope,
+                            *argument,
+                            expected_callable,
+                            label,
+                            contextual_java_result,
+                        ),
+                        Some(mark),
                     )
-                })
+                }
+            }
         };
         let mut actual = crate::types::ty_declared_at_call(actual, site);
+        let fixed_application = explicit_target.is_some() || contextual_target.is_some();
+        let fixed = match explicit_target {
+            Some(result) => Some(sam_constructors::FixedSamTarget::Explicit(result)),
+            None => contextual_target.map(sam_constructors::FixedSamTarget::Expected),
+        };
         let Some(selected) =
-            select_sam_constructor(&self.fed_source(), signature, fixed_target, actual)
+            select_sam_constructor(&self.fed_source(), signature.clone(), fixed, actual)
         else {
+            // A written type argument is the constructed type even when the operand does not fit.
+            // Falling through would rebuild it as an ordinary constructor and report that instead.
+            let type_arguments_match = explicit_arguments.is_empty()
+                || self
+                    .fed_source()
+                    .classifier(internal)
+                    .is_some_and(|classifier| {
+                        classifier.type_params.len() == explicit_arguments.len()
+                    });
+            if type_arguments_match
+                && fixed_application
+                && self.report_rejected_sam_application(*argument, &signature, target, actual)
+            {
+                return Ok(Some(self.set(call, target)));
+            }
             return Ok(None);
         };
         let specialized_callable = Ty::fun_with_shape(
@@ -129,12 +185,12 @@ impl Checker<'_> {
         // and the diagnostic survives the later check against the selected application.
         if lambda && !postpone_lambda_body && !same_lambda_inputs(actual, specialized_callable) {
             actual = crate::types::ty_declared_at_call(
-                self.check_argument_expected(
+                self.check_sam_constructor_operand(
                     scope,
                     *argument,
                     specialized_callable,
-                    selected.signature.has_receiver,
                     label,
+                    contextual_java_result,
                 ),
                 site,
             );
@@ -148,14 +204,15 @@ impl Checker<'_> {
             );
             return Err(());
         };
-        let published = if lambda {
-            if source_suspend {
-                specialized_callable
-            } else {
-                actual
-            }
-        } else if source_suspend || operand_view == Ty::Error {
+        if let Some(mark) = shaped_recheck {
+            self.drop_superseded_unshaped_lambda_diagnostics(*argument, mark);
+        }
+        let published = if source_suspend || operand_view == Ty::Error {
             specialized_callable
+        } else if publishable_sam_lambda(actual, &selected.signature)
+            && matches!(self.file.expr(*argument), Expr::Lambda { .. })
+        {
+            actual
         } else {
             operand_view
         };
@@ -169,6 +226,42 @@ impl Checker<'_> {
             },
         );
         Ok(Some(self.set(call, selected.result)))
+    }
+
+    fn check_sam_constructor_operand(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        argument: ExprId,
+        expected: Ty,
+        label: Option<&str>,
+        contextual_java_result: bool,
+    ) -> Ty {
+        let previous = std::mem::replace(
+            &mut self.lambda_returns.contextual_java_sam_constructor,
+            contextual_java_result.then_some(argument),
+        );
+        let has_receiver = matches!(expected.kind(), TyKind::Fun(shape) if shape.has_receiver);
+        let checked = self.check_argument_expected(scope, argument, expected, has_receiver, label);
+        self.lambda_returns.contextual_java_sam_constructor = previous;
+        checked
+    }
+
+    /// Drop diagnostics the unshaped constructor lambda committed inside its own span.
+    /// The shaped recheck is the analysis that stands; diagnostics it reports are newer
+    /// than `mark` and stay. The sink is shared by every file and spans are per-file byte
+    /// offsets, so an error in another file is kept even when those offsets overlap.
+    fn drop_superseded_unshaped_lambda_diagnostics(&mut self, lambda: ExprId, mark: usize) {
+        if !matches!(self.file.expr(lambda), Expr::Lambda { .. }) {
+            return;
+        }
+        let span = self.span(lambda);
+        let file = self.file_index;
+        let mark = mark.min(self.diags.diags.len());
+        let fresh = self.diags.diags.split_off(mark);
+        self.diags.diags.retain(|diagnostic| {
+            diagnostic.file != file || diagnostic.span.lo < span.lo || diagnostic.span.hi > span.hi
+        });
+        self.diags.diags.extend(fresh);
     }
 
     /// A contextually checked local may carry the target function shape in the expression cache.
@@ -538,6 +631,8 @@ mod tests {
             ret: Ty::Unit,
             declared_params: Vec::new(),
             declared_ret: Ty::Unit,
+            interface_params: Vec::new(),
+            interface_ret: Ty::Unit,
             context_count: 0,
             has_receiver: false,
             suspend: false,
@@ -546,6 +641,7 @@ mod tests {
             dispatch_methods: Vec::new(),
             default_methods: Vec::new(),
             kotlin_interface: true,
+            java_result_variable_enhanced: false,
             parameter_identities: Box::new([]),
             type_parameters: Vec::new(),
         }

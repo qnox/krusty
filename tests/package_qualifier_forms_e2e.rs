@@ -10,13 +10,19 @@ use krusty::compilation_target::CompilationTarget;
 
 const FEATURE: &str =
     "-XXLanguage:+ForbidAnnotationsTypeArgumentsAndParenthesesForPackageQualifier";
+const BEFORE_QUALIFIER_RESTRICTIONS: &[&str] = &["-language-version", "2.4"];
 const PARENTHESIZED: &str = "wrapping package qualifiers in parentheses is not allowed.";
 const TYPE_ARGUMENTS: &str = "type arguments are not allowed for packages.";
-const DEPRECATION: &str =
-    "This will become an error in language version 2.5. See https://youtrack.jetbrains.com/issue/KTLC-396.";
 
 fn warning(location: &str, message: &str) -> String {
-    format!("{location}: {message} {DEPRECATION}")
+    let issue = if krusty::kotlin_version::environment_release()
+        >= krusty::kotlin_version::KotlinVersion::V2_5_0
+    {
+        "See: https://youtrack.jetbrains.com/issue/KTLC-396"
+    } else {
+        "See https://youtrack.jetbrains.com/issue/KTLC-396."
+    };
+    format!("{location}: {message} This will become an error in language version 2.5. {issue}")
 }
 
 fn error(location: &str, message: &str) -> String {
@@ -141,7 +147,7 @@ fn parenthesized_package_qualifiers_are_deprecated() {
     .to_vec();
     assert_matches_kotlinc(
         &[("Declarations.kt", DECLARATIONS), ("Use.kt", PARENTHESES)],
-        &[],
+        BEFORE_QUALIFIER_RESTRICTIONS,
         &[],
         &warnings,
     );
@@ -171,6 +177,16 @@ fn forbidden_parenthesized_package_qualifiers_are_errors() {
         assert_matches_kotlinc(
             &[("Declarations.kt", DECLARATIONS), ("Use.kt", PARENTHESES)],
             &[selection],
+            &errors,
+            &[],
+        );
+    }
+    if krusty::kotlin_version::environment_release()
+        >= krusty::kotlin_version::KotlinVersion::V2_5_0
+    {
+        assert_matches_kotlinc(
+            &[("Declarations.kt", DECLARATIONS), ("Use.kt", PARENTHESES)],
+            &[],
             &errors,
             &[],
         );
@@ -215,7 +231,7 @@ fn type_arguments_on_an_earlier_package_segment_are_deprecated() {
             ("Deep.kt", DEEP),
             ("Use.kt", TYPE_ARGUMENTS_ON_PACKAGES),
         ],
-        &[],
+        BEFORE_QUALIFIER_RESTRICTIONS,
         &[],
         &warnings,
     );
@@ -289,7 +305,7 @@ fn type_arguments_on_the_last_packages_are_errors() {
             ("Declarations.kt", DECLARATIONS),
             ("Use.kt", TYPE_ARGUMENTS_ON_FINAL_PACKAGES),
         ],
-        &[],
+        BEFORE_QUALIFIER_RESTRICTIONS,
         &errors,
         &[],
     );
@@ -393,7 +409,7 @@ fn type_arguments_on_qualifier_segments_are_errors() {
             ("Outer.kt", OUTER),
             ("Use.kt", TYPE_ARGUMENTS_ON_QUALIFIERS),
         ],
-        &[],
+        BEFORE_QUALIFIER_RESTRICTIONS,
         &errors,
         &[],
     );
@@ -425,7 +441,7 @@ fn package_qualifiers_of_selected_values_are_deprecated() {
             ("Declarations.kt", DECLARATIONS),
             ("Use.kt", SELECTED_VALUE_FORMS),
         ],
-        &[],
+        BEFORE_QUALIFIER_RESTRICTIONS,
         &[],
         &warnings,
     );
@@ -484,7 +500,7 @@ fn parenthesized_package_qualifiers_of_alias_constructors_are_deprecated() {
             ("Declarations.kt", DECLARATIONS),
             ("Use.kt", ALIAS_PARENTHESES),
         ],
-        &[],
+        BEFORE_QUALIFIER_RESTRICTIONS,
         &[],
         &warnings,
     );
@@ -596,7 +612,7 @@ fn a_qualifier_with_type_arguments_has_no_value_receiver() {
             ("Declarations.kt", VALUE_RECEIVERS),
             ("Use.kt", VALUE_RECEIVER_USES),
         ],
-        &[],
+        BEFORE_QUALIFIER_RESTRICTIONS,
         &errors,
         &[],
     );
@@ -658,7 +674,7 @@ fn a_package_qualifier_is_not_an_expression() {
             ("Declarations.kt", DECLARATIONS),
             ("Use.kt", PACKAGE_EXPRESSIONS),
         ],
-        &[],
+        BEFORE_QUALIFIER_RESTRICTIONS,
         &errors,
         &[],
     );
@@ -720,7 +736,7 @@ fn a_qualifier_with_type_arguments_cannot_call_a_nested_constructor() {
             ("Declarations.kt", CONSTRUCTED),
             ("Use.kt", QUALIFIED_CONSTRUCTOR_CALLS),
         ],
-        &[],
+        BEFORE_QUALIFIER_RESTRICTIONS,
         &errors,
         &[],
     );
@@ -776,24 +792,29 @@ fun use() {
 fn a_package_receiver_resolves_its_callee_in_the_package_scope() {
     let expected = |location| error(location, EXPRESSION_EXPECTED);
     let on_unit = "unresolved reference 'top' on receiver of type 'Unit'.";
-    let errors = vec![
+    let mut errors = vec![
         unresolved("Use.kt:2:25", "toString"),
         unresolved("Use.kt:3:25", "prop"),
-        error(
-            "Use.kt:5:16",
-            "initializer type mismatch: expected 'Int', actual 'Unit'.",
-        ),
-        expected("Use.kt:5:24"),
+    ];
+    let mismatch = "initializer type mismatch: expected 'Int', actual 'Unit'.";
+    if krusty::kotlin_version::environment_release()
+        >= krusty::kotlin_version::KotlinVersion::V2_5_0
+    {
+        errors.extend([expected("Use.kt:5:24"), error("Use.kt:5:24", mismatch)]);
+    } else {
+        errors.extend([error("Use.kt:5:16", mismatch), expected("Use.kt:5:24")]);
+    }
+    errors.extend([
         expected("Use.kt:6:13"),
         expected("Use.kt:7:19"),
         error("Use.kt:7:26", on_unit),
-    ];
+    ]);
     assert_matches_kotlinc(
         &[
             ("Declarations.kt", PACKAGE_SCOPE),
             ("Use.kt", PACKAGE_RECEIVER_USES),
         ],
-        &[],
+        BEFORE_QUALIFIER_RESTRICTIONS,
         &errors,
         &[],
     );
@@ -862,7 +883,7 @@ fn an_inner_constructor_through_a_qualifier_has_no_receiver() {
             ("Declarations.kt", INNER_CLASSES),
             ("Use.kt", INNER_CONSTRUCTOR_CALLS),
         ],
-        &[],
+        BEFORE_QUALIFIER_RESTRICTIONS,
         &errors,
         &[],
     );
@@ -936,10 +957,9 @@ fn klib_outcome(
     }
 }
 
-/// With `-progressive` each KLIB target's reference compiler rejects the three qualifiers with
-/// exactly the errors krusty reports under the release's progressive features; without it both
-/// accept the file. The errors are pinned too, so a target whose reference compiler is not
-/// provisioned still checks krusty's.
+/// Each KLIB target rejects the three qualifiers in progressive mode and by default from Kotlin
+/// 2.5. Language version 2.4 still accepts them. The diagnostic ledger is checked even when a
+/// target's reference compiler is unavailable locally.
 #[test]
 fn progressive_package_qualifiers_match_every_klib_reference_compiler() {
     let rejected = common::CompilerOutcome {
@@ -954,6 +974,14 @@ fn progressive_package_qualifiers_match_every_klib_reference_compiler() {
         accepted: true,
         errors: Vec::new(),
     };
+    let default_features = krusty::features::LangFeatures::from_environment();
+    let default_outcome = if default_features.reference().release()
+        >= krusty::kotlin_version::KotlinVersion::V2_5_0
+    {
+        &rejected
+    } else {
+        &accepted
+    };
     let sources = [("Q.kt", PROGRESSIVE_QUALIFIERS)];
     for target in KLIB_TARGETS {
         for (args, features, expected) in [
@@ -962,9 +990,15 @@ fn progressive_package_qualifiers_match_every_klib_reference_compiler() {
                 progressive_features(),
                 &rejected,
             ),
+            (Vec::new(), default_features.clone(), default_outcome),
             (
-                Vec::new(),
-                krusty::features::LangFeatures::from_environment(),
+                BEFORE_QUALIFIER_RESTRICTIONS
+                    .iter()
+                    .map(|&argument| argument.to_owned())
+                    .collect(),
+                krusty::features::LangFeatures::for_language_version(
+                    krusty::language_version::LanguageVersion::V2_4,
+                ),
                 &accepted,
             ),
         ] {

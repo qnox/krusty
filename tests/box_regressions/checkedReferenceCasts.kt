@@ -1,4 +1,5 @@
 // JVM_PLATFORM_BEHAVIOR: NullCastToNonNullTypeIsClassCast
+// FIX_KOTLINC_DEFECTS: NullCastToNonNullTypeParameterIsUnchecked
 // A failed reference cast throws: a value of another type a ClassCastException, a null cast to a
 // non-null type a NullPointerException.
 interface Shape { fun name(): String }

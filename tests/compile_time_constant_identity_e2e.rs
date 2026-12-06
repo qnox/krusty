@@ -1,5 +1,5 @@
 //! A `const val` beside an inline anonymous object whose supertype does not resolve is an invalid
-//! program. Its diagnostics are compared with kotlinc 2.4.21, including position and order.
+//! program. Its diagnostics are compared with the selected kotlinc, including position and order.
 
 use super::common;
 
@@ -13,10 +13,6 @@ private inline fun visit(element: PsiElement, crossinline onCall: (PsiMethodCall
 
 #[test]
 fn an_unresolved_inline_object_supertype_reports_kotlinc_diagnostics() {
-    assert_eq!(
-        krusty::kotlin_version::environment_release(),
-        krusty::kotlin_version::KotlinVersion::V2_4_21
-    );
     let result =
         common::compiler_diagnostics(&[("ConstIdentity.kt", SOURCE)], &[common::stdlib_jar()]);
     let reference = common::rendered_error_blocks(&result.reference_stderr, true);

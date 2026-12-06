@@ -42,15 +42,38 @@ fn checking<'a>(arguments: &[&'a str]) -> Vec<&'a str> {
 /// Compile `source` with both compilers under `arguments`; both must exit alike and report the same
 /// diagnostics.
 fn assert_like_kotlinc(source: &str, arguments: &[&str]) {
+    assert_with_dependency_like_kotlinc(source, arguments, None);
+}
+
+fn assert_with_dependency_like_kotlinc(source: &str, arguments: &[&str], dependency: Option<&str>) {
     let arguments = checking(arguments);
     let arguments = arguments.as_slice();
     let work = common::scratch_dir().expect("allocate a scratch directory");
     let path = |name: &str| -> PathBuf { work.join(name) };
     let text = |path: &Path| path.to_string_lossy().into_owned();
+    let dependency = dependency.map(|dependency| {
+        std::fs::write(path("Api.kt"), dependency).expect("write the dependency source");
+        let jar = text(&path("dependency.jar"));
+        let (code, stderr) = common::kotlinc_server::kotlinc_compile_for_release(
+            &release(),
+            &[
+                text(&path("Api.kt")),
+                "-Xreturn-value-checker=check".into(),
+                "-d".into(),
+                jar.clone(),
+            ],
+        )
+        .expect("the reference kotlinc is available");
+        assert_eq!(code, 0, "kotlinc compiles the dependency: {stderr}");
+        jar
+    });
     std::fs::write(path("Source.kt"), source).expect("write the source");
     let command_line = |output: &str| {
         let mut command_line = vec![text(&path("Source.kt")), "-d".into(), text(&path(output))];
         command_line.extend(arguments.iter().map(|argument| argument.to_string()));
+        if let Some(dependency) = &dependency {
+            command_line.extend(["-classpath".to_string(), dependency.clone()]);
+        }
         command_line
     };
     let (kotlinc_code, kotlinc_stderr) =
@@ -76,6 +99,86 @@ fn assert_like_kotlinc(source: &str, arguments: &[&str]) {
         arguments,
     );
     let _ = std::fs::remove_dir_all(work);
+}
+
+#[test]
+fn unused_results_follow_metadata_contracts() {
+    if !checker_is_stable() {
+        return;
+    }
+    assert_with_dependency_like_kotlinc(
+        "\
+@file:MustUseReturnValues
+import example.*
+
+fun required(): Int = 7
+fun nullable(): String? = \"x\"
+@IgnorableReturnValue fun optional(): Int = 8
+
+fun cases(branch: Boolean, unknown: () -> Int) {
+    required()
+    forward { required() }
+    forward { optional() }
+    keep(required())
+    keep(optional())
+    required().apply {}
+    optional().apply {}
+    nullable()?.apply {}
+    choose(branch, { required() }, unknown)
+    choose(branch, unknown, { required() })
+    choose(branch, { optional() }, { required() })
+    choose(branch, { optional() }, { optional() })
+    run { branch && error(\"abort\") }
+}
+",
+        &[],
+        Some(
+            "\
+@file:MustUseReturnValues
+package example
+import kotlin.contracts.*
+
+@OptIn(ExperimentalContracts::class)
+inline fun <R> forward(action: () -> R): R {
+    contract { callsInPlace(action, InvocationKind.EXACTLY_ONCE); returnsResultOf(action) }
+    return action()
+}
+
+@OptIn(ExperimentalContracts::class)
+fun <R> keep(value: R): R {
+    contract { returnsParameter(value) }
+    return value
+}
+
+@OptIn(ExperimentalContracts::class)
+inline fun <R> choose(branch: Boolean, left: () -> R, right: () -> R): R {
+    contract { returnsResultOf(left); returnsResultOf(right) }
+    return if (branch) left() else right()
+}
+",
+        ),
+    );
+}
+
+#[test]
+fn a_dependency_keeps_the_return_value_policy_of_its_declaring_file() {
+    assert_with_dependency_like_kotlinc(
+        "import example.ignored
+import example.required
+fun useLibrary() {
+    required()
+    ignored()
+}",
+        &[],
+        Some(
+            "@file:MustUseReturnValues
+package example
+fun required(): String = \"value\"
+@IgnorableReturnValue
+fun ignored(): String = \"value\"
+",
+        ),
+    );
 }
 
 const SCOPES: &str = "\
@@ -311,6 +414,24 @@ fn a_safe_call_of_a_nullable_unit_selector_is_reported() {
     );
 }
 
+#[test]
+fn a_discarded_enum_entry_requires_its_value_to_be_used() {
+    let source = "\
+enum class Flag { LOCAL }
+fun probe() {
+    Flag.LOCAL
+    kotlin.DeprecationLevel.WARNING
+    java.time.DayOfWeek.MONDAY
+}
+fun read() = Flag.LOCAL
+";
+    assert_like_kotlinc(source, &["-Xreturn-value-checker=full"]);
+    assert_like_kotlinc(source, &["-Xreturn-value-checker=disable"]);
+    if checker_is_stable() {
+        assert_like_kotlinc(source, &[]);
+    }
+}
+
 /// An extension property read is judged like any other property read.
 #[test]
 fn a_discarded_extension_property_read_is_reported() {
@@ -321,6 +442,61 @@ fn a_discarded_extension_property_read_is_reported() {
          \x20   m.q\n\
          \x20   n?.q\n\
          }\n",
+        &[],
+    );
+}
+
+#[test]
+fn a_contract_description_does_not_discard_its_effects_as_runtime_values() {
+    assert_like_kotlinc(
+        r#"
+import kotlin.contracts.*
+
+@OptIn(ExperimentalContracts::class)
+fun declare(block: () -> Unit) {
+    contract { callsInPlace(block, InvocationKind.EXACTLY_ONCE) }
+    block()
+}
+
+@OptIn(ExperimentalContracts::class)
+fun ordinary(builder: ContractBuilder, block: () -> Unit) {
+    builder.callsInPlace(block, InvocationKind.EXACTLY_ONCE)
+    builder.returns()
+    Required.value()
+}
+
+@MustUseReturnValues
+object Required { fun value(): String = "value" }
+"#,
+        &[],
+    );
+}
+
+#[test]
+fn discarded_results_follow_the_selected_functions_contract() {
+    assert_like_kotlinc(
+        r#"
+@file:MustUseReturnValues
+
+fun required(): Int = 7
+@IgnorableReturnValue fun optional(): Int = 8
+
+fun use(block: () -> Int, choose: Boolean, receiver: String?) {
+    required()
+    run { required() }
+    run { optional() }
+    run { 42 }
+    run(block)
+    run { return@run required() }
+    run { if (choose) return@run optional(); required() }
+    run { when (choose) { true -> required(); false -> optional() } }
+    run { try { optional() } catch (e: Exception) { required() } }
+    run { run { required() } }
+    run(::optional)
+    run(::required)
+    receiver?.run { required() }
+}
+"#,
         &[],
     );
 }
