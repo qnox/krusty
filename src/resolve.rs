@@ -34488,23 +34488,13 @@ impl<'a> Checker<'a> {
                 }
                 let ctor_scope = ctor_receiver_scope.child(ScopeKind::Block);
                 let scope = &ctor_scope;
-                // Constructor defaults have no dispatch `this`, but otherwise use the same
-                // left-to-right parameter scope as functions and primary constructors.
-                self.with_this_unavailable(|checker| {
-                    let context_count = semantic_params.len().saturating_sub(sc.params.len());
-                    checker.check_parameter_defaults(
-                        scope,
-                        sc.params.iter().map(DeclaredParameter::from),
-                        &semantic_params[context_count..],
-                        checker.default_constructor_declaration(
-                            stable_classifier_header,
-                            Some(sc_index),
-                        ),
-                        ParameterDefaultFlow::Constructor {
-                            annotation: cl.is_annotation().then_some(sc.signature_span),
-                        },
-                    );
-                });
+                self.check_secondary_constructor_defaults(
+                    scope,
+                    cl,
+                    sc_index,
+                    semantic_params,
+                    stable_classifier_header,
+                );
                 if self.signature_defaults_only && !default_owned_class {
                     self.active_lexical_policies
                         .truncate(constructor_suppression_depth);
@@ -34661,12 +34651,7 @@ impl<'a> Checker<'a> {
                         cl.props.iter().map(DeclaredParameter::from),
                         &source_primary_params,
                         checker.default_constructor_declaration(stable_classifier_header, None),
-                        ParameterDefaultFlow::Constructor {
-                            annotation: cl.is_annotation().then_some(
-                                cl.primary_constructor_signature_span
-                                    .unwrap_or(cl.name_span),
-                            ),
-                        },
+                        ParameterDefaultFlow::primary_constructor(cl),
                     );
                 });
                 self.active_lexical_policies

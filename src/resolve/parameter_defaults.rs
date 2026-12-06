@@ -125,6 +125,16 @@ impl<'p> From<&'p crate::ast::PropParam> for DeclaredParameter<'p> {
 }
 
 impl ParameterDefaultFlow<'_> {
+    pub(super) fn primary_constructor(class: &crate::ast::ClassDecl) -> Self {
+        Self::Constructor {
+            annotation: class.is_annotation().then_some(
+                class
+                    .primary_constructor_signature_span
+                    .unwrap_or(class.name_span),
+            ),
+        }
+    }
+
     fn checks_definite_assignment(self) -> bool {
         matches!(self, Self::Constructor { .. })
     }
@@ -299,6 +309,32 @@ impl Checker<'_> {
                     .remove(&identity);
             }
         }
+    }
+
+    pub(super) fn check_secondary_constructor_defaults(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        class: &crate::ast::ClassDecl,
+        index: usize,
+        parameter_types: &[Ty],
+        class_declaration: Option<DeclarationId>,
+    ) {
+        let constructor = &class.secondary_ctors[index];
+        // Defaults have no dispatch receiver and see preceding parameters in declaration order.
+        self.with_this_unavailable(|checker| {
+            let context_count = parameter_types
+                .len()
+                .saturating_sub(constructor.params.len());
+            checker.check_parameter_defaults(
+                scope,
+                constructor.params.iter().map(DeclaredParameter::from),
+                &parameter_types[context_count..],
+                checker.default_constructor_declaration(class_declaration, Some(index)),
+                ParameterDefaultFlow::Constructor {
+                    annotation: class.is_annotation().then_some(constructor.signature_span),
+                },
+            );
+        });
     }
 
     pub(super) fn default_constructor_declaration(
