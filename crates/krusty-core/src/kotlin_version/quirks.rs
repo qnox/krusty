@@ -702,6 +702,14 @@ quirks! {
         kind: PlatformBehavior,
         platforms: [WasmJs, WasmWasi],
     }
+    /// Kotlin/Wasm includes its bound receiver and context values in a callable reference's hash.
+    /// A JVM callable reference hashes only the declaration, without calling the receiver's hash.
+    WasmBoundReferenceHashIncludesBoundValues {
+        since: None,
+        fixed_in: None,
+        kind: Defect,
+        platforms: [WasmJs, WasmWasi],
+    }
     /// Kotlin/Wasm 2.4 can construct the same singleton twice when its superclass initializer
     /// reads the singleton before publication. From 2.5 the recursive read sees null.
     WasmReentersSingletonConstruction {
