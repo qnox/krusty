@@ -388,6 +388,13 @@ fn read_object_callees(
         if let Ok(Some(initialization)) = facts.declared_instances_callees(&class, bodies) {
             callees.extend(initialization);
         }
+        // The emitted dispatch table may reach an inherited class body that no initializer
+        // calls and that the class does not declare. Freeze the same edges emission walks.
+        callees.extend(
+            facts
+                .declared_instances_dispatched_members(&class, bodies)
+                .unwrap_or_default(),
+        );
         // The interface defaults the object inherits wait for a walked body to call a declaration
         // they implement, as emission releases them.
         defaults.extend(
