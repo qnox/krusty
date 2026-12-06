@@ -92,3 +92,17 @@ fn an_annotation_on_a_declaration_its_targets_do_not_list_is_rejected_like_kotli
         ]
     );
 }
+
+#[test]
+fn illegal_annotation_targets_keep_their_named_source_diagnostic() {
+    let source = r#"@Target(AnnotationTarget.VALUE_PARAMETER)
+annotation class ParameterOnly(val number: Int)
+
+@ParameterOnly(1)
+class WrongHost
+
+fun (@ParameterOnly(2) String).extension(): Int = length
+"#;
+    let args = ["-Xrender-internal-diagnostic-names".into()];
+    common::assert_error_blocks_match_kotlinc(&[("TargetNames.kt", source)], &args);
+}

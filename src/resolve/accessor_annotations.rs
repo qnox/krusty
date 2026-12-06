@@ -75,33 +75,18 @@ impl Checker<'_> {
         target: KotlinTarget,
     ) {
         for entry in annotations {
-            let Some(classifier) = self.check_non_property_annotation_application(
+            let applied = self.check_non_property_annotation_application(
                 scope,
                 &entry.annotation,
                 &entry.arguments,
                 AnnotationHostKind::accessor(target),
-            ) else {
-                continue;
-            };
-            if entry.annotation.property_site.is_some() {
-                continue;
-            }
-            if target == KotlinTarget::ValueParameter {
+            );
+            if applied.is_some()
+                && entry.annotation.property_site.is_none()
+                && target == KotlinTarget::ValueParameter
+            {
                 self.check_required_setter_parameter_annotation(&entry.annotation);
             }
-            let Some(targets) = self.diagnostic_annotation_targets(classifier) else {
-                continue;
-            };
-            if targets.allows(target) || self.suppresses_diagnostic("WRONG_ANNOTATION_TARGET") {
-                continue;
-            }
-            self.diags.error(
-                Span::new(entry.at, entry.annotation.span.hi),
-                super::annotation_applications::wrong_annotation_target_message(
-                    target.description(),
-                    targets,
-                ),
-            );
         }
     }
 }
