@@ -1452,6 +1452,7 @@ impl BodyLowering<'_> {
                     (Some(self.operand(argument, declared)?), Some(declared))
                 } else {
                     let lowered = self.expression(argument)?;
+                    let lowered = self.narrowed_receiver(argument, lowered);
                     let applied = self.class_arguments(lowered, declared)?;
                     let captured = self.star_captures(applied, callee.class_type_parameters);
                     bindings.extend(callee.class_type_parameters.iter().cloned().zip(captured));
@@ -1515,6 +1516,19 @@ impl BodyLowering<'_> {
             params,
             ret,
         })
+    }
+
+    /// The dispatch receiver `lowered` of a call, read by `argument`, as its non-null view when
+    /// the receiver is nullable and a null proof narrows it: the safe-call temporary a
+    /// selector reads, or an immutable value a null test guards.
+    fn narrowed_receiver(&mut self, argument: KlibIrExprId, lowered: ExprId) -> ExprId {
+        let actual = self.lowered_type(lowered);
+        if !actual.is_nullable() {
+            return lowered;
+        }
+        let non_null = actual.non_null();
+        self.null_proven_field(argument, lowered, actual, non_null)
+            .unwrap_or(lowered)
     }
 
     /// The arguments a call through `applied` binds its class's formals to: a star reads as the
