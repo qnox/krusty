@@ -40,6 +40,7 @@ impl Checker<'_> {
                             );
                             implementation.declaring_receiver =
                                 declaring_receiver(&source, &implementation);
+                            implementation.actualized_expect_member = true;
                             implementation.ret = selected.ret;
                             implementation.member.params =
                                 std::mem::take(&mut selected.member.params);
