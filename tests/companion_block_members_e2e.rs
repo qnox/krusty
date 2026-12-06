@@ -1692,6 +1692,50 @@ fn block_and_companion_object_initialization_follow_each_release() {
 }
 
 #[test]
+fn lateinit_block_fields_take_their_setters_visibility_like_kotlinc() {
+    use krusty::kotlin_version::KotlinVersion;
+
+    const SOURCE: &str = r#"
+open class Storage {
+    companion {
+        lateinit var publicField: String
+        internal lateinit var internalField: String
+        protected lateinit var protectedField: String
+        private lateinit var privateField: String
+        lateinit var privateSetter: String
+            private set
+        lateinit var protectedSetter: String
+            protected set
+    }
+}
+"#;
+    let field_access = |bytes: &[u8]| {
+        krusty::jvm::classreader::parse_class(bytes)
+            .expect("parse Storage")
+            .fields
+            .into_iter()
+            .map(|field| (field.name, field.access))
+            .collect::<Vec<_>>()
+    };
+    for (release, features) in [
+        (
+            KotlinVersion::V2_4_21,
+            &["+CompanionBlocksAndExtensions"][..],
+        ),
+        (KotlinVersion::V2_5_0, &["+CompanionBlocks"][..]),
+    ] {
+        let build = ReleaseBuild::new("LateinitBlock", SOURCE, release, features);
+        let reference = field_access(&build.reference_class("Storage"));
+        assert_eq!(reference.len(), 6, "{release}: kotlinc backing fields");
+        assert_eq!(
+            field_access(&build.krusty_class("Storage")),
+            reference,
+            "{release}: backing field visibility"
+        );
+    }
+}
+
+#[test]
 fn interface_storage_initializers_use_the_interfaces_private_call_bridges() {
     let source = include_str!("box_regressions/interfaceBlockStorageCallsPrivateFunctions.kt");
     let build = ReleaseBuild::new(
