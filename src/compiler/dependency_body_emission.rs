@@ -1316,10 +1316,10 @@ fn prepare_bodyless_externals(
                 }
             }
         }
-        // A constructor the target implements is a declaration edge. Edges reached while
-        // walking raw library helpers may lack frozen constructor facts, but that does not make
-        // the represented class's serialized implementation executable in this unit.
-        if bodies.function(&identity).is_some_and(|(_, function)| {
+        // A target-owned constructor is normally a declaration edge. Its exact serialized
+        // expansion, when admitted, still has the outgoing edges of its delegated allocation
+        // and post-delegation statements.
+        let represented_constructor = bodies.function(&identity).is_some_and(|(_, function)| {
             matches!(
                 function.base.symbol.kind,
                 crate::metadata::klib_ir::KlibIrSymbolKind::Constructor
@@ -1333,10 +1333,7 @@ fn prepare_bodyless_externals(
                             (capabilities.target_represents_classifier)(class.classifier)
                         })
                 })
-            })
-        {
-            continue;
-        }
+            });
         let constructor = match capabilities
             .callees
             .authenticates_constructor(&identity, bodies)
@@ -1350,11 +1347,33 @@ fn prepare_bodyless_externals(
                 return false;
             }
         };
-        let edges = if constructor {
+        let edges = if represented_constructor {
+            match capabilities
+                .callees
+                .target_class_constructor_callees(&identity, bodies)
+            {
+                Ok(Some(edges)) => edges,
+                Ok(None) => continue,
+                Err(reason) => {
+                    diags.error(
+                        Span::new(0, 0),
+                        format!("invalid KLIB class initialization: {reason:?}"),
+                    );
+                    return false;
+                }
+            }
+        } else if constructor {
             match capabilities
                 .callees
                 .constructor_initialization_callees(&identity, bodies)
-            {
+                .and_then(|edges| match edges {
+                    Some(edges) => Ok(Some(edges)),
+                    // A class the target lays out runs this constructor's own statements at
+                    // each caller, as the closure walks them.
+                    None => capabilities
+                        .callees
+                        .target_class_constructor_callees(&identity, bodies),
+                }) {
                 Ok(edges) => edges.unwrap_or_default(),
                 Err(reason) => {
                     diags.error(
@@ -1365,7 +1384,22 @@ fn prepare_bodyless_externals(
                 }
             }
         } else {
-            crate::klib_lowering::emitted_body(bodies, &identity).callables
+            let emitted = crate::klib_lowering::emitted_body(bodies, &identity);
+            // A local class's superclass delegation links its constructor in the delegation
+            // role, which this walk decides as the unit's linker does.
+            for delegation in &emitted.superclass_delegations {
+                if let Err(reason) = capabilities
+                    .callees
+                    .check_superclass_delegation(delegation, bodies)
+                {
+                    diags.error(
+                        Span::new(0, 0),
+                        format!("invalid KLIB superclass delegation: {reason:?}"),
+                    );
+                    return false;
+                }
+            }
+            emitted.callables
         };
         let mut edges = edges;
         // The objects the body reads are materialized with the members dispatch reaches on them.
@@ -1374,7 +1408,7 @@ fn prepare_bodyless_externals(
             bodies,
             capabilities.callees,
             &identity,
-            constructor,
+            constructor && !represented_constructor,
         ) {
             Ok(initializations) => edges.extend(initializations),
             Err(error) => {
