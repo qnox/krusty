@@ -477,6 +477,8 @@ fn descriptor_shape(ty: Ty) -> DescriptorShape {
         | TyKind::OutProjection(bound)
         | TyKind::StarProjection(bound)
         | TyKind::RawProjection(bound) => descriptor_shape(bound),
+        // A capture erases to its upper bound, as a type parameter does.
+        TyKind::Captured(_, bounds) => descriptor_shape(bounds.upper),
         TyKind::InProjection(_) => {
             DescriptorShape::Class(classfile_internal_name_of(crate::types::wk::java_object()))
         }

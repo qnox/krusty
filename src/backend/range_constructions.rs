@@ -62,7 +62,7 @@ pub(crate) fn realize(
                 substitutions: Vec::new(),
                 defaults: Vec::new(),
                 extension_receiver_parameter: None,
-                relational_operator: false,
+                operator: None,
             }),
             dispatch_receiver,
             args,

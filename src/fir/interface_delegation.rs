@@ -28,13 +28,18 @@ pub enum ResolvedInterfaceDelegateSource {
 }
 
 /// One interface-delegation edge after semantic resolution.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ResolvedInterfaceDelegation {
     pub interface: ResolvedTy,
     pub source: ResolvedInterfaceDelegateSource,
     /// Exact forwarding declaration order selected in Pass 1. Function/property interleaving is a
     /// declaration fact and cannot be reconstructed from separate lowering loops.
     pub members: Box<[ResolvedDelegatedMember]>,
+    /// Members this delegation implements whose signatures mention an error type. No forwarder is
+    /// published for them: a [`ResolvedTy`] cannot carry an error. Abstract-obligation checking
+    /// still treats each declaration as implemented. The unresolved type is already reported on
+    /// the member, so a concrete subclass is not also told that it fails to implement it.
+    pub error_signature_declarations: Box<[DeclarationId]>,
 }
 
 /// Stable identity of one already-selected delegated accessor/function invocation.
@@ -73,7 +78,7 @@ pub struct ResolvedDelegatedCall {
     pub extension_receiver_parameter: Option<u32>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ResolvedDelegatedFunction {
     pub name: Box<str>,
     /// Parameter identities owned by the generated forwarding declaration.
@@ -95,7 +100,7 @@ pub struct ResolvedDelegatedTypeParameter {
     pub bounds: Box<[ResolvedTy]>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ResolvedDelegatedFunctionDeclaration {
     pub target: ResolvedFunctionOverrideTarget,
     pub owner: TypeName,
@@ -123,9 +128,31 @@ pub struct ResolvedDelegatedFunctionDeclaration {
     /// declaration, as above).
     pub operator: bool,
     pub infix: bool,
+    /// The Kotlin classifier that declares the overridden member, as a provider records it; a
+    /// member the delegated interface inherits names the supertype that declares it.
+    pub declaration_owner: Option<TypeName>,
+    /// How the overridden member is realized on its platform.
+    pub platform: PlatformMember,
+    /// The declaration's annotations as typed applications. A delegation forwarder carries the
+    /// annotations of the declaration it forwards.
+    pub annotations: Box<
+        [(
+            crate::types::ResolvedAnnotation,
+            crate::types::AnnotationRetention,
+        )],
+    >,
 }
 
+/// The platform realization of a provider's declaration: its target name and its erased signature,
+/// the identity under which a platform's own class describes the same member.
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PlatformMember {
+    pub name: Box<str>,
+    pub parameters: Box<[crate::types::Ty]>,
+    pub result: crate::types::Ty,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub enum ResolvedDelegatedMember {
     Function(ResolvedDelegatedFunction),
     Property(ResolvedDelegatedProperty),
@@ -167,6 +194,11 @@ pub struct ResolvedDelegatedPropertyDeclaration {
     pub getter_has_body: bool,
     /// As [`Self::getter_has_body`], for the overridden setter of a `var`.
     pub setter_has_body: bool,
+    /// As [`ResolvedDelegatedFunctionDeclaration::declaration_owner`].
+    pub declaration_owner: Option<TypeName>,
+    /// As [`ResolvedDelegatedFunctionDeclaration::platform`], for each accessor.
+    pub getter_platform: PlatformMember,
+    pub setter_platform: Option<PlatformMember>,
 }
 
 /// The call one generated forwarder makes on the delegate value's own static type.
@@ -236,7 +268,8 @@ fn type_parameters_payload_bytes(parameters: &[ResolvedDelegatedTypeParameter]) 
 
 impl ResolvedInterfaceDelegation {
     pub(super) fn storage_payload_bytes(&self) -> usize {
-        self.members.len() * std::mem::size_of::<ResolvedDelegatedMember>()
+        self.error_signature_declarations.len() * std::mem::size_of::<DeclarationId>()
+            + self.members.len() * std::mem::size_of::<ResolvedDelegatedMember>()
             + self
                 .members
                 .iter()

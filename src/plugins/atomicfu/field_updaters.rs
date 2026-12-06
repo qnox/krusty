@@ -186,6 +186,7 @@ fn lower_declaration(ir: &mut IrFile, updater: &FieldUpdater) -> LoweredUpdater 
         source_order: u32::MAX,
         property_delegate: false,
         deferred: false,
+        phase: crate::ir::IrStaticPhases::default(),
     });
     ir.mark_compiler_generated_static(static_index);
     let read = ir.add_expr(IrExpr::GetStatic(static_index));
@@ -346,7 +347,7 @@ fn external(function: &BoundRuntimeFunction) -> Callee {
         substitutions: Vec::new(),
         defaults: Vec::new(),
         extension_receiver_parameter: None,
-        relational_operator: false,
+        operator: None,
     }
 }
 

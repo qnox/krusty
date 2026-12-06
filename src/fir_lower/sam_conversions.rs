@@ -2,6 +2,7 @@
 
 use crate::fir::FirSamConversion;
 use crate::ir::{ExprId, IrExpr, IrSamTarget};
+use crate::types::Ty;
 
 pub(super) fn ir_sam_method(method: crate::fir::FirSamMethod) -> crate::ir::IrSamMethod {
     match method {
@@ -58,36 +59,14 @@ impl BodyLowering<'_> {
         {
             return;
         }
-        let Some((impl_fn, captures, _, arity)) =
-            self.ir.callable_reference_inline_template(expression)
+        let Some((impl_fn, captures, arity)) =
+            self.ir.reference_as_lambda_implementation(expression)
         else {
             return;
         };
         let Ok(arity) = u8::try_from(arity) else {
             return;
         };
-        // A capture-free reference has a complete generated parameter frame; it can use the
-        // same typed SAM-class realization as a source lambda without inventing capture names.
-        if captures.is_empty() {
-            let identities = (0..arity)
-                .map(|ordinal| {
-                    crate::ir::IrParameterIdentity::generated(
-                        crate::ir::IrGeneratedParameterRole::ReferenceInvokeValue {
-                            ordinal: u32::from(ordinal),
-                        },
-                        None,
-                    )
-                })
-                .collect();
-            self.ir
-                .fn_params
-                .insert(impl_fn, crate::ir::FnParamInfo::identities(identities));
-            self.ir.lambda_own_params_from.insert(impl_fn, 0);
-            self.ir.record_lambda_class_provenance(
-                impl_fn,
-                crate::ir::type_reflection::LambdaClassProvenance::SynthesizedAdapter,
-            );
-        }
         self.ir.exprs[expression as usize] = IrExpr::Lambda {
             impl_fn,
             arity,
@@ -155,6 +134,10 @@ impl BodyLowering<'_> {
             self.ir.sam_function_value_adapter(target, function, name)?;
         self.record_sam_adapter_origin(implementation);
         self.place_sam_adapter_in_lifting_sequence(implementation);
+        // The conversion's value is the interface, also for a call argument, which records no
+        // type of its own.
+        self.ir
+            .set_logical_type_if_absent(expression, Ty::obj_name(conversion.classifier));
         Some(expression)
     }
 

@@ -202,6 +202,70 @@ pub(super) fn source_property_visible(
 }
 
 impl SymbolResolver<'_> {
+    /// Select the nearest in-scope extension property, rejecting equal-rank candidates.
+    pub fn select_extension_property(
+        &self,
+        receiver: Ty,
+        name: &str,
+    ) -> Result<Option<PropertyInfo>, AmbiguousExtensionProperty> {
+        self.select_extension_property_for_access(
+            receiver,
+            name,
+            PropertyAccess::Read,
+            EqualCandidates::Ambiguous,
+        )
+    }
+
+    /// [`Self::select_extension_property`] for a property that an invoke call reaches, where the
+    /// caller decides whether equally specific candidates stay ambiguous.
+    pub fn extension_property_for_invoke(
+        &self,
+        receiver: Ty,
+        name: &str,
+        equal: EqualCandidates,
+    ) -> Result<Option<PropertyInfo>, AmbiguousExtensionProperty> {
+        self.select_extension_property_for_access(receiver, name, PropertyAccess::Read, equal)
+    }
+
+    pub(crate) fn select_extension_property_for_write(
+        &self,
+        receiver: Ty,
+        name: &str,
+    ) -> Result<Option<PropertyInfo>, AmbiguousExtensionProperty> {
+        self.select_extension_property_for_access(
+            receiver,
+            name,
+            PropertyAccess::Write,
+            EqualCandidates::Ambiguous,
+        )
+    }
+
+    fn select_extension_property_for_access(
+        &self,
+        receiver: Ty,
+        name: &str,
+        access: PropertyAccess,
+        equal: EqualCandidates,
+    ) -> Result<Option<PropertyInfo>, AmbiguousExtensionProperty> {
+        let levels = self.symbol_levels_in_scope(name);
+        for symbols in &levels {
+            let visible = level_properties(symbols)
+                .filter(|property| source_property_visible(self.lib, property));
+            if let Some(property) = self
+                .select_extension_property_from_callables(receiver, name, access, equal, visible)?
+            {
+                return Ok(Some(property));
+            }
+        }
+        if !self.visibility_suppressed {
+            return Ok(None);
+        }
+        // kotlinc's visibility error is one applicability group across the tower: once no level
+        // has a visible extension property, the invisible ones of every level compete together.
+        let all = levels.iter().flat_map(|symbols| level_properties(symbols));
+        self.select_extension_property_from_callables(receiver, name, access, equal, all)
+    }
+
     /// The extension property `name` a family of candidates selects for `receiver`: the nearest
     /// receiver rank among the visible, readable or writable candidates, then the most specific.
     pub(super) fn select_extension_property_from_callables<'p>(
@@ -209,6 +273,7 @@ impl SymbolResolver<'_> {
         receiver: Ty,
         name: &str,
         access: PropertyAccess,
+        equal: EqualCandidates,
         properties: impl IntoIterator<Item = &'p PropertyInfo>,
     ) -> Result<Option<PropertyInfo>, AmbiguousExtensionProperty> {
         let mut properties = properties.into_iter().peekable();
@@ -249,6 +314,9 @@ impl SymbolResolver<'_> {
         };
         candidates.retain(|(rank, _)| *rank == nearest);
         retain_most_specific_properties(&self.src, &mut candidates);
+        if equal == EqualCandidates::FirstDeclared {
+            candidates.truncate(1);
+        }
         match candidates.as_mut_slice() {
             [(_, property)] => Ok(Some(specialize_property(
                 &self.src,

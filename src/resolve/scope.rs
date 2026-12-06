@@ -431,6 +431,9 @@ pub(crate) struct Scope<'p, B> {
     /// `companion { … }` block member has no value receiver, only the companion-associated
     /// declarations of its classifier in lexical scope.
     companion_classifier: Option<crate::types::TypeName>,
+    /// Type-use annotations the function type a lambda rung is checked against writes on its
+    /// current receiver (`(@Ann A).() -> Unit`, `@Ann A.() -> Unit`).
+    receiver_type_annotations: Vec<crate::types::TypeName>,
     /// Bindings introduced by THIS scope, in declaration order. Declaration order is what makes
     /// `fun g(a: Int, b: Int = a)` resolve and `fun g(a: Int = b, b: Int)` not.
     ///
@@ -464,6 +467,7 @@ impl<'p, B> Scope<'p, B> {
             extension_receiver_declaration: None,
             extension_receiver_label: None,
             companion_classifier: None,
+            receiver_type_annotations: Vec::new(),
             bindings: RefCell::new(Vec::new()),
             flow: RefCell::new(Flow::default()),
         }
@@ -1374,6 +1378,28 @@ impl<'p, B> Scope<'p, B> {
         self.lambda_label = label;
         self.lambda_suspend = suspend;
         self
+    }
+
+    /// The type-use annotations written on this lambda rung's current receiver.
+    pub(crate) fn with_receiver_type_annotations(
+        mut self,
+        annotations: Vec<crate::types::TypeName>,
+    ) -> Self {
+        self.receiver_type_annotations = annotations;
+        self
+    }
+
+    /// The type-use annotations written on the receiver the rung `identity` introduces.
+    pub(crate) fn implicit_receiver_type_annotations(
+        &self,
+        identity: (usize, usize),
+    ) -> &[crate::types::TypeName] {
+        if identity.1 != 0 {
+            return &[];
+        }
+        self.ancestors()
+            .find(|scope| (*scope as *const Self as usize) == identity.0)
+            .map_or(&[], |scope| &scope.receiver_type_annotations[..])
     }
 
     pub(crate) fn with_lambda_expression(mut self, expression: Span) -> Self {

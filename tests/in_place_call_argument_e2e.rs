@@ -74,3 +74,16 @@ fn call_arguments_of_an_inline_only_call_run() {
         "in-place call arguments",
     );
 }
+
+/// A cast, an `is`/`!is` check and an `as?` of a stable local stay in place; a non-null cast or an
+/// `as?` of a call result stores its argument, as kotlinc's temporary for the checked value does.
+const TYPE_OPERATIONS: &str = include_str!("box_regressions/inPlaceTypeOperationArguments.kt");
+
+#[test]
+fn type_operation_arguments_of_an_inline_only_call_match_kotlinc() {
+    let classes = common::classes_against_kotlinc_module(&[(
+        "inPlaceTypeOperationArguments.kt",
+        TYPE_OPERATIONS,
+    )]);
+    assert_eq!(classes.differences(), Vec::<String>::new());
+}

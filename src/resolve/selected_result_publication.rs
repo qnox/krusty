@@ -631,7 +631,7 @@ fn suppress_enhanced_flexibility(selected: Ty, published: Ty, enhancement: &Type
                 && selected.suspend == published.suspend
                 && selected.params.len() == published.params.len() =>
         {
-            Ty::fun_with_shape(
+            published.with_components(
                 selected
                     .params
                     .iter()
@@ -651,9 +651,6 @@ fn suppress_enhanced_flexibility(selected: Ty, published: Ty, enhancement: &Type
                     published.ret,
                     enhancement.argument(selected.params.len()),
                 ),
-                published.context_count,
-                published.has_receiver,
-                published.suspend,
             )
         }
         (TyKind::Nullable(selected), TyKind::Nullable(published)) => Ty::nullable(
@@ -803,7 +800,7 @@ fn publish_selected(declared: Ty, selected: Ty, bindings: &crate::types::TyParam
                 && declared.suspend == selected.suspend
                 && declared.params.len() == selected.params.len() =>
         {
-            Ty::fun_with_shape(
+            selected.with_components(
                 declared
                     .params
                     .iter()
@@ -812,9 +809,6 @@ fn publish_selected(declared: Ty, selected: Ty, bindings: &crate::types::TyParam
                     .map(|(declared, selected)| publish_selected(declared, selected, bindings))
                     .collect(),
                 publish_selected(declared.ret, selected.ret, bindings),
-                selected.context_count,
-                selected.has_receiver,
-                selected.suspend,
             )
         }
         _ => selected,
@@ -851,7 +845,7 @@ fn align_publication(publication: Ty, selected: Ty) -> Ty {
                 && publication.suspend == selected.suspend
                 && publication.params.len() == selected.params.len() =>
         {
-            Ty::fun_with_shape(
+            selected.with_components(
                 publication
                     .params
                     .iter()
@@ -860,9 +854,6 @@ fn align_publication(publication: Ty, selected: Ty) -> Ty {
                     .map(|(publication, selected)| align_publication(publication, selected))
                     .collect(),
                 align_publication(publication.ret, selected.ret),
-                selected.context_count,
-                selected.has_receiver,
-                selected.suspend,
             )
         }
         (TyKind::Nullable(publication), TyKind::Nullable(selected)) => {
@@ -907,7 +898,7 @@ fn meet_publication(left: Ty, right: Ty) -> Ty {
                 && left.suspend == right.suspend
                 && left.params.len() == right.params.len() =>
         {
-            Ty::fun_with_shape(
+            left.with_components(
                 left.params
                     .iter()
                     .copied()
@@ -915,9 +906,6 @@ fn meet_publication(left: Ty, right: Ty) -> Ty {
                     .map(|(left, right)| meet_publication(left, right))
                     .collect(),
                 meet_publication(left.ret, right.ret),
-                left.context_count,
-                left.has_receiver,
-                left.suspend,
             )
         }
         (_, _) if left == right => left,

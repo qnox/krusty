@@ -70,8 +70,10 @@ impl Checker<'_> {
                 self.null_check_narrowings(scope, lhs, &mut proven, &mut declined);
                 proven.retain(|(_, ty)| !ty.is_unsigned());
                 self.apply_narrowings(scope, &proven, &declined, false);
+                // A nullable type parameter's value is `T & Any`, not the parameter whose bound
+                // admits null, so a generic call needing a non-null argument accepts it.
                 let result = match lt0.kind() {
-                    TyKind::Nullable(inner) => inner,
+                    TyKind::Nullable(inner) if !inner.is_ty_param() => inner,
                     _ => lt,
                 };
                 self.record_flexible_alias(e, lhs, true);

@@ -212,7 +212,18 @@ impl InnerClasses {
                                 ir, class_id,
                             ),
                     );
-                    0x0008 | 0x0010 | public
+                    // A class kotlinc writes for a callable reference is synthetic, wherever it
+                    // is also the implementation of a functional interface.
+                    let reference = if class
+                        .lambda
+                        .as_ref()
+                        .is_some_and(|lambda| lambda.sam_reference)
+                    {
+                        0x1000
+                    } else {
+                        0
+                    };
+                    reference | 0x0008 | 0x0010 | public
                 } else {
                     class_access(ir, class)
                 },
@@ -466,6 +477,28 @@ pub(crate) fn foreign_declaration(
         return None;
     }
     enclosing_function(ir, class.enclosure?, &|function| {
+        ir.foreign_inline_templates.contains(&function)
+    })
+}
+
+/// The foreign inline template whose body holds the call `class` is a call-site copy for: the
+/// copy is that template's expansion, read here and written by the file that declares the
+/// template.
+pub(crate) fn foreign_copy_template(
+    ir: &IrFile,
+    class: &krusty::ir::IrClass,
+) -> Option<krusty::ir::FunId> {
+    let caller = class
+        .lambda
+        .as_ref()
+        .and_then(|lambda| ir.specialized_functions.get(&lambda.invoke))
+        .map(|copy| copy.caller)
+        .or_else(|| {
+            ir.class_id_by_name(class.fq_name)
+                .and_then(|id| ir.specialized_anonymous_classes.get(&id))
+                .map(|copy| copy.caller)
+        })??;
+    enclosing_function(ir, caller, &|function| {
         ir.foreign_inline_templates.contains(&function)
     })
 }
@@ -818,6 +851,7 @@ mod tests {
                     krusty::fir::CallableId::from_raw(0),
                 ),
                 inline_callee_source_name: "update".to_string(),
+                inline_callee_default_entry: false,
                 parent: None,
                 consumed_inline_capture: false,
             },
@@ -846,6 +880,7 @@ mod tests {
             lambda_origin: None,
             sam: None,
             sam_reference: false,
+            function_delegate: None,
         });
         ir.add_class(closure);
         implementation

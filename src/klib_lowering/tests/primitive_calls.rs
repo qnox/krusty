@@ -598,7 +598,7 @@ fn klib_member_primitives_survive_both_frozen_views() {
                 substitutions: Vec::new(),
                 defaults: Vec::new(),
                 extension_receiver_parameter: None,
-                relational_operator: false,
+                operator: None,
             }),
             dispatch_receiver: None,
             args: Vec::new(),

@@ -53,8 +53,8 @@ use crate::types::{EqualityMode, Ty, TyKind, TypeName};
 use super::class_stability::{read_stable, ParameterStability};
 use super::runtime::{self, ComposeRuntime};
 use super::source_facts::{
-    function_body, lambda_body, ArgumentState, ComposableCallSite, ComposableLambda, Memoization,
-    RestartableFunction, TrackedParameter,
+    function_body, lambda_body, ArgumentState, ComposableCallSite, ComposableLambda,
+    DefaultArgument, DefaultKind, Memoization, RestartableFunction, TrackedParameter,
 };
 
 /// Bits per parameter slot of a `$changed` int, after its low "force" bit.
@@ -252,7 +252,12 @@ pub(super) fn transform(ir: &mut IrFile) {
         lambda_group(ir, &facts.runtime, lambda);
         annotate_lambda(ir, lambda);
     }
-    super::singleton_lambdas::memoize(ir, &facts.runtime, &facts.lambdas, facts.singletons);
+    super::singleton_lambdas::memoize(
+        ir,
+        &facts.runtime,
+        &facts.lambdas,
+        (facts.singletons, facts.singleton_creation),
+    );
     for lambda in &facts.lambdas {
         if matches!(lambda.memoization, Memoization::Instance { .. }) {
             instantiate(ir, &facts.runtime, lambda);
@@ -412,9 +417,18 @@ fn place_lambda(
     }
     let identities = &mut ir.fn_params.entry(function).or_default().identities;
     if dirty.is_some() {
+        // The caller's `$dirty` is a value the lambda captures, as a captured local is named.
         identities.insert(
             captures as usize,
-            IrParameterIdentity::producer_value("$dirty"),
+            IrParameterIdentity::captured_value(
+                Some("$dirty".to_string()),
+                captures,
+                crate::ir::IrValueCapture {
+                    declaration: crate::ir::IrCapturedDeclaration::Parameter,
+                    capturer: crate::ir::IrCapturingCallable::Lambda,
+                    crossinline_parameter: None,
+                },
+            ),
         );
     }
     identities.extend([
@@ -431,8 +445,28 @@ fn place_lambda(
     };
     *arity = composer_arity(lambda.parameters.len());
     captured.extend(dirty_capture);
-    // The standalone function is never emitted, and its library calls lack the composer.
+    // The standalone function is not emitted unless the callee receives the lambda as a value, and
+    // its composable calls lack the composer: retire its library calls, and empty its statements and
+    // result, which hold the calls of the caller's own file. An emitted one takes the body below.
     retire_library_calls(ir, body);
+    let standalone = lambda_body(ir, function)
+        .expect("a composable lambda has a block body")
+        .block;
+    ir.exprs[standalone as usize] = IrExpr::Block {
+        stmts: Vec::new(),
+        value: None,
+    };
+    // The lambda's last expression is returned from the function body, outside that block.
+    if let IrExpr::Block { stmts, .. } = &ir.exprs[body as usize] {
+        if let Some(&IrExpr::Return(Some(result))) =
+            stmts.last().map(|&end| &ir.exprs[end as usize])
+        {
+            ir.exprs[result as usize] = IrExpr::Block {
+                stmts: Vec::new(),
+                value: None,
+            };
+        }
+    }
     for site in &lambda.calls {
         pass_composer(ir, slots, callees, site);
     }
@@ -440,31 +474,58 @@ fn place_lambda(
         unreachable!("a placed lambda's template is a block");
     };
     let mut statements = Vec::with_capacity(stmts.len() + 2);
+    let first_statement = stmts.first().copied();
     if let Some(information) = &lambda.source_information {
         let composer = ir.add_expr(IrExpr::GetValue(slots.composer));
         let key = ir.add_expr(IrExpr::Const(IrConst::Int(lambda.key)));
         let text = ir.add_expr(IrExpr::Const(IrConst::String(information.as_str().into())));
-        statements.push(runtime::call(
+        let start = runtime::call(
             ir,
             &runtime.source_information_marker_start,
             None,
             vec![composer, key, text],
-        ));
+        );
+        // kotlinc lines the opening marker with the body's first statement.
+        if let Some(first) = first_statement {
+            ir.copy_position(first, start);
+        }
+        statements.push(start);
     }
     statements.extend(stmts);
     if lambda.source_information.is_some() {
         let composer = ir.add_expr(IrExpr::GetValue(slots.composer));
-        statements.push(runtime::call(
+        let end = runtime::call(
             ir,
             &runtime.source_information_marker_end,
             None,
             vec![composer],
-        ));
+        );
+        // So does the closing one, whatever statement the body ends with.
+        if let Some(first) = first_statement {
+            ir.copy_position(first, end);
+        }
+        statements.push(end);
     }
     ir.exprs[template as usize] = IrExpr::Block {
         stmts: statements,
         value,
     };
+    if let Some(emitted) = lambda.emitted {
+        // The function holds the body the call would place, as kotlinc emits it, and the lambda
+        // keeps no template.
+        let IrExpr::Block { stmts, .. } = ir.exprs[template as usize].clone() else {
+            unreachable!("a placed lambda's template is a block");
+        };
+        ir.exprs[standalone as usize] = IrExpr::Block { stmts, value: None };
+        if let IrExpr::Lambda { inline_body, .. } = &mut ir.exprs[lambda.lambda as usize] {
+            *inline_body = None;
+        }
+        let annotations = ir.function_annotations.entry(function).or_default();
+        annotations.push(runtime::composable());
+        if lambda.key_meta {
+            annotations.push(runtime::function_key_meta(emitted.key, emitted.offsets));
+        }
+    }
 }
 
 /// Give the function a composable lambda is lowered to the `$composer` and `$changed` its value
@@ -882,6 +943,8 @@ fn pass_composer(
         call,
         ref arguments,
         library_mask,
+        inline_callee,
+        ref value_parameters,
         receiver,
         ref stability,
         marker: _,
@@ -937,6 +1000,8 @@ fn pass_composer(
         }
         physical.push(composer);
         physical.extend(changed);
+        // The extension receiver, which realization puts first, is no operand of `physical` yet.
+        let mask_operand = physical.len() as u32 + u32::from(receiver);
         if library_mask {
             let mask = ir.add_expr(IrExpr::Const(IrConst::Int(omitted)));
             ir.mark_positionless(mask);
@@ -950,6 +1015,20 @@ fn pass_composer(
             defaults.clear();
         }
         *args = physical;
+        // An inline callee's body tests the mask itself: the inliner resolves those tests with
+        // this call's constant, as it does a `$default` bridge's.
+        if library_mask && inline_callee {
+            let first = u32::from(receiver);
+            let parameters = (first..first + declared.len() as u32).collect();
+            ir.inline_default_masks.insert(
+                call,
+                crate::ir::IrInlineDefaultMask {
+                    mask: mask_operand,
+                    parameters,
+                    value_parameters: value_parameters.clone(),
+                },
+            );
+        }
         return;
     }
     // Another file's composable takes them too, once that file's own pass gives it them: the call
@@ -1231,6 +1310,22 @@ fn dirty_preamble(
                 when
             }
         };
+        // A default that is not static is evaluated by the defaults group, so an omitted
+        // argument is not compared: its state is the same as last time.
+        let compared = match (parameter.default, slots.default) {
+            (
+                Some(DefaultArgument {
+                    kind: DefaultKind::Computed,
+                    ..
+                }),
+                Some(default),
+            ) => {
+                let bit = and_constant(ir, default, default_bit(index - receiver));
+                let given = int_comparison(ir, IrBinOp::Eq, bit, 0);
+                short_circuit_and(ir, given, compared)
+            }
+            _ => compared,
+        };
         let different = ir.add_expr(IrExpr::Const(IrConst::Int(bits_for_slot(DIFFERENT, slot))));
         let same = ir.add_expr(IrExpr::Const(IrConst::Int(bits_for_slot(SAME, slot))));
         let state = ir.add_expr(IrExpr::When {
@@ -1241,7 +1336,13 @@ fn dirty_preamble(
         let update = or_into(ir, dirty, state);
         let compare = match (parameter.default, slots.default) {
             // A constant default is static: an omitted argument needs no comparison.
-            (Some(_), Some(default)) => {
+            (
+                Some(DefaultArgument {
+                    kind: DefaultKind::Static,
+                    ..
+                }),
+                Some(default),
+            ) => {
                 let omitted = is_omitted(ir, default, index - receiver);
                 let static_bits =
                     ir.add_expr(IrExpr::Const(IrConst::Int(bits_for_slot(STATIC, slot))));
@@ -1284,27 +1385,133 @@ fn is_omitted(ir: &mut IrFile, default: u32, index: u32) -> ExprId {
 }
 
 /// `if ($default and bit != 0) p = <default>` for each parameter with a default value, which the
-/// group runs before the body.
-fn assign_defaults(ir: &mut IrFile, facts: &RestartableFunction, slots: Slots) -> Vec<ExprId> {
+/// group runs before the body. A default computed from a parameter is not static: the whole
+/// assignment moves into a defaults group, which kotlinc brackets with `startDefaults` and
+/// `endDefaults`.
+///
+/// ```text
+/// $composer.startDefaults()
+/// if ($changed and 1 == 0 || $composer.defaultsInvalid) {
+///     if ($default and 2 != 0) { p = <default>; $dirty = $dirty and <slot's bits>.inv() }
+/// } else {
+///     $composer.skipToGroupEnd()
+///     if ($default and 2 != 0) $dirty = $dirty and <slot's bits>.inv()
+/// }
+/// $composer.endDefaults()
+/// ```
+///
+/// A static default leaves its slot's `$dirty` bits alone, and the group's else branch holds only
+/// the clears of the computed ones.
+fn assign_defaults(
+    ir: &mut IrFile,
+    runtime: &ComposeRuntime,
+    facts: &RestartableFunction,
+    slots: Slots,
+) -> Vec<ExprId> {
     let receiver = u32::from(facts.receiver);
     let Some(default) = slots.default else {
         return Vec::new();
     };
-    (0u32..)
+    let defaulted = (0u32..)
         .zip(&facts.parameters)
         .filter_map(|(index, parameter)| Some((index, parameter.default?)))
-        .map(|(index, value)| {
+        .collect::<Vec<_>>();
+    if defaulted
+        .iter()
+        .all(|(_, argument)| argument.kind == DefaultKind::Static)
+    {
+        return defaulted
+            .into_iter()
+            .map(|(index, argument)| {
+                let omitted = is_omitted(ir, default, index - receiver);
+                let assign = ir.add_expr(IrExpr::SetValue {
+                    var: index,
+                    value: argument.value,
+                });
+                if_then(ir, omitted, assign)
+            })
+            .collect();
+    }
+    let composer = |ir: &mut IrFile| ir.add_expr(IrExpr::GetValue(slots.composer));
+    let clear = |ir: &mut IrFile, index: u32| {
+        let int = index / SLOTS_PER_INT as u32;
+        let slot = index % SLOTS_PER_INT as u32;
+        let dirty = slots
+            .dirty_int(int)
+            .expect("a computed default is read by the body, which has a `$dirty` for each int");
+        let kept = !bits_for_slot(SLOT_MASK, slot);
+        let value = and_constant(ir, dirty, kept);
+        ir.add_expr(IrExpr::SetValue { var: dirty, value })
+    };
+    let mut evaluate = Vec::new();
+    let mut reuse = Vec::new();
+    for (index, argument) in defaulted {
+        let omitted = is_omitted(ir, default, index - receiver);
+        let assign = ir.add_expr(IrExpr::SetValue {
+            var: index,
+            value: argument.value,
+        });
+        let mut statements = vec![assign];
+        if argument.kind == DefaultKind::Computed {
+            statements.push(clear(ir, index));
             let omitted = is_omitted(ir, default, index - receiver);
-            let assign = ir.add_expr(IrExpr::SetValue { var: index, value });
-            if_then(ir, omitted, assign)
-        })
-        .collect()
+            let cleared = clear(ir, index);
+            reuse.push(if_then(ir, omitted, cleared));
+        }
+        evaluate.push(if_then_all(ir, omitted, statements));
+    }
+    let receiver_of_start = composer(ir);
+    let start = runtime::call(
+        ir,
+        &runtime.start_defaults,
+        Some(receiver_of_start),
+        Vec::new(),
+    );
+    let changed = and_constant(ir, slots.changed, 1);
+    let first = int_comparison(ir, IrBinOp::Eq, changed, 0);
+    let receiver_of_invalid = composer(ir);
+    let invalid = runtime::call(
+        ir,
+        &runtime.defaults_invalid,
+        Some(receiver_of_invalid),
+        Vec::new(),
+    );
+    let reevaluate = short_circuit_or(ir, first, invalid);
+    let then = ir.add_expr(IrExpr::Block {
+        stmts: evaluate,
+        value: None,
+    });
+    let receiver_of_skip = composer(ir);
+    let skip = runtime::call(
+        ir,
+        &runtime.skip_to_group_end,
+        Some(receiver_of_skip),
+        Vec::new(),
+    );
+    reuse.insert(0, skip);
+    let otherwise = ir.add_expr(IrExpr::Block {
+        stmts: reuse,
+        value: None,
+    });
+    let group = ir.add_expr(IrExpr::When {
+        branches: vec![(Some(reevaluate), then), (None, otherwise)],
+        origin: crate::ir::IrWhenOrigin::Synthesized,
+    });
+    ir.whens.exhaustive.insert(group, Ty::Unit);
+    let receiver_of_end = composer(ir);
+    let end = runtime::call(ir, &runtime.end_defaults, Some(receiver_of_end), Vec::new());
+    vec![start, group, end]
 }
 
 /// `if (condition) statement`
 fn if_then(ir: &mut IrFile, condition: ExprId, statement: ExprId) -> ExprId {
+    if_then_all(ir, condition, vec![statement])
+}
+
+/// `if (condition) { statements }`
+fn if_then_all(ir: &mut IrFile, condition: ExprId, statements: Vec<ExprId>) -> ExprId {
     let then = ir.add_expr(IrExpr::Block {
-        stmts: vec![statement],
+        stmts: statements,
         value: None,
     });
     let otherwise = ir.add_expr(IrExpr::Block {
@@ -1341,6 +1548,18 @@ fn has_differences(ir: &mut IrFile, facts: &RestartableFunction, slots: Slots) -
         .next()
         .expect("the first int always has a difference test");
     differences.fold(first, |left, right| short_circuit_or(ir, left, right))
+}
+
+/// `left && right`
+fn short_circuit_and(ir: &mut IrFile, left: ExprId, right: ExprId) -> ExprId {
+    let no = ir.add_expr(IrExpr::Const(IrConst::Boolean(false)));
+    let and = ir.add_expr(IrExpr::When {
+        branches: vec![(Some(left), right), (None, no)],
+        origin: crate::ir::IrWhenOrigin::Synthesized,
+    });
+    ir.whens.exhaustive.insert(and, Ty::Boolean);
+    ir.short_circuits.insert(and, IrShortCircuitKind::And);
+    and
 }
 
 /// `left || right`
@@ -1401,7 +1620,7 @@ fn restart_group(ir: &mut IrFile, runtime: &ComposeRuntime, facts: &RestartableF
         vec![any_changed, force],
     );
 
-    let defaults = assign_defaults(ir, facts, slots);
+    let defaults = assign_defaults(ir, runtime, facts, slots);
     let executed = traced(
         ir,
         runtime,

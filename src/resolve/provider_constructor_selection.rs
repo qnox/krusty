@@ -276,6 +276,20 @@ impl Checker<'_> {
                 .as_ref()
                 .filter(|signature| signature.params.len() == parameter_count)
             {
+                // A constructor takes no more type arguments than its class has type parameters. (A local
+                // class's list also carries the enclosing parameters it captures, so a shorter list is
+                // not judged here.)
+                if applied_classifier.is_none()
+                    && !explicit_type_arguments.is_empty()
+                    && explicit_type_arguments.len() > signature.formals.len()
+                {
+                    self.report_call_type_argument_count(
+                        call,
+                        signature.formals.len(),
+                        &Self::generic_constructor_display(signature, &member),
+                    );
+                    return Ok(LibraryConstructorSelection::Rejected(Ty::Error));
+                }
                 // Explicit type arguments are fixed before any argument is inferred: one outside
                 // its bound rejects the constructor whatever its arguments are (`Box<String>("")`).
                 if let Some(failure) = self.explicit_constructor_bound_violation(
@@ -338,6 +352,8 @@ impl Checker<'_> {
                     );
                     return Ok(LibraryConstructorSelection::Rejected(Ty::Error));
                 }
+                let explicit_bindings =
+                    crate::symbol_resolver::seeded_gsig_binds(signature, &explicit_type_arguments);
                 let mut enclosing_context_formals = crate::fx_hash::HashSet::default();
                 let actuals = args
                     .iter()
@@ -360,6 +376,36 @@ impl Checker<'_> {
                             && self.lambda_parameters_are_contextual(argument)
                             && !self.expr_types[argument.0 as usize].mentions_error()
                             && !self.expr_types[argument.0 as usize].mentions_pending();
+                        // A lambda bound to a bare type variable has no function shape to wait
+                        // for: kotlinc analyzes it as a standalone literal, and its natural
+                        // function type is the evidence for that variable.
+                        let element = if call_sig.vararg_index == Some(parameter) && !whole_array {
+                            symbolic.array_read_elem().unwrap_or(symbolic)
+                        } else {
+                            symbolic
+                        };
+                        let unshaped_lambda = matches!(expression, Expr::Lambda { .. })
+                            && !checked_lambda
+                            && !self.is_call_argument(call)
+                            && matches!(
+                                element.non_null().kind(),
+                                TyKind::TyParam(..) | TyKind::Var(..)
+                            )
+                            && super::lambda_call_shapes::unfixed_parameter(
+                                element,
+                                &explicit_bindings,
+                            )
+                            .is_some_and(|element| {
+                                self.lambda_awaits_unshaped_analysis(argument, element)
+                            });
+                        if unshaped_lambda {
+                            let natural = self.check_unshaped_argument(
+                                scope,
+                                argument,
+                                call_implicit_lambda_label(self.file, call),
+                            );
+                            return Some((source, parameter, natural, whole_array));
+                        }
                         if (matches!(expression, Expr::Lambda { .. }) && !checked_lambda)
                             || (matches!(expression, Expr::CallableRef { .. })
                                 && symbolic.non_null().is_fun())
@@ -655,6 +701,14 @@ impl Checker<'_> {
                 // binding (`C<T : Bound>` expected as `I<Unrelated>` through `C<T> : I<T>`).
                 // Revalidate the completed classifier bindings here; validating only the earlier
                 // argument constraints lets an impossible expected type construct C<Unrelated>.
+                // A formal that only another formal's bound mentions (`D : Data<E>`) is solved by
+                // reading the applied supertype of the formal's binding, as for a call.
+                crate::symbol_resolver::resolve_bound_violating_bindings(
+                    Some(&source),
+                    signature,
+                    &mut bindings,
+                    explicit_type_arguments.as_slice(),
+                );
                 let violated_bound = crate::symbol_resolver::generic_binding_bound_violation(
                     signature,
                     &bindings,

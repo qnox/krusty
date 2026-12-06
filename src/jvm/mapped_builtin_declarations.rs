@@ -9,7 +9,10 @@ use crate::types::{type_name, Ty, TypeName};
 
 mod predefined_enhancements;
 
-pub use predefined_enhancements::enhance_jdk_signature;
+pub use predefined_enhancements::{
+    classpath_jdk_parameter_rejects_null, classpath_jdk_result_is_not_null,
+    enhance_classpath_jdk_signature, enhance_jdk_signature,
+};
 
 const SPECIAL_REALIZATIONS_2_4: &str =
     include_str!("mapped_builtin_declarations/special_realizations_2_4.tsv");
@@ -465,6 +468,16 @@ fn descriptor_parameters(descriptor: &str) -> &str {
         Some(close) => &descriptor[..=close],
         None => descriptor,
     }
+}
+
+/// Whether `physical_owner` is the JVM type a Kotlin property's realizing method is declared on.
+/// `java.util.Collection` owns `size`; `java.util.List` does not, even though the JDK interface
+/// also declares `size()`. That method realizes `Collection.size`.
+pub(super) fn owns_property_realization(physical_owner: TypeName) -> bool {
+    special_realizations().iter().any(|realization| {
+        realization.kind == MappedBuiltinMemberKind::Property
+            && realization.physical_owner == physical_owner
+    })
 }
 
 /// Physical spelling for an already-resolved mapped-builtin call. The owner may be either the

@@ -16,7 +16,14 @@
 #   - A baseline must be an ancestor of HEAD. History rewrites must map it to the same tree in
 #     the rewritten history; an available but unrelated old release tag is not a valid baseline.
 #
+# Modeled releases: a `#modeled <reference-version>` line names a release whose recorded data
+# (feature, argument, diagnostic tables) krusty vendors before it validates that release. It is
+# NOT supported: no CI lane, default, flag or environment selects it, and every other reader of
+# this file skips the line as a comment. Replace the line with a supported entry once the release
+# passes the harness.
+#
 # Add a line only once that reference version actually passes the harness (it is a correctness claim).
 #
 # reference   baseline
 2.4.21        6782ee02a03022d258ec7945539f5e224034038a
+#modeled 2.5.0-RC2

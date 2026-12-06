@@ -98,7 +98,8 @@ pub(super) fn predeclare_interface_delegation_fields(
                 IrField::new(format!("$$delegate_{ordinal}"), delegation.interface.get())
                     .with_is_final(true)
                     .with_is_private(true)
-                    .with_compiler_generated(true),
+                    .with_compiler_generated(true)
+                    .with_interface_delegate(true),
             );
             ir.checked_interface_delegation_fields
                 .insert((declaration, ordinal), field);
@@ -162,6 +163,41 @@ struct DelegationSite {
     ordinal: usize,
 }
 
+/// The typed annotation applications of the declaration a forwarder overrides, each with its
+/// retention: a module declaration's checked applications, or the provider's own for a dependency.
+fn overridden_annotations<'a>(
+    index: &'a ResolvedModuleIndex,
+    overridden: &'a crate::fir::ResolvedDelegatedFunctionDeclaration,
+) -> Option<
+    Vec<(
+        &'a crate::types::ResolvedAnnotation,
+        crate::types::AnnotationRetention,
+    )>,
+> {
+    match overridden.target {
+        ResolvedFunctionOverrideTarget::Module(callable) => {
+            let header = index.callable(callable)?;
+            index
+                .declaration_applied_annotations(header.declaration)
+                .iter()
+                .map(|application| {
+                    Some((
+                        application,
+                        index.checked_annotation_retention(application.annotation)?,
+                    ))
+                })
+                .collect()
+        }
+        ResolvedFunctionOverrideTarget::External(_) => Some(
+            overridden
+                .annotations
+                .iter()
+                .map(|(application, retention)| (application, *retention))
+                .collect(),
+        ),
+    }
+}
+
 fn materialize_delegation(
     index: &ResolvedModuleIndex,
     site: DelegationSite,
@@ -174,7 +210,7 @@ fn materialize_delegation(
         class,
         ordinal: delegation_ordinal,
     } = site;
-    delegation
+    let delegated_interface = delegation
         .interface
         .get()
         .non_null()
@@ -182,6 +218,15 @@ fn materialize_delegation(
         .ok_or(FirFileLoweringFailure::MissingClassifier(declaration))?;
     let delegation_ordinal = u32::try_from(delegation_ordinal)
         .map_err(|_| FirFileLoweringFailure::ValueIdentityOverflow)?;
+    let origin = |declaration_owner: Option<crate::types::TypeName>,
+                  platform: &crate::fir::PlatformMember| {
+        crate::ir::IrInterfaceDelegationOrigin {
+            interface: delegated_interface,
+            delegation: delegation_ordinal,
+            declared_by_interface: declaration_owner == Some(delegated_interface),
+            platform: platform.clone(),
+        }
+    };
     let field = if let ResolvedInterfaceDelegateSource::ConstructorProperty(parameter) =
         delegation.source
     {
@@ -273,6 +318,27 @@ fn materialize_delegation(
                     result,
                 );
                 ir.fn_source_names.insert(function, member.name.to_string());
+                let overridden = member
+                    .overridden
+                    .first()
+                    .ok_or(FirFileLoweringFailure::MissingClassifier(declaration))?;
+                ir.interface_delegation_origins.insert(
+                    function,
+                    origin(overridden.declaration_owner, &overridden.platform),
+                );
+                // The forwarder carries the annotations of the declaration it overrides.
+                let annotations = overridden_annotations(index, overridden)
+                    .ok_or(FirFileLoweringFailure::MissingClassifier(declaration))?;
+                if !annotations.is_empty() {
+                    ir.function_annotations.insert(
+                        function,
+                        crate::ir::DeclarationAnnotations::from_resolved(
+                            annotations
+                                .iter()
+                                .map(|(application, retention)| (*application, *retention)),
+                        ),
+                    );
+                }
                 // The forwarder's status is the shared override rule over the declarations it
                 // overrides, read from the published index.
                 let status = index.delegated_function_status(&member.overridden);
@@ -469,6 +535,18 @@ fn materialize_delegation(
                     identities.push(crate::ir::IrParameterIdentity::property_setter_value());
                     ir.fn_params
                         .insert(setter, crate::ir::FnParamInfo::identities(identities));
+                }
+                let overridden = property
+                    .overridden
+                    .first()
+                    .ok_or(FirFileLoweringFailure::MissingClassifier(declaration))?;
+                ir.interface_delegation_origins.insert(
+                    getter,
+                    origin(overridden.declaration_owner, &overridden.getter_platform),
+                );
+                if let Some((setter, platform)) = setter.zip(overridden.setter_platform.as_ref()) {
+                    ir.interface_delegation_origins
+                        .insert(setter, origin(overridden.declaration_owner, platform));
                 }
                 let implementation_owner = ir.classes[class as usize].fq_name;
                 let implementation = property
@@ -738,7 +816,7 @@ fn delegated_call(
                 substitutions: Vec::new(),
                 defaults: Vec::new(),
                 extension_receiver_parameter: None,
-                relational_operator: false,
+                operator: None,
             },
             (0..semantic_parameters.len())
                 .map(|ordinal| ir.add_expr(IrExpr::GetValue(ordinal as u32 + 1)))

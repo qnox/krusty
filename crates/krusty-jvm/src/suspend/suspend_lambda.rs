@@ -20,7 +20,7 @@ use super::cps::{
     SuspendLambdaParameters, TransformedMachine,
 };
 use super::{append_continuation, box_returns, continuation_ty, ensure_tail_return, int_ty};
-use crate::lambda_classes::{site, Site};
+use crate::lambda_classes::{site, suspend_site_requires_reification, Site};
 use krusty::fx_hash::HashSet;
 use krusty::ir::{
     ClassId, ExprId, IrConst, IrCtorArg, IrExpr, IrField, IrFile, IrParameterRole, IrTypeOp,
@@ -108,7 +108,12 @@ pub(super) fn route(
     if specialized {
         site.class = super::specialized_lambda_classes::placeholder(route.facade, fid);
     }
+    let requires_reification = !specialized && suspend_site_requires_reification(ir, fid, &site);
     let class = declare_class(ir, &site, &captures, &parameters);
+    if requires_reification {
+        // kotlinc constructs the declaration's class behind `needClassReification`.
+        ir.reified_anonymous_declarations.insert(class);
+    }
     let internal = site.class;
     if specialized {
         route.outputs.specialized_lambda_classes.record(fid, class);
@@ -258,6 +263,7 @@ pub(super) fn route(
             continuation_class: internal.render(),
             suspensions,
             fake_continuations,
+            block_continuations: Vec::new(),
             lambda: Some(SuspendLambdaMachine {
                 parameter_reads,
                 declared_spill_fields,

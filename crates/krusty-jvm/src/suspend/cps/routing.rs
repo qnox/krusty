@@ -50,6 +50,9 @@ pub(crate) struct TransformedMachine {
     /// blocks. Each is written as kotlinc's fake continuation, which the transformer replaces with
     /// the machine's continuation, or with `$completion` when every point is a tail call.
     pub fake_continuations: Vec<ExprId>,
+    /// Those of `fake_continuations` inside its `suspendCoroutineUninterceptedOrReturn` blocks. A
+    /// body kept for inlining borrows its caller's continuation and reads `$completion` there.
+    pub block_continuations: Vec<ExprId>,
 }
 
 /// What the transformer's lambda mode needs from a suspend lambda's `invokeSuspend` beyond its

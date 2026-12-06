@@ -52,6 +52,14 @@ pub trait BackendClassifierSource {
         }
     }
 
+    /// The dependency module whose declaration of `classifier` the module's own declaration
+    /// redeclares, the way a platform module's class replaces a common module's on its classpath:
+    /// the KLIB module the dependency's classifier record names, when the module declares
+    /// `classifier` too. Only a view that federates the module with its dependencies can tell.
+    fn redeclared_dependency_module(&self, _classifier: TypeName) -> Option<String> {
+        None
+    }
+
     /// Whether `ancestor` is `classifier` or one of the supertypes its facts publish, transitively.
     fn is_subclassifier(&self, classifier: TypeName, ancestor: TypeName) -> bool {
         is_subclassifier(self, classifier, ancestor)
@@ -981,6 +989,21 @@ impl<'a> CheckedBackendClassifiers<'a> {
 }
 
 impl BackendClassifierSource for CheckedBackendClassifiers<'_> {
+    fn redeclared_dependency_module(&self, classifier: TypeName) -> Option<String> {
+        if !self
+            .module
+            .classifier(classifier)
+            .is_some_and(|fact| fact.source)
+        {
+            return None;
+        }
+        self.dependencies
+            .classifier(classifier)?
+            .klib_identity
+            .as_ref()
+            .map(|identity| identity.module.clone())
+    }
+
     fn classifier_declaration_name(
         &self,
         declaration: crate::libraries::ClassifierDeclarationKey,
@@ -1475,6 +1498,45 @@ mod tests {
             assert_eq!(class.declaration_name, fact.declaration_name);
         }
         facts
+    }
+
+    #[test]
+    fn a_source_class_redeclares_the_dependency_module_that_declares_it() {
+        use crate::libraries::{KlibClassIdentity, LibraryType, ResolvedSymbols};
+        use crate::symbol_source::{SymbolNamespace, SymbolSource};
+        use std::sync::Arc;
+
+        struct Library(TypeName);
+        impl SymbolSource for Library {
+            fn symbols(&self, _: SymbolNamespace, name: &str) -> std::rc::Rc<ResolvedSymbols> {
+                let mut record = ResolvedSymbols::default();
+                if name == self.0.nested_segment_ref() {
+                    let mut class = LibraryType::declaration_header();
+                    class.klib_identity = Some(KlibClassIdentity {
+                        module: "lib-common".to_string(),
+                        signature: crate::metadata::id_signature::KlibPublicIdSignature::classifier(
+                            self.0,
+                        ),
+                    });
+                    record.classifier_name = Some(self.0);
+                    record.classifier = Some(Arc::new(class));
+                }
+                std::rc::Rc::new(record)
+            }
+        }
+
+        let facts = classifier_name_snapshot("package redeclared\nclass Shared\nclass Own\n");
+        let name =
+            |name| crate::types::type_name_child(crate::types::type_name("redeclared"), name);
+        let library = Library(name("Shared"));
+        let classifiers = CheckedBackendClassifiers::new(&facts, &library);
+        assert_eq!(
+            classifiers.redeclared_dependency_module(name("Shared")),
+            Some("lib-common".to_string())
+        );
+        assert_eq!(classifiers.redeclared_dependency_module(name("Own")), None);
+        let alone = CheckedBackendClassifiers::new(&facts, &crate::libraries::EmptySymbolSource);
+        assert_eq!(alone.redeclared_dependency_module(name("Shared")), None);
     }
 
     #[test]

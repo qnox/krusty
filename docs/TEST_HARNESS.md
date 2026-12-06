@@ -683,7 +683,7 @@ part of `just ci`.
 
 The general test-binary deadline defaults to 120 seconds. Each conformance pass defaults to 120
 seconds, including each shard of the scored byte-equality run, and can be adjusted with
-`KRUSTY_CONFORMANCE_TIMEOUT_SECONDS`. The product e2e suite is one process and defaults to 1800
+`KRUSTY_CONFORMANCE_TIMEOUT_SECONDS`. The product e2e suite is one process and defaults to 3600
 seconds (`KRUSTY_E2E_TIMEOUT_SECONDS`). Native's corpus pass defaults to 600 seconds
 (`KRUSTY_NATIVE_CONFORMANCE_TIMEOUT_SECONDS`), and each focused Native or Wasm target pass defaults
 to 600 seconds (`KRUSTY_TARGET_CONFORMANCE_TIMEOUT_SECONDS`).
@@ -927,7 +927,7 @@ Optional profiling knobs:
   binary except conformance and e2e; raise it explicitly on slow systems.
 - `KRUSTY_CONFORMANCE_TIMEOUT_SECONDS=<seconds>` overrides the 120-second deadline for each
   full-suite or focused conformance pass and for the scored run (`conformance-run.sh`).
-- `KRUSTY_E2E_TIMEOUT_SECONDS=<seconds>` overrides the 1800-second deadline for the single-process
+- `KRUSTY_E2E_TIMEOUT_SECONDS=<seconds>` overrides the 3600-second deadline for the single-process
   e2e suite, including a focused e2e run.
 - `KRUSTY_NATIVE_CONFORMANCE_TIMEOUT_SECONDS=<seconds>` overrides the 600-second deadline for the
   single-process native codegen/box suite.

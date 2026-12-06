@@ -487,11 +487,11 @@ mod tests {
         );
         assert!(source
             .cp
-            .cached_library_type_name(source.api_version, type_name("header/A"))
+            .cached_library_type_name(source.class_view(), type_name("header/A"))
             .is_none());
         assert!(source
             .cp
-            .cached_library_type_name(source.api_version, type_name("header/B"))
+            .cached_library_type_name(source.class_view(), type_name("header/B"))
             .is_none());
     }
 

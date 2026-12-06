@@ -328,6 +328,9 @@ pub struct SymbolTable {
     /// Signature finalization projects declaration-owned facts to stable declaration ids, then
     /// production releases this coordinate map before Pass 2.
     pub(super) resolved_annotations: BoundAnnotations,
+    /// Annotations written on declaration type parameters, by file and declaration signature start.
+    pub(super) type_parameter_annotations:
+        HashMap<(u32, u32), Vec<crate::ast::AnnotatedTypeParameter>>,
     /// Visibility diagnostics explicitly suppressed on a stable declaration. This is compact
     /// resolved annotation state, not retained annotation syntax or a parser-id side table.
     pub(super) declaration_visibility_suppressions:
@@ -383,6 +386,7 @@ pub(crate) struct PassTwoSymbols {
     pub(super) compilation_id: u64,
     pub(super) libraries: std::rc::Rc<dyn SemanticPlatform>,
     coroutine_runtime: Option<crate::ir::IrCoroutineRuntime>,
+    range_runtime: crate::ir::IrRangeRuntime,
     plugin_runtime: PluginRuntimeInventory,
     char_sequence_protocol: Option<crate::fir::CharSequenceProtocol>,
     enum_entries_factory: Option<crate::fir::EnumEntriesFactory>,
@@ -408,6 +412,11 @@ impl PassTwoSymbols {
     /// The runtime declarations selected by resolution for suspend lowering.
     pub(crate) fn coroutine_runtime(&self) -> Option<crate::ir::IrCoroutineRuntime> {
         self.coroutine_runtime
+    }
+
+    /// The declarations resolution selected for range realization.
+    pub(crate) fn range_runtime(&self) -> &crate::ir::IrRangeRuntime {
+        &self.range_runtime
     }
 
     /// The `CharSequence` members resolution selected for a builder that reads an appended
@@ -443,8 +452,22 @@ impl SymbolTable {
         self.session.reference()
     }
 
+    /// The platform these symbols resolve against, for a single-source test harness that realizes
+    /// a lowered file without the backend handoff.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn semantic_platform(&self) -> &dyn SemanticPlatform {
+        &*self.libraries
+    }
+
+    /// The declarations range realization calls on its own, as the handoff selects them.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn range_runtime(&self) -> crate::ir::IrRangeRuntime {
+        range_runtime::selected(&*self.libraries)
+    }
+
     pub(crate) fn into_pass_two_symbols(self) -> PassTwoSymbols {
         let coroutine_runtime = coroutine_runtime::selected(&*self.libraries);
+        let range_runtime = range_runtime::selected(&*self.libraries);
         let plugin_runtime = PluginRuntimeInventory::freeze(
             &*self.libraries,
             &self
@@ -457,6 +480,7 @@ impl SymbolTable {
             compilation_id: self.compilation_id,
             libraries: std::rc::Rc::from(self.libraries),
             coroutine_runtime,
+            range_runtime,
             plugin_runtime,
             char_sequence_protocol,
             enum_entries_factory,
@@ -510,6 +534,7 @@ impl Default for SymbolTable {
             ext_props: HashMap::default(),
             class_names: ClassNames::default(),
             resolved_annotations: HashMap::default(),
+            type_parameter_annotations: HashMap::default(),
             declaration_visibility_suppressions: HashMap::default(),
             annotation_retentions: HashMap::default(),
             annotation_targets: crate::types::DeclaredTargetPolicies::default(),
@@ -633,6 +658,10 @@ impl SymbolTable {
         self.resolved_annotations = std::mem::take(&mut self.resolved_annotations)
             .into_iter()
             .map(|((file, lo, hi), internal)| ((file + offset, lo, hi), internal))
+            .collect();
+        self.type_parameter_annotations = std::mem::take(&mut self.type_parameter_annotations)
+            .into_iter()
+            .map(|((file, start), parameters)| ((file + offset, start), parameters))
             .collect();
         self.conflicting_top_level_key_by_source =
             std::mem::take(&mut self.conflicting_top_level_key_by_source)

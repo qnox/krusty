@@ -34,6 +34,9 @@ pub enum RuntimeDeclaration {
     PackageExtension(TypeName),
     /// A member function this classifier declares.
     Member(TypeName),
+    /// The getter of a member property this classifier declares; the requirement's name is the
+    /// property's, it takes no parameters and returns the property's type.
+    MemberGetter(TypeName),
     /// A static function this classifier declares (a Java `static` method).
     Static(TypeName),
 }
@@ -142,7 +145,9 @@ impl RuntimeFunction {
         let owner = match self.declaration {
             RuntimeDeclaration::Package(package)
             | RuntimeDeclaration::PackageExtension(package) => package,
-            RuntimeDeclaration::Member(owner) | RuntimeDeclaration::Static(owner) => owner,
+            RuntimeDeclaration::Member(owner)
+            | RuntimeDeclaration::MemberGetter(owner)
+            | RuntimeDeclaration::Static(owner) => owner,
         };
         let params = self
             .params

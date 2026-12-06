@@ -201,6 +201,22 @@ impl<'a> FileLowering<'a> {
         )
     }
 
+    /// The name of the property a function-typed property reference reads, which its `toString`
+    /// prints whether or not the program also uses it as a `KProperty`; `None` for any other node.
+    pub(super) fn property_function_reference_name(&self, id: u32) -> Option<String> {
+        let IrExpr::CallableReference(reference) = self.ir.expr(id) else {
+            return None;
+        };
+        let krusty::ir::IrCallableReferenceTarget::Property(property) = &reference.target else {
+            return None;
+        };
+        krusty::backend::reference_names::property_function_reference_name(
+            self.ir,
+            self.callables,
+            property,
+        )
+    }
+
     /// Why a property-reference site was not realized, named rather than numbered.
     ///
     /// The declare pass skips a site it cannot realize and leaves the decline to the lowering, so
@@ -1017,7 +1033,7 @@ impl<'a> FileLowering<'a> {
     /// `name(self)`: the property's Kotlin name.
     /// `toString(self)`: a property reference prints as `property NAME (Kotlin reflection is not
     /// available)`, which is what kotlinc-native's references print.
-    fn define_reference_to_string(
+    pub(super) fn define_reference_to_string(
         &mut self,
         id: FuncId,
         base: &str,

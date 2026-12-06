@@ -528,7 +528,7 @@ impl BodyLowering<'_> {
                 substitutions: super::checked::lower_substitutions(substitutions),
                 defaults,
                 extension_receiver_parameter,
-                relational_operator: false,
+                operator: None,
             }),
             dispatch_receiver: receiver,
             args,
@@ -771,7 +771,7 @@ impl BodyLowering<'_> {
                         substitutions: Vec::new(),
                         defaults: Vec::new(),
                         extension_receiver_parameter: None,
-                        relational_operator: false,
+                        operator: None,
                     }),
                     dispatch_receiver: Some(receiver),
                     args: vec![default],
@@ -935,7 +935,7 @@ impl BodyLowering<'_> {
                 substitutions: Vec::new(),
                 defaults: Vec::new(),
                 extension_receiver_parameter: extension_parameter,
-                relational_operator: false,
+                operator: None,
             }),
             dispatch_receiver,
             args: append_args,
@@ -959,6 +959,7 @@ impl BodyLowering<'_> {
             update: None,
             post_test: false,
             label: Some(loop_label),
+            inline_return_frame: false,
         }));
         let result = self.ir.add_expr(IrExpr::GetValue(accumulator_slot));
         Some(self.ir.add_expr(IrExpr::Block {
@@ -2473,7 +2474,9 @@ pub(super) fn rehome_inline_body_values(
 }
 
 /// The line a spliced block body starts on: the first statement's line, or the start of the first
-/// expression it reaches.
+/// expression it reaches. An implicit coercion writes no line before its operand, so the body
+/// starts where that operand does (kotlinc's `InlineOnlySmapSkipper` reads the lambda's first line
+/// number).
 fn block_start_line(ir: &crate::ir::IrFile, body: ExprId) -> Option<u32> {
     let mut expression = body;
     loop {
@@ -2482,6 +2485,11 @@ fn block_start_line(ir: &crate::ir::IrFile, body: ExprId) -> Option<u32> {
         }
         match ir.expr(expression) {
             IrExpr::Block { stmts, value } => expression = *stmts.first().or(value.as_ref())?,
+            IrExpr::TypeOp {
+                op: IrTypeOp::ImplicitCoercion,
+                arg,
+                ..
+            } => expression = *arg,
             _ => {
                 return ir
                     .start_line(expression)

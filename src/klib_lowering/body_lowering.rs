@@ -29,7 +29,6 @@ mod enum_members;
 mod instance_storage;
 mod loops;
 mod object_literals;
-mod range_membership;
 mod safe_calls;
 mod sam_conversions;
 use safe_calls::NullProvenRead;
@@ -133,13 +132,6 @@ pub(super) struct IndicesBound {
     pub(super) ty: Ty,
 }
 
-/// The declared shape of a member a range literal's membership calls.
-pub(super) struct RangeMembershipHeader {
-    pub(super) receiver: Option<Ty>,
-    pub(super) params: Vec<Ty>,
-    pub(super) ret: Ty,
-}
-
 /// The exact provider-selected `suspendCoroutineUninterceptedOrReturn<T>` call shape.
 pub(super) struct UninterceptedSuspensionCall {
     pub(super) parameter: Ty,
@@ -170,6 +162,15 @@ pub(super) trait CallLinker {
         &self,
         _callee: &crate::libraries::KlibDeclarationSignature,
     ) -> Lowered<Option<super::primitive_calls::CommonPrimitiveCall>> {
+        Ok(None)
+    }
+
+    /// The range operation a call of `callee` builds through its declaration, on a target that
+    /// does not lay out the range class. Template linkers keep the call's ordinary boundary.
+    fn called_range_construction(
+        &self,
+        _callee: &crate::libraries::KlibDeclarationSignature,
+    ) -> Lowered<Option<crate::fir::FirRangeOperation>> {
         Ok(None)
     }
 
@@ -212,16 +213,6 @@ pub(super) trait CallLinker {
         Ok(None)
     }
 
-    /// The range construction a range literal's membership compares against, read as
-    /// [`Self::common_primitive`] reads its primitive but whatever range class the target lays
-    /// out: the membership builds no range.
-    fn range_literal_bounds(
-        &self,
-        _callee: &crate::libraries::KlibDeclarationSignature,
-    ) -> Lowered<Option<super::primitive_calls::CommonPrimitiveCall>> {
-        Ok(None)
-    }
-
     /// Whether a checked source edge or retained external export needs this exact declaration.
     /// Such calls must remain callable edges; only a compiler builtin without either obligation
     /// may be folded into a common-IR operation.
@@ -236,18 +227,6 @@ pub(super) trait CallLinker {
         _member: &crate::libraries::KlibDeclarationSignature,
     ) -> Lowered<bool> {
         unsupported("a `super` call whose member's implementation this linker cannot read")
-    }
-
-    /// The serialized header of the member `callee` an `in` over a range literal calls, read
-    /// only to prove it is the range's own membership operator: its dispatch receiver, value
-    /// parameters and result. `None` keeps the membership an ordinary checked call, as template
-    /// linkers do; a linker whose dependency preparation omits the membership's declaration
-    /// edge declines a header it cannot read instead.
-    fn range_membership_header(
-        &self,
-        _callee: &KlibPublicIdSignature,
-    ) -> Lowered<Option<RangeMembershipHeader>> {
-        Ok(None)
     }
 
     /// The range literal kotlinc's `ForLoopsLowering` counts through when a `for` loop iterates
@@ -792,16 +771,7 @@ impl<'a> BodyLowering<'a> {
                 if let Some(qualifier) = super_qualifier {
                     (self.super_call(qualifier, access, ty)?, ty)
                 } else {
-                    let lowered = match super::range_membership::range_literal_membership(
-                        arena, expression,
-                    ) {
-                        Some(membership) => self.range_literal_membership(membership, ty, false)?,
-                        None => None,
-                    };
-                    match lowered {
-                        Some(lowered) => (lowered, ty),
-                        None => (self.call(access, ty)?, ty),
-                    }
+                    (self.call(access, ty)?, ty)
                 }
             }
             KlibIrExprKind::Return { target, value } => {

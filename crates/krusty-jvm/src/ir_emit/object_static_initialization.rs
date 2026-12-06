@@ -4,7 +4,7 @@ use super::*;
 
 pub(super) fn emit(
     ir: &IrFile,
-    c: &IrClass,
+    (class_id, c): (krusty::ir::ClassId, &IrClass),
     facade: &str,
     env: &EmitEnv,
     signature_formatter: &JvmSignatureFormatter<'_>,
@@ -51,6 +51,10 @@ pub(super) fn emit(
     }
 
     let init_body = c.init_body;
+    // The object's interface delegates are stored by its constructor, not here.
+    let initializer_statements = init_body
+        .map(|body| constructor_initialization::object_static_initializers(ir, class_id, body))
+        .unwrap_or_default();
     let mut emitter = Emitter::new(
         ir,
         &mut *cw,
@@ -90,7 +94,7 @@ pub(super) fn emit(
     }
 
     let mut clinit_line_entries: Vec<(u16, u32)> = Vec::new();
-    if let Some(init_body) = init_body {
+    if init_body.is_some() {
         let body_start = clinit.bytes.len() as u16;
         // The source body reads `this` as kotlinc does: each read loads the published instance
         // again, with no local holding it.
@@ -99,7 +103,9 @@ pub(super) fn emit(
         // stay, as in a constructor; an `init` block marks its own lines as it goes.
         let first = clinit.line_marks().len();
         emitter.render_initializer_boundaries = true;
-        emitter.emit(init_body, &mut clinit);
+        for &statement in &initializer_statements {
+            emitter.emit(statement, &mut clinit);
+        }
         emitter.render_initializer_boundaries = false;
         let marks = clinit.line_marks()[first..].iter();
         clinit_line_entries.extend(marks.map(|&(pc, line)| (pc, u32::from(line))));
@@ -156,6 +162,7 @@ pub(super) fn declared_fields(ir: &IrFile, c: &IrClass) -> Vec<(u32, usize)> {
     }
     let mut position = 0;
     (0..c.fields.len())
+        .filter(|&field_index| field_in_static_storage(ir, c, field_index))
         .map(|field_index| {
             if let Some(property) = c
                 .properties
@@ -195,7 +202,13 @@ fn emit_interface_companion_member_fields(
             .unwrap_or(u32::MAX)
     };
     let mut members = Vec::new();
-    for (field_index, _) in c.fields.iter().enumerate() {
+    // An interface delegate is a per-instance field, declared with the other instance fields.
+    for (field_index, _) in c
+        .fields
+        .iter()
+        .enumerate()
+        .filter(|&(field_index, _)| field_in_static_storage(ir, c, field_index))
+    {
         members.push((
             property_order(field_index),
             field_index as u32,

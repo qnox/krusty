@@ -240,16 +240,13 @@ fn function_return(ir: &krusty::ir::IrFile, function: krusty::ir::FunId) -> Ty {
 pub(super) fn replace_type_parameters_with_erased_bounds(ty: Ty) -> Ty {
     match ty.kind() {
         TyKind::TyParam(_, bound) => erased_bound(bound),
-        TyKind::Fun(signature) => Ty::fun_with_shape(
+        TyKind::Fun(signature) => signature.with_components(
             signature
                 .params
                 .iter()
                 .map(|parameter| replace_type_parameters_with_erased_bounds(*parameter))
                 .collect(),
             replace_type_parameters_with_erased_bounds(signature.ret),
-            signature.context_count,
-            signature.has_receiver,
-            signature.suspend,
         ),
         TyKind::Nullable(inner) => Ty::nullable(replace_type_parameters_with_erased_bounds(inner)),
         TyKind::PlatformNullable(inner) => {
