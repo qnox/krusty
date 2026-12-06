@@ -202,6 +202,29 @@ impl Checker<'_> {
         super::access_control::owner_display(declaring)
     }
 
+    /// The owner of a final declaration `implementation` would replace: an override of it is
+    /// reported even when a plan edge reaches an open declaration further up the hierarchy.
+    pub(super) fn final_overridden_owner(
+        &self,
+        implementation: Option<&FunctionInfo>,
+        declarations: &[FunctionInfo],
+    ) -> Option<TypeName> {
+        let implementation = implementation?;
+        let source = self.fed_source();
+        declarations
+            .iter()
+            .find(|candidate| {
+                candidate.visibility != Visibility::Private
+                    && candidate.flags.is_final
+                    && crate::symbol_resolver::function_input_shapes_match(
+                        &source,
+                        candidate,
+                        implementation,
+                    )
+            })
+            .map(|candidate| candidate.callable.owner)
+    }
+
     /// An `override` that matches no overridable member. A declared supertype that did not resolve
     /// explains the miss: kotlinc reports that unresolved reference and does not also say the
     /// member overrides nothing.
@@ -210,14 +233,14 @@ impl Checker<'_> {
         class: &ClassDecl,
         method: &FunDecl,
         final_owner: Option<TypeName>,
-        declarations: &[&FunctionInfo],
+        declarations: &[FunctionInfo],
     ) {
         if final_owner.is_none() && self.declared_supertype_unresolved(class) {
             return;
         }
         let (name, message) = if let Some(owner) = final_owner {
             (
-                None,
+                Some(crate::diag::names::OVERRIDING_FINAL_MEMBER),
                 format!(
                     "'{}' in '{}' is final and cannot be overridden.",
                     method.name,
@@ -229,10 +252,9 @@ impl Checker<'_> {
             let potential = declaration_rendering::potential_overrides(
                 &source,
                 self.resolved_index,
-                declarations
-                    .iter()
-                    .copied()
-                    .filter(|candidate| !candidate.flags.is_final),
+                declarations.iter().filter(|candidate| {
+                    candidate.visibility != Visibility::Private && !candidate.flags.is_final
+                }),
             );
             (
                 Some(crate::diag::names::NOTHING_TO_OVERRIDE),
