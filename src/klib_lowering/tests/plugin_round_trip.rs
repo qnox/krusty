@@ -184,6 +184,7 @@ fn a_plugin_function_replaces_the_body_of_the_source_function_it_transforms() {
     );
     let (a, b) = (function_named(&ir, "a"), function_named(&ir, "b"));
     let functions = ir.functions.len();
+    let (expressions, module_expressions) = (ir.exprs.len(), format!("{:?}", ir.exprs));
     let mut unit = DependencyBodyUnit::over(ir);
     // The module's own `b` is the callee, not a second lowering of the plugin's copy of it.
     unit.adopt_function(provider.callable("b").identity().clone(), b);
@@ -201,6 +202,12 @@ fn a_plugin_function_replaces_the_body_of_the_source_function_it_transforms() {
         unit.ir().functions.len(),
         functions,
         "no function was added"
+    );
+    // The replacement appends its body: the module's own expressions are as checked lowering left
+    // them.
+    assert_eq!(
+        format!("{:?}", &unit.ir().exprs[..expressions]),
+        module_expressions
     );
     assert_eq!(
         lowered_body(&unit, a),
@@ -233,7 +240,10 @@ fn a_declined_replacement_leaves_the_source_function_as_it_was() {
         &callees,
         crate::klib_libraries::KlibIntrinsicFacts::empty(),
     );
-    assert!(declined.is_err(), "the callee has no body");
+    assert_eq!(
+        declined.map_err(|decline| decline.to_string()),
+        Err(DECLINED_WITHOUT_B.to_owned())
+    );
     validated(unit.ir());
     assert_eq!(
         lowered_body(&unit, a),
@@ -257,5 +267,59 @@ fn a_declined_replacement_leaves_the_source_function_as_it_was() {
     assert_eq!(
         lowered_body(&unit, a),
         source_body(IDENTITY_AND_CALLER_SOURCE, "a", 1)
+    );
+}
+
+/// The decline of the plugin's `a` when the `b` it calls has no body.
+const DECLINED_WITHOUT_B: &str = "the KLIB body of `demo.b` (its library serializes none)";
+
+#[test]
+fn a_declined_replacement_leaves_the_source_function_parameters_as_they_were() {
+    // The plugin's `fun a(a: Int = 7): Int = b(a)`, whose `b` declines by its own body only once
+    // `a`'s body and defaults are lowered.
+    let provider = demo(&IDENTITY_AND_CALLER, |name, body| {
+        let argument = body.param(0);
+        let value = if name == "a" {
+            let seven = body.int(7);
+            body.default(0, seven);
+            body.call("b", vec![argument], super::demo_package::T::Int)
+        } else {
+            body.type_operator(
+                crate::metadata::klib_ir::tree::KlibIrTypeOperator::ImplicitNotNull,
+                argument,
+                super::demo_package::T::Int,
+            )
+        };
+        Some(vec![body.ret(value)])
+    });
+    let ir = crate::fir_lower::tests::lower_single_source_with_platform(
+        SOURCE_BEFORE_THE_PLUGIN,
+        "KlibBodyEquivalent",
+        Box::new(crate::libraries::EmptySymbolSource),
+    );
+    let a = function_named(&ir, "a");
+    assert_eq!(
+        ir.param_defaults(a),
+        None,
+        "the source `a` declares no default"
+    );
+    let mut unit = DependencyBodyUnit::over(ir);
+    let callees = provider.callees(&["a", "b"]);
+    let declined = unit.replace_body(
+        provider.callable("a"),
+        a,
+        &provider.bodies,
+        &callees,
+        crate::klib_libraries::KlibIntrinsicFacts::empty(),
+    );
+    assert_eq!(
+        declined.map_err(|decline| decline.to_string()),
+        Err("the KLIB body of `demo.b` (it uses an implicit non-null assertion)".to_owned())
+    );
+    validated(unit.ir());
+    assert_eq!(unit.ir().param_defaults(a), None);
+    assert_eq!(
+        lowered_body(&unit, a),
+        source_body(SOURCE_BEFORE_THE_PLUGIN, "a", 1)
     );
 }

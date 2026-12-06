@@ -258,6 +258,10 @@ pub struct DependencyBodyUnit {
     /// Whether the target stores constant top-level initializers before any code of their file
     /// runs, rather than in its file's initialization order.
     presets_constant_statics: bool,
+    /// The first expression this unit appended. A unit over a module's checked IR holds the
+    /// module's own bodies below it, which the whole-unit passes leave as checked lowering made
+    /// them.
+    first_own_expression: usize,
     builtins: IrBuiltinOperators,
 }
 
@@ -304,6 +308,7 @@ impl Default for DependencyBodyUnit {
             file_initializations: HashMap::default(),
             initialized_functions: HashSet::default(),
             presets_constant_statics: false,
+            first_own_expression: 0,
             builtins: IrBuiltinOperators::new(),
         }
     }
@@ -1116,8 +1121,11 @@ impl DependencyBodyUnit {
         }
         let decline = |reason| KlibBodyDecline::new(identity.declaration.clone(), reason);
         super::class_hierarchies::publish(&mut self.ir, first_class, classes).map_err(decline)?;
-        inline_functions::expand_calls(&mut self.ir).map_err(decline)?;
-        super::atomic_references::resolve_all(&mut self.ir).map_err(decline)?;
+        // Every expression the unit appended: a call an earlier lowering made may reach a template
+        // only this one lowered.
+        let first = self.first_own_expression;
+        inline_functions::expand_calls_from(&mut self.ir, first).map_err(decline)?;
+        super::atomic_references::resolve_from(&mut self.ir, first).map_err(decline)?;
         Ok(root)
     }
 }

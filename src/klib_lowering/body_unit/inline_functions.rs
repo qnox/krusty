@@ -287,13 +287,8 @@ fn sign_type_parameters(
     Ok(())
 }
 
-/// Expand every call of an inline function of the unit in `ir`, including the calls a copied body
-/// itself makes.
-pub(super) fn expand_calls(ir: &mut IrFile) -> Result<(), KlibBodyDeclineReason> {
-    expand_calls_from(ir, 0)
-}
-
-/// Expand newly lowered template calls without rewriting expressions from earlier lowerings.
+/// Expand every call of an inline function of the unit among the expressions from `first` on,
+/// including the calls a copied body itself makes, without rewriting an earlier expression.
 pub(in super::super) fn expand_calls_from(
     ir: &mut IrFile,
     first: usize,

@@ -116,11 +116,11 @@ pub(super) fn resolve(ir: &mut IrFile, site: ExprId) -> Result<(), KlibBodyDecli
     Ok(())
 }
 
-/// Resolve every atomic access the unit's function bodies still make through a reference, now
-/// that inline calls are expanded, and decline a designation that remains: no target creates
-/// a property reference to a field of a library class.
-pub(super) fn resolve_all(ir: &mut IrFile) -> Result<(), KlibBodyDeclineReason> {
-    let accesses = reachable(ir)
+/// Resolve every atomic access the unit's function bodies still make through a reference among
+/// the expressions from `first` on, now that inline calls are expanded, and decline a designation
+/// that remains: no target creates a property reference to a field of a library class.
+pub(super) fn resolve_from(ir: &mut IrFile, first: usize) -> Result<(), KlibBodyDeclineReason> {
+    let accesses = reachable_from(ir, first)
         .into_iter()
         .filter(|&expression| {
             matches!(
@@ -133,7 +133,7 @@ pub(super) fn resolve_all(ir: &mut IrFile) -> Result<(), KlibBodyDeclineReason> 
     for access in accesses {
         resolve(ir, access)?;
     }
-    if reachable(ir).into_iter().any(|expression| {
+    if reachable_from(ir, first).into_iter().any(|expression| {
         matches!(
             ir.expr(expression),
             IrExpr::Checked(operation)
@@ -147,9 +147,9 @@ pub(super) fn resolve_all(ir: &mut IrFile) -> Result<(), KlibBodyDeclineReason> 
     Ok(())
 }
 
-/// The expressions of every function body the unit keeps, outside the inline functions it
-/// expands at each call and never emits.
-fn reachable(ir: &IrFile) -> Vec<ExprId> {
+/// The expressions from `first` on of every function body the unit keeps, outside the inline
+/// functions it expands at each call and never emits.
+fn reachable_from(ir: &IrFile, first: usize) -> Vec<ExprId> {
     let mut pending = ir
         .functions
         .iter()
@@ -160,7 +160,7 @@ fn reachable(ir: &IrFile) -> Vec<ExprId> {
     let mut seen = HashSet::default();
     let mut found = Vec::new();
     while let Some(expression) = pending.pop() {
-        if !seen.insert(expression) {
+        if (expression as usize) < first || !seen.insert(expression) {
             continue;
         }
         found.push(expression);

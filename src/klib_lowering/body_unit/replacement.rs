@@ -18,6 +18,7 @@ impl DependencyBodyUnit {
     /// A unit that lowers into `ir`, the checked IR of a module, instead of into a file of its own.
     pub fn over(ir: IrFile) -> Self {
         Self {
+            first_own_expression: ir.exprs.len(),
             ir,
             ..Self::default()
         }
@@ -45,8 +46,10 @@ impl DependencyBodyUnit {
         > = std::sync::OnceLock::new();
         let checkpoint = UnitCheckpoint::of(self);
         // The replaced function is older than the checkpoint, so rolling back the appended IR
-        // leaves its new body and its new identity in place: keep the original to put back.
+        // leaves its new body, the parameter defaults its new body published, and its new identity
+        // in place: keep the originals to put back.
         let replaced = self.ir.functions[function as usize].clone();
+        let replaced_parameters = self.ir.fn_params.get(&function).cloned();
         let previous = self.functions.get(root.identity()).copied();
         let lowered = self.lower_seeded(
             Some(root),
@@ -70,6 +73,10 @@ impl DependencyBodyUnit {
         lowered.map(drop).inspect_err(|_| {
             checkpoint.restore(self);
             self.ir.functions[function as usize] = replaced;
+            match replaced_parameters {
+                Some(parameters) => self.ir.fn_params.insert(function, parameters),
+                None => self.ir.fn_params.remove(&function),
+            };
             match previous {
                 Some(previous) => self.functions.insert(root.identity().clone(), previous),
                 None => self.functions.remove(root.identity()),
