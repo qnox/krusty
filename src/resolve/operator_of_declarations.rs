@@ -8,10 +8,14 @@
 
 use super::*;
 use crate::diag::names;
+
+#[path = "exposed_typealias.rs"]
+mod exposed_typealias;
 use crate::fir::{
     DeclarationFlags, DeclarationId, ResolvedModuleIndex, ResolvedTypeParameterHeader,
 };
 use crate::types::{ty_canonicalize_params, ty_rename_params, TyParamName};
+pub(in crate::resolve) use exposed_typealias::exposed_typealias_reports;
 
 /// One companion `operator fun of`, as its declaration was checked.
 pub(super) struct OperatorOfOverload {

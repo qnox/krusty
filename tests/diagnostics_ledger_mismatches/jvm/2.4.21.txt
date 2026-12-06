@@ -823,11 +823,9 @@ compiler/testData/diagnostics/tests/collectionLiterals/operatorOfChecks/irreleva
 compiler/testData/diagnostics/tests/collectionLiterals/operatorOfChecks/localTypeApproximation.kt
 compiler/testData/diagnostics/tests/collectionLiterals/operatorOfChecks/nonCompanionMember.kt
 compiler/testData/diagnostics/tests/collectionLiterals/operatorOfChecks/nullableReturnType.kt
-compiler/testData/diagnostics/tests/collectionLiterals/operatorOfChecks/reifiednessMismatches.kt
 compiler/testData/diagnostics/tests/collectionLiterals/operatorOfChecks/suspendMismatches.kt
 compiler/testData/diagnostics/tests/collectionLiterals/operatorOfChecks/tailrecMismatches.kt
 compiler/testData/diagnostics/tests/collectionLiterals/operatorOfChecks/topLevel.kt
-compiler/testData/diagnostics/tests/collectionLiterals/operatorOfChecks/typeParameterMismatches.kt
 compiler/testData/diagnostics/tests/collectionLiterals/operatorOfChecks/typealiasInReturnType.kt
 compiler/testData/diagnostics/tests/collectionLiterals/operatorOfChecks/visibilityMismatches.kt
 compiler/testData/diagnostics/tests/collectionLiterals/operatorOfChecks/wrongNumberOfVarargOverloads.kt
@@ -4035,14 +4033,11 @@ compiler/testData/diagnostics/tests/nestedTypeAliases/companion.kt
 compiler/testData/diagnostics/tests/nestedTypeAliases/declarationNegatives.kt
 compiler/testData/diagnostics/tests/nestedTypeAliases/deepInnerRHS.kt
 compiler/testData/diagnostics/tests/nestedTypeAliases/expectClassWithNestedTypeAlias.kt
-compiler/testData/diagnostics/tests/nestedTypeAliases/forFun.kt
 compiler/testData/diagnostics/tests/nestedTypeAliases/innerRHS.kt
 compiler/testData/diagnostics/tests/nestedTypeAliases/innerRHSInGeneric.kt
 compiler/testData/diagnostics/tests/nestedTypeAliases/kmp.kt
 compiler/testData/diagnostics/tests/nestedTypeAliases/localTypeAliases.kt
 compiler/testData/diagnostics/tests/nestedTypeAliases/localTypeAliasesDisabled.kt
-compiler/testData/diagnostics/tests/nestedTypeAliases/overrides.kt
-compiler/testData/diagnostics/tests/nestedTypeAliases/simple.kt
 compiler/testData/diagnostics/tests/nestedTypeAliases/typeAliasExpansionCapturesOuterTypeParametersErrorMessage.kt
 compiler/testData/diagnostics/tests/nestedTypeAliases/visibility.kt
 compiler/testData/diagnostics/tests/noValueForParameterOfLambda.kt
@@ -5435,7 +5430,6 @@ compiler/testData/diagnostics/tests/typealias/conflictingProjections.kt
 compiler/testData/diagnostics/tests/typealias/constructorCallThroughPrivateAlias.kt
 compiler/testData/diagnostics/tests/typealias/cyclicInheritanceViaTypeAlias.kt
 compiler/testData/diagnostics/tests/typealias/expansionToCompilerRequiredAnnotation.kt
-compiler/testData/diagnostics/tests/typealias/exposedExpandedType.kt
 compiler/testData/diagnostics/tests/typealias/functionalTypeWithParameterNameVisibility.kt
 compiler/testData/diagnostics/tests/typealias/illegalTypeInTypeAliasExpansion.kt
 compiler/testData/diagnostics/tests/typealias/illegalTypeInTypeAliasExpansionDisabled.kt

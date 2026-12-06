@@ -486,6 +486,8 @@ pub struct TypeAliasDecl {
     pub name_span: Span,
     /// The whole declaration, from its first annotation or modifier through its target.
     pub declaration_span: Span,
+    /// Declared visibility. A nested alias records it in `@Metadata`; a local alias does not.
+    pub visibility: Visibility,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
