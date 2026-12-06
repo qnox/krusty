@@ -22,8 +22,6 @@ compiler/testData/diagnostics/tests/Constructors.kt
 compiler/testData/diagnostics/tests/ConstructorsOfPrimitives.kt
 compiler/testData/diagnostics/tests/CovariantOverrideType.kt
 compiler/testData/diagnostics/tests/DefaultValueForParameterInFunctionType.kt
-compiler/testData/diagnostics/tests/DefaultValuesCheckWithoutBody.kt
-compiler/testData/diagnostics/tests/DefaultValuesTypechecking.kt
 compiler/testData/diagnostics/tests/DeferredTypes.kt
 compiler/testData/diagnostics/tests/DeprecatedGetSetPropertyDelegateConvention.kt
 compiler/testData/diagnostics/tests/DeprecatedUnaryOperatorConventions.kt
@@ -272,10 +270,8 @@ compiler/testData/diagnostics/tests/annotations/options/targets/java.kt
 compiler/testData/diagnostics/tests/annotations/options/targets/local.kt
 compiler/testData/diagnostics/tests/annotations/options/targets/mixedTargeting.kt
 compiler/testData/diagnostics/tests/annotations/options/targets/nested.kt
-compiler/testData/diagnostics/tests/annotations/options/targets/property.kt
 compiler/testData/diagnostics/tests/annotations/options/targets/returntype.kt
 compiler/testData/diagnostics/tests/annotations/options/targets/type.kt
-compiler/testData/diagnostics/tests/annotations/options/targets/typeParams.kt
 compiler/testData/diagnostics/tests/annotations/options/targets/typeargs.kt
 compiler/testData/diagnostics/tests/annotations/options/targets/valueparam.kt
 compiler/testData/diagnostics/tests/annotations/options/unrepeatable.kt
@@ -331,9 +327,7 @@ compiler/testData/diagnostics/tests/annotations/typeParameterAnnotationsInLocalC
 compiler/testData/diagnostics/tests/annotations/typeParameterAsAnnotation.kt
 compiler/testData/diagnostics/tests/annotations/typeUse/kt25876.kt
 compiler/testData/diagnostics/tests/annotations/typeUse/kt46173.kt
-compiler/testData/diagnostics/tests/annotations/typeUse/kt47772.kt
 compiler/testData/diagnostics/tests/annotations/typeUse/kt8325.kt
-compiler/testData/diagnostics/tests/annotations/typeUse/nonTypeUseAnnotationOnType.kt
 compiler/testData/diagnostics/tests/annotations/unreachableNestedClassAsAnnotationParameter.kt
 compiler/testData/diagnostics/tests/annotations/unresolvedReferenceRange.kt
 compiler/testData/diagnostics/tests/annotations/withUseSiteTarget/DelegateAnnotations.kt
@@ -969,7 +963,6 @@ compiler/testData/diagnostics/tests/companionBlocks/protectedAccess.kt
 compiler/testData/diagnostics/tests/companionBlocks/resolutionToCompanionBlockMember.kt
 compiler/testData/diagnostics/tests/companionBlocks/scopeInsideCompanionBlock.kt
 compiler/testData/diagnostics/tests/companionBlocks/valueClassCompanionBlockMembers.kt
-compiler/testData/diagnostics/tests/companionExtensions/allowBackingFields.kt
 compiler/testData/diagnostics/tests/companionExtensions/annotationsOnCompanionExtensionReceiver.kt
 compiler/testData/diagnostics/tests/companionExtensions/bareTypesInCompanionExtensions.kt
 compiler/testData/diagnostics/tests/companionExtensions/callableReferences.kt
@@ -2155,7 +2148,6 @@ compiler/testData/diagnostics/tests/expressionsInQaSelectorsReceiverConversion.k
 compiler/testData/diagnostics/tests/expresssions/CallBasedInExpressionGenerator.kt
 compiler/testData/diagnostics/tests/expresssions/access.kt
 compiler/testData/diagnostics/tests/expresssions/annotationWithReturn.kt
-compiler/testData/diagnostics/tests/expresssions/annotations.kt
 compiler/testData/diagnostics/tests/expresssions/checkArguments.kt
 compiler/testData/diagnostics/tests/expresssions/classifierAccessFromCompanion.kt
 compiler/testData/diagnostics/tests/expresssions/genericDecorator.kt
@@ -3275,7 +3267,6 @@ compiler/testData/diagnostics/tests/intersectedVisibilitiesAccessorDifferences_U
 compiler/testData/diagnostics/tests/intersectedVisibilitiesForNonAbstractPropertyAccessors.kt
 compiler/testData/diagnostics/tests/intersectedVisibilitiesPropertyAccessorsAdditionalWarnigns.kt
 compiler/testData/diagnostics/tests/invalidAnnotation.kt
-compiler/testData/diagnostics/tests/invalidTargetCrashesCompiler.kt
 compiler/testData/diagnostics/tests/invisibleClassInsteadOfFun.kt
 compiler/testData/diagnostics/tests/invisibleMemberDestructuring.kt
 compiler/testData/diagnostics/tests/j+k/GenericsInSupertypes.kt
@@ -3678,7 +3669,6 @@ compiler/testData/diagnostics/tests/lateinit/lateinitValAnnotation.kt
 compiler/testData/diagnostics/tests/lateinit/lateinitValApplicability.kt
 compiler/testData/diagnostics/tests/lateinit/lateinitValBackingField.kt
 compiler/testData/diagnostics/tests/lateinit/lateinitValInitialization.kt
-compiler/testData/diagnostics/tests/lateinit/lateinitValIsInitialized.kt
 compiler/testData/diagnostics/tests/lateinit/lateinitValOverride.kt
 compiler/testData/diagnostics/tests/lateinit/lateinitValProjection.kt
 compiler/testData/diagnostics/tests/lateinit/lateinitValSetter.kt
@@ -4296,7 +4286,6 @@ compiler/testData/diagnostics/tests/override/AllPrivateFromSuperTypes.kt
 compiler/testData/diagnostics/tests/override/ComplexValRedeclaration.kt
 compiler/testData/diagnostics/tests/override/ConflictingFunctionSignatureFromSuperclass.kt
 compiler/testData/diagnostics/tests/override/ConflictingPropertySignatureFromSuperclass.kt
-compiler/testData/diagnostics/tests/override/DefaultParameterValueInOverride.kt
 compiler/testData/diagnostics/tests/override/Delegation.kt
 compiler/testData/diagnostics/tests/override/DuplicateMethod.kt
 compiler/testData/diagnostics/tests/override/ExtendFunctionClass.kt
@@ -4819,7 +4808,6 @@ compiler/testData/diagnostics/tests/resolve/overloadConflicts/kt37692.kt
 compiler/testData/diagnostics/tests/resolve/overloadConflicts/varargsInDifferentPositions.kt
 compiler/testData/diagnostics/tests/resolve/overloadConflicts/varargsMixed.kt
 compiler/testData/diagnostics/tests/resolve/overloadConflicts/withVariance.kt
-compiler/testData/diagnostics/tests/resolve/parameterAsDefaultValueInLocalFunction.kt
 compiler/testData/diagnostics/tests/resolve/priority/invokeExtensionVsOther.kt
 compiler/testData/diagnostics/tests/resolve/priority/invokeExtensionVsOther2.kt
 compiler/testData/diagnostics/tests/resolve/priority/kt9965.kt
@@ -5956,7 +5944,6 @@ compiler/testData/diagnostics/testsWithStdLib/annotations/annotationsTargetingLa
 compiler/testData/diagnostics/testsWithStdLib/annotations/annotationsTargetingNonExistentAccessor.kt
 compiler/testData/diagnostics/testsWithStdLib/annotations/defaultValueMustBeConstant.kt
 compiler/testData/diagnostics/testsWithStdLib/annotations/deprecatedAll.kt
-compiler/testData/diagnostics/testsWithStdLib/annotations/explicitMetadata.kt
 compiler/testData/diagnostics/testsWithStdLib/annotations/jvmDefault/jvmDefaultWithCompatibility/disable.kt
 compiler/testData/diagnostics/testsWithStdLib/annotations/jvmDefault/jvmDefaultWithCompatibility/enable.kt
 compiler/testData/diagnostics/testsWithStdLib/annotations/jvmDefault/jvmDefaultWithoutCompatibility/disable.kt
@@ -5972,7 +5959,6 @@ compiler/testData/diagnostics/testsWithStdLib/annotations/jvmPackageName/incorre
 compiler/testData/diagnostics/testsWithStdLib/annotations/jvmRecordWithoutJdk15.kt
 compiler/testData/diagnostics/testsWithStdLib/annotations/jvmStatic/constOrJvmFieldProperty.kt
 compiler/testData/diagnostics/testsWithStdLib/annotations/jvmStatic/constructorProperty.kt
-compiler/testData/diagnostics/testsWithStdLib/annotations/jvmStatic/constructors.kt
 compiler/testData/diagnostics/testsWithStdLib/annotations/jvmStatic/finalAndAbstract.kt
 compiler/testData/diagnostics/testsWithStdLib/annotations/jvmStatic/functions.kt
 compiler/testData/diagnostics/testsWithStdLib/annotations/jvmStatic/interfaceCompanion.kt
@@ -6595,20 +6581,10 @@ compiler/testData/diagnostics/testsWithStdLib/typealias/upperBoundViolated.kt
 compiler/testData/diagnostics/testsWithStdLib/typealias/upperBoundViolated2.kt
 compiler/testData/diagnostics/testsWithStdLib/typealias/upperBoundViolated3.kt
 compiler/testData/diagnostics/testsWithStdLib/unaryOperators.kt
-compiler/testData/diagnostics/testsWithStdLib/versionOverloads/defaultNewerParam.kt
-compiler/testData/diagnostics/testsWithStdLib/versionOverloads/fullValueClass.kt
-compiler/testData/diagnostics/testsWithStdLib/versionOverloads/inlineDefaultLambdaCapture.kt
 compiler/testData/diagnostics/testsWithStdLib/versionOverloads/invalid.kt
 compiler/testData/diagnostics/testsWithStdLib/versionOverloads/locals.kt
 compiler/testData/diagnostics/testsWithStdLib/versionOverloads/multiplatformAnnotations.kt
 compiler/testData/diagnostics/testsWithStdLib/versionOverloads/multiplatformDefaults.kt
-compiler/testData/diagnostics/testsWithStdLib/versionOverloads/noDefaultExpression.kt
-compiler/testData/diagnostics/testsWithStdLib/versionOverloads/nonAscending.kt
-compiler/testData/diagnostics/testsWithStdLib/versionOverloads/nonAscendingVersion.kt
-compiler/testData/diagnostics/testsWithStdLib/versionOverloads/nonOptionalAfterOptional.kt
-compiler/testData/diagnostics/testsWithStdLib/versionOverloads/nonOptionalParameter.kt
-compiler/testData/diagnostics/testsWithStdLib/versionOverloads/overridableFunction.kt
-compiler/testData/diagnostics/testsWithStdLib/versionOverloads/vararg.kt
 compiler/testData/diagnostics/testsWithStdLib/versionOverloads/withJvmOverloads.kt
 compiler/testData/diagnostics/testsWithStdLib/when/kt10192.kt
 compiler/testData/diagnostics/testsWithStdLib/when/kt10807.kt

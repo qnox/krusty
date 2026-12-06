@@ -366,8 +366,6 @@ super/kt14243_prop.kt
 super/kt3492ClassProperty.kt
 super/kt3492TraitProperty.kt
 super/unqualifiedSuperWithDeeperHierarchies.kt
-suspendConversion/suspendConversionNullableNpe.kt
-suspendConversion/suspendConversionNullableNpe2.kt
 syntheticAccessors/accessorForAbstractProtected.kt
 syntheticAccessors/accessorForProtectedInvokeVirtual.kt
 syntheticAccessors/kt10047.kt
