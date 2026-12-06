@@ -205,7 +205,7 @@ impl Parser<'_> {
                 self.finish_stmt(Stmt::LocalFun(function), start)
             }
             TokenKind::Ident if self.keyword_text("typealias") => {
-                let alias = self.parse_type_alias_syntax();
+                let alias = self.parse_type_alias_syntax(Visibility::Public);
                 self.finish_stmt(Stmt::LocalTypeAlias(alias), start)
             }
             // Local class declaration inside a function body (`class`/`data class`/`enum class`/

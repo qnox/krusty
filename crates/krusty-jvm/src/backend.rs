@@ -1874,6 +1874,7 @@ pub fn facade_package_metadata_from_ir(
     let classifier_application = |classifier| {
         krusty::metadata::classifier_applications::classifier_application(ir, symbols, classifier)
     };
+    let declaration_names = |key| symbols.classifier_declaration_name(key);
     build_facade_metadata(
         FacadeMembers {
             functions,
@@ -1883,6 +1884,7 @@ pub fn facade_package_metadata_from_ir(
         (module_name, locals),
         param_assertions,
         krusty::metadata::MetadataTypeLookups {
+            declaration_names: Some(&declaration_names),
             intersection_approximation: Some(&approximate),
             classifier_applications: &classifier_application,
             local_classifiers,

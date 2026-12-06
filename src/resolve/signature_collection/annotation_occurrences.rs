@@ -190,6 +190,90 @@ fn extend_static_rung_classifier_names(
     for (simple, (_, internal)) in lexical_nested {
         class_names.insert_name(simple, internal);
     }
+    install_lexical_type_aliases(file, &static_rungs, header_owner, class_names);
+}
+
+/// Install a lexical typealias from the expansion `source_alias_expansion` already selected.
+///
+/// Member headers are typed from this name inventory, so the selected expansion has to be present
+/// before those headers. This does not resolve the template again: a chain waits until the alias
+/// it names has been installed, which is the same selection `seed_source_alias_expansions` uses.
+fn install_lexical_type_aliases(
+    file: &File,
+    static_rungs: &HashMap<TypeName, usize>,
+    header_owner: Option<TypeName>,
+    class_names: &mut ClassNames,
+) {
+    let declaration_internal = |class: &ClassDecl| {
+        class_names
+            .get(&class.name)
+            .unwrap_or_else(|| type_name(&class_internal(file, &class.name)))
+    };
+    let mut aliases = Vec::new();
+    for &declaration in &file.decls {
+        let Decl::Class(class) = file.decl(declaration) else {
+            continue;
+        };
+        if class.type_aliases.is_empty() {
+            continue;
+        }
+        let owner = declaration_internal(class);
+        let Some(&rank) = static_rungs.get(&owner) else {
+            continue;
+        };
+        if Some(owner) == header_owner {
+            continue;
+        }
+        for alias in &class.type_aliases {
+            aliases.push((rank, owner, alias));
+        }
+    }
+    aliases.sort_by_key(|(rank, _, alias)| (*rank, alias.span.lo));
+    let mut settled = vec![false; aliases.len()];
+    loop {
+        let mut progressed = false;
+        for (index, (_, owner, alias)) in aliases.iter().enumerate() {
+            if settled[index]
+                || class_names.alias_expansion(&alias.name).is_some()
+                || class_names.get(&alias.name).is_some()
+            {
+                settled[index] = true;
+                continue;
+            }
+            let pending = aliases.iter().any(|(_, _, other)| {
+                other.name == alias.target.name
+                    && class_names.alias_expansion(&other.name).is_none()
+            });
+            let declared = SourceAliasDeclaration {
+                identity: crate::types::type_name_child(*owner, &alias.name),
+                declaration_name: crate::types::ClassifierDeclarationName::Nested {
+                    owner: *owner,
+                    name: alias.name.as_str().into(),
+                },
+            };
+            match source_alias_expansion(
+                class_names,
+                &alias.type_params,
+                &alias.target,
+                declared,
+                pending,
+            ) {
+                SourceAliasSeed::Ready(expansion) => {
+                    class_names.insert_name(alias.name.clone(), expansion.target);
+                    class_names
+                        .insert_source_alias_identity(alias.name.clone(), expansion.identity);
+                    class_names.insert_alias_expansion(alias.name.clone(), expansion);
+                    settled[index] = true;
+                    progressed = true;
+                }
+                SourceAliasSeed::Skip => settled[index] = true,
+                SourceAliasSeed::Wait => {}
+            }
+        }
+        if !progressed {
+            break;
+        }
+    }
 }
 
 /// Bind annotation occurrences written in one class body's lexical classifier scope. Annotation
