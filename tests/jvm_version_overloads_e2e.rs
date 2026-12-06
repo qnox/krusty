@@ -196,3 +196,27 @@ class FinalOwner {
 "#;
     common::assert_named_error_blocks_match_kotlinc(&[("VersionedOwners.kt", source)]);
 }
+
+#[test]
+fn versioned_value_constructors_follow_the_resolved_representation() {
+    let source = r#"// LANGUAGE: +FullValueClasses
+@file:OptIn(ExperimentalVersionOverloading::class)
+
+@JvmInline
+value class InlineDefault(@IntroducedAt("2.0") val x: Int = 0)
+
+@JvmInline
+value class InlineRequired(@IntroducedAt("2.0") val x: Int)
+
+@JvmInline
+value class InlineSecondary(val x: Int) {
+    constructor(prefix: String, @IntroducedAt("2.0") postfix: String = "") : this(prefix.length + postfix.length)
+}
+
+value class BoxedPair(val x: Int, @IntroducedAt("2.0") val y: Int = 0)
+value class BoxedSingle(@IntroducedAt("2.0") val x: Int = 0)
+"#;
+    let mut args = common::language_directives::kotlinc_args(source);
+    args.push("-Xrender-internal-diagnostic-names".into());
+    common::assert_error_blocks_match_kotlinc(&[("ValueClassVersions.kt", source)], &args);
+}
