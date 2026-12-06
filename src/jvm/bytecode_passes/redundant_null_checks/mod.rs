@@ -14,10 +14,12 @@ mod rewrite;
 #[cfg(test)]
 mod tests;
 
-use super::analysis::{analyze_kept, opcode, AnalyzerError, AnalyzerOptions, PlainFrames};
+use std::collections::BTreeSet;
+
+use super::analysis::{analyze, analyze_kept, opcode, AnalyzerError, AnalyzerOptions, PlainFrames};
 use super::opcodes::*;
 use super::redundant_boxing::ValueClasses;
-use crate::jvm::method_node::{Insn, MethodNode, Node};
+use crate::jvm::method_node::{Insn, LabelId, LabelPositions, MethodNode, Node};
 use assumptions::Listing;
 use nullability::{NullValue, Nullability, NullabilityInterpreter};
 use rewrite::Rewrite;
@@ -246,4 +248,207 @@ fn analyze_nullabilities(
         }
     }
     Ok(known)
+}
+
+/// Whether the operand-stack top before each node is known not to be null.
+///
+/// This is a query for a later pass. It does not feed the null-check rewriter: `ifnull` pops the
+/// tested reference and leaves the same frame for its fall-through and its target, so recording
+/// the survivor as non-null there would also mark the null path.
+///
+/// A check's assumptions make a later load of that local non-null. Two stack shapes are not a
+/// load: `dup` immediately before `ifnull`, and `dup` immediately before `checkNotNull`. Each
+/// leaves the other copy of the tested reference, and only the fall-through is non-null. A value
+/// already known to be null is not that copy.
+pub(crate) fn non_null_stack_top(
+    method: &MethodNode,
+    owner: &str,
+    value_classes: &dyn ValueClasses,
+) -> Result<Vec<bool>, AnalyzerError> {
+    // The same assumptions the null-check pass writes, so a local `ifnull` or `checkNotNull`
+    // proved non-null stays non-null at a later load. The facts are not written into `method`.
+    let listing = assumptions::Listing::of(method);
+    let assumed = assumptions::inject(&listing, method);
+    if !analysis_within_limit(
+        assumed.method.nodes.len(),
+        usize::from(assumed.method.max_locals),
+        usize::from(assumed.method.max_stack),
+    ) {
+        return Ok(vec![false; method.nodes.len()]);
+    }
+    let mut interpreter = NullabilityInterpreter::new(value_classes, assumed.placements);
+    let frames = analyze(&assumed.method, owner, &mut interpreter)?;
+    let mut proven = vec![false; method.nodes.len()];
+    for (index, &moved) in assumed.moved_to.iter().enumerate() {
+        let Some(frame) = frames.get(moved) else {
+            continue;
+        };
+        if frame
+            .stack
+            .last()
+            .is_some_and(|top| top.nullability() == Nullability::NotNull)
+        {
+            proven[index] = true;
+        }
+    }
+    let positions = LabelPositions::of(method);
+    let branches = branch_targets(method);
+    for index in 0..method.nodes.len() {
+        if proven[index] || frames.get(assumed.moved_to[index]).is_none() {
+            continue;
+        }
+        let Some(ifnull_at) = previous_code(&method.nodes, index, &branches) else {
+            continue;
+        };
+        if !ifnull_falls_through(&method.nodes, &positions, ifnull_at, index) {
+            continue;
+        }
+        let Some(dup_at) = previous_code(&method.nodes, ifnull_at, &branches) else {
+            continue;
+        };
+        if !matches!(&method.nodes[dup_at], Node::Insn(Insn::Op(DUP))) {
+            continue;
+        }
+        let Some(before_dup) = frames.get(assumed.moved_to[dup_at]) else {
+            continue;
+        };
+        if before_dup
+            .stack
+            .last()
+            .is_some_and(|top| top.nullability() != Nullability::Null)
+        {
+            proven[index] = true;
+        }
+    }
+    for index in 0..method.nodes.len() {
+        if proven[index] || frames.get(assumed.moved_to[index]).is_none() {
+            continue;
+        }
+        let Some(reload) = previous_code(&method.nodes, index, &branches) else {
+            continue;
+        };
+        let Some(slot) = reference_load(&method.nodes[reload]) else {
+            continue;
+        };
+        let Some(ifnull_at) = previous_code(&method.nodes, reload, &branches) else {
+            continue;
+        };
+        if !ifnull_falls_through(&method.nodes, &positions, ifnull_at, reload) {
+            continue;
+        }
+        let Some(tested) = previous_code(&method.nodes, ifnull_at, &branches) else {
+            continue;
+        };
+        if reference_load(&method.nodes[tested]) != Some(slot) {
+            continue;
+        }
+        let Some(before_check) = frames.get(assumed.moved_to[ifnull_at]) else {
+            continue;
+        };
+        if before_check
+            .stack
+            .last()
+            .is_some_and(|top| top.nullability() != Nullability::Null)
+        {
+            proven[index] = true;
+        }
+    }
+    // `dup; checkNotNull` throws for null and leaves the other copy. The assumption updates the
+    // local, not that copy, so the unbox's receiver is read off the shape.
+    for index in 0..method.nodes.len() {
+        if proven[index] || !checked_copy_survives(&method.nodes, index, &branches) {
+            continue;
+        }
+        proven[index] = true;
+    }
+    Ok(proven)
+}
+
+/// `dup` (or `dup; ldc`) immediately before a null check that pops the copy and returns. A
+/// `checkcast` after the check keeps that same reference.
+fn checked_copy_survives(nodes: &[Node], index: usize, branches: &BTreeSet<LabelId>) -> bool {
+    let Some(check_at) = previous_value(nodes, index, branches) else {
+        return false;
+    };
+    let Node::Insn(check) = &nodes[check_at] else {
+        return false;
+    };
+    let before = match Check::of(check) {
+        Some(Check::NotNull) => previous_code(nodes, check_at, branches),
+        Some(Check::NotNullWithMessage | Check::ExpressionValue) => {
+            let Some(message) = previous_code(nodes, check_at, branches) else {
+                return false;
+            };
+            if !matches!(&nodes[message], Node::Insn(Insn::Ldc(_))) {
+                return false;
+            }
+            previous_code(nodes, message, branches)
+        }
+        _ => None,
+    };
+    matches!(before, Some(at) if matches!(&nodes[at], Node::Insn(Insn::Op(DUP))))
+}
+
+/// `aload` of a reference slot.
+fn reference_load(node: &Node) -> Option<u16> {
+    match node {
+        Node::Insn(Insn::Var { op: ALOAD, slot }) => Some(*slot),
+        _ => None,
+    }
+}
+
+/// Labels a jump, a switch or a handler can land on. A line number or a local-variable range uses
+/// a label too, and nothing branches to it.
+fn branch_targets(method: &MethodNode) -> BTreeSet<LabelId> {
+    let mut labels = BTreeSet::new();
+    for node in &method.nodes {
+        if let Node::Insn(insn) = node {
+            labels.extend(insn.jump_targets());
+        }
+    }
+    for block in &method.try_catch_blocks {
+        labels.insert(block.handler);
+    }
+    labels
+}
+
+/// [`previous_code`], also stepping over `checkcast`. A cast keeps the reference it checked.
+fn previous_value(nodes: &[Node], index: usize, branches: &BTreeSet<LabelId>) -> Option<usize> {
+    let mut at = index;
+    loop {
+        at = previous_code(nodes, at, branches)?;
+        if matches!(&nodes[at], Node::Insn(Insn::Type { op: CHECKCAST, .. })) {
+            continue;
+        }
+        return Some(at);
+    }
+}
+
+/// The nearest instruction before `index`, skipping line numbers, their labels and `nop`s. A
+/// label something can branch to stops the walk.
+fn previous_code(nodes: &[Node], index: usize, branches: &BTreeSet<LabelId>) -> Option<usize> {
+    let mut at = index;
+    while at > 0 {
+        at -= 1;
+        match &nodes[at] {
+            Node::Line { .. } | Node::Insn(Insn::Op(NOP)) => {}
+            Node::Label(label) if !branches.contains(label) => {}
+            Node::Insn(_) => return Some(at),
+            Node::Label(_) => return None,
+        }
+    }
+    None
+}
+
+/// `ifnull` at `ifnull_at` falls through to `fall_through`, and its null path goes somewhere else.
+fn ifnull_falls_through(
+    nodes: &[Node],
+    positions: &LabelPositions,
+    ifnull_at: usize,
+    fall_through: usize,
+) -> bool {
+    let Node::Insn(Insn::Jump { op: IFNULL, target }) = &nodes[ifnull_at] else {
+        return false;
+    };
+    positions.at(*target) != fall_through
 }

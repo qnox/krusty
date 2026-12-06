@@ -11,9 +11,9 @@ use super::super::insn_list::{EditableMethod, NodeId};
 use super::super::opcodes::*;
 use super::interpreter::BoxingInterpreter;
 use super::recognizers::{self, ValueClasses};
-use super::values::{BoxId, BoxingValue, Candidates};
+use super::values::{unboxed_primitive, BoxId, BoxingValue, Candidates};
 use crate::jvm::bytecode_passes::analysis::{node_opcode, opcode};
-use crate::jvm::method_node::{Insn, LabelPositions, LocalVariable, MethodNode, Node};
+use crate::jvm::method_node::{Insn, LabelId, LabelPositions, LocalVariable, MethodNode, Node};
 
 /// Removes the boxes of `method`, a member of `owner`, that are only ever unboxed again; `true`
 /// when any went.
@@ -22,10 +22,11 @@ pub(crate) fn eliminate(
     owner: &str,
     value_classes: &dyn ValueClasses,
 ) -> Result<bool, AnalyzerError> {
-    // An unbox of a wrapper immediately boxed again is the same reference. It appears when a
-    // value that is already boxed is unboxed to a primitive and then boxed to pass to an inlined
-    // lambda, whose body unboxes through `Number`. kotlinc keeps the reference and unboxes once.
-    let removed_rebox = remove_identity_unbox_rebox(method);
+    // An unbox of a wrapper immediately boxed again is the same reference when that value is not
+    // null. It appears when a value that is already boxed is unboxed to a primitive and then boxed
+    // to pass to an inlined lambda, whose body unboxes through `Number`. kotlinc keeps the
+    // reference and unboxes once. A null must still throw, so the pair stays without a proof.
+    let removed_rebox = remove_identity_unbox_rebox(method, owner, value_classes)?;
     if !method.instructions().any(|insn| {
         recognizers::is_boxing(insn, value_classes) || recognizers::is_interface_next(insn)
     }) {
@@ -474,79 +475,134 @@ fn adapt_are_equal(
     Ok(())
 }
 
-/// The primitive a wrapper's `valueOf` boxes, and the virtual unbox that produces it.
-fn wrapper_value_of(insn: &Insn) -> Option<(&str, &str, &str)> {
-    let Insn::Method {
-        op: INVOKESTATIC,
-        owner,
-        name,
-        desc,
-        ..
-    } = insn
-    else {
+/// The wrapper a primitive `valueOf` boxes, and the primitive it takes.
+fn primitive_value_of(insn: &Insn) -> Option<(String, &'static str)> {
+    if !recognizers::is_primitive_boxing_insn(insn) {
+        return None;
+    }
+    let Insn::Method { owner, .. } = insn else {
         return None;
     };
-    if name != "valueOf" {
-        return None;
-    }
-    match (owner.as_str(), desc.as_str()) {
-        ("java/lang/Integer", "(I)Ljava/lang/Integer;") => {
-            Some(("java/lang/Integer", "intValue", "()I"))
-        }
-        ("java/lang/Long", "(J)Ljava/lang/Long;") => Some(("java/lang/Long", "longValue", "()J")),
-        ("java/lang/Short", "(S)Ljava/lang/Short;") => {
-            Some(("java/lang/Short", "shortValue", "()S"))
-        }
-        ("java/lang/Byte", "(B)Ljava/lang/Byte;") => Some(("java/lang/Byte", "byteValue", "()B")),
-        ("java/lang/Double", "(D)Ljava/lang/Double;") => {
-            Some(("java/lang/Double", "doubleValue", "()D"))
-        }
-        ("java/lang/Float", "(F)Ljava/lang/Float;") => {
-            Some(("java/lang/Float", "floatValue", "()F"))
-        }
-        ("java/lang/Boolean", "(Z)Ljava/lang/Boolean;") => {
-            Some(("java/lang/Boolean", "booleanValue", "()Z"))
-        }
-        ("java/lang/Character", "(C)Ljava/lang/Character;") => {
-            Some(("java/lang/Character", "charValue", "()C"))
-        }
-        _ => None,
+    let primitive = unboxed_primitive(&descriptors::of_internal_name(owner))?;
+    Some((owner.clone(), primitive))
+}
+
+/// The virtual unbox of the same wrapper `valueOf` boxes, not `Number.*Value` or another wrapper.
+fn is_same_wrapper_unbox(
+    insn: &Insn,
+    owner: &str,
+    unbox_desc: &str,
+    value_classes: &dyn ValueClasses,
+) -> bool {
+    recognizers::is_unboxing(insn, value_classes)
+        && matches!(
+            insn,
+            Insn::Method {
+                op: INVOKEVIRTUAL,
+                owner: unbox_owner,
+                desc,
+                ..
+            } if unbox_owner == owner && desc == unbox_desc
+        )
+}
+
+/// The unbox's receiver is a reference this wrapper already is: an array element, or a call that
+/// returns the wrapper. A `checkcast` keeps that reference. A null constant and a load of a local
+/// are not: unboxing those is what throws.
+fn produced_as_this_wrapper(method: &MethodNode, unbox: usize, wrapper: &str) -> bool {
+    let Some(at) = previous_produced(method, unbox) else {
+        return false;
+    };
+    match &method.nodes[at] {
+        Node::Insn(Insn::Op(AALOAD)) => true,
+        Node::Insn(Insn::Method { desc, .. }) => desc
+            .rsplit_once(')')
+            .is_some_and(|(_, returned)| returned == format!("L{wrapper};")),
+        _ => false,
     }
 }
 
-fn is_matching_unbox(insn: &Insn, owner: &str, name: &str, desc: &str) -> bool {
-    matches!(
-        insn,
-        Insn::Method {
-            op: INVOKEVIRTUAL,
-            owner: unbox_owner,
-            name: unbox_name,
-            desc: unbox_desc,
-            ..
-        } if unbox_owner == owner && unbox_name == name && unbox_desc == desc
-    )
+/// The instruction that produced the unbox's receiver, stepping over casts, line numbers and
+/// `nop`s. A label something can branch to stops the walk.
+fn previous_produced(method: &MethodNode, index: usize) -> Option<usize> {
+    let branches = branch_labels(method);
+    let mut at = index;
+    loop {
+        at = previous_plain(&method.nodes, at, &branches)?;
+        if matches!(
+            &method.nodes[at],
+            Node::Insn(Insn::Type { op: CHECKCAST, .. })
+        ) {
+            continue;
+        }
+        return Some(at);
+    }
 }
 
-/// Replace `wrapper.xValue; wrapper.valueOf` with `nop`s. A label between them stays: a branch
-/// could land on the box. Line numbers and `nop`s do not.
-fn remove_identity_unbox_rebox(method: &mut MethodNode) -> bool {
+fn branch_labels(method: &MethodNode) -> BTreeSet<LabelId> {
+    let mut labels = BTreeSet::new();
+    for node in &method.nodes {
+        if let Node::Insn(insn) = node {
+            labels.extend(insn.jump_targets());
+        }
+    }
+    for block in &method.try_catch_blocks {
+        labels.insert(block.handler);
+    }
+    labels
+}
+
+fn previous_plain(nodes: &[Node], index: usize, branches: &BTreeSet<LabelId>) -> Option<usize> {
+    let mut at = index;
+    while at > 0 {
+        at -= 1;
+        match &nodes[at] {
+            Node::Line { .. } | Node::Insn(Insn::Op(NOP)) => {}
+            Node::Label(label) if !branches.contains(label) => {}
+            Node::Insn(_) => return Some(at),
+            Node::Label(_) => return None,
+        }
+    }
+    None
+}
+
+/// Replace `wrapper.xValue; wrapper.valueOf` with `nop`s when the unboxed value is not null, or
+/// when it is already this wrapper. A label between them stays: a branch could land on the box.
+/// Line numbers and `nop`s do not.
+fn remove_identity_unbox_rebox(
+    method: &mut MethodNode,
+    owner: &str,
+    value_classes: &dyn ValueClasses,
+) -> Result<bool, AnalyzerError> {
+    if !method
+        .instructions()
+        .any(recognizers::is_primitive_boxing_insn)
+    {
+        return Ok(false);
+    }
+    let non_null =
+        super::super::redundant_null_checks::non_null_stack_top(method, owner, value_classes)?;
     let mut changed = false;
     let mut index = 0;
     while index < method.nodes.len() {
         let boxed = match &method.nodes[index] {
-            Node::Insn(insn) => wrapper_value_of(insn)
-                .map(|(owner, name, desc)| (owner.to_string(), name.to_string(), desc.to_string())),
+            Node::Insn(insn) => primitive_value_of(insn),
             _ => None,
         };
-        let Some((owner, name, desc)) = boxed else {
+        let Some((wrapper, primitive)) = boxed else {
             index += 1;
             continue;
         };
+        let unbox_desc = format!("(){primitive}");
         let unbox = (0..index)
             .rev()
             .find_map(|before| match &method.nodes[before] {
                 Node::Line { .. } | Node::Insn(Insn::Op(NOP)) => None,
-                Node::Insn(insn) if is_matching_unbox(insn, &owner, &name, &desc) => {
+                Node::Insn(insn)
+                    if is_same_wrapper_unbox(insn, &wrapper, &unbox_desc, value_classes)
+                        && (non_null.get(before).copied().unwrap_or(false)
+                            || produced_as_this_wrapper(method, before, &wrapper)) =>
+                {
                     Some(Some(before))
                 }
                 _ => Some(None),
@@ -558,5 +614,5 @@ fn remove_identity_unbox_rebox(method: &mut MethodNode) -> bool {
         }
         index += 1;
     }
-    changed
+    Ok(changed)
 }
