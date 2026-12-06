@@ -5186,7 +5186,6 @@ compiler/testData/diagnostics/tests/sourceCompatibility/apiVersion/typealiasesAs
 compiler/testData/diagnostics/tests/sourceCompatibility/apiVersion/typealiasesOnImport.kt
 compiler/testData/diagnostics/tests/sourceCompatibility/noMultiplatformProjects.kt
 compiler/testData/diagnostics/tests/strictEquals/disabled/apiVersionLess25.kt
-compiler/testData/diagnostics/tests/strictEquals/disabled/disabledFeature.kt
 compiler/testData/diagnostics/tests/strictEquals/enabled/wrongElementsAnnotated.kt
 compiler/testData/diagnostics/tests/substitutions/kt4887.kt
 compiler/testData/diagnostics/tests/subtyping/extFunctionTypeAsSuperType.kt

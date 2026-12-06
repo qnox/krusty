@@ -591,12 +591,14 @@ impl Checker<'_> {
         let (internal, applied) =
             match self.fold_annotation_application_in_scope(scope, annotation, arguments)? {
                 FoldedApplication::Rejected(internal) => {
+                    self.check_equality_bound_feature(annotation, internal);
                     let _ = self.validate_property_annotation_contract(annotation, internal, host);
                     return Some(internal);
                 }
                 FoldedApplication::Arguments(internal, applied) => (internal, applied),
             };
         self.check_ignorability_annotation(annotation, internal);
+        self.check_equality_bound_feature(annotation, internal);
         // Argument failures precede host-contract failures, while a property contract precedes
         // the target diagnostic for the same annotation (kotlinc's diagnostic ledger order).
         let contract_valid = self.validate_property_annotation_contract(annotation, internal, host);
