@@ -2003,6 +2003,8 @@ pub struct IrFile {
     /// function of this file. A target whose companion getter runs first calls it before building
     /// the companion, so touching the companion builds the constants first.
     pub(crate) enum_initializers: crate::fx_hash::HashMap<ClassId, FunId>,
+    /// Compiler-generated functions that guard and run dependency files' top-level initialization.
+    pub dependency_file_initializers: crate::fx_hash::HashSet<FunId>,
     /// `FunId` → source parameter names and, when present, default-value expressions.
     pub fn_params: crate::fx_hash::HashMap<u32, FnParamInfo>,
     /// How SOURCE spelled a member's declared types, by `FunId` — see [`crate::spelling`].
