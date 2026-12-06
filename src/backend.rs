@@ -65,7 +65,7 @@ pub(crate) use dependency_metadata::{ExportedConstructor, ExportedPropertyAccess
 pub use dependency_metadata::{KlibClassIdentity, KlibDependencyCallable};
 pub use dependency_signature::{
     authenticate_dependency_coroutine_call, instantiate_dependency_signature,
-    DependencyFunctionSignature,
+    published_dependency_member_frame, DependencyFunctionSignature, PublishedDependencyMemberFrame,
 };
 
 /// The parameter form [`Entry::selected`] reports beside the selected function.
