@@ -980,6 +980,16 @@ fn record_class_function_exports(
             classes: &chain,
             native_interop_library: false,
         };
+        if source.is_enum {
+            exports.record_enum_members(
+                class_id,
+                crate::metadata::id_signature::enum_class_member_signatures(
+                    container,
+                    class.has_enum_entries,
+                )
+                .map_err(|error| format!("{name}: {error}"))?,
+            );
+        }
         for (declaration, origin) in class.functions.iter().zip(&record.method_origins) {
             if declaration.visibility == crate::types::Visibility::Private {
                 continue;
