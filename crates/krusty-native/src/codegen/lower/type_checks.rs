@@ -525,8 +525,9 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         declaration_result: bool,
         function_interface: Option<TypeCheckRole>,
     ) -> Result<Option<Value>, Unsupported> {
-        // This exact coercion was placed between a call's declared result and the substitution
-        // selected at the call site. A bare type parameter physically returns a reference, but
+        // This coercion converts a declaration result to its selected use-site type. A getter
+        // can lower to a field read that carries its declaration type in storage instead of the
+        // call-result table. A bare type parameter returns a reference, but
         // the operation that reads it depends on the selected result. Kotlin discards a `Unit`
         // result, reads a non-null number through `Number.toX`, and checks every other concrete
         // result against its own runtime type before adapting the representation. A nullable
@@ -539,6 +540,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             && op == IrTypeOp::ImplicitCoercion
             && self
                 .declared_call_result(arg)
+                .or_else(|| self.physical_type(arg))
                 .is_some_and(|declared| declared.non_null().is_ty_param())
         {
             if type_operand == Ty::Unit {
