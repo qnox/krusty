@@ -21,7 +21,7 @@ use crate::types::{ty_subst_keep_unbound, Ty, TypeName};
 
 mod capturing_lambdas;
 use capturing_lambdas::{
-    consume_parameterized_lambdas, lift_capturing_lambda, spliced_lambda_frame,
+    consume_parameterized_lambdas, lift_capturing_lambda, spliced_lambda_frame, CopySite,
 };
 mod reified_uses;
 use reified_uses::class_uses_binding;
@@ -2117,16 +2117,14 @@ fn consume_trivially_spliceable_lambdas(
         removals.push((lambda.parameter, lambda.field));
     }
     lifts.sort_by_key(|lambda| lambda.parameter);
+    let site = CopySite {
+        class,
+        construction,
+        pending_property_roots,
+        constructor_forest: &[],
+    };
     for lambda in lifts.into_iter().rev() {
-        lift_capturing_lambda(
-            ir,
-            class,
-            construction,
-            pending_property_roots,
-            lambda,
-            class_name,
-            inline_callee,
-        )?;
+        lift_capturing_lambda(ir, &site, lambda, class_name, inline_callee)?;
     }
     removals.sort_unstable();
     removals.dedup();
