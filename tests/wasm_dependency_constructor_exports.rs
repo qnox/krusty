@@ -102,42 +102,14 @@ fn wasm_official_dependency_generic_members_of_library_classes_bind_every_type_p
     );
 }
 
-/// A library interface's member-extension default called through the interface: the product
-/// producer exports an entry dispatching on the receiver, so the shared program passes; the
-/// official producer exports none, so the consumer refuses the call before it could run the
-/// published default in place of an override.
+/// The official producer serializes the default member-extension body. The caller must pass the
+/// extension argument while dispatching on the instance, for both inherited and overridden slots.
 #[test]
-fn wasm_official_dependency_interface_member_extension_without_dispatch_entry_is_refused() {
-    let source = include_str!("box_regressions/libraryInterfaceMemberExtensionDefaults.kt");
-    for target in WasmTarget::ALL {
-        let consumer =
-            compile_against_official_producer(source, "InterfaceMemberExtensionDefaults", target);
-        let diagnostics = consumer
-            .diags
-            .diags
-            .iter()
-            .map(|diag| {
-                (
-                    diag.severity,
-                    format!("{:?}", diag.kind),
-                    (diag.file, diag.span.lo, diag.span.hi),
-                    diag.msg.as_str(),
-                )
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(
-            diagnostics,
-            [(
-                krusty::diag::Severity::Error,
-                "Compiler".to_owned(),
-                (0, 0, 0),
-                "krusty: the wasm backend does not support a call through the dependency \
-                 interface member extension `word` without an entry dispatching on its receiver yet",
-            )],
-            "{target:?}"
-        );
-        std::fs::remove_dir_all(consumer.work).unwrap();
-    }
+fn wasm_official_dependency_interface_member_extension_dispatches_on_its_receiver() {
+    run_against_official_producer(
+        include_str!("box_regressions/libraryInterfaceMemberExtensionDefaults.kt"),
+        "InterfaceMemberExtensionDefaults",
+    );
 }
 
 /// A library body calls a member an abstract class inherits from several interfaces without a
@@ -318,14 +290,6 @@ struct OfficialConsumer {
     work: std::path::PathBuf,
     diags: DiagSink,
     artifacts: Vec<krusty::compiler::Artifact>,
-}
-
-fn compile_against_official_producer(
-    source: &str,
-    name: &str,
-    target: WasmTarget,
-) -> OfficialConsumer {
-    compile_against_official_producer_with(source, name, target, &[])
 }
 
 fn compile_against_official_producer_with(

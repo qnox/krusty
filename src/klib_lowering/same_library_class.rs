@@ -1787,7 +1787,12 @@ fn member_overrides(
         }
         let declared_signature =
             interface_signature(owner_arena, declared, &declared_types, scope.resolve)?;
-        if declared_signature.parameters.len() != function.regular_parameters.len() {
+        // The serialized signature keeps dispatch separate. Context and extension receivers
+        // occupy value slots before regular parameters on both sides of the override edge.
+        if declared.context_parameters.len() != function.context_parameters.len()
+            || declared.extension_receiver.is_some() != function.extension_receiver.is_some()
+            || declared.regular_parameters.len() != function.regular_parameters.len()
+        {
             return Err(unsupported(
                 "an override whose parameters differ from the interface member",
             ));
@@ -1860,8 +1865,10 @@ fn interface_signature(
     resolve: &dyn Fn(&KlibIrSignature) -> Result<Option<TypeName>, KlibBodyDeclineReason>,
 ) -> Result<InterfaceSignature, KlibBodyDeclineReason> {
     let parameters = function
-        .regular_parameters
+        .context_parameters
         .iter()
+        .chain(function.extension_receiver.iter())
+        .chain(&function.regular_parameters)
         .map(|parameter| semantic_type_in(arena, types, parameter.ty, resolve))
         .collect::<Result<Vec<_>, _>>()?;
     let result = semantic_type_in(arena, types, function.return_type, resolve)?;
