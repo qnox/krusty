@@ -407,6 +407,19 @@ impl Body<'_> {
         Ok(())
     }
 
+    /// Emit `value?.toString()` for a reference already evaluated into a local.
+    fn nullable_object_message(&mut self, value: u32) {
+        self.code
+            .local_get(value)
+            .ref_is_null()
+            .if_(BlockType::Value(STRING))
+            .ref_null(HeapType::Concrete(self.runtime.string))
+            .else_()
+            .local_get(value)
+            .call(self.runtime.object_strings.any_to_string)
+            .end();
+    }
+
     /// Evaluate a runtime exception constructor's `args`, which supply `operands`, in order into
     /// a message local and a cause local, as `Throwable`'s storage receives them. A
     /// lone cause supplies the message as well: the stdlib's `(cause)` constructor delegates with
@@ -477,19 +490,6 @@ impl Body<'_> {
             }
         }
         Ok((message_local, cause_local))
-    }
-
-    /// Emit `value?.toString()` for a reference already evaluated into a local.
-    fn nullable_object_message(&mut self, value: u32) {
-        self.code
-            .local_get(value)
-            .ref_is_null()
-            .if_(BlockType::Value(STRING))
-            .ref_null(HeapType::Concrete(self.runtime.string))
-            .else_()
-            .local_get(value)
-            .call(self.runtime.object_strings.any_to_string)
-            .end();
     }
 
     /// Which of the platform's two `Throwable` fields the authenticated getter `target` reads.
