@@ -167,3 +167,32 @@ fun allowed(@IntroducedAt("2") a: Int = 0, @IntroducedAt("2") b: Int = 0, body: 
 "#;
     common::assert_named_error_blocks_match_kotlinc(&[("ParameterLayout.kt", source)]);
 }
+
+#[test]
+fn introduced_parameters_follow_kotlincs_callable_owner_rules() {
+    let source = r#"@file:OptIn(ExperimentalVersionOverloading::class)
+import kotlin.IntroducedAt
+
+abstract class AbstractOwner {
+    abstract fun abstractMember(@IntroducedAt("1") x: Int = 0): Int
+    fun finalMember(@IntroducedAt("1") x: Int = 0) = x
+}
+interface InterfaceOwner {
+    fun withBody(@IntroducedAt("1") x: Int = 0) = x
+    private fun helper(@IntroducedAt("1") x: Int = 0) = x
+}
+open class OpenOwner(@IntroducedAt("1") x: Int = 0) {
+    open fun openMember(@IntroducedAt("1") x: Int = 0) = x
+}
+annotation class AnnotationOwner(@IntroducedAt("1") val x: Int = 0)
+annotation class ExplicitConstructor constructor(@IntroducedAt("1") val x: Int = 0)
+fun enclosing(): Int {
+    fun local(@IntroducedAt("1") x: Int = 0) = x
+    return local()
+}
+class FinalOwner {
+    fun allowed(@IntroducedAt("1") x: Int = 0) = x
+}
+"#;
+    common::assert_named_error_blocks_match_kotlinc(&[("VersionedOwners.kt", source)]);
+}
