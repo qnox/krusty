@@ -211,18 +211,29 @@ fn only_defaulted_primitive_bound_parameters_are_boxed_and_run() {
 const VALUE_CLASS_PROGRAM: &str =
     include_str!("box_regressions/defaultedValueClassBoundParameters.kt");
 
-/// The files of the shared regression, split at its `// FILE:` markers.
-fn value_class_sources() -> Vec<(&'static str, &'static str)> {
+/// The files of the shared regression, split at its `// FILE:` markers, with the marker the box
+/// corpus expands per backend spelled as the JVM annotation.
+fn value_class_sources() -> Vec<(String, String)> {
     VALUE_CLASS_PROGRAM
         .split("// FILE: ")
         .skip(1)
-        .map(|file| file.split_once('\n').expect("a file name line"))
+        .map(|file| {
+            let (name, text) = file.split_once('\n').expect("a file name line");
+            (
+                name.to_string(),
+                text.replace("OPTIONAL_JVM_INLINE_ANNOTATION", "@JvmInline"),
+            )
+        })
         .collect()
 }
 
 #[test]
 fn a_defaulted_value_class_bound_parameter_is_its_box_on_the_stub_like_kotlinc() {
-    let sources = value_class_sources();
+    let owned = value_class_sources();
+    let sources: Vec<(&str, &str)> = owned
+        .iter()
+        .map(|(name, text)| (name.as_str(), text.as_str()))
+        .collect();
     let classes = common::classes_against_kotlinc_module(&sources);
     let members: [(&str, &[&str]); 3] = [
         (
@@ -256,7 +267,11 @@ fn a_defaulted_value_class_bound_parameter_is_its_box_on_the_stub_like_kotlinc()
 
 #[test]
 fn a_defaulted_value_class_bound_parameter_runs_across_files() {
-    let sources = value_class_sources();
+    let owned = value_class_sources();
+    let sources: Vec<(&str, &str)> = owned
+        .iter()
+        .map(|(name, text)| (name.as_str(), text.as_str()))
+        .collect();
     common::expect_box_ok_files_with_stdlib(&sources, "defaulted value-class bounds");
     assert_eq!(
         common::kotlinc_box_files_result(&sources, "vcbounds.UseKt"),

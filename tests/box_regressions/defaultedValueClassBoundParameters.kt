@@ -2,9 +2,12 @@
 // on the `$default` stub, and a call from another file supplies and omits it consistently.
 // FILE: Library.kt
 package vcbounds
-@JvmInline value class IW(val v: Int)
-@JvmInline value class LW(val v: Long)
-@JvmInline value class SW(val v: String)
+OPTIONAL_JVM_INLINE_ANNOTATION
+value class IW(val v: Int)
+OPTIONAL_JVM_INLINE_ANNOTATION
+value class LW(val v: Long)
+OPTIONAL_JVM_INLINE_ANNOTATION
+value class SW(val v: String)
 @Suppress("UNCHECKED_CAST")
 fun <T : IW> intBound(fixed: T, other: T = IW(2) as T): Int = fixed.v + other.v
 @Suppress("UNCHECKED_CAST")
