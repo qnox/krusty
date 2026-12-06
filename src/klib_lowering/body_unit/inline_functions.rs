@@ -113,17 +113,6 @@ impl<'a, 's> Candidate<'a, 's> {
         }
     }
 
-    /// A suspend body is a suspend function of the unit, as a source one is of its file: the common
-    /// coroutine preparation gives it its continuation and state machine. An inline-only prepared
-    /// copy is registered too, because membership is what makes a call of it a suspension point of
-    /// its caller; coroutine preparation skips the template itself (it is never emitted, so it gets
-    /// no state machine) and its call sites are expanded from its body.
-    pub(super) fn register_suspension(&self, ir: &mut IrFile) {
-        if self.function.base.flags & crate::metadata::function_flags::IS_SUSPEND != 0 {
-            ir.suspend_funs.push(self.declared);
-        }
-    }
-
     /// Declare it, which is `identity`, as one the unit expands at each call, unless it is the
     /// selected `root`: the root is lowered as the declaration it is, and a call of an inline
     /// callee is expanded.
