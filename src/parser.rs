@@ -1112,7 +1112,7 @@ impl<'a> Parser<'a> {
                     // An `expect val/var` is a HEADER — legally initializer- and accessor-less
                     // (the matched actual supplies them; expect/actual stripping removes it).
                     let mut d = self.parse_top_property_c(
-                        mods.iter().any(|m| m == "lateinit"),
+                        &mods,
                         is_expect,
                         mods.iter().any(|m| m == "const"),
                         false,
@@ -2945,7 +2945,7 @@ impl<'a> Parser<'a> {
                         let explicit_abstract = imods.iter().any(|m| m == "abstract");
                         let override_span = declaration_modifiers::span(self, &imods, "override");
                         let mut p = self.parse_top_property_c(
-                            false,
+                            &[],
                             true,
                             imods.iter().any(|m| m == "const"),
                             explicit_abstract,
@@ -3445,6 +3445,7 @@ impl<'a> Parser<'a> {
                     self.report_function_type_arrow_expected(span);
                     Self::error_type_ref(span)
                 } else {
+                    self.move_leading_type_annotations(span.lo, inner.span.lo);
                     inner
                 }
             } else {
@@ -3562,8 +3563,7 @@ impl<'a> Parser<'a> {
         if self.at(TokenKind::LParen) {
             let receiver_start = self.tok().span.lo;
             let mut receiver = self.parse_type();
-            let receiver_hi = self.t[self.i.saturating_sub(1)].span.hi;
-            receiver.span = Span::new(receiver_start, receiver_hi);
+            self.widen_receiver_type_span(&mut receiver, receiver_start);
             self.expect(TokenKind::Dot, "'.'");
             return (Some(receiver), self.ident_or_error(name_context));
         }
