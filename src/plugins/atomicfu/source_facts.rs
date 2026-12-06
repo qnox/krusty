@@ -337,6 +337,16 @@ fn is_atomic_class(classifier: TypeName) -> bool {
         .any(|name| classifier == type_name(&format!("{PACKAGE}/{name}")))
 }
 
+/// Whether `owner` is one of atomicfu's atomic classes, whose members the plugin replaces at every
+/// call, as kotlinc's plugin does before its inliner runs. A function of the package that takes an
+/// atomic (`loop`, `update`, …) operates through those members.
+pub(super) fn declares_atomics(owner: crate::types::SemanticCallableOwner) -> bool {
+    matches!(
+        owner,
+        crate::types::SemanticCallableOwner::Classifier(classifier) if is_atomic_class(classifier)
+    )
+}
+
 fn atomic_type(ty: Ty) -> Option<AtomicType> {
     let classifier = ty.obj_internal()?;
     let atomic = |name: &str| classifier == type_name(&format!("{PACKAGE}/{name}"));
@@ -865,6 +875,7 @@ refusal: false,
             RuntimeDeclaration::Package(owner)
             | RuntimeDeclaration::PackageExtension(owner)
             | RuntimeDeclaration::Member(owner)
+            | RuntimeDeclaration::MemberGetter(owner)
             | RuntimeDeclaration::Static(owner) => owner,
         };
         if let Some(bound) = self.bound.get(&(owner, function.name)) {

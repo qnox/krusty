@@ -8,7 +8,7 @@ use krusty::language_settings::LanguageSettings;
 use krusty::language_version::LanguageVersion;
 use krusty_jvm::ir_emit::{JvmDefaultMode, LambdaMode, StringConcatMode};
 
-use krusty::features::{FeatureTable, LangFeatures, LanguageVersionPolicy};
+use krusty::features::{CompilationTarget, FeatureTable, LangFeatures, LanguageVersionPolicy};
 
 use super::fragments::FragmentArguments;
 use super::{
@@ -465,7 +465,11 @@ pub(super) fn finish_warning_policy(opts: &mut Options, parsed: &ParsedSettings)
 /// Settle the JVM target from `-jvm-target` and `-Xjdk-release`, as kotlinc's
 /// `configureJvmTargetAndRelease` does: a release names the target unless it predates 1.8, and an
 /// explicit target must agree with it.
-pub(super) fn finish_jvm_target(opts: &mut Options, parsed: &ParsedSettings) {
+pub(super) fn finish_jvm_target(
+    opts: &mut Options,
+    parsed: &ParsedSettings,
+    reference_version: KotlinVersion,
+) {
     let target = parsed.jvm_target.as_deref();
     let target = match parsed.jdk_release.as_deref() {
         None => target,
@@ -513,7 +517,7 @@ pub(super) fn finish_jvm_target(opts: &mut Options, parsed: &ParsedSettings) {
     };
     // Honor the target: it sets the emitted class-file version, and a value kotlinc refuses is its error.
     if let Some(target) = target {
-        match jvm_target_to_major(target) {
+        match jvm_target_to_major(target, reference_version) {
             Ok(major) => opts.jvm_target_major = Some(major),
             Err(error) => opts.errors.push(error),
         }
@@ -550,6 +554,7 @@ pub(super) fn finish_language_settings(
     catalog: &Catalog,
     explicit: &[(&ArgumentSpec, Recorded)],
     lifecycle: Vec<CliWarning>,
+    target: CompilationTarget,
 ) {
     if let Some(conflict) = explicit_mode_conflict(opts) {
         opts.configuration_errors.push(conflict);
@@ -625,9 +630,11 @@ pub(super) fn finish_language_settings(
     match LanguageSettings::for_release(reference_version, language_version, api_version, &settings)
     {
         Ok(settings) => {
-            for refusal in
-                language_features::unmodeled_feature_errors(&feature_arguments, &settings.features)
-            {
+            for refusal in language_features::unmodeled_feature_errors(
+                &feature_arguments,
+                &settings.features,
+                target,
+            ) {
                 opts.refuse(refusal);
             }
             let (cannot_disable, pre_release) = language_features::manual_setting_checks(
@@ -646,9 +653,11 @@ pub(super) fn finish_language_settings(
             for setting in &common {
                 before_progressive.set(&setting.feature, setting.enabled);
             }
-            if let Some(refusal) =
-                language_features::unmodeled_progressive_error(&progressive, &before_progressive)
-            {
+            if let Some(refusal) = language_features::unmodeled_progressive_error(
+                &progressive,
+                &before_progressive,
+                target,
+            ) {
                 opts.refuse(refusal);
             }
             let redundant = language_features::redundancy_warnings(
@@ -673,7 +682,7 @@ pub(super) fn finish_language_settings(
                 api_version.unwrap_or(language_version),
             );
             for refusal in
-                language_features::unmodeled_feature_errors(&feature_arguments, &features)
+                language_features::unmodeled_feature_errors(&feature_arguments, &features, target)
             {
                 opts.refuse(refusal);
             }

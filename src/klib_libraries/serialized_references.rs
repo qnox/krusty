@@ -42,7 +42,7 @@ impl KlibReferenceBindings {
                 .inline_bodies
                 .callable_references()
                 .into_iter()
-                .chain(libraries.bodies.constructor_body_references())
+                .chain(libraries.bodies.expanded_declaration_references())
                 .map(|(module, reference)| {
                     let binding = normalize_reference(libraries, &module, &reference);
                     ((module, reference), binding)

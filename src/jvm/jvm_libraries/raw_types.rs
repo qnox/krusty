@@ -36,16 +36,13 @@ impl JvmLibraries {
                     .map(|argument| self.java_raw_occurrences(*argument))
                     .collect::<Vec<_>>(),
             ),
-            TyKind::Fun(signature) => Ty::fun_with_shape(
+            TyKind::Fun(signature) => signature.with_components(
                 signature
                     .params
                     .iter()
                     .map(|parameter| self.java_raw_occurrences(*parameter))
                     .collect(),
                 self.java_raw_occurrences(signature.ret),
-                signature.context_count,
-                signature.has_receiver,
-                signature.suspend,
             ),
             TyKind::Nullable(inner) => Ty::nullable(self.java_raw_occurrences(inner)),
             TyKind::PlatformNullable(inner) => {

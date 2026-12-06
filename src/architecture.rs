@@ -846,10 +846,13 @@ mod tests {
         // selects through the container reader, which itself depends on no compiler module, and
         // recognizes the contract DSL through the common contract model. Its tests may also
         // analyze a source set against the provisioned stdlib KLIB.
+        // `language_version` is the compilation's API level. A property's `@SinceKotlin` gate is
+        // that fact, the same comparison the JVM provider uses, and it names no target.
         let provider = [
             "contracts",
             "fir",
             "klib",
+            "language_version",
             "libraries",
             "metadata",
             "symbol_source",

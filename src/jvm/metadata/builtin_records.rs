@@ -111,6 +111,7 @@ pub struct BuiltinMember {
     pub param_defaults: Vec<bool>,
     pub vararg: Option<usize>,
     pub annotations: Vec<crate::types::TypeName>,
+    pub annotation_applications: Vec<crate::metadata::semantic::AnnotationApplication>,
 }
 
 #[derive(Default)]

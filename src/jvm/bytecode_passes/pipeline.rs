@@ -103,6 +103,8 @@ const ANALYZED_OWNER: &str = "fake";
 pub(crate) struct PassContext<'a> {
     /// The value classes whose boxes the boxing pass recognizes.
     pub value_classes: &'a dyn ValueClasses,
+    /// The quirks of the kotlinc release whose optimizer the passes reproduce.
+    pub quirks: crate::kotlin_version::ReferenceProfile,
     /// The slots `this` and the parameters take, which slot compaction leaves where they are.
     pub parameter_slots: u16,
     /// This body has passed through the coroutine transformer. Its conservative safe-call receiver
@@ -138,6 +140,8 @@ struct Run {
     /// Labels the constant-condition pass retained while deleting unreachable instructions.
     constant_condition_labels: BTreeSet<LabelId>,
     removed_locals: Vec<bool>,
+    /// The labels the method named when it arrived: kotlinc's list keeps their nodes.
+    arrival_labels: BTreeSet<LabelId>,
     changed: bool,
 }
 
@@ -159,7 +163,8 @@ impl Run {
                 redundant_checkcasts::eliminate(method, ANALYZED_OWNER).ok()?
             }
             Pass::ConstantCondition => {
-                let done = constant_conditions::eliminate(method, ANALYZED_OWNER).ok()?;
+                let done =
+                    constant_conditions::eliminate(method, ANALYZED_OWNER, context.quirks).ok()?;
                 self.constant_condition_labels = done.preserved_unreachable_labels;
                 done.changed
             }
@@ -184,7 +189,7 @@ impl Run {
             Pass::DeadCode => dead_code::eliminate(method),
             Pass::RedundantGoto => redundant_gotos::remove(method, &self.pinned),
             Pass::RedundantNops => redundant_nops::remove(method),
-            Pass::NegatedJumps => negated_jumps::negate(method, &self.pinned),
+            Pass::NegatedJumps => negated_jumps::negate(method, &self.pinned, &self.arrival_labels),
             Pass::RedundantCheckcastsBeforeAastore => checkcasts_before_aastore::remove(method),
             Pass::FinalDeadCode => match dead_code::eliminate_for_emitting(method) {
                 Some(dead) => {
@@ -208,6 +213,7 @@ impl Run {
 pub(crate) fn optimize(method: &mut MethodNode, context: &PassContext<'_>) -> Outcome {
     let mut run = Run {
         removed_locals: vec![false; method.local_variables.len()],
+        arrival_labels: method.referenced_labels(),
         ..Run::default()
     };
     let optimizable = !context.kept_for_inlining && fits_optimization(method);
@@ -269,6 +275,9 @@ mod tests {
     fn context(value_classes: &ValueClassDescriptors) -> PassContext<'_> {
         PassContext {
             value_classes,
+            quirks: crate::kotlin_version::ReferenceProfile::of_release(
+                crate::kotlin_version::KotlinVersion::newest(),
+            ),
             parameter_slots: 0,
             post_coroutine: false,
             kept_for_inlining: false,

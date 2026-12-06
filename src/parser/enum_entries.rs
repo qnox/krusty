@@ -80,8 +80,10 @@ impl Parser<'_> {
                     {
                         init_order.push(ClassInit::Block(self.parse_init_block()));
                     } else {
-                        self.diags
-                            .error(self.tok().span, "expected an enum-entry member declaration");
+                        self.diags.syntax_error(
+                            self.tok().span,
+                            "expected an enum-entry member declaration",
+                        );
                         while !self.at(TokenKind::RBrace) && !self.at(TokenKind::Eof) {
                             self.bump();
                         }

@@ -352,10 +352,12 @@ impl FormattingTokenBuilder<'_> {
 }
 
 fn lexer<'a>(src: &'a str, diags: &'a mut DiagSink) -> Lexer<'a> {
+    let origin = usize::from(src.starts_with('\u{feff}')) * '\u{feff}'.len_utf8();
     Lexer {
         s: src,
         b: src.as_bytes(),
-        i: 0,
+        origin,
+        i: origin,
         out: Vec::new(),
         diags,
         pending: std::collections::VecDeque::new(),
@@ -377,6 +379,8 @@ struct Lexer<'a> {
     /// Valid UTF-8 view used for identifier slices.
     s: &'a str,
     b: &'a [u8],
+    /// First source byte. A leading U+FEFF is not source text, so this starts after it.
+    origin: usize,
     i: usize,
     out: Vec<Token>,
     diags: &'a mut DiagSink,
@@ -585,7 +589,7 @@ impl<'a> Lexer<'a> {
             _ => {
                 let unexpected = char_at(self.b, self.i).unwrap_or(char::REPLACEMENT_CHARACTER);
                 self.i += unexpected.len_utf8().min(self.b.len() - self.i);
-                self.diags.error(
+                self.diags.syntax_error(
                     Span::new(lo, self.i as u32),
                     format!("unexpected character '{unexpected}'"),
                 );
@@ -629,8 +633,9 @@ impl<'a> Lexer<'a> {
                     self.i += 1;
                     self.retain(RetainedKind::Whitespace, start, self.i);
                 }
-                // Kotlin's grammar starts a file with an optional shebang line.
-                b'#' if self.i == 0 && self.peek2() == b'!' => {
+                // Kotlin's grammar starts a file with an optional shebang line. A leading
+                // byte-order mark is not source text, so the shebang may begin after it.
+                b'#' if self.i == self.origin && self.peek2() == b'!' => {
                     self.i += 2;
                     while self.i < self.b.len() && !matches!(self.b[self.i], b'\r' | b'\n') {
                         self.i += 1;
@@ -662,9 +667,9 @@ impl<'a> Lexer<'a> {
                     // The formatter keeps the comment text as written.
                     if depth > 0 && self.formatting.is_none() {
                         let end = self.b.len() as u32;
-                        self.diags.error(
+                        self.diags.syntax_error(
                             Span::new(end, end),
-                            "syntax error: Unclosed comment.".to_string(),
+                            "Syntax error: Unclosed comment.".to_string(),
                         );
                     }
                     self.retain(RetainedKind::BlockComment, start, self.i);
@@ -770,7 +775,7 @@ impl<'a> Lexer<'a> {
         } else {
             // No closing backtick before a newline/EOF — malformed source; report it (the token still
             // becomes the content read so far, so parsing can continue).
-            self.diags.error(
+            self.diags.syntax_error(
                 Span::new(start.saturating_sub(1), end),
                 "unterminated backtick-quoted identifier".to_string(),
             );
@@ -893,7 +898,7 @@ impl<'a> Lexer<'a> {
                     .error(Span::new(lo, self.i as u32), error.message());
             }
         } else {
-            self.diags.error(
+            self.diags.syntax_error(
                 Span::new(lo, self.i as u32),
                 "unterminated character literal",
             );
@@ -923,7 +928,7 @@ impl<'a> Lexer<'a> {
             self.i += 1; // closing quote
         } else {
             self.diags
-                .error(Span::new(lo, self.i as u32), "unterminated string literal");
+                .syntax_error(Span::new(lo, self.i as u32), "unterminated string literal");
         }
         Token {
             kind: TokenKind::StringLit,
@@ -939,7 +944,7 @@ impl<'a> Lexer<'a> {
         loop {
             if self.i >= self.b.len() {
                 self.diags
-                    .error(Span::new(lo, self.i as u32), "unterminated string literal");
+                    .syntax_error(Span::new(lo, self.i as u32), "unterminated string literal");
                 break;
             }
             if self.b[self.i] == b'"' {
@@ -1047,7 +1052,7 @@ impl<'a> Lexer<'a> {
                     return first;
                 }
                 self.diags
-                    .error(Span::new(lo, self.i as u32), "unterminated string literal");
+                    .syntax_error(Span::new(lo, self.i as u32), "unterminated string literal");
                 break;
             }
             let c = self.b[self.i];
@@ -1498,6 +1503,21 @@ mod tests {
                 .count(),
             2
         );
+    }
+
+    #[test]
+    fn a_byte_order_mark_is_skipped_only_at_the_start() {
+        let mut diagnostics = DiagSink::new();
+        let tokens = lex("\u{feff}val value = 1", &mut diagnostics);
+        assert!(!diagnostics.has_errors());
+        assert_eq!(
+            tokens.first().map(|token| token.kind),
+            Some(TokenKind::KwVal)
+        );
+
+        let mut diagnostics = DiagSink::new();
+        let _tokens = lex("val value = 1\n\u{feff}", &mut diagnostics);
+        assert!(diagnostics.has_errors());
     }
 
     #[test]

@@ -28,6 +28,7 @@ macro_rules! releases {
 
 releases! {
     V2_4_21 => "2.4.21",
+    V2_5_0_RC2 => "2.5.0-RC2",
 }
 
 /// The Kotlin type of an argument's field, which decides how kotlinc reads its value.
@@ -251,7 +252,7 @@ impl Catalog {
         static CATALOGS: OnceLock<BTreeMap<KotlinVersion, Catalog>> = OnceLock::new();
         CATALOGS
             .get_or_init(|| {
-                KotlinVersion::supported()
+                KotlinVersion::modeled()
                     .into_iter()
                     .filter_map(|version| {
                         let table = RELEASES.get(version)?;

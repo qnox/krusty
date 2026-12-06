@@ -621,6 +621,15 @@ jobs:
       # separate jobs the conformance build compiled krusty a second time, with its test
       # dependencies' features.
       - name: build conformance, e2e, compiler and Gradle test binaries
+        env:
+          # The krusty library peaks at about 6 GB while it lowers to LLVM IR, after it has written
+          # its metadata. Pipelined, krusty-jvm, krusty-native, krusty-wasm and krusty-build compile
+          # inside that peak and take the build to 8.7 GB, which the 8 GB runners' OOM killer ends.
+          # Their start waits for the library to finish instead: 6.1 GB at most, and the same wall
+          # time (446 s against 450 s on four cores), as the library's own codegen gets every core.
+          # The later krusty-build-tests build reuses this library only under the same wrapper.
+          RUSTC_WORKSPACE_WRAPPER: ${{ github.workspace }}/scripts/rustc-without-pipelining.sh
+          KRUSTY_UNPIPELINED_CRATES: krusty
         run: |
           set -euo pipefail
           source scripts/phase-timing.sh
@@ -798,12 +807,20 @@ jobs:
           # seven. Here it shares four cores with every test thread's compiles and other box()
           # calls, and on 2026-11-28 it ran past the 10s default.
           KRUSTY_BOX_TIMEOUT_MS: "60000"
+          # The suite's deadline on the slowest runner it lands on. The pool's 4-CPU runners finish
+          # it in 800-1500s, but those on the pool's overcommitted host run every job about twice as
+          # long (build-tool-bins 1053s against 490s) and stopped at the 1800s default with about
+          # 7800 of 12900 tests done, every time: ten runs on 2026-12-02. They need about 2500s,
+          # and their slow tail is 1.3 times their median.
+          KRUSTY_E2E_TIMEOUT_SECONDS: "3600"
           KRUSTY_CLASS_DUMP_DIR: ${{ github.workspace }}/target/cache/class-dumps
           KRUSTY_CLASS_DUMP_WRITE: ${{ steps.recorded-mode.outputs.write }}
           KRUSTY_CLASS_DUMP_COMPILE_MISSING: "1"
           KRUSTY_REQUIRE_KLIB: "1"
           KRUSTY_REQUIRE_KOTLIN_NATIVE: "1"
           KRUSTY_DEPS_CACHE: ${{ github.workspace }}/target/cache/krusty-deps
+          # Per-test durations: the slowest tests print after the run.
+          KRUSTY_TEST_REPORT_TIME: "1"
         run: |
           set -euo pipefail
           source scripts/test-gate-defaults.sh
@@ -964,8 +981,17 @@ jobs:
         with:
           path: target/cache/krusty-deps
           key: plugin-jars-v1-${{ matrix.version }}-${{ hashFiles('src/plugins/*/boxes/corpus.txt') }}
+      # Maven Central answers 429 to the first download of a new KLIB a queue branch needs (a queue
+      # branch never saves these caches), so the jars and KLIBs come through Infragnite's package
+      # cache (maven.infragnite.dev), which takes the cache token as a Basic password.
+      - name: send the plugin runtime downloads through the package cache
+        uses: infragnite/package-cache-action@3301abc273091e9b02fb391abdfd3a887a18ef4f # main
+        with:
+          gradle: 'false'
       - name: provision plugin jars (${{ matrix.version }})
-        run: scripts/provision-plugin-jars.sh "${{ matrix.version }}"
+        run: |
+          export KRUSTY_MAVEN_REPOSITORY="https://cache:${PACKAGE_CACHE_TOKEN}@${PACKAGE_CACHE_URL#https://}/maven"
+          scripts/provision-plugin-jars.sh "${{ matrix.version }}"
       - name: restore Wasm target KLIB dependencies (${{ matrix.version }})
         if: startsWith(matrix.target, 'wasm-')
         id: wasm-klibs
@@ -974,12 +1000,7 @@ jobs:
           path: target/cache/krusty-deps
           key: wasm-target-klibs-v1-${{ matrix.target }}-${{ matrix.version }}
       # Native cases are analyzed against this version's Kotlin/Native distribution, fetched
-      # through Infragnite's package cache.
-      - name: send the Kotlin/Native download through the package cache
-        if: matrix.target == 'native'
-        uses: infragnite/package-cache-action@3301abc273091e9b02fb391abdfd3a887a18ef4f # main
-        with:
-          gradle: 'false'
+      # through Infragnite's package cache (set up above).
       - name: provision Kotlin/Native ${{ matrix.version }}
         if: matrix.target == 'native'
         run: |
@@ -1014,15 +1035,18 @@ jobs:
           echo "write=$write" >> "$GITHUB_OUTPUT"
       # kotlinc's KLIB bytes for each box case, keyed like the JVM recordings: restored from the
       # base, completed live for a missing entry, and saved only by a master push.
+      # The key names the version, so it must not hash the whole kotlin-versions manifest: any edit
+      # to that file (a new release, a `#modeled` line, a comment) would orphan every version's
+      # recordings and run each Wasm and Native row cold, past its deadline, until master re-saves.
       - name: restore KLIB box reference bytes
         if: matrix.target != 'jvm'
         id: klib-recordings
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target/cache/klib-references
-          key: box-klib-references-${{ hashFiles('tests/box_klib_bytes/reference-format') }}-${{ runner.os }}-${{ runner.arch }}-${{ matrix.target }}-${{ matrix.version }}-${{ hashFiles('kotlin-versions') }}-${{ steps.base.outputs.sha }}
+          key: box-klib-references-${{ hashFiles('tests/box_klib_bytes/reference-format') }}-${{ runner.os }}-${{ runner.arch }}-${{ matrix.target }}-${{ matrix.version }}-${{ steps.base.outputs.sha }}
           restore-keys: |
-            box-klib-references-${{ hashFiles('tests/box_klib_bytes/reference-format') }}-${{ runner.os }}-${{ runner.arch }}-${{ matrix.target }}-${{ matrix.version }}-${{ hashFiles('kotlin-versions') }}-
+            box-klib-references-${{ hashFiles('tests/box_klib_bytes/reference-format') }}-${{ runner.os }}-${{ runner.arch }}-${{ matrix.target }}-${{ matrix.version }}-
       # A restore through `restore-keys` never reports a hit, so whether a master push saves is
       # decided by the entries it added: one archive per exact-input fingerprint, never rewritten.
       - name: list restored KLIB box reference bytes
@@ -1037,7 +1061,7 @@ jobs:
           # The checkout carries the box corpus, the mock JDK its tests compile against, the CLI
           # corpus, the diagnostics test data, the bytecode corpora, and the test-generator sources that select each target's
           # cases. A key hit is never re-saved, so the key changes whenever those inputs do.
-          key: box-cli-diagnostics-and-generator-corpus-v4-${{ matrix.version }}-${{ hashFiles('kotlin-versions', 'scripts/box_selection.py', 'tests/box_selection_sources.txt') }}
+          key: box-cli-diagnostics-and-generator-corpus-v4-${{ matrix.version }}-${{ hashFiles('scripts/box_selection.py', 'tests/box_selection_sources.txt') }}
       # A hit must already hold every corpus input: provisioning then refuses to fetch.
       - name: forbid corpus fetches after a cache hit (${{ matrix.version }})
         if: steps.box-corpus.outputs.cache-hit == 'true'
@@ -1237,7 +1261,7 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target/cache/klib-references
-          key: box-klib-references-${{ hashFiles('tests/box_klib_bytes/reference-format') }}-${{ runner.os }}-${{ runner.arch }}-${{ matrix.target }}-${{ matrix.version }}-${{ hashFiles('kotlin-versions') }}-${{ github.sha }}
+          key: box-klib-references-${{ hashFiles('tests/box_klib_bytes/reference-format') }}-${{ runner.os }}-${{ runner.arch }}-${{ matrix.target }}-${{ matrix.version }}-${{ github.sha }}
       - name: upload KLIB byte equality
         if: always() && matrix.target != 'jvm'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

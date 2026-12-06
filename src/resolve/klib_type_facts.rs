@@ -104,6 +104,7 @@ fn collect_type(ty: Ty, classifiers: &mut Vec<TypeName>, variables: &mut HashSet
                 collect_type(part, classifiers, variables);
             }
         }
+        TyKind::Captured(_, bounds) => collect_type(bounds.upper, classifiers, variables),
         TyKind::Unit | TyKind::Null | TyKind::Nothing | TyKind::Error | TyKind::Pending => {}
     }
 }

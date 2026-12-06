@@ -9,7 +9,7 @@
 use super::body_encoding::BodyEncoder;
 use super::body_tree::{
     expression_body, supported_type, BodyExprId, BodyKind, BodyScope, BodyStatement, CallTarget,
-    FunctionBody, ValueRef,
+    FunctionBody, ModuleFunctions, ValueRef,
 };
 use super::inline_ir::{
     BodyFacts, Component, DeclarationSignatures, FileWriter, PreparedFunction, PreparedParameter,
@@ -157,7 +157,7 @@ pub(super) fn default_property(
             vec![PreparedParameter {
                 name: "<set-?>".to_owned(),
                 ty,
-                default_null: false,
+                default: None,
                 vararg_element: None,
             }],
             Ty::Unit,
@@ -189,6 +189,20 @@ impl PreparedProperty {
     /// The property's place among its file's or its class's declarations.
     pub(super) fn source_order(&self) -> u32 {
         self.source_order
+    }
+
+    /// Whether the property's initializer and accessors link to the module's other files.
+    pub(super) fn links(&self, module: &ModuleFunctions) -> bool {
+        let initializer = match &self.field.initializer {
+            FieldInitializer::Expression(body, _) => body.links(module),
+            FieldInitializer::Parameter(_) => true,
+        };
+        initializer
+            && self.getter.links(module)
+            && self
+                .setter
+                .as_ref()
+                .is_none_or(|setter| setter.links(module))
     }
 
     /// Whether the primary constructor's parameter at this index initializes the backing field.

@@ -329,6 +329,16 @@ impl LambdaReturnScopes {
     }
 }
 
+/// An enhanced Java SAM parameter and the platform type a lambda checked for that argument are
+/// one input. The enhancement spells the flexible type; it is not a different value.
+fn same_enhanced_sam_input(checked: Ty, expected: Ty) -> bool {
+    checked == expected
+        || (checked.is_platform_nullable()
+            && expected.is_platform_nullable()
+            && checked.platform_lower_bound() == expected.platform_lower_bound()
+            && (checked.spells_enhanced_flexible() || expected.spells_enhanced_flexible()))
+}
+
 impl Checker<'_> {
     /// Whether a return to `target` (`None` when its label names no enclosing lambda) is reported
     /// as `'return' is prohibited here.`. A declaration that allows no return (an `init` block, a
@@ -584,7 +594,12 @@ impl Checker<'_> {
         let TyKind::Fun(signature) = function.kind() else {
             return false;
         };
-        if signature.params != sam.params
+        if signature.params.len() != sam.params.len()
+            || signature
+                .params
+                .iter()
+                .zip(sam.params.iter())
+                .any(|(checked, expected)| !same_enhanced_sam_input(*checked, *expected))
             || signature.context_count != sam.context_count
             || signature.has_receiver != sam.has_receiver
             || signature.suspend != sam.suspend

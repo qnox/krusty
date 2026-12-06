@@ -149,7 +149,7 @@ impl<'a> Checker<'a> {
                     &adapted_expected.params,
                     function.callable.ret,
                     expected.suspend,
-                    adapted_expected,
+                    expected,
                     true,
                 ) {
                     return None;

@@ -1028,6 +1028,7 @@ fn fn_info(
         return_value_status: None,
         deprecation: None,
         annotations: sig.annotations.clone(),
+        annotation_applications: Vec::new(),
         signature_polymorphic: false,
         external_identity: None,
         external_default_provider: None,
@@ -1121,6 +1122,7 @@ fn fn_info(
             inherited_by_delegation: false,
             signature_polymorphic: false,
             return_value_status: None,
+            realizes_kotlin_property: false,
         },
         visibility: sig.visibility,
         ..FunctionInfo::plain(kind, receiver, callable)
@@ -1169,6 +1171,7 @@ fn source_callable(
         deprecation: None,
         external_identity: None,
         annotations: Vec::new(),
+        annotation_applications: Vec::new(),
         signature_polymorphic: false,
         external_default_provider: None,
         external_property_identity: None,

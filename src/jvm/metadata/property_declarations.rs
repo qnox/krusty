@@ -43,6 +43,9 @@ pub struct MetaProp {
     /// `@Deprecated(level = HIDDEN)`: retained for declaration/override matching and excluded from
     /// ordinary property lookup.
     pub deprecated_hidden: bool,
+    /// `@SinceKotlin` version. A property newer than the compilation's API level is not a candidate,
+    /// the same gate a function uses.
+    pub since_kotlin: Option<LanguageVersion>,
     /// API version at which `@DeprecatedSinceKotlin` removes this property.
     pub hidden_since: Option<LanguageVersion>,
     /// The deprecation the property states (on [`Self::annotation_method`]), and each accessor's
@@ -164,6 +167,7 @@ pub(super) fn decode_properties(
         let mut setter_value_parameter = None;
         let mut context_receiver_bodies = Vec::new();
         let mut context_receiver_type_ids = Vec::new();
+        let mut annotation_bodies = Vec::new();
         while !p.at_end() {
             let Some(tag) = p.varint() else { break };
             match (tag >> 3, tag & 7) {
@@ -239,6 +243,15 @@ pub(super) fn decode_properties(
                         break;
                     };
                     setter_value_parameter = Some(parse_value_parameter(body)?);
+                }
+                (14, 2) => {
+                    // Property.annotation. `@SinceKotlin` and `@DeprecatedSinceKotlin` are read
+                    // from these bodies the way a function reads `Function.annotation`.
+                    let Some(n) = p.varint() else { break };
+                    let Some(body) = p.bytes(n as usize) else {
+                        break;
+                    };
+                    annotation_bodies.push(body.to_vec());
                 }
                 (10, 0) => {
                     if let Some(tid) = p.varint() {
@@ -463,7 +476,8 @@ pub(super) fn decode_properties(
             setter_parameter_name,
             annotation_method,
             deprecated_hidden: false,
-            hidden_since: None,
+            since_kotlin: super::since_kotlin::version(&annotation_bodies, records, d2),
+            hidden_since: super::since_kotlin::hidden_since(&annotation_bodies, records, d2),
             deprecation: None,
             getter_deprecation: None,
             setter_deprecation: None,

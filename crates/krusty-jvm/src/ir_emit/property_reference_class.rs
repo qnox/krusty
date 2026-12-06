@@ -53,6 +53,8 @@ struct PropertyCallTarget<'a> {
     field_access: Option<&'a crate::property_references::PropertyFieldAccess>,
     /// The carrier and the declared types of the context arguments it holds.
     contexts: BoundContexts<'a>,
+    /// The accessor is a static of a named object: the receiver is not an argument.
+    receiverless: bool,
 }
 
 /// The context arguments a carrier holds in `boundContextArguments`, read back at each accessor
@@ -126,6 +128,9 @@ struct PropertyReferenceTarget {
     /// For each bound context, the value class and erased carrier its accessor takes.
     context_carriers: Vec<Option<(TypeName, Ty)>>,
     carrier: String,
+    /// The accessor is a static of a named object and takes no receiver.
+    getter_receiverless: bool,
+    setter_receiverless: bool,
 }
 
 impl PropertyReferenceTarget {
@@ -157,10 +162,12 @@ impl PropertyReferenceTarget {
             .flatten();
         let getter_facade = realization
             .getter_bridge_owner
+            .or(realization.object_static.getter)
             .map(TypeName::render)
             .or_else(|| physical_facade.clone());
         let setter_facade = realization
             .setter_bridge_owner
+            .or(realization.object_static.setter)
             .map(TypeName::render)
             .or(physical_facade);
         let getter_descriptor = property_getter_descriptor(property, getter_facade.is_some());
@@ -191,6 +198,8 @@ impl PropertyReferenceTarget {
             unboxed_receiver_value_class: realization.unboxed_receiver_value_class,
             context_carriers: realization.unboxed_context_value_classes.clone(),
             carrier: carrier.to_owned(),
+            getter_receiverless: realization.object_static.getter.is_some(),
+            setter_receiverless: realization.object_static.setter.is_some(),
         }
     }
 
@@ -215,6 +224,7 @@ impl PropertyReferenceTarget {
                 types: &property.context_types,
                 value_class_carriers: &self.context_carriers,
             },
+            receiverless: self.getter_receiverless,
         }
     }
 
@@ -241,6 +251,7 @@ impl PropertyReferenceTarget {
                 types: &property.context_types,
                 value_class_carriers: &self.context_carriers,
             },
+            receiverless: self.setter_receiverless,
         }
     }
 }
@@ -321,6 +332,10 @@ impl PropertyCallTarget<'_> {
             let class = cw.class_ref(self.owner);
             code.checkcast(class);
             code.arraylength();
+        } else if let Some(facade) = self.facade.filter(|_| self.receiverless) {
+            // A named object's static accessor takes the contexts alone.
+            let method = cw.methodref(facade, self.name, self.descriptor);
+            code.invokestatic(method, self.contexts.words(), slot_words(ret) as i32);
         } else if let Some(facade) = self.facade {
             // `access$getX$cp()` takes no receiver. The bound reference still captured the
             // companion instance for reflection; the read itself does not use it.
@@ -386,7 +401,19 @@ impl PropertyCallTarget<'_> {
             }
             return;
         }
-        if let Some(facade) = self.facade {
+        if let Some(facade) = self.facade.filter(|_| self.receiverless) {
+            // A named object's static accessor takes the contexts and the value.
+            code.aload(value_local);
+            let value = self.contexts.types.len();
+            self.emit_property_value(cw, code, self.params[value]);
+            let arg_words = self
+                .params
+                .iter()
+                .map(|param| slot_words(ir_ty_to_jvm(param)) as i32)
+                .sum();
+            let method = cw.methodref(facade, self.name, self.descriptor);
+            code.invokestatic(method, arg_words, 0);
+        } else if let Some(facade) = self.facade {
             // A hoisted companion bridge is static and takes only the value. The bound
             // reference still captured the companion instance; the write does not pass it.
             if self.params.len() == 1 {
@@ -532,7 +559,9 @@ pub(super) fn emit_prop_ref_class(
                 }
                 .emit(&mut cw, &mut get);
             }
-            get.aload(1);
+            if !target.getter_receiverless {
+                get.aload(1);
+            }
             target
                 .getter(pr)
                 .emit_get(&mut cw, &mut get, target.getter_ret);
@@ -575,7 +604,9 @@ pub(super) fn emit_prop_ref_class(
             }
             .emit(&mut cw, &mut set);
         }
-        set.aload(1);
+        if !target.setter_receiverless {
+            set.aload(1);
+        }
         target
             .setter(pr, &setter, &setter_desc, &setter_params)
             .emit_set(&mut cw, &mut set, 2);
@@ -666,10 +697,12 @@ fn emit_bound_prop_ref_class(
                 }
                 .emit(&mut cw, &mut get);
             }
-            get.aload(0);
             // kotlinc names the inherited field through the carrier itself.
-            let recv_f = cw.fieldref(&fq, "receiver", "Ljava/lang/Object;");
-            get.getfield(recv_f, 1);
+            if !target.getter_receiverless {
+                get.aload(0);
+                let recv_f = cw.fieldref(&fq, "receiver", "Ljava/lang/Object;");
+                get.getfield(recv_f, 1);
+            }
             target
                 .getter(pr)
                 .emit_get(&mut cw, &mut get, target.getter_ret);
@@ -702,9 +735,11 @@ fn emit_bound_prop_ref_class(
             }
             .emit(&mut cw, &mut set);
         }
-        set.aload(0);
-        let recv_f = cw.fieldref(&fq, "receiver", "Ljava/lang/Object;");
-        set.getfield(recv_f, 1);
+        if !target.setter_receiverless {
+            set.aload(0);
+            let recv_f = cw.fieldref(&fq, "receiver", "Ljava/lang/Object;");
+            set.getfield(recv_f, 1);
+        }
         target
             .setter(pr, &setter, &setter_desc, &setter_params)
             .emit_set(&mut cw, &mut set, 1);

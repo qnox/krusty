@@ -185,13 +185,14 @@ pub(in crate::resolve) fn validate_member_property_shape(
 
 pub(in crate::resolve) fn validate_explicit_backing_field(
     property: &PropDecl,
+    owner: ClassFlags,
     diags: &mut DiagSink,
 ) {
     validate_explicit_backing_field_shape(
         property.span,
         property.explicit_backing_field.is_some(),
         property.is_var,
-        property.is_open,
+        explicit_backing_field_member_is_open(property.is_open, owner),
         property.getter.is_some(),
         property.setter.is_some(),
         property.delegate.is_some(),
@@ -200,6 +201,20 @@ pub(in crate::resolve) fn validate_explicit_backing_field(
         !property.context_params.is_empty(),
         diags,
     );
+}
+
+/// `override` without `final` records the member as open. A final class cannot be extended, so
+/// that member is final for an explicit backing field. An enum class is not: its entries can
+/// still override the member.
+pub(in crate::resolve) fn backing_field_is_open(
+    flags: crate::fir::DeclarationFlags,
+    owner: ClassFlags,
+) -> bool {
+    explicit_backing_field_member_is_open(flags.has(crate::fir::DeclarationFlags::OPEN), owner)
+}
+
+fn explicit_backing_field_member_is_open(property_is_open: bool, owner: ClassFlags) -> bool {
+    property_is_open && !owner.open_member_is_effectively_final()
 }
 
 #[allow(clippy::too_many_arguments)]

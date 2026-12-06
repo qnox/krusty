@@ -2674,6 +2674,12 @@ mod tests {
             !crate::jvm::emission_readiness::jvm_can_emit(&ir),
             "a surviving PluginPlaceholder must be declined by jvm_can_emit"
         );
+        assert_eq!(
+            crate::jvm::emission_readiness::first_residual(&ir),
+            Some(
+                "an unspecialized `serialization` plugin placeholder `encodeToString`".to_string()
+            )
+        );
         // After specialization the file is emittable again.
         specialize_expression_placeholders(&mut ir, &PluginContext::default());
         assert!(crate::jvm::emission_readiness::jvm_can_emit(&ir));

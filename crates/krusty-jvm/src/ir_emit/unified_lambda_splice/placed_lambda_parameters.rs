@@ -70,6 +70,7 @@ mod tests {
             context_count: 0,
             has_receiver: false,
             suspend,
+            annotations: Vec::new(),
         }
     }
 

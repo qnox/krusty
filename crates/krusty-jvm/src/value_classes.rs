@@ -1827,12 +1827,12 @@ pub(crate) fn lower_value_classes(
                 // through `box-impl(U)` would instead cast it to the carrier wrapper (`Integer` for an
                 // `int` carrier) and either double-box or throw. A declaration-returning value class
                 // has its carrier result stamped separately and does not satisfy this condition. A
-                // read of a generic property (`val boxed: T?`) is the same erased slot.
+                // read of a generic property (`val boxed: T?`) or an element of a reference array
+                // is the same erased slot.
                 && !ir
                     .physical_type(*arg)
                     .is_some_and(|physical| physical.is_erased_top())
-                && !matches!(&ir.exprs[*arg as usize],
-                    IrExpr::PropertyRead { ty, .. } if ty.non_null().is_ty_param())
+                && !boxedness::is_erased_reference_slot_read(&ir.exprs[*arg as usize])
                 && !matches!(repr_ctx.repr(*arg), Repr::Boxed(_)) =>
             {
                 let fq_name = type_operand.non_null().obj_internal().unwrap();

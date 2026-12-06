@@ -8,7 +8,7 @@
 //! owner as the classifier that applies the substitution: the nearest class on the path whose
 //! direct supertype carries type arguments, or the declaring classifier when no supertype does.
 
-use crate::ast::{ClassDecl, DeclId};
+use crate::ast::{ClassDecl, DeclId, FunDecl};
 use crate::libraries::{FunctionInfo, SourceMember};
 use crate::types::{Ty, TyKind, TypeName, Visibility};
 
@@ -193,6 +193,63 @@ impl Checker<'_> {
             }
         }
         super::access_control::owner_display(declaring)
+    }
+
+    /// An `override` that matches no overridable member. A declared supertype that did not resolve
+    /// explains the miss: kotlinc reports that unresolved reference and does not also say the
+    /// member overrides nothing.
+    pub(super) fn report_unmatched_function_override(
+        &mut self,
+        class: &ClassDecl,
+        method: &FunDecl,
+        final_owner: Option<TypeName>,
+        declarations: &[&FunctionInfo],
+    ) {
+        if final_owner.is_none() && self.declared_supertype_unresolved(class) {
+            return;
+        }
+        let (name, message) = if let Some(owner) = final_owner {
+            (
+                None,
+                format!(
+                    "'{}' in '{}' is final and cannot be overridden.",
+                    method.name,
+                    owner.segment().replace('$', ".")
+                ),
+            )
+        } else {
+            let source = self.fed_source();
+            let potential = declaration_rendering::potential_overrides(
+                &source,
+                self.resolved_index,
+                declarations
+                    .iter()
+                    .copied()
+                    .filter(|candidate| !candidate.flags.is_final),
+            );
+            (
+                Some(crate::diag::names::NOTHING_TO_OVERRIDE),
+                format!("'{}' overrides nothing.{potential}", method.name),
+            )
+        };
+        self.diags.report_finding(
+            method
+                .override_span
+                .expect("an override function must retain its modifier span"),
+            crate::diag::Finding { name, message },
+        );
+    }
+
+    fn declared_supertype_unresolved(&self, class: &ClassDecl) -> bool {
+        let failed = |span: crate::diag::Span| {
+            self.unresolved_type_segments
+                .contains_key(&(span.lo, span.hi))
+        };
+        class.base_class_span.is_some_and(failed)
+            || class
+                .supertypes
+                .iter()
+                .any(|supertype| failed(supertype.span))
     }
 }
 

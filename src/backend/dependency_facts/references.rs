@@ -301,12 +301,6 @@ impl ReferencedDependencies {
                 self.callables
                     .extend(unsigned_compare.iter().map(|compare| compare.function));
             }
-            IrCheckedOperation::RangeContains {
-                unsigned_compare, ..
-            } => {
-                self.callables
-                    .extend(unsigned_compare.iter().map(|compare| compare.function));
-            }
             IrCheckedOperation::PropertyReference { target, .. } => {
                 self.property_reference(target);
             }
@@ -319,7 +313,6 @@ impl ReferencedDependencies {
             | IrCheckedOperation::LateinitFieldRead { .. }
             | IrCheckedOperation::BackingFieldRead { .. }
             | IrCheckedOperation::BackingFieldWrite { .. }
-            | IrCheckedOperation::ComparableRangeContains { .. }
             | IrCheckedOperation::AtomicField { .. }
             | IrCheckedOperation::FieldDesignation { .. }
             | IrCheckedOperation::AtomicFieldThrough { .. }

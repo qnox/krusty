@@ -70,3 +70,28 @@ pub(super) fn named_whole_array_varargs(
         })
         .collect()
 }
+
+/// Whether the written argument fills a vararg parameter element by element. A spread or a named
+/// argument passes the whole array instead.
+pub(super) fn is_packed_vararg_argument(
+    vararg_index: Option<usize>,
+    parameter: usize,
+    names: Option<&[Option<String>]>,
+    argument: usize,
+    spread: bool,
+) -> bool {
+    let named = names
+        .and_then(|names| names.get(argument))
+        .is_some_and(Option::is_some);
+    vararg_index == Some(parameter) && !named && !spread
+}
+
+/// A vararg is declared as the array, but each argument packed into it has the element type, which
+/// is the shape a lambda or callable reference there takes.
+pub(super) fn packed_vararg_element(declared: Ty, packed: bool) -> Ty {
+    if packed {
+        declared.array_read_elem().unwrap_or(declared)
+    } else {
+        declared
+    }
+}

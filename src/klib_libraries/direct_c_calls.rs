@@ -216,6 +216,7 @@ mod tests {
             }],
             return_value_status: Default::default(),
             contract: None,
+            equality_bound: None,
         }
     }
 
@@ -258,7 +259,10 @@ mod tests {
     fn an_authoritative_application_has_one_exact_string_name() {
         let malformed = declaration(
             type_name(CCALL_DIRECT),
-            vec![("value".to_owned(), AnnotationArgument::Other)],
+            vec![(
+                "value".to_owned(),
+                AnnotationArgument::Value(crate::types::AnnotationValue::Int(0)),
+            )],
         );
         assert_eq!(
             authenticate(&["fixture".to_owned()], true, placement(), &malformed)

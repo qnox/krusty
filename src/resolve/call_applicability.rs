@@ -21,6 +21,10 @@ pub(super) struct CallCandidateScore {
     /// Every checked lambda body's result fits its parameter. Applicability never depends on
     /// it; only a refinable most-specific tie consults it.
     pub(super) lambda_result_fits: bool,
+    /// An argument is a result-only producer whose result class no input relates to its
+    /// parameter's class. The candidate stays for a lone-candidate report, but an overload the
+    /// result does reach replaces it.
+    pub(super) unreachable_result: bool,
 }
 
 /// Receiver application and argument mapping keep separate declaration coordinates. Only source
@@ -63,6 +67,16 @@ impl DeclaredParameters<'_> {
 }
 
 impl CallCandidateScore {
+    /// A candidate whose arguments fit with no lambda result or producer evidence to weigh.
+    pub(super) fn fitting(rank: (usize, std::cmp::Reverse<usize>, bool)) -> Self {
+        Self {
+            rank,
+            sam_signatures: Vec::new(),
+            lambda_result_fits: true,
+            unreachable_result: false,
+        }
+    }
+
     pub(super) fn uses_sam_conversion(&self) -> bool {
         self.sam_signatures.iter().any(Option::is_some)
     }
@@ -106,6 +120,7 @@ pub(super) fn score_with_declaration(
     });
     let sam_signatures = std::cell::RefCell::new(vec![None; args.len()]);
     let lambda_result_mismatch = std::cell::Cell::new(false);
+    let unreachable_result_seen = std::cell::Cell::new(false);
     let record_sam = |source: usize, expected: Ty| {
         let signature = checker.semantic_sam_signature(expected)?;
         *sam_signatures.borrow_mut().get_mut(source)? = Some(signature);
@@ -295,13 +310,7 @@ pub(super) fn score_with_declaration(
                 let fits = checker.receiver_is_assignable(actual.ret, expected.ret)
                     || expected.ret == Ty::Unit;
                 lambda_result_mismatch.set(lambda_result_mismatch.get() || !fits);
-                Ty::fun_with_shape(
-                    actual.params.clone(),
-                    expected.ret,
-                    actual.context_count,
-                    actual.has_receiver,
-                    actual.suspend,
-                )
+                actual.with_components(actual.params.clone(), expected.ret)
             }
             _ => semantic_actual,
         };
@@ -315,8 +324,26 @@ pub(super) fn score_with_declaration(
         // A result-only producer is an ordinary fit for a parameter its result can bind. For any
         // other parameter (`emptyList()` against a function type) it stays a candidate, so a lone
         // one still reports the argument mismatch, but it ranks below every candidate that binds.
-        checker
-            .argument_uses_context_only_result(scope, argument)
+        let context_only_result = checker.argument_uses_context_only_result(scope, argument);
+        // A producer whose result class no input can relate to the parameter's class does not
+        // fit it, however open its type arguments are: `eq(mk())` with `mk(): Box<U>` never
+        // reaches a parameter fixed to `Int?`. It stays a candidate, so a lone one still reports
+        // the argument mismatch, but it ranks below an overload its result reaches. A spread or
+        // named vararg array is measured by its elements, not by the array the producer returns.
+        let whole_vararg_array = checker.file.is_spread_arg(argument)
+            || (call_sig.vararg_index == Some(parameter)
+                && arg_names
+                    .and_then(|names| names.get(source))
+                    .is_some_and(Option::is_some));
+        let unreachable_result = context_only_result
+            && !contextual_call_result
+            && !whole_vararg_array
+            && !checker.context_only_result_reaches(argument, expected);
+        if unreachable_result {
+            unreachable_result_seen.set(true);
+            return Some(2);
+        }
+        context_only_result
             .then_some(usize::from(contextual_call_result))
             .or_else(|| {
                 let fit = checker.member_argument_score(expected, semantic_actual)?;
@@ -512,6 +539,7 @@ pub(super) fn score_with_declaration(
             ),
             sam_signatures: sam_signatures.into_inner(),
             lambda_result_fits: !lambda_result_mismatch.get(),
+            unreachable_result: unreachable_result_seen.get(),
         });
     }
     if arg_names.is_none() && !trailing_lambda {
@@ -541,6 +569,7 @@ pub(super) fn score_with_declaration(
             ),
             sam_signatures: sam_signatures.into_inner(),
             lambda_result_fits: !lambda_result_mismatch.get(),
+            unreachable_result: unreachable_result_seen.get(),
         });
     }
     let slots =
@@ -578,6 +607,7 @@ pub(super) fn score_with_declaration(
         ),
         sam_signatures: sam_signatures.into_inner(),
         lambda_result_fits: !lambda_result_mismatch.get(),
+        unreachable_result: unreachable_result_seen.get(),
     })
 }
 

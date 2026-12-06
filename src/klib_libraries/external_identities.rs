@@ -5,6 +5,7 @@ use std::cell::RefCell;
 
 use super::declaration_signatures::{SignedFunction, SignedProperty};
 use crate::fir::{ExternalCallableId, ExternalPropertyId, ResolvedParameterIdentity};
+use crate::language_version::LanguageVersion;
 use crate::libraries::{
     ExternalCallableKind, ExternalCallableRealization, ExternalPropertyRealization, FnKind,
     FunctionInfo, KlibBodyCompanionReceiver, KlibBodyDeclarationModifiers,
@@ -37,6 +38,9 @@ struct PublishedDeclaration<'a> {
 /// tuple, decides whether two candidates are the same declaration.
 #[derive(Default)]
 pub(super) struct ExternalIdentities {
+    /// API level of the compilation these identities are published for. It withholds a property
+    /// whose `@SinceKotlin` is newer, the same gate a function uses.
+    api_version: LanguageVersion,
     realizations: RefCell<Vec<ExternalCallableRealization>>,
     /// Parallel to `realizations`: the declaring KLIB is a friend of this compilation.
     internal_friends: RefCell<Vec<bool>>,
@@ -50,6 +54,14 @@ pub(super) struct ExternalIdentities {
 }
 
 impl ExternalIdentities {
+    pub(super) fn api_version(&self) -> LanguageVersion {
+        self.api_version
+    }
+
+    pub(super) fn set_api_version(&mut self, api_version: LanguageVersion) {
+        self.api_version = api_version;
+    }
+
     /// Publish the synthetic `invoke` declaration of an exact language-owned `FunctionN` or
     /// `SuspendFunctionN` classifier. These declarations have an FIR identity for override edges,
     /// but no KLIB signature or dependency body.
@@ -88,6 +100,7 @@ impl ExternalIdentities {
             klib_body_vararg_index: None,
             klib_body_parameter_defaults: None,
             declares_parameter_defaults: false,
+            default_parameters: Default::default(),
             composable_parameters: Default::default(),
         });
         self.language_invokes.borrow_mut().insert(owner, identity);
@@ -396,6 +409,7 @@ impl ExternalIdentities {
             declares_parameter_defaults: body
                 .parameter_defaults
                 .is_some_and(|defaults| defaults.as_slice().contains(&true)),
+            default_parameters: body.parameter_defaults.unwrap_or_default(),
             composable_parameters: Default::default(),
         });
         self.by_signature.borrow_mut().insert(key, identity);

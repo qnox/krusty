@@ -102,6 +102,35 @@ impl ServerProcess {
         }
     }
 
+    /// One framed message, or why the read stopped. Unlike [`Self::receive`], a timeout is data:
+    /// a startup test needs to report every message already seen.
+    fn recv_within(&mut self, timeout: Duration) -> Result<Value, &'static str> {
+        match self.events.recv_timeout(timeout) {
+            Ok(PipeEvent::Message(body)) => Ok(serde_json::from_slice(&body).unwrap()),
+            Ok(PipeEvent::Closed) | Err(RecvTimeoutError::Disconnected) => Err("closed"),
+            Err(RecvTimeoutError::Timeout) => Err("timeout"),
+        }
+    }
+
+    /// Messages already written behind `first`. A quiet gap ends the burst, so a frame the server
+    /// sends only after it has read our reply is not part of this burst.
+    fn burst_after(&mut self, first: Value) -> Vec<Value> {
+        let mut burst = vec![first];
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_millis(400) {
+            match self.events.recv_timeout(Duration::from_millis(40)) {
+                Ok(PipeEvent::Message(body)) => {
+                    burst.push(serde_json::from_slice(&body).unwrap());
+                }
+                Ok(PipeEvent::Closed)
+                | Err(RecvTimeoutError::Disconnected | RecvTimeoutError::Timeout) => {
+                    break;
+                }
+            }
+        }
+        burst
+    }
+
     fn receive_until(&mut self, predicate: impl Fn(&Value) -> bool) -> Value {
         loop {
             let message = self.receive().expect("LSP response");
@@ -1827,5 +1856,230 @@ fn stdio_server_offers_the_dev_dump_code_action_in_a_project() {
         .as_array()
         .expect("code action array result");
     assert_eq!(actions.len(), 1, "expected the dump action: {response}");
+    server.shutdown_and_exit();
+}
+
+/// Zed's startup, spoken against the real server: `initialize`, `initialized`, workspace folder
+/// and configuration notifications, then `didOpen` / definition / references.
+///
+/// Zed registers a work-done token only when it handles `window/workDoneProgress/create`, and that
+/// handler is scheduled after the read loop has already taken the next frames in the same burst.
+/// A `$/progress` begin that shares the burst is dropped, so the log shows the workspace line and
+/// then no status and no progress. Definition and references must still be answered.
+#[test]
+fn zed_startup_keeps_talking_after_the_workspace_log() {
+    let project = TempProject::new("zed-workspace-startup");
+    let source = "fun answer(): Int = 42\nfun use(): Int = answer()\n";
+    project.write("src/Main.kt", source);
+    let uri = project.uri("src/Main.kt");
+    let root_uri = url::Url::from_directory_path(project.path())
+        .expect("temporary project root is a file URI")
+        .to_string();
+    // A different cwd: the workspace root has to come from the client, not the process directory.
+    let elsewhere = TempProject::new("zed-workspace-startup-cwd");
+
+    let mut server = ServerProcess::start_in(&[], elsewhere.path());
+    server.send(&json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "processId": std::process::id(),
+            "rootUri": root_uri,
+            "capabilities": {
+                "window": { "workDoneProgress": true },
+                "workspace": {
+                    "workspaceFolders": true,
+                    "configuration": true,
+                    "didChangeWatchedFiles": { "dynamicRegistration": true },
+                    "diagnostics": { "refreshSupport": true }
+                },
+                "textDocument": {
+                    "definition": { "linkSupport": true },
+                    "references": {},
+                    "diagnostic": { "dynamicRegistration": true },
+                    "publishDiagnostics": { "relatedInformation": true }
+                }
+            },
+            "workspaceFolders": [{ "uri": root_uri, "name": "zed-workspace-startup" }]
+        }
+    }));
+
+    let mut tokens = std::collections::HashSet::new();
+    let mut displayed_progress = false;
+    let mut logs = Vec::new();
+    let mut saw_initialize = false;
+    let mut sent_startup = false;
+    let mut definition = None;
+    let mut references = None;
+    let mut tokens_response = None;
+    let mut navigation_arrived_at = None;
+    let mut seen = Vec::new();
+    let deadline = Instant::now() + PIPE_TIMEOUT;
+
+    while Instant::now() < deadline {
+        if definition.is_some() && references.is_some() && tokens_response.is_some() {
+            let arrived = navigation_arrived_at.get_or_insert_with(Instant::now);
+            if displayed_progress || arrived.elapsed() >= Duration::from_secs(1) {
+                break;
+            }
+        }
+        let wait = if navigation_arrived_at.is_some() {
+            Duration::from_secs(1)
+        } else {
+            deadline.saturating_duration_since(Instant::now())
+        };
+        let first = match server.recv_within(wait) {
+            Ok(message) => message,
+            Err("timeout") if navigation_arrived_at.is_some() => break,
+            Err(reason) => {
+                panic!(
+                    "server stopped ({reason}) after the workspace log; displayed progress={displayed_progress}, logs={logs:?}, seen={seen:?}"
+                );
+            }
+        };
+        let burst = server.burst_after(first);
+        let mut created_tokens = Vec::new();
+        for message in &burst {
+            seen.push(message.clone());
+            if message["id"] == 1 && message.get("result").is_some() {
+                saw_initialize = true;
+            }
+            if message["id"] == 2 {
+                definition = Some(message.clone());
+            }
+            if message["id"] == 3 {
+                references = Some(message.clone());
+            }
+            if message["id"] == 4 {
+                tokens_response = Some(message.clone());
+            }
+            if message["method"] == "window/logMessage" {
+                if let Some(text) = message["params"]["message"].as_str() {
+                    logs.push(text.to_string());
+                }
+            }
+            if message["method"] == "window/workDoneProgress/create" {
+                if let Some(token) = message["params"]["token"].as_str() {
+                    created_tokens.push((message["id"].clone(), token.to_string()));
+                }
+            }
+            if message["method"] == "$/progress" {
+                let token = message["params"]["token"].as_str().unwrap_or_default();
+                let kind = message["params"]["value"]["kind"]
+                    .as_str()
+                    .unwrap_or_default();
+                if tokens.contains(token) && kind == "begin" {
+                    displayed_progress = true;
+                }
+            }
+            if message.get("method").is_some() && !message["id"].is_null() {
+                let method = message["method"].as_str().unwrap_or_default();
+                if method != "window/workDoneProgress/create" {
+                    server.send(&json!({
+                        "jsonrpc": "2.0",
+                        "id": message["id"],
+                        "result": null
+                    }));
+                }
+            }
+        }
+        // Zed inserts the token from the create handler, which runs only after the read loop has
+        // taken the rest of this burst. Begin frames in the burst therefore see an unknown token.
+        for (id, token) in created_tokens {
+            tokens.insert(token);
+            server.send(&json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": null
+            }));
+        }
+        if saw_initialize && !sent_startup {
+            sent_startup = true;
+            server.notify("initialized", json!({}));
+            server.notify(
+                "workspace/didChangeConfiguration",
+                json!({ "settings": {} }),
+            );
+            server.notify(
+                "workspace/didChangeWorkspaceFolders",
+                json!({
+                    "event": {
+                        "added": [{ "uri": root_uri, "name": "zed-workspace-startup" }],
+                        "removed": []
+                    }
+                }),
+            );
+            server.notify(
+                "textDocument/didOpen",
+                json!({
+                    "textDocument": {
+                        "uri": uri,
+                        "languageId": "kotlin",
+                        "version": 1,
+                        "text": source
+                    }
+                }),
+            );
+            server.send(&json!({
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "textDocument/semanticTokens/full",
+                "params": { "textDocument": { "uri": uri } }
+            }));
+            server.send(&json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "textDocument/definition",
+                "params": {
+                    "textDocument": { "uri": uri },
+                    "position": { "line": 1, "character": 18 }
+                }
+            }));
+            server.send(&json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "textDocument/references",
+                "params": {
+                    "textDocument": { "uri": uri },
+                    "position": { "line": 0, "character": 4 },
+                    "context": { "includeDeclaration": true }
+                }
+            }));
+        }
+    }
+
+    assert!(
+        logs.iter()
+            .any(|line| line.starts_with("krusty: workspace ")),
+        "the workspace line is the last thing Zed shows before the silence: {logs:?}"
+    );
+    assert!(
+        displayed_progress,
+        "Zed drops $/progress begin sent in the same burst as window/workDoneProgress/create, so no status or progress is shown after the workspace log. logs={logs:?} seen={seen:?}"
+    );
+    let tokens_response = tokens_response.expect("semantic tokens response");
+    assert!(
+        tokens_response.get("result").is_some(),
+        "semantic tokens must be answered, not rejected while analysis is still running: {tokens_response}"
+    );
+    let definition = definition.expect("definition response");
+    assert_eq!(
+        definition["result"],
+        json!([{
+            "uri": uri,
+            "range": {
+                "start": { "line": 0, "character": 4 },
+                "end": { "line": 0, "character": 10 }
+            }
+        }]),
+        "definition must resolve after the workspace log: {definition}"
+    );
+    let references = references.expect("references response");
+    let reference_count = references["result"].as_array().map(Vec::len).unwrap_or(0);
+    assert!(
+        reference_count >= 2,
+        "references must answer after the workspace log: {references}"
+    );
     server.shutdown_and_exit();
 }
