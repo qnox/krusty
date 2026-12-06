@@ -19,6 +19,26 @@ pub struct InlineSplice<'a> {
 }
 
 impl CodeBuilder {
+    /// Whether `label` was bound inside a dropped dead region (see `dead_bound`).
+    pub(super) fn is_dead_bound(&self, label: u32) -> bool {
+        self.dead_bound
+            .get(label as usize)
+            .copied()
+            .unwrap_or(false)
+    }
+
+    pub fn owns_label(&self, label: Label) -> bool {
+        label.builder == self.id
+    }
+
+    pub(super) fn label_index(&self, label: Label) -> usize {
+        assert_eq!(
+            label.builder, self.id,
+            "a label can only be bound by its owning bytecode builder"
+        );
+        label.index as usize
+    }
+
     /// `nop`: occupies an offset and touches nothing. Its use is the caller's business — an
     /// exception table's bounds are one, since a range delimited by a real instruction of its own
     /// does not depend on what happens to sit next to it.
@@ -63,6 +83,7 @@ impl CodeBuilder {
                 || self.switch_fixups.iter().any(|&(_, _, target)| target == l);
             if branched_here {
                 self.dead = false;
+                self.revive_dead_line();
             } else {
                 self.dead_bound[index] = true;
             }
@@ -94,7 +115,10 @@ impl CodeBuilder {
         let index = self.label_index(l);
         self.labels[index] = self.bytes.len();
         self.record_bind(index);
-        self.dead = false;
+        if self.dead {
+            self.dead = false;
+            self.revive_dead_line();
+        }
         self.dead_bound[index] = false;
     }
 
@@ -109,7 +133,10 @@ impl CodeBuilder {
             s_off != usize::MAX && s_off < e_off && !self.is_dead_bound(s.index)
         });
         if guards_live_code {
-            self.dead = false;
+            if self.dead {
+                self.dead = false;
+                self.revive_dead_line();
+            }
         } else if self.dead {
             self.dead_bound[index] = true;
         }

@@ -12,6 +12,7 @@
 //! included (kotlinc's KT-31923 rule): the transfer has already left those `try`s, so a throw from
 //! the copy must not reach their catches either.
 
+use krusty::ir::{value_tails, IrExpr};
 use krusty::jvm::classfile::{CodeBuilder, Label};
 use krusty::types::Ty;
 
@@ -119,6 +120,27 @@ impl Emitter<'_> {
         }
     }
 
+    /// The copy of `finalizer` kotlinc's `genTry` emits after a `try` body or catch body that
+    /// cannot complete normally. It is unreachable, so none of its code is written, but its line
+    /// numbers and the closing line of its jump stay in effect for the catch-all handler that
+    /// follows: an entry the handler would repeat is not written again, and the copy's last line
+    /// survives as kotlinc's dead-code pass leaves it (see `CodeBuilder::begin_kept_dead_lines`).
+    /// kotlinc closes the copy with its jump past the handlers even when the finalizer itself
+    /// cannot complete, so that jump's line is marked in either case. A suspension in the copy is
+    /// not a state of the coroutine machine: kotlinc builds its states once dead code is gone, and
+    /// a state opened here would have no position in the finished bytecode.
+    fn emit_dead_finalizer_copy(&mut self, finalizer: u32, code: &mut CodeBuilder) {
+        if code.can_fall_through() {
+            return;
+        }
+        let suspensions = std::mem::take(&mut self.machine_suspensions);
+        code.begin_kept_dead_lines();
+        self.emit_finalizer_copy(finalizer, code);
+        self.mark_block_exit(finalizer, code);
+        code.end_kept_dead_lines();
+        self.machine_suspensions = suspensions;
+    }
+
     fn mark_finally(&mut self, start: bool, code: &mut CodeBuilder) {
         let depth = i32::try_from(self.finally_marker_depth)
             .expect("finally marker nesting exceeds the JVM Int argument");
@@ -181,6 +203,39 @@ impl Emitter<'_> {
         } else {
             result
         }
+    }
+
+    /// A discarded typed try still materializes its branches at the try's result type before
+    /// dropping the result. A function invocation or generic call can require a checkcast or an
+    /// unbox inside the protected region, even though its result never reaches a local slot.
+    fn emit_discarded_try_branch(
+        &mut self,
+        branch: u32,
+        result: Ty,
+        diverges: bool,
+        code: &mut CodeBuilder,
+    ) {
+        if !diverges
+            && !matches!(result, Ty::Unit | Ty::Nothing)
+            && !super::jvm_is_erased_top(result)
+        {
+            let mut tails = Vec::new();
+            value_tails(&self.ir.exprs, branch, &mut tails);
+            if tails.into_iter().any(|tail| {
+                matches!(
+                    self.ir.expr(tail),
+                    IrExpr::InvokeFunction { ret, .. } if !matches!(*ret, Ty::Unit | Ty::Nothing)
+                ) || self.erased_reference_result(tail).is_some()
+            }) {
+                let physical = self.emit_consumed_operand(branch, code);
+                if !code.is_dead() {
+                    self.adapt_physical_operand_for(branch, physical, result, code);
+                    discard(result, code);
+                }
+                return;
+            }
+        }
+        self.emit(branch, code);
     }
 
     /// `try { body } catch (v: E) { … } …` (no `finally`). The body value (and each catch value) is
@@ -250,8 +305,7 @@ impl Emitter<'_> {
             // that cast keeps assignable to the result's type.
             self.adapt_physical_operand_for(body, self.value_ty(body), rt, code);
         } else {
-            // Statement, or a diverging body (`throw`/`return`): no value reaches the result temp.
-            self.emit(body, code);
+            self.emit_discarded_try_branch(body, rt, body_diverges, code);
         }
         // kotlinc's `visitTryWithInfo` enters a result temporary for every non-`Unit` `try`
         // once the body is emitted, in the slot the body's locals have just left, so the catch
@@ -332,14 +386,16 @@ impl Emitter<'_> {
                 if let Some(parked) = parked {
                     self.release_temporary(parked);
                 }
-            } // `finally` inlined on the normal path
+                // Even a diverging copy advances the line mapper to its closing line. The
+                // dead jump contributes no bytecode, but the live catch-all must mark its entry.
+                self.mark_block_exit(f, code);
+            }
             if !fin_diverges {
-                if let Some(f) = finally {
-                    self.mark_block_exit(f, code);
-                }
                 code.goto(after);
                 after_reachable = true;
             }
+        } else if let Some(f) = finally {
+            self.emit_dead_finalizer_copy(f, code);
         }
 
         // The `finally` catch-all must protect the body and each catch BODY, but NOT the inlined finally
@@ -409,7 +465,7 @@ impl Emitter<'_> {
                 self.return_finalizers.push(finalizer);
             }
             if is_stmt || cbody_diverges {
-                self.emit(c.body, code);
+                self.emit_discarded_try_branch(c.body, rt, cbody_diverges, code);
             } else {
                 self.emit_value(c.body, code);
                 self.adapt_physical_operand_for(c.body, self.value_ty(c.body), rt, code);
@@ -467,11 +523,9 @@ impl Emitter<'_> {
                     if let Some(parked) = parked {
                         self.release_temporary(parked);
                     }
-                } // `finally` inlined after the catch
+                    self.mark_block_exit(f, code);
+                }
                 if !fin_diverges {
-                    if let Some(f) = finally {
-                        self.mark_block_exit(f, code);
-                    }
                     // The LAST catch of a `try` with no `finally` is followed immediately by
                     // `after`: nothing stands between them, so the jump would be to the next
                     // instruction. kotlinc falls through there, and the three bytes shift every
@@ -485,6 +539,8 @@ impl Emitter<'_> {
                     }
                     after_reachable = true;
                 }
+            } else if let Some(f) = finally {
+                self.emit_dead_finalizer_copy(f, code);
             }
             // Preserve catch declaration priority: register every body segment for this catch
             // before moving to the next typed catch.

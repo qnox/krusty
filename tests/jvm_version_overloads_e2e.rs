@@ -104,6 +104,18 @@ fn assert_classes_identical_on_2_5(stem: &str, src: &str, classes: &[&str]) {
 }
 
 #[test]
+fn later_default_parameters_keep_their_named_flow_diagnostic() {
+    let source = r#"fun direct(a: Int = later, later: Int = 0): Int = a
+fun closure(a: () -> Int = { later }, later: Int = 0): Int = a()
+
+@OptIn(ExperimentalVersionOverloading::class)
+fun versioned(@IntroducedAt("1") a: Int = later, @IntroducedAt("2") later: Int = 0): Int = a
+"#;
+    let args = ["-Xrender-internal-diagnostic-names".into()];
+    common::assert_error_blocks_match_kotlinc(&[("DefaultParameterReads.kt", source)], &args);
+}
+
+#[test]
 fn version_wrappers_match_kotlinc() {
     assert_classes_identical_on_2_5(
         "VersionWrappers",
@@ -166,4 +178,57 @@ class Constructor(@IntroducedAt("1") val x: Int)
 fun allowed(@IntroducedAt("2") a: Int = 0, @IntroducedAt("2") b: Int = 0, body: () -> Int) = a + b + body()
 "#;
     common::assert_named_error_blocks_match_kotlinc(&[("ParameterLayout.kt", source)]);
+}
+
+#[test]
+fn introduced_parameters_follow_kotlincs_callable_owner_rules() {
+    let source = r#"@file:OptIn(ExperimentalVersionOverloading::class)
+import kotlin.IntroducedAt
+
+abstract class AbstractOwner {
+    abstract fun abstractMember(@IntroducedAt("1") x: Int = 0): Int
+    fun finalMember(@IntroducedAt("1") x: Int = 0) = x
+}
+interface InterfaceOwner {
+    fun withBody(@IntroducedAt("1") x: Int = 0) = x
+    private fun helper(@IntroducedAt("1") x: Int = 0) = x
+}
+open class OpenOwner(@IntroducedAt("1") x: Int = 0) {
+    open fun openMember(@IntroducedAt("1") x: Int = 0) = x
+}
+annotation class AnnotationOwner(@IntroducedAt("1") val x: Int = 0)
+annotation class ExplicitConstructor constructor(@IntroducedAt("1") val x: Int = 0)
+fun enclosing(): Int {
+    fun local(@IntroducedAt("1") x: Int = 0) = x
+    return local()
+}
+class FinalOwner {
+    fun allowed(@IntroducedAt("1") x: Int = 0) = x
+}
+"#;
+    common::assert_named_error_blocks_match_kotlinc(&[("VersionedOwners.kt", source)]);
+}
+
+#[test]
+fn versioned_value_constructors_follow_the_resolved_representation() {
+    let source = r#"// LANGUAGE: +FullValueClasses
+@file:OptIn(ExperimentalVersionOverloading::class)
+
+@JvmInline
+value class InlineDefault(@IntroducedAt("2.0") val x: Int = 0)
+
+@JvmInline
+value class InlineRequired(@IntroducedAt("2.0") val x: Int)
+
+@JvmInline
+value class InlineSecondary(val x: Int) {
+    constructor(prefix: String, @IntroducedAt("2.0") postfix: String = "") : this(prefix.length + postfix.length)
+}
+
+value class BoxedPair(val x: Int, @IntroducedAt("2.0") val y: Int = 0)
+value class BoxedSingle(@IntroducedAt("2.0") val x: Int = 0)
+"#;
+    let mut args = common::language_directives::kotlinc_args(source);
+    args.push("-Xrender-internal-diagnostic-names".into());
+    common::assert_error_blocks_match_kotlinc(&[("ValueClassVersions.kt", source)], &args);
 }
