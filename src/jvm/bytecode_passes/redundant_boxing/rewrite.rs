@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::super::analysis::{analyze, AnalyzerError, Frames, Value};
+use super::super::analysis::{analyze, AnalyzerError, ControlFlowGraph, Frames, Value};
 use super::super::descriptors;
 use super::super::insn_list::{EditableMethod, NodeId};
 use super::super::opcodes::*;
@@ -486,6 +486,7 @@ fn remove_identity_unbox_rebox(
     value_classes: &dyn ValueClasses,
 ) -> bool {
     let mut pairs = Vec::new();
+    let mut graph = None;
     for id in candidates.safe() {
         let boxing = candidates.values[id].boxing;
         let Node::Insn(boxed) = &method.nodes[boxing] else {
@@ -513,7 +514,13 @@ fn remove_identity_unbox_rebox(
             }
             _ => false,
         };
-        if receiver_is_boxed || duplicated_receiver_is_nonnull(&method.nodes[..unbox]) {
+        if receiver_is_boxed
+            || duplicated_receiver_is_nonnull(
+                method,
+                graph.get_or_insert_with(|| ControlFlowGraph::build(method, true)),
+                unbox,
+            )
+        {
             pairs.push((unbox, boxing));
         }
     }
@@ -524,16 +531,50 @@ fn remove_identity_unbox_rebox(
     !pairs.is_empty()
 }
 
-/// `dup; ifnull` consumes one copy of the exact receiver. The other reaches the unbox
-/// on the non-null fallthrough. A label can also admit another predecessor, so keep it
-/// in this scan even though it emits no bytecode.
-fn duplicated_receiver_is_nonnull(predecessors: &[Node]) -> bool {
-    let mut previous = predecessors
-        .iter()
-        .rev()
-        .filter(|node| !matches!(node, Node::Line { .. } | Node::Insn(Insn::Op(NOP))));
-    matches!(
-        previous.next(),
-        Some(Node::Insn(Insn::Jump { op: IFNULL, .. }))
-    ) && matches!(previous.next(), Some(Node::Insn(Insn::Op(DUP))))
+/// The non-null edge of a check on a duplicated receiver retains the same receiver on the stack.
+/// Every intervening node must have only that predecessor, including exception edges.
+fn duplicated_receiver_is_nonnull(
+    method: &MethodNode,
+    graph: &ControlFlowGraph,
+    unbox: usize,
+) -> bool {
+    let Some((check, reaches_check_target)) = previous_instruction(method, graph, unbox) else {
+        return false;
+    };
+    let Node::Insn(Insn::Jump { op, target }) = &method.nodes[check] else {
+        return false;
+    };
+    let target_at = LabelPositions::of(method).at(*target);
+    let lands_on_fallthrough = target_at == check + 1;
+    if lands_on_fallthrough
+        || !matches!(
+            (*op, reaches_check_target),
+            (IFNULL, false) | (IFNONNULL, true)
+        )
+    {
+        return false;
+    }
+    previous_instruction(method, graph, check).is_some_and(|(dup, jumped)| {
+        !jumped && matches!(method.nodes[dup], Node::Insn(Insn::Op(DUP)))
+    })
+}
+
+fn previous_instruction(
+    method: &MethodNode,
+    graph: &ControlFlowGraph,
+    mut current: usize,
+) -> Option<(usize, bool)> {
+    loop {
+        let [previous] = graph.predecessors(current) else {
+            return None;
+        };
+        let jumped = *previous + 1 != current;
+        match &method.nodes[*previous] {
+            Node::Insn(Insn::Op(NOP)) | Node::Label(_) | Node::Line { .. } if !jumped => {
+                current = *previous;
+            }
+            Node::Insn(_) => return Some((*previous, jumped)),
+            _ => return None,
+        }
+    }
 }
