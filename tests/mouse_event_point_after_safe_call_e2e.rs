@@ -1,26 +1,17 @@
-//! `e.point` after `e?.button == MouseEvent.BUTTON1` stays resolved when another file's interface
-//! delegation fails. A vararg parameter keeps the array type its signature already recorded.
+//! A member read after a safe-call equality stays resolved when another file's interface
+//! delegation fails. The mouse program is the portable box case. The rejected sibling is
+//! this test's fixture.
 
 use super::common;
 use super::diagnostics_parity_support::{errors, ObservedError};
 
-const PROGRAM: &str = include_str!("box_regressions/MouseEventPointAfterSafeCall.kt");
+const MOUSE: &str = include_str!("box_regressions/MouseEventPointAfterSafeCall.kt");
+const DELEGATE: &str = include_str!("fixtures/mouse_event_point_after_safe_call/Delegate.kt");
 
 #[test]
 fn nullable_mouse_event_parameter_keeps_its_members_after_a_safe_call_equality() {
-    let (kotlin, java) =
-        krusty::conformance::split_files(PROGRAM).expect("split the regression program");
-    assert!(java.is_empty(), "the regression has no Java sources");
-    let owned = kotlin
-        .iter()
-        .map(|(name, source)| (format!("{name}.kt"), source.clone()))
-        .collect::<Vec<_>>();
-    let sources = owned
-        .iter()
-        .map(|(name, source)| (name.as_str(), source.as_str()))
-        .collect::<Vec<_>>();
-    let result =
-        common::compiler_diagnostics(&sources, &[common::stdlib_jar(), common::jdk_modules()]);
+    let sources = [("Mouse.kt", MOUSE), ("Delegate.kt", DELEGATE)];
+    let result = common::compiler_diagnostics(&sources, &[common::stdlib_jar()]);
     let krusty = diagnostics(&result.krusty_stderr, &result.krusty_stdout);
     let kotlinc = diagnostics(&result.reference_stderr, "");
     assert_eq!(
@@ -29,6 +20,20 @@ fn nullable_mouse_event_parameter_keeps_its_members_after_a_safe_call_equality()
         "krusty:\n{krusty:#?}\nkotlinc:\n{kotlinc:#?}"
     );
     assert_eq!(krusty, kotlinc);
+}
+
+#[test]
+fn nullable_mouse_event_parameter_runs_after_a_safe_call_equality() {
+    assert_eq!(
+        common::compile_and_run_box(
+            MOUSE,
+            "MouseEventPointAfterSafeCall",
+            &[common::stdlib_jar()],
+            None
+        )
+        .as_deref(),
+        Some("OK")
+    );
 }
 
 fn diagnostics(stderr: &str, stdout: &str) -> Vec<ObservedError> {

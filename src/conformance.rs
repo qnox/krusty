@@ -448,7 +448,12 @@ pub fn frontend_applicable(src: &str, names: &[&str]) -> bool {
     // `-Xheader-mode` is not an acceptance oracle for them: it omits ordinary bodies and therefore
     // misses precisely the PCLA/type contradictions those fixtures exercise. Their rejection and
     // exact diagnostics belong to the diagnostic-conformance lane.
-    if red_code_diagnostic(src) {
+    if src.lines().enumerate().any(|(index, line)| {
+        directive_line(index, line)
+            .trim_start()
+            .strip_prefix("// REASON:")
+            .is_some_and(|reason| reason.trim_start().starts_with("red code"))
+    }) {
         return false;
     }
     let mentions = |line: &str| {
@@ -495,17 +500,6 @@ fn k2_language_configuration_applicable(src: &str) -> bool {
             .filter_map(|argument| argument.strip_prefix("-XXLanguage:"))
             .flat_map(|payload| payload.split(','))
             .any(unsupported)
-    })
-}
-
-/// `// REASON: red code …` marks a negative diagnostic program. It stays with the other owned
-/// sources so one file is the whole program, and it is not a positive `box()` case.
-pub fn red_code_diagnostic(src: &str) -> bool {
-    src.lines().enumerate().any(|(index, line)| {
-        directive_line(index, line)
-            .trim_start()
-            .strip_prefix("// REASON:")
-            .is_some_and(|reason| reason.trim_start().starts_with("red code"))
     })
 }
 
@@ -1678,8 +1672,6 @@ mod tests {
     #[test]
     fn frontend_filter_routes_red_code_to_diagnostic_conformance() {
         let red = "// IGNORE_BACKEND: ANY\n// REASON: red code (diagnostic fixture)";
-        assert!(red_code_diagnostic(red));
-        assert!(!red_code_diagnostic("// IGNORE_BACKEND: ANY"));
         assert!(!frontend_applicable(red, BACKENDS));
         assert!(frontend_applicable("// IGNORE_BACKEND: ANY", BACKENDS));
     }
