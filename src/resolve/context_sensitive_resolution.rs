@@ -38,7 +38,7 @@ pub(super) fn contextual_test_classifier(
     name: &str,
     has_extra_bounds: impl Fn(Ty) -> bool,
 ) -> Option<TypeName> {
-    use crate::types::{type_name_nested_child, ClassifierDeclarationName};
+    use crate::types::{ClassifierDeclarationName, type_name_nested_child};
 
     let expected = definite_contextual_type(
         source,
@@ -94,13 +94,17 @@ fn definite_contextual_type(
             definite_contextual_type(source, inner, has_extra_bounds, active)
         }
         TyKind::TyParam(identity, bound) | TyKind::Var(identity, bound) => {
-            if has_extra_bounds(expected) || !active.insert(identity) {
+            if !active.insert(identity) {
                 return None;
             }
             let declared = source.type_variable_bounds(identity.as_str());
             let selected = match declared.as_slice() {
-                [] if !matches!(bound.kind(), TyKind::Intersection(_)) => Some(bound),
                 [single] => Some(*single),
+                [] if !has_extra_bounds(expected)
+                    && !matches!(bound.kind(), TyKind::Intersection(_)) =>
+                {
+                    Some(bound)
+                }
                 _ => None,
             };
             let resolved = selected.and_then(|selected| {
