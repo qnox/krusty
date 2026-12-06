@@ -31,8 +31,7 @@ impl Checker<'_> {
                             .actualized_alias_function(declaration)
                     });
                     if let Some(actual) = actual {
-                        if let Some(declaration) =
-                            self.syms.libraries.external_callable(actual.external)
+                        if let Some(declaration) = self.libraries.external_callable(actual.external)
                         {
                             let mut implementation = ResolvedMember::from_callable(
                                 actual.receiver,
