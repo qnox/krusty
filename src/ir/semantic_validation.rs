@@ -412,6 +412,7 @@ fn validate_expr(expression: &IrExpr) -> Result<(), UndeterminedIrType> {
         | IrExpr::EnumEntries { .. }
         | IrExpr::EnumConstant { .. }
         | IrExpr::EnumAllocation { .. }
+        | IrExpr::RunClassActivation(_)
         | IrExpr::EnumEntriesList { .. }
         | IrExpr::NoSuchEnumConstant { .. }
         | IrExpr::EnumSwitchOrdinal { .. }

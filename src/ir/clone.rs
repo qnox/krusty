@@ -479,9 +479,11 @@ fn remap_direct_children(expression: &mut IrExpr, mut map: impl FnMut(ExprId) ->
                 *end = map(*end);
             }
             IrCheckedOperation::AtomicField {
-                receiver, operands, ..
+                storage, operands, ..
             } => {
-                *receiver = map(*receiver);
+                if let crate::ir::IrAtomicFieldStorage::Instance { receiver, .. } = storage {
+                    *receiver = map(*receiver);
+                }
                 operands.iter_mut().for_each(|value| *value = map(*value));
             }
             IrCheckedOperation::FieldDesignation { receiver, .. } => *receiver = map(*receiver),
@@ -667,6 +669,7 @@ fn remap_direct_children(expression: &mut IrExpr, mut map: impl FnMut(ExprId) ->
         | IrExpr::EnumSwitchKey { .. }
         | IrExpr::EnumEntries { .. }
         | IrExpr::EnumAllocation { .. }
+        | IrExpr::RunClassActivation(_)
         | IrExpr::ReifiedClassMarker { .. }
         | IrExpr::UnitInstance
         | IrExpr::NoResult

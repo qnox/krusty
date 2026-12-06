@@ -11,18 +11,17 @@ use super::{
     SuspensionTyping,
 };
 
-/// A target that realizes coroutines on common IR stores each value as its semantic type: a
-/// temporary starts from that type's own zero, and holds a generic callee's result at the
-/// erasure of the callee's own formals, which the caller does not declare.
-struct SemanticZero {
+/// Continuation fields already have a physical storage default. A field holding a generic
+/// callee's result uses the erasure of the callee's own formals, which the caller does not declare.
+struct FrameRepresentation {
     /// The declarations the machine class owns: every other type parameter a callee's result
     /// names is the callee's, or another unit's, and reads as its bound.
     owned: Vec<String>,
 }
 
-impl CoroutineRepresentation for SemanticZero {
-    fn zero(&self, ty: &Ty) -> IrConst {
-        IrConst::zero_for_value_type(*ty)
+impl CoroutineRepresentation for FrameRepresentation {
+    fn temporary_initializer(&self, _: &Ty) -> Option<IrConst> {
+        None
     }
 
     fn suspension_result(&self, declared: Ty, callee_formals: &[IrTypeParameter]) -> Ty {
@@ -71,7 +70,7 @@ pub(super) fn normalize(
                 .map_or(ir.functions[callee as usize].ret, |(_, result)| *result)
         })
         .collect::<Vec<_>>();
-    let representation = SemanticZero {
+    let representation = FrameRepresentation {
         owned: super::state_machine::machine_type_parameters(ir, function)
             .into_iter()
             .map(|parameter| parameter.semantic_name)
@@ -125,20 +124,20 @@ mod tests {
         let any = Ty::nullable(Ty::obj_name(wk::any()));
         let unbounded = formal("callee:T", Vec::new());
         assert_eq!(
-            SemanticZero { owned: Vec::new() }
+            FrameRepresentation { owned: Vec::new() }
                 .suspension_result(unbounded.ty(), std::slice::from_ref(&unbounded)),
             any
         );
         let bounded = formal("callee:N", vec![(Ty::obj_name(wk::char_sequence()), false)]);
         let list = Ty::obj_args_name(wk::iterable(), &[bounded.ty()]);
         assert_eq!(
-            SemanticZero { owned: Vec::new() }
+            FrameRepresentation { owned: Vec::new() }
                 .suspension_result(list, std::slice::from_ref(&bounded)),
             Ty::obj_args_name(wk::iterable(), &[Ty::obj_name(wk::char_sequence())])
         );
         // A type parameter the machine owns stays as written.
         let caller = formal("caller:R", Vec::new());
-        let owning = SemanticZero {
+        let owning = FrameRepresentation {
             owned: vec!["caller:R".to_string()],
         };
         assert_eq!(
@@ -155,7 +154,7 @@ mod tests {
         let foreign = formal("other:T", Vec::new());
         let owned = formal("caller:R", Vec::new());
         let result = Ty::obj_args_name(wk::iterable(), &[foreign.ty()]);
-        let representation = SemanticZero {
+        let representation = FrameRepresentation {
             owned: vec!["caller:R".to_string()],
         };
         assert_eq!(

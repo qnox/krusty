@@ -10,7 +10,7 @@ use crate::types::Ty;
 
 use super::control_flow::stmt_diverges;
 use super::suspension_points::expr_calls_suspend;
-use super::value_namespace::{max_value_index, zero_value};
+use super::value_namespace::{max_value_index, temporary_initializer};
 use super::value_when::owned_nested_blocks;
 use super::CoroutineRepresentation;
 
@@ -43,11 +43,11 @@ pub(super) fn bind_value_try_to_fresh_local(
 ) -> Option<(ExprId, ExprId, ExprId)> {
     let parts = suspending_value_try(ir, expression, suspend_set)?;
     let target = max_value_index(ir) + 1;
-    let dflt = zero_value(ir, representation, ty);
+    let init = temporary_initializer(ir, representation, ty);
     let declaration = ir.add_expr(IrExpr::Variable {
         index: target,
         ty: *ty,
-        init: Some(dflt),
+        init,
         named: false,
     });
     // Publish the declaration before rewriting branches: a suspending branch may allocate another
@@ -219,7 +219,7 @@ pub(super) fn assign_branch_to_tmp(
 }
 /// Desugar a VALUE-position `try` whose body suspends into a STATEMENT-position one binding a temp, so the
 /// flattener (which models a `try` STATEMENT) can handle it: `return try { … } catch { … }` becomes
-/// `var tmp = <default>; try { … tmp = <body value> } catch { … tmp = <catch value> }; return tmp`. A
+/// `var tmp; try { … tmp = <body value> } catch { … tmp = <catch value> }; return tmp`. A
 /// suspending branch value is bound to a fresh `Variable` first (the flattener's `stmt_suspension` handles
 /// a suspend `Variable` init, not a `SetValue`), then copied to `tmp`. Both `return <try>` and a bound
 /// `val v = <try>` are rewritten (the latter targets the bound local directly), and a result COERCION
@@ -255,7 +255,7 @@ pub fn desugar_value_try(
         }
         // The same value-position `try`, already bound to a local (`val v = try { … } …` — spelled
         // in source, or produced by an earlier pass binding an expression body's result): rewrite in
-        // place, using the BOUND local as the branch-assignment target (`var v = <default>; try { …
+        // place, using the BOUND local as the branch-assignment target (`var v; try { …
         // v = <body value> } catch { … v = <catch value> }`).
         if let IrExpr::Variable {
             index,
@@ -265,11 +265,11 @@ pub fn desugar_value_try(
         } = ir.exprs[s as usize].clone()
         {
             if let Some(parts) = suspending_value_try(ir, init, suspend_set) {
-                let dflt = zero_value(ir, representation, &ty);
+                let init = temporary_initializer(ir, representation, &ty);
                 let decl = ir.add_expr(IrExpr::Variable {
                     index,
                     ty,
-                    init: Some(dflt),
+                    init,
                     named,
                 });
                 let new_try =
