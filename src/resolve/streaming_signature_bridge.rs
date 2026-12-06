@@ -4638,12 +4638,7 @@ pub(crate) fn finalized_streamed_signature_index(
         Ok(contracts) => contracts,
         Err(mut declarations) => {
             failed.append(&mut declarations);
-            failed.sort_by_key(|declaration| declaration.raw());
-            failed.dedup();
-            return StreamedSignatureIndex {
-                index,
-                failures: failed,
-            };
+            Vec::new()
         }
     };
     for (declaration, contract) in resolved_contracts {
