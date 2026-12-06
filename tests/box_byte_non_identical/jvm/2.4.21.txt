@@ -1694,6 +1694,7 @@ regressions/LambdaResultIntersectionArgument.kt
 regressions/LocalIntersectionArgument.kt
 regressions/LocalIntersectionListOf.kt
 regressions/NestedLambdaResultRejectsMismatchedParameter.kt
+regressions/NestedUniteRootSmartCast.kt
 regressions/NullableFunctionValueSuspendConversion.kt
 regressions/ReceiverLifetimeContrast.kt
 regressions/SpacedTypeAnnotationParenthesizedFunctionType.kt
