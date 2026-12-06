@@ -249,10 +249,10 @@ pub(super) fn emit_func_ref_class(
                 .zip(ctor_capture_descs.iter().map(String::as_str))
                 .collect::<Vec<_>>();
             if fr.bound_contexts > 0 {
-                parameters.push(("boundContextArguments", "[Ljava/lang/Object;"));
+                parameters.push(("contextArguments", "[Ljava/lang/Object;"));
             }
             if fr.bound {
-                parameters.push(("receiver0", "Ljava/lang/Object;"));
+                parameters.push((bound_receiver_local(ir), "Ljava/lang/Object;"));
             }
             function_reference_invoke::reference_constructor_locals(&mut cw, &fq, &parameters)
         });
@@ -309,9 +309,9 @@ pub(super) fn emit_func_ref_class(
         let sup = cw.methodref(&superclass, "<init>", super_descriptor);
         ctor.invokespecial(sup, if fr.bound { 7 } else { 6 }, 0);
         ctor.ret_void();
-        let mut parameters = vec![("boundContextArguments", "[Ljava/lang/Object;")];
+        let mut parameters = vec![("contextArguments", "[Ljava/lang/Object;")];
         if fr.bound {
-            parameters.push(("receiver0", "Ljava/lang/Object;"));
+            parameters.push((bound_receiver_local(ir), "Ljava/lang/Object;"));
         }
         let locals =
             function_reference_invoke::reference_constructor_locals(&mut cw, &fq, &parameters);
@@ -343,7 +343,7 @@ pub(super) fn emit_func_ref_class(
         let locals = function_reference_invoke::reference_constructor_locals(
             &mut cw,
             &fq,
-            &[("receiver0", "Ljava/lang/Object;")],
+            &[(bound_receiver_local(ir), "Ljava/lang/Object;")],
         );
         // The ctor's access mirrors the class's: a PUBLIC synthetic is constructed from other
         // packages by spliced code.
@@ -781,6 +781,20 @@ pub(super) fn reflected_signature(
 /// `FunctionReferenceLowering` does: a primitive's `TYPE` for a member of a signed scalar
 /// classifier, and the compiler's own `Intrinsics.Kotlin` symbol (a final nested class to kotlinc,
 /// whatever the class file says) for a package builtin; otherwise the owner's mapped class.
+/// The constructor parameter a bound function reference carrier names its receiver by: `receiver0`
+/// before 2.5, `receiver` from it
+/// ([`krusty::kotlin_version::Quirk::BoundReferenceConstructorReceiverIsNumbered`]).
+fn bound_receiver_local(ir: &IrFile) -> &'static str {
+    if ir
+        .reference
+        .has(krusty::kotlin_version::Quirk::BoundReferenceConstructorReceiverIsNumbered)
+    {
+        "receiver0"
+    } else {
+        "receiver"
+    }
+}
+
 fn push_reflection_owner(
     code: &mut CodeBuilder,
     cw: &mut ClassWriter,

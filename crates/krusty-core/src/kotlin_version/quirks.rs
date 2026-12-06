@@ -269,6 +269,14 @@ quirks! {
         kind: Output,
         platforms: [],
     }
+    /// A bound function reference's carrier class names its constructor's receiver parameter
+    /// `receiver0` in the `LocalVariableTable`. From 2.5 it is `receiver`, the field it fills.
+    BoundReferenceConstructorReceiverIsNumbered {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [],
+    }
     /// A copy of an inline function's anonymous object declares its fields before the objects its
     /// constructor and methods create are regenerated, so a field whose type is such an object
     /// keeps the original class's type while the code stores the regenerated copy: reading the
