@@ -58,6 +58,7 @@ jobs:
     timeout-minutes: 5
     continue-on-error: true
     outputs:
+      runs-on: ${{ steps.route.outputs.runs-on }}
     permissions:
       contents: read
       id-token: write
