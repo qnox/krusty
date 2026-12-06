@@ -5,6 +5,7 @@
 //! the list before it reads the argument), `ArrayLiteralReadsSpreadsWhenFilled`,
 //! `StringCompareToAnswersOnlyTheSign` (`wasm-js` only),
 //! `InvokeCallTakesFirstOfAmbiguousExtensionProperties`,
+//! `KlibSuspendConversionProducesIdentityClosure`,
 //! `StringBuilderReversedRangeIsIllegalArgument`, `SuspendFunctionCastChecksSuspendInterface`,
 //! `NullCastToNonNullTypeIsClassCast`, `NullCastToNonNullTypeParameterIsUnchecked`, `NullReceiverIsNotChecked` (a call on a `null` receiver
 //! traps), classes initializing after their constructor arguments,
@@ -94,6 +95,12 @@ const DEFECTS: &[WasmDefect] = &[
         stem: "wasmLambdaRunInitializesItsFile",
         source: include_str!("kotlinc_defects/lambdaRunInitializesItsFile.kt"),
         observed: Observed::Answer("S;built;initialized;lambda;called;"),
+        targets: BOTH,
+    },
+    WasmDefect {
+        stem: "wasmSuspendConversionIdentity",
+        source: include_str!("kotlinc_defects/suspendConversionIdentity.kt"),
+        observed: Observed::Answer("false/null/value"),
         targets: BOTH,
     },
     WasmDefect {

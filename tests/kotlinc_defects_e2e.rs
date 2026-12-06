@@ -575,6 +575,16 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             wasm: None,
             otherwise: &[],
         }),
+        Quirk::KlibSuspendConversionProducesIdentityClosure => Some(Defect {
+            fixed_on: &[KotlincPlatform::Jvm],
+            source: include_str!("kotlinc_defects/suspendConversionIdentity.kt"),
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Answer("false/null/value".to_string()),
+            fixed: Outcome::Answer("true/suspendConversion0/value".to_string()),
+            wasm: None,
+            otherwise: &[],
+        }),
         Quirk::WasmLambdaRunInitializesItsFile => Some(Defect {
             fixed_on: &[],
             source: LAMBDA_RUN_IN_A_FILE,

@@ -720,6 +720,14 @@ quirks! {
         kind: Defect,
         platforms: [WasmJs, WasmWasi],
     }
+    /// Kotlin/Native and Kotlin/Wasm use a new identity closure for a conversion to a suspend
+    /// function. The JVM retains a callable reference that compares its bound function.
+    KlibSuspendConversionProducesIdentityClosure {
+        since: None,
+        fixed_in: None,
+        kind: Defect,
+        platforms: [Native, WasmJs, WasmWasi],
+    }
     /// A Kotlin subclass of a Java class that realizes a builtin under another JVM name and also
     /// declares a method under the builtin's Kotlin name (`charAt(int)` beside its own
     /// `get(int)`) gets the builtin's entry under the Kotlin name, delegating to the renamed
