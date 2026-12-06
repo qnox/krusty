@@ -10,10 +10,12 @@ use super::demo_package::*;
 use super::{distribution_root, frozen_function, kotlin_class, lowered_body, stdlib, validated};
 use crate::klib_libraries::{KlibBodyLibrary, KlibDeclarationBodies};
 use crate::metadata::klib_ir::tree::{
-    KlibIrArena, KlibIrArguments, KlibIrExprId, KlibIrExprKind, KlibIrStatement, KlibIrTypeOperator,
+    KlibIrArena, KlibIrArguments, KlibIrExprId, KlibIrExprKind, KlibIrMemberAccess,
+    KlibIrNullability, KlibIrStatement, KlibIrType, KlibIrTypeOperator,
 };
 use crate::metadata::klib_ir::{
-    read_declaration_trees, KlibIrConstant, KlibIrModuleTrees, KlibIrSignature,
+    read_declaration_trees, KlibIrConstant, KlibIrModuleTrees, KlibIrSignature, KlibIrSymbol,
+    KlibIrSymbolKind,
 };
 use crate::metadata::semantic::semantic_ty;
 use crate::types::Ty;
@@ -123,6 +125,121 @@ fn a_generic_local_call_publishes_its_declared_result() {
                 type_operand, .. } if *arg == call && *type_operand == Ty::String
         )
     }));
+}
+
+/// A call a compiler plugin typed with its callee's own type parameter, as the atomicfu plugin
+/// that built the published kotlinx-coroutines 1.11.0 KLIBs typed each `atomicGetField` call with
+/// that function's `T`, is typed with its type argument for that parameter, as the call typed
+/// with its substituted result is.
+#[test]
+fn a_call_typed_with_its_callee_s_own_type_parameter_is_typed_with_its_argument() {
+    let lower = |own_formal: bool| {
+        let demo = demo(
+            &[("id", &[T::P], T::P), ("caller", &[T::String], T::String)],
+            move |name, body| {
+                let argument = body.param(0);
+                let value = match name {
+                    "caller" if own_formal => {
+                        let callee = body.signatures["id"].clone();
+                        let formal = body.arena.push_type(KlibIrType::Simple {
+                            classifier: KlibIrSymbol {
+                                kind: KlibIrSymbolKind::TypeParameter,
+                                signature: KlibIrSignature::TypeParameter {
+                                    owner: callee.clone(),
+                                    index: 0,
+                                },
+                            },
+                            nullability: KlibIrNullability::NotSpecified,
+                            arguments: Vec::new(),
+                            annotations: Vec::new(),
+                            abbreviation: None,
+                        });
+                        let type_argument = body.ty(T::String);
+                        body.arena.push_expr(
+                            Some(formal),
+                            KlibIrExprKind::Call {
+                                access: KlibIrMemberAccess {
+                                    symbol: KlibIrSymbol {
+                                        kind: KlibIrSymbolKind::Function,
+                                        signature: KlibIrSignature::Public(callee),
+                                    },
+                                    arguments: KlibIrArguments::Flat(vec![Some(argument)]),
+                                    type_arguments: vec![Some(type_argument)],
+                                    origin: None,
+                                },
+                                super_qualifier: None,
+                            },
+                        )
+                    }
+                    "caller" => body.generic_call("id", vec![argument], T::String, T::String),
+                    _ => argument,
+                };
+                Some(vec![body.ret(value)])
+            },
+        );
+        let mut unit = DependencyBodyUnit::default();
+        let caller = demo
+            .lower(&mut unit, "caller", &["caller", "id"])
+            .expect("lowers");
+        validated(unit.ir());
+        lowered_body(&unit, caller)
+    };
+    assert_eq!(lower(true), lower(false));
+}
+
+/// A call typed with its callee's own type parameter without an argument for it declines.
+#[test]
+fn a_call_typed_with_its_callee_s_own_type_parameter_without_its_argument_declines() {
+    let demo = demo(
+        &[("id", &[T::P], T::P), ("caller", &[T::String], T::String)],
+        |name, body| {
+            let argument = body.param(0);
+            let value = match name {
+                "caller" => {
+                    let callee = body.signatures["id"].clone();
+                    let formal = body.arena.push_type(KlibIrType::Simple {
+                        classifier: KlibIrSymbol {
+                            kind: KlibIrSymbolKind::TypeParameter,
+                            signature: KlibIrSignature::TypeParameter {
+                                owner: callee.clone(),
+                                index: 0,
+                            },
+                        },
+                        nullability: KlibIrNullability::NotSpecified,
+                        arguments: Vec::new(),
+                        annotations: Vec::new(),
+                        abbreviation: None,
+                    });
+                    body.arena.push_expr(
+                        Some(formal),
+                        KlibIrExprKind::Call {
+                            access: KlibIrMemberAccess {
+                                symbol: KlibIrSymbol {
+                                    kind: KlibIrSymbolKind::Function,
+                                    signature: KlibIrSignature::Public(callee),
+                                },
+                                arguments: KlibIrArguments::Flat(vec![Some(argument)]),
+                                type_arguments: vec![None],
+                                origin: None,
+                            },
+                            super_qualifier: None,
+                        },
+                    )
+                }
+                _ => argument,
+            };
+            Some(vec![body.ret(value)])
+        },
+    );
+    let mut unit = DependencyBodyUnit::default();
+    assert_eq!(
+        demo.lower(&mut unit, "caller", &["caller", "id"])
+            .map(|_| ())
+            .map_err(|decline| decline.to_string()),
+        Err("the KLIB body of `demo.caller` (its serialized declaration disagrees with the selected \
+             one: a call is typed with its callee's type parameter but sets no argument for it)"
+            .to_owned())
+    );
 }
 
 #[test]

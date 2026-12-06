@@ -50,10 +50,10 @@ use crate::ir::{
 };
 use crate::metadata::id_signature::{KlibAccessorIdSignature, KlibPublicIdSignature};
 use crate::metadata::klib_ir::tree::{
-    KlibIrArena, KlibIrExpr, KlibIrExprId, KlibIrExprKind, KlibIrStatement, KlibIrTypeId,
-    KlibIrTypeOperator, KlibIrVariableId,
+    KlibIrArena, KlibIrExpr, KlibIrExprId, KlibIrExprKind, KlibIrMemberAccess, KlibIrNullability,
+    KlibIrStatement, KlibIrType, KlibIrTypeId, KlibIrTypeOperator, KlibIrVariableId,
 };
-use crate::metadata::klib_ir::{KlibIrConstant, KlibIrSymbol};
+use crate::metadata::klib_ir::{KlibIrConstant, KlibIrSignature, KlibIrSymbol, KlibIrSymbolKind};
 use crate::types::{Ty, TypeName};
 
 type Lowered<T> = Result<T, KlibBodyDeclineReason>;
@@ -774,7 +774,7 @@ impl<'a> BodyLowering<'a> {
                 access,
                 super_qualifier,
             } => {
-                let ty = self.ty(expression, "call")?;
+                let ty = self.call_type(expression, access)?;
                 if let Some(qualifier) = super_qualifier {
                     (self.super_call(qualifier, access, ty)?, ty)
                 } else {
@@ -1077,6 +1077,49 @@ impl<'a> BodyLowering<'a> {
             .ty
             .ok_or(KlibBodyDeclineReason::UntypedExpression(form))?;
         self.semantic(ty)
+    }
+
+    /// The type serialized for the call `expression` of `access`. A call is typed with its
+    /// result under its type arguments; a compiler plugin may type one with its callee's own
+    /// type parameter instead, as atomicfu types its `atomicGetField` call with that function's
+    /// `T`. That parameter, which no body declares, is the call's type argument for it.
+    fn call_type(&self, expression: &KlibIrExpr, access: &KlibIrMemberAccess) -> Lowered<Ty> {
+        let id = expression
+            .ty
+            .ok_or(KlibBodyDeclineReason::UntypedExpression("call"))?;
+        let KlibIrType::Simple {
+            classifier,
+            nullability,
+            arguments,
+            ..
+        } = self.arena.ty(id)
+        else {
+            return self.semantic(id);
+        };
+        let KlibIrSignature::TypeParameter { owner, index } = &classifier.signature else {
+            return self.semantic(id);
+        };
+        if classifier.kind != KlibIrSymbolKind::TypeParameter
+            || !arguments.is_empty()
+            || access.symbol.signature != KlibIrSignature::Public(owner.clone())
+            || self.header.type_parameters().binds(classifier)
+        {
+            return self.semantic(id);
+        }
+        let Some(&Some(argument)) = usize::try_from(*index)
+            .ok()
+            .and_then(|index| access.type_arguments.get(index))
+        else {
+            return Err(mismatch(
+                "a call is typed with its callee's type parameter but sets no argument for it",
+            ));
+        };
+        let argument = self.semantic(argument)?;
+        Ok(match nullability {
+            KlibIrNullability::MarkedNullable => Ty::nullable(argument),
+            KlibIrNullability::DefinitelyNotNull => argument.marked_definitely_not_null(),
+            KlibIrNullability::NotSpecified => argument,
+        })
     }
 
     /// A type used in this body, including a non-public class of the body's own library.
