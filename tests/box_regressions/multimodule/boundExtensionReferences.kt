@@ -54,6 +54,18 @@ fun localClassUsedFromProperties(value: String): String {
     objectWithProperties.written = "!"
     return objectWithProperties.stored.read() + objectWithProperties.loaded + objectWithProperties.written
 }
+
+fun localClassDeclaredInMember(value: String): String {
+    val enclosing = object {
+        fun read(): String {
+            class Nested {
+                fun captured(): String = value
+            }
+            return Nested().captured()
+        }
+    }
+    return enclosing.read()
+}
 // MODULE: main(lib)
 // FILE: Consumer.kt
 package fixture
@@ -111,5 +123,6 @@ fun box(): String {
         return "primitive receiver invocation/evaluation"
     if (boundReferenceThenLocalClass("O")("K") != "OK") return "local class after a reference"
     if (localClassUsedFromProperties("K") != "KKK!") return "local constructor capture in a property"
+    if (localClassDeclaredInMember("OK") != "OK") return "local class nested in a member"
     return "OK"
 }
