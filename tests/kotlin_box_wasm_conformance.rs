@@ -987,15 +987,18 @@ fn wasm_a_declined_required_inline_body_rejects_the_caller() {
     }
 }
 
-/// A required stdlib inline function whose template declines rejects its caller.
-// PLATFORM-SPECIFIC: this tests the Wasm KLIB template-decline contract, not Kotlin behavior.
+/// A required stdlib inline template must run with its receiver and caller's continuation.
+// PLATFORM-SPECIFIC: this tests the Wasm KLIB inline entry and its continuation ABI.
 #[test]
-fn wasm_a_declined_required_stdlib_template_rejects_the_caller() {
-    super::dependency_template_rejections::verify_declined_stdlib_source_with_kotlinc();
-    let src = super::dependency_template_rejections::DECLINED_STDLIB_INLINE_BODY;
+fn wasm_starts_a_suspend_extension_through_the_required_stdlib_template() {
+    let src = super::dependency_template_rejections::STDLIB_SUSPEND_EXTENSION;
+    super::dependency_template_rejections::verify_stdlib_inline_with_kotlinc(
+        "stdlibSuspendExtension",
+        src,
+    );
     for target in WasmTarget::ALL {
         let lane = WasmLane { target };
-        let stem = format!("{}-declinedRequiredStdlibTemplate", target.name());
+        let stem = format!("{}-stdlibSuspendExtension", target.name());
         if !focused_wasm_lane_available(&lane, &stem) {
             return;
         }
@@ -1005,10 +1008,33 @@ fn wasm_a_declined_required_stdlib_template_rejects_the_caller() {
             &[(format!("{stem}.kt"), src.to_string())],
             src,
         );
-        super::dependency_template_rejections::assert_required_inline_rejection(
+        assert_eq!(outcome, Outcome::Pass, "{stem}");
+    }
+}
+
+// PLATFORM-SPECIFIC: pins each Wasm backend's exact decline after expanding the stdlib template.
+#[test]
+fn wasm_declines_the_unresolved_type_test_in_a_stdlib_sequence_template() {
+    let case = super::dependency_template_rejections::STDLIB_SEQUENCE_FILTER;
+    super::dependency_template_rejections::verify_stdlib_inline_with_kotlinc(
+        case.stem,
+        case.source,
+    );
+    for target in WasmTarget::ALL {
+        let lane = WasmLane { target };
+        let stem = format!("{}-{}", target.name(), case.stem);
+        if !focused_wasm_lane_available(&lane, &stem) {
+            continue;
+        }
+        let outcome = lane.compile_and_run(
+            &std::env::temp_dir(),
             &stem,
+            &[(format!("{stem}.kt"), case.source.to_owned())],
+            case.source,
+        );
+        super::dependency_template_rejections::assert_stdlib_sequence_filter_declines(
             &outcome,
-            &super::dependency_template_rejections::declined_start_coroutine("kotlin"),
+            "a type test",
         );
     }
 }
