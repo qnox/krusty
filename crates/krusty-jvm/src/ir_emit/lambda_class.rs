@@ -97,7 +97,25 @@ pub(super) fn emit_lambda_class(
     cw.set_access(
         0x0010 | 0x0020 | u16::from(public_class) | if lambda.sam_reference { 0x1000 } else { 0 },
     ); // FINAL | SUPER | publication | SYNTHETIC reference
-    if let Some((owner, method)) = class_enclosure(ir, env.override_results, c, facade) {
+
+    // A class built in a lambda whose every use an inline call spliced has no method of that
+    // lambda around it: it is enclosed by the scope the lambda is written in, as kotlinc encloses
+    // a class declared in `suspendCoroutine`'s block by the `invokeSuspend` it was spliced into.
+    let enclosure = match (
+        class_enclosure(ir, env.override_results, c, facade),
+        c.enclosure,
+    ) {
+        (Some(_), Some(krusty::ir::IrEnclosure::Function(function)))
+            if ir.lambda_origins.contains_key(&function)
+                && super::lambda_implementation_placement::standalone_method_is_elided(
+                    ir, function, env,
+                ) =>
+        {
+            super::enclosure::lambda_body_enclosure(ir, env.override_results, function, facade)
+        }
+        (enclosure, _) => enclosure,
+    };
+    if let Some((owner, method)) = enclosure {
         let method = lambda
             .default_stub_owner
             .map(|function| super::method_defaults::default_stub_method(ir, function, &owner))
