@@ -208,34 +208,21 @@ fn only_defaulted_primitive_bound_parameters_are_boxed_and_run() {
     );
 }
 
-const VALUE_CLASS_LIBRARY: &str = "package vcbounds\n\
-@JvmInline value class IW(val v: Int)\n\
-@JvmInline value class LW(val v: Long)\n\
-@JvmInline value class SW(val v: String)\n\
-@Suppress(\"UNCHECKED_CAST\")\n\
-fun <T : IW> intBound(fixed: T, other: T = IW(2) as T): Int = fixed.v + other.v\n\
-@Suppress(\"UNCHECKED_CAST\")\n\
-fun <T : LW> longBound(other: T = LW(3L) as T): Long = other.v\n\
-@Suppress(\"UNCHECKED_CAST\")\n\
-fun <T : SW> referenceBound(other: T = SW(\"r\") as T): String = other.v\n\
-class Host<T : IW>(private val fallback: T) {\n\
-    fun member(given: T = fallback, n: Int = 1): Int = given.v + n\n\
-}\n";
+const VALUE_CLASS_PROGRAM: &str =
+    include_str!("box_regressions/defaultedValueClassBoundParameters.kt");
 
-const VALUE_CLASS_USE: &str = "package vcbounds\n\
-fun box(): String {\n\
-    val joined = \"\" + intBound(IW(1)) + intBound(IW(1), IW(5)) + longBound<LW>() +\n\
-        longBound(LW(4L)) + referenceBound<SW>() + referenceBound(SW(\"s\")) +\n\
-        Host(IW(10)).member() + Host(IW(10)).member(IW(20), 2)\n\
-    return if (joined == \"3634rs1122\") \"OK\" else joined\n\
-}\n";
+/// The files of the shared regression, split at its `// FILE:` markers.
+fn value_class_sources() -> Vec<(&'static str, &'static str)> {
+    VALUE_CLASS_PROGRAM
+        .split("// FILE: ")
+        .skip(1)
+        .map(|file| file.split_once('\n').expect("a file name line"))
+        .collect()
+}
 
 #[test]
 fn a_defaulted_value_class_bound_parameter_is_its_box_on_the_stub_like_kotlinc() {
-    let sources = [
-        ("Library.kt", VALUE_CLASS_LIBRARY),
-        ("Use.kt", VALUE_CLASS_USE),
-    ];
+    let sources = value_class_sources();
     let classes = common::classes_against_kotlinc_module(&sources);
     let members: [(&str, &[&str]); 3] = [
         (
@@ -269,10 +256,7 @@ fn a_defaulted_value_class_bound_parameter_is_its_box_on_the_stub_like_kotlinc()
 
 #[test]
 fn a_defaulted_value_class_bound_parameter_runs_across_files() {
-    let sources = [
-        ("Library.kt", VALUE_CLASS_LIBRARY),
-        ("Use.kt", VALUE_CLASS_USE),
-    ];
+    let sources = value_class_sources();
     common::expect_box_ok_files_with_stdlib(&sources, "defaulted value-class bounds");
     assert_eq!(
         common::kotlinc_box_files_result(&sources, "vcbounds.UseKt"),
