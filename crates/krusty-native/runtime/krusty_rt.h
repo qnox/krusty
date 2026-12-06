@@ -1264,6 +1264,7 @@ void kt_assert_false(kt_boolean actual, KRef message);
    same answer as a comparison through the reference's own type. */
 kt_boolean kt_reference_equals(KRef self, KRef other);
 kt_int kt_reference_hash_code(KRef self);
+kt_int kt_reference_declaration_hash_code(KRef self);
 
 /* `x::class` and `String::class`: a `kotlin.reflect.KClass` over one type descriptor.
    Two objects are EQUAL when they describe the same type, which is what Kotlin promises and what

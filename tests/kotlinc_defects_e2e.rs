@@ -589,6 +589,16 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             wasm: None,
             otherwise: &[],
         }),
+        Quirk::KlibBoundReferenceHashIncludesBoundValues => Some(Defect {
+            fixed_on: &[KotlincPlatform::Jvm],
+            source: include_str!("kotlinc_defects/boundReferenceHash.kt"),
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Answer("OK".to_string()),
+            fixed: Outcome::Answer("first hash count: 0".to_string()),
+            wasm: None,
+            otherwise: &[],
+        }),
         Quirk::NativeAtomicAddAndGetEvaluatesDeltaTwice => Some(Defect {
             fixed_on: &[],
             source: ATOMIC_ADD_AND_GET,
@@ -1417,4 +1427,34 @@ fn krusty_matches_native_platform_class_actualization_with_and_without_the_fix()
         ),
         Some(Outcome::Answer("OK".to_string()))
     );
+}
+
+#[test]
+fn contextual_reference_hash_follows_the_native_and_jvm_profiles() {
+    if environment_release() < KotlinVersion::V2_5_0 {
+        return;
+    }
+
+    let quirk = Quirk::KlibBoundReferenceHashIncludesBoundValues;
+    let case = Defect {
+        source: include_str!("kotlinc_defects/contextualReferenceHashCodeSeesContexts.kt"),
+        with_defect: Outcome::Answer("OK".into()),
+        fixed: Outcome::Answer("hash order: []".into()),
+        ..defect(quirk).expect("the bound callable reference hash defect")
+    };
+    let fix = format!("-Xfix-kotlinc-defects={}", quirk.name());
+    for (platform, expected) in [
+        (KotlincPlatform::Jvm, &case.fixed),
+        (KotlincPlatform::Native, &case.with_defect),
+    ] {
+        if let Some(outcome) = kotlinc_outcome(platform, &case) {
+            assert_eq!(&outcome, expected, "kotlinc on {platform:?}");
+        }
+        if let Some(outcome) = krusty_outcome(platform, &case, &[]) {
+            assert_eq!(&outcome, expected, "krusty on {platform:?}");
+        }
+        if let Some(outcome) = krusty_outcome(platform, &case, &[&fix]) {
+            assert_eq!(outcome, case.fixed, "krusty fix on {platform:?}");
+        }
+    }
 }
