@@ -134,6 +134,7 @@ impl Classpath {
             declares_parameter_defaults: false,
             default_parameters: Default::default(),
             composable_parameters: Default::default(),
+            target_scheme: None,
         });
         self.external_callable_ids
             .borrow_mut()
@@ -327,6 +328,20 @@ impl Classpath {
             .get_mut(identity.raw() as usize)
             .expect("composable parameters name an interned external callable")
             .composable_parameters = composable;
+    }
+
+    /// Record the applier scheme the compiled declaration of the interned callable `identity`
+    /// carries.
+    pub(crate) fn publish_external_callable_target_scheme(
+        &self,
+        identity: crate::fir::ExternalCallableId,
+        scheme: Box<str>,
+    ) {
+        self.external_callables
+            .borrow_mut()
+            .get_mut(identity.raw() as usize)
+            .expect("a target scheme names an interned external callable")
+            .target_scheme = Some(scheme);
     }
 
     pub(crate) fn publish_external_callable_parameter_identities(

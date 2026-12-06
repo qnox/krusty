@@ -227,6 +227,9 @@ impl MemberDeclaration {
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct DependencyExportSignatures {
     classifiers: HashMap<crate::ir::ClassId, crate::libraries::KlibClassIdentity>,
+    /// The members the compiler gives each enum class of this file, which its metadata leaves
+    /// implicit (`values`, `valueOf` and `entries`).
+    enum_members: HashMap<crate::ir::ClassId, crate::libraries::KlibEnumMemberSignatures>,
     callables: HashMap<FunId, KlibDependencyCallable>,
     /// Declarations with no code of their own (an abstract or interface member) whose omitted
     /// default arguments another module still evaluates: their only physical symbols are the
@@ -290,6 +293,26 @@ impl DependencyExportSignatures {
         class: crate::ir::ClassId,
     ) -> Option<&crate::libraries::KlibClassIdentity> {
         self.classifiers.get(&class)
+    }
+
+    /// The identities of the implicit members of an enum class of this file.
+    pub(crate) fn enum_members(
+        &self,
+        class: crate::ir::ClassId,
+    ) -> Option<&crate::libraries::KlibEnumMemberSignatures> {
+        self.enum_members.get(&class)
+    }
+
+    pub(crate) fn record_enum_members(
+        &mut self,
+        class: crate::ir::ClassId,
+        members: crate::libraries::KlibEnumMemberSignatures,
+    ) {
+        let previous = self.enum_members.insert(class, members);
+        assert!(
+            previous.is_none(),
+            "one enum class exports one set of implicit members"
+        );
     }
 
     pub(crate) fn record_classifier(
