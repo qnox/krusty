@@ -2584,6 +2584,9 @@ pub struct IrFile {
     /// stay the Kotlin types; this plan is only the physical slot a selected argument edge is
     /// adapted to. Mask and marker operands are not entries.
     pub physical_call_parameters: crate::fx_hash::HashMap<ExprId, Box<[Ty]>>,
+    /// Realized suspend dependency call `ExprId` → the type its selected declaration gives the
+    /// physical continuation parameter. A call with no entry takes the standard `Continuation`.
+    pub continuation_parameter_types: crate::fx_hash::HashMap<ExprId, Ty>,
     /// Construction `ExprId` → the selected module constructor.
     pub construction_targets: crate::fx_hash::HashMap<ExprId, IrConstructorTarget>,
     /// Realized static call `ExprId` → the operand index its extension receiver was placed at. A
