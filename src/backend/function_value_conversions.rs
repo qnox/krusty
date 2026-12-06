@@ -30,7 +30,9 @@ pub(crate) fn realize_suspend_closures(ir: &mut IrFile) {
         if source.suspend || !target.suspend {
             continue;
         }
-        let arity = u8::try_from(target.params.len()).expect("too many suspend closure parameters");
+        // A suspend lambda counts the continuation in its physical invoke frame.
+        let arity =
+            u8::try_from(target.params.len() + 1).expect("too many suspend closure parameters");
         ir.exprs[id] = IrExpr::Lambda {
             impl_fn: reference.adapter,
             arity,
