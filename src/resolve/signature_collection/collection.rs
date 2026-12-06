@@ -1276,11 +1276,7 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                             jvm_inline: has_jvm_inline,
                             final_class: classifier_flags.has(ClassFlags::FINAL),
                         }
-                        .representation(
-                            target,
-                            file.language.unsupported_full_value_classes.as_ref(),
-                            diags,
-                        )
+                        .representation(target, file, d, c, classifier_declaration_flags, diags)
                     });
                     let full_value = value_representation == Some(ValueClassRepresentation::Full);
                     let unboxed_value_class = value_representation
