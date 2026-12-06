@@ -5,6 +5,17 @@
 
 use crate::ir::IrConst;
 
+impl IrConst {
+    /// A floating-point NaN. Kotlin 2.5 leaves an operation with a NaN result to run.
+    pub(super) fn is_nan(&self) -> bool {
+        match self {
+            IrConst::Float(value) => value.is_nan(),
+            IrConst::Double(value) => value.is_nan(),
+            _ => false,
+        }
+    }
+}
+
 pub(super) fn negate(constant: &IrConst) -> Option<IrConst> {
     Some(match constant {
         IrConst::Byte(value) => IrConst::Byte(value.checked_neg()?),
