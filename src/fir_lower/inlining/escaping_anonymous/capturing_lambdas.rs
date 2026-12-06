@@ -155,8 +155,15 @@ pub(super) fn lift_capturing_lambda(
         field_base,
         lambda.capture_count,
     );
-    for invocation in invocations {
-        splice_lifted_body(ir, invocation, lambda, field_base, class, inline_callee)?;
+    for (invocation, receiver) in invocations {
+        splice_invoked_lambda(
+            ir,
+            invocation,
+            lambda,
+            Some((receiver, class, field_base)),
+            class_name,
+            inline_callee,
+        )?;
     }
     Ok(())
 }
@@ -393,16 +400,14 @@ pub(super) fn append_lifted_captures(
     Ok(field_base)
 }
 
-fn splice_lifted_body(
+pub(super) fn splice_invoked_lambda(
     ir: &mut crate::ir::IrFile,
-    invocation: (ExprId, ExprId),
+    invocation: ExprId,
     lambda: &InlineLambdaArgument,
-    field_base: u32,
-    class: ClassId,
+    captured_fields: Option<(ExprId, ClassId, u32)>,
+    class_name: TypeName,
     inline_callee: &str,
 ) -> Result<(), super::super::super::FirLoweringFailure> {
-    let (invocation, receiver) = invocation;
-    let class_name = ir.classes[class as usize].fq_name;
     let (spliced, _) = crate::ir::clone_expression_dag(ir, lambda.inline_body);
     let capture_count = u32::try_from(lambda.capture_count).map_err(|_| malformed(class_name))?;
     // The call's arguments bind the lambda's own value parameters, after the captures, as the
@@ -461,15 +466,17 @@ fn splice_lifted_body(
         local_base,
     )
     .ok_or_else(|| malformed(class_name))?;
-    replace_lifted_capture_reads(
-        ir,
-        spliced,
-        temporary,
-        capture_count,
-        receiver,
-        class,
-        field_base,
-    );
+    if let Some((receiver, class, field_base)) = captured_fields {
+        replace_lifted_capture_reads(
+            ir,
+            spliced,
+            temporary,
+            capture_count,
+            receiver,
+            class,
+            field_base,
+        );
+    }
     ir.exprs[invocation as usize] =
         spliced_lambda_frame(ir, spliced, lambda.impl_fn, inline_callee, declarations);
     // The closing `nop` is the lambda literal's last line (its `}`), as an ordinary splice marks.

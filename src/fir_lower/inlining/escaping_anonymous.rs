@@ -21,7 +21,8 @@ use crate::types::{ty_subst_keep_unbound, Ty, TypeName};
 
 mod capturing_lambdas;
 use capturing_lambdas::{
-    consume_parameterized_lambdas, lift_capturing_lambda, spliced_lambda_frame,
+    consume_parameterized_lambdas, lift_capturing_lambda, splice_invoked_lambda,
+    spliced_lambda_frame,
 };
 mod reified_uses;
 use reified_uses::class_uses_binding;
@@ -2107,21 +2108,22 @@ fn consume_trivially_spliceable_lambdas(
         let Some(function) = ir.functions.get(lambda.impl_fn as usize) else {
             return Err(malformed(class_name));
         };
-        if ir.suspend_funs.contains(&lambda.impl_fn)
-            || constructor_reads_parameter(ir, class, pending_property_roots, lambda.parameter)
-        {
+        if constructor_reads_parameter(ir, class, pending_property_roots, lambda.parameter) {
             continue;
         }
         let parameters = function.params.len();
         if lambda.capture_count != 0 {
             // A lambda that takes parameters is lifted once the copy's constructor code is known.
-            if parameters != lambda.capture_count {
+            if ir.suspend_funs.contains(&lambda.impl_fn) || parameters != lambda.capture_count {
                 continue;
             }
             lifts.push(lambda);
             continue;
         }
-        if parameters != 0 || body_uses_values(ir, lambda.inline_body) {
+        if parameters == 0
+            && (ir.suspend_funs.contains(&lambda.impl_fn)
+                || body_uses_values(ir, lambda.inline_body))
+        {
             continue;
         }
         if !inline_lambda_into_field_invokes(
@@ -2131,7 +2133,7 @@ fn consume_trivially_spliceable_lambdas(
             lambda.field,
             lambda,
             inline_callee,
-        ) {
+        )? {
             continue;
         }
         ir.inline_only_fns.insert(lambda.impl_fn);
@@ -2231,8 +2233,10 @@ fn inline_lambda_into_field_invokes(
     field: u32,
     lambda: &InlineLambdaArgument,
     inline_callee: &str,
-) -> bool {
+) -> Result<bool, super::super::FirLoweringFailure> {
     let (inline_body, implementation) = (lambda.inline_body, lambda.impl_fn);
+    let parameter_count = ir.functions[implementation as usize].params.len();
+    let class_name = ir.classes[class as usize].fq_name;
     let mut roots = ir.classes[class as usize]
         .methods
         .iter()
@@ -2265,8 +2269,8 @@ fn inline_lambda_into_field_invokes(
         }
         if let IrExpr::InvokeFunction { func, args, .. } = ir.expr(expression) {
             if let Some(read) = capture_field_read(ir, *func, class, field) {
-                if !args.is_empty() {
-                    return false;
+                if args.len() != parameter_count {
+                    return Ok(false);
                 }
                 invoked_reads.insert(read);
                 invocations.push(expression);
@@ -2274,16 +2278,25 @@ fn inline_lambda_into_field_invokes(
         }
     }
     if invocations.is_empty() || field_reads != invoked_reads {
-        return false;
+        return Ok(false);
     }
     for invocation in invocations {
+        if parameter_count != 0 {
+            splice_invoked_lambda(ir, invocation, lambda, None, class_name, inline_callee)?;
+            continue;
+        }
         let (body, _) = crate::ir::clone_expression_dag(ir, inline_body);
         ir.exprs[invocation as usize] =
             spliced_lambda_frame(ir, body, implementation, inline_callee, Vec::new());
         ir.suspend_calls.remove(&invocation);
         ir.suspend_call_overridden_results.remove(&invocation);
     }
-    !capture_field_remains(ir, class, pending_property_roots, field)
+    Ok(!capture_field_remains(
+        ir,
+        class,
+        pending_property_roots,
+        field,
+    ))
 }
 
 fn capture_field_read(
