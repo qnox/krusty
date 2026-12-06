@@ -4179,7 +4179,6 @@ compiler/testData/diagnostics/tests/override/AllPrivateFromSuperTypes.kt
 compiler/testData/diagnostics/tests/override/ComplexValRedeclaration.kt
 compiler/testData/diagnostics/tests/override/ConflictingFunctionSignatureFromSuperclass.kt
 compiler/testData/diagnostics/tests/override/ConflictingPropertySignatureFromSuperclass.kt
-compiler/testData/diagnostics/tests/override/DefaultParameterValueInOverride.kt
 compiler/testData/diagnostics/tests/override/Delegation.kt
 compiler/testData/diagnostics/tests/override/DuplicateMethod.kt
 compiler/testData/diagnostics/tests/override/ExtendFunctionClass.kt
@@ -5601,7 +5600,6 @@ compiler/testData/diagnostics/tests/versionOverload/locals.kt
 compiler/testData/diagnostics/tests/versionOverload/nonAscendingVersion.kt
 compiler/testData/diagnostics/tests/versionOverload/nonOptionalParameter.kt
 compiler/testData/diagnostics/tests/versionOverload/optInRequred.kt
-compiler/testData/diagnostics/tests/versionOverload/overrideMember.kt
 compiler/testData/diagnostics/tests/versionOverload/tooComplexDefault.kt
 compiler/testData/diagnostics/tests/versionOverload/vararg.kt
 compiler/testData/diagnostics/tests/visibility/abstractInvisibleMemberFromJava.kt

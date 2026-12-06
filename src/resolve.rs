@@ -33576,36 +33576,14 @@ impl<'a> Checker<'a> {
                             })
                         });
                     }
-                    // An override of a final member is reported even when the frozen plan records
-                    // an edge to an open declaration further up the hierarchy: the final member
-                    // is the one the override replaces.
-                    let declarations = candidates
-                        .iter()
-                        .filter(|candidate| candidate.visibility != Visibility::Private)
-                        .collect::<Vec<_>>();
-                    let final_owner = (!overrides_super)
-                        .then(|| {
-                            self.final_overridden_owner(implementation.as_ref(), &declarations)
-                        })
-                        .flatten();
-                    // A body group may be checked again after publishing a local classifier's
-                    // inherited visibility. Its frozen override plan is then authoritative: do
-                    // not try to rediscover the same edge from the transient local scope, whose
-                    // providers were consumed by the first traversal. Bind this parser method to
-                    // its stable declaration and consume the exact recorded implementation edge.
-                    if !overrides_super && final_owner.is_none() {
-                        overrides_super = self
-                            .resolved_index
-                            .zip(self.active_declarations)
-                            .is_some_and(|(index, active)| {
-                                override_plans::published_function_override_matches(
-                                    index, active, self.file, internal, m,
-                                )
-                            });
-                    }
-                    if !overrides_super {
-                        self.report_unmatched_function_override(cl, m, final_owner, &declarations);
-                    }
+                    self.check_resolved_function_override(
+                        scope,
+                        (cl, internal),
+                        m,
+                        implementation.as_ref(),
+                        overrides_super,
+                        &candidates,
+                    );
                 }
                 if !self.signature_defaults_only || default_owned_class {
                     self.check_final_property_overrides(&cl.body_props, &direct_supertypes);
