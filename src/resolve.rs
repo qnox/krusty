@@ -7188,7 +7188,7 @@ impl<'a> Checker<'a> {
             return self.check_collection_literal(scope, call, args, span, expected);
         }
         if let Some(declaration) = self.file.anonymous_object_classes.get(&call).copied() {
-            if self.discover_anonymous_captures || self.discovers_captures_at_construction {
+            if self.check_anonymous_constructor_body(declaration) {
                 // A revisit keeps the receivers an earlier complete visit found.
                 let finalized = if self.finalized_anonymous_captures.contains(&declaration) {
                     self.discovered_anonymous_captures
