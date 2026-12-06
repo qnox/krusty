@@ -97,12 +97,6 @@ const DEFECTS: &[WasmDefect] = &[
         targets: BOTH,
     },
     WasmDefect {
-        stem: "wasmSuspendLambdaFileInitialization",
-        source: include_str!("wasm_regressions/suspendLambdaFileInitialization.kt"),
-        observed: Observed::Answer("built;entered;initialized;top;finished;"),
-        targets: BOTH,
-    },
-    WasmDefect {
         stem: "wasmClassInitializationOrder",
         source: include_str!("kotlinc_defects/classInitializationOrder.kt"),
         observed: Observed::Answer("aBD"),

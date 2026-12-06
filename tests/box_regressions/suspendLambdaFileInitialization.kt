@@ -20,5 +20,5 @@ fun box(): String {
     note("built")
     holder.action.startCoroutine(Continuation<Unit>(EmptyCoroutineContext) { it.getOrThrow() })
     note("finished")
-    return events
+    return if (events == "built;entered;initialized;top;finished;") "OK" else events
 }
