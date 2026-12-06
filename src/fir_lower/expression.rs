@@ -601,7 +601,9 @@ impl BodyLowering<'_> {
                 match operation {
                     FirUnaryOperation::Negate => {
                         if let IrExpr::Const(constant) = self.ir.expr(operand) {
-                            if let Some(constant) = super::constant_folding::negate(constant) {
+                            let folded = super::constant_folding::negate(constant)
+                                .filter(|folded| self.ir.folds_nan_results() || !folded.is_nan());
+                            if let Some(constant) = folded {
                                 self.ir.add_expr(IrExpr::Const(constant))
                             } else {
                                 self.ir.add_expr(IrExpr::PrimitiveNeg {
