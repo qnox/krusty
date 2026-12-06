@@ -876,6 +876,17 @@ pub(crate) fn property_realization(
         {
             Some(CompilerIntrinsic::CharCode)
         }
+        (package, "isInitialized", PropKind::Extension, Some(receiver), Ty::Boolean)
+            if package.matches("kotlin")
+                && receiver == receiver.non_null()
+                && receiver
+                    .obj_internal()
+                    .is_some_and(|owner| owner.matches("kotlin/reflect/KProperty0"))
+                && matches!(receiver.type_args(), [projection]
+                    if matches!(projection.kind(), TyKind::StarProjection(_))) =>
+        {
+            Some(CompilerIntrinsic::LateinitIsInitialized)
+        }
         (package, "COROUTINE_SUSPENDED", PropKind::TopLevel, None, ty)
             if package.matches("kotlin/coroutines/intrinsics") && ty == Ty::obj("kotlin/Any") =>
         {

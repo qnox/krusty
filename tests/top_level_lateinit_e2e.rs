@@ -242,7 +242,10 @@ fn the_stdlib_initialization_intrinsic_requires_a_mutable_lateinit_property() {
         return;
     }
     let source = r#"lateinit val top: String
+lateinit var shadowedByMember: String
 class Container {
+    lateinit val shadowedByMember: String
+    fun checkShadowed() = ::shadowedByMember.isInitialized
     lateinit val member: String
     lateinit var mutable: String
     fun checkMember() = ::member.isInitialized
@@ -272,7 +275,7 @@ fun checking() = ::top.isInitialized
             .reference_stderr
             .matches("[LATEINIT_INTRINSIC_CALL_ON_LATEINIT_VAL]")
             .count(),
-        3
+        4
     );
     common::expect_identical_rejection(&result, "lateinit val isInitialized");
 }

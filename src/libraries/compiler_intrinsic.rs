@@ -322,6 +322,8 @@ pub enum CompilerIntrinsic {
     /// The current suspend body's continuation context. The stdlib declaration is a public
     /// `@InlineOnly` suspend property whose private throwing accessor is never invoked directly.
     CoroutineContext,
+    /// A property reference asks whether its selected mutable lateinit field has been assigned.
+    LateinitIsInitialized,
     CoroutineSuspended,
     SuspendCoroutineUninterceptedOrReturn,
     /// A target stdlib's `startCoroutineUninterceptedOrReturnIntrinsicN(f, inputs.., completion)`:
