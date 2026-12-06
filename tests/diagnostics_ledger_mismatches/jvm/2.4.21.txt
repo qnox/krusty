@@ -4181,7 +4181,6 @@ compiler/testData/diagnostics/tests/override/AllPrivateFromSuperTypes.kt
 compiler/testData/diagnostics/tests/override/ComplexValRedeclaration.kt
 compiler/testData/diagnostics/tests/override/ConflictingFunctionSignatureFromSuperclass.kt
 compiler/testData/diagnostics/tests/override/ConflictingPropertySignatureFromSuperclass.kt
-compiler/testData/diagnostics/tests/override/DefaultParameterValueInOverride.kt
 compiler/testData/diagnostics/tests/override/Delegation.kt
 compiler/testData/diagnostics/tests/override/DuplicateMethod.kt
 compiler/testData/diagnostics/tests/override/ExtendFunctionClass.kt

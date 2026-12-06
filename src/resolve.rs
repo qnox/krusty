@@ -33579,14 +33579,8 @@ impl<'a> Checker<'a> {
                     // An override of a final member is reported even when the frozen plan records
                     // an edge to an open declaration further up the hierarchy: the final member
                     // is the one the override replaces.
-                    let declarations = candidates
-                        .iter()
-                        .filter(|candidate| candidate.visibility != Visibility::Private)
-                        .collect::<Vec<_>>();
                     let final_owner = (!overrides_super)
-                        .then(|| {
-                            self.final_overridden_owner(implementation.as_ref(), &declarations)
-                        })
+                        .then(|| self.final_overridden_owner(implementation.as_ref(), &candidates))
                         .flatten();
                     // A body group may be checked again after publishing a local classifier's
                     // inherited visibility. Its frozen override plan is then authoritative: do
@@ -33604,7 +33598,10 @@ impl<'a> Checker<'a> {
                             });
                     }
                     if !overrides_super {
-                        self.report_unmatched_function_override(cl, m, final_owner, &declarations);
+                        self.report_unmatched_function_override(cl, m, final_owner, &candidates);
+                    }
+                    if overrides_super || final_owner.is_some() {
+                        self.check_override_default_values(scope, m);
                     }
                 }
                 if !self.signature_defaults_only || default_owned_class {

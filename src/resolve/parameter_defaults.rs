@@ -190,6 +190,39 @@ impl Checker<'_> {
             .collect()
     }
 
+    /// A function selected as an override inherits its default arguments from the supertype.
+    pub(super) fn check_override_default_values(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        function: &crate::ast::FunDecl,
+    ) {
+        if function
+            .params
+            .iter()
+            .all(|parameter| parameter.default.is_none())
+        {
+            return;
+        }
+        let depth =
+            self.push_declaration_policies(scope, &function.annotations, &function.annotation_args);
+        for parameter in &function.params {
+            if let Some(default) = parameter.default {
+                self.with_parameter_policies(scope, parameter.into(), |checker| {
+                    let diagnostic = crate::diag::names::DEFAULT_VALUE_NOT_ALLOWED_IN_OVERRIDE;
+                    if checker.suppresses_diagnostic(diagnostic.as_str()) {
+                        return;
+                    }
+                    checker.diags.error_named(
+                        checker.span(default),
+                        diagnostic,
+                        "An overriding function is not allowed to specify default values for its parameters.",
+                    );
+                });
+            }
+        }
+        self.active_lexical_policies.truncate(depth);
+    }
+
     /// Check one callable's defaults in declaration order. All parameter identities shadow outer
     /// values from the beginning of the list, while reads or writes before a parameter's own
     /// declaration point report that exact parameter as uninitialized.

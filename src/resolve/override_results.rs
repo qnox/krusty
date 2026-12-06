@@ -207,14 +207,15 @@ impl Checker<'_> {
     pub(super) fn final_overridden_owner(
         &self,
         implementation: Option<&FunctionInfo>,
-        declarations: &[&FunctionInfo],
+        declarations: &[FunctionInfo],
     ) -> Option<TypeName> {
         let implementation = implementation?;
         let source = self.fed_source();
         declarations
             .iter()
             .find(|candidate| {
-                candidate.flags.is_final
+                candidate.visibility != Visibility::Private
+                    && candidate.flags.is_final
                     && crate::symbol_resolver::function_input_shapes_match(
                         &source,
                         candidate,
@@ -232,7 +233,7 @@ impl Checker<'_> {
         class: &ClassDecl,
         method: &FunDecl,
         final_owner: Option<TypeName>,
-        declarations: &[&FunctionInfo],
+        declarations: &[FunctionInfo],
     ) {
         if final_owner.is_none() && self.declared_supertype_unresolved(class) {
             return;
@@ -251,10 +252,9 @@ impl Checker<'_> {
             let potential = declaration_rendering::potential_overrides(
                 &source,
                 self.resolved_index,
-                declarations
-                    .iter()
-                    .copied()
-                    .filter(|candidate| !candidate.flags.is_final),
+                declarations.iter().filter(|candidate| {
+                    candidate.visibility != Visibility::Private && !candidate.flags.is_final
+                }),
             );
             (
                 Some(crate::diag::names::NOTHING_TO_OVERRIDE),
