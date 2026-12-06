@@ -331,3 +331,11 @@ fn a_crossinline_lambda_with_parameters_is_spliced_into_a_regenerated_object_mem
          suspend fun send(): Sink<Int> = 1.forward { seen = it + 1 }\n",
     );
 }
+
+#[test]
+fn the_shared_crossinline_lambda_program_places_its_members_as_kotlinc_does() {
+    assert_same_member_order(
+        "SplicedObjectLambdaProgram",
+        include_str!("box_regressions/crossinlineLambdaSplicedIntoObjectMember.kt"),
+    );
+}

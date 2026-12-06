@@ -163,7 +163,7 @@ pub(super) fn lift_capturing_lambda(
 
 /// Zero-argument calls of capture `field`, each with the receiver of that field read. `None` when
 /// the field is also read some other way, so the lambda has to stay callable.
-fn capturing_field_invocations(
+pub(super) fn capturing_field_invocations(
     ir: &crate::ir::IrFile,
     class: ClassId,
     pending_property_roots: &[ExprId],
@@ -393,7 +393,7 @@ pub(super) fn append_lifted_captures(
     Ok(field_base)
 }
 
-fn splice_lifted_body(
+pub(super) fn splice_lifted_body(
     ir: &mut crate::ir::IrFile,
     invocation: (ExprId, ExprId),
     lambda: &InlineLambdaArgument,
@@ -494,7 +494,7 @@ fn splice_lifted_body(
 /// A lambda body spliced into a regenerated object opens its own inline frame, as an inlined
 /// lambda body does at an ordinary call: the marker local is named after the inline callable the
 /// lambda was passed to and the lambda's own class.
-pub(super) fn spliced_lambda_frame(
+fn spliced_lambda_frame(
     ir: &mut crate::ir::IrFile,
     spliced: ExprId,
     implementation: FunId,
