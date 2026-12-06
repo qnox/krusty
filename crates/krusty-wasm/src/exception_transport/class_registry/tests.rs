@@ -181,24 +181,19 @@ fn selected_illegal_state_storage_is_a_distinct_subtype_of_its_declared_parent()
         let declaration = libraries
             .classifier(owner)
             .expect("the selected class exists");
-        for (params, message) in [
-            (Vec::new(), false),
-            (
-                vec![krusty::types::Ty::nullable(krusty::types::Ty::String)],
-                true,
-            ),
-        ] {
+        let message = krusty::types::Ty::nullable(krusty::types::Ty::String);
+        let cause = krusty::types::Ty::nullable(krusty::types::Ty::obj("kotlin/Throwable"));
+        for params in [vec![], vec![message], vec![cause], vec![message, cause]] {
             let selected = declaration
                 .constructors
                 .iter()
                 .filter(|constructor| constructor.params == params)
                 .collect::<Vec<_>>();
             let [constructor] = selected.as_slice() else {
-                panic!("one exact selected zero-argument or nullable-message constructor")
+                panic!("one exact selected constructor of each stdlib parameter list")
             };
             let operation = krusty::libraries::CompilerIntrinsic::ThrowableConstructor {
                 kind: RuntimeExceptionKind::IllegalState,
-                message,
             };
             assert_eq!(constructor.owner, Some(owner));
             assert_eq!(

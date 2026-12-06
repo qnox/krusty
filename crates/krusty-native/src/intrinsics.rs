@@ -447,6 +447,15 @@ pub(super) fn runtime_function(signature: FunctionSignature<'_>) -> Option<Strin
             {
                 Some("kt_string_from_char_array".to_string())
             }
+            // The opposite seam: a slice of a `String` copied into a `CharArray`, which
+            // `String.toCharArray` reaches, and the array comes back.
+            ("toCharArray", [text, chars, Ty::Int, Ty::Int, Ty::Int], result)
+                if classifier_is(*text, "kotlin/String")
+                    && classifier_is(*chars, "kotlin/CharArray")
+                    && classifier_is(result, "kotlin/CharArray") =>
+            {
+                Some("kt_string_to_char_array".to_string())
+            }
             _ => None,
         };
     }
@@ -2035,17 +2044,23 @@ pub(super) fn runtime_object(classifier: krusty::types::TypeName) -> Option<&'st
         .then_some("kt_set_empty")
 }
 
-/// The runtime function realizing the interface member `signature` on an instance of `class`, a
-/// class the runtime makes that implements the interface: the realization of the class's own
-/// member of that signature, which overrides it. Called as [`runtime_member`]'s function is.
+/// The runtime entry and its physical frame for a class implementing the selected member.
+/// Scalar operations keep their machine carriers. Ordinary runtime members take references.
 pub(super) fn runtime_implementation(
     class: TypeName,
     signature: FunctionSignature<'_>,
-) -> Option<&'static str> {
-    runtime_member(FunctionSignature {
-        owner: DeclarationOwner::classifier(class),
-        ..signature
-    })
+) -> Option<(&'static str, Vec<Ty>, Ty)> {
+    let owner = DeclarationOwner::classifier(class);
+    let scalar = scalar_member(owner, signature.name, signature.params);
+    if let Some(entry) = scalar.filter(|(_, _, result)| {
+        *result == signature.ret && signature.receiver.is_none() && signature.context_count == 0
+    }) {
+        return Some(entry);
+    }
+    let symbol = runtime_member(FunctionSignature { owner, ..signature })?;
+    let reference = Ty::nullable(Ty::obj_name(krusty::types::wk::any()));
+    let operands = 1 + signature.params.len() + usize::from(signature.receiver.is_some());
+    Some((symbol, vec![reference; operands], reference))
 }
 
 /// The runtime function realizing a selected dependency MEMBER, called with the receiver as its
@@ -2079,6 +2094,25 @@ pub(super) fn runtime_member(signature: FunctionSignature<'_>) -> Option<&'stati
     }
     if signature
         .owner
+        .classifier_matches("kotlin/collections/MutableListIterator")
+    {
+        return match (signature.name, signature.params) {
+            ("set", [_]) => Some("kt_list_iterator_set"),
+            _ => None,
+        };
+    }
+    // The `build()` ending a `buildList` block, which the library declares on `ArrayList` itself.
+    if signature
+        .owner
+        .classifier_matches("kotlin/collections/ArrayList")
+    {
+        return match (signature.name, signature.params) {
+            ("build", []) => Some("kt_mutable_list_build"),
+            _ => None,
+        };
+    }
+    if signature
+        .owner
         .classifier_matches("kotlin/text/StringBuilder")
     {
         return match (signature.name, signature.params) {
@@ -2102,6 +2136,7 @@ pub(super) fn runtime_member(signature: FunctionSignature<'_>) -> Option<&'stati
             }
             ("appendLine", [_]) => Some("kt_string_builder_append_line"),
             ("appendLine", []) => Some("kt_string_builder_append_new_line"),
+            ("reverse", []) => Some("kt_string_builder_reverse"),
             _ => None,
         };
     }
@@ -2655,6 +2690,27 @@ mod tests {
     }
 
     #[test]
+    fn a_string_slice_is_copied_into_a_char_array_by_the_whole_declaration() {
+        let chars = Ty::obj("kotlin/CharArray");
+        let copy = |params: &[Ty], ret| {
+            runtime_function(function(package("kotlin/text"), "toCharArray", params, ret))
+        };
+        assert_eq!(
+            copy(&[Ty::String, chars, Ty::Int, Ty::Int, Ty::Int], chars).as_deref(),
+            Some("kt_string_to_char_array")
+        );
+        assert_eq!(copy(&[Ty::String, chars, Ty::Int, Ty::Int], chars), None);
+        assert_eq!(
+            copy(&[chars, chars, Ty::Int, Ty::Int, Ty::Int], chars),
+            None
+        );
+        assert_eq!(
+            copy(&[Ty::String, chars, Ty::Int, Ty::Int, Ty::Int], Ty::String),
+            None
+        );
+    }
+
+    #[test]
     fn console_input_is_matched_by_its_whole_declaration() {
         let read =
             |name, ret| runtime_function(function(facade("kotlin/io/ConsoleKt"), name, &[], ret));
@@ -2723,6 +2779,7 @@ mod tests {
     fn the_builder_realizes_each_appendable_member_with_a_runtime_function() {
         let builder = krusty::types::type_name("kotlin/text/StringBuilder");
         let appendable = || member("kotlin/text/Appendable");
+        let reference = Ty::nullable(Ty::obj_name(krusty::types::wk::any()));
         let answer = Ty::obj("kotlin/text/Appendable");
         let text = Ty::nullable(Ty::obj("kotlin/CharSequence"));
         assert_eq!(
@@ -2730,18 +2787,33 @@ mod tests {
                 builder,
                 function(appendable(), "append", &[Ty::Char], answer)
             ),
-            Some("kt_string_builder_append")
+            Some(("kt_string_builder_append", vec![reference; 2], reference))
         );
         assert_eq!(
             runtime_implementation(builder, function(appendable(), "append", &[text], answer)),
-            Some("kt_string_builder_append")
+            Some(("kt_string_builder_append", vec![reference; 2], reference))
         );
         assert_eq!(
             runtime_implementation(
                 builder,
                 function(appendable(), "append", &[text, Ty::Int, Ty::Int], answer)
             ),
-            Some("kt_string_builder_append_range")
+            Some((
+                "kt_string_builder_append_range",
+                vec![reference; 4],
+                reference,
+            ))
+        );
+    }
+
+    #[test]
+    fn the_builder_realizes_the_declared_char_sequence_index() {
+        let builder = krusty::types::type_name("kotlin/text/StringBuilder");
+        let reference = Ty::nullable(Ty::obj_name(krusty::types::wk::any()));
+        let index = function(member("kotlin/CharSequence"), "get", &[Ty::Int], Ty::Char);
+        assert_eq!(
+            runtime_implementation(builder, index),
+            Some(("kt_string_get", vec![reference, Ty::Int], Ty::Char))
         );
     }
 

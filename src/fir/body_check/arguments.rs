@@ -1753,6 +1753,8 @@ impl BodyFirChecker<'_> {
             result: resolved(sam.ret)?,
             declared_parameters: resolved_all(&sam.declared_params)?,
             declared_result: resolved(sam.declared_ret)?,
+            interface_parameters: resolved_all(&sam.interface_params)?,
+            interface_result: resolved(sam.interface_ret)?,
             context_count: u32::try_from(sam.context_count)
                 .map_err(|_| self.failure(span, BodyCheckFailureKind::UnsupportedCallShape))?,
             has_receiver: sam.has_receiver,

@@ -6,7 +6,7 @@
 //! receiver that admits null still applies; a member extension on `Any` does not.
 
 use super::common;
-use super::diagnostics_parity_support::{complete_errors, ObservedError};
+use super::diagnostics_parity_support::{complete_errors, expected_unsafe_call, ObservedError};
 
 const REJECTED: &str = "\
 fun <T : String?> T.explicitThis() { this.length }
@@ -56,15 +56,11 @@ fn member_on_nullable_bounded_type_parameter_receiver_is_unsafe_call() {
     let mut observed = complete_errors(&result.krusty_stderr, true);
     observed.extend(complete_errors(&result.krusty_stdout, false));
     let expected = complete_errors(&result.reference_stderr, true);
-    let unsafe_call = |line: usize, column: usize, receiver: &str| {
-        ObservedError {
+    let unsafe_call = |line: usize, column: usize, receiver: &str| ObservedError {
         file: "nullableBoundReceiver.kt".to_string(),
         line,
         column,
-        message: format!(
-            "only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type '{receiver}'."
-        ),
-    }
+        message: expected_unsafe_call(receiver),
     };
     let pinned = [
         unsafe_call(1, 42, "T (of fun <T : String?> T.explicitThis)"),

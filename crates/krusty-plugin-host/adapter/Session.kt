@@ -236,7 +236,7 @@ internal object Star : ArgumentIdentity
 
 internal class Projection(val variance: Variance, val type: TypeIdentity) : ArgumentIdentity
 
-internal enum class CallableKind { FUNCTION, PROPERTY, CONSTRUCTOR }
+internal enum class CallableKind { FUNCTION, PROPERTY, PROPERTY_SETTER, CONSTRUCTOR }
 
 /**
  * A declaration on the session's classpath, named by its owner and signature: the parameter types
@@ -259,6 +259,7 @@ internal class CallableIdentity(
         val keyword = when (kind) {
             CallableKind.FUNCTION -> "fun"
             CallableKind.PROPERTY -> "val"
+            CallableKind.PROPERTY_SETTER -> "var"
             CallableKind.CONSTRUCTOR -> "constructor"
         }
         val path = if (kind == CallableKind.CONSTRUCTOR) owner else listOf(owner, name).filter { it.isNotEmpty() }.joinToString(".")
@@ -294,14 +295,16 @@ private fun render(argument: ArgumentIdentity): String = when (argument) {
  */
 internal fun resolve(identities: List<CallableIdentity>): List<String> {
     val ir = (session ?: throw Refused("no session is open")).ir
-    return identities.map { identity -> render(resolveIn(ir, identity), identity) }
+    return identities.map { identity ->
+        val (declaration, function) = match(ir, identity)
+        // A setter is the accessor itself: its property renders the same as its getter's.
+        render(if (identity.kind == CallableKind.PROPERTY_SETTER) function else declaration, identity)
+    }
 }
 
 /** The function [identity] names on [ir]'s classpath, refusing it as [resolve] does. */
 internal fun resolveFunction(ir: Fir2IrActualizedResult, identity: CallableIdentity): IrSimpleFunction =
     match(ir, identity).second as IrSimpleFunction
-
-private fun resolveIn(ir: Fir2IrActualizedResult, identity: CallableIdentity): IrElement = match(ir, identity).first
 
 /** The declaration [identity] names, with the function whose signature it was matched by. */
 private fun match(ir: Fir2IrActualizedResult, identity: CallableIdentity): Pair<IrElement, IrFunction> {
@@ -323,11 +326,16 @@ private fun match(ir: Fir2IrActualizedResult, identity: CallableIdentity): Pair<
         CallableKind.CONSTRUCTOR -> context.referenceConstructors(
             owner ?: throw Refused("$identity: a constructor needs a class"),
         ).map { it.owner to it.owner }
-        CallableKind.PROPERTY -> if (members != null) {
-            members.filterIsInstance<IrProperty>().mapNotNull { property -> property.getter?.let { property to it } }
-        } else {
-            context.referenceProperties(callableId()).mapNotNull { symbol ->
-                symbol.owner.getter?.let { symbol.owner to it }
+        CallableKind.PROPERTY, CallableKind.PROPERTY_SETTER -> {
+            val accessor = { property: IrProperty ->
+                if (identity.kind == CallableKind.PROPERTY) property.getter else property.setter
+            }
+            if (members != null) {
+                members.filterIsInstance<IrProperty>().mapNotNull { property -> accessor(property)?.let { property to it } }
+            } else {
+                context.referenceProperties(callableId()).mapNotNull { symbol ->
+                    accessor(symbol.owner)?.let { symbol.owner to it }
+                }
             }
         }
     }
@@ -401,6 +409,7 @@ internal fun DataInputStream.readCallable(): CallableIdentity {
         0 -> CallableKind.FUNCTION
         1 -> CallableKind.PROPERTY
         2 -> CallableKind.CONSTRUCTOR
+        3 -> CallableKind.PROPERTY_SETTER
         else -> throw Refused("unknown callable kind $tag")
     }
     val packageName = readString()

@@ -27,7 +27,9 @@ pub struct IrCompanionBlocks {
 pub struct IrCompanionBlockProperty {
     pub class: TypeName,
     pub name: String,
-    /// Exact source name span for representation-level declaration-clash diagnostics.
+    /// Written declaration including annotations and modifiers.
+    pub declaration_span: Option<crate::diag::Span>,
+    /// Span beginning at `val` or `var` for representation-level declaration-clash diagnostics.
     pub diagnostic_span: Option<crate::diag::Span>,
     /// Exact accessor declaration spans, beginning at the first accessor annotation when present.
     pub getter_diagnostic_span: Option<crate::diag::Span>,

@@ -146,53 +146,67 @@ fn default_null_checks_lower_branch_local_returns_in_prepared_inline_blocks() {
 
 #[test]
 fn selected_suspend_inline_template_keeps_its_unintercepted_suspension_block() {
-    // The Wasm stdlib's `suspendCoroutine` suspends through `suspendCoroutineUninterceptedOrReturn`.
-    let Some(stdlib) =
-        crate::toolchain::kotlin_stdlib_klib(crate::compilation_target::CompilationTarget::WasmJs)
-    else {
-        assert!(
-            std::env::var_os("KRUSTY_REQUIRE_KLIB").is_none(),
-            "the exact Wasm stdlib is required"
+    use crate::compilation_target::CompilationTarget::{WasmJs, WasmWasi};
+
+    for target in [WasmJs, WasmWasi] {
+        let Some(stdlib) = crate::toolchain::kotlin_stdlib_klib(target) else {
+            assert!(
+                std::env::var_os("KRUSTY_REQUIRE_KLIB").is_none(),
+                "the exact {target:?} stdlib is required"
+            );
+            continue;
+        };
+        let libraries =
+            KlibLibraries::open(&[crate::klib_libraries::KlibLibraryInput::platform_stdlib(
+                stdlib,
+                crate::klib_libraries::KlibStdlibSemantics::Wasm,
+            )])
+            .expect("open the Wasm stdlib");
+        let symbols = libraries.symbols(
+            SymbolNamespace::Package(type_name("kotlin/coroutines")),
+            "suspendCoroutine",
         );
-        return;
-    };
-    let libraries =
-        KlibLibraries::open(&[crate::klib_libraries::KlibLibraryInput::platform_stdlib(
-            stdlib,
-            crate::klib_libraries::KlibStdlibSemantics::Wasm,
-        )])
-        .expect("open the Wasm stdlib");
-    let symbols = libraries.symbols(
-        SymbolNamespace::Package(type_name("kotlin/coroutines")),
-        "suspendCoroutine",
-    );
-    let selected = symbols
-        .callables
-        .functions()
-        .iter()
-        .filter(|function| function.callable.suspend && function.callable.inline.must_inline())
-        .collect::<Vec<_>>();
-    let [selected] = selected.as_slice() else {
-        panic!("expected one selected suspend inline `suspendCoroutine`");
-    };
-    let target = selected
-        .callable
-        .external_identity
-        .expect("a KLIB suspend function carries its provider identity");
-    let selected = libraries
-        .external_callable(target)
-        .expect("the provider realizes the selected identity");
-    let mut ir = IrFile::default();
+        let selected = symbols
+            .callables
+            .functions()
+            .iter()
+            .filter(|function| function.callable.suspend && function.callable.inline.must_inline())
+            .collect::<Vec<_>>();
+        let [selected] = selected.as_slice() else {
+            panic!("expected one selected suspend inline `suspendCoroutine`");
+        };
+        let identity = selected
+            .callable
+            .external_identity
+            .expect("a KLIB suspend function carries its provider identity");
+        let selected = libraries
+            .external_callable(identity)
+            .expect("the provider realizes the selected identity");
+        let mut ir = IrFile::default();
 
-    let template = template(&mut ir, &libraries, &selected)
-        .unwrap_or_else(|decline| panic!("suspendCoroutine: {decline}"));
+        let template = template(&mut ir, &libraries, &selected)
+            .unwrap_or_else(|decline| panic!("suspendCoroutine: {decline}"));
 
-    assert!(ir.inline_only_fns.contains(&template.function));
-    assert!(!ir.intrinsic_suspension_points.is_empty());
-    assert!(ir.intrinsic_suspension_points.keys().all(
-        |expression| matches!(ir.expr(*expression), IrExpr::InvokeFunction { func, .. }
-            if matches!(ir.expr(*func), IrExpr::Lambda { inline_body: Some(_), .. }))
-    ));
+        assert!(ir.inline_only_fns.contains(&template.function));
+        assert_eq!(ir.intrinsic_suspension_points.len(), 1);
+        let point = *ir.intrinsic_suspension_points.keys().next().unwrap();
+        // The continuation can be passed directly to a lambda or read inside an already inlined
+        // argument block. Both producers mark that operation as the suspension point.
+        let mut operands = vec![point];
+        let uses_continuation = loop {
+            let Some(operand) = operands.pop() else {
+                break false;
+            };
+            if matches!(ir.expr(operand), IrExpr::CurrentContinuation) {
+                break true;
+            }
+            crate::ir::for_each_child(&ir.exprs, operand, &mut |child| operands.push(child));
+        };
+        assert!(
+            uses_continuation,
+            "{target:?} suspension point does not use the caller's continuation"
+        );
+    }
 }
 
 #[test]

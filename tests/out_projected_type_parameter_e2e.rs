@@ -18,6 +18,13 @@ fun <E> wider(s: Box<out E>): Box<out Any?> = s\n\
 fun <E : Number, F : E> lower(s: Box<F>): Box<out E> = s\n";
     let sources = [("Main.kt", SRC)];
     let reference_args = common::language_directives::kotlinc_args(SRC);
+    let initializer = common::expected_initializer_type_mismatch(
+        "Main.kt",
+        4,
+        [51, 53],
+        "Box<out E (of fun <E> local)>",
+        "Box<String>",
+    );
     assert_eq!(
         common::reference_error_blocks(&sources, &reference_args),
         [
@@ -25,8 +32,7 @@ fun <E : Number, F : E> lower(s: Box<F>): Box<out E> = s\n";
              actual 'Box<String>'.",
             "Main.kt:3:53: return type mismatch: expected 'Box<out E (of fun <E : Number> \
              bounded)>', actual 'Box<Int>'.",
-            "Main.kt:4:51: initializer type mismatch: expected 'Box<out E (of fun <E> local)>', \
-             actual 'Box<String>'.",
+            initializer.as_str(),
             "Main.kt:5:49: return type mismatch: expected 'Array<out E (of fun <E> array)>', \
              actual 'Array<String>'.",
         ]

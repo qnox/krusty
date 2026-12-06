@@ -880,6 +880,10 @@ impl Code {
         self.gc(0x0f)
     }
 
+    pub(super) fn array_fill(&mut self, ty: u32) -> &mut Self {
+        self.gc(0x10).index(ty)
+    }
+
     pub(super) fn array_copy(&mut self, destination: u32, source: u32) -> &mut Self {
         self.gc(0x11).index(destination).index(source)
     }

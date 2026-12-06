@@ -77,6 +77,8 @@ pub(super) struct LambdaReturnScopes {
     exits: HashMap<ExprId, LambdaExitForms>,
     /// Open lambda results fixed to `Unit` while their owning body was checked once.
     unit_from_exits: HashSet<ExprId>,
+    /// The argument whose nullable tail cannot satisfy an inferred Java SAM result constraint.
+    pub(super) contextual_java_sam_constructor: Option<ExprId>,
     /// The last expressions of lambda bodies coerced to `Unit`, which kotlinc checks against it.
     pub(super) unit_coerced_tails: HashSet<ExprId>,
 }
@@ -96,6 +98,7 @@ impl Default for LambdaReturnScopes {
             collected_returns: None,
             exits: HashMap::default(),
             unit_from_exits: HashSet::default(),
+            contextual_java_sam_constructor: None,
             unit_coerced_tails: HashSet::default(),
         }
     }
@@ -329,6 +332,16 @@ impl LambdaReturnScopes {
     }
 }
 
+/// An enhanced Java SAM parameter and the platform type a lambda checked for that argument are
+/// one input. The enhancement spells the flexible type; it is not a different value.
+fn same_enhanced_sam_input(checked: Ty, expected: Ty) -> bool {
+    checked == expected
+        || (checked.is_platform_nullable()
+            && expected.is_platform_nullable()
+            && checked.platform_lower_bound() == expected.platform_lower_bound()
+            && (checked.spells_enhanced_flexible() || expected.spells_enhanced_flexible()))
+}
+
 impl Checker<'_> {
     /// Whether a return to `target` (`None` when its label names no enclosing lambda) is reported
     /// as `'return' is prohibited here.`. A declaration that allows no return (an `init` block, a
@@ -528,7 +541,8 @@ impl Checker<'_> {
                 } else {
                     inferred
                 };
-                self.expect_lambda_result(body, expected, produced);
+                let result = super::conditional_branch::branch_value_expression(self.file, body);
+                self.expect_lambda_value(lambda, result, expected, produced);
                 // A lambda whose every result is `Unit` (a statement tail such as an assignment or
                 // a declaration, an `else`-less `if`, a `Unit` call) returns `Unit` itself, a
                 // subtype of the expected function type, as kotlinc infers it.
@@ -562,6 +576,32 @@ impl Checker<'_> {
         }
     }
 
+    /// Apply a selected lambda's result constraint to a tail expression or labelled exit.
+    pub(super) fn expect_lambda_value(
+        &mut self,
+        lambda: ExprId,
+        value: ExprId,
+        expected: Ty,
+        actual: Ty,
+    ) {
+        let produced = if actual == Ty::Null {
+            Ty::nullable(Ty::Nothing)
+        } else {
+            actual
+        };
+        if self.lambda_returns.contextual_java_sam_constructor == Some(lambda)
+            && produced.is_nullable()
+            && !expected.admits_null()
+            && self.receiver_is_assignable(produced.non_null(), expected)
+        {
+            if let Some(report) = self.argument_mismatch_message(expected, produced) {
+                self.diags.report_error(self.span(value), report);
+            }
+        } else {
+            self.expect_assignable(expected, actual, self.span(value), "return");
+        }
+    }
+
     /// Check a lambda result at the terminal expression that semantically owns it.
     pub(super) fn expect_lambda_result(&mut self, body: ExprId, expected: Ty, actual: Ty) {
         let result = super::conditional_branch::branch_value_expression(self.file, body);
@@ -584,7 +624,12 @@ impl Checker<'_> {
         let TyKind::Fun(signature) = function.kind() else {
             return false;
         };
-        if signature.params != sam.params
+        if signature.params.len() != sam.params.len()
+            || signature
+                .params
+                .iter()
+                .zip(sam.params.iter())
+                .any(|(checked, expected)| !same_enhanced_sam_input(*checked, *expected))
             || signature.context_count != sam.context_count
             || signature.has_receiver != sam.has_receiver
             || signature.suspend != sam.suspend

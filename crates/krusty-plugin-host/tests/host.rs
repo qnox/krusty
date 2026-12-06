@@ -17,26 +17,39 @@ use support::{kotlinc, runtime, runtime_running_java, start};
 /// The power-assert jar pinned for each Kotlin release the host tests run under: release, SHA-256
 /// and size. A pin names the exact bytes of one release's jar, so it is the one place a release is
 /// spelled; the tests pick the row of the harness's release.
-const POWER_ASSERT: &[(&str, &str, u64)] = &[(
-    "2.4.21",
-    "9dcb128f1129d10efcfd5f951f253894f01c1cfd543b390eec56d5d5f2d57b28",
-    420_767,
-)];
+const POWER_ASSERT: &[(&str, &str, u64)] = &[
+    (
+        "2.4.21",
+        "9dcb128f1129d10efcfd5f951f253894f01c1cfd543b390eec56d5d5f2d57b28",
+        420_767,
+    ),
+    (
+        "2.5.0",
+        "34cd68b4704b7801d38cc21cade3e9933d49e43ee244848c9a5d523bc72bc644",
+        421_452,
+    ),
+];
 
-/// The power-assert pin of the harness's release.
-fn power_assert_pin() -> ArtifactPin {
+fn pinned_plugin(artifact: &str, pins: &[(&str, &str, u64)]) -> ArtifactPin {
     let release = support::kotlin_version();
-    let &(version, sha256, size) = POWER_ASSERT
+    let &(version, sha256, size) = pins
         .iter()
         .find(|(version, _, _)| *version == release)
-        .unwrap_or_else(|| panic!("no power-assert jar is pinned for Kotlin {release}"));
+        .unwrap_or_else(|| panic!("no {artifact} jar is pinned for Kotlin {release}"));
     ArtifactPin {
         group: "org.jetbrains.kotlin".into(),
-        artifact: "kotlin-power-assert-compiler-plugin-embeddable".into(),
+        artifact: artifact.into(),
         version: version.into(),
         sha256: sha256.into(),
         size,
     }
+}
+
+fn power_assert_pin() -> ArtifactPin {
+    pinned_plugin(
+        "kotlin-power-assert-compiler-plugin-embeddable",
+        POWER_ASSERT,
+    )
 }
 
 /// The power-assert jar, provisioned like any pinned jar (verified, cached and published by an
@@ -591,23 +604,24 @@ fn metro_reports_the_fir_extensions_its_registrar_configures() {
 }
 
 /// The all-open jar of the harness's release: SHA-256 and size.
-const ALL_OPEN: (&str, &str, u64) = (
-    "2.4.21",
-    "ec34a22a1914f4d102c1795a013729d39efbaa416adf7169da87747c614b9a40",
-    21_625,
-);
+const ALL_OPEN: &[(&str, &str, u64)] = &[
+    (
+        "2.4.21",
+        "ec34a22a1914f4d102c1795a013729d39efbaa416adf7169da87747c614b9a40",
+        21_625,
+    ),
+    (
+        "2.5.0",
+        "f537b08b45c806b71175067d98442b2558420bb4a5766a54e71a4cea885da22e",
+        21_919,
+    ),
+];
 
 fn all_open() -> String {
     static JAR: OnceLock<String> = OnceLock::new();
     JAR.get_or_init(|| {
         let (_, env) = runtime();
-        let pin = ArtifactPin {
-            group: "org.jetbrains.kotlin".into(),
-            artifact: "kotlin-allopen-compiler-plugin-embeddable".into(),
-            version: ALL_OPEN.0.into(),
-            sha256: ALL_OPEN.1.into(),
-            size: ALL_OPEN.2,
-        };
+        let pin = pinned_plugin("kotlin-allopen-compiler-plugin-embeddable", ALL_OPEN);
         provision_artifact(
             &pin,
             "the plugin host test",

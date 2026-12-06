@@ -36,6 +36,12 @@ fn a_mixed_array_of_call_infers_its_elements_common_supertypes() {
 val y: Array<String> = arrayOf(1, \"b\")
 fun k(a: Array<String>) {}
 fun m() { k(arrayOf(1, \"b\")) }
+fun returned(): Array<String> = arrayOf(1, \"b\")
+fun assigned() {
+    var values: Array<String> = arrayOf()
+    values = arrayOf(1, \"b\")
+}
+fun inferred() = arrayOf(1, \"b\")
 ";
     common::assert_error_blocks_match_kotlinc(&[("test.kt", source)], &[]);
 }

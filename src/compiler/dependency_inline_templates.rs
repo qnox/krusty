@@ -107,16 +107,26 @@ impl DependencyInlineTemplates for KlibInlineTemplates {
     }
 
     fn compiler_implemented(&self, target: ExternalCallableId) -> bool {
-        self.platform
-            .external_callable(target)
-            .is_some_and(|realization| {
-                realization
-                    .callable
-                    .compiler_intrinsic
-                    .is_some_and(crate::libraries::CompilerIntrinsic::replaces_its_body)
-                    || realization
-                        .declaration_owner
-                        .is_some_and(|owner| self.plugins.replaces_dependency_calls_of(owner))
-            })
+        compiler_implemented(self.platform.as_ref(), &self.plugins, target)
     }
+}
+
+/// Whether the compiler, not its body, gives `target` its meaning: an intrinsic that replaces its
+/// body, or a declaration one of `plugins` replaces the calls of.
+pub(super) fn compiler_implemented(
+    platform: &dyn SemanticPlatform,
+    plugins: &PluginHost,
+    target: ExternalCallableId,
+) -> bool {
+    platform
+        .external_callable(target)
+        .is_some_and(|realization| {
+            realization
+                .callable
+                .compiler_intrinsic
+                .is_some_and(crate::libraries::CompilerIntrinsic::replaces_its_body)
+                || realization
+                    .declaration_owner
+                    .is_some_and(|owner| plugins.replaces_dependency_calls_of(owner))
+        })
 }

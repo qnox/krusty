@@ -9,6 +9,20 @@ use crate::types::{Ty, TyKind, TypeName};
 
 use super::*;
 
+/// Whether `checked` and `expected` give a lambda the same inputs. The result may still be open.
+fn same_lambda_inputs(checked: Ty, expected: Ty) -> bool {
+    let TyKind::Fun(checked) = checked.non_null().kind() else {
+        return false;
+    };
+    let TyKind::Fun(expected) = expected.non_null().kind() else {
+        return false;
+    };
+    checked.params.as_slice() == expected.params.as_slice()
+        && checked.context_count == expected.context_count
+        && checked.has_receiver == expected.has_receiver
+        && checked.suspend == expected.suspend
+}
+
 impl Checker<'_> {
     /// Check the language-defined single-argument construction of a selected classifier. `Ok(None)`
     /// means the classifier is not a SAM or the operand is inapplicable. `Err(())` means a provider
@@ -49,6 +63,10 @@ impl Checker<'_> {
             }
             return Ok(None);
         };
+        let contextual_java_result = explicit_target.is_none()
+            && contextual_target.is_some()
+            && signature.java_result_variable_enhanced;
+        let signature = signature.for_constructor_application(explicit_target.is_some());
         let expected_callable = Ty::fun_with_shape(
             signature.params.clone(),
             signature.ret,
@@ -80,19 +98,23 @@ impl Checker<'_> {
             self.set(*argument, expected_callable)
         } else {
             let checked = self.expr_types[argument.0 as usize];
+            let recheck_result = contextual_java_result
+                || (explicit_target.is_some()
+                    && signature.java_result_variable_enhanced
+                    && self.postponed_diagnostics.was_captured(*argument));
             self.expression_function_type(scope, *argument, checked)
-                .filter(|function| *function == expected_callable)
+                .filter(|function| !recheck_result && *function == expected_callable)
                 .unwrap_or_else(|| {
-                    self.check_argument_expected(
+                    self.check_sam_constructor_operand(
                         scope,
                         *argument,
                         expected_callable,
-                        signature.has_receiver,
                         label,
+                        contextual_java_result,
                     )
                 })
         };
-        let actual = crate::types::ty_declared_at_call(actual, site);
+        let mut actual = crate::types::ty_declared_at_call(actual, site);
         let Some(selected) =
             select_sam_constructor(&self.fed_source(), signature, fixed_target, actual)
         else {
@@ -105,6 +127,26 @@ impl Checker<'_> {
             selected.signature.has_receiver,
             selected.signature.suspend,
         );
+        // The lambda is the method body. A probe taken before this constructor selected the
+        // applied method does not own the parameter types: the body is checked and lowered
+        // against the selected method, on every backend.
+        let lambda = matches!(self.file.expr(*argument), Expr::Lambda { .. });
+        // A postponed lambda has not been checked. Inference then completes unbound formals
+        // to their upper bounds, which is not the method the enclosing call will select.
+        // Checking the body against that completion reports members of the bound (`Any?`)
+        // and the diagnostic survives the later check against the selected application.
+        if lambda && !postpone_lambda_body && !same_lambda_inputs(actual, specialized_callable) {
+            actual = crate::types::ty_declared_at_call(
+                self.check_sam_constructor_operand(
+                    scope,
+                    *argument,
+                    specialized_callable,
+                    label,
+                    contextual_java_result,
+                ),
+                site,
+            );
+        }
         let Some(source_suspend) =
             self.sam_source_suspend(scope, *argument, operand_view, &selected.signature)
         else {
@@ -114,7 +156,13 @@ impl Checker<'_> {
             );
             return Err(());
         };
-        let published = if source_suspend || operand_view == Ty::Error {
+        let published = if lambda {
+            if source_suspend {
+                specialized_callable
+            } else {
+                actual
+            }
+        } else if source_suspend || operand_view == Ty::Error {
             specialized_callable
         } else {
             operand_view
@@ -129,6 +177,24 @@ impl Checker<'_> {
             },
         );
         Ok(Some(self.set(call, selected.result)))
+    }
+
+    fn check_sam_constructor_operand(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        argument: ExprId,
+        expected: Ty,
+        label: Option<&str>,
+        contextual_java_result: bool,
+    ) -> Ty {
+        let previous = std::mem::replace(
+            &mut self.lambda_returns.contextual_java_sam_constructor,
+            contextual_java_result.then_some(argument),
+        );
+        let has_receiver = matches!(expected.kind(), TyKind::Fun(shape) if shape.has_receiver);
+        let checked = self.check_argument_expected(scope, argument, expected, has_receiver, label);
+        self.lambda_returns.contextual_java_sam_constructor = previous;
+        checked
     }
 
     /// A contextually checked local may carry the target function shape in the expression cache.
@@ -498,6 +564,8 @@ mod tests {
             ret: Ty::Unit,
             declared_params: Vec::new(),
             declared_ret: Ty::Unit,
+            interface_params: Vec::new(),
+            interface_ret: Ty::Unit,
             context_count: 0,
             has_receiver: false,
             suspend: false,
@@ -506,6 +574,7 @@ mod tests {
             dispatch_methods: Vec::new(),
             default_methods: Vec::new(),
             kotlin_interface: true,
+            java_result_variable_enhanced: false,
             parameter_identities: Box::new([]),
             type_parameters: Vec::new(),
         }

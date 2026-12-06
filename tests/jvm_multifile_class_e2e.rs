@@ -137,16 +137,23 @@ fn a_part_accessor_clashes_with_another_parts_function() {
     );
 }
 
-/// Functions with defaults clash once, on their own signature; their `$default` stubs, which
-/// clash as a consequence, are not reported again.
+/// A clash between default stubs is reported before the function clash in Kotlin 2.5.
 #[test]
-fn defaulted_functions_clash_once_across_parts() {
+fn defaulted_functions_clash_across_parts() {
+    use krusty::kotlin_version::{environment_release, KotlinVersion};
+
     let first = shared_part("@JvmName(\"same\")\nfun first(a: Int = 1): Int = a\n");
     let second = shared_part("@JvmName(\"same\")\nfun second(a: Int = 2): Int = a\n");
-    assert_rejected_like_kotlinc(
-        &[("First.kt", &first), ("Second.kt", &second)],
-        &["platform declaration clash: The following declarations have the same JVM signature (same(I)I):\n    fun first(a: Int = ...): Int defined in p\n    fun second(a: Int = ...): Int defined in p"],
+    let mut errors = Vec::new();
+    if environment_release() >= KotlinVersion::V2_5_0 {
+        errors.push(
+            "platform declaration clash: The following declarations have the same JVM signature (same$default(IILjava/lang/Object;)I):\n    fun `first$default`(a: Int = ..., `$mask0`: Int, `$handler`: Any?): Int defined in p\n    fun `second$default`(a: Int = ..., `$mask0`: Int, `$handler`: Any?): Int defined in p",
+        );
+    }
+    errors.push(
+        "platform declaration clash: The following declarations have the same JVM signature (same(I)I):\n    fun first(a: Int = ...): Int defined in p\n    fun second(a: Int = ...): Int defined in p",
     );
+    assert_rejected_like_kotlinc(&[("First.kt", &first), ("Second.kt", &second)], &errors);
 }
 
 /// A `$default` stub takes a facade slot of its own, which an explicit function can claim.

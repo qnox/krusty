@@ -843,7 +843,11 @@ fn ending_in_an_inlined_loop_then_an_unreachable_return() -> Demo {
             T::Int,
             KlibIrExprKind::InlinedFunctionBlock {
                 inlined_function: None,
-                file: KlibIrFileEntry::Id(0),
+                file: std::sync::Arc::new(KlibIrFileEntry {
+                    name: "demo.kt".to_owned(),
+                    line_start_offsets: Vec::new(),
+                    first_relevant_line_index: 0,
+                }),
                 start_offset: -1,
                 end_offset: -1,
                 statements: vec![forever, KlibIrStatement::Expression(unreachable)],

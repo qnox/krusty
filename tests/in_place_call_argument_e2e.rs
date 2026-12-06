@@ -87,3 +87,37 @@ fn type_operation_arguments_of_an_inline_only_call_match_kotlinc() {
     )]);
     assert_eq!(classes.differences(), Vec::<String>::new());
 }
+
+#[test]
+fn nested_inline_only_arguments_keep_real_local_writes_out_of_the_enclosing_call() {
+    const LIBRARY: &str = r#"@file:Suppress("INVISIBLE_MEMBER", "INVISIBLE_REFERENCE")
+package lib
+
+@kotlin.internal.InlineOnly
+inline fun branching(value: CharSequence): Boolean = value.length > 0
+
+@kotlin.internal.InlineOnly
+inline fun storing(value: CharSequence): Boolean {
+    val size = value.length
+    return size > 0 && size < 4
+}
+"#;
+    const CONSUMER: &str = r#"import lib.branching
+import lib.storing
+
+fun checkBranching(first: String?, second: String?) {
+    require(first != null && second != null && branching(first))
+}
+fun checkStoring(first: String?, second: String?) {
+    require(first != null && second != null && storing(first))
+}
+"#;
+
+    let classes = common::classes_against_kotlinc_lib(
+        "NestedInlineArguments",
+        &[("Predicates.kt", LIBRARY)],
+        CONSUMER,
+    )
+    .expect("the reference kotlinc compiles the nested inline fixture");
+    assert_eq!(classes.differences(), Vec::<String>::new());
+}

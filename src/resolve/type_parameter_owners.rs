@@ -231,6 +231,20 @@ pub(super) fn classifier_type_parameter_owner(
     classifier: TypeName,
     declaration: &LibraryType,
 ) -> String {
+    classifier_type_parameter_owner_with_bounds(
+        source,
+        classifier,
+        declaration,
+        declaration.type_param_bounds(),
+    )
+}
+
+pub(super) fn classifier_type_parameter_owner_with_bounds(
+    source: &dyn SymbolSource,
+    classifier: TypeName,
+    declaration: &LibraryType,
+    bounds: &[Vec<Ty>],
+) -> String {
     let keyword = if declaration.is_annotation() {
         "annotation class"
     } else if declaration.is_interface() {
@@ -240,13 +254,13 @@ pub(super) fn classifier_type_parameter_owner(
     };
     let own = declaration.own_type_parameter_count;
     assert!(
-        own <= declaration.type_params().len() && own <= declaration.type_param_bounds().len(),
+        own <= declaration.type_params().len() && own <= bounds.len(),
         "classifier-owned formals and bounds must contain the declared own prefix"
     );
     let formals = super::declaration_rendering::type_parameter_owner_formals(
         source,
         &declaration.type_params()[..own],
-        &declaration.type_param_bounds()[..own],
+        &bounds[..own],
         declaration.type_param_variances(),
     );
     format!("{keyword} {}<{formals}>", classifier.nested_segment_ref())
@@ -622,11 +636,20 @@ impl Checker<'_> {
                 }
                 if let Some(index) = self.resolved_index {
                     if let Some(declaration) = index.classifier_declaration(classifier) {
-                        return index
-                            .local_class_name_provenance(declaration)?
-                            .segments
-                            .last()
-                            .cloned();
+                        let provenance = index.local_class_name_provenance(declaration)?;
+                        if index.declaration_header(declaration).is_some_and(|header| {
+                            header
+                                .flags
+                                .has(crate::fir::DeclarationFlags::ANONYMOUS_OBJECT)
+                        }) {
+                            let package = index.source_package(provenance.source)?;
+                            return Some(if package == TypeName::ROOT {
+                                "<root>.<anonymous>".to_string()
+                            } else {
+                                format!("{}.<anonymous>", package.render().replace('/', "."))
+                            });
+                        }
+                        return provenance.segments.last().cloned();
                     }
                 }
                 // A class the compile can see keeps its simple name. One nothing declares keeps

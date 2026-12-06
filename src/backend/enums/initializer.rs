@@ -218,8 +218,25 @@ fn initializer(
     let name = format!("{}$initEntries", declaration.fq_name());
     let companion = declaration.companion_class;
     let constants = declaration.enum_entries.clone();
+    let steps = match contract {
+        Contract::KotlinNative => &declaration.activation.native.on_static_use,
+        Contract::KotlinWasm => &declaration.activation.wasm.on_static_use,
+    };
+    use crate::ir::IrClassActivationStep::{OwnStatics, OwnStaticsAfterCompanion};
+    let own_statics = OwnStatics(classifier);
+    let after_companion = OwnStaticsAfterCompanion(classifier);
+    let has_own_statics = steps.contains(&own_statics);
+    let has_after_companion = steps.contains(&after_companion);
+    let inherited: Box<[_]> = steps
+        .iter()
+        .copied()
+        .filter(|&step| step != own_statics && step != after_companion)
+        .collect();
 
     let mut build = vec![write(ir, flag, IrConst::Boolean(true))];
+    if !inherited.is_empty() {
+        build.push(ir.add_expr(IrExpr::RunClassActivation(inherited)));
+    }
     let published_first = contract == Contract::KotlinNative;
     for (entry, &slot) in constants.iter().zip(slots).filter(|_| published_first) {
         let instance = entry.subclass.unwrap_or(classifier);
@@ -312,11 +329,17 @@ fn initializer(
             value: list,
         }));
     }
+    if has_own_statics {
+        build.push(ir.add_expr(IrExpr::RunClassActivation(Box::new([own_statics]))));
+    }
     if let Some(companion) = companion {
         let instance = ir.add_expr(IrExpr::SingletonValue {
             classifier: companion,
         });
         build.push(instance);
+    }
+    if has_after_companion {
+        build.push(ir.add_expr(IrExpr::RunClassActivation(Box::new([after_companion]))));
     }
     let build = unit_block(ir, build);
 

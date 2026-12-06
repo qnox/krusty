@@ -69,8 +69,13 @@ static KThread *kt_threads;
 typedef struct KThreadObjectSlot {
     const void *declaration;
     KRef value;
+    uint8_t activating;
     struct KThreadObjectSlot *next;
 } KThreadObjectSlot;
+
+/* Codegen addresses the activation byte immediately after the rooted value. */
+_Static_assert(offsetof(KThreadObjectSlot, activating) - offsetof(KThreadObjectSlot, value) == 8,
+               "thread object activation byte moved");
 
 /* The holder, or NULL while every attached thread is in foreign code. Read by the release path in
    assembly, which is why it has external linkage. */
