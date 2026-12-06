@@ -2684,6 +2684,19 @@ impl Body<'_> {
             }
         }
         if let Some(init) = declaration.init_body {
+            krusty::trace_compiler!(
+                "lower",
+                "Wasm emits constructor of {name} with parameters {:?} and fields {:?}",
+                declaration.ctor_args,
+                declaration.fields
+            );
+            for (id, expression) in self.ir.exprs.iter().enumerate() {
+                krusty::trace_compiler!(
+                    "lower",
+                    "Wasm constructor expression {id}: {expression:?} => {:?}",
+                    self.type_of(id as u32)
+                );
+            }
             self.statement(init)?;
         }
         Ok(())
