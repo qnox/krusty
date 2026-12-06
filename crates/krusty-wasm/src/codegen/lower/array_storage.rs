@@ -8,7 +8,11 @@ use krusty::backend::{BackendCompilerIntrinsic, DependencyGetterSignature};
 use krusty::types::{type_name, Ty, TypeName};
 
 use super::super::super::encode::HeapType;
+use crate::array_objects::{ArrayForm, ElementRead};
+
 use super::*;
+
+pub(in crate::codegen) mod calls;
 
 /// Each array classifier, the storage classifier its `storage` property has, and the element
 /// whose array form owns that storage: `Any?` for the reference array.
@@ -72,19 +76,35 @@ fn storage_property_element(array: TypeName, name: &str, result: Ty) -> Option<T
         .map(|(_, _, element)| element)
 }
 
-/// The element whose array form's storage a value of `storage` is.
+/// The element whose array form's storage a value of `storage` is, as the storage class's own
+/// members declare it. A `BooleanArray` keeps its elements in a `WasmByteArray` as well, but that
+/// class reads and writes `Byte`s: the stdlib converts between the two.
 fn storage_element(storage: Ty) -> Option<Ty> {
     let classifier = storage.obj_internal()?;
+    own_storage_element(classifier).filter(|_| storage == Ty::obj_name(classifier))
+}
+
+/// The element the members of the storage class `storage` read and write.
+fn own_storage_element(storage: TypeName) -> Option<Ty> {
     storage_classifiers()
         .into_iter()
-        .find(|(_, candidate, _)| *candidate == classifier && storage == Ty::obj_name(classifier))
+        .find(|(_, candidate, element)| *candidate == storage && *element != Ty::Boolean)
         .map(|(_, _, element)| element)
+}
+
+/// Whether `result` is the `WasmCharArray` a `String` keeps its UTF-16 code units in, and `name`
+/// the `String` property declaring it.
+fn is_string_chars_property(owner: TypeName, name: &str, result: Ty) -> bool {
+    name == "chars"
+        && owner == type_name("kotlin/String")
+        && result == Ty::obj_name(type_name("kotlin/wasm/internal/WasmCharArray"))
 }
 
 /// Whether this target answers a library body's read of `getter` itself.
 pub(in crate::codegen) fn realizes_storage_getter(getter: DependencyGetterSignature<'_>) -> bool {
     getter.parameters.is_empty()
-        && storage_property_element(getter.owner, getter.name, getter.result).is_some()
+        && (storage_property_element(getter.owner, getter.name, getter.result).is_some()
+            || is_string_chars_property(getter.owner, getter.name, getter.result))
 }
 
 impl Body<'_> {
@@ -96,6 +116,13 @@ impl Body<'_> {
     ) -> Option<Ty> {
         let property = self.callables.property(target)?;
         storage_property_element(property.owner, &property.name, property.result)
+    }
+
+    /// Whether `target` is `String.chars`, the array of UTF-16 code units a string keeps.
+    pub(super) fn is_string_chars_property(&self, target: krusty::fir::ExternalPropertyId) -> bool {
+        self.callables.property(target).is_some_and(|property| {
+            is_string_chars_property(property.owner, &property.name, property.result)
+        })
     }
 
     /// `array.storage`: the receiver array object's storage array.
@@ -118,6 +145,96 @@ impl Body<'_> {
         self.callables.callable(target).is_some_and(|fact| {
             fact.compiler_operation() == Some(BackendCompilerIntrinsic::ArrayStorageCopy)
         })
+    }
+
+    /// The form of the array whose storage class is the checked type of `receiver`, and that type
+    /// and the element it stores.
+    fn array_storage_operand(&mut self, receiver: u32) -> Result<(Ty, ArrayForm, Ty), Unsupported> {
+        let storage = self
+            .type_of(receiver)?
+            .ok_or("an array storage operation without a checked receiver type")?;
+        let element = storage_element(storage)
+            .ok_or_else(|| format!("an array storage operation on `{}`", describe(storage)))?;
+        let (form, stored) = self.array_form(Ty::array(element))?;
+        self.value(receiver, storage)?;
+        self.code.ref_cast(false, HeapType::Concrete(form.storage));
+        Ok((element, form, stored))
+    }
+
+    /// `storage.len()`: one `array.len`, which traps on null as kotlinc's instruction does.
+    pub(super) fn array_storage_length(&mut self, receiver: u32) -> Result<(), Unsupported> {
+        self.array_storage_operand(receiver)?;
+        self.code.array_len();
+        Ok(())
+    }
+
+    /// `storage.get(index)`: one `array.get` of the form's element read, which traps outside the
+    /// array.
+    pub(super) fn array_storage_get(
+        &mut self,
+        receiver: u32,
+        index: u32,
+    ) -> Result<(), Unsupported> {
+        let (element, form, stored) = self.array_storage_operand(receiver)?;
+        self.value(index, Ty::Int)?;
+        match form.read {
+            ElementRead::Plain => self.code.array_get(form.storage),
+            ElementRead::Signed => self.code.array_get_s(form.storage),
+            ElementRead::Unsigned => self.code.array_get_u(form.storage),
+        };
+        self.coerce_emitted_value(stored, element)
+    }
+
+    /// `storage.set(index, value)`: one `array.set`.
+    pub(super) fn array_storage_set(
+        &mut self,
+        receiver: u32,
+        index: u32,
+        value: u32,
+    ) -> Result<(), Unsupported> {
+        let (_, form, stored) = self.array_storage_operand(receiver)?;
+        self.value(index, Ty::Int)?;
+        self.value(value, stored)?;
+        self.code.array_set(form.storage);
+        Ok(())
+    }
+
+    /// `WasmCharArray(size)` and its siblings: a GC array class's own constructor, one
+    /// `array.new_default` of the storage the class names. `None` when `internal` is no array
+    /// storage class.
+    pub(super) fn array_storage_construction(
+        &mut self,
+        internal: TypeName,
+        args: &[u32],
+    ) -> Option<Result<(), Unsupported>> {
+        let element = own_storage_element(internal)?;
+        let [size] = args else {
+            return Some(Err("an array storage construction without its size".into()));
+        };
+        Some((|| {
+            let (form, _) = self.array_form(Ty::array(element))?;
+            self.value(*size, Ty::Int)?;
+            self.code.array_new_default(form.storage);
+            Ok(())
+        })())
+    }
+
+    /// `chars.createString()`: the string over the array's code units. This target's string is
+    /// the struct over its `$chars` array, so the units are wrapped, not copied; the stdlib copies
+    /// before it asks.
+    pub(super) fn string_from_char_storage(&mut self, chars: u32) -> Result<(), Unsupported> {
+        self.value(chars, Ty::obj("kotlin/wasm/internal/WasmCharArray"))?;
+        self.code
+            .ref_cast(false, HeapType::Concrete(self.runtime.chars))
+            .struct_new(self.runtime.string);
+        Ok(())
+    }
+
+    /// `string.getChars()`: the string's own code units, as the stdlib's `String` answers them.
+    pub(super) fn string_char_storage(&mut self, string: u32) -> Result<(), Unsupported> {
+        self.value(string, Ty::String)?;
+        self.code.struct_get(self.runtime.string, 0);
+        Ok(())
     }
 
     /// `wasm_array_copy<T>(destination, destinationIndex, source, sourceIndex, length)`: one
@@ -206,6 +323,50 @@ mod tests {
             result: Ty::nullable(Ty::obj(int_storage)),
             ..getter("kotlin/IntArray", "storage", int_storage)
         }));
+    }
+
+    #[test]
+    fn only_a_strings_own_chars_property_is_realized() {
+        let chars = "kotlin/wasm/internal/WasmCharArray";
+        assert!(realizes_storage_getter(getter(
+            "kotlin/String",
+            "chars",
+            chars
+        )));
+        assert!(!realizes_storage_getter(getter(
+            "spoof/String",
+            "chars",
+            chars
+        )));
+        assert!(!realizes_storage_getter(getter(
+            "kotlin/String",
+            "length",
+            chars
+        )));
+        assert!(!realizes_storage_getter(getter(
+            "kotlin/String",
+            "chars",
+            "kotlin/wasm/internal/WasmIntArray"
+        )));
+    }
+
+    #[test]
+    fn a_byte_storage_class_reads_and_writes_bytes_whichever_array_it_backs() {
+        let bytes = Ty::obj("kotlin/wasm/internal/WasmByteArray");
+        assert_eq!(storage_element(bytes), Some(Ty::Byte));
+        assert_eq!(
+            own_storage_element(type_name("kotlin/wasm/internal/WasmByteArray")),
+            Some(Ty::Byte)
+        );
+        // The `storage` property of each array class still names its own element.
+        assert_eq!(
+            storage_property_element(type_name("kotlin/BooleanArray"), "storage", bytes),
+            Some(Ty::Boolean)
+        );
+        assert_eq!(
+            storage_property_element(type_name("kotlin/ByteArray"), "storage", bytes),
+            Some(Ty::Byte)
+        );
     }
 
     #[test]

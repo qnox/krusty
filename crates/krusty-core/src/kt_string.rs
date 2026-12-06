@@ -133,6 +133,30 @@ fn is_blank_line(line: &[u16]) -> bool {
 }
 
 const LF: u16 = b'\n' as u16;
+const CR: u16 = b'\r' as u16;
+
+/// Kotlin's `lines()`: the text between line breaks, a break being `\r\n`, `\n` or `\r`.
+fn split_lines(units: &[u16]) -> Vec<&[u16]> {
+    let mut lines = Vec::new();
+    let mut start = 0;
+    let mut index = 0;
+    while index < units.len() {
+        let break_len = match units[index] {
+            CR if units.get(index + 1) == Some(&LF) => 2,
+            CR | LF => 1,
+            _ => 0,
+        };
+        if break_len == 0 {
+            index += 1;
+        } else {
+            lines.push(&units[start..index]);
+            index += break_len;
+            start = index;
+        }
+    }
+    lines.push(&units[start..]);
+    lines
+}
 
 fn join_lines(lines: Vec<Vec<u16>>) -> KtString {
     let mut output = Vec::new();
@@ -148,7 +172,7 @@ fn join_lines(lines: Vec<Vec<u16>>) -> KtString {
 /// The value semantics of Kotlin's `String.trimIndent()` over UTF-16 code units.
 pub fn trim_indent(value: &KtString) -> KtString {
     let units = value.units().collect::<Vec<_>>();
-    let lines = units.split(|&unit| unit == LF).collect::<Vec<_>>();
+    let lines = split_lines(&units);
     let minimum_indent = lines
         .iter()
         .filter(|line| !is_blank_line(line))
@@ -175,13 +199,25 @@ pub fn trim_indent(value: &KtString) -> KtString {
     )
 }
 
-/// The value semantics of Kotlin's `String.trimMargin(prefix)` over UTF-16 code units.
-pub fn trim_margin(value: &KtString, margin: &KtString) -> KtString {
+/// The prefix `String.trimMargin()` takes when the call names none.
+pub const DEFAULT_MARGIN_PREFIX: &str = "|";
+
+/// Whether `value` is blank: empty, or only whitespace.
+pub fn is_blank(value: &KtString) -> bool {
+    value.units().all(is_kotlin_whitespace)
+}
+
+/// The value semantics of Kotlin's `String.trimMargin(prefix)` over UTF-16 code units. A blank
+/// prefix has no value: the call throws `IllegalArgumentException`.
+pub fn trim_margin(value: &KtString, margin: &KtString) -> Option<KtString> {
+    if is_blank(margin) {
+        return None;
+    }
     let margin = margin.units().collect::<Vec<_>>();
     let units = value.units().collect::<Vec<_>>();
-    let lines = units.split(|&unit| unit == LF).collect::<Vec<_>>();
+    let lines = split_lines(&units);
     let last = lines.len().saturating_sub(1);
-    join_lines(
+    Some(join_lines(
         lines
             .iter()
             .enumerate()
@@ -201,7 +237,69 @@ pub fn trim_margin(value: &KtString, margin: &KtString) -> KtString {
                 })
             })
             .collect(),
-    )
+    ))
+}
+
+/// `String.uppercase()`: Java's `toUpperCase(Locale.ROOT)`, the full Unicode case mapping.
+pub fn to_uppercase(value: &KtString) -> KtString {
+    map_text(value, str::to_uppercase)
+}
+
+/// `String.lowercase()`: Java's `toLowerCase(Locale.ROOT)`, the full Unicode case mapping.
+pub fn to_lowercase(value: &KtString) -> KtString {
+    map_text(value, str::to_lowercase)
+}
+
+/// Maps each run of well-formed text. An unpaired surrogate has no case and stays where it is.
+fn map_text(value: &KtString, map: fn(&str) -> String) -> KtString {
+    if let Some(text) = value.as_str() {
+        return KtString::from(map(text));
+    }
+    let mut output = KtStringBuf::new();
+    let mut run = String::new();
+    for unit in char::decode_utf16(value.units()) {
+        match unit {
+            Ok(c) => run.push(c),
+            Err(unpaired) => {
+                output.push_str(&map(&std::mem::take(&mut run)));
+                output.push_unit(unpaired.unpaired_surrogate());
+            }
+        }
+    }
+    output.push_str(&map(&run));
+    output.finish()
+}
+
+/// `String.trim()`.
+pub fn trim(value: &KtString) -> KtString {
+    trim_range(value, true, true)
+}
+
+/// `String.trimStart()`.
+pub fn trim_start(value: &KtString) -> KtString {
+    trim_range(value, true, false)
+}
+
+/// `String.trimEnd()`.
+pub fn trim_end(value: &KtString) -> KtString {
+    trim_range(value, false, true)
+}
+
+fn trim_range(value: &KtString, start: bool, end: bool) -> KtString {
+    let units = value.units().collect::<Vec<_>>();
+    let mut from = 0;
+    let mut to = units.len();
+    if start {
+        while from < to && is_kotlin_whitespace(units[from]) {
+            from += 1;
+        }
+    }
+    if end {
+        while to > from && is_kotlin_whitespace(units[to - 1]) {
+            to -= 1;
+        }
+    }
+    KtString::from_units(units[from..to].to_vec())
 }
 
 impl From<String> for KtString {
@@ -408,9 +506,54 @@ mod tests {
             KtString::from_units(vec![LF, b' ' as u16, b'|' as u16, b'a' as u16, 0xdfff, LF]);
         assert_eq!(
             trim_margin(&source, &KtString::from("|"))
+                .expect("a non-blank prefix")
                 .units()
                 .collect::<Vec<_>>(),
             [b'a' as u16, 0xdfff]
         );
+    }
+
+    fn text(value: &str) -> KtString {
+        KtString::from(value)
+    }
+
+    #[test]
+    fn case_mapping_is_the_full_root_locale_mapping() {
+        assert_eq!(to_uppercase(&text("straße")), text("STRASSE"));
+        assert_eq!(to_lowercase(&text("ΑΣ")), text("ας"));
+        assert_eq!(to_lowercase(&text("İ")), text("i\u{307}"));
+    }
+
+    #[test]
+    fn case_mapping_keeps_an_unpaired_surrogate_in_place() {
+        let value = KtString::from_units(vec![b'a' as u16, 0xD800, b'b' as u16]);
+        assert_eq!(
+            to_uppercase(&value),
+            KtString::from_units(vec![b'A' as u16, 0xD800, b'B' as u16])
+        );
+    }
+
+    #[test]
+    fn trimming_drops_kotlin_whitespace_from_the_named_ends() {
+        let value = text("\u{a0} \t x y \u{1c}");
+        assert_eq!(trim(&value), text("x y"));
+        assert_eq!(trim_start(&value), text("x y \u{1c}"));
+        assert_eq!(trim_end(&value), text("\u{a0} \t x y"));
+        assert_eq!(trim(&text("  ")), text(""));
+    }
+
+    #[test]
+    fn indent_trimming_splits_lines_on_every_break() {
+        assert_eq!(trim_indent(&text("  a\r\n  b\r  c")), text("a\nb\nc"));
+        assert_eq!(
+            trim_margin(&text("\r\n  |a\r\n  |b\r\n"), &text("|")),
+            Some(text("a\nb"))
+        );
+    }
+
+    #[test]
+    fn a_blank_margin_prefix_has_no_value() {
+        assert_eq!(trim_margin(&text("a"), &text(" ")), None);
+        assert_eq!(trim_margin(&text("a"), &text("")), None);
     }
 }

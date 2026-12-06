@@ -208,6 +208,7 @@ fn function_value(ir: &mut IrFile, reference: Reference) -> Option<IrExpr> {
         declaration_result: shape.ty,
         declaration_suspend: false,
         adaptation: None,
+        adapter_input_types: Box::default(),
         reflection_owner: None,
     })))
 }

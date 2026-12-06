@@ -216,6 +216,30 @@ pub(super) fn label_positions(node: &MethodNode) -> Vec<Option<usize>> {
     positions
 }
 
+/// Whether a spliced `@InlineOnly` body leaves the caller's locals untouched. Any
+/// temporary argument stores must also be avoidable before an enclosing argument can move it.
+pub fn inline_only_body_moves_with_its_arguments(callee: &MethodNode) -> bool {
+    if !super::can_inline_arguments_in_place(callee)
+        || super::has_reified_markers(callee)
+        || !callee.try_catch_blocks.is_empty()
+    {
+        return false;
+    }
+    let mut body = callee.clone();
+    body.local_variables.clear();
+    remove_fake_variable_initializations(&mut body);
+    let writes_local = body.instructions().any(|insn| {
+        matches!(
+            insn,
+            Insn::Var {
+                op: 0x36..=0x3a,
+                ..
+            } | Insn::Iinc { .. }
+        )
+    });
+    !writes_local
+}
+
 /// kotlinc's `usesLocalExceptParameterNullCheck`: whether `callee` loads local `slot` for anything
 /// but the parameter null check inlining removes. A body whose null checks are not the triple
 /// kotlinc writes counts as reading every local.

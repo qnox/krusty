@@ -80,10 +80,6 @@ pub(super) fn is_closed_range(internal: TypeName) -> bool {
     is_identity(internal, &["kotlin/ranges/ClosedRange"])
 }
 
-pub(super) fn is_closed_floating_range(internal: TypeName) -> bool {
-    is_identity(internal, &["kotlin/ranges/ClosedFloatingPointRange"])
-}
-
 pub(super) fn integral_range_element(internal: TypeName) -> Option<IntegralRangeElement> {
     Some(
         if is_identity(
@@ -134,10 +130,6 @@ pub(super) fn is_number(internal: TypeName) -> bool {
     is_identity(internal, &["kotlin/Number"])
 }
 
-pub(super) fn is_comparable(internal: TypeName) -> bool {
-    is_identity(internal, &["kotlin/Comparable"])
-}
-
 pub(super) fn is_char_sequence(internal: TypeName) -> bool {
     is_identity(internal, &["kotlin/CharSequence"])
 }
@@ -155,6 +147,15 @@ pub(super) fn runtime_member_classes() -> [(TypeName, &'static str); 1] {
         "kt_type_string_builder",
     )]
 }
+
+/// The descriptor and element representation of each integral range the runtime builds.
+pub(super) const RUNTIME_INTEGRAL_RANGES: [(Ty, &str); 5] = [
+    (Ty::Int, "kt_type_int_range"),
+    (Ty::Long, "kt_type_long_range"),
+    (Ty::Char, "kt_type_char_range"),
+    (Ty::UInt, "kt_type_uint_range"),
+    (Ty::ULong, "kt_type_ulong_range"),
+];
 
 /// Whether the runtime, not a library class body, lays out `internal`: the root class, `Unit`, the
 /// companions of the built-in types, the bases a source class's layout extends (`Number` and the
@@ -187,18 +188,9 @@ pub(super) fn is_sequence(internal: TypeName) -> bool {
     is_identity(internal, &["kotlin/sequences/Sequence"])
 }
 
-/// `kotlin.enums.EnumEntries`, which the runtime's `EnumEntriesList` implements.
-pub(super) fn is_enum_entries(internal: TypeName) -> bool {
-    is_identity(internal, &["kotlin/enums/EnumEntries"])
-}
-
-fn standard_interface_descriptor(internal: TypeName) -> Option<&'static str> {
+pub(super) fn standard_interface_descriptor(internal: TypeName) -> Option<&'static str> {
     Some(if internal == krusty::types::wk::function_root() {
         "kt_type_function"
-    } else if is_comparable(internal) {
-        "kt_type_comparable"
-    } else if is_char_sequence(internal) {
-        "kt_type_char_sequence"
     } else if is_identity(internal, &["kotlin/reflect/KCallable"]) {
         "kt_type_kcallable"
     } else if is_identity(internal, &["kotlin/reflect/KProperty"]) {
@@ -489,6 +481,9 @@ pub(super) fn class_runtime_interface_descriptors(
     class: ClassId,
     local_interfaces: &[ClassId],
 ) -> Vec<&'static str> {
+    // The interfaces a library superclass reaches (an enum's `kotlin.Enum` is a `Comparable`) are
+    // implemented by the class as its own are.
+    let inherited = classifiers.inherited_interfaces(ir.classes[class as usize].fq_name_id());
     let external_roots = ir.classes[class as usize]
         .interfaces
         .iter()
@@ -497,6 +492,7 @@ pub(super) fn class_runtime_interface_descriptors(
                 .iter()
                 .flat_map(|interface| ir.classes[*interface as usize].interfaces.iter()),
         )
+        .chain(inherited)
         .filter(|interface| ir.class_id_by_name(*interface).is_none());
     let mut descriptors = runtime_interface_descriptors(classifiers, external_roots);
     let function_roles = std::iter::once(class)
@@ -513,6 +509,19 @@ pub(super) fn class_runtime_interface_descriptors(
         }
     }
     descriptors
+}
+
+/// Whether the runtime represents `internal` itself, as a function type or one of Kotlin's mapped
+/// collection interfaces, so no nominal descriptor may stand for it: the runtime owns a marker for
+/// it, and a library class or interface identified by its declaration alone is every other
+/// classifier. The answer is the runtime's own marker tables, not a property of the fact.
+pub(super) fn has_runtime_representation(
+    classifiers: &dyn BackendClassifierSource,
+    internal: TypeName,
+) -> bool {
+    internal != krusty::types::wk::function_root()
+        && (function_type_descriptor(classifiers, internal).is_some()
+            || collection_check_descriptor(classifiers, internal, false).is_some())
 }
 
 /// The physical FunctionN marker for a published function classifier. A suspend function's
@@ -935,8 +944,6 @@ mod tests {
             standard_interface_descriptor(type_name("sample/KProperty1")),
             None
         );
-        assert!(is_comparable(type_name("kotlin/Comparable")));
-        assert!(!is_comparable(type_name("sample/Comparable")));
     }
 
     #[test]

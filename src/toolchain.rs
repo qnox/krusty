@@ -286,6 +286,32 @@ pub fn dist_jar(name: &str) -> Option<PathBuf> {
     p.is_file().then_some(p)
 }
 
+/// The script template's runtime jar for the compilation's selected release.
+pub fn scripting_common_jar(release: crate::kotlin_version::KotlinVersion) -> Option<PathBuf> {
+    let version = release.to_string();
+    let artifact = "kotlin-scripting-common";
+    let installed = kotlinc_lib_dir().and_then(|lib| {
+        let build = std::fs::read_to_string(lib.parent()?.join("build.txt")).ok()?;
+        (maven_version_from_build_number(&build)? == version).then_some(lib)
+    });
+    installed
+        .and_then(|lib| {
+            let jar = lib.join("kotlin-scripting-common.jar");
+            jar.is_file().then_some(jar)
+        })
+        .or_else(|| {
+            let jar = provisioned_path(
+                &workspace_root()?,
+                "kotlinc",
+                &version,
+                "kotlinc/lib/kotlin-scripting-common.jar",
+            );
+            jar.is_file().then_some(jar)
+        })
+        .or_else(|| find_exact_dependency_jar(artifact, &version))
+        .or_else(|| ensure_maven("org.jetbrains.kotlin", artifact, &version))
+}
+
 /// Translate a distribution build identifier into its Maven artifact version. JetBrains appends
 /// `-release-N` to the artifact version in `build.txt`; remove only that structured build marker.
 /// Pre-release identity before it (`-RC`, `-Beta`, `-dev`, or `-SNAPSHOT`) is part of the artifact

@@ -13,6 +13,7 @@ mod spilled_types;
 mod spilling;
 mod state_machine;
 mod suspension_points;
+mod tail_call_stack_trace_entries;
 mod tail_calls;
 mod transform;
 mod uninitialized_stores;
@@ -54,6 +55,18 @@ pub enum CoroutineError {
     Unsupported(&'static str),
 }
 
+/// What the reference release's language features and quirks decide about a machine's shape. The
+/// emitter projects it once from the file; the transformation never reads a release itself.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CoroutinePolicy {
+    /// Whether a suspend lambda checks its resumption result once, before the `tableswitch`, when
+    /// no suspension point lies inside a protected range (`shouldHoistThrowOnFailure`, 2.5).
+    pub lambda_checks_unprotected_result_once: bool,
+    /// `+WrapContinuationForTailCallFunctions`: a named function needing no state machine passes
+    /// each tail callee its completion wrapped with the function's frame.
+    pub wraps_tail_call_continuations: bool,
+}
+
 /// The named suspend function being transformed: what the state machine needs beyond its body.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct NamedFunction<'a> {
@@ -73,6 +86,9 @@ pub(crate) struct NamedFunction<'a> {
     /// one (`needDispatchReceiver`, which differs from the method being an instance method for
     /// `DefaultImpls`).
     pub dispatch_receiver: Option<&'a str>,
+    /// `+WrapContinuationForTailCallFunctions`: a function needing no state machine passes each
+    /// tail callee its completion wrapped with the function's frame.
+    pub wraps_tail_call_continuations: bool,
 }
 
 /// Spill fields of one kind a state class declares before the machine is built: `L$0` through

@@ -96,9 +96,11 @@ pub fn for_each_child(exprs: &[IrExpr], e: ExprId, f: &mut impl FnMut(ExprId)) {
                 f(*end);
             }
             IrCheckedOperation::AtomicField {
-                receiver, operands, ..
+                storage, operands, ..
             } => {
-                f(*receiver);
+                if let crate::ir::IrAtomicFieldStorage::Instance { receiver, .. } = storage {
+                    f(*receiver);
+                }
                 operands.iter().for_each(|&operand| f(operand));
             }
             IrCheckedOperation::FieldDesignation { receiver, .. } => f(*receiver),
@@ -277,6 +279,7 @@ pub fn for_each_child(exprs: &[IrExpr], e: ExprId, f: &mut impl FnMut(ExprId)) {
         | IrExpr::EnumSwitchKey { .. }
         | IrExpr::EnumEntries { .. }
         | IrExpr::EnumAllocation { .. }
+        | IrExpr::RunClassActivation(_)
         | IrExpr::ReifiedClassMarker { .. }
         | IrExpr::UnitInstance
         | IrExpr::NoResult

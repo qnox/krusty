@@ -10,9 +10,9 @@ use std::cell::Cell;
 use crate::fx_hash::HashMap;
 
 use crate::ast::{BinOp, Expr, ExprId, File, TemplatePart, UnOp};
-use crate::kt_string::{KtString, KtStringBuf};
+use crate::kt_string::{self, KtString, KtStringBuf};
 use crate::libraries::{CompilerIntrinsic, LibConst, LibraryConst, PrimitiveBinaryIntrinsic};
-use crate::types::{SemanticCallRole, Ty};
+use crate::types::{ConstStringOperation, SemanticCallRole, Ty};
 
 use super::{ExprLowering, ResolvedCall, ResolvedEnumEntry, SyntheticOperatorCall};
 
@@ -276,6 +276,20 @@ impl<'a> Evaluator<'a> {
                     value: LibConst::Str(output.finish()),
                 })
             }
+            Expr::Call { callee, args }
+                if let Some(operation) = self.selected_string_operation(expression) =>
+            {
+                let Expr::Member { receiver, .. } = self.context.file.expr(*callee) else {
+                    return None;
+                };
+                let receiver = self.evaluate(*receiver, None)?;
+                let argument = match args.as_slice() {
+                    [] => None,
+                    [argument] => Some(self.evaluate(*argument, None)?),
+                    _ => return None,
+                };
+                evaluate_string_operation(operation, &receiver, argument.as_ref(), ty)
+            }
             Expr::Call { callee, args } if args.is_empty() => {
                 let intrinsic = self
                     .context
@@ -307,6 +321,21 @@ impl<'a> Evaluator<'a> {
                 let argument = self.evaluate(args[0], None)?;
                 evaluate_primitive_intrinsic(intrinsic, receiver, argument, ty)
             }
+            _ => None,
+        }
+    }
+
+    /// The string operation kotlinc's evaluator knows by name that the call at `expression`
+    /// selected. Only `+IntrinsicConstEvaluation` makes one a constant.
+    fn selected_string_operation(&self, expression: ExprId) -> Option<ConstStringOperation> {
+        if !self.context.file.language.intrinsic_const_evaluation {
+            return None;
+        }
+        match self.context.resolved_calls.get(&expression)? {
+            ResolvedCall::Extension(call) => match call.callable.semantic_role {
+                Some(SemanticCallRole::IntrinsicConstString(operation)) => Some(operation),
+                _ => None,
+            },
             _ => None,
         }
     }
@@ -424,6 +453,41 @@ pub(super) fn intrinsic_const_enum_entry<'a>(
         .intrinsic_const_evaluation
         .then(|| context.resolved_enum_entries.get(&receiver))
         .flatten()
+}
+
+/// The value of a `String` extension kotlinc's evaluator folds, over a constant receiver and the
+/// constant argument of `trimMargin`, whose omitted prefix is the declaration's default.
+fn evaluate_string_operation(
+    operation: ConstStringOperation,
+    receiver: &LibraryConst,
+    argument: Option<&LibraryConst>,
+    ty: Ty,
+) -> Option<LibraryConst> {
+    let LibConst::Str(text) = &receiver.value else {
+        return None;
+    };
+    let value = match (operation, argument) {
+        (ConstStringOperation::Uppercase, None) => kt_string::to_uppercase(text),
+        (ConstStringOperation::Lowercase, None) => kt_string::to_lowercase(text),
+        (ConstStringOperation::Trim, None) => kt_string::trim(text),
+        (ConstStringOperation::TrimStart, None) => kt_string::trim_start(text),
+        (ConstStringOperation::TrimEnd, None) => kt_string::trim_end(text),
+        (ConstStringOperation::TrimIndent, None) => kt_string::trim_indent(text),
+        (ConstStringOperation::TrimMargin, None) => {
+            kt_string::trim_margin(text, &KtString::from(kt_string::DEFAULT_MARGIN_PREFIX))?
+        }
+        (ConstStringOperation::TrimMargin, Some(prefix)) => {
+            let LibConst::Str(prefix) = &prefix.value else {
+                return None;
+            };
+            kt_string::trim_margin(text, prefix)?
+        }
+        _ => return None,
+    };
+    Some(LibraryConst {
+        ty,
+        value: LibConst::Str(value),
+    })
 }
 
 /// `constant` with a NaN replaced by its type's canonical NaN (`Float.NaN`, `Double.NaN`).

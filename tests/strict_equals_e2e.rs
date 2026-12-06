@@ -151,7 +151,7 @@ fn kotlinc_admits_equality_bound() -> bool {
     use krusty::kotlin_version::KotlinVersion;
     common::for_reference(&[
         (KotlinVersion::V2_4_21, false),
-        (KotlinVersion::V2_5_0_RC2, true),
+        (KotlinVersion::V2_5_0, true),
     ])
 }
 
@@ -161,7 +161,7 @@ fn generated_equals_is_bound() -> bool {
     use krusty::kotlin_version::KotlinVersion;
     common::for_reference(&[
         (KotlinVersion::V2_4_21, false),
-        (KotlinVersion::V2_5_0_RC2, true),
+        (KotlinVersion::V2_5_0, true),
     ])
 }
 
@@ -283,7 +283,7 @@ fn a_library_generated_equals_bound_narrows_in_the_consumer() {
 /// The generated `equals` of a generic data class is bound to the class without type arguments,
 /// which kotlinc reads as the class with every argument star-projected: an equality proves the
 /// other operand is a `Box<*>`, so its property of the type parameter's type reads as the upper
-/// bound `Any?` whatever the receiver's own arguments are (the checked-FIR test at 2.5.0-RC2
+/// bound `Any?` whatever the receiver's own arguments are (the checked-FIR test at 2.5.0
 /// pins that type; this one compares the accepted and rejected programs with kotlinc).
 const GENERIC_DATA_CLASS_BOUND: &str = "\
 // LANGUAGE: +StrictEquals
@@ -300,4 +300,82 @@ fn a_generic_data_class_bound_keeps_the_receivers_type_arguments() {
         &[("main.kt", GENERIC_DATA_CLASS_BOUND)],
         &common::language_directives::kotlinc_args(GENERIC_DATA_CLASS_BOUND),
     );
+}
+
+#[test]
+fn explicit_equality_bounds_require_an_equals_override_and_a_supertype() {
+    if !kotlinc_admits_equality_bound() {
+        return;
+    }
+    let source = r#"// LANGUAGE: +StrictEquals
+interface Target
+class Invalid {
+    override fun equals(@EqualityBound(Target::class) other: Any?): Boolean = true
+}
+fun outside(@EqualityBound(Target::class) p: Any?) = p
+class Overloaded {
+    fun equals(@EqualityBound(Target::class) other: String?): Boolean = true
+}
+class Allowed: Target {
+    override fun equals(@EqualityBound(Target::class) other: Any?): Boolean = true
+}
+"#;
+    let mut args = common::language_directives::kotlinc_args(source);
+    args.push("-Xrender-internal-diagnostic-names".into());
+    common::assert_error_blocks_match_kotlinc(&[("ExplicitEqualityBound.kt", source)], &args);
+}
+
+#[test]
+fn explicit_equality_bounds_must_narrow_the_overridden_contract() {
+    if !kotlinc_admits_equality_bound() {
+        return;
+    }
+    let source = r#"// LANGUAGE: +StrictEquals
+interface Related {
+    override fun equals(@EqualityBound(Related::class) other: Any?): Boolean
+}
+
+interface Unrelated
+
+interface InvalidOwner {
+    override fun equals(@EqualityBound(Unrelated::class) other: Any?): Boolean
+}
+
+class Incompatible : Related, Unrelated {
+    override fun equals(@EqualityBound(Unrelated::class) other: Any?): Boolean = true
+}
+
+interface IncompatibleAbstract : Related, Unrelated {
+    override fun equals(@EqualityBound(Unrelated::class) other: Any?): Boolean
+}
+
+class Inherited : Related {
+    override fun equals(other: Any?): Boolean = true
+}
+
+class Narrow : Related {
+    override fun equals(@EqualityBound(Narrow::class) other: Any?): Boolean = true
+}
+"#;
+    let mut args = common::language_directives::kotlinc_args(source);
+    args.push("-Xrender-internal-diagnostic-names".into());
+    common::assert_error_blocks_match_kotlinc(&[("InheritedEqualityBound.kt", source)], &args);
+}
+
+#[test]
+fn a_generic_inner_class_is_its_own_equality_bound() {
+    if !kotlinc_admits_equality_bound() {
+        return;
+    }
+    let source = r#"// LANGUAGE: +StrictEquals
+class Outer<T : CharSequence>(private val value: T) {
+    inner class Inner {
+        val content = value
+        override fun equals(@EqualityBound(Inner::class) other: Any?): Boolean = true
+        fun length(other: Any): Int = if (this == other) other.content.length else 0
+    }
+}
+"#;
+    let args = common::language_directives::kotlinc_args(source);
+    common::assert_errors_match_kotlinc(&[("InnerEqualityBound.kt", source)], &args);
 }

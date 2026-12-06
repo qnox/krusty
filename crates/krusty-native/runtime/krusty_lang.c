@@ -969,18 +969,10 @@ void kt_clear_pending(void) { kt_pending = NULL; }
    code. */
 void kt_check_uncaught(void) { kt_report_uncaught("main", 4); }
 
-void kt_report_uncaught(const char *thread, size_t thread_length) {
-    if (kt_pending == NULL) {
-        return;
-    }
-    KRef uncaught = kt_pending;
-    kt_clear_pending();
-    kt_sys_write(2, "Exception in thread \"", 21);
-    kt_sys_write(2, thread, thread_length);
-    kt_sys_write(2, "\" ", 2);
+static void kt_write_uncaught_exception(KRef thrown, const char *thread, size_t thread_length) {
     kt_int length = 0;
     KRef storage = NULL;
-    const char *bytes = kt_render(uncaught, &length, &storage);
+    const char *bytes = kt_render(thrown, &length, &storage);
     if (kt_raised()) {
         const KType *raised = kt_pending->header.type;
         kt_sys_write(2, "\nException: ", 12);
@@ -992,6 +984,23 @@ void kt_report_uncaught(const char *thread, size_t thread_length) {
     }
     kt_sys_write(2, bytes, (size_t)length);
     kt_sys_write(2, "\n", 1);
+}
+
+void kt_report_uncaught(const char *thread, size_t thread_length) {
+    if (kt_pending == NULL) {
+        return;
+    }
+    KRef uncaught = kt_pending;
+    kt_clear_pending();
+    kt_sys_write(2, "Exception in thread \"", 21);
+    kt_sys_write(2, thread, thread_length);
+    kt_sys_write(2, "\" ", 2);
+    kt_write_uncaught_exception(uncaught, thread, thread_length);
+    for (KRef cause = kt_throwable_cause(uncaught); cause != NULL;
+         cause = kt_throwable_cause(cause)) {
+        kt_sys_write(2, "Caused by: ", 11);
+        kt_write_uncaught_exception(cause, thread, thread_length);
+    }
     kt_sys_exit(134);
 }
 
