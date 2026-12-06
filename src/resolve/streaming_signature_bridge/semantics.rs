@@ -842,15 +842,12 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
         }
         let module = crate::module_symbols::ModuleSymbols::for_file(self.table, scope.source.raw());
         let source = self.source_over(&module);
-        let crate::symbol_resolver::InheritedNestedClassifier::Found(classifier) =
-            super::super::context_sensitive_resolution::expected_nested_classifier(
-                &source,
-                expected.get(),
-                &reference.name,
-            )
-        else {
-            return Err(Self::failure());
-        };
+        let classifier = super::super::context_sensitive_resolution::contextual_test_classifier(
+            &source,
+            expected.get(),
+            &reference.name,
+        )
+        .ok_or_else(Self::failure)?;
         let contextual = crate::symbol_resolver::apply_subtype_arguments_from_supertype(
             &source,
             Ty::obj_name(classifier),

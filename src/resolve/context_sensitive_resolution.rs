@@ -28,3 +28,75 @@ pub(super) fn expected_nested_classifier(
         |candidate: TypeName| source.classifier(candidate).is_some(),
     )
 }
+
+/// Type positions can see nested subtypes of a sealed contextual classifier. An enclosing
+/// classifier also contributes a scope when it is a sealed supertype of the contextual type.
+/// Value positions use `expected_nested_classifier` and also admit static values.
+pub(super) fn contextual_test_classifier(
+    source: &dyn SymbolSource,
+    expected: Ty,
+    name: &str,
+) -> Option<TypeName> {
+    use crate::types::{type_name_nested_child, ClassifierDeclarationName};
+
+    let expected = definite_contextual_type(source, expected)?;
+    let mut scope = expected.obj_internal()?;
+    let mut visited = crate::fx_hash::HashSet::default();
+    while visited.insert(scope) {
+        let owner = source.classifier(scope)?;
+        if !owner.sealed_subclasses.is_empty() {
+            let candidate = type_name_nested_child(scope, name);
+            if classifier_subtype(source, candidate, scope) {
+                return Some(candidate);
+            }
+        }
+        let Some(ClassifierDeclarationName::Nested { owner, .. }) = &owner.declaration_name else {
+            break;
+        };
+        if !classifier_subtype(source, expected.obj_internal()?, *owner) {
+            break;
+        }
+        scope = *owner;
+    }
+    None
+}
+
+fn classifier_subtype(source: &dyn SymbolSource, ty: TypeName, supertype: TypeName) -> bool {
+    source.classifier(ty).is_some()
+        && crate::assignable::is_subtype(
+            &crate::assignable::TyCtx::new(),
+            &crate::symbol_resolver::SourceOracle(source),
+            Ty::obj_name(ty),
+            Ty::obj_name(supertype),
+        )
+}
+
+fn definite_contextual_type(source: &dyn SymbolSource, expected: Ty) -> Option<Ty> {
+    use crate::types::TyKind;
+
+    match expected.kind() {
+        TyKind::Obj(..) => Some(expected),
+        TyKind::Nullable(inner)
+        | TyKind::PlatformNullable(inner)
+        | TyKind::DefinitelyNotNull(inner)
+        | TyKind::OutProjection(inner) => definite_contextual_type(source, inner),
+        TyKind::TyParam(_, bound) if !matches!(bound.kind(), TyKind::Intersection(_)) => {
+            definite_contextual_type(source, bound)
+        }
+        TyKind::Intersection(parts) => {
+            let ctx = crate::assignable::TyCtx::new();
+            let oracle = crate::symbol_resolver::SourceOracle(source);
+            parts.iter().copied().find_map(|part| {
+                let root = definite_contextual_type(source, part)?;
+                if parts.iter().all(|other| {
+                    part == *other || crate::assignable::is_subtype(&ctx, &oracle, part, *other)
+                }) {
+                    Some(root)
+                } else {
+                    None
+                }
+            })
+        }
+        _ => None,
+    }
+}

@@ -39980,24 +39980,18 @@ impl<'a> Checker<'a> {
                 && !ty.name.contains(['.', '/', '$'])
             {
                 let source = self.fed_source();
-                if let InheritedNestedClassifier::Found(classifier) =
-                    expected_nested_classifier(&source, ot, &ty.name)
+                if let Some(classifier) =
+                    context_sensitive_resolution::contextual_test_classifier(&source, ot, &ty.name)
                 {
-                    if ot
-                        .non_null()
-                        .obj_internal()
-                        .is_some_and(|expected| self.obj_name_is_subtype(classifier, expected))
-                    {
-                        tt = self.with_unchecked_outermost_bounds(&ty, |checker| {
-                            checker.obj_with_targs_name(scope, classifier, &ty)
-                        });
-                        if ty.nullable() {
-                            tt = Ty::nullable(tt);
-                        }
-                        self.unresolved_type_segments
-                            .remove(&(ty.span.lo, ty.span.hi));
-                        self.resolved_type_tys.insert((ty.span.lo, ty.span.hi), tt);
+                    tt = self.with_unchecked_outermost_bounds(&ty, |checker| {
+                        checker.obj_with_targs_name(scope, classifier, &ty)
+                    });
+                    if ty.nullable() {
+                        tt = Ty::nullable(tt);
                     }
+                    self.unresolved_type_segments
+                        .remove(&(ty.span.lo, ty.span.hi));
+                    self.resolved_type_tys.insert((ty.span.lo, ty.span.hi), tt);
                 }
             }
             if self.reject_bare_array_type_ref(&ty) {
