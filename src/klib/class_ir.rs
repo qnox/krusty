@@ -13,6 +13,7 @@ use super::body_tree::{
     function_body, property_accessor, supported_type, BodyExprId, BodyScope, CallTarget,
     FunctionBody, ModuleFunctions,
 };
+use super::enum_special_members::PreparedEnumMembers;
 use super::inline_ir::{
     prepared_function, BodyFacts, Component, DeclarationSignatures, FileWriter, ParameterDefault,
     PreparedFunction, PreparedTypeParameter,
@@ -58,6 +59,8 @@ enum PreparedMember {
     Class(Box<PreparedClass>),
     /// A constant of an enum class.
     EnumEntry(PreparedEnumEntry),
+    /// The members the compiler gives an enum class: `values`, `valueOf` and `entries`.
+    EnumMembers(PreparedEnumMembers),
 }
 
 /// A constant of an enum class: its name and its call of the enum's constructor.
@@ -363,6 +366,12 @@ fn prepared_class(
     // Constructor-declared properties keep their parameter order ahead of the body's members.
     body_members.sort_by_key(|(order, parameter, _)| (order.is_some(), *parameter, *order));
     members.extend(body_members.into_iter().map(|(_, _, member)| member));
+    if class.is_enum {
+        members.push(PreparedMember::EnumMembers(PreparedEnumMembers::new(
+            self_type,
+            facts.exports.enum_members(class_id)?,
+        )));
+    }
     Some(PreparedClass {
         signature,
         source_order: ir.class_source_order(class_id)?,
@@ -861,6 +870,7 @@ impl PreparedClass {
             PreparedMember::Initializer(body) => body.links(module),
             PreparedMember::Class(nested) => nested.links(module),
             PreparedMember::EnumEntry(entry) => entry.initializer.links(module),
+            PreparedMember::EnumMembers(_) => true,
         })
     }
 }
@@ -935,6 +945,12 @@ impl<'w> ClassWriter<'w> {
                     self.initializer(body, this_symbol, &primary_parameters)
                 }
                 PreparedMember::EnumEntry(entry) => self.enum_entry(entry),
+                PreparedMember::EnumMembers(members) => {
+                    for declaration in members.declarations(self.writer) {
+                        encoded.field_bytes(5, &declaration);
+                    }
+                    continue;
+                }
                 PreparedMember::Class(nested) => {
                     // The nested class sets its own member scope and clears it; this class's
                     // resumes for the members after it.
