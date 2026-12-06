@@ -165,11 +165,14 @@ pub(super) fn body_records_locals(ir: &IrFile, fid: u32, transformed: bool) -> b
 
 /// Whether the method emitted for `fid` opens with kotlinc's inline-depth marker (`iconst_0;
 /// istore` into `$i$f$<name>`): every emitted `inline fun`, a top-level one or a member. A member's
-/// receiver is value 0, or its dispatch owner survives on a value class's static `-impl`.
+/// receiver is value 0, or its dispatch owner survives on a value class's static `-impl`. A
+/// synthetic declaration has none, as kotlinc's `FakeInliningLocalVariables` skips a synthetic
+/// origin (a compiler plugin's generated inline function).
 pub(super) fn opens_with_inline_depth_marker(ir: &IrFile, fid: u32, receiver_value: bool) -> bool {
-    ir.top_level_inline_functions.contains(&fid)
-        || (ir.inline_fns.contains(&fid)
-            && (receiver_value || ir.functions[fid as usize].dispatch_receiver.is_some()))
+    !ir.synthetic_methods.contains(&fid)
+        && (ir.top_level_inline_functions.contains(&fid)
+            || (ir.inline_fns.contains(&fid)
+                && (receiver_value || ir.functions[fid as usize].dispatch_receiver.is_some())))
 }
 
 /// The width of the `iconst_0` plus `istore` of the `$i$f$` local an emitted inline function
