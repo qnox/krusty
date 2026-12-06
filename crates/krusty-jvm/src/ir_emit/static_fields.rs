@@ -1194,7 +1194,10 @@ impl Emitter<'_> {
                         && lines.last().map(|&(_, line)| line) != Some(property.line)
                     {
                         lines.push((clinit.bytes.len() as u16, property.line));
-                        stepped_away |= !ir.is_jvm_companion_hoisted_static(index);
+                        // A source companion initializer does not give the trailing return
+                        // a separate closing-brace entry, whether it is a block or a property.
+                        stepped_away |= !ir.is_jvm_companion_hoisted_static(index)
+                            && !ir.companion_blocks.is_storage(index);
                     }
                     self.emit_static_initializer_store(owner, index, init, clinit);
                 }

@@ -84,7 +84,6 @@ boxingOptimization/checkcastAndInstanceOf.kt
 boxingOptimization/checkcastAndInstanceOf2.kt
 boxingOptimization/fold.kt
 boxingOptimization/kt46859.kt
-boxingOptimization/kt5493.kt
 boxingOptimization/kt5844.kt
 boxingOptimization/safeCallWithElvis.kt
 boxingOptimization/safeCallWithElvisMultipleFiles.kt
@@ -349,7 +348,6 @@ controlStructures/breakContinueInExpressions/kt17384.kt
 controlStructures/breakContinueInExpressions/kt45704_elvisInInlineFun.kt
 controlStructures/breakContinueInExpressions/popSizes.kt
 controlStructures/breakContinueInExpressions/tryFinally1.kt
-controlStructures/breakInFinally.kt
 controlStructures/continueInExpr.kt
 controlStructures/forArrayList.kt
 controlStructures/forArrayListMultiDecl.kt
@@ -371,12 +369,10 @@ controlStructures/kt2597.kt
 controlStructures/kt3203_2.kt
 controlStructures/kt42455.kt
 controlStructures/slowDsl/slowHtmlLikeDsl.kt
-controlStructures/tryCatchFinallyChain.kt
 controlStructures/tryCatchInExpressions/catch.kt
 controlStructures/tryCatchInExpressions/complexChain.kt
 controlStructures/tryCatchInExpressions/differentTypes.kt
 controlStructures/tryCatchInExpressions/finally.kt
-controlStructures/tryCatchInExpressions/inlineTryFinally.kt
 controlStructures/tryCatchInExpressions/kt17572.kt
 controlStructures/tryCatchInExpressions/kt17572_2.kt
 controlStructures/tryCatchInExpressions/kt17572_2_ext.kt
@@ -395,7 +391,6 @@ controlStructures/tryCatchInExpressions/tryAndContinue.kt
 controlStructures/tryCatchInExpressions/tryCatchAfterWhileTrue.kt
 controlStructures/tryCatchInExpressions/tryInsideCatch.kt
 controlStructures/tryCatchInExpressions/tryInsideTry.kt
-controlflow/break.kt
 controlflow/for_loops_array_nullable.kt
 controlflow/for_loops_call_order.kt
 controlflow/for_loops_coroutines.kt
@@ -623,7 +618,6 @@ coroutines/unitTypeReturn/unitSafeCall.kt
 coroutines/unsafeTransform.kt
 coroutines/varSpilling/fakeInlinerVariables.kt
 coroutines/varSpilling/kt38925.kt
-coroutines/varSpilling/kt79276.kt
 coroutines/varSpilling/kt83372.kt
 coroutines/varSpilling/kt85203_2.kt
 coroutines/varSpilling/nullSpilling.kt
@@ -667,7 +661,6 @@ delegatedProperty/extensionPropertyAndExtensionGetValue.kt
 delegatedProperty/genericSetValueViaSyntheticAccessor.kt
 delegatedProperty/kt35707.kt
 delegatedProperty/kt4138.kt
-delegatedProperty/kt45431.kt
 delegatedProperty/kt6722.kt
 delegatedProperty/kt9712.kt
 delegatedProperty/local/kt16864.kt
@@ -686,7 +679,6 @@ delegatedProperty/privateVar.kt
 delegatedProperty/provideDelegate/delegatedPropertyWithIdProvideDelegate.kt
 delegatedProperty/provideDelegate/inClass.kt
 delegatedProperty/provideDelegate/inlineProvideDelegate.kt
-delegatedProperty/provideDelegate/kt16441.kt
 delegatedProperty/provideDelegate/kt39588.kt
 delegatedProperty/provideDelegate/local.kt
 delegatedProperty/referenceEnclosingClassFieldInReceiver2.kt
@@ -714,7 +706,6 @@ diagnostics/functions/tailRecursion/labeledThisReferences.kt
 diagnostics/functions/tailRecursion/recursiveCallInInlineLambda.kt
 diagnostics/functions/tailRecursion/recursiveCallInInlineLambdaWithCapture.kt
 diagnostics/functions/tailRecursion/recursiveInnerFunction.kt
-diagnostics/functions/tailRecursion/returnInFinally.kt
 diagnostics/functions/tailRecursion/simpleReturnWithElse.kt
 diagnostics/functions/tailRecursion/tailrecWithExplicitCompanionObjectDispatcher.kt
 diagnostics/functions/tailRecursion/tailrecWithExplicitObjectDispatcher.kt
@@ -823,9 +814,7 @@ extensionProperties/kt9897_topLevel.kt
 fakeOverride/kt40180_3.kt
 fakeOverride/privateFakeOverrides0.kt
 fakeOverride/privateFakeOverrides1.kt
-finally/decrementInFinally.kt
 finally/kt3867.kt
-finally/kt3894.kt
 finally/loopAndFinally.kt
 finally/nestedFinallyAndNonFinallyTry3.kt
 finally/notChainCatch.kt
@@ -955,8 +944,6 @@ inference/pcla/oneParameter/oneTypeVariable/oneTypeInfoOrigin/sourceSinkFeedCont
 inference/pcla/oneParameter/oneTypeVariable/oneTypeInfoOrigin/targetTypes/EnclosingEnumerationEntryType.kt
 inference/pcla/oneParameter/oneTypeVariable/oneTypeInfoOrigin/targetTypes/GenericLocalClassWithLeakingTypeParameter.kt
 inference/pcla/oneParameter/oneTypeVariable/oneTypeInfoOrigin/targetTypes/NullableNothing.kt
-inference/pcla/pclaRootIsTrySyntheticCall.kt
-inference/pcla/pclaRootIsTrySyntheticCallWithDelegate.kt
 inference/pcla/specialCallsWithLambdas.kt
 inference/pcla/substituteStubTypeIntoCR.kt
 inference/pcla/substituteStubTypeIntolambdaParameterDescriptor.kt
@@ -1081,7 +1068,6 @@ inlineClasses/checkBoxingOnLocalVariableAssignmentsGeneric.kt
 inlineClasses/checkCallingMembersInsideInlineClassGeneric.kt
 inlineClasses/checkCastToInlineClass.kt
 inlineClasses/checkCastToInlineClassGeneric.kt
-inlineClasses/checkUnboxingResultFromTypeVariableGeneric2.kt
 inlineClasses/classInInlineClassInit.kt
 inlineClasses/classInInlineClassInitGeneric.kt
 inlineClasses/constructorCallableReference.kt
@@ -1150,7 +1136,6 @@ inlineClasses/kt27705.kt
 inlineClasses/kt27705Generic.kt
 inlineClasses/kt27706.kt
 inlineClasses/kt27706Generic.kt
-inlineClasses/kt31994.kt
 inlineClasses/kt37998.kt
 inlineClasses/kt37998Generic.kt
 inlineClasses/kt38680b.kt
@@ -1519,7 +1504,6 @@ ranges/multiAssignmentIterationOverIntRange.kt
 ranges/nullableLoopParameter/progressionExpression.kt
 ranges/nullableLoopParameter/rangeExpression.kt
 ranges/nullableLoopParameter/rangeLiteral.kt
-ranges/safeCallRangeTo.kt
 ranges/stepped/expression/downTo/illegalStepNegative.kt
 ranges/stepped/expression/downTo/illegalStepThenLegalStep.kt
 ranges/stepped/expression/downTo/illegalStepZero.kt
@@ -1793,7 +1777,6 @@ regressions/libraryObjectValues.kt
 regressions/librarySamLambdaComparator.kt
 regressions/librarySequenceObject.kt
 regressions/librarySuspendCoroutine.kt
-regressions/lineBreakWhereKotlinEndsAnExpression.kt
 regressions/lineBreakWhereKotlinIgnoresIt.kt
 regressions/listIteratorPastItsEnds.kt
 regressions/localInnerSuperclassProjection.kt
@@ -1895,12 +1878,9 @@ reified/spreads.kt
 reified/vararg.kt
 reified/varargs.kt
 safeCall/kt1572.kt
-safeCall/kt245.kt
 safeCall/kt3430.kt
 safeCall/parenthesizedSafeCallsAndOperators.kt
 safeCall/primitive.kt
-safeCall/primitiveEqSafeCall.kt
-safeCall/primitiveNotEqSafeCall.kt
 safeCall/safeCallOnLong.kt
 safeCall/safeCallWithElvisFolding.kt
 sam/approximation/approxToIntermediateType.kt

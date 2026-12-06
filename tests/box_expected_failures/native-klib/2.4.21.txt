@@ -46,7 +46,6 @@ callableReference/bound/companionObjectReceiverInheritsFromOuter.kt
 callableReference/funInterfaceConstructor/funInterfaceConstructorEquality.kt
 callableReference/function/kt32462.kt
 callableReference/function/local/enumExtendsTrait.kt
-callableReference/property/accessorForPropertyWithPrivateSetter.kt
 casts/kt65197.kt
 casts/kt80795.kt
 casts/kt89267.kt
@@ -59,7 +58,6 @@ casts/mutableCollections/safeAsWithMutable.kt
 casts/mutableCollections/weirdMutableCasts.kt
 classDelegation/multipleModules.kt
 classes/kt2566_2.kt
-collectionLiterals/stdlibSequence.kt
 collections/clashWithInternalMapMethod.kt
 collections/inheritFromAbstractMutableListInt.kt
 compileKotlinAgainstKotlin/delegatedDefault.kt
@@ -89,16 +87,11 @@ coroutines/captureMutableLocalVariableInsideCoroutineBlock.kt
 coroutines/controlFlow/breakFinally.kt
 coroutines/controlFlow/doWhileStatement.kt
 coroutines/controlFlow/kt22694_1_3.kt
-coroutines/controlFlow/returnFromFinally.kt
-coroutines/controlFlow/returnWithFinally.kt
 coroutines/controlFlow/throwFromCatch.kt
 coroutines/controlFlow/whileStatement.kt
 coroutines/controlFlow_finally1.kt
 coroutines/controlFlow_finally2.kt
 coroutines/controlFlow_finally3.kt
-coroutines/controlFlow_finally4.kt
-coroutines/controlFlow_finally5.kt
-coroutines/controlFlow_finally6.kt
 coroutines/controlFlow_finally7.kt
 coroutines/controlFlow_tryCatch5.kt
 coroutines/controlFlow_while1.kt
@@ -133,7 +126,6 @@ coroutines/multiModule/inheritFromAnotherModule.kt
 coroutines/multiModule/inlineMultiModuleOverride.kt
 coroutines/nestedTryCatch.kt
 coroutines/returnsNothing1.kt
-coroutines/stackUnwinding/rethrowInFinallyWithSuspension.kt
 coroutines/stopAfter.kt
 coroutines/suspendFunctionAsCoroutine/handleException.kt
 coroutines/suspendFunctionAsCoroutine/ifExpressionInsideCoroutine_1_3.kt
