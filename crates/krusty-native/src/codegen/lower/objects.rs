@@ -117,7 +117,7 @@ pub(super) fn any_member(symbol: &str) -> Option<(Vec<Ty>, Ty)> {
         // A callable reference's own `equals`/`hashCode`: same shapes as `kotlin.Any`'s, different
         // answers. See the note beside them in `krusty_rt.h`.
         "kt_reference_equals" => (vec![any(), any()], Ty::Boolean),
-        "kt_reference_hash_code" => (vec![any()], Ty::Int),
+        "kt_reference_hash_code" | "kt_reference_declaration_hash_code" => (vec![any()], Ty::Int),
         // `Throwable.toString()`, which every class declared under one of the runtime's exception
         // types inherits — the qualified name, and `: message` after it when there is one.
         "kt_throwable_to_string" => (vec![any()], any()),
