@@ -1,4 +1,4 @@
-// TARGET_BACKEND: WASM_JS
+// TARGET_BACKEND: JVM_IR, WASM_JS
 
 import kotlin.random.Random
 
