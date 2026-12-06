@@ -546,7 +546,6 @@ impl BodyLowering<'_, '_, '_> {
                         == krusty::libraries::MemberRealization::Dispatch;
                 if let Some(receiver) = dispatch_receiver.filter(|_| {
                     virtual_interface_member
-                        && realization.compiler_operation().is_none()
                         && realization
                             .klib_body_declaration_modifiers
                             .is_some_and(|modifiers| modifiers.is_suspend())
