@@ -1931,3 +1931,23 @@ fn interface_block_storage_keeps_its_field_facts() {
     assert_eq!(expected, "OK", "kotlinc ran the program");
     assert_eq!(actual, expected);
 }
+
+#[test]
+fn companion_block_modifiers_use_their_lexical_classifier() {
+    let source = r#"open class Owner {
+    companion {
+        protected fun valid() = 0
+        protected lateinit var storage: String
+    }
+}
+enum class Option {
+    FIRST;
+    companion { protected fun valid() = 0 }
+}
+interface Interface {
+    companion { protected fun invalid() = 0 }
+}
+"#;
+    let args = common::language_directives::kotlinc_args(LANGUAGE);
+    common::assert_errors_match_kotlinc(&[("Main.kt", source)], &args);
+}
