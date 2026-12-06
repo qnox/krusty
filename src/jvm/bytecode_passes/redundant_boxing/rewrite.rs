@@ -499,19 +499,21 @@ fn remove_identity_unbox_rebox(
         else {
             continue;
         };
-        let Some(BoxingValue::Boxed {
-            id: receiver,
-            tainted: false,
-            ..
-        }) = frames.get(unbox).and_then(|frame| frame.stack.last())
-        else {
+        if !recognizers::is_matched_primitive_rebox(unboxed, boxed, value_classes) {
             continue;
+        }
+        let receiver_is_boxed = match frames.get(unbox).and_then(|frame| frame.stack.last()) {
+            Some(BoxingValue::Boxed {
+                id: receiver,
+                tainted: false,
+                ..
+            }) => {
+                !candidates.values[*receiver].is_value_class_value
+                    && candidates.values[*receiver].boxed_type == candidates.values[id].boxed_type
+            }
+            _ => false,
         };
-        if candidates.values[*receiver].safe_to_remove
-            && !candidates.values[*receiver].is_value_class_value
-            && candidates.values[*receiver].boxed_type == candidates.values[id].boxed_type
-            && recognizers::is_matched_primitive_rebox(unboxed, boxed, value_classes)
-        {
+        if receiver_is_boxed || duplicated_receiver_is_nonnull(&method.nodes[..unbox]) {
             pairs.push((unbox, boxing));
         }
     }
@@ -520,4 +522,18 @@ fn remove_identity_unbox_rebox(
         method.nodes[*boxing] = Node::Insn(Insn::Op(NOP));
     }
     !pairs.is_empty()
+}
+
+/// `dup; ifnull` consumes one copy of the exact receiver. The other reaches the unbox
+/// on the non-null fallthrough. A label can also admit another predecessor, so keep it
+/// in this scan even though it emits no bytecode.
+fn duplicated_receiver_is_nonnull(predecessors: &[Node]) -> bool {
+    let mut previous = predecessors
+        .iter()
+        .rev()
+        .filter(|node| !matches!(node, Node::Line { .. } | Node::Insn(Insn::Op(NOP))));
+    matches!(
+        previous.next(),
+        Some(Node::Insn(Insn::Jump { op: IFNULL, .. }))
+    ) && matches!(previous.next(), Some(Node::Insn(Insn::Op(DUP))))
 }

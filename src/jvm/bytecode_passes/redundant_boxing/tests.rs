@@ -573,3 +573,57 @@ fn a_branch_target_between_an_unbox_and_its_rebox_keeps_both() {
     assert!(!eliminate(&mut method, "A", &NoValueClasses).expect("the analysis completes"));
     assert_eq!(method.instructions().cloned().collect::<Vec<_>>(), before);
 }
+
+#[test]
+fn an_unbox_fallthrough_can_reuse_the_duplicate_proven_nonnull() {
+    let mut method = MethodNode::new(0x0009, "m", "(Ljava/lang/Integer;)I");
+    method.max_locals = 1;
+    let null_path = method.new_label();
+    let integer_value = call(INVOKEVIRTUAL, "java/lang/Integer", "intValue", "()I");
+    method.nodes = vec![
+        Node::Insn(var(ALOAD, 0)),
+        Node::Insn(op(DUP)),
+        Node::Insn(Insn::Jump {
+            op: IFNULL,
+            target: null_path,
+        }),
+        Node::Insn(integer_value.clone()),
+        Node::Insn(int_value_of()),
+        Node::Insn(checkcast("java/lang/Number")),
+        Node::Insn(number_int_value()),
+        Node::Insn(op(IRETURN)),
+        Node::Label(null_path),
+        Node::Insn(op(POP)),
+        Node::Insn(op(ICONST_0)),
+        Node::Insn(op(IRETURN)),
+    ];
+    assert!(eliminate(&mut method, "A", &NoValueClasses).expect("the analysis completes"));
+    assert!(!method.instructions().any(|insn| *insn == integer_value));
+    assert!(method.instructions().any(|insn| matches!(
+        insn, Insn::Jump { op: IFNULL, target } if *target == null_path
+    )));
+}
+
+#[test]
+fn a_jump_into_the_unbox_does_not_prove_its_duplicate_nonnull() {
+    let mut method = MethodNode::new(0x0009, "m", "(Ljava/lang/Integer;)I");
+    method.max_locals = 1;
+    let unbox = method.new_label();
+    let integer_value = call(INVOKEVIRTUAL, "java/lang/Integer", "intValue", "()I");
+    method.nodes = vec![
+        Node::Insn(var(ALOAD, 0)),
+        Node::Insn(op(DUP)),
+        Node::Insn(Insn::Jump {
+            op: IFNULL,
+            target: unbox,
+        }),
+        Node::Label(unbox),
+        Node::Insn(integer_value.clone()),
+        Node::Insn(int_value_of()),
+        Node::Insn(checkcast("java/lang/Number")),
+        Node::Insn(number_int_value()),
+        Node::Insn(op(IRETURN)),
+    ];
+    eliminate(&mut method, "A", &NoValueClasses).expect("the analysis completes");
+    assert!(method.instructions().any(|insn| *insn == integer_value));
+}
