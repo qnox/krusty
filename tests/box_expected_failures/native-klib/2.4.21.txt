@@ -307,7 +307,6 @@ regressions/directInvokeNameBasedDestructuring.kt
 regressions/kt2017.kt
 regressions/kt2060.kt
 regressions/kt2246.kt
-regressions/kt5056.kt
 regressions/kt6434.kt
 regressions/objectCaptureOuterConstructorProperty.kt
 reified/callableReferenceInlinedFun.kt

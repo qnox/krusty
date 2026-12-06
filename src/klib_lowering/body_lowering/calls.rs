@@ -1767,7 +1767,7 @@ impl BodyLowering<'_> {
                 continue;
             }
             for (slot, (formal, &projected)) in formals.iter().zip(actuals).enumerate() {
-                let (TyKind::TyParam(name, bound), TyKind::OutProjection(read)) =
+                let (TyKind::TyParam(name, _), TyKind::OutProjection(read)) =
                     (formal.kind(), projected.kind())
                 else {
                     continue;
@@ -1820,8 +1820,7 @@ impl BodyLowering<'_> {
                     && !linked
                         .receiver
                         .is_some_and(|receiver| names(receiver, name))
-                    && !names(bound, name)
-                    && self.bounds_admit_capture(linked, name, &captured_upper_bounds);
+                    && self.bounds_admit_capture(linked, name, projected);
                 if !sole {
                     return Err(mismatch(
                         "a call captures a projection its other operands or bounds also constrain",
@@ -1836,16 +1835,23 @@ impl BodyLowering<'_> {
 impl BodyLowering<'_> {
     /// Whether the selected declaration's complete authenticated bound ledger, not only the
     /// first bound a type-parameter type carries, admits the captured type for its type parameter
-    /// `name`, a subtype of each of `captured`: every bound of `name` names no type parameter and
-    /// is a supertype of one of `captured`, and no bound of any other type parameter names
+    /// `name`, the capture of `projection`: every bound of `name`, read at the capture itself
+    /// (`T : Comparable<T>` reads `Comparable<CapturedType(out String)>`), names no other type
+    /// parameter and is a supertype of the capture, and no bound of any other type parameter names
     /// `name`, since that peer would constrain the capture too. A selection with no complete
     /// ledger is no proof.
     fn bounds_admit_capture(
         &self,
         linked: &LinkedCallee,
         name: crate::types::TyParamName,
-        captured: &[Ty],
+        projection: Ty,
     ) -> bool {
+        let capture = Ty::captured(
+            crate::types::CaptureId(0),
+            projection,
+            Ty::nullable(Ty::obj("kotlin/Any")),
+        );
+        let own = crate::fx_hash::HashMap::from_iter([(name, capture)]);
         let Some(ledger) = linked
             .type_parameter_bounds
             .as_ref()
@@ -1862,11 +1868,11 @@ impl BodyLowering<'_> {
                     return bounds.iter().all(|&bound| !names(bound, name));
                 }
                 bounds.iter().all(|&bound| {
+                    let bound = crate::types::ty_subst(bound, &own);
                     !bound.mentions_ty_param()
-                        && captured.iter().any(|&upper| {
-                            self.linker
-                                .is_subtype(self.header.type_parameters(), upper, bound)
-                        })
+                        && self
+                            .linker
+                            .is_subtype(self.header.type_parameters(), capture, bound)
                 })
             })
     }
