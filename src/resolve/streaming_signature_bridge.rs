@@ -4616,8 +4616,8 @@ pub(crate) fn finalized_streamed_signature_index(
         // absent sidecar, which would incorrectly transfer a complete Pass-1 accessor to Pass 2.
         index.publish_declaration_spellings(stub.id, crate::spelling::DeclaredSpellings::default());
     }
-    // Close the forwarding surface now that its callable targets exist. A rejected delegation is
-    // one failure; returning here would skip every other declaration's spelling sidecar.
+    // Close the forwarding surface now that its callable targets exist. Lowering consumes the
+    // finished plan without reopening this symbol source.
     for (declaration, source_file, classifier, delegations) in deferred_interface_delegations {
         if let Err(reason) = super::interface_delegation::publish_forwarding_surface(
             table,
