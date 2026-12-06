@@ -1095,24 +1095,29 @@ impl Body<'_> {
         }
     }
 
-    /// The `kotlin.Any` member a `super` call to `target` reaches on `owner`, when the runtime owns
-    /// that base's members: `kotlin.Any` itself, or a runtime exception class, whose `toString` is
-    /// `kotlin.Throwable`'s.
+    /// The `kotlin.Any` member a `super` call to `target` reaches through `owner`, when the runtime
+    /// owns the members of the base declaring `target`: `kotlin.Any` itself, or a runtime exception
+    /// class, whose `toString` is `kotlin.Throwable`'s.
     fn runtime_base_member(
         &self,
         owner: TypeName,
         target: krusty::fir::ExternalCallableId,
     ) -> Option<RuntimeBaseMember> {
-        let throwable = if owner == krusty::types::wk::any() {
+        // The call runs the declaration it selected, which `owner` may inherit from such a base
+        // through classes that do not override it.
+        let declaration = self.callables.callable(target)?;
+        let implementer = match declaration.declaration_owner {
+            Some(krusty::types::SemanticCallableOwner::Classifier(implementer)) => implementer,
+            _ => owner,
+        };
+        let throwable = if implementer == krusty::types::wk::any() {
             false
-        } else if super::super::classes::is_runtime_exception(self.classifiers, owner) {
+        } else if super::super::classes::is_runtime_exception(self.classifiers, implementer) {
             true
         } else {
             return None;
         };
-        let member = krusty::backend::class_tables::any_member_of_declaration(
-            self.callables.callable(target)?,
-        )?;
+        let member = krusty::backend::class_tables::any_member_of_declaration(declaration)?;
         Some(RuntimeBaseMember { member, throwable })
     }
 
