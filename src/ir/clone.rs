@@ -392,7 +392,10 @@ fn remap_argument(argument: &mut IrCheckedArgument, map: &mut impl FnMut(ExprId)
 
 /// Rewrite every direct child identity. Exhaustive by design: adding an `IrExpr` shape must update
 /// both this function and `for_each_child` before the compiler builds.
-fn remap_direct_children(expression: &mut IrExpr, mut map: impl FnMut(ExprId) -> ExprId) {
+pub(crate) fn remap_direct_children(
+    expression: &mut IrExpr,
+    mut map: impl FnMut(ExprId) -> ExprId,
+) {
     match expression {
         IrExpr::Checked(operation) => match &mut **operation {
             IrCheckedOperation::Call {

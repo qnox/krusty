@@ -74,9 +74,13 @@ fn version_argument(arguments: &[(String, AnnotationValue)]) -> Option<&str> {
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum ParameterDefaultFlow {
+pub(super) enum ParameterDefaultFlow<'a> {
     Function,
-    Constructor,
+    Member(&'a crate::ast::FunDecl),
+    LocalFunction(crate::diag::Span),
+    Constructor {
+        annotation: Option<crate::diag::Span>,
+    },
 }
 
 /// One declared parameter: its identity, its default, and the annotations written on it, whose
@@ -120,9 +124,19 @@ impl<'p> From<&'p crate::ast::PropParam> for DeclaredParameter<'p> {
     }
 }
 
-impl ParameterDefaultFlow {
+impl ParameterDefaultFlow<'_> {
+    pub(super) fn primary_constructor(class: &crate::ast::ClassDecl) -> Self {
+        Self::Constructor {
+            annotation: class.is_annotation().then_some(
+                class
+                    .primary_constructor_signature_span
+                    .unwrap_or(class.name_span),
+            ),
+        }
+    }
+
     fn checks_definite_assignment(self) -> bool {
-        matches!(self, Self::Constructor)
+        matches!(self, Self::Constructor { .. })
     }
 }
 
@@ -185,7 +199,7 @@ impl Checker<'_> {
         parameters: impl ExactSizeIterator<Item = DeclaredParameter<'p>>,
         parameter_types: &[Ty],
         declaration: Option<DeclarationId>,
-        flow: ParameterDefaultFlow,
+        flow: ParameterDefaultFlow<'_>,
     ) {
         assert_eq!(
             parameters.len(),
@@ -239,7 +253,11 @@ impl Checker<'_> {
                 })
             })
             .collect::<Vec<_>>();
-        if !self.signature_defaults_only && versions.iter().any(Option::is_some) {
+        let has_versions = versions.iter().any(Option::is_some);
+        let invalid_owner = has_versions
+            && !self.signature_defaults_only
+            && self.check_introduced_parameter_owner(declaration, flow);
+        if has_versions && !invalid_owner && !self.signature_defaults_only {
             self.check_introduced_parameter_layout(
                 scope,
                 declaration,
@@ -248,10 +266,8 @@ impl Checker<'_> {
                 &versions,
             );
         }
-        let versions: Option<Rc<[Option<VersionedParameter>]>> = versions
-            .iter()
-            .any(Option::is_some)
-            .then(|| versions.into());
+        let versions: Option<Rc<[Option<VersionedParameter>]>> =
+            (has_versions && !invalid_owner).then(|| versions.into());
         for (position, ((parameter, &ty), identity)) in parameters
             .into_iter()
             .zip(parameter_types)
@@ -293,6 +309,32 @@ impl Checker<'_> {
                     .remove(&identity);
             }
         }
+    }
+
+    pub(super) fn check_secondary_constructor_defaults(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        class: &crate::ast::ClassDecl,
+        index: usize,
+        parameter_types: &[Ty],
+        class_declaration: Option<DeclarationId>,
+    ) {
+        let constructor = &class.secondary_ctors[index];
+        // Defaults have no dispatch receiver and see preceding parameters in declaration order.
+        self.with_this_unavailable(|checker| {
+            let context_count = parameter_types
+                .len()
+                .saturating_sub(constructor.params.len());
+            checker.check_parameter_defaults(
+                scope,
+                constructor.params.iter().map(DeclaredParameter::from),
+                &parameter_types[context_count..],
+                checker.default_constructor_declaration(class_declaration, Some(index)),
+                ParameterDefaultFlow::Constructor {
+                    annotation: class.is_annotation().then_some(constructor.signature_span),
+                },
+            );
+        });
     }
 
     pub(super) fn default_constructor_declaration(
