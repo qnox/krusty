@@ -4246,6 +4246,13 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
         });
     normalize_referenced_library_annotations(&mut table, &*libraries);
     table.libraries = libraries;
+    super::type_alias_visibility::check_published_aliases(
+        &table,
+        files,
+        compact_headers,
+        &source_package_ids,
+        diags,
+    );
     // A deferred declaration may read a MEMBER function whose return is itself inferred
     // (`class W<T>(val value: T) { fun get() = value }` / `val x = W("OK").get()`). Member returns
     // are pre-inferred after collection returns, so during this run that return was undetermined and
