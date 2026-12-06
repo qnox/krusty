@@ -161,10 +161,7 @@ compiler/testData/diagnostics/tests/collectionLiterals/operatorOfChecks/companio
 compiler/testData/diagnostics/tests/collectionLiterals/operatorOfChecks/contexts.kt
 compiler/testData/diagnostics/tests/collectionLiterals/operatorOfChecks/contractsOnOfs.kt
 compiler/testData/diagnostics/tests/collectionLiterals/operatorOfChecks/defaultValuesForParameters.kt
-compiler/testData/diagnostics/tests/collectionLiterals/operatorOfChecks/deprecatedOfs.kt
 compiler/testData/diagnostics/tests/collectionLiterals/operatorOfChecks/extensions.kt
-compiler/testData/diagnostics/tests/collectionLiterals/operatorOfChecks/extraParametersInVarargOverload.kt
-compiler/testData/diagnostics/tests/collectionLiterals/operatorOfChecks/inconsistentFunctionalParameterTypes.kt
 compiler/testData/diagnostics/tests/collectionLiterals/operatorOfChecks/intersectionReturnType.kt
 compiler/testData/diagnostics/tests/collectionLiterals/operatorOfChecks/irrelevantReturnType.kt
 compiler/testData/diagnostics/tests/collectionLiterals/operatorOfChecks/nonCompanionMember.kt

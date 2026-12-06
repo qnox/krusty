@@ -2,6 +2,15 @@
 
 use super::{Parser, TokenKind};
 use crate::ast::{AnnotatedTypeParameter, TypeRef};
+use crate::diag::Span;
+
+type ParsedTypeParameters = (
+    Vec<String>,
+    crate::fx_hash::HashSet<String>,
+    crate::fx_hash::HashSet<String>,
+    Vec<(String, TypeRef)>,
+    Vec<crate::types::TypeVariance>,
+);
 
 impl Parser<'_> {
     /// Parse an optional `where T : Bound, U : Bound2` clause and retain each bound's owner.
@@ -58,18 +67,22 @@ impl Parser<'_> {
         bounds
     }
 
-    /// Parse `<T, reified U : Bound, out V>` and preserve semantic bounds plus source ownership.
-    #[allow(clippy::type_complexity)]
-    pub(super) fn parse_type_params(
+    /// Parse a function's optional type-parameter list and retain its whole source range.
+    pub(super) fn parse_optional_type_parameter_list(
         &mut self,
         declaration_start: u32,
-    ) -> (
-        Vec<String>,
-        crate::fx_hash::HashSet<String>,
-        crate::fx_hash::HashSet<String>,
-        Vec<(String, TypeRef)>,
-        Vec<crate::types::TypeVariance>,
-    ) {
+    ) -> (ParsedTypeParameters, Option<Span>) {
+        if !self.at(TokenKind::Lt) {
+            return (Default::default(), None);
+        }
+        let start = self.tok().span.lo;
+        let parameters = self.parse_type_params(declaration_start);
+        let end = self.t[self.i.saturating_sub(1)].span.hi;
+        (parameters, Some(Span::new(start, end)))
+    }
+
+    /// Parse `<T, reified U : Bound, out V>` and preserve semantic bounds plus source ownership.
+    pub(super) fn parse_type_params(&mut self, declaration_start: u32) -> ParsedTypeParameters {
         let mut names = Vec::new();
         let mut non_null = crate::fx_hash::HashSet::default();
         let mut reified = crate::fx_hash::HashSet::default();

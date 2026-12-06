@@ -210,6 +210,19 @@ impl Checker<'_> {
         owner: Option<TypeName>,
     ) {
         for (method_index, function) in class.methods.iter().enumerate() {
+            // Inline and ordinary bodies may be checked in separate streamed units. Compare the
+            // complete finalized overload family wherever its companion declaration is visited.
+            if self.file.language.collection_literals_enabled
+                && function.is_operator()
+                && function.name == "of"
+            {
+                let declaration = self.member_declaration(parser_declaration, owner, method_index);
+                if let Some(signature) =
+                    declaration.and_then(|declaration| self.resolved_index?.signature(declaration))
+                {
+                    self.record_operator_of_overload(function, signature.result.get(), declaration);
+                }
+            }
             let strict_equals = self.file.language.strict_equality && function.name == "equals";
             if !matches!(function.body, FunBody::None)
                 || !(function.is_operator()
