@@ -233,3 +233,46 @@ fn top_level_lateinit_matches_kotlinc_bytecode() {
         );
     }
 }
+
+#[test]
+fn the_stdlib_initialization_intrinsic_requires_a_mutable_lateinit_property() {
+    use krusty::kotlin_version::{environment_release, KotlinVersion};
+
+    if environment_release() < KotlinVersion::V2_5_0 {
+        return;
+    }
+    let source = r#"lateinit val top: String
+class Container {
+    lateinit val member: String
+    lateinit var mutable: String
+    fun checkMember() = ::member.isInitialized
+    fun checkMutable() = ::mutable.isInitialized
+}
+fun checking(other: Container) {
+    ::top.isInitialized
+    other::member.isInitialized
+}
+"#;
+    let shadowed = r#"package own
+import kotlin.reflect.KProperty0
+val KProperty0<*>.isInitialized: Boolean get() = true
+lateinit val top: String
+fun checking() = ::top.isInitialized
+"#;
+    let result = common::compiler_diagnostics_with_shared_args(
+        &[("Intrinsic.kt", source), ("Shadowed.kt", shadowed)],
+        &[common::stdlib_jar()],
+        &[
+            "-XXLanguage:+LateinitVals".to_owned(),
+            "-Xrender-internal-diagnostic-names".to_owned(),
+        ],
+    );
+    assert_eq!(
+        result
+            .reference_stderr
+            .matches("[LATEINIT_INTRINSIC_CALL_ON_LATEINIT_VAL]")
+            .count(),
+        3
+    );
+    common::expect_identical_rejection(&result, "lateinit val isInitialized");
+}
