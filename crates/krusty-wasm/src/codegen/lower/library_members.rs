@@ -113,6 +113,16 @@ pub(in crate::codegen) fn dispatches_through_library_member(
         && any_members::call_member(ir, callables, expression).is_none()
 }
 
+/// Instance dispatch uses the declaration frame, since a checked call may specialize the
+/// extension receiver along with the other operands before returning to the erased dispatch ABI.
+pub(in crate::codegen) fn has_library_member_receiver(
+    fact: &BackendCallableFact,
+    extension_receiver_parameter: Option<u32>,
+) -> bool {
+    fact.is_member_function()
+        && fact.matches_dependency_body_call(&fact.params, extension_receiver_parameter, true)
+}
+
 /// The library member a call goes through: its KLIB identity, how the call reaches it, and the
 /// Kotlin name of the declaration its overrides share.
 struct LibraryMember {
@@ -173,13 +183,16 @@ impl Body<'_> {
                     let Callee::External {
                         target,
                         defaults,
-                        extension_receiver_parameter: None,
+                        extension_receiver_parameter,
                         ..
                     } = &**callee
                     else {
                         return None;
                     };
-                    if !defaults.is_empty() {
+                    let fact = self.callables.callable(*target)?;
+                    if !defaults.is_empty()
+                        || !has_library_member_receiver(fact, *extension_receiver_parameter)
+                    {
                         return None;
                     }
                     (
