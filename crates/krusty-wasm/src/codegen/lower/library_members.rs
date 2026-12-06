@@ -336,8 +336,10 @@ impl Body<'_> {
         let this = self.local(REFERENCE);
         self.value(receiver, objects::any())?;
         self.code.local_tee(this);
-        for ((&argument, &applied), &parameter) in
-            args.iter().zip(frame.applied_parameters.iter()).zip(params.iter())
+        for ((&argument, &applied), &parameter) in args
+            .iter()
+            .zip(frame.applied_parameters.iter())
+            .zip(params.iter())
         {
             self.value(argument, applied)?;
             self.coerce_emitted_value(applied, parameter)?;
