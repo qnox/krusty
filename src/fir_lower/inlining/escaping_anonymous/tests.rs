@@ -345,11 +345,17 @@ fn lifted_captures_after_a_fieldless_one_extend_the_recorded_order_by_constructo
 
     let field_base = capturing_lambdas::append_lifted_captures(
         &mut ir,
-        class,
-        construction,
-        &[lifted],
-        &[Ty::Int],
-        &["$lifted".to_string()],
+        &capturing_lambdas::CopySite {
+            class,
+            construction,
+            pending_property_roots: &[],
+            constructor_forest: &[],
+        },
+        &capturing_lambdas::LiftedCaptures {
+            operands: &[lifted],
+            types: &[Ty::Int],
+            names: &["$lifted".to_string()],
+        },
         name,
     )
     .unwrap();
