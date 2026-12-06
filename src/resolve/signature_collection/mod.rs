@@ -104,7 +104,7 @@ pub(crate) fn collect_signatures_with_cp_and_plugins(
     crate::wide_stack::on_wide_stack(move || {
         let host = native_plugins.host(session.module_name());
         let mut table =
-            collect_signatures_with_cp_impl(files, libraries, &host, diags, None, None, target);
+            collect_signatures_with_cp_impl(files, libraries, &host, diags, None, target);
         table.native_plugins = native_plugins;
         table.session = session.clone();
         table
@@ -168,8 +168,11 @@ pub(crate) fn collect_signatures_with_cp_headers(
             libraries,
             &no_plugins,
             diags,
-            Some(headers),
-            Some(&local_contexts),
+            Some(PassOneHeaders {
+                headers,
+                local_contexts: &local_contexts,
+                replaced_expects: &[],
+            }),
             CompilationTarget::Jvm,
         )
     })
@@ -181,6 +184,8 @@ pub(crate) fn collect_signatures_with_cp_headers(
 pub(crate) struct PassOneHeaders<'a> {
     pub(crate) headers: &'a crate::fir::StreamedHeaderModule,
     pub(crate) local_contexts: &'a [PassOneLocalClassContext],
+    /// The top-level `expect` declarations an `actual` replaces for the sources that see it.
+    pub(crate) replaced_expects: &'a [crate::source::ReplacedExpect],
 }
 
 /// Production compact-header entry with body-derived lexical classifier context extracted while
@@ -196,15 +201,8 @@ pub(crate) fn collect_signatures_with_cp_headers_and_local_contexts(
 ) -> SymbolTable {
     crate::wide_stack::on_wide_stack(move || {
         let host = native_plugins.host(session.module_name());
-        let mut table = collect_signatures_with_cp_impl(
-            files,
-            libraries,
-            &host,
-            diags,
-            Some(pass_one.headers),
-            Some(pass_one.local_contexts),
-            target,
-        );
+        let mut table =
+            collect_signatures_with_cp_impl(files, libraries, &host, diags, Some(pass_one), target);
         table.native_plugins = native_plugins;
         table.session = session.clone();
         table
