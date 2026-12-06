@@ -101,8 +101,7 @@ pub struct IrSpecializedAnonymousClass {
     /// Accessor functions are not available when the construction is retargeted, so the read is
     /// rebound once the copy's properties exist.
     pub caller_property_uses: Vec<ExprId>,
-    /// Cloned property initializer and accessor roots. Accessor functions do not exist yet, and
-    /// these roots are not constructor statements. Nested specialization walks this field;
-    /// [`IrClass::init_body`] stays the constructor body.
-    pub pending_property_roots: Vec<ExprId>,
+    /// Source and copied property initializer and accessor roots. The original identity lets
+    /// later accessor materialization use the already specialized body in its generated wrapper.
+    pub pending_property_roots: Vec<(ExprId, ExprId)>,
 }

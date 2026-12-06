@@ -2946,6 +2946,7 @@ pub use function_parameters::*;
 mod traversal;
 pub use traversal::*;
 pub mod clone;
+pub(crate) use clone::clone_expression_dag_reusing;
 #[cfg(test)]
 pub(crate) use clone::make_expression_children_unique;
 pub use clone::make_expression_children_unique_tracked;

@@ -20,7 +20,11 @@ pub(super) fn consume_parameterized_lambdas(
     };
     let class_name = ir.classes[copy_id as usize].fq_name;
     let construction = spec.order;
-    let mut roots = spec.pending_property_roots.clone();
+    let mut roots = spec
+        .pending_property_roots
+        .iter()
+        .map(|&(_, copy)| copy)
+        .collect::<Vec<_>>();
     roots.extend(
         ir.classes[copy_id as usize]
             .properties
