@@ -120,6 +120,27 @@ impl Emitter<'_> {
         }
     }
 
+    /// The copy of `finalizer` kotlinc's `genTry` emits after a `try` body or catch body that
+    /// cannot complete normally. It is unreachable, so none of its code is written, but its line
+    /// numbers and the closing line of its jump stay in effect for the catch-all handler that
+    /// follows: an entry the handler would repeat is not written again, and the copy's last line
+    /// survives as kotlinc's dead-code pass leaves it (see `CodeBuilder::begin_kept_dead_lines`).
+    /// kotlinc closes the copy with its jump past the handlers even when the finalizer itself
+    /// cannot complete, so that jump's line is marked in either case. A suspension in the copy is
+    /// not a state of the coroutine machine: kotlinc builds its states once dead code is gone, and
+    /// a state opened here would have no position in the finished bytecode.
+    fn emit_dead_finalizer_copy(&mut self, finalizer: u32, code: &mut CodeBuilder) {
+        if code.can_fall_through() {
+            return;
+        }
+        let suspensions = std::mem::take(&mut self.machine_suspensions);
+        code.begin_kept_dead_lines();
+        self.emit_finalizer_copy(finalizer, code);
+        self.mark_block_exit(finalizer, code);
+        code.end_kept_dead_lines();
+        self.machine_suspensions = suspensions;
+    }
+
     fn mark_finally(&mut self, start: bool, code: &mut CodeBuilder) {
         let depth = i32::try_from(self.finally_marker_depth)
             .expect("finally marker nesting exceeds the JVM Int argument");
@@ -373,6 +394,8 @@ impl Emitter<'_> {
                 code.goto(after);
                 after_reachable = true;
             }
+        } else if let Some(f) = finally {
+            self.emit_dead_finalizer_copy(f, code);
         }
 
         // The `finally` catch-all must protect the body and each catch BODY, but NOT the inlined finally
@@ -516,6 +539,8 @@ impl Emitter<'_> {
                     }
                     after_reachable = true;
                 }
+            } else if let Some(f) = finally {
+                self.emit_dead_finalizer_copy(f, code);
             }
             // Preserve catch declaration priority: register every body segment for this catch
             // before moving to the next typed catch.
