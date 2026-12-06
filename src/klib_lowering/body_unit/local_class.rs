@@ -624,7 +624,7 @@ fn publish_overrides(
             || edge.applied_parameters.len() != implementation_parameters.len()
         {
             return Err(KlibBodyDeclineReason::SignatureMismatch(
-                "an override's parameters differ from its interface member".to_owned(),
+                format!("override parameters differ from interface member: implementation={implementation_parameters:?}, interface={:?}", edge.applied_parameters),
             ));
         }
         ir.function_overrides

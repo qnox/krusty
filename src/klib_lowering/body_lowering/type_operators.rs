@@ -209,7 +209,13 @@ impl BodyLowering<'_> {
         } else {
             return self
                 .retyped_supertype_arguments(arg, actual, target)
-                .ok_or(KlibBodyDeclineReason::ImplicitConversion);
+                .ok_or_else(|| {
+                    crate::trace_compiler!(
+                        "lower",
+                        "unsupported serialized conversion: {actual:?} -> {target:?}"
+                    );
+                    KlibBodyDeclineReason::ImplicitConversion
+                });
         };
         let cast = self.ir.add_expr(IrExpr::type_op(op, arg, target));
         Ok(self.typed(cast, ty))
