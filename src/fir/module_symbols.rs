@@ -1944,6 +1944,13 @@ impl SymbolSource for StreamedModuleSymbols<'_> {
             .map(|alias| alias.target)
     }
 
+    fn classifier_for_hierarchy(
+        &self,
+        internal: TypeName,
+    ) -> Option<std::sync::Arc<crate::libraries::LibraryType>> {
+        self.stable_classifier(internal)
+    }
+
     fn sees_function(&self, function: &FunctionInfo) -> bool {
         self.sees_declaration(function.stable_declaration)
     }
