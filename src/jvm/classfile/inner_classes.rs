@@ -428,22 +428,28 @@ impl ClassWriter {
             annotation_refs.sort();
             referenced.extend(annotation_refs);
             referenced.extend(self.signature_classes());
-            let mut known: HashSet<&str> = self
+            let mut known: HashSet<String> = self
                 .inner_class_candidates
                 .iter()
-                .map(|candidate| candidate.inner.as_str())
+                .map(|candidate| candidate.inner.clone())
                 .collect();
             let mut discovered = Vec::new();
-            for inner in &referenced {
-                if known.contains(inner.as_str()) {
+            // kotlinc lists every enclosing class of a referenced nested class, whether or not
+            // anything else names it: a worklist walks each discovered row's outer chain.
+            let mut pending: Vec<String> = referenced.iter().rev().cloned().collect();
+            while let Some(inner) = pending.pop() {
+                if known.contains(&inner) {
                     continue;
                 }
-                let Some(details) = resolve(inner) else {
+                let Some(details) = resolve(&inner) else {
                     continue;
                 };
-                known.insert(inner);
+                known.insert(inner.clone());
+                if let Some(outer) = &details.outer {
+                    pending.push(outer.clone());
+                }
                 discovered.push(Rc::new(InnerClassSpec {
-                    inner: inner.clone(),
+                    inner,
                     outer: details.outer,
                     name: details.name,
                     access: details.access,

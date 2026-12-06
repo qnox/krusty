@@ -2798,7 +2798,51 @@ mod tests {
                 access: ACC_PUBLIC | ACC_STATIC | ACC_FINAL,
             }]
         );
-        assert!(!seen.borrow().iter().any(|name| name == "dep/Outer"));
+        // The enclosing class is asked about too; being top level it has no row of its own.
+        let asked: Vec<String> = seen
+            .borrow()
+            .iter()
+            .filter(|name| name.starts_with("dep/"))
+            .cloned()
+            .collect();
+        assert_eq!(asked, ["dep/Nested", "dep/Outer"]);
+    }
+
+    /// kotlinc lists every enclosing class of a referenced nested class, even one nothing else
+    /// names (`A$B$C` brings `A$B`).
+    #[test]
+    fn a_referenced_nested_class_brings_its_enclosing_nested_classes() {
+        let resolver: InnerClassResolver = Rc::new(|internal| match internal {
+            "dep/A$B" => Some(InnerClassDetails {
+                outer: Some("dep/A".to_string()),
+                name: Some("B".to_string()),
+                access: ACC_PUBLIC | ACC_STATIC,
+            }),
+            "dep/A$B$C" => Some(InnerClassDetails {
+                outer: Some("dep/A$B".to_string()),
+                name: Some("C".to_string()),
+                access: ACC_PUBLIC | ACC_STATIC | ACC_FINAL,
+            }),
+            _ => None,
+        });
+        let mut writer = ClassWriter::new("Use", "java/lang/Object");
+        writer.set_inner_class_resolver(Some(resolver));
+        writer.class_ref("dep/A$B$C");
+        let info = crate::jvm::classreader::parse_class(&writer.finish()).expect("parse class");
+        assert_eq!(
+            info.inner_classes
+                .iter()
+                .map(|entry| (
+                    entry.inner.as_str(),
+                    entry.outer.as_deref(),
+                    entry.name.as_deref()
+                ))
+                .collect::<Vec<_>>(),
+            [
+                ("dep/A$B", Some("dep/A"), Some("B")),
+                ("dep/A$B$C", Some("dep/A$B"), Some("C")),
+            ]
+        );
     }
 
     #[test]
