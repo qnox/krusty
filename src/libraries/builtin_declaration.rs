@@ -77,6 +77,13 @@ pub(crate) fn semantic_call_role(
         let plain =
             declaration.params.is_empty() && !declaration.is_operator && !declaration.is_infix;
         if plain
+            && declaration.owner == crate::types::type_name("kotlin/reflect/KCallable")
+            && declaration.name == "returnType"
+            && declaration.ret == Ty::obj("kotlin/reflect/KType")
+        {
+            return Some(SemanticCallRole::KotlinCallableReferenceReturnType);
+        }
+        if plain
             && declaration.owner == crate::types::wk::string()
             && declaration.name == "length"
             && declaration.ret == Ty::Int
