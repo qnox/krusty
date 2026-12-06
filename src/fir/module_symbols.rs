@@ -49,6 +49,21 @@ fn property_read_stability(
     )
 }
 
+/// The stability of a member property read from its declaration header: an overridable default
+/// getter is stable only through a final receiver, exactly as for a provider-published member.
+pub(crate) fn member_property_read_stability(
+    flags: DeclarationFlags,
+    is_interface: bool,
+    contextual: bool,
+) -> crate::libraries::PropertyReadStability {
+    let is_final = flags.has(DeclarationFlags::FINAL)
+        || (!is_interface
+            && !flags.has(DeclarationFlags::OPEN)
+            && !flags.has(DeclarationFlags::ABSTRACT)
+            && !flags.has(DeclarationFlags::OVERRIDE));
+    property_read_stability(flags, !is_final, contextual)
+}
+
 /// Pass-2 current-module provider. Its type deliberately cannot retain the Pass-1 symbol table.
 pub(crate) struct StreamedModuleSymbols<'a> {
     index: &'a ResolvedModuleIndex,

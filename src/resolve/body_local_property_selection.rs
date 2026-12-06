@@ -24,6 +24,8 @@ pub(super) struct CheckedLocalProperty {
     /// The checked types of the property's context parameters, in declaration order. Every
     /// access selects a scope value for each of them, as for a provider property.
     pub(super) context_params: Vec<Ty>,
+    /// Whether two reads can differ, from the declaration header like any provider property.
+    pub(super) read_stability: crate::libraries::PropertyReadStability,
 }
 
 impl CheckedLocalProperty {
@@ -413,6 +415,18 @@ impl Checker<'_> {
         };
         let (deprecated_hidden, accessor_availability) =
             self.checked_property_availability(stable_declaration, None);
+        let read_stability = stable_declaration
+            .and_then(|declaration| self.resolved_index?.declaration_header(declaration))
+            .map_or(
+                crate::libraries::PropertyReadStability::Unstable,
+                |header| {
+                    crate::fir::member_property_read_stability(
+                        header.flags,
+                        interface,
+                        !context_params.is_empty(),
+                    )
+                },
+            );
         self.checked_local_properties.insert(
             key,
             CheckedLocalProperty {
@@ -426,6 +440,7 @@ impl Checker<'_> {
                 deprecated_hidden,
                 accessor_availability,
                 context_params,
+                read_stability,
             },
         );
     }

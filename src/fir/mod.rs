@@ -36,6 +36,7 @@ mod lookup_scope;
 mod member_carriers;
 mod member_slots;
 mod module_symbols;
+pub(crate) use module_symbols::member_property_read_stability;
 mod overrides;
 mod parameters;
 mod retained_bodies;
