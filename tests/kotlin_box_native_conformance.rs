@@ -670,6 +670,37 @@ fn native_a_pointer_is_an_address_and_the_null_address_is_null() {
     expect_native_only_box(source, "nativePointerFromAddress");
 }
 
+/// PLATFORM-SPECIFIC: platform pointer types retain their class when held in an erased slot.
+#[test]
+fn native_pointer_boxes_keep_their_type_and_address_value() {
+    let source = r#"
+        @file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+        import kotlinx.cinterop.*
+
+        fun <T> hide(value: T): Any? = value
+
+        fun box(): String {
+            val address = 0x1234_5678_89AB_CDEF.toCPointer<ByteVar>()!!
+            val same = 0x1234_5678_89AB_CDEF.toCPointer<IntVar>()!!
+            val other = 0x1234_5678_89AB_CDEE.toCPointer<ByteVar>()!!
+            val boxed = hide(address)!!
+            val raw = hide(address.rawValue)!!
+            val zero = hide(NativePtr.NULL)!!
+            if (boxed !is CPointer<*> || boxed.toLong() != address.toLong()) return "pointer cast"
+            if (raw !is NativePtr || raw.toLong() != address.toLong()) return "raw cast"
+            if (zero !is NativePtr || zero.toLong() != 0L) return "zero address"
+            if (boxed != hide(same) || boxed == hide(other) || raw == boxed) return "equality"
+            if (boxed.hashCode() != -1684038761 || raw.hashCode() != boxed.hashCode()) return "hash"
+            if (boxed.toString() != "CPointer(raw=0x1234567889abcdef)") return "pointer text"
+            if (raw.toString() != "0x1234567889abcdef" || zero.toString() != "0x0") return "raw text"
+            val absent: CPointer<ByteVar>? = null
+            if (hide(absent) != null) return "absent pointer"
+            return "OK"
+        }
+    "#;
+    expect_native_only_box(source, "nativePointerBoxes");
+}
+
 /// PLATFORM-SPECIFIC: pointer arithmetic advances the address by whole elements of the pointee.
 #[test]
 fn native_pointer_arithmetic_advances_the_address() {
