@@ -1058,6 +1058,13 @@ fn wasm_library_suspend_coroutine_runs() {
 }
 
 #[test]
+fn wasm_suspension_as_library_property_receiver_runs() {
+    let source = include_str!("box_regressions/SuspensionAsLibraryPropertyReceiver.kt");
+    expect_reference_box(source, "wasmSuspensionAsLibraryPropertyReceiver");
+    expect_wasm_box(source, "wasmSuspensionAsLibraryPropertyReceiver");
+}
+
+#[test]
 fn wasm_annotation_and_data_class_equality_canonicalizes_nan_payloads() {
     let source = include_str!("fixtures/annotation_float_equality/FloatEquality.kt");
     let program = format!(
