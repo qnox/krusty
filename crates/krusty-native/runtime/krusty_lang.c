@@ -686,7 +686,8 @@ static KRef kt_address_to_string(KRef self) {
     const char digits[] = "0123456789abcdef";
     uint64_t address = ((const KAddressBox *)self)->address;
     const kt_boolean c_pointer = self->header.type == &kt_type_c_pointer;
-    char text[sizeof("CPointer(raw=0x0123456789abcdef)") - 1];
+    KByteArray *storage = kt_bytes_new(sizeof("CPointer(raw=0x0123456789abcdef)") - 1);
+    char *text = kt_bytes_of(storage);
     const char *prefix = c_pointer ? "CPointer(raw=0x" : "0x";
     kt_int length = c_pointer ? sizeof("CPointer(raw=0x") - 1 : sizeof("0x") - 1;
     for (kt_int index = 0; index < length; ++index) {
@@ -702,7 +703,7 @@ static KRef kt_address_to_string(KRef self) {
     if (c_pointer) {
         text[length++] = ')';
     }
-    return kt_string_utf8(text, length);
+    return kt_string_of((KRef)storage, text, length);
 }
 
 static const kt_fn kt_address_vtable[] = {(kt_fn)kt_address_equals,
