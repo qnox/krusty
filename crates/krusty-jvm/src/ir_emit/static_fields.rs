@@ -1107,6 +1107,7 @@ pub(super) fn emit_class_static_initializer(
             closing_line: &mut closing_line,
         };
         for step in class_initializer_steps(ir, &clinit_statics) {
+            let terminal = step.diverges(&e, companion_initializer);
             match step {
                 ClassInitializerStep::Store(static_index, s) => {
                     e.emit_clinit_static_step(static_index, s, &mut clinit, &mut stores);
@@ -1120,6 +1121,9 @@ pub(super) fn emit_class_static_initializer(
                         *stores.closing_line = None;
                     }
                 }
+            }
+            if terminal {
+                break;
             }
         }
         if let Some(end) =
@@ -1145,6 +1149,23 @@ pub(super) enum ClassInitializerStep<'ir> {
     ConstructCompanion,
     /// Run the companion's initializer body, if it has one.
     CompanionBody,
+}
+
+impl ClassInitializerStep<'_> {
+    /// Whether this step cannot complete normally. The writer must not visit later stores or
+    /// companion construction, whose unused constants would otherwise enter the class file.
+    pub(super) fn diverges(
+        &self,
+        emitter: &Emitter<'_>,
+        companion: Option<krusty::ir::ExprId>,
+    ) -> bool {
+        let expression = match self {
+            Self::Store(_, property) => stored_clinit_initializer(emitter.ir, property),
+            Self::ConstructCompanion => None,
+            Self::CompanionBody => companion,
+        };
+        expression.is_some_and(|expression| emitter.diverges(expression))
+    }
 }
 
 /// Enum entries are initialized separately. The remaining statics follow declaration order
@@ -1185,7 +1206,9 @@ impl Emitter<'_> {
     ) -> bool {
         let ir = self.ir;
         let mut stepped_away = false;
+        let companion_initializer = ir.companion_clinit_body(class.fq_name);
         for step in enum_initializer_steps(ir, statics) {
+            let terminal = step.diverges(self, companion_initializer);
             match step {
                 ClassInitializerStep::Store(index, property) => {
                     let init = stored_clinit_initializer(ir, property)
@@ -1205,10 +1228,13 @@ impl Emitter<'_> {
                     emit_companion_init(self.cw, clinit, owner, class);
                 }
                 ClassInitializerStep::CompanionBody => {
-                    if let Some(body) = ir.companion_clinit_body(class.fq_name) {
+                    if let Some(body) = companion_initializer {
                         self.emit_companion_clinit_body(class, owner, body, clinit, lines);
                     }
                 }
+            }
+            if terminal {
+                break;
             }
         }
         stepped_away
