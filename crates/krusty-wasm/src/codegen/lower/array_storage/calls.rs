@@ -137,6 +137,7 @@ mod tests {
             kind: ExternalCallableKind::Member,
             parameters,
             result,
+            declaration: None,
         }
     }
 
@@ -152,6 +153,7 @@ mod tests {
             kind: ExternalCallableKind::Extension,
             parameters,
             result,
+            declaration: None,
         }
     }
 
