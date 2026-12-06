@@ -285,6 +285,10 @@ impl Emitter<'_> {
             })
             .unwrap_or_else(|| slot_type(self.ir, declaration, semantic_ty));
 
+        if declared_in_guard && self.reuse_stable_guard_receiver(index, initializer, slot_ty) {
+            return;
+        }
+
         // The synthetic zero on an inline-return result exists for common-IR definite assignment;
         // it is not a JVM store. Keep the semantic slot binding now so it survives the loop body's
         // scope restore, but defer occupying the physical frame slot until the first real store.

@@ -3,6 +3,36 @@
 use super::{discard, when, CodeBuilder, Emitter, IrConst, IrExpr, IrTypeOp, Ty};
 
 impl Emitter<'_> {
+    /// The JVM safe-call guard can reread a stable local directly. Reuse its slot for the
+    /// guard's semantic temporary, which otherwise reserves a slot even if bytecode folding
+    /// later removes every access to it.
+    pub(super) fn reuse_stable_guard_receiver(
+        &mut self,
+        temporary: u32,
+        initializer: Option<u32>,
+        physical: Ty,
+    ) -> bool {
+        let Some(initializer) = initializer else {
+            return false;
+        };
+        if self.ir.binding_read_stability.get(&initializer)
+            != Some(&krusty::ir::IrBindingStability::Stable)
+        {
+            return false;
+        }
+        let IrExpr::GetValue(binding) = *self.ir.expr(initializer) else {
+            return false;
+        };
+        let Some(&(slot, ty)) = self.slots.get(&binding) else {
+            return false;
+        };
+        if self.unassigned_values.contains(&binding) || physical != ty || !ty.is_reference() {
+            return false;
+        }
+        self.slots.insert(temporary, (slot, ty));
+        true
+    }
+
     /// Emit a discarded safe call with the discard inside its guard, as kotlinc writes it. The
     /// selector runs as a statement and the null path leaves nothing to pop.
     pub(super) fn emit_discarded_safe_call(
