@@ -270,14 +270,15 @@ fn owning_interface(ir: &IrFile, index: u32) -> Option<&IrClass> {
 
 /// A compiler-default accessor takes the visibility of its checked getter or setter.
 pub(super) fn default_accessor_access(ir: &IrFile, index: u32, side: PropertyAccessorSide) -> u16 {
-    let property = ir
-        .companion_blocks
-        .property_for_storage(index)
-        .expect("a block accessor has a checked property");
-    let visibility = match side {
-        PropertyAccessorSide::Getter => property.visibility,
-        PropertyAccessorSide::Setter => property.setter_visibility,
-    };
+    // Ordinary static storage uses this emitter too, including the synthesized accessors
+    // of delegated properties. Only block storage publishes a checked visibility here.
+    let visibility = ir.companion_blocks.property_for_storage(index).map_or(
+        krusty::types::Visibility::Public,
+        |property| match side {
+            PropertyAccessorSide::Getter => property.visibility,
+            PropertyAccessorSide::Setter => property.setter_visibility,
+        },
+    );
     super::field_visibility::default_accessor_access(
         visibility,
         owning_interface(ir, index).is_some(),
