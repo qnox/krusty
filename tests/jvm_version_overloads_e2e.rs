@@ -171,6 +171,18 @@ class SetterSuppression(
     @setparam:Suppress("INVALID_VERSIONING_ON_NON_OPTIONAL")
     @IntroducedAt("1") var x: Int,
 )
+class GetterDoesNotSuppressSetter(
+    @get:Suppress("INVALID_VERSIONING_ON_NON_OPTIONAL")
+    @setparam:IntroducedAt("1") var x: Int,
+)
+class FieldDoesNotSuppressSetter(
+    @field:Suppress("INVALID_VERSIONING_ON_NON_OPTIONAL")
+    @setparam:IntroducedAt("1") var x: Int,
+)
+class ConstructorParameterSuppressesSetter(
+    @param:Suppress("INVALID_VERSIONING_ON_NON_OPTIONAL")
+    @setparam:IntroducedAt("1") var x: Int,
+)
 class Constructor(@IntroducedAt("1") val x: Int)
 fun allowed(@IntroducedAt("2") a: Int = 0, @IntroducedAt("2") b: Int = 0, body: () -> Int) = a + b + body()
 "#;
