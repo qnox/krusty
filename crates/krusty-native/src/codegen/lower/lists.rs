@@ -794,7 +794,7 @@ impl BodyLowering<'_, '_, '_> {
         } else {
             return None;
         };
-        Some(self.list_call(symbol, &[any()], answer, receiver, &[], ret))
+        Some(self.list_call(symbol, &[any()], (answer, ret), receiver, &[], ret))
     }
 
     /// The same, told the member's REALIZED parameter list — see [`list_symbol`] for what it
@@ -816,7 +816,14 @@ impl BodyLowering<'_, '_, '_> {
             // `getValue(thisRef, property)` hands over two operands a lazy has no use for; the
             // runtime takes the receiver alone, so they are not evaluated here either — the
             // delegation already evaluated whatever they name.
-            return Some(self.list_call(symbol, &carried, answer, receiver, &[], ret));
+            return Some(self.list_call(
+                symbol,
+                &carried,
+                (answer, signature.ret),
+                receiver,
+                &[],
+                ret,
+            ));
         }
         // `comparator.compare(a, b)`. A `Comparator` this runtime makes is a function value of two
         // arguments, so its one member is the invoke every function value answers; the runtime
@@ -837,7 +844,7 @@ impl BodyLowering<'_, '_, '_> {
             return Some(self.list_call(
                 "kt_comparator_compare",
                 &[any(), any(), any()],
-                Ty::Int,
+                (Ty::Int, Ty::Int),
                 receiver,
                 args,
                 ret,
@@ -845,11 +852,25 @@ impl BodyLowering<'_, '_, '_> {
         }
         if has_standard_identity(ty, super::classifier_shapes::is_pair) {
             let (symbol, carried, answer) = pair_symbol(signature)?;
-            return Some(self.list_call(symbol, &carried, answer, receiver, args, ret));
+            return Some(self.list_call(
+                symbol,
+                &carried,
+                (answer, signature.ret),
+                receiver,
+                args,
+                ret,
+            ));
         }
         if has_standard_identity(ty, super::classifier_shapes::is_indexed_value) {
             let (symbol, carried, answer) = indexed_value_symbol(signature)?;
-            return Some(self.list_call(symbol, &carried, answer, receiver, args, ret));
+            return Some(self.list_call(
+                symbol,
+                &carried,
+                (answer, signature.ret),
+                receiver,
+                args,
+                ret,
+            ));
         }
         // A LIST's OWN members — indexed access, size, removal — are about the runtime's list
         // REPRESENTATION rather than about walking. A call through an interface member reaches
@@ -857,7 +878,14 @@ impl BodyLowering<'_, '_, '_> {
         // [`BodyLowering::collection_interface_member`]).
         let (symbol, carried, answer) =
             collection_runtime_member(self.file, ty, signature, physical)?;
-        Some(self.list_call(symbol, &carried, answer, receiver, args, ret))
+        Some(self.list_call(
+            symbol,
+            &carried,
+            (answer, signature.ret),
+            receiver,
+            args,
+            ret,
+        ))
     }
 
     /// An iteration-protocol member the runtime answers through the receiver descriptor.
@@ -908,7 +936,14 @@ impl BodyLowering<'_, '_, '_> {
         if carried.len() != args.len() + 1 {
             return None;
         }
-        Some(self.list_call(symbol, &carried, answer, receiver, args, ret))
+        Some(self.list_call(
+            symbol,
+            &carried,
+            (answer, signature.ret),
+            receiver,
+            args,
+            ret,
+        ))
     }
 
     /// A complete stdlib collection declaration whose body the active provider cannot publish.
@@ -1085,7 +1120,14 @@ impl BodyLowering<'_, '_, '_> {
             }
             _ => return None,
         };
-        Some(self.list_call(symbol, &carried, answer, receiver, operands, ret))
+        Some(self.list_call(
+            symbol,
+            &carried,
+            (answer, signature.ret),
+            receiver,
+            operands,
+            ret,
+        ))
     }
 
     /// A ZERO-ARGUMENT collection member asked of a type this file implements ITSELF.
@@ -1285,11 +1327,12 @@ impl BodyLowering<'_, '_, '_> {
         &mut self,
         symbol: &str,
         carried: &[Ty],
-        answer: Ty,
+        result: (Ty, Ty),
         receiver: u32,
         args: &[u32],
         ret: Ty,
     ) -> Result<Option<Value>, Unsupported> {
+        let (answer, declared) = result;
         let mut operands = vec![self.reference(receiver)?];
         for (argument, ty) in args.iter().zip(&carried[1..]) {
             let Some(value) = self.coerce(*argument, *ty)? else {
@@ -1306,7 +1349,7 @@ impl BodyLowering<'_, '_, '_> {
         if self.terminated {
             return Ok(Some(value));
         }
-        self.convert(value, Some(answer), ret)
+        self.convert_runtime_member_result(value, answer, declared, ret)
     }
 }
 

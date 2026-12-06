@@ -340,6 +340,9 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             .clif()
             .expect("an element is never `Unit`");
         let value = self.builder.ins().load(clif, trusted(), address, 0);
+        if shape.stored == any() {
+            return self.convert_checked_boxed_result(value, ret);
+        }
         self.convert(value, Some(shape.stored), ret)
     }
 

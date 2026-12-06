@@ -429,7 +429,14 @@ impl BodyLowering<'_, '_, '_> {
         } else {
             return None;
         };
-        Some(self.map_call(symbol, &carried, answer, receiver, args, ret))
+        Some(self.map_call(
+            symbol,
+            &carried,
+            (answer, signature.ret),
+            receiver,
+            args,
+            ret,
+        ))
     }
 
     /// A checked dependency-property read over the runtime's map/set representation. The selected
@@ -443,7 +450,7 @@ impl BodyLowering<'_, '_, '_> {
         Some(self.map_call(
             property.symbol,
             &[any()],
-            property.answer,
+            (property.answer, ret),
             receiver,
             &[],
             ret,
@@ -510,11 +517,12 @@ impl BodyLowering<'_, '_, '_> {
         &mut self,
         symbol: &str,
         carried: &[Ty],
-        answer: Ty,
+        result: (Ty, Ty),
         receiver: u32,
         args: &[u32],
         ret: Ty,
     ) -> Result<Option<Value>, Unsupported> {
+        let (answer, declared) = result;
         let mut operands = vec![self.reference(receiver)?];
         for (argument, ty) in args.iter().zip(&carried[1..]) {
             let Some(value) = self.coerce(*argument, *ty)? else {
@@ -528,7 +536,7 @@ impl BodyLowering<'_, '_, '_> {
         let Some(value) = self.runtime_call(symbol, carried, answer, &operands)? else {
             return Ok(None);
         };
-        self.convert(value, Some(answer), ret)
+        self.convert_runtime_member_result(value, answer, declared, ret)
     }
 }
 

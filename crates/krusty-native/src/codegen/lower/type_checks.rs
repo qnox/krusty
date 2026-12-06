@@ -418,6 +418,43 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         self.checked_reference(value, tested, descriptor)
     }
 
+    /// Read a value from a reference slot whose Kotlin type is selected at the use site. A
+    /// primitive target must test its own wrapper before reading the primitive carrier.
+    pub(super) fn convert_checked_boxed_result(
+        &mut self,
+        value: Value,
+        result: Ty,
+    ) -> Result<Option<Value>, Unsupported> {
+        if self.terminated {
+            return Ok(None);
+        }
+        if result == Ty::Unit || result == any() || result.non_null().is_ty_param() {
+            return self.convert(value, Some(any()), result);
+        }
+        let checked = match self.instance_check_descriptor(result)? {
+            Some(descriptor) => self.checked_reference(value, result, descriptor)?,
+            None => value,
+        };
+        if self.terminated {
+            return Ok(None);
+        }
+        self.convert(checked, Some(any()), result)
+    }
+
+    /// The runtime returns an erased reference for a member declared to return a type parameter.
+    pub(super) fn convert_runtime_member_result(
+        &mut self,
+        value: Value,
+        carrier: Ty,
+        declared: Ty,
+        selected: Ty,
+    ) -> Result<Option<Value>, Unsupported> {
+        if carrier == any() && declared.non_null().is_ty_param() {
+            return self.convert_checked_boxed_result(value, selected);
+        }
+        self.convert(value, Some(carrier), selected)
+    }
+
     fn checked_reference(
         &mut self,
         value: Value,
