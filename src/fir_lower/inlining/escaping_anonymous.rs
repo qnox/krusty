@@ -468,7 +468,7 @@ fn specialized_class(
         let Some(cloned_root) = cloned_root else {
             continue;
         };
-        property_copies.push(cloned_root);
+        property_copies.push((root, cloned_root));
         owned.extend(cloned_owned);
     }
     let class_id = ir.add_class(copy);
@@ -534,7 +534,10 @@ fn specialized_class(
         ir,
         class_id,
         order,
-        &property_copies,
+        &property_copies
+            .iter()
+            .map(|&(_, copy)| copy)
+            .collect::<Vec<_>>(),
         &lambdas,
         class_name,
         expansion.site.inline_callee_source_name,
@@ -564,7 +567,7 @@ fn specialized_class(
         .get(&class_id)
         .map(|record| record.pending_property_roots.clone())
         .unwrap_or_default();
-    for root in pending_roots {
+    for (_, root) in pending_roots {
         let owned = expression_ids(ir, root);
         retarget(ir, root, &owned, expansion, seen, renames, detached_impls)?;
     }
@@ -625,7 +628,7 @@ fn property_roots(ir: &crate::ir::IrFile, class: ClassId) -> Vec<ExprId> {
     // A copy taken before accessors exist keeps those roots on its specialization record.
     // The next expansion clones that record; the copy has no checked-property entry of its own.
     if let Some(record) = ir.specialized_anonymous_classes.get(&class) {
-        roots.extend(record.pending_property_roots.iter().copied());
+        roots.extend(record.pending_property_roots.iter().map(|&(_, copy)| copy));
     }
     roots.sort_unstable();
     roots.dedup();
@@ -979,14 +982,7 @@ fn publish_one_copy(
     needed.dedup();
     let mut nested = Vec::new();
     for method in needed {
-        let (cloned, owned) = clone_member_function(
-            ir,
-            method,
-            copy_name,
-            &spec.bindings,
-            &spec.reified_bindings,
-            source_name,
-        )?;
+        let (cloned, owned) = clone_member_function(ir, method, copy_name, &spec, source_name)?;
         remap_owned_class(ir, &owned, source, copy_id, source_name, copy_name);
         clones.insert(method, cloned);
         ir.classes[copy_id as usize].methods.push(cloned);
@@ -1504,8 +1500,7 @@ fn clone_member_function(
     ir: &mut crate::ir::IrFile,
     method: FunId,
     dispatch_receiver: TypeName,
-    bindings: &HashMap<String, Ty>,
-    reified_bindings: &HashMap<String, Ty>,
+    spec: &crate::ir::IrSpecializedAnonymousClass,
     class_name: TypeName,
 ) -> Result<(FunId, Vec<ExprId>), super::super::FirLoweringFailure> {
     let function = ir
@@ -1514,11 +1509,14 @@ fn clone_member_function(
         .cloned()
         .ok_or_else(|| malformed(class_name))?;
     let body = function.body.ok_or_else(|| malformed(class_name))?;
-    let (cloned_body, cloned) = crate::ir::clone_expression_dag(ir, body);
+    // Accessor materialization wraps the original checked body in its return boundary. Reuse the
+    // exact body the call-site copy already specialized, retaining the new wrapper around it.
+    let (cloned_body, cloned) =
+        crate::ir::clone_expression_dag_reusing(ir, body, &spec.pending_property_roots);
     let mut copied = cloned.values().copied().collect::<Vec<_>>();
     copied.sort_unstable();
     for copy in &copied {
-        specialize_inline_copy(ir, *copy, bindings, reified_bindings)
+        specialize_inline_copy(ir, *copy, &spec.bindings, &spec.reified_bindings)
             .ok_or_else(|| malformed(class_name))?;
     }
     let mut shape = function;
