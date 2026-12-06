@@ -144,7 +144,14 @@ impl Emitter<'_> {
         // marks its closing line before the return materializes its value. The `nop` kotlinc
         // writes there always shares that line with the value's load or the `return` and is
         // cleaned up, so it is not written.
-        if let Some(line) = self.ir.fallthrough_return_line(returned) {
+        // An inlined expansion that ended on its own closing `nop` keeps the `Unit` it produced
+        // under that line; the return takes its line at the physical return after it.
+        let after_frame_nop = code.ends_on_discarded_unit_after_anchor_nop();
+        let fallthrough_line = self.ir.fallthrough_return_line(returned);
+        let deferred_line = fallthrough_line
+            .or_else(|| value.and_then(|value| self.ir.source_line(value)))
+            .filter(|_| after_frame_nop);
+        if let Some(line) = fallthrough_line.filter(|_| !after_frame_nop) {
             code.mark_line(line);
         }
         let Some(value) = value else {
@@ -186,6 +193,9 @@ impl Emitter<'_> {
         }
         if let Some(&result) = self.suspended_result_returns.get(&returned) {
             self.emit_suspended_result_return(result, code);
+        }
+        if let Some(line) = deferred_line {
+            code.mark_line(line);
         }
         let survives = self.emit_finalizers_before_return(code);
         if !completes_without_result {
