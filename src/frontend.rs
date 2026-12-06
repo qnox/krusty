@@ -1277,6 +1277,8 @@ fn analyze_source_set_impl<F>(
 where
     F: FnOnce(&[File], &mut FrontendSymbols),
 {
+    let implicit_fragments = SourceInput::infer_fragments(sources);
+    let sources = implicit_fragments.as_deref().unwrap_or(sources);
     let project_features = session.features();
     let AnalysisScope {
         checked_count,

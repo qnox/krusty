@@ -344,6 +344,27 @@ pub struct SourceInput<'a> {
 }
 
 impl<'a> SourceInput<'a> {
+    /// The implicit common and platform fragments of a source set configured through common
+    /// source membership. Explicit fragment graphs carry their own visibility edges.
+    pub(crate) fn infer_fragments(sources: &[Self]) -> Option<Vec<Self>> {
+        if sources.iter().any(|source| source.fragment.is_some())
+            || !sources.iter().any(|source| source.is_common)
+            || sources.iter().all(|source| source.is_common)
+        {
+            return None;
+        }
+        let common = SourceFragment::new(0, []);
+        let platform = SourceFragment::new(1, [0]);
+        Some(
+            sources
+                .iter()
+                .map(|&source| {
+                    source.with_fragment(if source.is_common { common } else { platform })
+                })
+                .collect(),
+        )
+    }
+
     pub fn new(kind: SourceKind, text: &'a str) -> Self {
         Self {
             kind,
