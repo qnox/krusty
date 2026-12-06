@@ -46,6 +46,18 @@ impl Parser<'_> {
         span
     }
 
+    /// Preserve annotations when grouping changes the start offset of the same type.
+    pub(super) fn move_leading_type_annotations(&mut self, from: u32, to: u32) {
+        if from == to {
+            return;
+        }
+        if let Some(mut outer) = self.file.type_annotations.remove(&from) {
+            let inner = self.file.type_annotations.entry(to).or_default();
+            outer.append(inner);
+            *inner = outer;
+        }
+    }
+
     /// Whether the token at `at` starts exactly where the previous token ends, with no whitespace
     /// or comment between them.
     pub(super) fn token_adjoins_previous(&self, at: usize) -> bool {
