@@ -1265,24 +1265,8 @@ fn implicit_enum_member_class(
     platform: &dyn SemanticPlatform,
     selected: KlibBodyCallable<'_>,
 ) -> Option<crate::libraries::KlibBodyClassContract> {
-    use crate::types::SemanticCallRole;
-    if !matches!(
-        selected.semantic_role(),
-        Some(
-            SemanticCallRole::KotlinEnumValues
-                | SemanticCallRole::KotlinEnumValueOf
-                | SemanticCallRole::KotlinEnumEntries
-        )
-    ) {
-        return None;
-    }
-    let Some(crate::types::SemanticCallableOwner::Classifier(classifier)) =
-        selected.declaration_owner()
-    else {
-        return None;
-    };
     platform
-        .klib_body_class_contract(classifier)
+        .klib_body_class_contract(selected.implicit_enum_instance_owner()?)
         .filter(|class| class.kind == crate::libraries::TypeKind::Enum)
 }
 
