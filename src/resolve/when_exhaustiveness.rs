@@ -13,8 +13,8 @@ use crate::types::{wk, Ty, TyKind, TypeName};
 #[derive(Clone, Debug, Default)]
 pub(super) struct ExhaustiveWhens {
     whens: HashSet<ExprId>,
-    /// Exhaustive subject `when`s without an `else` whose implicit `else` calls
-    /// `throwNoWhenBranchMatchedException(subject)` (`+NoWhenBranchMatchedExceptionWithMessage`).
+    /// Exhaustive subject `when`s without an `else` eligible to pass their subject to the
+    /// failure helper, if the selected libraries provide it.
     failing_with_subject: HashSet<ExprId>,
     /// That function as resolution selected it, once for the file. `None` when the provider
     /// declares no applicable one.
@@ -434,14 +434,14 @@ impl super::TypeInfo {
         self.exhaustive_whens.contains(&expression)
     }
 
-    /// The failure the exhaustive subject `when` at `expression` reaches when no branch matches,
-    /// when kotlinc builds it as a call that takes the subject: `Some(None)` when the provider
-    /// declares no applicable `throwNoWhenBranchMatchedException`. `None` for every other `when`.
-    pub fn when_subject_failure(&self, expression: ExprId) -> Option<Option<&RuntimeFunction>> {
+    /// The selected failure helper for an eligible `when`. Older libraries lack the helper and
+    /// use the ordinary `NoWhenBranchMatchedException` construction.
+    pub fn when_subject_failure(&self, expression: ExprId) -> Option<&RuntimeFunction> {
         let whens = &self.exhaustive_whens;
         whens
             .failing_with_subject
             .contains(&expression)
             .then_some(whens.subject_failure.as_ref())
+            .flatten()
     }
 }
