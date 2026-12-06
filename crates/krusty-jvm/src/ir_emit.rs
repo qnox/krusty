@@ -3377,6 +3377,16 @@ fn emit_enum_class(
     // `$ENTRIES = EnumEntriesKt.enumEntries($VALUES)`. BUILT here but ADDED last (kotlinc orders it
     // after values/valueOf/getEntries/$values); the linked `CodeBuilder` is self-contained.
     let mut clinit_lines: Vec<(u16, u32)> = Vec::new();
+    let clinit_statics: Vec<_> = owner_statics
+        .iter()
+        .filter_map(|&(index, property)| {
+            Some((
+                index,
+                property,
+                static_fields::stored_clinit_initializer(ir, property)?,
+            ))
+        })
+        .collect();
     let clinit = {
         let mut e = Emitter::new(
             ir,
@@ -3391,6 +3401,7 @@ fn emit_enum_class(
             c.enum_entries
                 .iter()
                 .flat_map(|entry| entry.argument_prelude.iter().chain(&entry.args).copied())
+                .chain(clinit_statics.iter().map(|&(_, _, init)| init))
                 .chain(ir.companion_clinit_body(c.fq_name)),
         );
         e.enter_class_initializer(env.signature_symbols);
@@ -3421,27 +3432,13 @@ fn emit_enum_class(
             "Lkotlin/enums/EnumEntries;",
         );
         clinit.putstatic(entref, 1);
-        // An ENUM initializes its `Companion` FIRST, then the serializer statics that read through
-        // it (`$cachedSerializer$delegate`) — the reverse of a plain class's `<clinit>` order, and
-        // the same precedence the leading field block uses.
-        emit_companion_init(e.cw, &mut clinit, &fq, c);
-        // A static's store gets its OWN `<clinit>` line entry, as each entry's construction does;
-        // after a generated (not hoisted) one the trailing `return` maps to the closing line.
-        // `add_method` DROPS a `<clinit>` builder's line marks: only `set_method_lines` lands them.
-        let mut stepped_away = false;
-        for &(static_index, s) in &owner_statics {
-            let Some(init) = static_fields::stored_clinit_initializer(ir, s) else {
-                continue;
-            };
-            if s.line != 0 && clinit_lines.last().map(|&(_, l)| l) != Some(s.line) {
-                clinit_lines.push((clinit.bytes.len() as u16, s.line));
-                stepped_away |= !ir.is_jvm_companion_hoisted_static(static_index);
-            }
-            e.emit_static_initializer_store(&fq, static_index, init, &mut clinit);
-        }
-        if let Some(body) = ir.companion_clinit_body(c.fq_name) {
-            e.emit_companion_clinit_body(c, &fq, body, &mut clinit, &mut clinit_lines);
-        }
+        let stepped_away = e.emit_enum_static_initializers(
+            c,
+            &fq,
+            &clinit_statics,
+            &mut clinit,
+            &mut clinit_lines,
+        );
         // The trailing `return` is mapped back only when a generated store STEPPED AWAY from the
         // entries' line; otherwise kotlinc writes no closing entry.
         if stepped_away
