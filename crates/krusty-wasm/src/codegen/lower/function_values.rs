@@ -362,23 +362,26 @@ impl Body<'_> {
             .copied()
             .chain(reference.bound_receiver)
             .collect();
-        let kind = self.callable_reference_kind(reference)?;
+        // A conversion of a function value has no declaration to compare: each conversion is a
+        // value of its own, equal only to itself, as kotlinc's KLIB backends make it.
+        let equality = if matches!(
+            reference.target,
+            krusty::ir::IrCallableReferenceTarget::FunctionValueConversion { .. }
+        ) {
+            FunctionEquality::Identity
+        } else {
+            FunctionEquality::Declaration {
+                kind: self.callable_reference_kind(reference)?,
+                receiver: reference.bound_receiver.map(|_| reference.captures.len()),
+                contexts: reference.bound_context_slots().len(),
+            }
+        };
         let FunctionValueClass {
             class,
             entry,
             arity,
             captures: layout,
-        } = self.function_value(
-            id,
-            reference.adapter,
-            &captures,
-            FunctionEquality::Declaration {
-                kind,
-                receiver: reference.bound_receiver.map(|_| reference.captures.len()),
-                contexts: reference.bound_context_slots().len(),
-            },
-            None,
-        )?;
+        } = self.function_value(id, reference.adapter, &captures, equality, None)?;
         // A reference answers `KCallable.name` with its declaration's name, whatever type the
         // program reads it through. One that cannot say its name gets no `name` member.
         if let Some(name) = krusty::backend::reference_names::callable_reference_name(
