@@ -86,6 +86,7 @@ pub(crate) use module_symbols::*;
 pub use overrides::*;
 pub use parameters::*;
 pub use retained_bodies::*;
+pub(crate) use signature::error_type_aliases::ErrorTypeAlias;
 pub use signature::*;
 pub use signature_extract::*;
 pub use source_lambda::*;

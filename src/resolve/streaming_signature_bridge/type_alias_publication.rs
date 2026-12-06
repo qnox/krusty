@@ -96,10 +96,23 @@ fn publish_type_alias(
         owner: stub.id,
         source: stub.source,
     };
-    let expansion = semantics
-        .resolve_explicit_header_type(scope, syntax)
-        .map_err(|_| ())?;
-    let target = crate::libraries::type_alias_target_classifier(expansion).ok_or(())?;
+    let expansion = match semantics.resolve_explicit_header_type(scope, syntax) {
+        Ok(expansion) if !expansion.mentions_error() => expansion,
+        Ok(expansion) => {
+            record_error_type_alias(index, stub.id, identity, declaration_name, expansion);
+            return Err(());
+        }
+        Err(_) => {
+            // The right-hand side already recorded its own diagnostic. Keep the alias name bound
+            // so a use expands to that error instead of reporting the alias as unresolved.
+            record_error_type_alias(index, stub.id, identity, declaration_name, Ty::Error);
+            return Err(());
+        }
+    };
+    let Some(target) = crate::libraries::type_alias_target_classifier(expansion) else {
+        record_error_type_alias(index, stub.id, identity, declaration_name, expansion);
+        return Err(());
+    };
     index
         .publish_type_alias_header(
             stub.id,
@@ -110,6 +123,23 @@ fn publish_type_alias(
             crate::spelling::Spelled::default(),
         )
         .map_err(|_| ())
+}
+
+fn record_error_type_alias(
+    index: &mut crate::fir::ResolvedModuleIndex,
+    declaration: crate::fir::DeclarationId,
+    identity: crate::types::TypeName,
+    declaration_name: crate::types::ClassifierDeclarationName,
+    expansion: crate::types::Ty,
+) {
+    let target = crate::libraries::type_alias_target_classifier(expansion).unwrap_or(identity);
+    index.record_error_type_alias(crate::fir::ErrorTypeAlias {
+        declaration,
+        identity,
+        declaration_name: Some(declaration_name),
+        target,
+        expansion,
+    });
 }
 
 #[cfg(test)]

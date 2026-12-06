@@ -151,3 +151,50 @@ fn a_delegated_function_with_a_resolved_return_type_is_accepted() {
     assert_eq!(krusty.len(), reference.len());
     assert_eq!(krusty, reference);
 }
+
+const ALIAS_BEFORE: &str = "\
+typealias Hash = Missing\n\
+interface Store {\n    \
+fun get(name: String): Hash?\n\
+}\n\
+abstract class StoreBridge(val store: Store) : Store by store\n";
+
+const ALIAS_AFTER: &str = "\
+interface Store {\n    \
+fun get(name: String): Hash?\n\
+}\n\
+typealias Hash = Missing\n\
+abstract class StoreBridge(val store: Store) : Store by store\n";
+
+const ALIAS_PROPERTY: &str = "\
+interface Store {\n    \
+val item: Hash?\n\
+}\n\
+typealias Hash = Missing\n\
+abstract class StoreBridge(val store: Store) : Store by store\n";
+
+/// A return type that is a typealias to an unresolved type. kotlinc reports only the alias's
+/// right-hand side. The alias name still binds, and delegation still implements the member, so
+/// the object in the other file is not rejected as abstract.
+#[test]
+fn a_delegated_function_returning_an_unresolved_typealias_reports_only_that_type() {
+    assert_same_diagnostics(
+        "typealias before the interface",
+        ALIAS_BEFORE,
+        &["iface.kt:1:18: unresolved reference 'Missing'."],
+    );
+    assert_same_diagnostics(
+        "typealias after the interface",
+        ALIAS_AFTER,
+        &["iface.kt:4:18: unresolved reference 'Missing'."],
+    );
+}
+
+#[test]
+fn a_delegated_property_of_an_unresolved_typealias_reports_only_that_type() {
+    assert_same_diagnostics(
+        "typealias property",
+        ALIAS_PROPERTY,
+        &["iface.kt:4:18: unresolved reference 'Missing'."],
+    );
+}

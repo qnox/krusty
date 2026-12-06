@@ -28,7 +28,8 @@ pub(in crate::resolve) struct SourceAliasScope<'a> {
 }
 
 /// Resolve `alias` and publish its expansion, its target classifier, and its spelling template.
-/// An alias whose right-hand side does not resolve publishes nothing; its diagnostic is reported.
+/// An expansion that mentions an error stays visible: the right-hand side already reported that
+/// error, and a use of the alias is that expansion rather than a second unresolved name.
 pub(in crate::resolve) fn publish_source_alias(
     table: &mut SymbolTable,
     alias: SourceAlias<'_>,
@@ -45,7 +46,8 @@ pub(in crate::resolve) fn publish_source_alias(
         &mut target_spellings,
     );
     let expansion = ty_of_ref(&expanded_target, scope.names, &symbolic, diags);
-    if expansion == Ty::Error {
+    if expansion.mentions_error() {
+        publish_error_alias(table, alias, expansion);
         return;
     }
     let spellings = crate::spelling::SourceSpellings {
@@ -82,6 +84,29 @@ pub(in crate::resolve) fn publish_source_alias(
     table
         .alias_expansion_spellings
         .insert(alias.identity, (spelling, formals, expansion));
+}
+
+/// Keep a typealias whose expansion mentions an error as a name-resolution edge. No spelling
+/// template is recorded: metadata is not emitted for a failed expansion, and a resolved type
+/// rejects the error. The target classifier is the expansion's classifier when it has one
+/// (`List<Missing>` still names `List`) and the alias's own identity otherwise.
+fn publish_error_alias(table: &mut SymbolTable, alias: SourceAlias<'_>, expansion: Ty) {
+    let target =
+        crate::libraries::type_alias_target_classifier(expansion).unwrap_or(alias.identity);
+    table.source_alias_fqns.insert(alias.identity, target);
+    if let Some((owner, name)) = alias.nested_in {
+        table
+            .nested_type_aliases
+            .insert((owner, name.to_owned()), alias.identity);
+    }
+    table.source_alias_expansions.insert(
+        alias.identity,
+        crate::libraries::TypeAliasTemplate {
+            declaration_name: Some(alias.declaration_name),
+            formals: alias.formals.to_vec(),
+            expansion,
+        },
+    );
 }
 
 /// Every type-use annotation application of one compact source, as Pass 1 bound it, and the name
