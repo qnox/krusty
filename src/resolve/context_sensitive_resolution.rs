@@ -40,6 +40,9 @@ pub(super) fn contextual_test_classifier(
 ) -> Option<TypeName> {
     use crate::types::{type_name_nested_child, ClassifierDeclarationName};
 
+    if std::env::var_os("KRUSTY_TRACE_CONTEXTUAL_TYPES").is_some() {
+        eprintln!("contextual lookup {name}: expected {expected:?}");
+    }
     let expected = definite_contextual_type(
         source,
         expected,
@@ -94,6 +97,13 @@ fn definite_contextual_type(
             definite_contextual_type(source, inner, has_extra_bounds, active)
         }
         TyKind::TyParam(identity, bound) | TyKind::Var(identity, bound) => {
+            if std::env::var_os("KRUSTY_TRACE_CONTEXTUAL_TYPES").is_some() {
+                eprintln!(
+                    "contextual formal {identity:?}, embedded {bound:?}, declared {:?}, extra: {}",
+                    source.type_variable_bounds(identity.as_str()),
+                    has_extra_bounds(expected)
+                );
+            }
             if has_extra_bounds(expected) || !active.insert(identity) {
                 return None;
             }
