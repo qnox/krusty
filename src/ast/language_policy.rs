@@ -121,7 +121,7 @@ pub struct FileLanguagePolicy {
     /// member of a generic superclass's companion. `None` on a release without the feature, which
     /// does not report it.
     pub subclass_companion_protected_with_generics: Option<FeatureDeprecation>,
-    /// Declaration-use deprecation migrations selected at the language-feature boundary.
+    /// Deprecation migrations selected at the language-feature boundary.
     pub deprecation_migrations: crate::features::DeprecationMigrations,
     /// `+ForbidOperatorEqualsInEnumEntriesAndAnonymousObjects`: a non-overriding `operator fun
     /// equals` in an enum entry or anonymous object is an error rather than a deprecation warning.
