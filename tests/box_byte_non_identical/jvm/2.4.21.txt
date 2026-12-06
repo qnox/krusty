@@ -225,7 +225,6 @@ classDelegation/generic.kt
 classDelegation/method.kt
 classLiteral/bound/sideEffect.kt
 classes/comanionObjectFieldVsClassField.kt
-classes/defaultObjectSameNamesAsInOuter.kt
 classes/delegationGenericArg.kt
 classes/delegationGenericArgUpperBound.kt
 classes/delegationGenericLongArg.kt
@@ -675,7 +674,6 @@ delegatedProperty/optimizedDelegatedProperties/kt40815_3.kt
 delegatedProperty/optimizedDelegatedProperties/kt42253.kt
 delegatedProperty/optimizedDelegatedProperties/kt48825.kt
 delegatedProperty/optimizedDelegatedProperties/mixedArgumentSizes.kt
-delegatedProperty/privateVar.kt
 delegatedProperty/provideDelegate/delegatedPropertyWithIdProvideDelegate.kt
 delegatedProperty/provideDelegate/inClass.kt
 delegatedProperty/provideDelegate/inlineProvideDelegate.kt
@@ -1318,7 +1316,6 @@ multiplatform/k2/basic/expectActualTypealiasCoercion.kt
 multiplatform/k2/basic/extensionFunctionInDelegatedSam.kt
 multiplatform/k2/basic/intersectionOverrideInCommonModule.kt
 multiplatform/k2/basic/intersectionOverrideWithDefaultParameterInCommonModule.kt
-multiplatform/k2/basic/kt-56329.kt
 multiplatform/k2/basic/localIntersectionOverrideInCommonModule.kt
 multiplatform/k2/basic/localIntersectionOverrideWithDefaultParameterInCommonModule.kt
 multiplatform/k2/basic/localSubstitutionOverrideInCommonModule.kt
@@ -1426,7 +1423,6 @@ primitiveTypes/kt46864_double.kt
 primitiveTypes/kt46864_long.kt
 primitiveTypes/kt756.kt
 primitiveTypes/reassignDestructured.kt
-properties/accessToPrivateProperty.kt
 properties/augmentedAssignmentsAndIncrements.kt
 properties/backingField/anyPropertyWithValueClassExplicitBackingField.kt
 properties/backingField/anySupertypeValueClassAnyMethodsWithExplicitBackingField.kt
@@ -1445,14 +1441,10 @@ properties/classFieldInsideNested.kt
 properties/classObjectProperties.kt
 properties/classPrivateArtificialFieldInsideNested.kt
 properties/companionFieldInsideLambda.kt
-properties/companionPrivateField.kt
 properties/companionPrivateFieldInsideLambda.kt
 properties/complexPropertyInitializer.kt
 properties/const/intermoduleInlineConst.kt
 properties/kt1159.kt
-properties/kt2892.kt
-properties/kt3118.kt
-properties/kt3556.kt
 properties/kt4373.kt
 properties/lateinit/accessorExceptionPublic.kt
 properties/lateinit/local/capturedLocalLateinit.kt
@@ -1827,7 +1819,6 @@ regressions/ordinaryClassCompanionBlockValueResult.kt
 regressions/overloadedExtensionReferenceArgument.kt
 regressions/primitiveArrayStorage.kt
 regressions/primitiveTypeTests.kt
-regressions/propertyInitializedByFunctionOfSameName.kt
 regressions/propertyReferenceIdentityAcrossModules.kt
 regressions/rangeEqualityThroughProgression.kt
 regressions/referenceArrayStoreEvaluatesValueBeforeBoundsCheck.kt
@@ -1990,7 +1981,6 @@ typeMapping/nothing.kt
 typeMapping/nullNothing.kt
 typeMapping/nullableNothing.kt
 typealias/abbreviationWithCapturedType.kt
-typealias/importNestedTypealiasFromAnotherModule.kt
 typealias/localTypeAliases.kt
 typealias/nestedTypeAliasesAndStaticScope.kt
 typealias/nestedTypeAliasesAndTypeArguments.kt

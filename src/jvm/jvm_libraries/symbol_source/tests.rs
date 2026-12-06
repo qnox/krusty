@@ -84,6 +84,7 @@ fn declaration_name_query_jvm_preserves_snapshot_ownership_and_unknown_metadata(
                 visibility: crate::types::Visibility::Public,
                 expansion_spelling: Default::default(),
                 decl_order: 0,
+                nested: false,
             };
             let (d1, d2) =
                 crate::metadata::builder::build_package(&[], &[], &[alias], (None, &[]), true);

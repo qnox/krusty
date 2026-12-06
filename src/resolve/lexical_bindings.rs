@@ -222,14 +222,14 @@ impl Checker<'_> {
         scope: &CheckerScope<'_>,
         name: &str,
         ty: Ty,
-    ) {
+    ) -> u32 {
         self.declare_with_origin(
             scope,
             name,
             ty,
             false,
             ValueBindingDeclaration::context_parameter(),
-        );
+        )
     }
 
     pub(super) fn declare_inferred(
@@ -392,16 +392,17 @@ impl Checker<'_> {
         equality_bound_owner: Option<Ty>,
         is_context_parameter: bool,
     ) {
-        if is_context_parameter {
-            self.declare_context_parameter(scope, &parameter.name, ty);
+        let identity = if is_context_parameter {
+            self.declare_context_parameter(scope, &parameter.name, ty)
         } else {
-            self.declare(scope, &parameter.name, ty, false);
-        }
+            self.declare(scope, &parameter.name, ty, false)
+        };
         self.record_lexical_declaration(
             scope,
             &parameter.name,
             LexicalValueRole::Parameter(parameter.span),
         );
+        self.record_parameter_abbreviation(identity, parameter, ty);
         let explicit = self.with_parameter_policies(scope, parameter.into(), |checker| {
             checker.check_explicit_equality_bound(scope, parameter, equality_bound_owner)
         });

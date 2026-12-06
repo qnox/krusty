@@ -241,83 +241,52 @@ impl CompactSelectedResultPublication {
         receiver: Option<Ty>,
         arguments: &[Ty],
         declaring_self: impl FnOnce(TypeName) -> Option<Ty>,
-        mut view: impl FnMut(Ty, TypeName) -> Option<(Ty, Vec<Ty>)>,
+        view: impl FnMut(Ty, TypeName) -> Option<(Ty, Vec<Ty>)>,
     ) -> Option<crate::libraries::DeclaredResultAlias> {
         let declared = self.result_alias?;
-        let (mut formals, _) = self.formals();
-        // A member's result may mention its declaring classifier's parameters even where the
-        // selection carries the receiver already applied: bind them through that classifier.
+        let (formals, _) = self.formals();
         let declaring_self = self.declaring_owner.and_then(declaring_self);
-        if let Some(declaring_self) = declaring_self {
-            let mut declaring_formals = Vec::new();
-            collect_type_parameters(declaring_self, &mut declaring_formals);
-            for formal in declaring_formals {
-                if !formals.contains(&formal) {
-                    formals.push(formal);
-                }
-            }
-        }
-        let mut constraints: HashMap<String, Vec<Ty>> = HashMap::default();
-        let mut view = |actual, _: &Ty, owner| view(actual, owner);
-        let mut constrain = |declared: Ty, actual: Ty| {
-            constrain_parameters(
-                &formals,
-                declared,
-                actual,
-                &actual,
-                &mut constraints,
-                StarProjectionPolicy::Descend,
-                &mut view,
-            );
-        };
-        // The selection's solved substitution comes first: each binding below keeps its first
-        // constraint, so an operand's own narrower type never replaces what selection solved.
+        let mut constraints = Vec::new();
+        // Solved parameters come first. A narrower argument cannot override the selection.
         if let Some(signature) = &self.signature {
-            // Both sides come from the one selection, in the coordinates it selected in. A
-            // disagreement means they do not, and no binding read across them would be sound.
             if signature.params.len() != self.selected_parameters.len() {
                 return None;
             }
-            for (&declared, &selected) in signature.params.iter().zip(&self.selected_parameters) {
-                constrain(declared, selected);
-            }
+            constraints.extend(
+                signature
+                    .params
+                    .iter()
+                    .copied()
+                    .zip(self.selected_parameters.iter().copied()),
+            );
         }
-        constrain(self.declared, self.selected);
-        if let (Some(declared), Some(actual)) = (self.receiver, receiver) {
-            constrain(declared, actual);
-        }
-        if let (Some(declared), Some(actual)) = (declaring_self, receiver) {
-            constrain(declared, actual);
-        }
+        constraints.push((self.declared, self.selected));
+        constraints.extend(self.receiver.zip(receiver));
+        constraints.extend(declaring_self.zip(receiver));
         if let Some(signature) = &self.signature {
-            for (actual, binding) in arguments.iter().zip(&self.arguments) {
-                let Some(binding) = binding else {
-                    continue;
-                };
-                let Some(&parameter) = signature.params.get(binding.parameter as usize) else {
-                    continue;
-                };
-                let parameter = if binding.vararg_element {
-                    parameter.array_read_elem().unwrap_or(parameter)
-                } else {
-                    parameter
-                };
-                constrain(parameter, *actual);
-            }
+            constraints.extend(arguments.iter().zip(&self.arguments).filter_map(
+                |(&actual, binding)| {
+                    let binding = binding.as_ref()?;
+                    let &parameter = signature.params.get(binding.parameter as usize)?;
+                    let declared = if binding.vararg_element {
+                        parameter.array_read_elem().unwrap_or(parameter)
+                    } else {
+                        parameter
+                    };
+                    Some((declared, actual))
+                },
+            ));
         }
-        let mut bindings = constraints
-            .into_iter()
-            .filter_map(|(formal, values)| Some((formal, *values.first()?)))
-            .collect::<HashMap<_, _>>();
-        // Written type arguments are the selection's substitution as written: they bind the
-        // declaration's own formals even where nothing else mentions them (`emptyTagged<Int>()`).
-        if let Some(signature) = &self.signature {
-            for (formal, &argument) in signature.formals.iter().zip(&self.explicit_type_arguments) {
-                if argument != Ty::Error {
-                    bindings.insert(formal.as_str().to_owned(), argument);
-                }
-            }
-        }
+        let explicit = self.signature.iter().flat_map(|signature| {
+            signature
+                .formals
+                .iter()
+                .copied()
+                .zip(self.explicit_type_arguments.iter().copied())
+                .filter(|&(_, argument)| argument != Ty::Error)
+        });
+        let (formals, bindings) =
+            bind_result_alias_arguments(formals, declaring_self, constraints, explicit, view);
         let mut mentioned = Vec::new();
         for argument in declared.arguments().iter() {
             collect_type_parameters(*argument, &mut mentioned);
@@ -1041,6 +1010,53 @@ impl ResolvedCall {
 /// Collect facts for callable type parameters from one checked actual/declaration pair. The caller
 /// supplies only how its payload is viewed through a resolved supertype; wrapper and parameter-tree
 /// traversal is shared by flexible-interval and enhanced-nullability publication.
+/// Bind a result alias's formals in the coordinates of the selected declaration. The first
+/// constraint for each formal wins. An exact solved or written argument can replace it.
+pub(super) fn bind_result_alias_arguments(
+    mut formals: Vec<crate::types::TyParamName>,
+    declaring_self: Option<Ty>,
+    inputs: impl IntoIterator<Item = (Ty, Ty)>,
+    exact: impl IntoIterator<Item = (crate::types::TyParamName, Ty)>,
+    mut applied_view: impl FnMut(Ty, TypeName) -> Option<(Ty, Vec<Ty>)>,
+) -> (
+    Vec<crate::types::TyParamName>,
+    crate::symbol_resolver::GSigBinds,
+) {
+    if let Some(declaring_self) = declaring_self {
+        let mut declaring_formals = Vec::new();
+        collect_type_parameters(declaring_self, &mut declaring_formals);
+        for formal in declaring_formals {
+            if !formals.contains(&formal) {
+                formals.push(formal);
+            }
+        }
+    }
+    let mut constraints: HashMap<String, Vec<Ty>> = HashMap::default();
+    let mut view = |actual, _: &Ty, owner| applied_view(actual, owner);
+    for (declared, actual) in inputs {
+        constrain_parameters(
+            &formals,
+            declared,
+            actual,
+            &actual,
+            &mut constraints,
+            StarProjectionPolicy::Descend,
+            &mut view,
+        );
+    }
+    let mut bindings = constraints
+        .into_iter()
+        .filter_map(|(formal, values)| {
+            Some((
+                crate::types::TyParamName::from(formal.as_str()),
+                *values.first()?,
+            ))
+        })
+        .collect::<crate::symbol_resolver::GSigBinds>();
+    bindings.extend(exact);
+    (formals, bindings)
+}
+
 pub(super) fn constrain_parameters<F: Clone>(
     formals: &[crate::types::TyParamName],
     declared: Ty,
