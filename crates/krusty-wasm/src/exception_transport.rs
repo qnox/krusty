@@ -24,6 +24,7 @@ pub(super) struct ExceptionTransport {
     structure: u32,
     /// Gives a new object its identity hash.
     allocate_hash: u32,
+    capture_stack: Option<u32>,
     classes: class_registry::RuntimeClasses,
     /// The dispatch table global of each declared class, by its struct.
     tables: HashMap<u32, u32>,
@@ -35,6 +36,7 @@ impl ExceptionTransport {
         objects: &ObjectRoot,
         identity: &IdentityObjects,
         string: ValType,
+        capture_stack: Option<u32>,
     ) -> Self {
         let tag = module.exception_tag(vec![REFERENCE]);
         let structure = module.subtype(SubType {
@@ -46,12 +48,13 @@ impl ExceptionTransport {
             tag,
             structure,
             allocate_hash: identity.allocate,
+            capture_stack,
             classes: class_registry::RuntimeClasses::new(structure, objects.any_table, string),
             tables: HashMap::default(),
         }
     }
 
-    pub(super) const BASE_FIELD_COUNT: usize = 3;
+    pub(super) const BASE_FIELD_COUNT: usize = 4;
 
     /// Every runtime exception struct begins with the identity prefix and Throwable storage.
     fn fields(table: u32, string: ValType) -> Vec<FieldType> {
@@ -66,7 +69,7 @@ impl ExceptionTransport {
 
     /// Storage shared by platform exceptions and every user class derived from one.
     pub(super) fn base_fields(string: ValType) -> [FieldType; Self::BASE_FIELD_COUNT] {
-        [string, REFERENCE, REFERENCE].map(|value| FieldType {
+        [string, REFERENCE, REFERENCE, string].map(|value| FieldType {
             storage: StorageType::Val(value),
             mutable: true,
         })
@@ -82,6 +85,12 @@ impl ExceptionTransport {
             .ref_cast(false, HeapType::Concrete(self.structure))
             .local_get(cause)
             .struct_set(self.structure, CAUSE_FIELD);
+        if let Some(capture) = self.capture_stack {
+            code.local_get(object)
+                .ref_cast(false, HeapType::Concrete(self.structure))
+                .call(capture)
+                .struct_set(self.structure, STACK_FIELD);
+        }
     }
 
     pub(super) fn ensure_class(
@@ -142,7 +151,7 @@ impl ExceptionTransport {
             .get(&structure)
             .ok_or("a runtime exception class constructed before its table")?;
         code.global_get(*table).call(self.allocate_hash);
-        Self::push_base_fields(code, string, message, cause);
+        Self::push_base_fields(code, string, message, cause, self.capture_stack);
         code.struct_new(structure);
         Ok(())
     }
@@ -152,6 +161,7 @@ impl ExceptionTransport {
         string: u32,
         message: Option<u32>,
         cause: Option<u32>,
+        capture_stack: Option<u32>,
     ) {
         match message {
             Some(message) => code.local_get(message),
@@ -162,6 +172,22 @@ impl ExceptionTransport {
             None => code.ref_null(HeapType::Eq),
         };
         code.ref_null(HeapType::Eq);
+        match capture_stack {
+            Some(capture) => code.call(capture),
+            None => code.ref_null(HeapType::Concrete(string)),
+        };
+    }
+
+    /// The JavaScript trace captured when this object was constructed. WASI has no host frames.
+    pub(super) fn stack(&self, code: &mut Code) -> bool {
+        if self.capture_stack.is_none() {
+            code.drop_();
+            return false;
+        }
+        self.cast_receiver(code);
+        code.struct_get(self.structure, STACK_FIELD)
+            .ref_as_non_null();
+        true
     }
 
     pub(super) fn message(&self, code: &mut Code) {
@@ -193,3 +219,4 @@ impl ExceptionTransport {
 const MESSAGE_FIELD: u32 = PREFIX_FIELDS;
 const CAUSE_FIELD: u32 = PREFIX_FIELDS + 1;
 const SUPPRESSED_FIELD: u32 = PREFIX_FIELDS + 2;
+const STACK_FIELD: u32 = PREFIX_FIELDS + 3;

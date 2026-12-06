@@ -11,8 +11,13 @@ fn runtime() -> (Module, ExceptionTransport) {
     let (chars, string) = Runtime::declare_types(&mut module);
     let objects = ObjectRoot::declare(&mut module, chars, string);
     let identity = IdentityObjects::declare(&mut module, &objects);
-    let transport =
-        ExceptionTransport::declare(&mut module, &objects, &identity, ValType::nullable(string));
+    let transport = ExceptionTransport::declare(
+        &mut module,
+        &objects,
+        &identity,
+        ValType::nullable(string),
+        None,
+    );
     (module, transport)
 }
 
