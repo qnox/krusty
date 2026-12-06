@@ -41,14 +41,18 @@ fn stdlib(release: KotlinVersion) -> PathBuf {
         .join("kotlin-stdlib.jar")
 }
 
-fn krusty_facade(release: KotlinVersion, metadata_version: Option<[i32; 3]>) -> Vec<u8> {
+fn krusty_facade(
+    release: KotlinVersion,
+    library_release: KotlinVersion,
+    metadata_version: Option<[i32; 3]>,
+) -> Vec<u8> {
     let language = krusty::language_version::LanguageVersion::default_for(release);
     let settings =
         krusty::language_settings::LanguageSettings::for_release(release, language, None, &[])
             .expect("release settings");
     let files = common::source_set_compile::compile(
         &[("Main.kt", SOURCE)],
-        &[stdlib(release)],
+        &[stdlib(library_release)],
         Some(common::jdk_modules().as_path()),
         None,
         metadata_version,
@@ -62,7 +66,7 @@ fn krusty_facade(release: KotlinVersion, metadata_version: Option<[i32; 3]>) -> 
         .1
 }
 
-fn kotlinc_facade(release: KotlinVersion) -> Vec<u8> {
+fn kotlinc_facade(release: KotlinVersion, library_release: KotlinVersion) -> Vec<u8> {
     let release_name = release.to_string();
     let work = common::scratch_dir().expect("scratch directory");
     let main = work.join("Main.kt");
@@ -72,8 +76,9 @@ fn kotlinc_facade(release: KotlinVersion) -> Vec<u8> {
         main.to_string_lossy().into_owned(),
         "-d".to_string(),
         output.to_string_lossy().into_owned(),
+        "-no-stdlib".to_string(),
         "-cp".to_string(),
-        stdlib(release).to_string_lossy().into_owned(),
+        stdlib(library_release).to_string_lossy().into_owned(),
     ];
     let (code, diagnostics) =
         common::kotlinc_server::kotlinc_compile_for_release(&release_name, &args)
@@ -96,8 +101,8 @@ fn mentions(class: &[u8], name: &str) -> bool {
 #[test]
 fn an_exhaustive_subject_when_passes_its_subject_to_the_failure_function_from_2_5() {
     let release = KotlinVersion::V2_5_0;
-    let krusty = krusty_facade(release, Some([2, 5, 0]));
-    let kotlinc = kotlinc_facade(release);
+    let krusty = krusty_facade(release, release, Some([2, 5, 0]));
+    let kotlinc = kotlinc_facade(release, release);
     assert!(mentions(&kotlinc, "throwNoWhenBranchMatchedException"));
     assert!(!mentions(&kotlinc, "kotlin/NoWhenBranchMatchedException"));
     assert!(krusty == kotlinc, "MainKt differs from kotlinc {release}");
@@ -106,9 +111,23 @@ fn an_exhaustive_subject_when_passes_its_subject_to_the_failure_function_from_2_
 #[test]
 fn a_release_without_the_feature_keeps_the_plain_exception() {
     let release = KotlinVersion::V2_4_21;
-    let krusty = krusty_facade(release, None);
-    let kotlinc = kotlinc_facade(release);
+    let krusty = krusty_facade(release, release, None);
+    let kotlinc = kotlinc_facade(release, release);
     assert!(mentions(&kotlinc, "kotlin/NoWhenBranchMatchedException"));
     assert!(!mentions(&kotlinc, "throwNoWhenBranchMatchedException"));
     assert!(krusty == kotlinc, "MainKt differs from kotlinc {release}");
+}
+
+#[test]
+fn the_2_5_compiler_can_use_a_library_without_the_failure_helper() {
+    let compiler = KotlinVersion::V2_5_0;
+    let library = KotlinVersion::V2_4_21;
+    let krusty = krusty_facade(compiler, library, Some([2, 5, 0]));
+    let kotlinc = kotlinc_facade(compiler, library);
+    assert!(mentions(&kotlinc, "kotlin/NoWhenBranchMatchedException"));
+    assert!(!mentions(&kotlinc, "throwNoWhenBranchMatchedException"));
+    assert!(
+        krusty == kotlinc,
+        "MainKt differs from kotlinc with the earlier library"
+    );
 }

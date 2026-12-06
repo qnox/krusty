@@ -710,12 +710,10 @@ quirks! {
         kind: Defect,
         platforms: [WasmJs, WasmWasi],
     }
-    /// Kotlin/Wasm initializes a file when a lambda declared in it runs, as well as on the first
-    /// access to one of its top-level properties or functions: a program that only constructs the
-    /// file's classes and calls a lambda of one of them runs the file's top-level initializers at
-    /// that call. KT-91167 tracks the suspend-lambda case, fixed in 2.5.0-RC; an ordinary lambda
-    /// still does it in 2.5.0. The JVM and Native initialize a file only on top-level access.
-    /// A backend quirk, which only the Wasm backend tests.
+    /// Kotlin/Wasm initializes a file when an ordinary lambda declared in it runs, as well as on
+    /// the first access to a top-level property or function. The pinned 2.4.21 and 2.5.0 compilers
+    /// keep the file uninitialized when entering a suspend lambda. The JVM and Native only
+    /// initialize a file on top-level access.
     WasmLambdaRunInitializesItsFile {
         since: None,
         fixed_in: None,

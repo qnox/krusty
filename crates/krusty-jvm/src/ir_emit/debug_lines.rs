@@ -178,7 +178,7 @@ impl Emitter<'_> {
         self.calls_suspend_callee(current).then_some(current)
     }
 
-    fn calls_suspend_callee(&self, call: ExprId) -> bool {
+    pub(super) fn calls_suspend_callee(&self, call: ExprId) -> bool {
         if self.ir.suspend_calls.contains_key(&call) {
             return true;
         }

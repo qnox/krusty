@@ -393,6 +393,9 @@ impl LangFeatures {
             .find_map(|table| table.get(name))
             .unwrap_or_else(|| panic!("no supported kotlinc has the language feature {name}"));
         let presentable = &feature.presentable_name;
+        if feature.test_only {
+            return Some(format!("The feature \"{presentable}\" is unsupported."));
+        }
         let message = match feature.since_version {
             None => {
                 let default_flag = format!("-XXLanguage:+{name}");
@@ -982,6 +985,15 @@ mod tests {
     fn unsupported_features_are_worded_like_kotlincs_renderer() {
         let mut features = LangFeatures::for_language_version(LanguageVersion::V2_4);
         let message = |features: &LangFeatures, name| features.unsupported_message(name);
+        for release in KotlinVersion::modeled() {
+            let features =
+                LangFeatures::for_release(release, LanguageVersion::V2_4, LanguageVersion::V2_4);
+            assert_eq!(
+                message(&features, "StrictEquals").as_deref(),
+                Some("The feature \"strict equals\" is unsupported."),
+                "{release}"
+            );
+        }
         assert_eq!(message(&features, "MultiDollarInterpolation"), None);
         features.disable("MultiDollarInterpolation");
         assert_eq!(

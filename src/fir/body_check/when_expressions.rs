@@ -226,20 +226,14 @@ impl BodyFirChecker<'_> {
                 Some(last) if last.conditions.is_empty() => self.else_is_exhaustive(last.result),
                 _ => true,
             };
-        let subject_failure = match self.info.when_subject_failure(expression) {
-            None => None,
-            Some(Some(function)) => Some(FirRuntimeFunction {
-                function: function.function,
-                parameters: function.parameters.clone(),
-                result: function.result,
-            }),
-            Some(None) => {
-                return Err(self.failure(
-                    self.file.expr_span(expression),
-                    super::BodyCheckFailureKind::MissingStableCallTarget,
-                ));
-            }
-        };
+        let subject_failure =
+            self.info
+                .when_subject_failure(expression)
+                .map(|function| FirRuntimeFunction {
+                    function: function.function,
+                    parameters: function.parameters.clone(),
+                    result: function.result,
+                });
         Ok(FirExprKind::When {
             subject,
             subject_variable,
