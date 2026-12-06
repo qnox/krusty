@@ -217,7 +217,8 @@ fn stdlib_platform(
         .unwrap_or_else(|| features.api_version());
     let target = target.compilation_target();
     let profile = features.reference();
-    Ok(STDLIB_KLIBS.with(|opened| {
+    let release = features.release();
+    STDLIB_KLIBS.with(|opened| {
         if !dependencies.is_empty() {
             let dependencies = dependencies
                 .iter()
@@ -229,35 +230,42 @@ fn stdlib_platform(
                     }
                 })
                 .collect();
-            let (libraries, native_imports) =
-                open_klib_inputs(target, platform_inputs(target), dependencies, profile)
-                    .unwrap_or_else(|error| {
-                        panic!("opening the {target:?} dependency KLIBs: {error}")
-                    });
-            return PlatformLibraries {
+            let (libraries, native_imports) = open_klib_inputs(
+                target,
+                platform_inputs(target, release)?,
+                dependencies,
+                profile,
+            )
+            .unwrap_or_else(|error| panic!("opening the {target:?} dependency KLIBs: {error}"));
+            return Ok(PlatformLibraries {
                 semantics: Box::new(libraries.with_api_version(api_version)),
                 native_imports,
-            };
+            });
         }
         let mut opened = opened.borrow_mut();
-        if let Some((_, libraries, native_imports)) =
-            opened.iter().find(|(opened, _, _)| *opened == target)
+        if let Some((_, _, libraries, native_imports)) = opened
+            .iter()
+            .find(|(platform, version, _, _)| *platform == target && *version == release)
         {
-            return PlatformLibraries {
+            return Ok(PlatformLibraries {
                 semantics: Box::new(libraries.for_compilation().with_api_version(api_version)),
                 native_imports: native_imports.clone(),
-            };
+            });
         }
-        let (libraries, native_imports) =
-            open_klib_inputs(target, platform_inputs(target), Vec::new(), profile)
-                .unwrap_or_else(|error| panic!("opening the {target:?} stdlib KLIB: {error}"));
+        let (libraries, native_imports) = open_klib_inputs(
+            target,
+            platform_inputs(target, release)?,
+            Vec::new(),
+            profile,
+        )
+        .unwrap_or_else(|error| panic!("opening the {target:?} stdlib KLIB: {error}"));
         let compilation = PlatformLibraries {
             semantics: Box::new(libraries.for_compilation().with_api_version(api_version)),
             native_imports: native_imports.clone(),
         };
-        opened.push((target, libraries, native_imports));
-        compilation
-    }))
+        opened.push((target, release, libraries, native_imports));
+        Ok(compilation)
+    })
 }
 
 /// The compiler plugins a case's directives enable (`// WITH_ATOMICFU`, `// WITH_SERIALIZATION`)
@@ -339,6 +347,7 @@ fn directive_klib_dependencies(
 /// these coordinates select the exact target/version but confer no compiler intrinsic authority.
 pub(super) fn wasm_test_library(
     target: krusty::compilation_target::CompilationTarget,
+    release: krusty::kotlin_version::KotlinVersion,
 ) -> Option<krusty::klib_libraries::KlibLibraryInput> {
     use krusty::compilation_target::CompilationTarget;
     let artifact = match target {
@@ -346,7 +355,7 @@ pub(super) fn wasm_test_library(
         CompilationTarget::WasmWasi => "kotlin-test-wasm-wasi",
         _ => return None,
     };
-    let version = krusty::kotlin_version::environment_release().to_string();
+    let version = release.to_string();
     let path = krusty::toolchain::ensure_maven_artifact(
         "org.jetbrains.kotlin",
         artifact,
@@ -374,13 +383,16 @@ fn klib_stdlib_semantics(
 /// The target's stdlib KLIB, and kotlin-test's on Wasm.
 fn platform_inputs(
     target: krusty::compilation_target::CompilationTarget,
-) -> Vec<krusty::klib_libraries::KlibLibraryInput> {
+    release: krusty::kotlin_version::KotlinVersion,
+) -> Result<Vec<krusty::klib_libraries::KlibLibraryInput>, Outcome> {
+    let stdlib = krusty::toolchain::kotlin_stdlib_klib_for_release(target, release)
+        .map_err(Outcome::Harness)?;
     let mut inputs = vec![krusty::klib_libraries::KlibLibraryInput::platform_stdlib(
-        krusty::toolchain::kotlin_stdlib_klib(target).expect("checked by `stdlib_klib_available`"),
+        stdlib,
         klib_stdlib_semantics(target),
     )];
-    inputs.extend(wasm_test_library(target));
-    inputs
+    inputs.extend(wasm_test_library(target, release));
+    Ok(inputs)
 }
 
 /// Open `platform` and the case's `libraries` as the target's compiler opens a program's, each
@@ -420,6 +432,7 @@ thread_local! {
     static STDLIB_KLIBS: std::cell::RefCell<
         Vec<(
             krusty::compilation_target::CompilationTarget,
+            krusty::kotlin_version::KotlinVersion,
             krusty::klib_libraries::KlibLibraries,
             Vec<krusty_native::ImportLibrary>,
         )>,
