@@ -160,6 +160,13 @@ fn record_callable(
                 }
             },
         ) || has_operation(callable)
+            || realization
+                .klib_body_callable()
+                .and_then(|callable| callable.declared_signature())
+                .and_then(
+                    crate::libraries::DependencyCallableSignature::native_c_integer_conversion,
+                )
+                .is_some()
             || libraries
                 .inventory
                 .intrinsic_facts()
