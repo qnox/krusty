@@ -975,3 +975,93 @@ fn an_excess_delegation_also_reports_the_mapped_type_mismatch() {
         result.krusty_stderr, result.reference_stderr
     );
 }
+
+const IMPLICIT_SUPER_DELEGATION: &[(&str, &str)] = &[
+    (
+        "ImplicitSuper.kt",
+        "open class Base(val item: Int)\nclass Child : Base {\n    constructor(item: Int)\n}\n",
+    ),
+    (
+        "TwoRequired.kt",
+        "open class Base {\n    constructor(x: Int)\n    constructor(x: String)\n}\nclass Child : Base {\n    constructor()\n}\n",
+    ),
+    (
+        "AmbiguousDefaults.kt",
+        "open class Base {\n    constructor(x: Int = 0)\n    constructor(x: String = \"\")\n}\nclass Child : Base {\n    constructor()\n}\n",
+    ),
+    (
+        "JavaFile.kt",
+        "class Child : java.io.File {\n    constructor()\n}\n",
+    ),
+    (
+        "PrivateSuper.kt",
+        "open class Base private constructor()\nclass Child : Base {\n    constructor()\n}\n",
+    ),
+    (
+        "DefaultedSuper.kt",
+        "open class Base(val item: Int = 0)\nclass Child : Base {\n    constructor()\n}\n",
+    ),
+    (
+        "ZeroArgPreferred.kt",
+        "open class Base {\n    constructor()\n    constructor(x: Int = 1)\n}\nclass Child : Base {\n    constructor()\n}\n",
+    ),
+    (
+        "VarargSuper.kt",
+        "open class Base(vararg val items: Int)\nclass Child : Base {\n    constructor()\n}\n",
+    ),
+    (
+        "ThreadSuper.kt",
+        "class Child : java.lang.Thread {\n    constructor()\n}\n",
+    ),
+    (
+        "UnresolvedImplicit.kt",
+        "class Child : Missing {\n    constructor(x: Int)\n}\n",
+    ),
+];
+
+/// An omitted superclass delegation is not an explicit `super()` call. kotlinc asks for `this` or
+/// `super` unless one constructor can be called with no arguments.
+#[test]
+fn an_omitted_superclass_delegation_matches_kotlinc() {
+    let stdlib = common::stdlib_jar();
+    for (file, source) in IMPLICIT_SUPER_DELEGATION {
+        let result =
+            common::compiler_diagnostics(&[(*file, *source)], std::slice::from_ref(&stdlib));
+        let observed = complete_errors(&result.krusty_stderr, true);
+        let expected = complete_errors(&result.reference_stderr, true);
+        assert_eq!(
+            (result.krusty_code == 0, observed),
+            (result.reference_code == 0, expected),
+            "{file}: diagnostics differ from kotlinc.\nkrusty:\n{}\nkotlinc:\n{}",
+            result.krusty_stderr,
+            result.reference_stderr
+        );
+    }
+}
+
+const HEADER_CALL_WITH_OMITTED_DELEGATION: &str = "\
+open class Base(x: Int)
+class Child : Base(1) {
+    constructor()
+}
+";
+
+/// The header call is illegal without a primary constructor. Its error constructor conflicts with
+/// the zero-argument secondary, which still has to name `this` or `super`.
+#[test]
+fn a_header_constructor_call_also_requires_an_explicit_delegation() {
+    let stdlib = common::stdlib_jar();
+    let result = common::compiler_diagnostics(
+        &[("HeaderCall.kt", HEADER_CALL_WITH_OMITTED_DELEGATION)],
+        std::slice::from_ref(&stdlib),
+    );
+    assert_ne!(result.reference_code, 0, "kotlinc accepted the header call");
+    assert_ne!(result.krusty_code, 0, "krusty accepted the header call");
+    let observed = complete_errors(&result.krusty_stderr, true);
+    let expected = complete_errors(&result.reference_stderr, true);
+    assert_eq!(
+        observed, expected,
+        "inspection diagnostics differ from kotlinc.\nkrusty:\n{}\nkotlinc:\n{}",
+        result.krusty_stderr, result.reference_stderr
+    );
+}
