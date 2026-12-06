@@ -167,16 +167,18 @@ pub(super) fn planned_class_table(
             }
             PlannedSlot::Bridge {
                 declared,
+                ref parameters,
+                result,
                 target_slot,
                 target,
             } => match (lowered(declared), lowered(target)) {
                 (None, None) if elsewhere(slot) => Slot::Inherited { slot: slot as u32 },
-                (None, Some(_)) if elsewhere(slot) => {
-                    return Err(format!(
-                        "an override carried differently from the member of another file it \
-                         overrides (`{qualified}`)"
-                    ))
-                }
+                (None, Some(target)) if elsewhere(slot) => Slot::DeclaredBridge {
+                    parameters: parameters.clone(),
+                    result,
+                    target_slot,
+                    target,
+                },
                 _ => Slot::Bridge {
                     declared: function(declared)?,
                     target_slot: Some(target_slot),

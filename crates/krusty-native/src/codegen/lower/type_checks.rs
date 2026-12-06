@@ -157,6 +157,7 @@ impl<'a> FileLowering<'a> {
             Ty::Float => "kt_type_float",
             Ty::Double => "kt_type_double",
             Ty::Unit => "kt_type_unit",
+            Ty::Nothing => "kt_type_nothing",
             // The four unsigned types. Each is a descriptor of its own precisely so that an `is`
             // against it can answer, and so that `1u as? Int` cannot.
             Ty::UByte => "kt_type_ubyte",
@@ -453,6 +454,36 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             return self.convert_checked_boxed_result(value, selected);
         }
         self.convert(value, Some(carrier), selected)
+    }
+
+    /// Check the runtime constraints of a specialized function parameter while its value is
+    /// still boxed in the overridden declaration's slot.
+    pub(super) fn check_override_parameter(
+        &mut self,
+        mut value: Value,
+        parameter: Ty,
+    ) -> Result<Value, Unsupported> {
+        let mut pending = vec![parameter];
+        let mut checked = krusty::fx_hash::HashSet::default();
+        while let Some(ty) = pending.pop() {
+            if !checked.insert(ty) {
+                continue;
+            }
+            let nullable = ty.is_nullable();
+            let with_nullability = |bound| if nullable { Ty::nullable(bound) } else { bound };
+            match ty.non_null().kind() {
+                krusty::types::TyKind::TyParam(_, bound) => pending.push(with_nullability(bound)),
+                krusty::types::TyKind::Intersection(parts) => {
+                    pending.extend(parts.as_slice().iter().copied().map(with_nullability));
+                }
+                _ => {
+                    if let Some(descriptor) = self.instance_check_descriptor(ty)? {
+                        value = self.checked_reference(value, ty, descriptor)?;
+                    }
+                }
+            }
+        }
+        Ok(value)
     }
 
     fn checked_reference(

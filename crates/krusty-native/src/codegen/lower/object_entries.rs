@@ -137,9 +137,14 @@ impl FileLowering<'_> {
         self.emit_function(id, signature, result, name, &mut |body, values| {
             let mut arguments = Vec::with_capacity(forwarded.len());
             for (index, &want) in forwarded.iter().enumerate() {
-                let have = carried.get(index).copied().map(parameter_slot);
-                let want = parameter_slot(want);
-                let Some(value) = body.convert(values[index + 1], have, want)? else {
+                let declared = carried[index];
+                let mut value = values[index + 1];
+                if super::super::super::classes::override_parameter_requires_check(want, declared) {
+                    value = body.check_override_parameter(value, want)?;
+                }
+                let Some(value) =
+                    body.convert(value, Some(parameter_slot(declared)), parameter_slot(want))?
+                else {
                     return Err("a `Unit` operand crossing a bridge".into());
                 };
                 arguments.push(value);

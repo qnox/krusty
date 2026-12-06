@@ -226,8 +226,11 @@ pub(super) fn class_table(
         // property TYPES rather than two declaration ids.
         let mut accessor_bridged: Vec<(u32, Ty, Ty, bool)> = Vec::new();
         for &overridden in overridden_functions.get(&fid).into_iter().flatten() {
-            let matches =
-                same_representation(representation, function, &ir.functions[overridden as usize]);
+            let matches = same_override_signature(
+                representation,
+                function,
+                &ir.functions[overridden as usize],
+            );
             let owner = ir.functions[overridden as usize]
                 .dispatch_receiver
                 .and_then(|owner| ir.class_id_by_name(owner))
@@ -593,7 +596,7 @@ pub(super) fn register_inherited_interface_members(
         // number takes a bridge wearing the interface's carrier instead — the same answer the
         // property path below gives, and the same one the JVM gives by emitting a bridge method.
         let key = function_key(ir, interface, overridden);
-        if !same_representation(
+        if !same_override_signature(
             representation,
             &ir.functions[implementation as usize],
             &ir.functions[overridden as usize],
@@ -694,7 +697,7 @@ pub(super) fn interface_keys(
             continue;
         }
         let matches =
-            same_representation(representation, function, &ir.functions[overridden as usize]);
+            same_override_signature(representation, function, &ir.functions[overridden as usize]);
         keys.push((
             function_key(ir, owner, overridden),
             (!matches).then_some(overridden),
@@ -732,7 +735,23 @@ pub(super) fn register_interface_keys(
     }
 }
 
-/// Whether an override is callable through the overridden slot's signature as it stands.
+/// Whether an override is callable through the overridden slot without a parameter adapter.
+pub(super) fn same_override_signature(
+    representation: &dyn Representation,
+    implementation: &IrFunction,
+    overridden: &IrFunction,
+) -> bool {
+    same_representation(representation, implementation, overridden)
+        && implementation
+            .params
+            .iter()
+            .zip(&overridden.params)
+            .all(|(&implemented, &declared)| {
+                representation.matches_override_parameter(implemented, declared)
+            })
+}
+
+/// Whether an override has the same machine signature as its base.
 ///
 /// Kotlin permits a covariant return (`A` → `B`, both references), which changes nothing here, and
 /// generic specialization (`T` → `Int`), which changes the machine representation. The second needs

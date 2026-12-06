@@ -77,6 +77,10 @@ pub trait Representation {
     /// Whether a value of type `a` and one of type `b` are carried alike, so a member declared
     /// with one can be implemented with the other and called through the same slot.
     fn same(&self, a: Ty, b: Ty) -> bool;
+    /// Whether an override can receive the declaration's operand without an adapter.
+    fn matches_override_parameter(&self, implemented: Ty, declared: Ty) -> bool {
+        self.same(implemented, declared)
+    }
     /// Whether a class may extend `superclass` although no class of the file declares it: a base
     /// whose storage and `kotlin.Any` members the target's runtime owns.
     fn owns_base(&self, superclass: TypeName) -> bool;

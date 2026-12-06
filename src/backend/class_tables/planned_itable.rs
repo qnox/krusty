@@ -14,7 +14,7 @@ use crate::fir::{CallableId, ResolvedFunctionOverrideTarget, ResolvedPropertyOve
 use crate::ir::{ClassId, FunId, IrFile, IrLocalPropertyLayout};
 use crate::types::{Ty, TypeName};
 
-use super::class_vtable::same_representation;
+use super::class_vtable::same_override_signature;
 use super::members::function_key;
 use super::module_interfaces::{MemberDeclaration, ModuleInterfaces};
 use super::module_slots::PlanKey;
@@ -309,7 +309,7 @@ impl Filler<'_> {
                     let function = &ir.functions[implementation as usize];
                     let entry = match ir.checked_callable_functions.get(&overridden) {
                         Some(&declared) => {
-                            if same_representation(
+                            if same_override_signature(
                                 self.representation,
                                 function,
                                 &ir.functions[declared as usize],
@@ -329,20 +329,23 @@ impl Filler<'_> {
                                 .function_carriers(key)
                                 .ok_or("a numbered interface member with no carriers")?;
                             let same = parameters.len() == function.params.len()
-                                && parameters
-                                    .iter()
-                                    .zip(&function.params)
-                                    .all(|(a, b)| self.representation.same(*a, *b))
+                                && parameters.iter().zip(&function.params).all(
+                                    |(&declared, &implemented)| {
+                                        self.representation
+                                            .matches_override_parameter(implemented, declared)
+                                    },
+                                )
                                 && self.representation.same(result, function.ret);
-                            if !same {
-                                return Err(format!(
-                                    "an implementation of an interface member of another file \
-                                     that carries values differently (`{}.{}`)",
-                                    ir.classes[id as usize].fq_name(),
-                                    function.name
-                                ));
+                            if same {
+                                Implementation::Slot(slot)
+                            } else {
+                                Implementation::Bridged(Slot::DeclaredBridge {
+                                    parameters: parameters.into(),
+                                    result,
+                                    target_slot: slot,
+                                    target: implementation,
+                                })
                             }
-                            Implementation::Slot(slot)
                         }
                     };
                     if own {

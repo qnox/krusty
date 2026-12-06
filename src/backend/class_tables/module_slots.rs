@@ -91,6 +91,8 @@ pub(crate) enum PlannedSlot {
     /// See [`super::Slot::Bridge`].
     Bridge {
         declared: CallableId,
+        parameters: Box<[Ty]>,
+        result: Ty,
         target_slot: u32,
         target: CallableId,
     },
@@ -605,7 +607,16 @@ impl Planner<'_> {
                 .get(&PlanKey::function(overridden))
                 .map(|(parameters, result)| (&parameters[..], *result))
                 .ok_or("an override of a member with no module-wide layout")?;
-            if self.same(carriers, declared) {
+            if self.same(carriers, declared)
+                && carriers
+                    .0
+                    .iter()
+                    .zip(declared.0)
+                    .all(|(&implemented, &declared)| {
+                        self.representation
+                            .matches_override_parameter(implemented, declared)
+                    })
+            {
                 class_replaces = Some(slot);
             } else {
                 bridged.push((slot, overridden, declared.0.into(), declared.1));
@@ -640,6 +651,8 @@ impl Planner<'_> {
             entries[base_slot as usize] = match declared {
                 ResolvedFunctionOverrideTarget::Module(declared) => PlannedSlot::Bridge {
                     declared,
+                    parameters,
+                    result,
                     target_slot: slot,
                     target,
                 },

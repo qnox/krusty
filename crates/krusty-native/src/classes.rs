@@ -467,9 +467,29 @@ impl Representation for NativeRepresentation<'_> {
         representation(self.0, a) == representation(self.0, b)
     }
 
+    fn matches_override_parameter(&self, implemented: Ty, declared: Ty) -> bool {
+        self.same(implemented, declared)
+            && !override_parameter_requires_check(implemented, declared)
+    }
+
     fn owns_base(&self, superclass: TypeName) -> bool {
         superclass == krusty::types::wk::kotlin_enum() || external_base(superclass).is_some()
     }
+}
+
+/// Specialization of an erased parameter can introduce a runtime constraint without changing
+/// its carrier. Compare the effective bound of a class or function type parameter as well.
+pub(super) fn override_parameter_requires_check(implemented: Ty, declared: Ty) -> bool {
+    let Some(declared_bound) = declared.non_null().ty_param_bound() else {
+        return false;
+    };
+    let implemented_bound = implemented
+        .non_null()
+        .ty_param_bound()
+        .unwrap_or(implemented);
+    implemented != declared
+        && implemented_bound != declared_bound
+        && implemented_bound != Ty::nullable(Ty::obj_name(krusty::types::wk::any()))
 }
 
 #[derive(Clone, Debug)]
