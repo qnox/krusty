@@ -1,5 +1,3 @@
-// TARGET_BACKEND: JVM_IR, WASM_JS
-
 import kotlin.random.Random
 
 fun box(): String {
