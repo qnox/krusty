@@ -60,6 +60,21 @@ impl ProductionSignatureDiagnostic {
         }
     }
 
+    /// An unconditional finding kotlinc names, reported on every publication exit.
+    pub(in crate::resolve) fn named(
+        declaration: crate::fir::DeclarationId,
+        file: u32,
+        span: Span,
+        name: crate::diag::DiagnosticName,
+        message: String,
+        identity: crate::diag::DiagnosticIdentity,
+    ) -> Self {
+        Self {
+            name: Some(name),
+            ..Self::unconditional(declaration, file, span, message, identity)
+        }
+    }
+
     /// The message as reported: an ambiguity names each candidate by its published result.
     fn reported_message(&self, published: &PublishedResults<'_>) -> String {
         let Some(named) = &self.named_candidates else {

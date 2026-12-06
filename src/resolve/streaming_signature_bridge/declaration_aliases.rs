@@ -75,13 +75,10 @@ pub(in crate::resolve) fn publish_compact_nested_aliases(
                 .next()
                 .unwrap_or(&source_name)
                 .to_owned();
-            match names.get_class(&simple) {
-                Some(previous) if previous != identity => names.mark_ambiguous(simple),
-                Some(_) => {}
-                None => {
-                    names.insert_name(simple, identity);
-                }
-            }
+            // Inside the owning classifier the nested declaration shadows a file-level classifier
+            // of the same simple name. Marking that pair ambiguous made `Private` unresolvable
+            // here, so a nested alias expanded to the top-level class instead.
+            names.insert_name(simple, identity);
         }
         if let Some(context) = context {
             for (source_name, identity) in context.sibling_classifiers(headers, *owner) {

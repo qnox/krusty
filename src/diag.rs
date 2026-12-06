@@ -54,6 +54,9 @@ pub enum DiagnosticIdentity {
     /// One written parameter of an unshaped lambda may be reported by call rejection and by
     /// checking the lambda itself. The first surviving report gives the parameter's diagnostic.
     UninferrableLambdaParameter { lambda: Span, parameter: usize },
+    /// A typealias whose expanded type is less visible than the alias. The alias name identifies
+    /// the report.
+    ExposedTypealias { alias: Span },
 }
 
 impl DiagnosticIdentity {
