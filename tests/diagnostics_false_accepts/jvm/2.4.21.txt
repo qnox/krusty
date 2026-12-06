@@ -1024,7 +1024,6 @@ compiler/testData/diagnostics/tests/sourceCompatibility/apiVersion/simpleMembers
 compiler/testData/diagnostics/tests/sourceCompatibility/apiVersion/typealiasesOnImport.kt
 compiler/testData/diagnostics/tests/strictEquals/disabled/apiVersionLess25.kt
 compiler/testData/diagnostics/tests/strictEquals/disabled/disabledFeature.kt
-compiler/testData/diagnostics/tests/strictEquals/enabled/simple.kt
 compiler/testData/diagnostics/tests/subtyping/findClosestCorrespondingSupertype.kt
 compiler/testData/diagnostics/tests/subtyping/kt3159.kt
 compiler/testData/diagnostics/tests/subtyping/suspendExtFunctionTypeAsSuperType.kt
@@ -1107,7 +1106,6 @@ compiler/testData/diagnostics/tests/varOverriddenByValThroughIntersection.kt
 compiler/testData/diagnostics/tests/varargs/MostSepcificVarargsWithJava.kt
 compiler/testData/diagnostics/tests/varargs/inferredNullableArrayAsVararg.kt
 compiler/testData/diagnostics/tests/varargs/varargOfNothing.kt
-compiler/testData/diagnostics/tests/versionOverload/propertySetterParameter.kt
 compiler/testData/diagnostics/tests/visibility/javaInterfaceFieldDirectAccess.kt
 compiler/testData/diagnostics/tests/visibility/kt63434.kt
 compiler/testData/diagnostics/tests/visibility/packagePrivateStaticViaInternal.kt
