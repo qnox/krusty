@@ -627,7 +627,7 @@ pub(super) struct BodyLowering<'a> {
     locals: LocalValues,
     /// Compiler temporaries that name another immutable value, by the initializer each read of
     /// them lowers as.
-    compiler_aliases: HashMap<KlibIrSymbol, KlibIrExprId>,
+    compiler_aliases: HashMap<KlibIrSymbol, crate::metadata::klib_ir::tree::KlibIrVariableId>,
     /// Reads proven non-null where they are lowered: safe-call receiver temporaries inside the
     /// selector their `null` test guards, and fields a compiler-generated `when` tests.
     null_proven: HashSet<NullProvenRead>,
@@ -1267,8 +1267,8 @@ impl<'a> BodyLowering<'a> {
                 index: capture.index,
             }));
         }
-        if let Some(alias) = self.compiler_aliases.get(symbol).copied() {
-            return self.expression(alias);
+        if let Some((_, initializer)) = self.compiler_alias(symbol) {
+            return self.expression(initializer);
         }
         let (index, stability, erased) = if let Some(local) = self.locals.get(symbol) {
             (local.index, Some(local.stability()), None)

@@ -1905,6 +1905,38 @@ fn lower_fixture_function(
     Some((unit, lowered))
 }
 
+#[test]
+fn official_klib_object_captures_the_prepared_inline_argument_alias() {
+    let source = r#"
+        package fixture
+        interface Text {
+            val result: String
+        }
+        private inline fun make(prefix: String, crossinline suffix: () -> String): Text =
+            object : Text {
+                override val result: String get() = prefix + suffix()
+            }
+        fun text(prefix: String, suffix: String): Text = make(prefix) { suffix }
+    "#;
+    let Some((unit, lowered)) =
+        lower_fixture_function("object-inline-argument-alias", source, "text")
+    else {
+        return;
+    };
+    assert_eq!(lowered, Ok(()));
+    let ir = unit.ir();
+    validated(ir);
+    let captures = ir
+        .classes
+        .iter()
+        .filter(|class| class.is_anonymous_object)
+        .flat_map(|class| &class.fields)
+        .map(|field| (field.name.as_str(), field.ty))
+        .collect::<Vec<_>>();
+    assert!(captures.contains(&("prefix", Ty::String)));
+    assert!(captures.contains(&("suffix", Ty::String)));
+}
+
 /// A body may test and call a non-public interface of its own library. The interface is
 /// installed in the unit with its abstract members and no constructor, and its generic form keeps
 /// the supertype a narrowing to it relies on.
