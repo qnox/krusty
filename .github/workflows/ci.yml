@@ -130,11 +130,23 @@ jobs:
           KRUSTY_REQUIRE_KOTLIN_NATIVE: "1"
           RUSTC_WORKSPACE_WRAPPER: ${{ github.workspace }}/scripts/rustc-without-pipelining.sh
           KRUSTY_UNPIPELINED_CRATES: krusty
-          CARGO_BUILD_JOBS: "2"
+          CARGO_BUILD_JOBS: "1"
+          CARGO_PROFILE_GATE_OPT_LEVEL: "0"
+          CARGO_PROFILE_GATE_CODEGEN_UNITS: "32"
+          KRUSTY_TRACE: lower
         run: |
-          bin=$(scripts/cargo-test-binary.sh krusty -p krusty --lib)
+          bin=$(scripts/cargo-test-binary.sh krusty -p krusty --lib --features krusty/trace)
+          cp "$bin" official-klib-tests
+          status=0
           for version in 2.4.21 2.5.0; do
             export KRUSTY_LANGUAGE_VERSION="$version"
             export KRUSTY_KOTLIN_NATIVE="$(just kotlin-native "$version")"
-            "$bin" official_klib_ --nocapture
+            "$bin" official_klib_ --nocapture || status=1
           done
+          exit "$status"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: official-klib-tests
+          path: official-klib-tests
+          if-no-files-found: error
