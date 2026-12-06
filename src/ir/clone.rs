@@ -788,6 +788,25 @@ fn copy_function_implementation_facts(
         *result = ty_subst_keep_unbound(*result, bindings);
     }
     copy_map!(signatures);
+    // A parameter declared as a type variable that these bindings replace with a scalar is generic
+    // in the template; record it before the substitution erases that.
+    let generic_scalars = ir.signatures.get(&target).map(|signature| {
+        signature
+            .params
+            .iter()
+            .enumerate()
+            .filter(|(_, parameter)| {
+                parameter
+                    .ty_param_name()
+                    .and_then(|name| bindings.get(name))
+                    .is_some_and(|replacement| replacement.jvm_boxed_ref().is_some())
+            })
+            .map(|(position, _)| position)
+            .collect::<Vec<_>>()
+    });
+    if let Some(positions) = generic_scalars.filter(|positions| !positions.is_empty()) {
+        ir.type_variable_parameters.insert(target, positions);
+    }
     if let Some(signature) = ir.signatures.get_mut(&target) {
         for parameter in &mut signature.params {
             *parameter = ty_subst_keep_unbound(*parameter, bindings);
