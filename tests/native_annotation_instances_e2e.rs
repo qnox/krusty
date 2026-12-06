@@ -7,9 +7,8 @@
 //!
 //! `hashCode` is a contract a program can read rather than an implementation detail: it is the sum
 //! of `(127 * name.hashCode()) xor value.hashCode()` over the members, and the corpus's
-//! `annotations/instances/annotationEqHc.kt` computes that sum in Kotlin and compares. The member
-//! name's hash is taken at run time so it is the same `String.hashCode` the program's own
-//! `name.hashCode()` reaches.
+//! `annotations/instances/annotationEqHc.kt` compares the generated result with that sum computed
+//! in Kotlin. The checked member plan computes the member-name contribution from UTF-16 units.
 //!
 //! Every expectation is kotlinc's, taken by running the same program under it.
 
@@ -86,4 +85,28 @@ fn an_annotation_compares_its_floating_point_members_on_the_total_order() {
          }\n";
     expect_box_ok_with_stdlib(source, "AnnotationFloats");
     expect_native_box(source, "AnnotationFloats", "OK");
+}
+
+/// A nested annotation instance renders by its Kotlin qualified name, not the physical `Outer$Inner`.
+/// The program is the shared regression every backend runs.
+#[test]
+fn a_nested_annotation_instance_renders_its_qualified_name() {
+    let source = include_str!("box_regressions/NestedAnnotationInstanceToString.kt");
+    expect_box_ok_with_stdlib(source, "NestedAnnotationInstanceToString");
+    expect_native_box(source, "NestedAnnotationInstanceToString", "OK");
+}
+
+/// The exact Native reference distinguishes NaN payloads in generated equality and hashes them
+/// alike. The JVM reference canonicalizes the payloads when comparing them.
+#[test]
+fn annotation_and_data_class_float_equality_follow_their_target() {
+    let source = include_str!("fixtures/annotation_float_equality/FloatEquality.kt");
+    let source = format!("{source}\nfun box() = floatingEquality()\n");
+    let stem = "AnnotationFloatPayloads";
+    let native = "false,false,false,false,true,true,false,false";
+    assert_eq!(
+        super::common::expect_box_run_with_stdlib_diverging(&source, stem, native),
+        "true,true,true,true,true,true,false,false",
+    );
+    expect_native_box(&source, stem, native);
 }

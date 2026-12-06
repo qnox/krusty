@@ -1048,6 +1048,11 @@ pub(crate) fn checked_function_result_refines(
     (implementation, result): (&FunctionInfo, Ty),
     (inherited, inherited_result): (&FunctionInfo, Ty),
 ) -> bool {
+    let result = if source.precise_flexible_lower_constraint() {
+        result.platform_lower_bound()
+    } else {
+        result
+    };
     resolution_subtype(
         source,
         normalized_function_result(implementation, result),

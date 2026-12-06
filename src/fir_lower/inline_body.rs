@@ -1649,6 +1649,9 @@ impl BodyLowering<'_> {
                     .and_then(|identity| identity.source_name.clone())
             };
             let name = source_name;
+            let context_local = (!callable_reference)
+                .then(|| self.ir.inline_context_parameter(implementation, parameter))
+                .flatten();
             // A lone operand that reads the holder of a plain local argument is that argument's
             // own twin: kotlinc's `genOrGetLocal` gives the plain local no second slot, and the
             // lambda's parameter copy is the only store, so the holder takes storage whatever
@@ -1678,6 +1681,9 @@ impl BodyLowering<'_> {
             };
             if let Some((slot, holder)) = plain_local_twin {
                 self.ir.unmark_inline_local_operand(holder);
+                if let Some(provenance) = context_local {
+                    self.ir.set_debug_local_provenance(holder, provenance);
+                }
                 // As the parameter's own store, the holder is positioned where the call reads it.
                 self.ir.copy_position(value, holder);
                 if let IrExpr::Variable {
@@ -1703,6 +1709,9 @@ impl BodyLowering<'_> {
                     declaration,
                     crate::ir::IrDebugLocalProvenance::InlineLambdaParameter { depth: 0 },
                 );
+            }
+            if let Some(provenance) = context_local {
+                self.ir.set_debug_local_provenance(declaration, provenance);
             }
             if let Some(ordinal) = reference_parameter {
                 self.ir.set_debug_local_provenance(

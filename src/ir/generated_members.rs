@@ -425,7 +425,7 @@ mod tests {
     fn leading_its_owner_is_a_placement_of_its_own() {
         let mut ir = IrFile {
             reference: crate::kotlin_version::ReferenceProfile::of_release(
-                crate::kotlin_version::KotlinVersion::V2_5_0_RC2,
+                crate::kotlin_version::KotlinVersion::V2_5_0,
             ),
             ..IrFile::default()
         };

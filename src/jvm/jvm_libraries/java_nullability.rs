@@ -253,17 +253,78 @@ fn rigid_type_variable_arguments(template: Ty) -> Ty {
     Ty::obj_args_name(name, &arguments)
 }
 
+/// Java reference parameters are flexible unless `@NotNull` or a predefined enhancement fixes
+/// them. The enhancement is the row for the physical class file, which is the owner the table
+/// names even when the published classifier is the mapped Kotlin face.
+pub(super) fn java_platform_nullable_parameters(
+    parameters: &[Ty],
+    method: &super::super::classreader::MethodSig,
+    enclosing_prefix: usize,
+    jvm_owner: TypeName,
+) -> Vec<bool> {
+    parameters
+        .iter()
+        .enumerate()
+        .map(|(index, parameter)| {
+            let annotated = method
+                .parameter_nullability
+                .get(index + enclosing_prefix)
+                .copied()
+                .flatten();
+            parameter.is_reference()
+                && annotated != Some(JavaNullability::NotNull)
+                && !crate::jvm::mapped_builtin_declarations::classpath_jdk_parameter_rejects_null(
+                    jvm_owner,
+                    &method.name,
+                    &method.descriptor,
+                    index,
+                )
+        })
+        .collect()
+}
+
 /// The enhancement a Java method's result starts from, before any overridden declaration is known.
 ///
 /// `@NotNull` enhances it outright. A method of a JDK class that realizes a mapped Kotlin builtin
 /// (`java.lang.Throwable` for `kotlin.Throwable`) is not a Java declaration in Kotlin's scope:
 /// kotlinc's `JvmMappedScope` shows the builtin declaration it overrides instead, so an override
 /// gives it that declaration's result without marking it enhanced.
+/// Publish the call-signature nullability of one Java method: which parameters still accept
+/// null, the result enhancement, and which parameters a predefined row fixed not-null. A
+/// forwarder reads the last as the flexible parameter the row started from, so a Kotlin
+/// declaration that states the same non-null type still marks it `EnhancedNullability`.
+pub(super) fn publish_call(
+    member: &mut crate::libraries::LibraryMember,
+    platform_nullable_params: Vec<bool>,
+    owner: TypeName,
+    method: &super::super::classreader::MethodSig,
+) {
+    let enhanced = (0..platform_nullable_params.len())
+        .map(|index| {
+            crate::jvm::mapped_builtin_declarations::classpath_jdk_parameter_rejects_null(
+                owner,
+                &method.name,
+                &method.descriptor,
+                index,
+            )
+        })
+        .collect::<Vec<_>>();
+    member.call_sig.platform_nullable_params = platform_nullable_params.into();
+    member.call_sig.enhanced_params = enhanced.into();
+    member.call_sig.result_enhancement = java_result_enhancement(owner, method);
+}
+
 pub(super) fn java_result_enhancement(
     owner: TypeName,
-    nullability: Option<JavaNullability>,
+    method: &super::super::classreader::MethodSig,
 ) -> ResultEnhancement {
-    if nullability == Some(JavaNullability::NotNull) {
+    if method.return_nullability == Some(JavaNullability::NotNull)
+        || crate::jvm::mapped_builtin_declarations::classpath_jdk_result_is_not_null(
+            owner,
+            &method.name,
+            &method.descriptor,
+        )
+    {
         ResultEnhancement::NotNull
     } else if super::super::jvm_class_map::maps_to_distinct_jvm_internal(owner) {
         ResultEnhancement::MappedRealization

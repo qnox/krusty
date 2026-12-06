@@ -469,8 +469,19 @@ impl Checker<'_> {
             if let Some(projection) =
                 projection.filter(|_| !self.receiver_is_assignable(actual, input))
             {
-                let receiver =
-                    self.diagnostic_type_name(constraints.receiver, &[constraints.receiver]);
+                // The null literal is checked against the parameter's own type before the
+                // projection that prohibits the member is considered.
+                if matches!(actual.kind(), TyKind::Null) {
+                    self.report_assignability_error(
+                        expected,
+                        actual,
+                        self.span(args[source]),
+                        "argument",
+                    );
+                    continue;
+                }
+                let written_receiver = constraints.receiver.approximate_captures();
+                let receiver = self.diagnostic_type_name(written_receiver, &[written_receiver]);
                 let display = self.source_callable_display(candidate).unwrap_or_else(|| {
                     candidate.source_inputs.as_deref().map_or_else(
                         || Self::callable_candidate_display(name, candidate),
@@ -976,12 +987,14 @@ impl Checker<'_> {
                 call_args.args,
                 &extensions,
             ) {
-                Some(candidate) => crate::diagnostic_wording::unresolved_reference_wrong_receiver(
-                    &self.receiver_mismatch_candidate_display(name, &candidate),
-                )
-                .into(),
+                Some(candidate) => self
+                    .wrong_receiver_diagnostic(
+                        &self.receiver_mismatch_candidate_display(name, &candidate),
+                        constraints.receiver,
+                    )
+                    .into(),
                 None => self
-                    .receiver_mismatch_candidates_message(name, &extensions)
+                    .receiver_mismatch_candidates_message(name, &extensions, constraints.receiver)
                     .into(),
             };
             self.diags
@@ -1046,13 +1059,13 @@ impl Checker<'_> {
         &self,
         name: &str,
         candidates: &[crate::libraries::FunctionInfo],
+        receiver: Ty,
     ) -> String {
         let mut message = String::from("none of the following candidates is applicable:");
         for candidate in candidates {
             let display = self.receiver_mismatch_candidate_display(name, candidate);
-            message.push_str(&format!(
-                "\n\n{display}:\n  Candidate '{display}' is inapplicable because of a receiver type mismatch."
-            ));
+            let reason = self.wrong_receiver_diagnostic(&display, receiver);
+            message.push_str(&format!("\n\n{display}:\n  {}", reason.message));
         }
         message
     }
@@ -1267,7 +1280,7 @@ impl Checker<'_> {
         let display = self.receiver_mismatch_candidate_display(name, candidate);
         self.diags.report_error(
             self.call_callee_name_span(call),
-            crate::diagnostic_wording::unresolved_reference_wrong_receiver(&display),
+            self.wrong_receiver_diagnostic(&display, constraints.receiver),
         );
 
         // Although the candidate is inapplicable, kotlinc retains its inferred result for the

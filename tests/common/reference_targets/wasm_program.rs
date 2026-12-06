@@ -2,10 +2,16 @@
 //! compares a product program with what the reference target observes.
 
 use krusty::compilation_target::CompilationTarget;
+use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::reference_invocation_support::run_reference;
+use crate::reference_recording_support::recorded;
+
+const STDOUT: &str = "@stdout";
+const FAILURE: &str = "@failure";
 
 /// Compile `paths` with the exact Kotlin/Wasm reference compiler for `target` into an executable
 /// and run its `main` under Node.js, returning its standard output. The program is linked from
@@ -22,6 +28,69 @@ pub fn run_wasm_reference_program(
 /// Run the Kotlin/Wasm reference with explicit KLIB compilation arguments, for example language
 /// settings and the common sources of a multiplatform module.
 pub fn run_wasm_reference_program_with(
+    target: CompilationTarget,
+    work: &Path,
+    paths: &[PathBuf],
+    args: &[String],
+) -> Option<Result<String, String>> {
+    // The program and its run are recorded under the exact compiler identity like the KLIB they
+    // link: a later run with the same sources and arguments replays the answer instead of starting
+    // the reference compiler's JVM and Node.js again. A failure is recorded only when it is the
+    // program's own answer (a reference compiler error or a Wasm trap); any other failure may be
+    // the environment's, so it is returned without entering the recording.
+    let sources = paths
+        .iter()
+        .map(|path| {
+            (
+                path.file_name()
+                    .expect("a reference source is a file")
+                    .to_string_lossy()
+                    .into_owned(),
+                std::fs::read_to_string(path).expect("read a reference source"),
+            )
+        })
+        .collect::<Vec<_>>();
+    let sources = sources
+        .iter()
+        .map(|(name, text)| (name.as_str(), text.as_str()))
+        .collect::<Vec<_>>();
+    let unrecorded = RefCell::new(None);
+    let files = recorded(target, "wasm-program", &sources, args, |_| {
+        let outcome = run_live(target, work, paths, args)?;
+        let recordable = match &outcome {
+            Ok(_) => true,
+            Err(error) => {
+                error.starts_with("reference KLIB:")
+                    || error.contains("RuntimeError: ")
+                    || error.lines().any(|line| line.starts_with("error:"))
+            }
+        };
+        if !recordable {
+            *unrecorded.borrow_mut() = Some(outcome);
+            return None;
+        }
+        Some(match outcome {
+            Ok(stdout) => BTreeMap::from([(STDOUT.to_owned(), stdout.into_bytes())]),
+            Err(error) => BTreeMap::from([(FAILURE.to_owned(), error.into_bytes())]),
+        })
+    });
+    let Some(files) = files else {
+        return unrecorded.into_inner();
+    };
+    let text = |name: &str| {
+        files
+            .get(name)
+            .map(|bytes| String::from_utf8_lossy(bytes).into_owned())
+    };
+    Some(match (text(STDOUT), text(FAILURE)) {
+        (Some(stdout), None) => Ok(stdout),
+        (None, Some(failure)) => Err(failure),
+        other => panic!("a Kotlin/Wasm program recording holds stdout or a failure: {other:?}"),
+    })
+}
+
+/// [`run_wasm_reference_program_with`] now, without consulting or writing a recording.
+fn run_live(
     target: CompilationTarget,
     work: &Path,
     paths: &[PathBuf],

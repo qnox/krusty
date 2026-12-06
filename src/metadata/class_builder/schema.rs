@@ -11,7 +11,7 @@ use crate::metadata::type_encoder::{
 };
 use crate::metadata::version_requirements::{
     needs_definitely_non_null_type, needs_inline_parameter_null_check,
-    spelling_contains_definitely_non_null_type, VersionRequirementTable, DEFINITELY_NON_NULL_TYPE,
+    spelling_contains_definitely_non_null_type, VersionRequirementTable,
     INLINE_PARAMETER_NULL_CHECK,
 };
 use crate::metadata::{property_flags, protobuf::Pb};
@@ -319,13 +319,13 @@ fn build_ctor(
     for annotation in &annotations {
         ctor.repeated_message(annotation_field, annotation);
     }
-    if shape
-        .param_spellings
-        .iter()
-        .any(spelling_contains_definitely_non_null_type)
-    {
-        ctor.field_varint(31, requirements.index(DEFINITELY_NON_NULL_TYPE));
-    }
+    requirements.write_definitely_non_null(
+        &mut ctor,
+        shape
+            .param_spellings
+            .iter()
+            .any(spelling_contains_definitely_non_null_type),
+    );
     ctor.append(&extensions);
     ctor
 }
@@ -516,7 +516,7 @@ pub(crate) fn class_message(
 
     // Constructors are serialized before members, so their requirements take the first table
     // indices too.
-    let mut requirements = VersionRequirementTable::default();
+    let mut requirements = VersionRequirementTable::for_reference(tail.reference);
 
     // f8 = constructors: the primary, then any secondary constructors — each interning in
     // order (kotlinc emits the ctor JVM name `<init>` explicitly, not omitted).
@@ -788,9 +788,8 @@ pub(crate) fn class_message(
                 prop.repeated_message(field, annotation);
             }
         }
-        if needs_definitely_non_null_type(&p.spellings) {
-            prop.field_varint(31, requirements.index(DEFINITELY_NON_NULL_TYPE));
-        }
+        requirements
+            .write_definitely_non_null(&mut prop, needs_definitely_non_null_type(&p.spellings));
         prop.append(&extensions);
         let trailer = carrier.property_trailer(st, index);
         prop.append(&trailer);
@@ -1032,9 +1031,8 @@ pub(crate) fn class_message(
         ) {
             func.field_varint(31, requirements.index(INLINE_PARAMETER_NULL_CHECK));
         }
-        if needs_definitely_non_null_type(&m.spellings) {
-            func.field_varint(31, requirements.index(DEFINITELY_NON_NULL_TYPE));
-        }
+        requirements
+            .write_definitely_non_null(&mut func, needs_definitely_non_null_type(&m.spellings));
         if let Some(contract) = &contract {
             func.field_message(32, contract); // Function.contract = 32
         }
@@ -1052,6 +1050,12 @@ pub(crate) fn class_message(
     let mut built = 0..;
     let mut prop_msgs: Vec<Option<(usize, Pb)>> = (0..props.len()).map(|_| None).collect();
     let mut func_msgs: Vec<Option<(usize, Pb)>> = (0..methods.len()).map(|_| None).collect();
+    let build_alias = |st: &mut StringTable<'_>,
+                       alias: &crate::metadata::builder::TypeAliasMeta,
+                       requirements: &mut VersionRequirementTable| {
+        let (_, first_own) = class_type_parameters.member(alias.formals.len());
+        crate::metadata::builder::type_alias_pb(st, alias, first_own as usize, requirements)
+    };
     let mut alias_msgs: Vec<Option<(usize, Pb)>> =
         (0..tail.type_aliases.len()).map(|_| None).collect();
     let mut enum_msgs: Vec<Option<Pb>> = (0..enum_entries.len()).map(|_| None).collect();
@@ -1078,11 +1082,7 @@ pub(crate) fn class_message(
             {
                 alias_msgs[index] = Some((
                     built.next().expect("unbounded"),
-                    crate::metadata::builder::type_alias_pb(
-                        st,
-                        &tail.type_aliases[index],
-                        &mut requirements,
-                    ),
+                    build_alias(st, &tail.type_aliases[index], &mut requirements),
                 ));
             }
             ClassMemberOrder::EnumEntry(index)
@@ -1120,7 +1120,7 @@ pub(crate) fn class_message(
         if alias_msgs[index].is_none() {
             alias_msgs[index] = Some((
                 built.next().expect("unbounded"),
-                crate::metadata::builder::type_alias_pb(st, alias, &mut requirements),
+                build_alias(st, alias, &mut requirements),
             ));
         }
     }
@@ -1261,9 +1261,7 @@ pub(crate) fn class_message(
             .inline_underlying
             .and_then(|(_, underlying)| underlying)
             .is_some_and(|(_, spelling)| spelling_contains_definitely_non_null_type(spelling));
-    if class_header_uses_definitely_non_null {
-        class.field_varint(31, requirements.index(DEFINITELY_NON_NULL_TYPE));
-    }
+    requirements.write_definitely_non_null(&mut class, class_header_uses_definitely_non_null);
     // Class.type_table = 30: a KLIB class's own types, or the types `@Metadata` contracts name.
     if let Some(table) = st.close_type_table().or_else(|| contract_types.encode()) {
         class.field_message(30, &table);

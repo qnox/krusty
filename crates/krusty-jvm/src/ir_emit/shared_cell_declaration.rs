@@ -243,6 +243,7 @@ impl Emitter<'_> {
             }
             Some(krusty::ir::IrDebugLocalProvenance::InlineLambdaReceiver { .. })
             | Some(krusty::ir::IrDebugLocalProvenance::InlineLambdaParameter { .. })
+            | Some(krusty::ir::IrDebugLocalProvenance::InlineLambdaContextParameter { .. })
             | Some(krusty::ir::IrDebugLocalProvenance::InlineLambdaContinuation { .. })
             | Some(krusty::ir::IrDebugLocalProvenance::InlineCallableReferenceParameter {
                 ..

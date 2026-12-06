@@ -604,7 +604,8 @@ fn the_compose_pass_rejects_what_it_does_not_cover() {
         "@Composable fun Greeting(name: String = \"a\".repeat(2)) {}\n",
         &[],
         "3:13: error: krusty's Compose compiler plugin does not support a composable function \
-         with a default argument that is not a constant yet",
+         with a default argument that is neither a constant, an object, nor computed from a \
+         parameter yet",
         42,
     );
     assert_compose_rejects(

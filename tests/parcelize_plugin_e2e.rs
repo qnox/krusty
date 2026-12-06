@@ -725,7 +725,7 @@ fn creator_field_tables(
 #[test]
 fn creator_leads_the_field_table_from_2_5_and_trails_it_before() {
     let (reference, krusty) =
-        creator_field_tables(TAGGED, krusty::kotlin_version::KotlinVersion::V2_5_0_RC2);
+        creator_field_tables(TAGGED, krusty::kotlin_version::KotlinVersion::V2_5_0);
     assert_eq!(krusty, reference);
     assert_eq!(reference.first().map(String::as_str), Some("CREATOR"));
     let (reference, krusty) =
@@ -753,7 +753,7 @@ class Tagged(val label: String, val count: Int) : Parcelable {
 #[test]
 fn creator_stays_first_beside_the_companion_field_from_2_5() {
     for release in [
-        krusty::kotlin_version::KotlinVersion::V2_5_0_RC2,
+        krusty::kotlin_version::KotlinVersion::V2_5_0,
         krusty::kotlin_version::KotlinVersion::V2_4_21,
     ] {
         let (reference, krusty) = creator_field_tables(TAGGED_WITH_COMPANION, release);
@@ -761,10 +761,32 @@ fn creator_stays_first_beside_the_companion_field_from_2_5() {
     }
     let (reference, _) = creator_field_tables(
         TAGGED_WITH_COMPANION,
-        krusty::kotlin_version::KotlinVersion::V2_5_0_RC2,
+        krusty::kotlin_version::KotlinVersion::V2_5_0,
     );
     assert_eq!(
         reference,
         ["CREATOR", "label", "count", "Companion", "shared"]
     );
+}
+
+/// The object's synthesized singleton field leads the JVM field table even on a release
+/// where the plugin prepends its creator to the source declarations.
+#[test]
+fn a_parcelized_singleton_places_instance_before_its_creator() {
+    let source = r#"package demo
+
+import android.os.Parcelable
+import kotlinx.parcelize.Parcelize
+
+@Parcelize
+object Tagged : Parcelable
+"#;
+    for release in [
+        krusty::kotlin_version::KotlinVersion::V2_5_0,
+        krusty::kotlin_version::KotlinVersion::V2_4_21,
+    ] {
+        let (reference, krusty) = creator_field_tables(source, release);
+        assert_eq!(reference, ["INSTANCE", "CREATOR"], "{release}");
+        assert_eq!(krusty, reference, "{release}");
+    }
 }

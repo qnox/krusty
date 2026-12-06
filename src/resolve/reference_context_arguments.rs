@@ -216,15 +216,14 @@ impl Checker<'_> {
         name: &str,
         function: &crate::libraries::FunctionInfo,
     ) -> Ty {
-        self.diags.error(
-            self.member_name_span(expression, name),
+        self.report_contextual_reference_without_feature(expression, name, |checker| {
             format!(
-                "callable reference to '{}' is unsupported because it has context parameters.",
-                self.source_callable_display(function)
+                "Callable reference to '{}' is unsupported because it has context parameters.",
+                checker
+                    .source_callable_display(function)
                     .unwrap_or_else(|| Self::callable_candidate_display(name, function))
-            ),
-        );
-        Ty::Error
+            )
+        })
     }
 
     /// Without `CallableReferencesToContextual` a property with context parameters cannot be
@@ -251,13 +250,31 @@ impl Checker<'_> {
         let receiver = extension_receiver
             .map(|receiver| format!("{}.", receiver.source_name()))
             .unwrap_or_default();
-        self.diags.error(
-            self.member_name_span(expression, name),
+        self.report_contextual_reference_without_feature(expression, name, |_| {
             format!(
-                "callable reference to 'context({contexts}) {} {receiver}{name}: {}' is unsupported because it has context parameters.",
+                "Callable reference to 'context({contexts}) {} {receiver}{name}: {}' is unsupported because it has context parameters.",
                 if mutable { "var" } else { "val" },
                 property_type.source_name(),
-            ),
+            )
+        })
+    }
+
+    fn report_contextual_reference_without_feature(
+        &mut self,
+        expression: ExprId,
+        name: &str,
+        legacy_message: impl FnOnce(&Self) -> String,
+    ) -> Ty {
+        let message = self
+            .file
+            .language
+            .contextual_reference_requires_opt_in
+            .clone()
+            .unwrap_or_else(|| legacy_message(self));
+        self.diags.error_named(
+            self.member_name_span(expression, name),
+            crate::diag::names::CALLABLE_REFERENCE_TO_CONTEXTUAL_DECLARATION,
+            message,
         );
         Ty::Error
     }

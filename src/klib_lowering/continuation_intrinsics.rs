@@ -1,6 +1,8 @@
-//! Native's continuation intrinsics, which a KLIB body calls where kotlinc's pre-serialization
-//! inliner expanded `suspendCoroutineUninterceptedOrReturn<T>(block)` into
-//! `returnIfSuspended<T>(block(getContinuation<T>()))`.
+//! The continuation intrinsics, which a KLIB body calls where kotlinc's pre-serialization inliner
+//! expanded `suspendCoroutineUninterceptedOrReturn<T>(block)` into
+//! `returnIfSuspended<T>(block(getContinuation<T>()))`: Native's pair, which its provider
+//! authenticates, and Kotlin/Wasm's `getContinuation<T>()` and `suspendOrReturn<T>(blockResult)`,
+//! which are recognized here by their exact declared signature.
 //!
 //! Together the two are that one suspension point: the body's own continuation handed to the
 //! block, and the block's answer taken as the point's outcome. Body lowering realizes them with
@@ -35,28 +37,65 @@ fn mismatch(detail: &str) -> KlibBodyDeclineReason {
     KlibBodyDeclineReason::SignatureMismatch(detail.to_owned())
 }
 
-/// The continuation intrinsic `selected` is, from the operation its provider authenticated and
-/// the generic contract it published; `None` for any other declaration.
+/// Kotlin/Wasm's continuation intrinsic `selected` is by its exact declaration: a top-level,
+/// non-inline function of `kotlin.wasm.internal` that is either the non-suspend
+/// `getContinuation<T>()` or the suspend `suspendOrReturn<T>(blockResult: Any?)`. The declared
+/// operand and result types are checked against the same generic contract as Native's pair.
+fn wasm_declared_operation(selected: KlibBodyCallable<'_>) -> Option<ContinuationIntrinsic> {
+    let in_wasm_internal = matches!(
+        selected.declaration_owner(),
+        Some(crate::types::SemanticCallableOwner::Package(package))
+            if package.matches("kotlin/wasm/internal")
+    );
+    let modifiers = selected.declaration_modifiers()?;
+    if !in_wasm_internal
+        || selected.kind() != crate::libraries::ExternalCallableKind::TopLevel
+        || modifiers.is_inline
+        || modifiers.has_reified_type_parameters
+    {
+        return None;
+    }
+    match (selected.name(), modifiers.is_suspend()) {
+        ("getContinuation", false) => Some(ContinuationIntrinsic::Current),
+        ("suspendOrReturn", true) => Some(ContinuationIntrinsic::ReturnIfSuspended),
+        _ => None,
+    }
+}
+
+/// The continuation intrinsic `selected` is, from the operation its provider authenticated or, for
+/// Kotlin/Wasm's pair, its exact declaration, and the generic contract it published; `None` for
+/// any other declaration.
 pub(super) fn authenticate(
     selected: KlibBodyCallable<'_>,
 ) -> Result<Option<ContinuationIntrinsicCall>, KlibBodyDeclineReason> {
-    let operation = match selected.compiler_intrinsic() {
-        Some(CompilerIntrinsic::CurrentContinuation) => ContinuationIntrinsic::Current,
-        Some(CompilerIntrinsic::ReturnIfSuspended) => ContinuationIntrinsic::ReturnIfSuspended,
-        _ => return Ok(None),
+    let (operation, declared) = match selected.compiler_intrinsic() {
+        Some(CompilerIntrinsic::CurrentContinuation) => (ContinuationIntrinsic::Current, false),
+        Some(CompilerIntrinsic::ReturnIfSuspended) => {
+            (ContinuationIntrinsic::ReturnIfSuspended, false)
+        }
+        Some(_) => return Ok(None),
+        None => match wasm_declared_operation(selected) {
+            Some(operation) => (operation, true),
+            None => return Ok(None),
+        },
     };
-    let generic = selected
-        .generic_signature()
-        .ok_or_else(|| mismatch("a continuation intrinsic has no generic contract"))?;
+    // A declaration recognized only by its name and package is another function when its shape
+    // differs; one a provider authenticated as the intrinsic must have the shape.
+    let other = |detail: &str| {
+        if declared {
+            Ok(None)
+        } else {
+            Err(mismatch(detail))
+        }
+    };
+    let Some(generic) = selected.generic_signature() else {
+        return other("a continuation intrinsic has no generic contract");
+    };
     let [formal] = generic.formals.as_slice() else {
-        return Err(mismatch(
-            "a continuation intrinsic does not have one type parameter",
-        ));
+        return other("a continuation intrinsic does not have one type parameter");
     };
     if !selected.is_top_level() || selected.context_count() != 0 || generic.receiver.is_some() {
-        return Err(mismatch(
-            "a continuation intrinsic has a different selected call shape",
-        ));
+        return other("a continuation intrinsic has a different selected call shape");
     }
     let is_formal = |ty: Ty| matches!(ty.kind(), TyKind::TyParam(name, _) if name == *formal);
     let any = Ty::nullable(Ty::obj_name(crate::types::wk::any()));
@@ -72,9 +111,9 @@ pub(super) fn authenticate(
         }
     };
     if !valid {
-        return Err(mismatch(
+        return other(
             "a continuation intrinsic has incompatible declared operand and result types",
-        ));
+        );
     }
     Ok(Some(ContinuationIntrinsicCall {
         operation,

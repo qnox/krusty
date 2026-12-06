@@ -34,13 +34,16 @@ pub(crate) fn specialize_inline_copy(
     bindings: &HashMap<String, Ty>,
     runtime: &HashMap<String, Ty>,
 ) -> Option<()> {
-    // Keep the declaration type of an unnamed, non-reified generic temporary as provenance. The
-    // copied expression itself is still specialized semantically; a backend can use the retained
-    // declaration type when choosing the temporary's physical representation.
-    let declared_temporary = match ir.expr(expression) {
+    // Keep the declaration type of a local of a non-reified type parameter as provenance. The
+    // copied expression itself is still specialized semantically; a backend uses the retained
+    // declaration type to keep the local erased as kotlinc does, so a boxed value it holds stays
+    // the same reference. A captured `var` holds its shared cell, not the value: the cell's
+    // element keeps its own holder contract.
+    let declared_local = match ir.expr(expression) {
         IrExpr::Variable {
-            ty, named: false, ..
-        } => match ty.non_null().kind() {
+            init: Some(init), ..
+        } if matches!(ir.expr(*init), IrExpr::RefNew { .. }) => None,
+        IrExpr::Variable { ty, .. } => match ty.non_null().kind() {
             TyKind::TyParam(name, _) if !runtime.contains_key(name.as_str()) => Some(*ty),
             TyKind::DefinitelyNotNull(inner)
                 if inner
@@ -53,7 +56,7 @@ pub(crate) fn specialize_inline_copy(
         },
         _ => None,
     };
-    if let Some(declared) = declared_temporary {
+    if let Some(declared) = declared_local {
         ir.record_inline_declared_type(expression, declared);
     }
     specialize_recorded_facts(ir, expression, bindings, runtime);
@@ -85,6 +88,7 @@ fn specialize_typed_expression(
             }
             specialize_ty(&mut reference.function_type, bindings);
             specialize_tys(&mut reference.declaration_parameters, bindings);
+            specialize_tys(&mut reference.adapter_input_types, bindings);
             specialize_ty(&mut reference.declaration_result, bindings);
             specialize_reference_adaptation(&mut reference.adaptation, bindings);
         }
@@ -212,6 +216,7 @@ fn specialize_typed_expression(
         | IrExpr::NotNullAssert { .. }
         | IrExpr::LateinitCheck { .. }
         | IrExpr::ExternalStaticInstance { .. }
+        | IrExpr::RunClassActivation(_)
         | IrExpr::Throw { .. } => {}
     }
 }
@@ -376,7 +381,7 @@ fn intrinsic_type_operand_mut(operation: &mut IrIntrinsic) -> Option<&mut Ty> {
         | IrIntrinsic::StringLength
         | IrIntrinsic::EnumOrdinal
         | IrIntrinsic::EnumName
-        | IrIntrinsic::NullableAnyToString
+        | IrIntrinsic::NullableAnyToString { .. }
         | IrIntrinsic::CoroutineContext => None,
     }
 }

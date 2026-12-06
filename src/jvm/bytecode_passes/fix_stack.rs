@@ -269,6 +269,12 @@ fn reserved_first_local(method: &EditableMethod, opening: NodeId, words: u16) ->
 
 /// `FixStackMethodTransformer.transform`, for the inline-call markers.
 pub(crate) fn fix_stack(method: &mut EditableMethod, owner: &str) -> Result<(), FixStackError> {
+    normalize_inline_stacks(method, owner)?;
+    super::spliced_locals::sort_after_fix_stack(method);
+    Ok(())
+}
+
+fn normalize_inline_stacks(method: &mut EditableMethod, owner: &str) -> Result<(), FixStackError> {
     let ids = method.insns.ids();
     // FixStackContext: pair each closing marker with its opening one.
     let mut open = Vec::new();

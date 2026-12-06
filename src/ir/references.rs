@@ -196,6 +196,10 @@ pub struct IrCallableReference {
     pub bound_contexts: u32,
     pub bound_receiver: Option<ExprId>,
     pub function_type: Ty,
+    /// The reference's invocation inputs after applying the selected target's parameter contracts
+    /// to flexible inputs. This lists only the adapter's own parameters, excluding captures.
+    /// Empty when no target-specific refinement was recorded.
+    pub adapter_input_types: Box<[Ty]>,
     pub declaration_parameters: Box<[Ty]>,
     pub declaration_result: Ty,
     pub declaration_suspend: bool,
@@ -206,6 +210,16 @@ pub struct IrCallableReference {
 }
 
 impl IrCallableReference {
+    /// The reference's expected Java function input can be platform-flexible even when the
+    /// selected Kotlin declaration requires a non-null value. Keep that contract in the
+    /// generated adapter's signature without strengthening explicitly nullable inputs.
+    pub(crate) fn apply_adapter_target_type(input: &mut Ty, target: Ty) {
+        if matches!(input.kind(), TyKind::PlatformNullable(_)) && !target.upper_bound_admits_null()
+        {
+            *input = input.platform_lower_bound();
+        }
+    }
+
     /// Whether the reference differs from a plain one to its declaration: it adapts the argument
     /// list, the result, or the suspension. Context arguments bound by themselves are not an
     /// adaptation.
@@ -238,13 +252,13 @@ impl IrCallableReference {
     }
 
     /// The conversion bits an adapted reference reports: vararg (1), suspend (2) and Unit (4).
-    /// kotlinc reports a vararg conversion only for a function; a constructor reference
-    /// collecting its inputs into a vararg keeps the plain flag.
-    pub fn adaptation_flags(&self) -> u8 {
-        let constructor = self.constructs();
+    pub fn adaptation_flags(&self, profile: crate::kotlin_version::ReferenceProfile) -> u8 {
+        let reports_vararg = !self.constructs()
+            || profile
+                .has(crate::kotlin_version::Quirk::ConstructorReferenceReportsVarargConversion);
         let mut flags = u8::from(self.suspend_conversion()) << 1;
         if let Some(adaptation) = self.adaptation.as_deref() {
-            let vararg_conversion = adaptation.vararg_conversion() && !constructor;
+            let vararg_conversion = adaptation.vararg_conversion() && reports_vararg;
             let unit_conversion =
                 adaptation.result_type.get() == Ty::Unit && self.declaration_result != Ty::Unit;
             flags |= u8::from(vararg_conversion)
@@ -305,6 +319,12 @@ impl IrCallableReference {
 }
 
 impl IrFile {
+    /// Whether a callable reference spreads an array supplied whole to its vararg slot.
+    pub(crate) fn callable_reference_spreads_whole_vararg_input(&self) -> bool {
+        self.reference
+            .has(crate::kotlin_version::Quirk::CallableReferenceSpreadsWholeVarargInput)
+    }
+
     /// Build the implementation body of a function-like reference after the frontend has selected
     /// its target and adaptation. Kotlin `Unit` is `void` only at a declared-call boundary; a
     /// `FunctionN.invoke` result is a value and therefore returns the `kotlin.Unit` singleton after
@@ -382,6 +402,44 @@ impl IrFile {
             returned,
             arity,
         ))
+    }
+
+    /// Make the reference's adapter the implementation of a lambda: the reference's captures and
+    /// bound receiver are the lambda's captured values, and a capture-free adapter gets the
+    /// generated parameter frame and adapter provenance a SAM-converted source lambda's class
+    /// realization reads. Returns the implementation, its captures and its arity, as
+    /// [`Self::callable_reference_inline_template`] does.
+    pub fn reference_as_lambda_implementation(
+        &mut self,
+        expression: ExprId,
+    ) -> Option<(FunId, Vec<ExprId>, usize)> {
+        let (implementation, captures, _, arity) =
+            self.callable_reference_inline_template(expression)?;
+        let parameters = u8::try_from(arity).ok()?;
+        // A capture-free reference has a complete generated parameter frame; it can use the
+        // same typed SAM-class realization as a source lambda without inventing capture names.
+        if captures.is_empty() {
+            let identities = (0..parameters)
+                .map(|ordinal| {
+                    crate::ir::IrParameterIdentity::generated(
+                        crate::ir::IrGeneratedParameterRole::ReferenceInvokeValue {
+                            ordinal: u32::from(ordinal),
+                        },
+                        None,
+                    )
+                })
+                .collect();
+            self.fn_params.insert(
+                implementation,
+                crate::ir::FnParamInfo::identities(identities),
+            );
+            self.lambda_own_params_from.insert(implementation, 0);
+            self.record_lambda_class_provenance(
+                implementation,
+                crate::ir::type_reflection::LambdaClassProvenance::SynthesizedAdapter,
+            );
+        }
+        Some((implementation, captures, arity))
     }
 }
 

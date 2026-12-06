@@ -31,15 +31,18 @@ impl FileInitializationPlan {
     }
 
     /// The plan Kotlin/Wasm follows: a release with
-    /// [`crate::kotlin_version::Quirk::WasmLambdaRunInitializesItsFile`] also initializes a file when one of its lambda
-    /// literals runs.
+    /// [`crate::kotlin_version::Quirk::WasmLambdaRunInitializesItsFile`] also initializes a file when
+    /// one of its ordinary lambda literals runs. Suspend lambda bodies initialize it at top-level
+    /// accesses, like declared methods.
     pub fn for_wasm(ir: &IrFile) -> Self {
         let mut plan = Self::new(ir);
         if ir.reproduces_wasm_lambda_run_file_initialization() {
             plan.entered_functions.extend(
                 ir.lambda_origins
                     .iter()
-                    .filter(|(_, origin)| origin.form == IrLambdaForm::Literal)
+                    .filter(|(function, origin)| {
+                        origin.form == IrLambdaForm::Literal && !ir.suspend_funs.contains(function)
+                    })
                     .map(|(function, _)| *function as FunId),
             );
         }

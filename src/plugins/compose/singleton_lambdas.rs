@@ -255,6 +255,7 @@ fn property(
     IrProperty {
         origin: crate::ir::IrPropertyOrigin::Declaration,
         name: name.to_string(),
+        declaration_span: None,
         diagnostic_span: None,
         getter_diagnostic_span: None,
         setter_diagnostic_span: None,

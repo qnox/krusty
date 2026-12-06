@@ -40,6 +40,12 @@ pub struct SamSignature {
     /// Declaration shape used by backend realization. Class parameters remain open here.
     pub(crate) declared_params: Vec<Ty>,
     pub(crate) declared_ret: Ty,
+    /// The method as a member of the interface itself: every supertype argument applied, the
+    /// interface's own type parameters open. It is the shape a class implementing the interface
+    /// writes its method with, whatever instantiation a call site names. `Child` over
+    /// `Parent<Int>` implements `apply(Int): Int` even though `Parent` declares `apply(T): T`.
+    pub(crate) interface_params: Vec<Ty>,
+    pub(crate) interface_ret: Ty,
     pub(crate) context_count: usize,
     pub(crate) has_receiver: bool,
     pub(crate) suspend: bool,
@@ -52,6 +58,8 @@ pub struct SamSignature {
     pub(crate) default_methods: Vec<SamMethodFrame>,
     /// The interface is a Kotlin declaration, not a Java one.
     pub(crate) kotlin_interface: bool,
+    /// The specializable Java result was a flexible variable before method enhancement.
+    pub(crate) java_result_variable_enhanced: bool,
     /// Provider-normalized semantic identities parallel to `declared_params`.
     pub(crate) parameter_identities: Box<[crate::fir::ResolvedParameterIdentity]>,
     /// The interface's own type parameters, in declaration order, with every declared upper bound
@@ -110,10 +118,73 @@ struct SamCaptureSpecialization<'a> {
     occurrence_bounds: &'a crate::types::TyParamBindings,
 }
 
+impl SamSignature {
+    /// The synthetic Java SAM constructor's explicit type arguments substitute its own
+    /// variables through their flexible result occurrence. A contextual application checks the
+    /// inferred result constraint from the functional interface's enhanced signature instead.
+    pub(crate) fn for_constructor_application(mut self, explicitly_typed: bool) -> Self {
+        if explicitly_typed && self.java_result_variable_enhanced {
+            self.ret = Ty::platform_nullable(self.ret);
+        }
+        self
+    }
+
+    /// The function type a lambda converted to this functional interface has: the abstract
+    /// method's specialized parameters and result, with its receiver, context and suspend shape.
+    pub(crate) fn function_shape(self) -> Ty {
+        Ty::fun_with_shape(
+            self.params,
+            self.ret,
+            self.context_count,
+            self.has_receiver,
+            self.suspend,
+        )
+    }
+}
+
+/// The function type a lambda has against `target`: `target` itself when it is a function type,
+/// otherwise the function shape of the functional interface's abstract method.
+pub(crate) fn function_shape(source: &dyn SymbolSource, target: Ty) -> Option<Ty> {
+    let target = target.non_null();
+    if target.is_fun() {
+        return Some(target);
+    }
+    Some(semantic_sam_signature(source, target)?.function_shape())
+}
+
 pub(crate) fn semantic_sam_signature(
     source: &dyn SymbolSource,
     target: Ty,
 ) -> Option<SamSignature> {
+    let mut signature = specialized_sam_signature(source, target)?;
+    let classifier = source.classifier(signature.internal)?;
+    if !classifier.type_params().is_empty() {
+        let open = Ty::obj_args_name(
+            signature.internal,
+            &classifier
+                .type_params()
+                .iter()
+                .enumerate()
+                .map(|(ordinal, name)| {
+                    let bound = classifier
+                        .type_param_bounds()
+                        .get(ordinal)
+                        .and_then(|bounds| bounds.first().copied())
+                        .unwrap_or_else(|| Ty::nullable(Ty::obj("kotlin/Any")));
+                    Ty::ty_param(name, bound)
+                })
+                .collect::<Vec<_>>(),
+        );
+        let interface = specialized_sam_signature(source, open)?;
+        signature.interface_params = interface.params;
+        signature.interface_ret = interface.ret;
+    }
+    Some(signature)
+}
+
+/// The signature of `target`'s abstract method with the type arguments `target` applies; its
+/// interface view is that same specialization.
+fn specialized_sam_signature(source: &dyn SymbolSource, target: Ty) -> Option<SamSignature> {
     let target = target.non_null();
     let internal = target.obj_internal()?;
     let target_classifier = source.classifier(internal)?;
@@ -186,6 +257,7 @@ pub(crate) fn semantic_sam_signature(
         // is reconstructed.
         if let Some(TyKind::Fun(callable)) = classifier
             .callable_signature
+            .filter(|_| function_type)
             .map(Ty::non_null)
             .map(Ty::kind)
         {
@@ -330,6 +402,7 @@ pub(crate) fn semantic_sam_signature(
     // method that already declares a receiver keeps its own shape.
     let has_receiver =
         sam.is_member_extension() || (convention && params.len() > sam.context_count);
+    let interface_params = params.clone();
     Some(SamSignature {
         internal,
         method: sam.name.clone(),
@@ -339,6 +412,8 @@ pub(crate) fn semantic_sam_signature(
         ret,
         declared_params: sam.params.clone(),
         declared_ret: sam.ret,
+        interface_params,
+        interface_ret: ret,
         context_count: sam.context_count,
         has_receiver,
         suspend: sam.suspend(),
@@ -347,6 +422,9 @@ pub(crate) fn semantic_sam_signature(
         dispatch_methods,
         default_methods,
         kotlin_interface,
+        java_result_variable_enhanced: !kotlin_interface
+            && matches!(declared_result(&sam).kind(), TyKind::TyParam(_, bound) if bound.is_platform_nullable())
+            && !ret.admits_null(),
         parameter_identities,
         type_parameters,
     })
@@ -396,6 +474,51 @@ struct MemberRole {
     receiver_convention: bool,
 }
 
+/// A Java SAM parameter whose declaration is a type variable (`T` or `T!`). The converted lambda
+/// still checks a rigid argument as flexible, while a direct call of the method expects the rigid
+/// argument an enhancement published. Diagnostics spell that enhancement (`String`, `Int`). An
+/// argument that is already flexible keeps `String!`.
+fn flexible_java_sam_parameter(declared: Ty, specialized: Ty, bindings: &GSigBinds) -> Ty {
+    if let Some(argument) = java_sam_type_argument(declared, bindings) {
+        if rigid_sam_argument(argument) {
+            return Ty::enhanced_flexible(argument);
+        }
+    }
+    let bare_variable = matches!(
+        declared.kind(),
+        TyKind::TyParam(_, bound) if bound.is_platform_nullable()
+    );
+    if bare_variable && rigid_sam_argument(specialized) {
+        Ty::enhanced_flexible(specialized)
+    } else {
+        specialized
+    }
+}
+
+/// The classifier argument a Java SAM parameter's type variable was applied to.
+fn java_sam_type_argument(declared: Ty, bindings: &GSigBinds) -> Option<Ty> {
+    let name = match declared.kind() {
+        TyKind::TyParam(name, bound) if bound.is_platform_nullable() => name.as_str(),
+        TyKind::PlatformNullable(inner) => inner.ty_param_name()?,
+        _ => return None,
+    };
+    bindings
+        .get(&crate::types::TyParamName::from(name))
+        .copied()
+}
+
+/// A not-null argument an enhanced SAM parameter spells without `!`.
+fn rigid_sam_argument(argument: Ty) -> bool {
+    !argument.is_nullable()
+        && !argument.is_platform_nullable()
+        && !argument.is_ty_param()
+        && !matches!(
+            argument.kind(),
+            TyKind::DefinitelyNotNull(_) | TyKind::Var(..)
+        )
+        && (argument.is_reference() || argument.scalar_value_repr().is_some())
+}
+
 fn collect_member(
     member: &LibraryMember,
     declaration: Option<SamMethodDeclaration>,
@@ -443,8 +566,20 @@ fn collect_member(
             .map(|parameter| sam_substitute(*parameter, &occurrence_bounds, bindings))
             .collect::<Vec<_>>()
     };
-    let params = substitute(&logical);
-    let capture_read_params = substitute(&capture_read);
+    let params = declared_params
+        .iter()
+        .zip(substitute(&logical))
+        .map(|(declared, specialized)| {
+            flexible_java_sam_parameter(*declared, specialized, &logical)
+        })
+        .collect::<Vec<_>>();
+    let capture_read_params = declared_params
+        .iter()
+        .zip(substitute(&capture_read))
+        .map(|(declared, specialized)| {
+            flexible_java_sam_parameter(*declared, specialized, &capture_read)
+        })
+        .collect::<Vec<_>>();
     let contravariant_params = params
         .iter()
         .zip(&capture_read_params)

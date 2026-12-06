@@ -2,6 +2,7 @@
 //!
 //! A backend consumes checked frontend output and emits target artifacts.
 
+pub mod annotation_members;
 pub mod class_names;
 pub mod class_statics;
 pub mod class_tables;
@@ -16,6 +17,7 @@ pub mod default_arguments;
 mod dependency_accessor;
 mod dependency_call_shape;
 mod dependency_facts;
+mod dependency_inline_bodies;
 mod dependency_metadata;
 pub mod fragment_actualization;
 pub(crate) use constructor_initializers::initializer_declarations;
@@ -34,6 +36,7 @@ pub mod property_reference_values;
 pub mod range_constructions;
 pub mod receiver_property_accessors;
 pub mod reference_names;
+pub(crate) mod source_atomic_fields;
 mod source_class_members;
 pub use source_class_members::SourceMemberAnnotations;
 pub mod value_classes;
@@ -45,7 +48,11 @@ pub use dependency_call_shape::{DeclaredOperandRoles, DependencyCallShape, Depen
 pub use dependency_facts::referenced_dependencies;
 pub use dependency_facts::{
     BackendCallableFact, BackendCompilerIntrinsic, BackendPropertyFact, BackendSemanticCallRole,
-    CheckedBackendCallables, DependencyClassifier, DependencyFactError, DependencyGetterSignature,
+    CheckedBackendCallables, DependencyCallableSignature, DependencyClassifier,
+    DependencyFactError, DependencyGetterSignature,
+};
+pub(crate) use dependency_inline_bodies::{
+    CheckedDependencyInlineBodies, CheckedDependencyInlineBody, PrepareDependencyInlineBodies,
 };
 pub(crate) use dependency_metadata::has_standalone_dependency_code;
 pub use dependency_metadata::{authenticated_singleton_receiver, inert_staged_singleton_bindings};
@@ -103,6 +110,9 @@ pub struct CheckedIrFile<'a> {
     /// copied from their provider at this boundary so emission need not ask the provider about one
     /// again.
     pub callables: CheckedBackendCallables,
+    /// The source enables Kotlin's intra-module inlining phase before KLIB serialization.
+    pub(crate) klib_first_stage_inlining: bool,
+    pub(crate) klib_dependency_inline_bodies: Option<&'a PrepareDependencyInlineBodies<'a>>,
     /// Exact KLIB declaration identities exported by this source module, keyed by the common-IR
     /// callable that realizes each declaration. A dependency-metadata sink records these before a
     /// target mutates the IR, so target code and a later module's `Callee::External` join through
@@ -129,6 +139,13 @@ impl CheckedIrFile<'_> {
 
 /// One emitted artifact: a target-relative path and its bytes (e.g. `Foo.class`, a `.wasm` module).
 pub type Artifact = (String, Vec<u8>);
+
+/// Exact declarations the selected standard library uses to format floating-point values.
+pub struct FloatingPointText {
+    pub companion: DependencyClassifier,
+    pub float: KlibDependencyCallable,
+    pub double: KlibDependencyCallable,
+}
 
 /// Target-owned policy for common IR lowerings which run before emission closure.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -157,6 +174,11 @@ pub trait Backend {
     /// The platform this backend emits for. The analysis it consumes must have been checked under
     /// the same platform's rules.
     fn compilation_target(&self) -> CompilationTarget;
+
+    /// Whether this backend writes serialized Kotlin IR.
+    fn writes_klib_ir(&self) -> bool {
+        false
+    }
 
     /// Whether this backend emits compiler-owned executable bodies selected from dependencies.
     /// Metadata writers leave this disabled: their output describes the source module only.
@@ -216,6 +238,14 @@ pub trait Backend {
         false
     }
 
+    /// Whether this target's boxed unsigned array (`UIntArray` as a `Collection<UInt>`) dispatches
+    /// to the library class's own overrides, as an ordinary value class's box does, rather than to
+    /// a representation the target provides itself. Emission then walks those overrides with every
+    /// construction or member of the class.
+    fn boxes_array_value_classes_by_overrides(&self) -> bool {
+        false
+    }
+
     /// Whether a dependency-support body may call an exact provider declaration which has no
     /// serialized KLIB body. Such a call is admitted only when the target's ordinary dependency
     /// registry can realize the frozen provider handle directly.
@@ -232,6 +262,13 @@ pub trait Backend {
     /// A positive target implementation of a provider-authenticated declaration. This does not
     /// authorize common folding or replace a retained dependency export.
     fn realizes_dependency_intrinsic(&self, _operation: BackendCompilerIntrinsic) -> bool {
+        false
+    }
+
+    /// A positive target implementation of a dependency function the target recognizes by its
+    /// exact declared signature, without a compiler-intrinsic tag. Like an intrinsic, it never
+    /// authorizes common folding or replaces a retained dependency export.
+    fn realizes_dependency_callable(&self, _signature: DependencyCallableSignature<'_>) -> bool {
         false
     }
 
@@ -275,6 +312,28 @@ pub trait Backend {
         false
     }
 
+    /// Whether this target takes floating-point formatting from its selected standard library.
+    fn supports_library_floating_point_text(&self) -> bool {
+        false
+    }
+
+    /// Reserve library-based floating-point conversions when the provider supplies them.
+    fn enable_library_floating_point_text(&self, _state: &mut Self::State) {}
+
+    /// Whether target lowering requested a library floating-point conversion.
+    fn needs_library_floating_point_text(&self, _state: &Self::State) -> bool {
+        false
+    }
+
+    /// Bind reserved conversions after emission published the selected library bodies.
+    fn bind_library_floating_point_text(
+        &self,
+        _state: &mut Self::State,
+        _text: &FloatingPointText,
+        _diags: &mut crate::diag::DiagSink,
+    ) {
+    }
+
     /// How common lowering realizes calls to same-module inline functions for this backend. A
     /// backend that compiles each inline function's body and inlines it at the call keeps the calls
     /// it can inline that way; every other backend has them expanded in IR.
@@ -288,6 +347,11 @@ pub trait Backend {
     fn expands_dependency_inline_calls(&self) -> bool {
         true
     }
+
+    /// Told, before any file or dependency support is lowered, every source file of the program.
+    /// A backend whose lowering of a dependency body depends on what the program declares (a class
+    /// an operand typed by a library interface may hold) reads it here.
+    fn observe_program_sources(&self, _state: &mut Self::State, _sources: &[&CheckedIrFile<'_>]) {}
 
     /// Consume one checked common-IR file produced by the streaming FIR path. No parsed source or
     /// AST-keyed semantic table crosses this boundary; target realization consumes only checked IR
