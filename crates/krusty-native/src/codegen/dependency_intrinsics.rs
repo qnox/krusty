@@ -16,6 +16,8 @@ pub(super) enum DependencyOperation {
     /// protocol answers it through the receiver's descriptor, as it answers `Iterator.next`.
     PrimitiveIteratorNext,
     ResultFailureException,
+    ThrowableSuppressedGet,
+    ThrowableSuppressedSet,
     /// The stdlib's assertion switches, which the build answers: off, as in kotlinc-native's
     /// default build.
     AssertionSwitch,
@@ -36,6 +38,12 @@ pub(super) fn operation_plan(operation: CompilerIntrinsic) -> Option<DependencyO
         }
         CompilerIntrinsic::ResultFailureException => {
             Some(DependencyOperation::ResultFailureException)
+        }
+        CompilerIntrinsic::ThrowableSuppressedGet => {
+            Some(DependencyOperation::ThrowableSuppressedGet)
+        }
+        CompilerIntrinsic::ThrowableSuppressedSet => {
+            Some(DependencyOperation::ThrowableSuppressedSet)
         }
         CompilerIntrinsic::AssertionSwitch => Some(DependencyOperation::AssertionSwitch),
         CompilerIntrinsic::ScalarInstruction(ScalarInstruction::Compare(
