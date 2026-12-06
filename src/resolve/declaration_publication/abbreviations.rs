@@ -1,6 +1,6 @@
 //! Typealias abbreviations follow checked expression values into inferred declarations.
 
-use super::super::selected_result_publication::{DispatchBinding, bind_result_alias_arguments};
+use super::super::selected_result_publication::{bind_result_alias_arguments, DispatchBinding};
 use super::super::{Checker, Local, ReceiverFnValueOrigin, ResolvedCall};
 use crate::ast::{ExprId, Param};
 use crate::fir::DeclarationId;
@@ -8,7 +8,7 @@ use crate::fx_hash::HashMap;
 use crate::spelling::Spelled;
 use crate::symbol_resolver::GSigBinds;
 use crate::symbol_source::SymbolSource;
-use crate::types::{Ty, ty_subst_applied_arguments};
+use crate::types::{ty_subst_applied_arguments, Ty};
 
 #[derive(Default)]
 pub(super) struct ValueAbbreviations {
