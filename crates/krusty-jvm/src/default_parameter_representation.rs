@@ -58,11 +58,11 @@ pub(super) fn defaulted_primitive_bounds(
 }
 
 /// The physical positions of `function`'s defaulted parameters that are a non-null type parameter
-/// bounded by a value class over a JVM primitive. kotlinc's `$default` stub takes such a parameter
-/// as the value class's box, where the real method takes the carrier, exactly as a
-/// primitive-bounded one takes the JDK wrapper. A reference-carried value-class bound erases to
-/// that reference on both.
-pub(super) fn defaulted_value_class_bounds(ir: &IrFile, function: u32) -> Vec<usize> {
+/// bounded by a value class over a JVM primitive, each with that value class. kotlinc's `$default`
+/// stub takes such a parameter as the value class's box, where the real method takes the carrier,
+/// exactly as a primitive-bounded one takes the JDK wrapper. A reference-carried value-class bound
+/// erases to that reference on both.
+pub(super) fn defaulted_value_class_bounds(ir: &IrFile, function: u32) -> Vec<(usize, Ty)> {
     let Some(defaults) = ir
         .fn_params
         .get(&function)
@@ -77,14 +77,27 @@ pub(super) fn defaulted_value_class_bounds(ir: &IrFile, function: u32) -> Vec<us
         .params
         .iter()
         .enumerate()
-        .filter(|&(index, &parameter)| {
+        .filter(|&(index, _)| {
             index
                 .checked_sub(receivers)
                 .and_then(|index| defaults.get(index))
                 .is_some_and(Option::is_some)
-                && primitive_carried_value_class_bound(ir, parameter).is_some()
         })
-        .map(|(index, _)| index)
+        .filter_map(|(index, &parameter)| {
+            primitive_carried_value_class_bound(ir, parameter).map(|bound| (index, bound))
+        })
+        .collect()
+}
+
+/// [`defaulted_value_class_bounds`] of every function of the module, as `(function, position,
+/// value class)`.
+pub(super) fn module_defaulted_value_class_bounds(ir: &IrFile) -> Vec<(u32, usize, Ty)> {
+    (0..ir.functions.len() as u32)
+        .flat_map(|function| {
+            defaulted_value_class_bounds(ir, function)
+                .into_iter()
+                .map(move |(position, bound)| (function, position, bound))
+        })
         .collect()
 }
 

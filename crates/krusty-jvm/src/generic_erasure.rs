@@ -200,7 +200,7 @@ pub(super) fn lower_function_type_parameters(ir: &mut IrFile) {
             // The value-class pass maps this occurrence to its carrier and records the box its
             // `$default` stub takes; erasing it to the bound here would hide that it was a type
             // parameter.
-            if !kept.contains(&index) {
+            if !kept.iter().any(|&(position, _)| position == index) {
                 *parameter = physical_type(*parameter, &erasures);
             }
         }

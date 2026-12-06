@@ -311,10 +311,6 @@ fn realize_declared_function_names(ir: &mut IrFile) -> Result<(), ModuleRealizat
     Ok(())
 }
 
-/// Materialize Kotlin/JVM's default bridge operands from one checked semantic call. Common IR
-/// carries only supplied arguments plus omitted parameter ordinals; mask words, zero placeholders,
-/// and the marker are exclusively JVM ABI. `parameters` are the real method's; `stub_boxed` names
-/// each one the `$default` stub takes boxed instead.
 /// The value class and primitive carrier of a `$default` stub parameter taken as the value
 /// class's box where the real method takes the carrier.
 fn stub_value_class_box(
@@ -353,6 +349,10 @@ fn box_carrier(
     call
 }
 
+/// Materialize Kotlin/JVM's default bridge operands from one checked semantic call. Common IR
+/// carries only supplied arguments plus omitted parameter ordinals; mask words, zero placeholders,
+/// and the marker are exclusively JVM ABI. `parameters` are the real method's; `stub_boxed` names
+/// each one the `$default` stub takes boxed instead.
 pub(super) fn realize_default_arguments(
     ir: &mut IrFile,
     mut parameters: Vec<krusty::types::Ty>,
