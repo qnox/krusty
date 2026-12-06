@@ -225,34 +225,36 @@ fn rules() -> &'static Re {
 }
 
 /// The characters the rules see (those that are not `<ignore>`), each with the UTF-16 offset where
-/// its text ends once the format characters that follow it are attached.
+/// it starts and the offset where its text ends once the format characters after it are attached.
 struct Stream {
     chars: Vec<CodePoint>,
+    begin: Vec<usize>,
     end: Vec<usize>,
 }
 
 impl Stream {
-    /// The characters of `units[start..]`; a low surrogate at `start` is a character of its own.
-    fn new(units: &[u16], start: usize) -> Self {
+    fn new(units: &[u16]) -> Self {
         let mut stream = Stream {
             chars: Vec::new(),
+            begin: Vec::new(),
             end: Vec::new(),
         };
-        let mut at = start;
-        for unit in char::decode_utf16(units[start..].iter().copied()) {
+        let mut at = 0;
+        for unit in char::decode_utf16(units.iter().copied()) {
             let (c, len) = match unit {
                 Ok(c) => (c as CodePoint, c.len_utf16()),
                 Err(unpaired) => (CodePoint::from(unpaired.unpaired_surrogate()), 1),
             };
-            at += len;
             if is_ignored(c) {
                 if let Some(end) = stream.end.last_mut() {
-                    *end = at;
+                    *end = at + len;
                 }
             } else {
                 stream.chars.push(c);
-                stream.end.push(at);
+                stream.begin.push(at);
+                stream.end.push(at + len);
             }
+            at += len;
         }
         stream
     }
@@ -292,21 +294,23 @@ impl Stream {
 }
 
 /// The UTF-16 offset of the first break after `start` when the rules begin matching at `start`
-/// (`RuleBasedBreakIterator.handleNext`), or `None` at the end of the text.
-fn next_break(units: &[u16], start: usize) -> Option<usize> {
+/// (`RuleBasedBreakIterator.handleNext`), or `None` at the end of the text. `start` is the offset
+/// of a character; format characters at `start` do not take part in the match.
+fn next_break(units: &[u16], stream: &Stream, start: usize) -> Option<usize> {
     if start >= units.len() {
         return None;
     }
     // The state machine always advances over at least one character.
-    let first = match char::decode_utf16(units[start..].iter().copied()).next() {
+    let first = match char::decode_utf16(units[start..].iter().copied().take(2)).next() {
         Some(Ok(c)) => c.len_utf16(),
         _ => 1,
     };
-    let stream = Stream::new(units, start);
+    let from = stream.begin.partition_point(|&begin| begin < start);
     let longest = stream
-        .ends(rules(), &BTreeSet::from([0]))
+        .ends(rules(), &BTreeSet::from([from]))
         .into_iter()
         .max()
+        .filter(|&end| end > from)
         .map_or(0, |end| stream.end[end - 1] - start);
     Some(start + longest.max(first))
 }
@@ -314,16 +318,22 @@ fn next_break(units: &[u16], start: usize) -> Option<usize> {
 /// The segmentation of one text: its breaks as the rules give them from the start of the text.
 pub(super) struct WordText<'a> {
     units: &'a [u16],
+    stream: Stream,
     breaks: Vec<usize>,
 }
 
 impl<'a> WordText<'a> {
     pub(super) fn new(units: &'a [u16]) -> Self {
+        let stream = Stream::new(units);
         let mut breaks = vec![0];
-        while let Some(next) = next_break(units, *breaks.last().unwrap_or(&0)) {
+        while let Some(next) = next_break(units, &stream, *breaks.last().unwrap_or(&0)) {
             breaks.push(next);
         }
-        WordText { units, breaks }
+        WordText {
+            units,
+            stream,
+            breaks,
+        }
     }
 
     /// `RuleBasedBreakIterator.handlePrevious`: an offset known to be a break at or before
@@ -368,9 +378,9 @@ impl<'a, 'text> Boundaries<'a, 'text> {
 
     /// `RuleBasedBreakIterator.following`.
     fn following(&mut self, offset: usize) -> Option<usize> {
-        let units = self.text.units;
+        let (units, stream) = (self.text.units, &self.text.stream);
         if offset == 0 {
-            self.last_known_break = next_break(units, 0);
+            self.last_known_break = next_break(units, stream, 0);
             return self.last_known_break;
         }
         let mut result = match self.last_known_break {
@@ -378,7 +388,7 @@ impl<'a, 'text> Boundaries<'a, 'text> {
             _ => Some(self.text.safe_break_before(offset)),
         };
         while let Some(at) = result.filter(|&at| at <= offset) {
-            result = next_break(units, at);
+            result = next_break(units, stream, at);
         }
         self.last_known_break = result;
         result

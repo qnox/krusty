@@ -196,4 +196,11 @@ mod tests {
             [0x3B1, 0xD800, 0x3C3]
         );
     }
+
+    #[test]
+    fn many_short_segments_before_a_sigma_are_segmented_in_linear_time() {
+        let text = format!("{}ΑΣ", "!".repeat(20_000));
+        let expected = format!("{}ας", "!".repeat(20_000));
+        assert_eq!(lower(&text), expected);
+    }
 }
