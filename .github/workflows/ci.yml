@@ -149,13 +149,3 @@ jobs:
           name: conformance-bin
           path: conformance-bin
           if-no-files-found: error
-
-      - name: Test compiler diagnostic declarations
-        env:
-          RUSTC_WORKSPACE_WRAPPER: ${{ github.workspace }}/scripts/rustc-without-pipelining.sh
-          KRUSTY_UNPIPELINED_CRATES: krusty
-          CARGO_BUILD_JOBS: "2"
-        run: |
-          bin=$(scripts/cargo-test-binary.sh krusty -p krusty --lib --features krusty/trace)
-          "$bin" annotation_arguments_retain_their_local_classifier_owners --nocapture
-          "$bin" invalid_written_setters_keep_diagnostics_without_publishing_a_setter_parameter --nocapture

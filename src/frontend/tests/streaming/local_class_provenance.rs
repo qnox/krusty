@@ -218,7 +218,14 @@ class WithLocalClass
         &Session::default(),
         &mut diagnostics,
     );
-    assert!(diagnostics.has_errors());
+    let named_errors = diagnostics
+        .diags
+        .iter()
+        .filter(|diagnostic| {
+            diagnostic.name == Some(crate::diag::names::ANNOTATION_ARGUMENT_MUST_BE_CONST)
+        })
+        .count();
+    assert_eq!(named_errors, 2, "{:?}", diagnostics.diags);
     let file = &analysis.files[0];
     let mut owners = file
         .local_class_name_provenance
