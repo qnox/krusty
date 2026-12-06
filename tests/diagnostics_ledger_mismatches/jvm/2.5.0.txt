@@ -6608,7 +6608,6 @@ compiler/testData/diagnostics/testsWithStdLib/versionOverloads/nonAscendingVersi
 compiler/testData/diagnostics/testsWithStdLib/versionOverloads/nonOptionalAfterOptional.kt
 compiler/testData/diagnostics/testsWithStdLib/versionOverloads/nonOptionalParameter.kt
 compiler/testData/diagnostics/testsWithStdLib/versionOverloads/overridableFunction.kt
-compiler/testData/diagnostics/testsWithStdLib/versionOverloads/overrideMember.kt
 compiler/testData/diagnostics/testsWithStdLib/versionOverloads/vararg.kt
 compiler/testData/diagnostics/testsWithStdLib/versionOverloads/withJvmOverloads.kt
 compiler/testData/diagnostics/testsWithStdLib/when/kt10192.kt
