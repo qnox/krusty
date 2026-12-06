@@ -15,7 +15,7 @@
 use crate::fir::DeclarationId;
 use crate::fx_hash::HashMap;
 use crate::ir::{FunId, IrExpr, IrFile};
-use crate::types::TypeName;
+use crate::types::{Ty, TyKind, TypeName};
 
 use super::module_links::ModuleLinks;
 use super::{BackendModuleFacts, DependencyExportSignatures, EnumConstant};
@@ -190,10 +190,39 @@ pub fn link_constructor_reads<V: Clone>(
     reads
 }
 
+/// The runtime type checked when an erased function value receives a typed argument.
+pub fn function_bridge_test_type(ir: &IrFile, function: FunId, parameter: Ty) -> Option<Ty> {
+    let tested = if let TyKind::DefinitelyNotNull(inner) = parameter.kind() {
+        ir.declared_parameter_erasure(inner, Some(function), None)?
+            .non_null()
+    } else if parameter.non_null().is_ty_param() {
+        let erased = ir.declared_parameter_erasure(parameter, Some(function), None)?;
+        if parameter.is_nullable() {
+            Ty::nullable(erased)
+        } else {
+            erased
+        }
+    } else {
+        parameter
+    };
+    (!(tested.is_nullable() && tested.is_semantic_top())).then_some(tested)
+}
+
+fn type_test_classifiers(ty: Ty, register: &mut impl FnMut(TypeName)) {
+    if let TyKind::Intersection(parts) = ty.non_null().kind() {
+        for &part in parts.iter() {
+            type_test_classifiers(part, register);
+        }
+    } else if let Some(classifier) = ty.non_null().obj_internal() {
+        register(classifier);
+    }
+}
+
 /// The link of each type test against another file's class that `ir` emits: an `is`, `!is`,
 /// `as?` or checked `as` whose class `ir` does not declare and `module` certifies a file declares.
 /// One `module` does not certify has no link, and the target declines it. A class literal names
 /// its class, and so does a call of `KClass.isInstance` on one, whose receiver is that literal.
+/// An erased function entry also checks each typed parameter against its class.
 pub fn link_type_test_reads<V: Clone>(
     ir: &IrFile,
     module: &BackendModuleFacts,
@@ -201,11 +230,51 @@ pub fn link_type_test_reads<V: Clone>(
     mut allocate: impl FnMut() -> V,
 ) -> HashMap<InstanceEntry, V> {
     let mut reads = HashMap::default();
+    let mut register = |classifier| {
+        if ir.class_id_by_name(classifier).is_some() {
+            return;
+        }
+        let instance = InstanceEntry::TypeTest(classifier);
+        if reads.contains_key(&instance) {
+            return;
+        }
+        let declared = module.declares_instance(&instance);
+        if let Some(link) = links.read(instance.clone(), declared, &mut allocate) {
+            reads.insert(instance, link);
+        }
+    };
+    let bridge_parameters = |function, captures, register: &mut _| {
+        if let Some(body) = ir.functions.get(function as usize) {
+            for &parameter in body.params.iter().skip(captures) {
+                if let Some(tested) = function_bridge_test_type(ir, function, parameter) {
+                    type_test_classifiers(tested, register);
+                }
+            }
+        }
+    };
     for expression in crate::ir::emitted_body_roots(ir)
         .into_iter()
         .flat_map(|root| crate::ir::value_namespace_expressions(ir, root))
     {
         let tested = match ir.expr(expression) {
+            IrExpr::Lambda {
+                impl_fn, captures, ..
+            } => {
+                bridge_parameters(*impl_fn, captures.len(), &mut register);
+                continue;
+            }
+            IrExpr::CallableReference(reference) => {
+                let captures =
+                    reference.captures.len() + usize::from(reference.bound_receiver.is_some());
+                bridge_parameters(reference.adapter, captures, &mut register);
+                if let crate::ir::IrCallableReferenceTarget::Property(property) = &reference.target
+                {
+                    if let Some(writer) = property.writer.filter(|_| property.reflective) {
+                        bridge_parameters(writer, captures, &mut register);
+                    }
+                }
+                continue;
+            }
             IrExpr::TypeOp {
                 op:
                     crate::ir::IrTypeOp::InstanceOf
@@ -223,20 +292,7 @@ pub fn link_type_test_reads<V: Clone>(
             } => *tested,
             _ => continue,
         };
-        let Some(classifier) = tested.non_null().obj_internal() else {
-            continue;
-        };
-        if ir.class_id_by_name(classifier).is_some() {
-            continue;
-        }
-        let instance = InstanceEntry::TypeTest(classifier);
-        if reads.contains_key(&instance) {
-            continue;
-        }
-        let declared = module.declares_instance(&instance);
-        if let Some(link) = links.read(instance.clone(), declared, &mut allocate) {
-            reads.insert(instance, link);
-        }
+        type_test_classifiers(tested, &mut register);
     }
     reads
 }
