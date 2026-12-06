@@ -58,7 +58,8 @@ pub(super) fn apply_file_features(file: &mut File, features: &LangFeatures) {
     file.language
         .forbid_inferring_type_variables_into_empty_intersection =
         features.has("ForbidInferringTypeVariablesIntoEmptyIntersection");
-    file.language.collection_literals_enabled = features.has("CollectionLiterals");
+    file.language.unsupported_collection_literals =
+        crate::diag::unsupported_feature(features, "CollectionLiterals");
     file.language.prioritized_enum_entries = features.has("PrioritizedEnumEntries");
     file.language.implicit_signed_to_unsigned_integer_conversion =
         features.has("ImplicitSignedToUnsignedIntegerConversion");
