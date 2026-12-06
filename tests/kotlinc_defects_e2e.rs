@@ -217,6 +217,13 @@ fun box(): String {
 const INTEGER_DIVISION_BY_ZERO_MESSAGE: &str =
     include_str!("kotlinc_defects/integerDivisionByZeroMessage.kt");
 
+/// `WhileBreakPublishesFalseEdge`: `while (x !is String) break` then `(x as? String)`.
+const WHILE_BREAK_FALSE_EDGE: &str = "fun afterBreak(x: Any): String {\n\
+    while (x !is String) break\n\
+    return (x as? String) ?: \"kept\"\n\
+}\n\
+fun box(): String = afterBreak(1)\n";
+
 /// `LinkBindsASignatureToTheLastLibraryDeclaringIt`: two libraries each declare `shared.answer`,
 /// under different parameter names, and each of two others calls its own dependency's by name.
 /// kotlinc-native orders the final module's libraries `first, viaFirst, second, viaSecond`, so
@@ -405,6 +412,14 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             java: &[],
             with_defect: Outcome::Answer("class cast, class cast, class cast".to_string()),
             fixed: Outcome::Answer("null pointer, read null, accepted".to_string()),
+            wasm: None,
+        }),
+        Quirk::WhileBreakPublishesFalseEdge => Some(Defect {
+            fixed_on: &[KotlincPlatform::Jvm],
+            source: WHILE_BREAK_FALSE_EDGE,
+            java: &[],
+            with_defect: Outcome::Answer("1".to_string()),
+            fixed: Outcome::Answer("kept".to_string()),
             wasm: None,
         }),
         Quirk::FunctionReferenceEqualityAsksItsReceiver => Some(Defect {

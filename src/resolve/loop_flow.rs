@@ -554,12 +554,23 @@ impl Checker<'_> {
         // drops proofs the assignment invalidated, so this publication follows it.
         // A `break` that targets this loop leaves on the value the body had, so the condition
         // was not false: `while (x !is String) { break }` does not make `x` a `String`.
-        if !body_breaks_this_loop(self.file, body, label.as_deref()) {
+        // Kotlin/Native still publishes that false edge (`WhileBreakPublishesFalseEdge`).
+        let break_exits = body_breaks_this_loop(self.file, body, label.as_deref());
+        if !break_exits || self.while_break_publishes_false_edge() {
             let (casts, declined) = self.condition_narrowings(scope, cond, false);
             let compound = matches!(self.file.expr(cond), Expr::Binary { op: BinOp::Or, .. });
             self.apply_narrowings(scope, &casts, &declined, compound);
             self.apply_condition_exclusions(scope, cond, false);
         }
+    }
+
+    /// Kotlin/Native's `WhileBreakPublishesFalseEdge`: the false edge of a `while` is a fact after
+    /// a `break` that leaves it, until `-Xfix-kotlinc-defects` turns that defect off.
+    fn while_break_publishes_false_edge(&self) -> bool {
+        self.session
+            .reference()
+            .has(crate::kotlin_version::Quirk::WhileBreakPublishesFalseEdge)
+            && self.libraries.while_break_publishes_false_edge()
     }
 
     pub(super) fn stmt_do_while(

@@ -460,6 +460,15 @@ quirks! {
         kind: PlatformBehavior,
         platforms: [Native],
     }
+    /// Kotlin/Native smart-casts the subject of `while (x !is String) break` to `String` after the
+    /// loop, as if the condition had been false. An `Int` then answers `"1"` from `(x as? String)`.
+    /// kotlinc on the JVM leaves the value as `Any` and answers `"kept"`.
+    WhileBreakPublishesFalseEdge {
+        since: None,
+        fixed_in: None,
+        kind: Defect,
+        platforms: [Native],
+    }
 }
 
 const _: () = assert!(Quirk::ALL.len() <= u64::BITS as usize);
