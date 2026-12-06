@@ -405,3 +405,47 @@ class Outer<T : CharSequence>(private val value: T) {
     let args = common::language_directives::kotlinc_args(source);
     common::assert_errors_match_kotlinc(&[("InnerEqualityBound.kt", source)], &args);
 }
+
+#[test]
+fn equality_bounds_reject_fixed_type_arguments_of_resolved_aliases() {
+    if !kotlinc_admits_equality_bound() {
+        return;
+    }
+    let source = r#"// LANGUAGE: +StrictEquals
+package api
+
+open class Parent<T>
+open class Pairing<A, B>
+typealias Star = Parent<*>
+typealias Forward<T> = Parent<T>
+typealias Fixed = Parent<String>
+typealias Projected = Parent<out CharSequence>
+typealias Partial<T> = Pairing<T, String>
+
+class StarUse : Parent<Int>() {
+    override fun equals(@EqualityBound(Star::class) other: Any?): Boolean = true
+}
+class ForwardUse : Parent<Int>() {
+    override fun equals(@EqualityBound(Forward::class) other: Any?): Boolean = true
+}
+class QualifiedUse : Parent<Int>() {
+    override fun equals(@EqualityBound(api.Fixed::class) other: Any?): Boolean = true
+}
+class FixedUse : Parent<Int>() {
+    override fun equals(@EqualityBound(Fixed::class) other: Any?): Boolean = true
+}
+class ProjectedUse : Parent<Int>() {
+    override fun equals(@EqualityBound(Projected::class) other: Any?): Boolean = true
+}
+class PartialUse : Pairing<Int, String>() {
+    override fun equals(@EqualityBound(Partial::class) other: Any?): Boolean = true
+}
+class NestedUse : Parent<Int>() {
+    typealias Self = Parent<String>
+    override fun equals(@EqualityBound(Self::class) other: Any?): Boolean = true
+}
+"#;
+    let mut args = common::language_directives::kotlinc_args(source);
+    args.push("-Xrender-internal-diagnostic-names".into());
+    common::assert_error_blocks_match_kotlinc(&[("AliasBounds.kt", source)], &args);
+}
