@@ -1562,7 +1562,7 @@ impl BodyFirChecker<'_> {
         )
     }
 
-    fn selected_accessor_substitutions(
+    pub(super) fn selected_accessor_substitutions(
         &self,
         expression: ExprId,
         declaration: Option<DeclarationId>,

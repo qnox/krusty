@@ -283,6 +283,7 @@ fn writer(
         }
         FirPropertyReferenceTarget::External {
             setter: Some(setter),
+            setter_substitutions,
             ..
         } => {
             let FirPropertyTarget::External {
@@ -294,7 +295,7 @@ fn writer(
                 ..
             } = setter.as_ref()
             else {
-                return None;
+                unreachable!("a dependency property reference's setter is an external accessor");
             };
             IrCheckedOperation::ExternalPropertyWrite {
                 target: *property,
@@ -303,7 +304,7 @@ fn writer(
                 arguments: vec![value],
                 parameters: parameters.iter().map(|parameter| parameter.get()).collect(),
                 result: result.get(),
-                substitutions: reference.substitutions.clone(),
+                substitutions: crate::ir::IrCheckedSubstitution::lower(setter_substitutions),
                 source_receiver: receivers
                     .dispatch
                     .and(*receiver)
