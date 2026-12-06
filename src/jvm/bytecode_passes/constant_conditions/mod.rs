@@ -188,6 +188,17 @@ fn round(
     )?;
     let shares_reached_position =
         labels_sharing_a_reached_position(method, |at| frames.is_reached(at));
+    // A line number whose label stands nowhere is the line of dead code the builder dropped
+    // (see `CodeBuilder::mark_line`); in kotlinc that code is still here, unreached, and goes
+    // with its line.
+    let placed: BTreeSet<LabelId> = method
+        .nodes
+        .iter()
+        .filter_map(|node| match node {
+            Node::Label(label) => Some(*label),
+            _ => None,
+        })
+        .collect();
     let mut changed = false;
     let mut nodes = Vec::with_capacity(method.nodes.len());
     // The nodes not reached yet, by their position in the analyzed body; a `goto` rewrite can place
@@ -206,7 +217,8 @@ fn round(
             nodes.push(node);
             continue;
         };
-        if !frames.is_reached(at) {
+        let dropped_line = matches!(node, Node::Line { start, .. } if !placed.contains(&start));
+        if !frames.is_reached(at) || dropped_line {
             if let Node::Label(label) = node {
                 if !shares_reached_position[at] {
                     preserved_unreachable_labels.insert(label);

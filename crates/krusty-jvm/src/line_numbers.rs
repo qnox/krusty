@@ -190,6 +190,13 @@ pub(crate) fn inlined_call_marks_where_it_starts(ir: &IrFile, expression: ExprId
 /// Whether `expression` realizes an inlined call in place (`SyntheticOriginKind::InlinedCall`) or
 /// is an external-inline expansion lowered from its declaration plan.
 pub(crate) fn realizes_inlined_call(ir: &IrFile, expression: ExprId) -> bool {
+    if matches!(ir.expr(expression), IrExpr::Const(_))
+        && ir
+            .reference
+            .has(krusty::kotlin_version::Quirk::FoldedInlineCallDropsLineBoundary)
+    {
+        return false;
+    }
     ir.external_inline_expansions.contains(&expression)
         || matches!(
             ir.fir_origins.get(&expression),

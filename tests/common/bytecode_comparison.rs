@@ -767,12 +767,22 @@ fn classes_against_kotlinc(
     collect_classes(&output, &output, &mut reference);
     let _ = std::fs::remove_dir_all(common_root);
     let jdk = super::common_core::jdk_modules();
+    let release = krusty::kotlin_version::environment_release();
+    let scripting = if sources.iter().any(|(name, _)| name.ends_with(".kts"))
+        && krusty::kotlin_version::ReferenceProfile::of_release(release)
+            .has(krusty::kotlin_version::Quirk::ScriptUsesExperimentalTemplate)
+    {
+        krusty::jvm::kotlin_scripting_common_jar(release)
+    } else {
+        None
+    };
     // kotlinc compiles against its script runtime as well as the standard library.
     let classpath = extra_classpath
         .iter()
         .cloned()
         .chain(std::iter::once(stdlib))
         .chain(krusty::jvm::kotlin_dist_jar("kotlin-script-runtime.jar").filter(|_| script_runtime))
+        .chain(scripting)
         .collect::<Vec<_>>();
     let krusty = super::e2e_support::compile_in_process_files_common(
         sources,
@@ -993,7 +1003,7 @@ fn classes_against_kotlinc_lib_request(
     let inputs = super::common_core::byte_dump::class_dump_inputs(
         src,
         &target,
-        &[],
+        &kotlinc_extra,
         std::slice::from_ref(&library),
     );
     let reference = super::common_core::byte_dump::kotlinc_class_tree(

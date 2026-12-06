@@ -10,16 +10,6 @@ const KOTLINC_COMPILATION_FAILURE: [&str; 2] = [
     "A failure occurred while executing org.jetbrains.kotlin.compilerRunner.btapi.BuildToolsApiCompilationWork",
     " > Compilation error. See log for more details",
 ];
-/// How kotlinc fails a compile whose API version it no longer supports on Gradle 9, where KGP
-/// reports the diagnostic as a Gradle problem that fails the work. Older Gradle fails it
-/// generically, as [`KOTLINC_COMPILATION_FAILURE`].
-const KOTLINC_UNSUPPORTED_API_VERSION_PROBLEM: [&str; 4] = [
-    "A failure occurred while executing org.jetbrains.kotlin.compilerRunner.btapi.BuildToolsApiCompilationWork",
-    " > Kotlin compiler: UNSUPPORTED_LANGUAGE_VERSION",
-    "     Kotlin compiler error",
-    "       API version 1.9 is no longer supported; use version 2.0 or greater instead.",
-];
-
 /// Run every compiler-option scenario against the compiler-slice `fixture`, whose `compiler/util`
 /// module writes its Kotlin classes to `kotlin_classes`.
 pub(super) fn check(fixture: &IntegrationFixture, kotlin_classes: &Path) {
@@ -353,7 +343,24 @@ pub(super) fn check(fixture: &IntegrationFixture, kotlin_classes: &Path) {
     // rejects values unavailable in the selected compiler after seeing the exact
     // standard argument.
     {
-        let (case, option, kind) = ("old-api-version", "-api-version", "API");
+        let (case, option) = ("old-api-version", "-api-version");
+        let release = krusty::kotlin_version::KotlinVersion::parse(&fixture.kgp)
+            .expect("the fixture selects an exact Kotlin release");
+        let policy = krusty::features::LanguageVersionPolicy::for_release(release)
+            .expect("the fixture's Kotlin release has a version policy");
+        let oldest = policy.supported().first().expect("a supported API version");
+        let message = format!(
+            "API version 1.9 is no longer supported; use version {oldest} or greater instead."
+        );
+        let gradle_message = format!("       {message}");
+        // Gradle 9 reports this diagnostic as a structured problem. Older Gradle fails the work
+        // with the ordinary compilation error.
+        let unsupported_api_problem = [
+            KOTLINC_COMPILATION_FAILURE[0],
+            " > Kotlin compiler: UNSUPPORTED_LANGUAGE_VERSION",
+            "     Kotlin compiler error",
+            gradle_message.as_str(),
+        ];
         clear_invocation_log(log);
         clear_invocation_log(&fixture.probes);
         let _ = std::fs::remove_dir_all(kotlin_classes);
@@ -365,10 +372,7 @@ pub(super) fn check(fixture: &IntegrationFixture, kotlin_classes: &Path) {
             .to_string();
         assert_eq!(
             std::fs::read_to_string(refusals_record).expect("refusals record"),
-            format!(
-                "krusty rejects the command line\nerror: {kind} version 1.9 is no longer \
-                 supported; use version 2.0 or greater instead.\n"
-            ),
+            format!("krusty rejects the command line\nerror: {message}\n"),
             "{case}: {rendered}",
         );
         assert_eq!(
@@ -379,7 +383,7 @@ pub(super) fn check(fixture: &IntegrationFixture, kotlin_classes: &Path) {
                 .and_then(|major| major.parse::<u32>().ok())
                 .is_some_and(|major| major >= 9)
             {
-                &KOTLINC_UNSUPPORTED_API_VERSION_PROBLEM[..]
+                &unsupported_api_problem[..]
             } else {
                 &KOTLINC_COMPILATION_FAILURE[..]
             },

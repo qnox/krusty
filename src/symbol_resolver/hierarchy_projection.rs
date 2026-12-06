@@ -164,7 +164,7 @@ pub(crate) fn direct_supertypes(source: &dyn SymbolSource, ty: Ty) -> Vec<Ty> {
     let Some(internal) = ty.kotlin_class_internal() else {
         return Vec::new();
     };
-    let Some(classifier) = source.classifier(internal) else {
+    let Some(classifier) = source.classifier_for_hierarchy(internal) else {
         return Vec::new();
     };
     let applied = projected_supertypes(source, &classifier, ty);
@@ -577,6 +577,7 @@ mod tests {
                 function_classifiers::classifier(identity).map(function_classifiers::synthetic)
             });
             std::rc::Rc::new(ResolvedSymbols {
+                companion_extensions: crate::libraries::Callables::None,
                 builtin_classifier: false,
                 classifier_name: classifier.as_ref().and(identity),
                 classifier_declaration: classifier

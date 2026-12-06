@@ -148,6 +148,7 @@ impl super::IrExpr {
             arg,
             type_operand,
             erased: None,
+            klib_operand_coercion: false,
             klib: super::IrKlibChecks::default(),
         }
     }

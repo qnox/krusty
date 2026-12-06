@@ -5,6 +5,8 @@
 //! takes the call site's scope. An object a regenerated copy's constructor creates is regenerated
 //! with it, as the copy's first object.
 
+use krusty::kotlin_version::{Quirk, ReferenceProfile};
+
 use super::common;
 
 // PLATFORM-SPECIFIC: exact JVM class inventories, bytes, metadata and reference runtime errors.
@@ -68,10 +70,8 @@ fn an_object_a_regenerated_constructor_creates_runs() {
     common::expect_box_ok_files_with_stdlib(&[("Nested.kt", NESTED)], "NestedKt");
 }
 
-/// PLATFORM-SPECIFIC: this deliberately preserves kotlinc/JVM's exact NoSuchFieldError.
-/// kotlinc declares a copy's fields before it regenerates the constructor's objects, so a field of
-/// an anonymous type keeps the original's type while the constructor stores the copy: the program
-/// fails as kotlinc's does.
+/// PLATFORM-SPECIFIC: older kotlinc/JVM releases keep the original nested type on the field
+/// while the constructor stores the regenerated copy. The fixed releases run on every backend.
 const UNTYPED_NESTED: &str = r#"inline fun <reified T> untyped(): Any = object {
     val type = T::class
     val nested = object {}
@@ -81,18 +81,27 @@ fun box(): String = if (untyped<Int>() is Any) "OK" else "untyped"
 "#;
 
 #[test]
-fn an_object_of_anonymous_type_a_regenerated_constructor_creates_fails_as_kotlinc_does() {
+fn an_object_of_anonymous_type_a_regenerated_constructor_creates_runs_like_kotlinc() {
     let reference = common::kotlinc_box_result(UNTYPED_NESTED);
-    assert_eq!(
-        reference,
-        "ERROR:NoSuchFieldError:Class MainKt$box$$inlined$untyped$1 does not have member field \
-         'MainKt$box$$inlined$untyped$1$1 nested'"
-    );
-    // The defect is kotlinc's JVM field typing; the Native backend stores the copy correctly.
-    assert_eq!(
-        common::expect_box_run_with_stdlib_diverging(UNTYPED_NESTED, "Main", "OK"),
-        reference
-    );
+    if ReferenceProfile::of_release(krusty::kotlin_version::environment_release())
+        .has(Quirk::InlineObjectFieldKeepsOriginalNestedType)
+    {
+        assert_eq!(
+            reference,
+            "ERROR:NoSuchFieldError:Class MainKt$box$$inlined$untyped$1 does not have member field \
+             'MainKt$box$$inlined$untyped$1$1 nested'"
+        );
+        assert_eq!(
+            common::expect_box_run_with_stdlib_diverging(UNTYPED_NESTED, "Main", "OK"),
+            reference
+        );
+    } else {
+        assert_eq!(reference, "OK");
+        assert_eq!(
+            common::expect_box_run_with_stdlib(UNTYPED_NESTED, "Main"),
+            reference
+        );
+    }
 }
 
 /// A regenerated object's suspend method constructs its continuation, which is regenerated with

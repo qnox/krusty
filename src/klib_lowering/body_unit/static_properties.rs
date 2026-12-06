@@ -150,10 +150,18 @@ impl Linker<'_, '_> {
                 "a `lateinit` top-level property",
             ));
         }
-        let ty = super::super::klib_types::semantic_type(
+        // A static may hold an instance of a class private to a file of its library.
+        let ty = super::super::klib_types::semantic_type_in(
             arena,
             &super::super::klib_types::KlibTypeParameters::default(),
             backing.ty,
+            &|signature| {
+                super::super::same_library_class::classifier(
+                    self.sources.bodies,
+                    &self.active_module,
+                    signature,
+                )
+            },
         )?;
         // Any other initializer is its file initialization's to store, as is a constant whose
         // file initialization runs code on a target that does not store it first.
@@ -307,6 +315,7 @@ impl Linker<'_, '_> {
                 value_member: None,
                 local_body: None,
                 static_initialization: Some((field, initializer.initializer)),
+                constructor_instance: None,
             });
             steps.push(initialization_call(ir, function));
         }

@@ -318,7 +318,10 @@ impl ModuleClasses {
 
     /// Every named, non-local class of `index` that has an instance table (not an annotation or
     /// an `object` expression), and every named interface.
-    pub(crate) fn from_resolved_index(index: &ResolvedModuleIndex) -> Self {
+    pub(crate) fn from_resolved_index(
+        index: &ResolvedModuleIndex,
+        represents: &dyn Fn(TypeName) -> bool,
+    ) -> Self {
         let implements_an_interface = interface_implementations(index);
         let mut classes = HashMap::default();
         let mut interfaces = Vec::new();
@@ -408,7 +411,11 @@ impl ModuleClasses {
                     members,
                     function_overrides: function_overrides(),
                     property_overrides: property_overrides(),
-                    forwarders: forwarders(&classifier.interface_delegations),
+                    forwarders: forwarders(
+                        &classifier.interface_delegations,
+                        index.inherited_superclass_members(declaration),
+                        represents,
+                    ),
                 },
             );
         }
@@ -682,27 +689,19 @@ fn interface_implementations(index: &ResolvedModuleIndex) -> HashSet<PropertyId>
     properties
 }
 
-/// The forwarders `delegations` generate, in the order the declaring file creates them.
-fn forwarders(delegations: &[ResolvedInterfaceDelegation]) -> Box<[ModuleForwarder]> {
+/// The forwarders `delegations` generate, in the order the declaring file creates them, then the
+/// ones forwarding a member inherited from a superclass the target lays out itself.
+fn forwarders(
+    delegations: &[ResolvedInterfaceDelegation],
+    inherited: &[crate::fir::ResolvedInheritedSuperclassMember],
+    represents: &dyn Fn(TypeName) -> bool,
+) -> Box<[ModuleForwarder]> {
     let mut forwarders = Vec::new();
     for delegation in delegations {
         for member in &delegation.members {
             match member {
                 ResolvedDelegatedMember::Function(function) => {
-                    forwarders.push(ModuleForwarder {
-                        parameters: function.call.parameters.iter().map(|ty| ty.get()).collect(),
-                        result: function.call.result.get(),
-                        suspend: function.call.suspend,
-                        realizes: function
-                            .overridden
-                            .iter()
-                            .map(|declaration| ForwardedMember::Function(declaration.target))
-                            .collect(),
-                        overridden_role: function
-                            .overridden
-                            .iter()
-                            .find_map(|declaration| declaration.semantic_role),
-                    });
+                    forwarders.push(function_forwarder(function));
                 }
                 ResolvedDelegatedMember::Property(property) => {
                     // An accessor takes the context parameters, then a member extension's
@@ -750,5 +749,29 @@ fn forwarders(delegations: &[ResolvedInterfaceDelegation]) -> Box<[ModuleForward
             }
         }
     }
+    forwarders.extend(
+        inherited
+            .iter()
+            .filter(|member| represents(member.superclass))
+            .map(|member| function_forwarder(&member.forwarder)),
+    );
     forwarders.into_boxed_slice()
+}
+
+/// The forwarder a delegated or inherited function generates.
+fn function_forwarder(function: &crate::fir::ResolvedDelegatedFunction) -> ModuleForwarder {
+    ModuleForwarder {
+        parameters: function.call.parameters.iter().map(|ty| ty.get()).collect(),
+        result: function.call.result.get(),
+        suspend: function.call.suspend,
+        realizes: function
+            .overridden
+            .iter()
+            .map(|declaration| ForwardedMember::Function(declaration.target))
+            .collect(),
+        overridden_role: function
+            .overridden
+            .iter()
+            .find_map(|declaration| declaration.semantic_role),
+    }
 }

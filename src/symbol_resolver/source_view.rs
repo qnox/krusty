@@ -43,6 +43,7 @@ impl<'a> SymbolResolver<'a> {
             visibility_suppressed: false,
             type_variables: &[],
             eager_lambda_results: false,
+            companion_extensions: false,
             callable_access: None,
         }
     }
@@ -60,6 +61,7 @@ impl<'a> SymbolResolver<'a> {
             visibility_suppressed: false,
             type_variables: &[],
             eager_lambda_results: false,
+            companion_extensions: false,
             callable_access: None,
         }
     }
@@ -81,6 +83,7 @@ impl<'a> SymbolResolver<'a> {
             visibility_suppressed: false,
             type_variables: &[],
             eager_lambda_results: false,
+            companion_extensions: false,
             callable_access: None,
         }
     }
@@ -101,6 +104,7 @@ impl<'a> SymbolResolver<'a> {
             visibility_suppressed: false,
             type_variables: &[],
             eager_lambda_results: false,
+            companion_extensions: false,
             callable_access: None,
         }
     }
@@ -130,6 +134,16 @@ impl SymbolSource for ResolverSource<'_> {
         match self {
             Self::Direct(source) => source.actualized_expect(internal),
             Self::Memoized(source) => source.actualized_expect(internal),
+        }
+    }
+
+    fn classifier_for_hierarchy(
+        &self,
+        internal: TypeName,
+    ) -> Option<std::sync::Arc<crate::libraries::LibraryType>> {
+        match self {
+            Self::Direct(source) => source.classifier_for_hierarchy(internal),
+            Self::Memoized(source) => source.classifier_for_hierarchy(internal),
         }
     }
 

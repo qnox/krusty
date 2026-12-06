@@ -71,7 +71,7 @@ impl Body<'_> {
             Some(target)
                 if source.is_some_and(|source| {
                     source != target
-                        && !matches!((source, target), (ValType::Ref { .. }, ValType::Ref { .. }))
+                        && !matches!(target, ValType::Ref { .. })
                         && !(op == IrTypeOp::ImplicitCoercion
                             && (rank(source).is_none() || rank(target).is_none()))
                 }) =>
@@ -86,18 +86,21 @@ impl Body<'_> {
                 }
             }
             Some(target) => {
+                // The checked cast dispatch above handles class, function and nullable scalar
+                // checks. An erased reference target uses ordinary boxing when the operand is
+                // still a scalar, just like any other use of that carrier.
                 self.value(arg, type_operand)?;
                 if matches!(target, ValType::Ref { .. }) {
                     self.reject_null(target, null)?;
                 }
                 // An inline expansion keeps the declaration type parameter a coercion names while
                 // its checked result is the call's substitution; the value is read at that type
-                // from here on.
-                if op == IrTypeOp::ImplicitCoercion {
-                    if let Some(result) = self.type_of(id)? {
-                        if result != type_operand && carrier(result)? != Some(target) {
-                            self.coerce_emitted_value(type_operand, result)?;
-                        }
+                // from here on. A cast to a type parameter bounded by a primitive is tested and
+                // read at the bound, while its checked result is the type parameter, carried as
+                // every erased value is.
+                if let Some(result) = self.type_of(id)? {
+                    if result != type_operand && carrier(result)? != Some(target) {
+                        self.coerce_emitted_value(type_operand, result)?;
                     }
                 }
                 Ok(())

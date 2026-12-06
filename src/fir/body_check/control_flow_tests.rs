@@ -291,7 +291,7 @@ fn generated_bound_read_of(
 fn a_generated_equals_bound_narrows_the_other_operand_from_the_release_that_binds_it() {
     use crate::kotlin_version::KotlinVersion;
     assert_eq!(
-        generated_bound_read(KotlinVersion::V2_5_0_RC2),
+        generated_bound_read(KotlinVersion::V2_5_0),
         Some(Ty::obj("Point")),
     );
 }
@@ -303,7 +303,7 @@ fn a_generic_generated_equals_bound_reads_as_the_class_with_star_projected_argum
     // the property of the type parameter's type reads as its upper bound, `Any?`.
     assert_eq!(
         generated_bound_read_of(
-            KotlinVersion::V2_5_0_RC2,
+            KotlinVersion::V2_5_0,
             "data class Box<T>(val t: T)\n\
              fun read(a: Any): Any? {\n\
                  if (Box(1) != a) return null\n\

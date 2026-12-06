@@ -91,6 +91,9 @@ pub struct FirSamConversion {
     pub result: ResolvedTy,
     pub declared_parameters: Box<[ResolvedTy]>,
     pub declared_result: ResolvedTy,
+    /// The method as a member of the interface itself (see `SamSignature::interface_params`).
+    pub interface_parameters: Box<[ResolvedTy]>,
+    pub interface_result: ResolvedTy,
     pub context_count: u32,
     pub has_receiver: bool,
     pub suspend: bool,
@@ -261,8 +264,11 @@ pub enum FirIntrinsic {
     /// `+` rather than calling `plus`.
     StringPlus {
         operator: bool,
+        inline_dependency: Option<ExternalCallableId>,
     },
-    NullableAnyToString,
+    NullableAnyToString {
+        inline_dependency: Option<ExternalCallableId>,
+    },
     PrimitiveCompare {
         operand: ResolvedTy,
     },
@@ -794,6 +800,8 @@ pub enum FirCallableReferenceTarget {
         /// the leading unbound reference parameter; ordinary/nested constructors leave it absent.
         outer: Option<ResolvedTy>,
         parameters: Box<[ResolvedTy]>,
+        /// Position of the vararg in `parameters`, excluding the enclosing instance.
+        vararg_parameter: Option<u32>,
         result: ResolvedTy,
     },
     External {
@@ -808,6 +816,8 @@ pub enum FirCallableReferenceTarget {
         declared_receiver: Option<ResolvedTy>,
         extension_receiver: bool,
         parameters: Box<[ResolvedTy]>,
+        /// Position of the vararg in `parameters`, excluding dispatch or extension receivers.
+        vararg_parameter: Option<u32>,
         result: ResolvedTy,
         /// The provider's declared result before call-site substitution.
         declared_result: Option<ResolvedTy>,
@@ -1405,6 +1415,10 @@ pub enum FirExprKind {
         /// `else` result must be deeply exhaustive too; without one, the resolver typed it by its
         /// branches only when it proved it exhaustive.
         deeply_exhaustive: bool,
+        /// The function an exhaustive subject `when` without an `else` passes its subject to when no
+        /// branch matches (`+NoWhenBranchMatchedExceptionWithMessage`). `None` keeps the plain
+        /// `NoWhenBranchMatchedException()` failure, and a `when` that is not exhaustive has none.
+        subject_failure: Option<FirRuntimeFunction>,
     },
     Block {
         statements: Box<[FirStatementId]>,

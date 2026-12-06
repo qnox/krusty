@@ -42,6 +42,8 @@ impl SourceKind {
 pub struct SourceFragment {
     member: u64,
     visible: u64,
+    name: Option<&'static str>,
+    without_library_provider: bool,
 }
 
 impl SourceFragment {
@@ -62,7 +64,37 @@ impl SourceFragment {
             visible: refined
                 .into_iter()
                 .fold(bit(index), |visible, refined| visible | bit(refined)),
+            name: None,
+            without_library_provider: false,
         }
+    }
+
+    /// Give a separately analyzed fragment no dependency or built-ins declaration provider.
+    pub fn without_library_provider(mut self) -> Self {
+        self.without_library_provider = true;
+        self
+    }
+
+    pub(crate) fn libraries(
+        self,
+        platform: &dyn crate::libraries::SemanticPlatform,
+    ) -> &dyn crate::libraries::SemanticPlatform {
+        if self.without_library_provider {
+            &EMPTY_FRAGMENT_LIBRARIES
+        } else {
+            platform
+        }
+    }
+
+    /// The module name a diagnostic uses for a declaration written in this fragment.
+    pub fn with_name(mut self, name: &str) -> Self {
+        self.name = Some(crate::types::intern(name));
+        self
+    }
+
+    /// The declared fragment name, when the caller supplied one.
+    pub fn name(self) -> Option<&'static str> {
+        self.name
     }
 
     /// Whether a source in `from` sees a declaration of a source in `declared_in`. A source outside
@@ -75,8 +107,26 @@ impl SourceFragment {
     }
 }
 
+/// A metadata source session may have no library provider, including no language built-ins.
+struct EmptyFragmentLibraries;
+
+static EMPTY_FRAGMENT_LIBRARIES: EmptyFragmentLibraries = EmptyFragmentLibraries;
+
+impl crate::symbol_source::SymbolSource for EmptyFragmentLibraries {
+    fn symbols(
+        &self,
+        _: crate::symbol_source::SymbolNamespace,
+        _: &str,
+    ) -> std::rc::Rc<crate::libraries::ResolvedSymbols> {
+        std::rc::Rc::new(crate::libraries::ResolvedSymbols::default())
+    }
+}
+
+impl crate::libraries::SemanticPlatform for EmptyFragmentLibraries {}
+
 /// A top-level `expect` function or property that a common source binds by its own signature, and
 /// the source of the `actual` that replaces it everywhere that `actual` is seen.
+#[derive(Clone, Copy)]
 pub(crate) struct ReplacedExpect {
     pub(crate) expect: crate::fir::DeclarationId,
     pub(crate) actual: crate::fir::DeclarationId,
@@ -117,16 +167,33 @@ impl SourceFragments {
         }
     }
 
-    /// Record the source of the `expect` each `actual` declaration actualizes. An
-    /// `actual typealias` stands for no `expect`: a common source types the `expect` classifier
-    /// as its own, and only the platform fragments see the alias.
-    pub(crate) fn publish_expect_sources(
+    pub(crate) fn has_library_provider(&self, source: u32) -> bool {
+        self.fragments
+            .get(source as usize)
+            .copied()
+            .flatten()
+            .is_none_or(|fragment| !fragment.without_library_provider)
+    }
+
+    pub(crate) fn libraries<'a>(
+        &self,
+        source: u32,
+        platform: &'a dyn crate::libraries::SemanticPlatform,
+    ) -> &'a dyn crate::libraries::SemanticPlatform {
+        if self.has_library_provider(source) {
+            platform
+        } else {
+            &EMPTY_FRAGMENT_LIBRARIES
+        }
+    }
+
+    /// Record the top-level `expect` functions and properties a common source binds by its own
+    /// signature. Published before signature collection, which tells an `expect` and the `actual`
+    /// replacing it from two conflicting declarations.
+    pub(crate) fn publish_replaced_expects(
         &mut self,
-        expect_sources: impl IntoIterator<Item = ExpectStandIn>,
-        aliased_expects: impl IntoIterator<Item = crate::types::TypeName>,
         replaced_expects: impl IntoIterator<Item = ReplacedExpect>,
     ) {
-        self.aliased_expects.extend(aliased_expects);
         self.replaced_expects
             .extend(replaced_expects.into_iter().map(
                 |ReplacedExpect {
@@ -135,6 +202,17 @@ impl SourceFragments {
                      actual_source,
                  }| (expect, (actual, actual_source)),
             ));
+    }
+
+    /// Record the source of the `expect` each `actual` declaration actualizes. An
+    /// `actual typealias` stands for no `expect`: a common source types the `expect` classifier
+    /// as its own, and only the platform fragments see the alias.
+    pub(crate) fn publish_expect_sources(
+        &mut self,
+        expect_sources: impl IntoIterator<Item = ExpectStandIn>,
+        aliased_expects: impl IntoIterator<Item = crate::types::TypeName>,
+    ) {
+        self.aliased_expects.extend(aliased_expects);
         if self.fragments.iter().any(Option::is_some) {
             self.expect_sources.extend(expect_sources.into_iter().map(
                 |ExpectStandIn {

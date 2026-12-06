@@ -321,6 +321,7 @@ impl BodyLowering<'_> {
                     declaration_result: property_type.get(),
                     declaration_suspend: false,
                     adaptation: adaptation.cloned().map(Box::new),
+                    adapter_input_types: Box::default(),
                     reflection_owner: None,
                 }))),
         ))

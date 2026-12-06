@@ -1,6 +1,6 @@
 //! Compiler-owned storage roles for authenticated platform exception declarations.
 
-use crate::types::{type_name, TypeName};
+use crate::types::{type_name, Ty, TypeName};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RuntimeExceptionKind {
@@ -18,10 +18,15 @@ pub enum RuntimeExceptionKind {
     NoSuchElement,
     ConcurrentModification,
     UninitializedPropertyAccess,
+    NoWhenBranchMatched,
+    Error,
+    Assertion,
+    ExceptionInInitializer,
+    NoClassDefFound,
 }
 
 impl RuntimeExceptionKind {
-    const ALL: [Self; 14] = [
+    const ALL: [Self; 19] = [
         Self::Throwable,
         Self::Exception,
         Self::RuntimeException,
@@ -36,6 +41,11 @@ impl RuntimeExceptionKind {
         Self::NoSuchElement,
         Self::ConcurrentModification,
         Self::UninitializedPropertyAccess,
+        Self::NoWhenBranchMatched,
+        Self::Error,
+        Self::Assertion,
+        Self::ExceptionInInitializer,
+        Self::NoClassDefFound,
     ];
 
     /// The role whose language-runtime declaration is `classifier`, if any.
@@ -43,6 +53,12 @@ impl RuntimeExceptionKind {
         Self::ALL
             .into_iter()
             .find(|kind| kind.classifier() == classifier)
+    }
+
+    /// `AssertionError(Any?)` renders its operand as the message and also uses it as the cause
+    /// when it is a Throwable. The declared constructor parameter selects this shared rule.
+    pub fn takes_object_message(self, parameter: Ty) -> bool {
+        self == Self::Assertion && parameter == Ty::nullable(Ty::obj("kotlin/Any"))
     }
 
     /// The language-runtime declaration this storage operation requires. A classifier at this
@@ -63,8 +79,19 @@ impl RuntimeExceptionKind {
             Self::NoSuchElement => "kotlin/NoSuchElementException",
             Self::ConcurrentModification => "kotlin/ConcurrentModificationException",
             Self::UninitializedPropertyAccess => "kotlin/UninitializedPropertyAccessException",
+            Self::NoWhenBranchMatched => "kotlin/NoWhenBranchMatchedException",
+            Self::Error => "kotlin/Error",
+            Self::Assertion => "kotlin/AssertionError",
+            Self::ExceptionInInitializer => "kotlin/ExceptionInInitializerError",
+            Self::NoClassDefFound => "kotlin/NoClassDefFoundError",
         })
     }
+}
+
+/// Whether an authenticated object-taking assertion constructor keeps a null operand as an
+/// absent message. Native and Wasm call this at the message rendering boundary.
+pub fn null_assertion_message_is_absent(profile: crate::kotlin_version::ReferenceProfile) -> bool {
+    profile.has(crate::kotlin_version::Quirk::NullAssertionErrorObjectMessageIsAbsent)
 }
 
 /// Storage authority is separate from executable constructor authority. The parent comes from
@@ -98,12 +125,17 @@ mod tests {
             RuntimeExceptionKind::NoSuchElement => 11,
             RuntimeExceptionKind::ConcurrentModification => 12,
             RuntimeExceptionKind::UninitializedPropertyAccess => 13,
+            RuntimeExceptionKind::NoWhenBranchMatched => 14,
+            RuntimeExceptionKind::Error => 15,
+            RuntimeExceptionKind::Assertion => 16,
+            RuntimeExceptionKind::ExceptionInInitializer => 17,
+            RuntimeExceptionKind::NoClassDefFound => 18,
         };
         let positions: Vec<usize> = RuntimeExceptionKind::ALL
             .into_iter()
             .map(position)
             .collect();
-        assert_eq!(positions, (0..14).collect::<Vec<_>>());
+        assert_eq!(positions, (0..19).collect::<Vec<_>>());
         for kind in RuntimeExceptionKind::ALL {
             assert_eq!(RuntimeExceptionKind::of(kind.classifier()), Some(kind));
         }

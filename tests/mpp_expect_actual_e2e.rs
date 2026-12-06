@@ -569,7 +569,7 @@ fn an_expect_constructor_parameter_names_a_nested_classifier() {
 /// source set, and krusty compiles and runs it.
 #[test]
 fn a_companion_block_member_actualizes_its_expect() {
-    const COMMON: &str = "// LANGUAGE: +MultiPlatformProjects, +CompanionBlocksAndExtensions\n\
+    const COMMON: &str = "// LANGUAGE: +MultiPlatformProjects, +CompanionBlocks\n\
         class Input\n\
         enum class Mark { Block, Fail }\n\
         expect class A {\n\
@@ -579,7 +579,7 @@ fn a_companion_block_member_actualizes_its_expect() {
         \x20   }\n\
         }\n\
         fun common(): Mark = if (A.a == Mark.Block) A.foo(Input()) else Mark.Fail\n";
-    const PLATFORM: &str = "// LANGUAGE: +MultiPlatformProjects, +CompanionBlocksAndExtensions\n\
+    const PLATFORM: &str = "// LANGUAGE: +MultiPlatformProjects, +CompanionBlocks\n\
         actual class A {\n\
         \x20   companion {\n\
         \x20       actual val a = Mark.Block\n\
@@ -594,10 +594,10 @@ fn a_companion_block_member_actualizes_its_expect() {
     std::fs::write(&platform_path, PLATFORM).expect("write the platform fragment");
     let reference_out = dir.join("reference");
     std::fs::create_dir_all(&reference_out).expect("reference output directory");
-    let (code, reference) = common::kotlinc_compile(&[
+    let mut reference_args = common::language_directives::kotlinc_args(COMMON);
+    reference_args.extend([
         "-Xmulti-platform".to_string(),
         "-Xexpect-actual-classes".to_string(),
-        "-XXLanguage:+CompanionBlocksAndExtensions".to_string(),
         format!("-Xcommon-sources={}", common_path.to_string_lossy()),
         "-d".to_string(),
         reference_out.to_string_lossy().into_owned(),
@@ -605,8 +605,9 @@ fn a_companion_block_member_actualizes_its_expect() {
         common::stdlib_jar().to_string_lossy().into_owned(),
         common_path.to_string_lossy().into_owned(),
         platform_path.to_string_lossy().into_owned(),
-    ])
-    .expect("reference kotlinc is provisioned");
+    ]);
+    let (code, reference) =
+        common::kotlinc_compile(&reference_args).expect("reference kotlinc is provisioned");
     assert_eq!(
         (code, common::reported(&reference)),
         (0, Vec::new()),
