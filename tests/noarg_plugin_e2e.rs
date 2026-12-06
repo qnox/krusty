@@ -263,18 +263,25 @@ class Outer { @NoArg inner class In(val c: Int) }
 @NoArg
 @JvmInline
 value class Wrapped(val d: Int)
+
+@NoArg
+value class Boxed(val x: Int, val y: Int)
 "#;
 
 /// kotlinc's no-arg checker: a matched class whose superclass has no constructor callable without
-/// arguments, and a matched inner class, are errors on the class's name. kotlinc 2.4.20 reports
-/// nothing for a matched value class.
+/// arguments, a matched inner class, and (since 2.5) either value-class shape report errors at
+/// the class name.
 #[test]
 fn the_plugins_errors_match_kotlinc() {
+    use krusty::kotlin_version::{environment_release, KotlinVersion};
+
     let jar = super::compiler_plugin_fixture::kotlinc_plugin_jar("noarg-compiler-plugin.jar");
     let shared = [
         format!("-Xplugin={}", jar.display()),
         "-P".to_string(),
         format!("plugin:{NOARG_ID}:annotation=NoArg"),
+        "-XXLanguage:+FullValueClasses".to_string(),
+        "-Xrender-internal-diagnostic-names".to_string(),
     ];
     let result = common::compiler_diagnostics_with_shared_args(
         &[("Rejected.kt", REJECTED)],
@@ -298,13 +305,17 @@ fn the_plugins_errors_match_kotlinc() {
     let krusty = render(krusty);
     assert_ne!(result.reference_code, 0, "kotlinc accepted the fixture");
     assert_ne!(result.krusty_code, 0, "krusty accepted the fixture");
-    assert_eq!(
-        kotlinc,
-        vec![
-            "Rejected.kt:6:7: zero-argument constructor was not found in the superclass.",
-            "Rejected.kt:8:34: noarg constructor generation is not possible for inner classes.",
-        ]
-    );
+    let mut expected = vec![
+        "Rejected.kt:6:7: [NO_NOARG_CONSTRUCTOR_IN_SUPERCLASS] Zero-argument constructor was not found in the superclass.",
+        "Rejected.kt:8:34: [NOARG_ON_INNER_CLASS_ERROR] Noarg constructor generation is not possible for inner classes.",
+    ];
+    if environment_release() >= KotlinVersion::V2_5_0 {
+        expected.extend([
+            "Rejected.kt:12:13: [NOARG_ON_VALUE_CLASS_ERROR] Noarg constructor generation is not possible for value classes.",
+            "Rejected.kt:15:13: [NOARG_ON_VALUE_CLASS_ERROR] Noarg constructor generation is not possible for value classes.",
+        ]);
+    }
+    assert_eq!(kotlinc, expected);
     assert_eq!(
         krusty, kotlinc,
         "krusty: {}{}",

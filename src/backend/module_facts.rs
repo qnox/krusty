@@ -782,9 +782,14 @@ impl BackendModuleFacts {
 
     /// These facts with the dispatch shape of every named class of `index`, which only a target
     /// that numbers dispatch slots itself reads ([`Backend::numbers_slots`](super::Backend)).
-    pub(crate) fn with_classes(mut self, index: &crate::fir::ResolvedModuleIndex) -> Self {
-        self.classes =
-            super::class_tables::module_classes::ModuleClasses::from_resolved_index(index);
+    pub(crate) fn with_classes(
+        mut self,
+        index: &crate::fir::ResolvedModuleIndex,
+        represents: &dyn Fn(TypeName) -> bool,
+    ) -> Self {
+        self.classes = super::class_tables::module_classes::ModuleClasses::from_resolved_index(
+            index, represents,
+        );
         self
     }
 

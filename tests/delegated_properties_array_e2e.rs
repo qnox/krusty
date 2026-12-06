@@ -162,7 +162,7 @@ fn an_allocated_delegated_array_name_clashes_with_mutable_companion_storage() {
         \x20   val delegated: String by D()\n\
         \x20   companion object {\n\
         \x20       @JvmField val `$$delegatedProperties`: Array<KProperty<*>> = emptyArray()\n\
-        \x20       var `$$delegatedProperties$1`: Array<KProperty<*>> = emptyArray()\n\
+        \x20       @Suppress(\"UNUSED\") public var `$$delegatedProperties$1`: Array<KProperty<*>> = emptyArray()\n\
         \x20   }\n\
         }\n";
     common::assert_error_blocks_match_kotlinc(&[("MutableDelegatedArrayCollision.kt", src)], &[]);

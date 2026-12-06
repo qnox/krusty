@@ -612,6 +612,8 @@ fn stdio_server_reports_official_duplicate_named_argument_diagnostic() {
 
 #[test]
 fn stdio_server_reports_official_nullable_receiver_diagnostic_with_utf16_range() {
+    let reference = krusty::kotlin_version::ReferenceProfile::default();
+    let expected = krusty::diagnostic_wording::unsafe_call(reference, "String?");
     let diagnostics = diagnostics_after_open(
         &[],
         "file:///nullable.kt",
@@ -626,7 +628,7 @@ fn stdio_server_reports_official_nullable_receiver_diagnostic_with_utf16_range()
             },
             "severity": 1,
             "source": "Kotlin",
-            "message": "Only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'String?'."
+            "message": expected.message
         })]
     );
 }

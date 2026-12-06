@@ -155,3 +155,16 @@ fn a_throwing_top_level_initializer_stops_before_the_entry() {
         "kotlin.IllegalStateException: boom",
     );
 }
+
+#[test]
+fn an_uncaught_exception_reports_its_cause() {
+    expect_native_exit(
+        r#"fun box(): String {
+    throw IllegalStateException("outer", IllegalArgumentException("inner"))
+}
+"#,
+        "UncaughtExceptionCause",
+        134,
+        "Caused by: kotlin.IllegalArgumentException: inner",
+    );
+}

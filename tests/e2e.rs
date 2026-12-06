@@ -17,8 +17,12 @@ mod bytecode_comparison_support;
 mod common_core;
 #[cfg(test)]
 pub(crate) use common_core::server_pool::{Budget as ServerBudget, Pool as ServerPool};
+#[path = "common/class_calls.rs"]
+mod class_calls_support;
 #[path = "common/compiler_plugin_fixture.rs"]
 mod compiler_plugin_fixture;
+#[path = "common/diagnostic_ledger.rs"]
+mod diagnostic_ledger_support;
 #[path = "common/e2e.rs"]
 mod e2e_support;
 #[path = "common/inner_class_rows.rs"]
@@ -44,7 +48,9 @@ mod target_diagnostics_support;
 
 mod common {
     pub use super::bytecode_comparison_support::*;
+    pub use super::class_calls_support::*;
     pub use super::common_core::*;
+    pub use super::diagnostic_ledger_support::*;
     pub use super::e2e_support::*;
     pub use super::inner_class_rows_support::{
         assert_same_inner_classes, compile_with_kotlinc, compile_with_kotlinc_for_target,

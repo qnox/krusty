@@ -120,6 +120,15 @@ pub(super) enum LocalBody<'a> {
     Member(LocalMemberFields<'a>),
 }
 
+impl<'a> LocalBody<'a> {
+    pub(super) fn member_fields(&self) -> Option<&LocalMemberFields<'a>> {
+        match self {
+            Self::Member(fields) => Some(fields),
+            Self::Initialize(_) => None,
+        }
+    }
+}
+
 /// Where a lowering reads the library that owns the body, and how it checks a root delegation.
 /// The prepared class borrows only the library; the module name and the root check do not.
 pub(super) struct LocalClassSource<'bodies, 'call> {
@@ -1285,19 +1294,27 @@ fn prepare_class<'a>(
     })
 }
 
-/// The naming provenance of the class `key` names when it is a top-level class private to its
-/// file: rooted in that file's package, with no lexical owner and no ordinal.
+/// The naming provenance of the class `key` names when it is a class private to its file:
+/// rooted in that file's package, owned by the classes it is nested in, if any, with no ordinal.
 fn file_private_naming(
     bodies: &KlibDeclarationBodies,
     key: &LocalIdentity,
 ) -> Option<crate::ir::IrLocalClassNameProvenance> {
-    let (package, class) = bodies.module_file_private_class(&key.module, &key.signature)?;
+    let (package, enclosing, class) =
+        bodies.module_file_private_class(&key.module, &key.signature)?;
     let package = package.iter().fold(TypeName::ROOT, |parent, segment| {
         crate::types::type_name_child(parent, segment)
     });
+    // A nested class is named inside its outer class's name, as the source declares it.
+    let lexical_owner = enclosing.split_first().map(|(first, nested)| {
+        crate::ir::IrLocalClassOwner::External(nested.iter().fold(
+            crate::types::type_name_child(package, first),
+            |parent, segment| crate::types::type_name_nested_child(parent, segment),
+        ))
+    });
     Some(crate::ir::IrLocalClassNameProvenance {
         source: crate::ir::IrLocalClassNameRoot::Dependency { package },
-        lexical_owner: None,
+        lexical_owner,
         segments: Box::new([class.name.clone()]),
         ordinal: None,
         parents: Box::new([]),
@@ -1764,7 +1781,12 @@ fn member_overrides(
         }
         let declared_signature =
             interface_signature(owner_arena, declared, &declared_types, scope.resolve)?;
-        if declared_signature.parameters.len() != function.regular_parameters.len() {
+        // The serialized signature keeps dispatch separate. Context and extension receivers
+        // occupy value slots before regular parameters on both sides of the override edge.
+        if declared.context_parameters.len() != function.context_parameters.len()
+            || declared.extension_receiver.is_some() != function.extension_receiver.is_some()
+            || declared.regular_parameters.len() != function.regular_parameters.len()
+        {
             return Err(unsupported(
                 "an override whose parameters differ from the interface member",
             ));
@@ -1837,8 +1859,10 @@ fn interface_signature(
     resolve: &dyn Fn(&KlibIrSignature) -> Result<Option<TypeName>, KlibBodyDeclineReason>,
 ) -> Result<InterfaceSignature, KlibBodyDeclineReason> {
     let parameters = function
-        .regular_parameters
+        .context_parameters
         .iter()
+        .chain(function.extension_receiver.iter())
+        .chain(&function.regular_parameters)
         .map(|parameter| semantic_type_in(arena, types, parameter.ty, resolve))
         .collect::<Result<Vec<_>, _>>()?;
     let result = semantic_type_in(arena, types, function.return_type, resolve)?;

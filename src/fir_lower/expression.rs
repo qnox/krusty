@@ -5,7 +5,7 @@ use crate::fir::{
 use crate::ir::{Callee, ExprId, IrBinOp, IrCatch, IrConst, IrExpr, IrIntrinsic, IrTypeOp};
 use crate::types::Ty;
 
-use super::{BodyLowering, FirLoweringFailure, LoweringState};
+use super::{BodyLowering, CheckedWhen, FirLoweringFailure, LoweringState};
 
 /// The unoptimized lowering dispatcher reserves frames of the same order as the checker's. Check
 /// before the first frame and then every 64 nested frames: that keeps the largest unchecked run
@@ -61,18 +61,16 @@ impl BodyLowering<'_> {
         // kotlinc folds an intrinsic-const operation over constants before any other lowering, so
         // the whole operation becomes its value.
         let folded = self.constants.fold(self.body, expression_id);
-        // A conversion or range construction that realizes an inline call in place ends that
-        // inlined call.
-        let ends_inlined_call = folded.is_none()
-            && match &expression.kind {
-                FirExprKind::ImplicitConversion { conversion, .. } => {
-                    self.body.is_inlined_call_conversion(conversion.origin)
-                }
-                FirExprKind::Range {
-                    ends_inlined_call, ..
-                } => *ends_inlined_call,
-                _ => false,
-            };
+        // Preserve the selected inline call's origin even when the operation folds to a literal.
+        let ends_inlined_call = match &expression.kind {
+            FirExprKind::ImplicitConversion { conversion, .. } => {
+                self.body.is_inlined_call_conversion(conversion.origin)
+            }
+            FirExprKind::Range {
+                ends_inlined_call, ..
+            } => *ends_inlined_call,
+            _ => false,
+        };
         // kotlinc then flattens nested concatenations into one, merging each run of constant
         // arguments into one `String` constant.
         let concatenation = folded
@@ -1220,14 +1218,17 @@ impl BodyLowering<'_> {
                 subject_variable,
                 branches,
                 deeply_exhaustive,
-            } => self.when_expression(
-                *subject,
-                *subject_variable,
+                subject_failure,
+            } => self.when_expression(CheckedWhen {
+                origin,
+                subject: *subject,
+                subject_variable: *subject_variable,
                 branches,
-                expression.ty.get(),
-                *deeply_exhaustive,
-                self.body.expression_debug_lines(expression_id),
-            )?,
+                result_ty: expression.ty.get(),
+                deeply_exhaustive: *deeply_exhaustive,
+                subject_failure: subject_failure.as_ref(),
+                lines: self.body.expression_debug_lines(expression_id),
+            })?,
             FirExprKind::Block { statements, result } => {
                 let mut lowered_statements = Vec::new();
                 for statement in statements.iter().copied() {
@@ -1466,6 +1467,9 @@ impl BodyLowering<'_> {
                     let recorded =
                         super::generics::type_parameters_by_identity(self.index, type_parameters);
                     self.ir.record_lambda_type_parameters(impl_fn, recorded);
+                    let closure = self.lambda_closure_type_parameters(body);
+                    self.ir
+                        .record_lambda_closure_type_parameters(impl_fn, closure);
                     self.ir.record_lambda_class_provenance(
                         impl_fn,
                         crate::ir::type_reflection::LambdaClassProvenance::SourceFunction,
@@ -1673,22 +1677,19 @@ impl BodyLowering<'_> {
         let value = expression;
         if let Some(FirConversionKind::Sam(sam)) = conversion.map(|conversion| conversion.kind) {
             let recorded = self.body.sam_conversion(sam);
-            let projected = recorded.is_some_and(|conversion| {
-                conversion
-                    .contravariant_parameters
-                    .iter()
-                    .any(|parameter| *parameter)
-            });
-            let unit_method = recorded.is_some_and(|conversion| {
-                !conversion.suspend && conversion.declared_result.get() == crate::types::Ty::Unit
+            let direct_unit_method = recorded.is_some_and(|conversion| {
+                !conversion.suspend
+                    && conversion.declared_result.get() == Ty::Unit
+                    && self
+                        .ir
+                        .sam_uses_direct_lambda(&conversion.contravariant_parameters)
             });
             let literal = self
                 .body
                 .expr(value)
                 .is_some_and(|operand| matches!(operand.kind, FirExprKind::Lambda { .. }));
-            // An `in`-projected SAM types the literal as a Kotlin function (`Unit` return) and
-            // adapts that value. A direct SAM implements the void method itself.
-            if unit_method && literal && !projected {
+            // A direct SAM literal implements the method itself and uses its result convention.
+            if direct_unit_method && literal {
                 self.unit_method_lambda = Some(value);
             }
         }
@@ -1775,8 +1776,18 @@ impl BodyLowering<'_> {
                 to.get(),
             )),
             FirConversionKind::NullabilityWidening { .. }
-                if source_type == crate::types::Ty::Unit =>
+                if source_type == crate::types::Ty::Unit
+                    && !matches!(
+                        self.ir.expr(expression),
+                        IrExpr::GetValue(_)
+                            | IrExpr::GetField { .. }
+                            | IrExpr::GetStatic(_)
+                            | IrExpr::PropertyRead { .. }
+                            | IrExpr::UnitInstance
+                    ) =>
             {
+                // A Unit computation may have no result carrier. Storage reads and the singleton
+                // already produce a value, which widens like any other reference.
                 self.unit_value_after_effect(expression, false)
             }
             FirConversionKind::NullabilityWidening { to } => self.ir.add_expr(IrExpr::type_op(
@@ -1876,7 +1887,9 @@ impl BodyLowering<'_> {
                 if !project_adapter {
                     self.fold_sam_converted_reference(&conversion, expression);
                 }
-                if !project_adapter
+                if self
+                    .ir
+                    .sam_uses_direct_lambda(&conversion.contravariant_parameters)
                     && matches!(
                         self.ir.exprs.get(expression as usize),
                         Some(IrExpr::Lambda { .. })
@@ -1902,6 +1915,12 @@ impl BodyLowering<'_> {
                             .map(|ty| ty.get())
                             .collect(),
                         declared_result: conversion.declared_result.get(),
+                        interface_parameters: conversion
+                            .interface_parameters
+                            .iter()
+                            .map(|ty| ty.get())
+                            .collect(),
+                        interface_result: conversion.interface_result.get(),
                         context_count: conversion.context_count,
                         has_receiver: conversion.has_receiver,
                         suspend: conversion.suspend,

@@ -65,7 +65,7 @@ fn assert_matches_kotlinc(
 #[test]
 fn array_of_nothing_class_literals_are_exact_warnings() {
     assert_matches_kotlinc(
-        &[],
+        &["-language-version", "2.4"],
         vec![],
         vec![
             diagnostic(2, 13, NOTHING),

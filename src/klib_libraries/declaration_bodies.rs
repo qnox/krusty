@@ -46,9 +46,8 @@ pub struct KlibDeclarationBodies {
     /// The module every reference to each of these signatures links to, whatever module it was
     /// bound to: set only under a link other than [`KlibSignatureLink::DeclaringModule`].
     signature_links: HashMap<KlibIrSignature, String>,
-    /// Whether `signature_links` leaves an inline declaration with the module that declares it, so
-    /// a reference bound to that declaration is not redirected to another provider's body.
-    inline_keeps_declaration: bool,
+    /// The program's rule for selecting linked declarations and retaining inline bodies.
+    link: KlibSignatureLink,
 }
 
 /// A public classifier search over one producer dependency closure.
@@ -220,9 +219,23 @@ pub(crate) struct EmittedBody {
     pub(crate) hierarchy_roots: Vec<TypeName>,
     /// The declarations the body calls with a `super` qualifier, which run without dispatch.
     pub(crate) super_callables: Vec<KlibDependencyCallable>,
+    /// The superclass constructors the local classes the body materializes delegate to. Each
+    /// initializes an instance its subclass allocated, which links the constructor in its
+    /// delegation role rather than as an allocation.
+    pub(crate) superclass_delegations: Vec<KlibDependencyCallable>,
     /// The interface defaults the local classes the body materializes inherit, each with the
     /// interface declarations it implements: dispatch reaches one once a call of those does.
     pub(crate) inherited_defaults: Vec<(KlibDependencyCallable, Vec<KlibDependencyCallable>)>,
+}
+
+/// The symbols a body or an initialization reaches directly, before the local classes they
+/// construct or read are materialized.
+struct LocalClassSeeds<'a> {
+    symbols: Vec<&'a KlibIrSymbol>,
+    objects: Vec<&'a KlibIrSymbol>,
+    sams: Vec<&'a KlibIrSymbol>,
+    entries: Vec<&'a KlibIrSymbol>,
+    supers: Vec<&'a KlibIrSymbol>,
 }
 
 /// Distinct inventories from one authenticated emitted-body traversal. Declaration roots never
@@ -235,6 +248,7 @@ struct EmittedBodyInventory<'a> {
     public_hierarchy_roots: Vec<TypeName>,
     sam_declarations: Vec<&'a KlibIrSymbol>,
     super_callables: Vec<&'a KlibIrSymbol>,
+    superclass_delegations: Vec<&'a KlibIrSymbol>,
     inherited_defaults: Vec<(KlibDependencyCallable, Vec<KlibDependencyCallable>)>,
 }
 
@@ -371,6 +385,9 @@ impl KlibDeclarationBodies {
         entry: &KlibPublicIdSignature,
     ) -> Result<Option<&crate::metadata::klib_ir::tree::KlibIrClass>, &'static str> {
         let entry = KlibIrSignature::Public(entry.clone());
+        if let Some(found) = self.linked_enum_entry_class(&entry)? {
+            return Ok(Some(found));
+        }
         if let Some(found) = self.module_enum_entry_class(body_module, &entry)? {
             return Ok(Some(found));
         }
@@ -386,6 +403,42 @@ impl KlibDeclarationBodies {
             }
         }
         Ok(owner)
+    }
+
+    /// The enum class a program that links one declaration per signature keeps when several of its
+    /// libraries declare `entry`: that of the library the link order places winning, whichever
+    /// module the reading body was bound to. Absent under [`KlibSignatureLink::DeclaringModule`]
+    /// and when at most one library declares the entry.
+    fn linked_enum_entry_class(
+        &self,
+        entry: &KlibIrSignature,
+    ) -> Result<Option<&crate::metadata::klib_ir::tree::KlibIrClass>, &'static str> {
+        let Some((order, winner)) = self.signature_link_order() else {
+            return Ok(None);
+        };
+        let declaring = self
+            .modules
+            .keys()
+            .filter(|module| {
+                self.libraries[self.modules[*module]]
+                    .classes_declaring_enum_entry(entry)
+                    .next()
+                    .is_some()
+            })
+            .map(String::as_str)
+            .collect::<Vec<_>>();
+        if declaring.len() < 2 {
+            return Ok(None);
+        }
+        let position = order
+            .iter()
+            .enumerate()
+            .map(|(index, module)| (module.as_str(), index))
+            .collect::<HashMap<_, _>>();
+        match signature_links::winning_module(&position, winner, declaring) {
+            Some(module) => self.module_enum_entry_class(module, entry),
+            None => Ok(None),
+        }
     }
 
     fn module_enum_entry_class(
@@ -468,7 +521,7 @@ impl KlibDeclarationBodies {
             input_order,
             library_order,
             signature_links: HashMap::default(),
-            inline_keeps_declaration: false,
+            link: KlibSignatureLink::DeclaringModule,
             owners,
             dependencies: dependencies
                 .into_iter()
@@ -479,20 +532,12 @@ impl KlibDeclarationBodies {
 
     /// These bodies as a program linking them under `link` reaches them.
     pub(crate) fn linked_by(mut self, link: KlibSignatureLink) -> Self {
-        let (order, winner) = match link {
-            KlibSignatureLink::DeclaringModule => {
-                self.signature_links = HashMap::default();
-                self.inline_keeps_declaration = false;
-                return self;
-            }
-            KlibSignatureLink::LastLibrary => (&self.library_order, signature_links::Winner::Last),
-            KlibSignatureLink::FirstLibrary => (&self.input_order, signature_links::Winner::First),
-            KlibSignatureLink::FirstLibraryExceptInline => {
-                (&self.library_order, signature_links::Winner::First)
-            }
+        self.link = link;
+        let Some((order, winner)) = self.signature_link_order() else {
+            self.signature_links.clear();
+            return self;
         };
         let except_inline = link == KlibSignatureLink::FirstLibraryExceptInline;
-        self.inline_keeps_declaration = except_inline;
         self.signature_links = signature_links::signature_links(
             order,
             winner,
@@ -506,6 +551,21 @@ impl KlibDeclarationBodies {
         self
     }
 
+    fn signature_link_order(&self) -> Option<(&[String], signature_links::Winner)> {
+        use signature_links::Winner;
+        match self.link {
+            KlibSignatureLink::DeclaringModule => None,
+            KlibSignatureLink::LastLibrary => Some((&self.library_order, Winner::Last)),
+            KlibSignatureLink::FirstLibrary
+            | KlibSignatureLink::FirstLibraryAfterInlineExpansion => {
+                Some((&self.input_order, Winner::First))
+            }
+            KlibSignatureLink::FirstLibraryExceptInline => {
+                Some((&self.library_order, Winner::First))
+            }
+        }
+    }
+
     /// Whether `library` serializes `signature` as an inline function.
     fn is_inline_function(&self, library: usize, signature: &KlibIrSignature) -> bool {
         self.libraries[library]
@@ -515,16 +575,19 @@ impl KlibDeclarationBodies {
             })
     }
 
+    fn is_bound_to_inline(&self, module: &str, signature: &KlibIrSignature) -> bool {
+        self.modules
+            .get(module)
+            .is_some_and(|&library| self.is_inline_function(library, signature))
+    }
+
     /// The declaration a reference bound to `identity` links to: `identity` itself, or under a link
     /// other than [`KlibSignatureLink::DeclaringModule`] the same signature in the module that wins
     /// it.
     pub(crate) fn linked(&self, identity: KlibDependencyCallable) -> KlibDependencyCallable {
         let signature = ir_signature(&identity.declaration);
-        if self.inline_keeps_declaration
-            && self
-                .modules
-                .get(&identity.module)
-                .is_some_and(|&library| self.is_inline_function(library, &signature))
+        if self.link.preserves_inline_references()
+            && self.is_bound_to_inline(&identity.module, &signature)
         {
             return identity;
         }
@@ -535,6 +598,47 @@ impl KlibDeclarationBodies {
             },
             None => identity,
         }
+    }
+
+    /// The modules of the program, in no order.
+    pub(crate) fn module_names(&self) -> impl Iterator<Item = &str> {
+        self.modules.keys().map(String::as_str)
+    }
+
+    /// The module whose declaration of the class `signature` a program that links one declaration
+    /// per signature keeps, when several of its libraries serialize that class; `declared`, the
+    /// module the checker bound the class to, otherwise.
+    pub(crate) fn linked_class_module(
+        &self,
+        declared: &str,
+        signature: &KlibPublicIdSignature,
+    ) -> String {
+        let Some((order, winner)) = self.signature_link_order() else {
+            return declared.to_owned();
+        };
+        let wanted = KlibIrSignature::Public(signature.clone());
+        let declaring = self
+            .modules
+            .iter()
+            .filter(|&(_, &library)| {
+                self.libraries[library]
+                    .classes_with_signature(&wanted)
+                    .next()
+                    .is_some()
+            })
+            .map(|(module, _)| module.as_str())
+            .collect::<Vec<_>>();
+        if declaring.len() < 2 {
+            return declared.to_owned();
+        }
+        let position = order
+            .iter()
+            .enumerate()
+            .map(|(index, module)| (module.as_str(), index))
+            .collect::<HashMap<_, _>>();
+        signature_links::winning_module(&position, winner, declaring)
+            .unwrap_or(declared)
+            .to_owned()
     }
 
     /// Whether exactly one producer-reachable module serializes `classifier` with no
@@ -692,12 +796,32 @@ impl KlibDeclarationBodies {
             };
         }
         if let Some(module) = self.signature_links.get(&signature) {
-            // The program keeps one declaration of the signature, which every body links to.
+            if self.link.preserves_inline_references() {
+                let declared = self.declared_callee_origin(body_module, declaration, &signature);
+                if matches!(
+                    &declared,
+                    KlibCalleeOrigin::Exact(identity)
+                        if self.is_bound_to_inline(&identity.module, &signature)
+                ) {
+                    return declared;
+                }
+            }
+            // Ordinary calls all reach the program's winning declaration.
             return KlibCalleeOrigin::Exact(KlibDependencyCallable {
                 module: module.clone(),
                 declaration: declaration.clone(),
             });
         }
+        self.declared_callee_origin(body_module, declaration, &signature)
+    }
+
+    /// Resolve within a serialized body's dependency graph before combining duplicate declarations.
+    fn declared_callee_origin(
+        &self,
+        body_module: &str,
+        declaration: &KlibDeclarationSignature,
+        signature: &KlibIrSignature,
+    ) -> KlibCalleeOrigin {
         if self
             .owners
             .contains_key(&(body_module.to_owned(), signature.clone()))
@@ -750,6 +874,38 @@ impl KlibDeclarationBodies {
             .map(|(_, arena, function)| (arena, function))
     }
 
+    /// Join a compiler-generated call to the exact declaration of the compilation's stdlib.
+    /// User modules publishing the same signature have no authority over a generated call.
+    pub(crate) fn platform_function(
+        &self,
+        signature: &KlibPublicIdSignature,
+        platform: &dyn crate::libraries::SemanticPlatform,
+    ) -> Option<KlibDependencyCallable> {
+        let key = KlibIrSignature::Public(signature.clone());
+        let mut matches = self.input_order.iter().filter_map(|module| {
+            let index = *self.owners.get(&(module.clone(), key.clone()))?;
+            self.libraries[index].function(&key)?;
+            let identity = KlibDependencyCallable {
+                module: module.clone(),
+                declaration: KlibDeclarationSignature::Public(signature.clone()),
+            };
+            platform
+                .is_platform_stdlib_dependency(&identity)
+                .then_some(identity)
+        });
+        let selected = matches.next()?;
+        matches.next().is_none().then_some(selected)
+    }
+
+    /// The original source entry of a function joined by its exact dependency identity.
+    pub(crate) fn inline_source_file(
+        &self,
+        identity: &KlibDependencyCallable,
+    ) -> Option<&crate::metadata::klib_ir::tree::KlibIrFileEntry> {
+        let (trees, _, _) = self.function_with_trees(identity)?;
+        trees.function_source_file(&ir_signature(&identity.declaration))
+    }
+
     /// [`Self::function`], with the decoded trees that serialize it. A file-local identity the
     /// body names is a slot of one of their files' signature tables, so it is resolved in those
     /// same trees and nowhere else.
@@ -790,7 +946,7 @@ impl KlibDeclarationBodies {
         &'a self,
         module: &str,
         signature: &KlibIrSignature,
-    ) -> Option<(&'a [String], &'a KlibIrClass)> {
+    ) -> Option<(&'a [String], Vec<&'a str>, &'a KlibIrClass)> {
         let library = *self.modules.get(module)?;
         self.libraries[library].file_private_class(signature)
     }
@@ -1436,17 +1592,20 @@ impl KlibDeclarationBodies {
                 },
             )
             .collect();
-        let super_callables = inventory
-            .super_callables
-            .into_iter()
-            .filter_map(|symbol| declaration_signature(&symbol.signature))
-            .filter_map(
-                |declaration| match self.linked_origin(&identity.module, &declaration) {
-                    KlibCalleeOrigin::Exact(callee) => Some(callee),
-                    KlibCalleeOrigin::Missing | KlibCalleeOrigin::Ambiguous => None,
-                },
-            )
-            .collect();
+        let exact = |symbols: Vec<&KlibIrSymbol>| -> Vec<KlibDependencyCallable> {
+            symbols
+                .into_iter()
+                .filter_map(|symbol| declaration_signature(&symbol.signature))
+                .filter_map(|declaration| {
+                    match self.linked_origin(&identity.module, &declaration) {
+                        KlibCalleeOrigin::Exact(callee) => Some(callee),
+                        KlibCalleeOrigin::Missing | KlibCalleeOrigin::Ambiguous => None,
+                    }
+                })
+                .collect()
+        };
+        let super_callables = exact(inventory.super_callables);
+        let superclass_delegations = exact(inventory.superclass_delegations);
         let mut seen = crate::fx_hash::HashSet::default();
         let mut objects: Vec<KlibPublicIdSignature> = inventory
             .objects
@@ -1480,6 +1639,7 @@ impl KlibDeclarationBodies {
             sam_classifiers,
             hierarchy_roots: inventory.public_hierarchy_roots,
             super_callables,
+            superclass_delegations,
             inherited_defaults: inventory.inherited_defaults,
         }
     }
@@ -1544,7 +1704,6 @@ impl KlibDeclarationBodies {
                 );
             }
         }
-        let mut classifiers = Vec::new();
         if let Some(file) = self.top_level_file(identity) {
             for initializer in self.module_file_initializers(&identity.module, file, false) {
                 let roots = vec![initializer.initializer];
@@ -1575,12 +1734,76 @@ impl KlibDeclarationBodies {
                 );
             }
         }
-        // A constructed local class, or a local object whose value a body reads, is materialized
-        // with every member and its superclass delegation, in the arena that serializes that
-        // class. Its object value is the unit's own, so it leaves the read objects.
+        self.inventory_with_local_classes(
+            &identity.module,
+            trees,
+            LocalClassSeeds {
+                symbols,
+                objects,
+                sams,
+                entries,
+                supers,
+            },
+            forms,
+        )
+    }
+
+    /// What the callable edges reached from `roots`, expressions of `arena`, a class's arena in
+    /// `module`, include once each local class they construct or read is materialized.
+    pub(crate) fn emitted_roots_callables(
+        &self,
+        module: &str,
+        arena: &KlibIrArena,
+        roots: Vec<crate::metadata::klib_ir::tree::KlibIrExprId>,
+        forms: crate::metadata::klib_ir::tree::EmittedCallForms,
+    ) -> Vec<KlibDependencyCallable> {
+        let Some(&library) = self.modules.get(module) else {
+            return Vec::new();
+        };
+        let trees = &self.libraries[library];
+        let seeds = LocalClassSeeds {
+            symbols: arena.emitted_callable_symbols_from(roots.clone(), forms),
+            objects: arena.emitted_object_symbols_from(roots.clone(), forms),
+            sams: arena.emitted_sam_classifiers_from(roots.clone(), forms),
+            entries: arena.emitted_enum_entry_symbols_from(roots.clone(), forms),
+            supers: arena.emitted_super_call_symbols_from(roots, forms),
+        };
+        self.inventory_with_local_classes(module, trees, seeds, forms)
+            .callables
+            .into_iter()
+            .filter_map(|symbol| declaration_signature(&symbol.signature))
+            .filter_map(
+                |declaration| match self.linked_origin(module, &declaration) {
+                    KlibCalleeOrigin::Exact(callee) => Some(callee),
+                    KlibCalleeOrigin::Missing | KlibCalleeOrigin::Ambiguous => None,
+                },
+            )
+            .collect()
+    }
+
+    /// The inventory of `seeds` with every local class they construct, or local object whose
+    /// value they read, materialized with every member and its superclass delegation, in the
+    /// arena that serializes that class.
+    fn inventory_with_local_classes<'a>(
+        &'a self,
+        module: &str,
+        trees: &'a KlibIrModuleTrees,
+        seeds: LocalClassSeeds<'a>,
+        forms: crate::metadata::klib_ir::tree::EmittedCallForms,
+    ) -> EmittedBodyInventory<'a> {
+        let LocalClassSeeds {
+            mut symbols,
+            mut objects,
+            mut sams,
+            mut entries,
+            mut supers,
+        } = seeds;
+        let mut classifiers = Vec::new();
+        // Its object value is the unit's own, so it leaves the read objects.
         let mut classes = crate::fx_hash::HashSet::default();
         let mut read_objects = Vec::new();
         let mut inherited_defaults = Vec::new();
+        let mut superclass_delegations = Vec::new();
         let (mut next_symbol, mut next_object) = (0, 0);
         loop {
             let local = if let Some(symbol) = symbols.get(next_symbol).copied() {
@@ -1606,9 +1829,7 @@ impl KlibDeclarationBodies {
                     }),
                 );
                 // A class whose supertypes do not resolve declines where it is materialized.
-                if let Ok(inherited) =
-                    self.inherited_implementations(&identity.module, class_arena, class)
-                {
+                if let Ok(inherited) = self.inherited_implementations(module, class_arena, class) {
                     inherited_defaults.extend(
                         inherited
                             .into_iter()
@@ -1616,7 +1837,15 @@ impl KlibDeclarationBodies {
                     );
                 }
                 let mut roots = class_arena.class_member_roots(class);
-                roots.extend(class_arena.class_superclass_delegations(class));
+                let delegations = class_arena.class_superclass_delegations(class);
+                delegations.iter().for_each(|delegation| {
+                    if let KlibIrExprKind::DelegatingConstructorCall(access) =
+                        &class_arena.expr(*delegation).kind
+                    {
+                        superclass_delegations.push(&access.symbol);
+                    }
+                });
+                roots.extend(delegations);
                 symbols.extend(class_arena.emitted_callable_symbols_from(roots.clone(), forms));
                 objects.extend(class_arena.emitted_object_symbols_from(roots.clone(), forms));
                 sams.extend(class_arena.emitted_sam_classifiers_from(roots.clone(), forms));
@@ -1631,6 +1860,7 @@ impl KlibDeclarationBodies {
             public_hierarchy_roots: classifiers,
             sam_declarations: sams,
             super_callables: supers,
+            superclass_delegations,
             inherited_defaults,
         }
     }
@@ -1973,10 +2203,12 @@ mod tests {
         Placement,
     };
     use crate::metadata::klib_ir::tree::{
-        KlibIrArguments, KlibIrDeclarationBase, KlibIrMemberAccess, KlibIrNullability,
+        KlibIrArguments, KlibIrDeclarationBase, KlibIrEnumEntry, KlibIrMemberAccess,
+        KlibIrNullability,
     };
-    use crate::metadata::klib_ir::KlibIrSymbol;
+    use crate::metadata::klib_ir::{KlibIrDeclarationTree, KlibIrSymbol};
     use crate::metadata::semantic::KotlinType;
+    use crate::types::type_name;
 
     fn class_symbol(package: &str, name: &str) -> KlibIrSymbol {
         let package = [package.to_owned()];
@@ -2192,6 +2424,112 @@ mod tests {
                 .map(|found| found.is_some()),
             Ok(false)
         );
+    }
+
+    /// `package pkg; enum class E { A }`, serialized by one library.
+    fn enum_tree() -> KlibIrModuleTrees {
+        let mut arena = KlibIrArena::default();
+        let KlibIrSignature::Public(class_signature) = class_symbol("pkg", "E").signature else {
+            unreachable!()
+        };
+        let entry = KlibPublicIdSignature::enum_entry(type_name("pkg/E"), "A");
+        let class = arena.push_class(KlibIrClass {
+            base: KlibIrDeclarationBase {
+                symbol: KlibIrSymbol {
+                    kind: KlibIrSymbolKind::Class,
+                    signature: KlibIrSignature::Public(class_signature),
+                },
+                origin: "DEFINED".to_owned(),
+                flags: 0,
+                annotations: Vec::new(),
+            },
+            name: "E".to_owned(),
+            this_receiver: None,
+            type_parameters: Vec::new(),
+            supertypes: Vec::new(),
+            members: vec![KlibIrMember::EnumEntry(KlibIrEnumEntry {
+                base: KlibIrDeclarationBase {
+                    symbol: KlibIrSymbol {
+                        kind: KlibIrSymbolKind::EnumEntry,
+                        signature: KlibIrSignature::Public(entry),
+                    },
+                    origin: "DEFINED".to_owned(),
+                    flags: 0,
+                    annotations: Vec::new(),
+                },
+                name: "A".to_owned(),
+                initializer: None,
+                class: None,
+            })],
+            value_class_representation: None,
+            sealed_subclasses: Vec::new(),
+        });
+        KlibIrModuleTrees::from_trees(vec![KlibIrDeclarationTree {
+            arena,
+            declaration: KlibIrMember::Class(class),
+        }])
+        .expect("the fixture indexes")
+    }
+
+    fn duplicated_enum(link: KlibSignatureLink) -> KlibDeclarationBodies {
+        // `m2` was compiled against `m1`; the program links `m12`, `m2` and the transitive `m1`.
+        KlibDeclarationBodies::from_body_libraries(vec![
+            KlibBodyLibrary::over("m1".to_owned(), Vec::new(), enum_tree()),
+            KlibBodyLibrary::over("m12".to_owned(), Vec::new(), enum_tree()),
+            KlibBodyLibrary::over(
+                "m2".to_owned(),
+                vec!["m1".to_owned()],
+                KlibIrModuleTrees::default(),
+            ),
+        ])
+        .expect("the fixture has unique modules")
+        .linked_by(link)
+    }
+
+    /// The module a read of `pkg.E.A` in `m2` links to.
+    fn enum_entry_module(
+        bodies: &KlibDeclarationBodies,
+        body_module: &str,
+    ) -> Result<usize, &'static str> {
+        let entry = KlibPublicIdSignature::enum_entry(type_name("pkg/E"), "A");
+        let class = bodies
+            .enum_entry_class(body_module, &entry)?
+            .expect("declared");
+        let [(module, _)] = bodies
+            .modules
+            .iter()
+            .filter(|&(_, &library)| {
+                bodies.libraries[library]
+                    .classes_with_signature(&class.base.symbol.signature)
+                    .any(|(_, found)| std::ptr::eq(found, class))
+            })
+            .map(|(module, &library)| (module.as_str(), library))
+            .collect::<Vec<_>>()[..]
+        else {
+            panic!("one declaring module")
+        };
+        Ok(["m1", "m12", "m2"]
+            .iter()
+            .position(|name| *name == module)
+            .expect("known"))
+    }
+
+    #[test]
+    fn an_enum_entry_several_libraries_declare_links_to_the_program_s_one_class() {
+        // Without a link the body's own producer graph reaches `m1` alone, and `m12` is outside it.
+        let declaring = duplicated_enum(KlibSignatureLink::DeclaringModule);
+        assert_eq!(enum_entry_module(&declaring, "m2"), Ok(0));
+        // Kotlin/Native keeps the last library of its order, `m12` after the dependency `m1`;
+        // Kotlin/Wasm the first library the program lists.
+        let last = duplicated_enum(KlibSignatureLink::LastLibrary);
+        assert_eq!(enum_entry_module(&last, "m2"), Ok(1));
+        let first = duplicated_enum(KlibSignatureLink::FirstLibrary);
+        assert_eq!(enum_entry_module(&first, "m2"), Ok(0));
+        // A class contract's module follows the same link.
+        let signature = KlibPublicIdSignature::classifier(type_name("pkg/E"));
+        assert_eq!(declaring.linked_class_module("m1", &signature), "m1");
+        assert_eq!(last.linked_class_module("m1", &signature), "m12");
+        assert_eq!(first.linked_class_module("m12", &signature), "m1");
     }
 
     #[test]

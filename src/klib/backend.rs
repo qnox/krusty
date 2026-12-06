@@ -279,6 +279,7 @@ impl KlibBackend {
             .map(|(record, (secondary, nested))| {
                 record.tail(
                     ClassTailOptions {
+                        reference: ir.reference,
                         param_assertions: false,
                         annotations_in_metadata: self.annotations_in_metadata,
                         annotation_defaults_in_metadata,
@@ -337,6 +338,7 @@ impl KlibBackend {
             &members,
             &declarations,
             self.annotations_in_metadata,
+            ir.reference,
             &classifier_application,
             Some(&approximate),
         ) {
@@ -355,6 +357,10 @@ impl KlibBackend {
             return DependencyExportSignatures::default();
         };
         let file_name = format!("{simple_stem}.kt");
+        let ir_package: Vec<_> = segments
+            .iter()
+            .map(|segment| (*segment).to_owned())
+            .collect();
         // What another file of the module calls this file's functions by. A generic function is
         // left out: a call of it passes type arguments common IR does not record yet.
         for (callable, function) in &ir.checked_callable_functions {
@@ -362,7 +368,11 @@ impl KlibBackend {
                 .signatures
                 .get(function)
                 .is_some_and(|generic| !generic.type_params.is_empty());
-            if let (Some((signature, _)), Some(declared), false) = (
+            if let (
+                Some((super::body_tree::CallTarget::Public(signature), _)),
+                Some(declared),
+                false,
+            ) = (
                 package_exports.declarations.get(*function),
                 ir.functions.get(*function as usize),
                 generic,
@@ -372,10 +382,23 @@ impl KlibBackend {
                     .insert(*callable, (signature.clone(), declared.dispatch_receiver));
             }
         }
+        let checked_dependencies = file.klib_dependency_inline_bodies.and_then(|prepare| {
+            let roots = super::dependency_inline_bodies::serialized_roots(
+                ir,
+                &classes,
+                &package_exports.declarations,
+            );
+            prepare(ir, &roots)
+        });
+        let dependency_inline_bodies = checked_dependencies
+            .as_ref()
+            .map(super::dependency_inline_bodies::DependencyInlineBodies::new);
         let facts = super::inline_ir::BodyFacts {
             callables: &file.callables,
             builtins: super::inline_ir::builtin_operators(),
             exports: &package_exports.executables,
+            inline_file: file.klib_first_stage_inlining.then_some(file_name.as_str()),
+            dependency_inline_bodies: dependency_inline_bodies.as_ref(),
         };
         let inline_functions =
             super::inline_ir::collect(ir, &file_name, &package_exports.declarations, &facts);
@@ -411,11 +434,8 @@ impl KlibBackend {
         ) {
             (Some(mut files), true, Some(classes), Some(properties)) => {
                 files.push(super::inline_ir::MainFile {
-                    file_name,
-                    package: segments
-                        .iter()
-                        .map(|segment| (*segment).to_owned())
-                        .collect(),
+                    file_name: file_name.clone(),
+                    package: ir_package.clone(),
                     functions,
                     classes,
                     properties,
@@ -434,7 +454,14 @@ impl KlibBackend {
             );
             return DependencyExportSignatures::default();
         }
-        state.inline_functions.extend(inline_functions);
+        if !inline_functions.is_empty() {
+            state.prepared_files.push(super::inline_ir::PreparedFile {
+                source_path: stem.clone(),
+                file_name,
+                package: ir_package,
+                functions: inline_functions,
+            });
+        }
         state.fragments.push((package, fragment));
         package_exports.executables
     }
@@ -444,8 +471,9 @@ impl KlibBackend {
     fn check_links(&self, state: &KlibModule, diags: &mut DiagSink) {
         let module = &state.module_functions;
         let links = state
-            .inline_functions
+            .prepared_files
             .iter()
+            .flat_map(|file| &file.functions)
             .all(|function| function.links(module))
             && state
                 .ordinary
@@ -474,11 +502,13 @@ impl KlibBackend {
         let module = std::rc::Rc::new(std::mem::take(&mut state.module_functions));
         // A prepared copy that calls another file's function it cannot name is not written, as
         // one this writer cannot translate is not.
-        let prepared = state.inline_functions.len();
-        state
-            .inline_functions
-            .retain(|function| function.links(&module));
-        let ordinary = (prepared == state.inline_functions.len())
+        let mut prepared_links = true;
+        for file in &mut state.prepared_files {
+            let count = file.functions.len();
+            file.functions.retain(|function| function.links(&module));
+            prepared_links &= count == file.functions.len();
+        }
+        let ordinary = prepared_links
             .then_some(state.ordinary)
             .flatten()
             .filter(|files| files.iter().all(|file| file.links(&module)))
@@ -490,9 +520,10 @@ impl KlibBackend {
                 files
             });
         let inline_ir = super::inline_ir::artifacts(
-            &state.inline_functions,
+            &state.prepared_files,
             ordinary.as_deref().unwrap_or_default(),
             &module,
+            self.stamp.compiler,
         );
         // The serialized inline-function types use Kotlin built-ins, so a library that carries
         // them depends on the platform's built-ins module, the standard edge a full KLIB records.
@@ -523,7 +554,7 @@ impl KlibBackend {
 /// package it declares into, in compilation order.
 pub struct KlibModule {
     fragments: Vec<(String, Vec<u8>)>,
-    inline_functions: Vec<super::inline_ir::PreparedFunction>,
+    prepared_files: Vec<super::inline_ir::PreparedFile>,
     /// The module's source files in compilation order (the finished library lists them sorted by
     /// name), while every declaration of each is written; `None` once one is not.
     ordinary: Option<Vec<super::inline_ir::MainFile>>,
@@ -535,7 +566,7 @@ impl Default for KlibModule {
     fn default() -> Self {
         Self {
             fragments: Vec::new(),
-            inline_functions: Vec::new(),
+            prepared_files: Vec::new(),
             ordinary: Some(Vec::new()),
             module_functions: Default::default(),
         }
@@ -543,6 +574,10 @@ impl Default for KlibModule {
 }
 
 impl Backend for KlibBackend {
+    fn writes_klib_ir(&self) -> bool {
+        true
+    }
+
     type State = KlibModule;
 
     fn compilation_target(&self) -> CompilationTarget {
@@ -581,6 +616,10 @@ impl Backend for KlibBackend {
 }
 
 impl DependencyMetadata for KlibBackend {
+    fn writes_klib_ir(&self) -> bool {
+        true
+    }
+
     type State = KlibModule;
 
     fn compilation_target(&self) -> CompilationTarget {
@@ -653,9 +692,6 @@ fn package_exports(
     let mut exports = DependencyExportSignatures::default();
     let mut declarations = super::inline_ir::DeclarationSignatures::default();
     for (source, declaration) in ir.package_functions.iter().zip(&decoded.functions) {
-        if source.visibility == crate::types::Visibility::Private {
-            continue;
-        }
         let signature = match package_function_signature(container, declaration) {
             Ok(signature) => signature,
             Err(error) => {
@@ -666,6 +702,10 @@ fn package_exports(
                 return None;
             }
         };
+        if source.visibility == crate::types::Visibility::Private {
+            declarations.record_file_private(source.function, signature);
+            continue;
+        }
         declarations.record(source.function, signature.clone(), None);
         if declaration.is_inline {
             match super::prepared_inline::prepared_signature(
@@ -1019,6 +1059,24 @@ fn record_class_function_exports(
                 }
             }
             if !crate::backend::has_standalone_dependency_code(ir, function) {
+                // A declaration without code has no callable to export, but a call leaving its
+                // defaults out still reaches the entry that evaluates them.
+                if ir.functions[function as usize].body.is_none()
+                    && crate::backend::default_arguments::publishes_entry(ir, function)
+                {
+                    exports.record_entry_only_callable(
+                        function,
+                        crate::libraries::KlibDependencyCallable {
+                            module: module_name.to_owned(),
+                            declaration: crate::libraries::KlibDeclarationSignature::Public(
+                                signature,
+                            ),
+                        },
+                    );
+                    if let Some(receiver) = receiver {
+                        exports.record_member_receiver(function, receiver);
+                    }
+                }
                 continue;
             }
             exports.record_callable(
@@ -1078,12 +1136,7 @@ fn record_constructor_exports(
             class.constructors.len(),
         ));
     }
-    if source.is_interface
-        || source.is_object
-        || source.is_companion
-        || source.is_enum
-        || source.is_annotation
-    {
+    if source.is_interface || source.is_object || source.is_companion {
         return Ok(());
     }
     let primary = record
@@ -1101,7 +1154,8 @@ fn record_constructor_exports(
         .skip(skipped)
         .zip(primary.into_iter().chain(secondaries))
     {
-        if declaration.visibility == crate::types::Visibility::Private {
+        // An enum's private constructor is a declaration its own constants call.
+        if declaration.visibility == crate::types::Visibility::Private && !source.is_enum {
             continue;
         }
         let signature = constructor_signature(container, declaration)
@@ -1114,7 +1168,8 @@ fn record_constructor_exports(
             module: module_name.to_owned(),
             declaration: crate::libraries::KlibDeclarationSignature::Public(signature),
         };
-        if source.is_abstract || source.is_sealed {
+        // An enum's constructor creates only its own constants, so it is a declaration only.
+        if source.is_abstract || source.is_sealed || source.is_enum {
             exports
                 .record_constructor_declaration(constructor, identity)
                 .map_err(str::to_owned)?;

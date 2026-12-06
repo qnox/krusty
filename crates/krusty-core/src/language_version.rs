@@ -210,7 +210,7 @@ mod tests {
             Some(LanguageVersion::V2_5)
         );
         assert_eq!(
-            LanguageVersion::default_for(KotlinVersion::V2_5_0_RC2),
+            LanguageVersion::default_for(KotlinVersion::V2_5_0),
             LanguageVersion::V2_5
         );
     }

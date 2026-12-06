@@ -7,8 +7,8 @@ mod continuations;
 pub(crate) use continuations::{continuation_class_name, continuation_ordinal, name_continuation};
 
 use krusty::ir::{
-    ClassId, EnclosingDeclaration, IrFile, IrLocalClassNameProvenance, IrLocalClassOwner,
-    IrModuleSource,
+    ClassId, EnclosingDeclaration, IrEnclosure, IrFile, IrLocalClassNameProvenance,
+    IrLocalClassOwner, IrModuleSource,
 };
 use krusty::types::{type_name_nested_child, TypeName};
 
@@ -73,7 +73,7 @@ fn declaration_path(
                     Some(outer)
                         if class.is_companion
                             && static_initializer
-                            && !outer_is_interface(ir, outer) =>
+                            && !interface_companion_keeps_initializer(ir, outer, owner) =>
                     {
                         qualified_name(outer)
                     }
@@ -84,9 +84,18 @@ fn declaration_path(
         Some(IrLocalClassOwner::External(owner)) => qualified_name(owner),
         None => qualified_name(provenance.source.facade(facade)),
     };
-    for parent in provenance.parents.iter() {
+    push_declaration_tail(&mut path, provenance, &provenance.parents);
+    path
+}
+
+fn push_declaration_tail(
+    path: &mut String,
+    provenance: &IrLocalClassNameProvenance,
+    parents: &[EnclosingDeclaration],
+) {
+    for parent in parents {
         path.push('.');
-        push_declaration_name(&mut path, parent);
+        push_declaration_name(path, parent);
     }
     path.push('.');
     match provenance.ordinal {
@@ -98,11 +107,10 @@ fn declaration_path(
                 .expect("a named local class carries its source name"),
         ),
     }
-    path
 }
 
 /// The name kotlinc's IR gives an enclosing declaration: the JVM method a role lowers into
-/// (`<init>`, `<clinit>`, `<get-x>`), `<anonymous>` for a lambda, or the source name.
+/// (`<init>`, `<clinit>`, `<get-x>`), `<anonymous>` for a source lambda, or the source name.
 fn push_declaration_name(path: &mut String, declaration: &EnclosingDeclaration) {
     match declaration {
         EnclosingDeclaration::Function(name) | EnclosingDeclaration::EnumEntry(name) => {
@@ -124,12 +132,12 @@ fn push_declaration_name(path: &mut String, declaration: &EnclosingDeclaration) 
     }
 }
 
-/// Whether `outer` is an interface or annotation class of this file. Its companion keeps its static
-/// state, so the companion's initializers run in its own `<clinit>`.
-fn outer_is_interface(ir: &IrFile, outer: TypeName) -> bool {
-    ir.classes
-        .iter()
-        .any(|class| class.fq_name == outer && (class.is_interface || class.is_annotation))
+fn interface_companion_keeps_initializer(ir: &IrFile, outer: TypeName, companion: ClassId) -> bool {
+    ir.class_id_by_name(outer).is_some_and(|id| {
+        let outer = &ir.classes[id as usize];
+        (outer.is_interface || outer.is_annotation)
+            && !crate::companion::outer_runs_source_companion_initializer(ir, outer, companion)
+    })
 }
 
 /// Record kotlinc's `fqNameWhenAvailable` of `class`, which the backend generates as a direct
@@ -242,6 +250,148 @@ pub(crate) fn realize_copied_lambda_class_names(
         })
         .collect::<Vec<_>>();
     ir.lambda_class_names.extend(lambdas);
+}
+
+/// Classes declared in a lifted lambda sort under its lifted declaration name. Their classfile
+/// names still use the source lambda's nominal name.
+pub(crate) fn realize_lifted_declaration_paths(ir: &mut IrFile) {
+    let mut lambda_classes = HashMap::<TypeName, Option<LiftedParent<'_>>>::default();
+    for (&function, &class) in &ir.lambda_class_names {
+        let parent = ir.lifted_names.get(&function).map(|name| LiftedParent {
+            name,
+            retains_parent: ir.inline_only_fns.contains(&function),
+        });
+        lambda_classes
+            .entry(class)
+            .and_modify(|previous| {
+                if *previous != parent {
+                    *previous = None;
+                }
+            })
+            .or_insert(parent);
+    }
+    let mut local_classes = ir
+        .local_class_name_provenance
+        .iter()
+        .map(|(&class, provenance)| {
+            let class = &ir.classes[class as usize];
+            (class.fq_name, provenance, class.enclosure)
+        })
+        .collect::<Vec<_>>();
+    // A local owner's path is a strict prefix of its member's path. Update the owners before
+    // using their paths for nested declarations and callable references.
+    local_classes
+        .sort_by_key(|(class, _, _)| ir.declaration_paths.get(class).map_or(0, String::len));
+    let references =
+        ir.callable_reference_provenance
+            .iter()
+            .filter_map(|(expression, provenance)| {
+                Some((
+                    *ir.callable_reference_names.get(expression)?,
+                    provenance,
+                    ir.callable_reference_enclosures.get(expression).copied(),
+                ))
+            });
+    let mut updated = HashMap::<TypeName, String>::default();
+    for (class, provenance, enclosure) in local_classes.into_iter().chain(references) {
+        // The source naming table also carries lambda classes. A lambda's own name is resolved
+        // separately from the declarations in its body.
+        if lambda_classes.contains_key(&class) {
+            continue;
+        }
+        let lexical_owner = match provenance.lexical_owner {
+            Some(IrLocalClassOwner::Class(owner)) => Some(ir.classes[owner as usize].fq_name),
+            Some(IrLocalClassOwner::External(owner)) => Some(owner),
+            None => None,
+        };
+        let lambdas = std::iter::successors(class.exact_nested_owner(), |owner| {
+            owner.exact_nested_owner()
+        })
+        .take_while(|&owner| Some(owner) != lexical_owner)
+        .filter_map(|owner| lambda_classes.get(&owner).copied())
+        .collect::<Vec<_>>();
+        let parents = realized_parents(ir, &provenance.parents, enclosure, lambdas);
+        let updated_owner = lexical_owner.and_then(|owner| updated.get(&owner));
+        if updated_owner.is_none() && parents.is_none() {
+            continue;
+        }
+        let Some(path) = ir.declaration_paths.get(&class) else {
+            continue;
+        };
+        let mut lexical_tail = String::new();
+        push_declaration_tail(&mut lexical_tail, provenance, &provenance.parents);
+        if let Some(owner) = path.strip_suffix(&lexical_tail) {
+            let mut path = updated_owner.map_or_else(|| owner.to_owned(), String::clone);
+            push_declaration_tail(
+                &mut path,
+                provenance,
+                parents.as_deref().unwrap_or(&provenance.parents),
+            );
+            updated.insert(class, path);
+        }
+    }
+    ir.declaration_paths.extend(updated);
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+struct LiftedParent<'a> {
+    name: &'a str,
+    retains_parent: bool,
+}
+
+/// A lifted function is an immediate member of its class. An inline lambda keeps its enclosing
+/// declaration even after it receives a lifted name. Ordinary lambdas are not JVM enclosing
+/// methods in common IR, so their identities come from the already-realized lambda class names.
+fn realized_parents(
+    ir: &IrFile,
+    source: &[EnclosingDeclaration],
+    mut enclosure: Option<IrEnclosure>,
+    lambdas: Vec<Option<LiftedParent<'_>>>,
+) -> Option<Vec<EnclosingDeclaration>> {
+    let mut named = None;
+    while let Some(IrEnclosure::Lambda(function)) = enclosure {
+        enclosure = ir.lambda_enclosures.get(&function).copied();
+    }
+    if let Some(IrEnclosure::Function(function)) = enclosure {
+        if let Some((_, site)) = ir.lifted_functions.get(&function) {
+            if let Some(written) = site.path.last().and_then(|step| step.name.as_deref()) {
+                named = ir.lifted_names.get(&function).map(|name| (written, name));
+            }
+        }
+    }
+    let lambda_count = source
+        .iter()
+        .filter(|parent| **parent == EnclosingDeclaration::Lambda)
+        .count();
+    let mut lambdas = (lambda_count == lambdas.len()).then(|| lambdas.into_iter());
+    let mut parents = Vec::new();
+    let mut changed = false;
+    for declaration in source.iter().rev() {
+        let parent = match declaration {
+            EnclosingDeclaration::Lambda => lambdas.as_mut().and_then(Iterator::next).flatten(),
+            EnclosingDeclaration::Function(written) => named
+                .take()
+                .filter(|(name, _)| *name == written)
+                .map(|(_, name)| LiftedParent {
+                    name,
+                    retains_parent: false,
+                }),
+            _ => None,
+        };
+        if let Some(parent) = parent {
+            changed = true;
+            parents.push(EnclosingDeclaration::Function(parent.name.to_owned()));
+            if !parent.retains_parent {
+                break;
+            }
+        } else {
+            parents.push(declaration.clone());
+        }
+    }
+    changed.then(|| {
+        parents.reverse();
+        parents
+    })
 }
 
 /// The class a source callable reference at `expression` compiles to, as [`realize`] named it.

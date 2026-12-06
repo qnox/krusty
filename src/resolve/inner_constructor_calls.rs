@@ -171,11 +171,12 @@ impl Checker<'_> {
     /// Report kotlinc's declaration-shaped receiver mismatch when one alias constructor is the
     /// rejected candidate. With several constructors the ordinary unresolved-reference path owns
     /// the terminal diagnostic until overload diagnostics can list that whole family exactly.
-    pub(super) fn report_inner_alias_receiver_mismatch(
+    pub(super) fn report_inner_alias_mismatch(
         &mut self,
         expression: ExprId,
         name: &str,
         target: Ty,
+        receiver: Ty,
     ) -> bool {
         let Some(internal) = target.kotlin_class_internal() else {
             return false;
@@ -195,10 +196,10 @@ impl Checker<'_> {
         }
         self.diags.report_error(
             self.member_name_span(expression, name),
-            crate::diagnostic_wording::unresolved_reference_wrong_receiver(&format!(
-                "constructor({parameters}): {}",
-                target.source_name()
-            )),
+            self.wrong_receiver_diagnostic(
+                &format!("constructor({parameters}): {}", target.source_name()),
+                receiver,
+            ),
         );
         true
     }

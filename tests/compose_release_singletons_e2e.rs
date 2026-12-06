@@ -1,7 +1,7 @@
 //! Where the Compose plugin creates a composable singleton depends on the release that bundles it:
 //! from the 2.5 family in the property's getter on the first read, before that in the
 //! `ComposableSingletons` class initializer. Every class krusty emits must equal the plugin
-//! kotlinc 2.5.0-RC2 bundles, byte for byte.
+//! kotlinc 2.5.0 bundles, byte for byte.
 
 use std::path::PathBuf;
 
@@ -192,5 +192,5 @@ fn assert_release_matches_kotlinc(release: krusty::kotlin_version::KotlinVersion
 /// The 2.4 family's initializer shape is compared by the `singletonLambdas` conformance fixture.
 #[test]
 fn composable_singletons_are_created_in_the_getter_from_2_5() {
-    assert_release_matches_kotlinc(krusty::kotlin_version::KotlinVersion::V2_5_0_RC2);
+    assert_release_matches_kotlinc(krusty::kotlin_version::KotlinVersion::V2_5_0);
 }

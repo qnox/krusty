@@ -44,7 +44,7 @@ use std::time::Duration;
 use rayon::prelude::*;
 
 use krusty::conformance::{BoxJdkRoots, TestTarget};
-use krusty::kotlin_version::KotlinVersion;
+use krusty::kotlin_version::{environment_release, KotlinVersion};
 
 use super::box_inventory;
 use super::box_jvm_compile::{compile_box_case, CompileFailure, COROUTINE_HELPERS};
@@ -200,6 +200,7 @@ pub(super) fn prepare(
     let source = with_directory_defaults(
         &box_inventory::key(root, file),
         Assembled::of_case(&strip_diagnostic_markers(source)),
+        environment_release(),
     );
     let source = if helpers.is_empty() {
         source
@@ -242,14 +243,41 @@ const DIRECTORY_CHECKER_MODES: [(&str, &str); 3] = [
     ),
 ];
 
-/// `source` with the directory-wide defaults of the case at `key` spelled as the directives the
-/// box lane's argument selection already reads, so the reference compile, its cache identity and
-/// krusty's compile all see the one effective configuration.
-fn with_directory_defaults(key: &str, mut source: Assembled) -> Assembled {
-    let Some((_, mode)) = DIRECTORY_CHECKER_MODES
+/// Kotlin's BaseDiagnosticConfiguration.kt enables these features by directory. Feed the same
+/// ordinary directives to both compilers, before settings supplied by the test case itself.
+fn with_directory_defaults(key: &str, mut source: Assembled, release: KotlinVersion) -> Assembled {
+    const TESTS: &str = "compiler/testData/diagnostics/tests/";
+    if let Some(path) = key.strip_prefix(TESTS) {
+        if path.starts_with("strictEquals/enabled/") {
+            source
+                .chunks
+                .splice(0..0, Assembled::added("// LANGUAGE: +StrictEquals\n"));
+            // The older runner selected the future API for EqualityBound. The shared corpus
+            // argument loader raises the implicit language level to match that API.
+            if release < KotlinVersion::V2_5_0
+                && !source
+                    .chunks
+                    .iter()
+                    .any(|(line, _)| line.trim_start().starts_with("// API_VERSION:"))
+            {
+                source
+                    .chunks
+                    .splice(0..0, Assembled::added("// API_VERSION: 2.5\n"));
+            }
+        }
+        if release >= KotlinVersion::V2_5_0 && path.starts_with("collectionLiterals/") {
+            source
+                .chunks
+                .splice(0..0, Assembled::added("// LANGUAGE: +CollectionLiterals\n"));
+        }
+    }
+
+    // The test runner's default checker is disabled. The CLI agrees before Kotlin 2.5.
+    let mode = DIRECTORY_CHECKER_MODES
         .iter()
-        .find(|(directory, _)| key.starts_with(directory))
-    else {
+        .find_map(|(directory, mode)| key.starts_with(directory).then_some(*mode))
+        .or_else(|| (release >= KotlinVersion::V2_5_0).then_some("DISABLED"));
+    let Some(mode) = mode else {
         return source;
     };
     if source.chunks.iter().any(|(line, _)| {
@@ -876,6 +904,30 @@ mod tests {
     }
 
     #[test]
+    fn experimental_diagnostics_use_the_reference_runner_directory_defaults() {
+        let collection = "compiler/testData/diagnostics/tests/collectionLiterals/cfg/a.kt";
+        let equality = "compiler/testData/diagnostics/tests/strictEquals/enabled/body/a.kt";
+        let disabled = "compiler/testData/diagnostics/tests/strictEquals/disabled/a.kt";
+        let source = "// LANGUAGE: -CollectionLiterals\nfun f() {}\n";
+        let configured = |key, release| {
+            let case = with_directory_defaults(key, Assembled::of_case(source), release);
+            assert!(case.line_origins().ends_with(&[Some(0), Some(1)]));
+            case.text()
+        };
+        let modern = configured(collection, KotlinVersion::V2_5_0);
+        assert!(
+            modern.contains("// LANGUAGE: +CollectionLiterals\n// LANGUAGE: -CollectionLiterals")
+        );
+        assert_eq!(configured(collection, KotlinVersion::V2_4_21), source);
+        let modern = configured(equality, KotlinVersion::V2_5_0);
+        assert!(modern.contains("// LANGUAGE: +StrictEquals"));
+        assert!(!modern.contains("// API_VERSION:"));
+        let legacy = configured(equality, KotlinVersion::V2_4_21);
+        assert!(legacy.starts_with("// API_VERSION: 2.5\n// LANGUAGE: +StrictEquals\n"));
+        assert!(!configured(disabled, KotlinVersion::V2_5_0).contains("+StrictEquals"));
+    }
+
+    #[test]
     fn a_directory_selects_the_return_value_checker_mode_its_cases_run_under() {
         let case = "fun f() {}\n";
         for (key, mode) in [
@@ -891,7 +943,8 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                with_directory_defaults(key, Assembled::of_case(case)).text(),
+                with_directory_defaults(key, Assembled::of_case(case), KotlinVersion::V2_5_0)
+                    .text(),
                 format!("// RETURN_VALUE_CHECKER_MODE: {mode}\n{case}"),
                 "{key}"
             );
@@ -899,18 +952,28 @@ mod tests {
         for key in [
             "compiler/testData/diagnostics/tests/crvDifferent/a.kt",
             "compiler/testData/diagnostics/tests/other/a.kt",
+            "compiler/testData/diagnostics/testsWithStdLib/other/a.kt",
         ] {
-            assert_eq!(
-                with_directory_defaults(key, Assembled::of_case(case)).text(),
-                case,
-                "{key}"
-            );
+            for (release, expected) in [
+                (KotlinVersion::V2_4_21, case.to_string()),
+                (
+                    KotlinVersion::V2_5_0,
+                    format!("// RETURN_VALUE_CHECKER_MODE: DISABLED\n{case}"),
+                ),
+            ] {
+                assert_eq!(
+                    with_directory_defaults(key, Assembled::of_case(case), release).text(),
+                    expected,
+                    "{key} on {release}"
+                );
+            }
         }
         let explicit = "// RETURN_VALUE_CHECKER_MODE: FULL\nfun f() {}\n";
         assert_eq!(
             with_directory_defaults(
                 "compiler/testData/diagnostics/tests/crv/a.kt",
-                Assembled::of_case(explicit)
+                Assembled::of_case(explicit),
+                KotlinVersion::V2_5_0,
             )
             .text(),
             explicit
@@ -924,6 +987,7 @@ mod tests {
             with_directory_defaults(
                 "compiler/testData/diagnostics/tests/crv/a.kt",
                 Assembled::of_case(case),
+                KotlinVersion::V2_5_0,
             ),
             "case",
             "// FILE: h.kt\nfun h() = 1\n",

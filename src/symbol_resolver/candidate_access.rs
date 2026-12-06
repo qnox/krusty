@@ -248,7 +248,8 @@ impl SymbolResolver<'_> {
                 || {
                     self.lib
                         .dependency_access_policy()
-                        .internal_callable_accessible(
+                        .internal_callable_accessible_in(
+                            self.access_file,
                             candidate.callable.external_identity,
                             candidate.callable.owner,
                         )

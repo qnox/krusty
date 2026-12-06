@@ -228,8 +228,15 @@ fn lambda_and_sam_strategies_are_independent() {
 /// does not know) with the same error and exit status, and write nothing.
 #[test]
 fn jvm_targets_kotlinc_refuses_are_refused_in_its_words() {
-    for target in ["1.6", "1.7", "6", "7", "8", "1.9", "27", "banana"] {
+    use krusty::kotlin_version::{environment_release, Quirk, ReferenceProfile};
+
+    for target in ["1.6", "1.7", "6", "7", "8", "1.9", "29", "banana"] {
         assert_refused_as_kotlinc_refuses(&["-jvm-target", target]);
+    }
+    if ReferenceProfile::of_release(environment_release()).has(Quirk::JvmTargetsEndAt26) {
+        for target in ["27", "28"] {
+            assert_refused_as_kotlinc_refuses(&["-jvm-target", target]);
+        }
     }
 }
 

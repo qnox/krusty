@@ -121,7 +121,10 @@ impl ExternalIdentities {
             .map(KlibBodyCompanionReceiver::new);
         self.assign_callable(
             PublishedDeclaration {
-                signature: KlibDeclarationSignature::Public(signed.signature.clone()),
+                signature: match signed.file_local {
+                    Some((file, slot)) => KlibDeclarationSignature::FileLocal { file, slot },
+                    None => KlibDeclarationSignature::Public(signed.signature.clone()),
+                },
                 kind,
                 parameters: &signed.parameters.physical,
                 internal_friend: signed.internal_friend,

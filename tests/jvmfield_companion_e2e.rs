@@ -170,7 +170,8 @@ fn jvmfield_cannot_rename_away_a_companion_alias_clash() {
             "Main.kt",
             "class C {\n\
              \x20   companion object {\n\
-             \x20       @JvmField val Companion: C.Companion = this\n\
+             \x20       @Suppress(\"UNUSED\")\n\
+             \x20       public @JvmField val Companion: C.Companion = this\n\
              \x20   }\n\
              }\n",
         )],
@@ -204,7 +205,7 @@ fn jvmfield_cannot_rename_away_an_enum_entry_clash() {
             "enum class E {
              \x20   A;
              \x20   companion object {
-             \x20       @JvmField val A: E = E.A
+             \x20       public @JvmField val A: E = E.A
              \x20   }
              }
 ",
@@ -336,7 +337,7 @@ fun box(): String {
     return "OK"
 }
 "#;
-    common::assert_error_blocks_match_kotlinc(&[("MixedInterfaceCompanion.kt", src)], &[]);
+    common::assert_named_error_blocks_match_kotlinc(&[("MixedInterfaceCompanion.kt", src)]);
 }
 
 /// Kotlin rejects a value-class-typed `@JvmField` property. This is a declaration-semantic error,
@@ -351,9 +352,10 @@ class C {
         @JvmField val a: V = V(41)
     }
 }
+@JvmField val topLevel = V(42)
 fun box(): String = if (C.a.x == 41) "OK" else "F:" + C.a.x
 "#;
-    common::assert_error_blocks_match_kotlinc(&[("ValueClassJvmField.kt", src)], &[]);
+    common::assert_named_error_blocks_match_kotlinc(&[("ValueClassJvmField.kt", src)]);
 }
 
 // ---- Runtime: write receiver side effects --------------------------------------------------------

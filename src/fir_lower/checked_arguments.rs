@@ -3,6 +3,31 @@
 use crate::ir::{ExprId, IrCheckedArgument};
 use crate::types::Ty;
 
+/// A reference input passed whole to a declaration's vararg slot. The reference keeps its
+/// ordinary function shape; the generated call supplies the array through a spread.
+pub(super) fn reference_argument(
+    ir: &crate::ir::IrFile,
+    parameter: u32,
+    value: ExprId,
+    parameter_type: Ty,
+    vararg_parameter: Option<u32>,
+) -> IrCheckedArgument {
+    if vararg_parameter == Some(parameter) && ir.callable_reference_spreads_whole_vararg_input() {
+        IrCheckedArgument::Vararg {
+            parameter,
+            array_type: parameter_type,
+            elements: vec![(value, true)],
+            source_line: 0,
+        }
+    } else {
+        IrCheckedArgument::Expression {
+            parameter,
+            value,
+            context: Default::default(),
+        }
+    }
+}
+
 pub(super) enum CheckedArgumentValue {
     Expression(ExprId),
     VarargElement {

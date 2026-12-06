@@ -90,3 +90,33 @@ fn a_copied_call_on_a_nested_owner_gives_no_row() {
                   class OwnCounter { fun use(): Int = Tally.Counter.next() }\n";
     common::assert_same_inner_classes("InlineOwner", source, &[], &["Counter", "OwnCounter"]);
 }
+
+#[test]
+fn reference_classes_follow_their_lifted_lambda_declarations() {
+    common::assert_same_inner_classes(
+        "NestedInlinePropertyReferences",
+        include_str!("box_regressions/nestedInlinePropertyReferences.kt"),
+        &[common::stdlib_jar()],
+        &["NestedInlinePropertyReferencesKt"],
+    );
+}
+
+#[test]
+fn local_classes_sort_with_references_declared_in_the_same_lifted_lambda() {
+    let source = "
+        fun box(): String = run {
+            class Local(val value: String)
+            val read = Local::value
+            read.get(Local(\"OK\"))
+        }
+    ";
+    common::assert_same_inner_classes(
+        "LiftedLocalPropertyReferences",
+        source,
+        &[common::stdlib_jar()],
+        &[
+            "LiftedLocalPropertyReferencesKt",
+            "LiftedLocalPropertyReferencesKt$box$1$read$1",
+        ],
+    );
+}

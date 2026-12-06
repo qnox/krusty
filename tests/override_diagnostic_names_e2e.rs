@@ -27,3 +27,19 @@ fn an_override_of_a_final_property_is_overriding_final_member() {
         "open class A { val p: Int = 1 }\nclass B : A() {\n    override val p: Int = 2\n}\n",
     )]);
 }
+
+#[test]
+fn an_override_of_an_implicitly_final_function_is_overriding_final_member() {
+    common::assert_named_error_blocks_match_kotlinc(&[(
+        "test.kt",
+        "open class A { fun f() {} }\nclass B : A() {\n    override fun f() {}\n}\n",
+    )]);
+}
+
+#[test]
+fn an_override_of_a_final_override_function_is_overriding_final_member() {
+    common::assert_named_error_blocks_match_kotlinc(&[(
+        "test.kt",
+        "open class A { open fun f() {} }\nopen class B : A() { final override fun f() {} }\nclass C : B() {\n    override fun f() {}\n}\n",
+    )]);
+}

@@ -1112,12 +1112,17 @@ impl FileRecorder<'_, '_, '_> {
                                     }),
                             })
                     }
+                };
+                match slot {
+                    Some(slot) if self.slot_is_abstract(slot) => return Ok(None),
+                    Some(slot) => (self.slot_function(slot)?, Some(slot)),
+                    None => {
+                        let function = self.represented_inherited_body(edge).ok_or_else(|| {
+                            self.declined("a dependency's interface member with no slot")
+                        })?;
+                        (self.slot_entry(&Slot::Function(function))?, None)
+                    }
                 }
-                .ok_or_else(|| self.declined("a dependency's interface member with no slot"))?;
-                if self.slot_is_abstract(slot) {
-                    return Ok(None);
-                }
-                (self.slot_function(slot)?, Some(slot))
             }
         };
         let declared = member_signature(declaration.0, declaration.1)?;
@@ -1156,6 +1161,28 @@ impl FileRecorder<'_, '_, '_> {
             implemented,
             adapters,
         }))
+    }
+
+    /// A final member of a superclass whose layout the runtime owns is emitted as a function
+    /// of its receiver. Its subclasses inherit the body without a slot in their tables.
+    fn represented_inherited_body(
+        &self,
+        edge: &krusty::ir::IrFunctionOverride,
+    ) -> Option<krusty::ir::FunId> {
+        let ResolvedFunctionOverrideTarget::External(target) = edge.implementation else {
+            return None;
+        };
+        let function = edge.implementation_function?;
+        let fact = self.recording.callables.callable(target)?;
+        let modifiers = fact.klib_body_declaration_modifiers?;
+        let krusty::types::SemanticCallableOwner::Classifier(owner) = fact.declaration_owner?
+        else {
+            return None;
+        };
+        (!modifiers.is_overridable()
+            && super::represents_dependency_classifier(owner)
+            && self.recording.ir.functions[function as usize].dispatch_receiver == Some(owner))
+        .then_some(function)
     }
 
     /// The getter and setter `owner` implements each property of a dependency's interface with.
