@@ -119,7 +119,6 @@ impl KlibIntrinsicFacts {
         if !matches!(
             shape.operation,
             CompilerIntrinsic::ReinterpretBits
-                | CompilerIntrinsic::NativeIntegerConversion { .. }
                 | CompilerIntrinsic::ScalarInstruction(_)
                 | CompilerIntrinsic::LinearMemory(_)
                 | CompilerIntrinsic::AssertionSwitch
