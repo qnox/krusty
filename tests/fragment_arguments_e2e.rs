@@ -71,14 +71,18 @@ fn compile_sources(
     };
     let (code, stderr) =
         common::kotlinc_compile(&arguments("kotlinc")).expect("the reference kotlinc is available");
-    let kotlinc = (code, stderr, files(&path("kotlinc")));
+    let kotlinc = (
+        code,
+        common::normalize_cli_diagnostic_stream(&stderr, &work),
+        files(&path("kotlinc")),
+    );
     let result = std::process::Command::new(common::krusty_binary())
         .args(arguments("krusty"))
         .output()
         .expect("run krusty");
     let krusty = (
         result.status.code().expect("krusty exited"),
-        String::from_utf8_lossy(&result.stderr).into_owned(),
+        common::normalize_cli_diagnostic_stream(&String::from_utf8_lossy(&result.stderr), &work),
         files(&path("krusty")),
     );
     let _ = std::fs::remove_dir_all(work);
@@ -1008,14 +1012,18 @@ fn a_common_subclass_cannot_name_an_actual_only_nested_class() {
         "package p\nactual open class A { class PlatformOnly }\n",
         common_and_jvm,
     );
-    assert_eq!(compiled.kotlinc.0, 1, "kotlinc: {}", compiled.kotlinc.1);
-    assert!(
-        compiled
-            .kotlinc
-            .1
-            .contains("unresolved reference 'PlatformOnly'"),
-        "{}",
-        compiled.kotlinc.1,
+    assert_eq!(
+        compiled.kotlinc,
+        (
+            1,
+            concat!(
+                "<work>/First.kt:3:31: error: unresolved reference 'PlatformOnly'.\n",
+                "class C : A() { fun leaked(): PlatformOnly? = null }\n",
+                "                              ^^^^^^^^^^^^\n",
+            )
+            .to_owned(),
+            Vec::new(),
+        ),
     );
     assert_eq!(compiled.krusty, compiled.kotlinc);
 }
