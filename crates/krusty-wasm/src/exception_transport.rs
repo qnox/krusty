@@ -3,7 +3,7 @@
 //! A throw transports the very same GC reference; no host exception wrapper or replacement Kotlin
 //! object crosses a catch boundary. The base carrier extends `$Identified`, the prefix of every
 //! object with Kotlin's identity semantics (`super::identity`), so an exception has an identity
-//! hash like any other object; its message and cause follow.
+//! hash like any other object. Its message, cause and nullable suppression list follow.
 //!
 //! Each runtime exception class has a dispatch table of its own, whose `toString` renders that
 //! class's name (`kotlin.Throwable.toString`). The registry declares a class's struct; the runtime
@@ -51,7 +51,9 @@ impl ExceptionTransport {
         }
     }
 
-    /// The fields of every runtime exception struct: `$Identified`'s, then the message and cause.
+    pub(super) const BASE_FIELD_COUNT: usize = 3;
+
+    /// Every runtime exception struct begins with the identity prefix and Throwable storage.
     fn fields(table: u32, string: ValType) -> Vec<FieldType> {
         [
             immutable(ValType::reference(table)),
@@ -62,11 +64,9 @@ impl ExceptionTransport {
         .collect()
     }
 
-    /// The message and cause every exception struct carries after its identity prefix. A
-    /// constructor of a class extending a runtime exception writes them once its object exists,
-    /// so they are mutable.
-    pub(super) fn base_fields(string: ValType) -> [FieldType; 2] {
-        [string, REFERENCE].map(|value| FieldType {
+    /// Storage shared by platform exceptions and every user class derived from one.
+    pub(super) fn base_fields(string: ValType) -> [FieldType; Self::BASE_FIELD_COUNT] {
+        [string, REFERENCE, REFERENCE].map(|value| FieldType {
             storage: StorageType::Val(value),
             mutable: true,
         })
@@ -142,6 +142,17 @@ impl ExceptionTransport {
             .get(&structure)
             .ok_or("a runtime exception class constructed before its table")?;
         code.global_get(*table).call(self.allocate_hash);
+        Self::push_base_fields(code, string, message, cause);
+        code.struct_new(structure);
+        Ok(())
+    }
+
+    pub(super) fn push_base_fields(
+        code: &mut Code,
+        string: u32,
+        message: Option<u32>,
+        cause: Option<u32>,
+    ) {
         match message {
             Some(message) => code.local_get(message),
             None => code.ref_null(HeapType::Concrete(string)),
@@ -150,8 +161,7 @@ impl ExceptionTransport {
             Some(cause) => code.local_get(cause),
             None => code.ref_null(HeapType::Eq),
         };
-        code.struct_new(structure);
-        Ok(())
+        code.ref_null(HeapType::Eq);
     }
 
     pub(super) fn message(&self, code: &mut Code) {
@@ -164,8 +174,22 @@ impl ExceptionTransport {
         code.ref_cast(false, HeapType::Concrete(self.structure))
             .struct_get(self.structure, CAUSE_FIELD);
     }
+
+    pub(super) fn suppressed(&self, code: &mut Code) {
+        self.cast_receiver(code);
+        code.struct_get(self.structure, SUPPRESSED_FIELD);
+    }
+
+    pub(super) fn cast_receiver(&self, code: &mut Code) {
+        code.ref_cast(false, HeapType::Concrete(self.structure));
+    }
+
+    pub(super) fn store_suppressed(&self, code: &mut Code) {
+        code.struct_set(self.structure, SUPPRESSED_FIELD);
+    }
 }
 
-/// The exception struct fields holding the message and the cause.
+/// The exception struct fields after the identity prefix.
 const MESSAGE_FIELD: u32 = PREFIX_FIELDS;
 const CAUSE_FIELD: u32 = PREFIX_FIELDS + 1;
+const SUPPRESSED_FIELD: u32 = PREFIX_FIELDS + 2;

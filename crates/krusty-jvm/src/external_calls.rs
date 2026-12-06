@@ -1209,7 +1209,9 @@ fn realize_expressions(
             Some(
                 krusty::libraries::CompilerIntrinsic::ThrowableConstructor { .. }
                 | krusty::libraries::CompilerIntrinsic::ThrowableMessage
-                | krusty::libraries::CompilerIntrinsic::ThrowableCause,
+                | krusty::libraries::CompilerIntrinsic::ThrowableCause
+                | krusty::libraries::CompilerIntrinsic::ThrowableSuppressedGet
+                | krusty::libraries::CompilerIntrinsic::ThrowableSuppressedSet,
             ) => unreachable!("target KLIB Throwable storage cannot reach JVM call realization"),
             // The JVM stdlib implements these as `KClass.getSimpleName` and
             // `getQualifiedName`, and `isInstance` as its own interface method. A target that

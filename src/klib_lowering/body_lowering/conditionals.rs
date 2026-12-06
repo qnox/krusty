@@ -100,7 +100,7 @@ impl BodyLowering<'_> {
                             file!(),
                             line!()
                         );
-                        super::super::decline::KlibBodyDeclineReason::ImplicitConversion
+                        KlibBodyDeclineReason::ImplicitConversion
                     });
                 }
                 (conditions, Some(otherwise.result))
@@ -293,7 +293,7 @@ impl BodyLowering<'_> {
                 file!(),
                 line!()
             );
-            super::super::decline::KlibBodyDeclineReason::ImplicitConversion
+            KlibBodyDeclineReason::ImplicitConversion
         })
     }
 }

@@ -503,7 +503,7 @@ impl BodyLowering<'_> {
                     file!(),
                     line!()
                 );
-                super::super::decline::KlibBodyDeclineReason::ImplicitConversion
+                KlibBodyDeclineReason::ImplicitConversion
             })?
         };
         let symbol = variable.base.symbol.clone();
