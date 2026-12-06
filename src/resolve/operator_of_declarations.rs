@@ -11,7 +11,7 @@ use crate::diag::names;
 use crate::fir::{
     DeclarationFlags, DeclarationId, ResolvedModuleIndex, ResolvedTypeParameterHeader,
 };
-use crate::types::{ty_canonicalize_params, TyParamName};
+use crate::types::{ty_canonicalize_params, ty_rename_params, TyParamName};
 
 /// One companion `operator fun of`, as its declaration was checked.
 pub(super) struct OperatorOfOverload {
@@ -152,10 +152,30 @@ impl Checker<'_> {
             return;
         };
         if !matching_formals(&main_formals, &main_headers, &formals, &headers) {
+            let description = index
+                .classifier_identity(principal.companion)
+                .and_then(|owner| {
+                    self.module
+                        .finalized_function(principal.declaration, owner, false)
+                })
+                .map_or_else(
+                    || "fun of".to_owned(),
+                    |function| {
+                        super::declaration_rendering::declared_function(
+                            &self.fed_source(),
+                            &function,
+                        )
+                    },
+                );
             self.diags.error_named(
-                overload.type_parameter_span.unwrap_or(overload.declaration_span),
+                overload
+                    .type_parameter_span
+                    .unwrap_or(overload.declaration_span),
                 names::INCONSISTENT_TYPE_PARAMETERS_IN_OF_OVERLOADS,
-                "type parameters of operator 'of' must match the overload with a 'vararg' parameter.",
+                format!(
+                    "Type parameters of operator 'of' must match type parameters of overload with \
+                     'vararg' parameter: '{description}'."
+                ),
             );
             return;
         }
@@ -187,11 +207,15 @@ impl Checker<'_> {
                     {
                         continue;
                     }
+                    let expected =
+                        self.describe_operator_type(element, &main_formals, &formals, &headers);
                     self.diags.error_named(
                         span,
                         names::INCONSISTENT_PARAMETER_TYPES_IN_OF_OVERLOADS,
-                        format!("parameter type of operator 'of' must match the 'vararg' element                          type: '{}' expected.",
-                        element.source_name(),),
+                        format!(
+                            "Parameter types in operator 'of' must match the type of 'vararg' parameter: \
+                             '{expected}' expected."
+                        ),
                     );
                 }
             }
@@ -202,16 +226,57 @@ impl Checker<'_> {
                 ty_canonicalize_params(principal.result, &main_formals),
             )
         {
+            let expected =
+                self.describe_operator_type(principal.result, &main_formals, &formals, &headers);
             self.diags.error_named(
                 overload.report_span(),
                 names::INCONSISTENT_RETURN_TYPES_IN_OF_OVERLOADS,
                 format!(
                     "return type of operator 'of' must match return type of overload with \
-                     'vararg' parameter: '{}' expected.",
-                    principal.result.source_name()
+                     'vararg' parameter: '{expected}' expected."
                 ),
             );
         }
+    }
+
+    /// Render the principal overload's type as a type in the overload being diagnosed.
+    fn describe_operator_type(
+        &mut self,
+        ty: Ty,
+        main_formals: &[TyParamName],
+        formals: &[TyParamName],
+        headers: &[&ResolvedTypeParameterHeader],
+    ) -> String {
+        if formals.is_empty() {
+            return self.diagnostic_type_name(ty, &[ty]);
+        }
+        let rename = main_formals
+            .iter()
+            .zip(formals)
+            .map(|(main, other)| (main.as_str(), other.as_str()))
+            .collect();
+        let ty = ty_rename_params(ty, &rename);
+        let names = formals
+            .iter()
+            .map(|name| name.as_str().to_owned())
+            .collect::<Vec<_>>();
+        let bounds = headers
+            .iter()
+            .map(|header| header.bounds.iter().map(|bound| bound.ty.get()).collect())
+            .collect::<Vec<_>>();
+        let formals_text = super::declaration_rendering::type_parameter_owner_formals(
+            &self.fed_source(),
+            &names,
+            &bounds,
+            &[],
+        );
+        let previous = self.publish_formal_identity_owners(
+            formals.iter().map(|name| (name.as_str(), None)),
+            format!("fun <{formals_text}> of"),
+        );
+        let result = self.diagnostic_type_name(ty, &[ty]);
+        self.restore_type_parameter_owners(previous);
+        result
     }
 }
 

@@ -183,17 +183,5 @@ class Accepted<T> {
         &["-Xrender-internal-diagnostic-names"],
     );
     assert_eq!(reference.len(), 3, "reference ledger: {reference:#?}");
-    let diagnostic_positions = |reports: &[Reported]| {
-        reports
-            .iter()
-            .map(|report| {
-                let (name, _) = report.rendered.split_once(']').expect("named diagnostic");
-                (report.line, report.column, name.to_owned())
-            })
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(
-        diagnostic_positions(&actual),
-        diagnostic_positions(&reference)
-    );
+    assert_eq!(actual, reference);
 }
