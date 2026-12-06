@@ -1016,6 +1016,7 @@ impl Checker<'_> {
     /// its solution. Concrete receivers still require ordinary strict assignability.
     pub(super) fn receiver_accepts_inference(&self, actual: Ty, expected: Ty) -> bool {
         self.receiver_is_assignable(actual, expected)
+            || self.numeric_class_receiver_converts(actual, expected)
             || self.postponed_assignability_trial(expected, actual)
     }
 
