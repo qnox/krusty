@@ -287,6 +287,11 @@ impl BodyFirChecker<'_> {
         else {
             return false;
         };
+        if std::env::var_os("KRUSTY_DIAG_ACTUALIZED_OPERATORS").is_some() {
+            eprintln!("nominal operator receiver={:?}, owner={:?}, stable={:?}, actualized={}, realization={:?}",
+                selected.receiver, selected.member.owner, selected.member.stable_declaration,
+                selected.actualized_expect_member, selected.member.realization);
+        }
         !selected.actualized_expect_member
             && matches!(
                 Self::primitive_compare_operand(selected),

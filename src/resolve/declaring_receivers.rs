@@ -30,6 +30,16 @@ impl Checker<'_> {
                             .source_fragments()
                             .actualized_alias_function(declaration)
                     });
+                    if std::env::var_os("KRUSTY_DIAG_ACTUALIZED_OPERATORS").is_some()
+                        && selected.member.name == "compareTo"
+                    {
+                        eprintln!(
+                            "compare member receiver={:?} owner={:?} source={:?} actual={actual:?}",
+                            selected.receiver,
+                            selected.member.owner,
+                            selected.member.stable_declaration
+                        );
+                    }
                     if let Some(actual) = actual {
                         if let Some(declaration) = self.libraries.external_callable(actual.external)
                         {
