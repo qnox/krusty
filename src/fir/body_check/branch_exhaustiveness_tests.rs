@@ -1,13 +1,16 @@
 //! The checker's published verdict on whether fir2ir types an `if` or `when` by its checked result
 //! (`isDeeplyProperlyExhaustive`), which common lowering copies without inspecting the branches.
 
-use super::test_support::checked_function_body;
+use super::test_support::{checked_function_body_with_platform, jvm_stdlib_semantics};
 use super::*;
 
 /// The published verdict of every `if` and `when` in `function`, innermost first.
 fn verdicts(function: &str) -> Vec<(&'static str, bool)> {
-    let (body, _) =
-        checked_function_body(&format!("fun next(x: Int): Int = x + 1\n{function}\n"), "f");
+    let (body, _) = checked_function_body_with_platform(
+        &format!("fun next(x: Int): Int = x + 1\n{function}\n"),
+        "f",
+        jvm_stdlib_semantics(),
+    );
     (0..body.expression_count())
         .filter_map(|raw| body.expr(FirExprId::from_raw(raw as u32)))
         .filter_map(|expression| match expression.kind {

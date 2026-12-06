@@ -448,6 +448,7 @@ impl Checker<'_> {
                 &defaults_scope,
                 f.params.iter().map(DeclaredParameter::from),
                 &parameter_types,
+                stable_declaration,
                 ParameterDefaultFlow::Function,
             );
             let params_scope = scope.parameter_child();
@@ -457,12 +458,16 @@ impl Checker<'_> {
                     dispatch_this.and_then(|receiver| self.equality_bound_for_receiver(receiver))
                 })
                 .flatten();
+            let equality_bound_owner = stable_declaration
+                .and_then(|declaration| self.selected_any_equals_override(declaration))
+                .and(dispatch_this);
             for (index, (parameter, &ty)) in f.params.iter().zip(&parameter_types).enumerate() {
                 self.declare_function_parameter(
                     scope,
                     parameter,
                     ty,
                     (index == 0).then_some(inherited_equality_bound).flatten(),
+                    equality_bound_owner,
                     index < f.context_count,
                 );
             }
@@ -1014,6 +1019,7 @@ impl Checker<'_> {
                 scope,
                 f.params.iter().map(DeclaredParameter::from),
                 &parameter_types,
+                stable_declaration,
                 ParameterDefaultFlow::Function,
             );
         }
@@ -1033,7 +1039,14 @@ impl Checker<'_> {
             let scope = &params_scope;
             for (index, (p, &ty)) in f.params.iter().zip(&parameter_types).enumerate() {
                 if p.name != "_" {
-                    self.declare_function_parameter(scope, p, ty, None, index < f.context_count);
+                    self.declare_function_parameter(
+                        scope,
+                        p,
+                        ty,
+                        None,
+                        None,
+                        index < f.context_count,
+                    );
                 }
             }
             if self.signature_defaults_only {

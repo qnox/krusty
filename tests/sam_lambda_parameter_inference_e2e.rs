@@ -58,6 +58,26 @@ fun check() {
 }
 "#;
 
+/// The expected mismatch uses the equals sign through 2.4 and the written name in 2.5.
+fn expected_initializer_errors(sites: &[(usize, usize, &str)]) -> Vec<String> {
+    use krusty::kotlin_version::{environment_release, KotlinVersion};
+
+    let value_offset = if environment_release() >= KotlinVersion::V2_5_0 {
+        2
+    } else {
+        0
+    };
+    sites
+        .iter()
+        .map(|&(line, equals_column, actual)| {
+            let column = equals_column + value_offset;
+            format!(
+                "Main.kt:{line}:{column}: initializer type mismatch: expected 'Int', actual '{actual}'."
+            )
+        })
+        .collect()
+}
+
 /// The inferred type of each call, read back through a mismatch kotlinc reports with it.
 #[test]
 fn the_inferred_type_matches_kotlinc() {
@@ -66,14 +86,14 @@ fn the_inferred_type_matches_kotlinc() {
     common::assert_errors_match_kotlinc(&sources, &reference_args);
     assert_eq!(
         common::reference_error_ledger(&sources, &reference_args),
-        [
-            "Main.kt:10:52: initializer type mismatch: expected 'Int', actual 'String'.",
-            "Main.kt:11:53: initializer type mismatch: expected 'Int', actual 'String'.",
-            "Main.kt:12:58: initializer type mismatch: expected 'Int', actual 'String'.",
-            "Main.kt:13:54: initializer type mismatch: expected 'Int', actual 'String'.",
-            "Main.kt:14:61: initializer type mismatch: expected 'Int', actual 'String'.",
-            "Main.kt:15:58: initializer type mismatch: expected 'Int', actual 'Any'.",
-        ]
+        expected_initializer_errors(&[
+            (10, 52, "String"),
+            (11, 53, "String"),
+            (12, 58, "String"),
+            (13, 54, "String"),
+            (14, 61, "String"),
+            (15, 58, "Any"),
+        ])
     );
 }
 
@@ -131,11 +151,11 @@ fn the_meet_of_written_parameter_types_matches_kotlinc() {
     common::assert_errors_match_kotlinc(&sources, &reference_args);
     assert_eq!(
         common::reference_error_ledger(&sources, &reference_args),
-        [
-            "Main.kt:7:56: initializer type mismatch: expected 'Int', actual 'Left & Right'.",
-            "Main.kt:8:59: initializer type mismatch: expected 'Int', actual 'Left & Right'.",
-            "Main.kt:9:54: initializer type mismatch: expected 'Int', actual 'Left'.",
-            "Main.kt:10:54: initializer type mismatch: expected 'Int', actual 'Left'.",
-        ]
+        expected_initializer_errors(&[
+            (7, 56, "Left & Right"),
+            (8, 59, "Left & Right"),
+            (9, 54, "Left"),
+            (10, 54, "Left"),
+        ])
     );
 }

@@ -897,7 +897,7 @@ fn emit_expr_node(ir: &IrFile, node: &IrExpr, inst: bool) -> String {
                         _ => format!("new Array({n}).fill(0)"),
                     }
                 }
-                crate::ir::IrIntrinsic::NullableAnyToString => format!(
+                crate::ir::IrIntrinsic::NullableAnyToString { .. } => format!(
                     "String({})",
                     emit_expr(ir, dispatch_receiver.unwrap(), inst)
                 ),

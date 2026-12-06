@@ -29,7 +29,9 @@ pub enum IrIntrinsic {
     /// `kotlin.Enum.name` of a constant, read where a plugin's generated code stores a constant by
     /// its name. Source reads of `name` stay ordinary property reads.
     EnumName,
-    NullableAnyToString,
+    NullableAnyToString {
+        inline_dependency: Option<crate::fir::ExternalCallableId>,
+    },
     /// Kotlin's compiler-supplied `enumValueOf<T>(name)`. `classifier` may remain a declaration-owned
     /// reified type parameter in the emitted inline template; call-site inline specialization turns
     /// it into the exact enum classifier without reopening resolution.

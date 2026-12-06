@@ -78,43 +78,55 @@ pub fn kotlinc_native_program_against(libraries: &[&Path], main: &str) -> String
     text(&files, STDOUT)
 }
 
-/// kotlinc-native's own unpacked KLIB of `files` (file stem, source) as module `module_name`,
-/// written to `out`. Panics with kotlinc-native's diagnostics when it rejects the sources.
-pub fn kotlinc_native_library(
-    files: &[(String, String)],
-    module_name: &str,
-    out: &Path,
-) -> PathBuf {
+/// kotlinc-native's own unpacked KLIB of the Kotlin source files `sources`, built with the
+/// compiler options `options` and written to the directory `out`. As on the command line, the
+/// module is named after `out` unless `options` name it. The recording keys on each source's file
+/// name and text, the options and `out`'s name, never on where the files sit. Panics with
+/// kotlinc-native's diagnostics when it rejects the sources.
+pub fn kotlinc_native_library(sources: &[&Path], options: &[&str], out: &Path) -> PathBuf {
     let root = provisioned_root();
-    let names = files
+    let output_name = out
+        .file_name()
+        .expect("a KLIB output directory has a name")
+        .to_string_lossy()
+        .into_owned();
+    let texts = sources
         .iter()
-        .map(|(stem, _)| format!("{stem}.kt"))
+        .map(|path| {
+            (
+                path.file_name()
+                    .expect("a library source is a file")
+                    .to_string_lossy()
+                    .into_owned(),
+                std::fs::read_to_string(path)
+                    .unwrap_or_else(|error| panic!("read {}: {error}", path.display())),
+            )
+        })
         .collect::<Vec<_>>();
-    let sources = names
+    let keyed_sources = texts
         .iter()
-        .zip(files)
-        .map(|(name, (_, source))| (name.as_str(), source.as_str()))
+        .map(|(name, text)| (name.as_str(), text.as_str()))
         .collect::<Vec<_>>();
-    let args = [
-        "-nopack".to_owned(),
-        "-module-name".to_owned(),
-        module_name.to_owned(),
-    ];
+    let mut key_args = options
+        .iter()
+        .map(|&option| option.to_owned())
+        .collect::<Vec<_>>();
+    key_args.extend(["-nopack".to_owned(), "-o".to_owned(), output_name.clone()]);
     let library_files = recorded(
         CompilationTarget::Native,
         "klib-consumer-library",
-        &sources,
-        &args,
+        &keyed_sources,
+        &key_args,
         |work| {
             let source_dir = work.join("sources");
             std::fs::create_dir_all(&source_dir).expect("create the library source directory");
-            let mut arguments: Vec<OsString> = args.iter().map(OsString::from).collect();
-            let library = work.join("library");
-            arguments.extend(["-p", "library", "-o"].map(OsString::from));
+            let library = work.join(&output_name);
+            let mut arguments: Vec<OsString> = options.iter().map(OsString::from).collect();
+            arguments.extend(["-p", "library", "-nopack", "-o"].map(OsString::from));
             arguments.push(library.clone().into());
-            for (name, source) in &sources {
+            for (name, text) in &keyed_sources {
                 let path = source_dir.join(name);
-                std::fs::write(&path, source).expect("write a library source");
+                std::fs::write(&path, text).expect("write a library source");
                 arguments.push(path.into());
             }
             let compile = crate::common::kotlin_native_server::kotlinc_native(&root, &arguments);

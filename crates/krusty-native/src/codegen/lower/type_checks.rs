@@ -172,28 +172,6 @@ impl<'a> FileLowering<'a> {
             {
                 "kt_type_number"
             }
-            _ if target
-                .obj_internal()
-                .is_some_and(super::classifier_shapes::is_comparable) =>
-            {
-                "kt_type_comparable"
-            }
-            // `CharSequence` is a third of the same kind: no instances of its own, and both the
-            // string and the builder point at it.
-            _ if target
-                .obj_internal()
-                .is_some_and(super::classifier_shapes::is_char_sequence) =>
-            {
-                "kt_type_char_sequence"
-            }
-            // `EnumEntries` is sealed, so the runtime's `EnumEntriesList` is every instance there
-            // is, and it names this descriptor among its interfaces.
-            _ if target
-                .obj_internal()
-                .is_some_and(super::classifier_shapes::is_enum_entries) =>
-            {
-                "kt_type_enum_entries_interface"
-            }
             // `Unit` reaches a type check spelled as the object it is rather than as the carrier
             // `Ty::Unit` names, and it is one type either way.
             _ if target

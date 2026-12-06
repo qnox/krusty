@@ -53,6 +53,9 @@ pub(super) fn emit_sam_wrapper_class(
     let constructor = format!("({field_descriptor})V");
     cw.seed_utf8("<init>");
     cw.seed_utf8(&constructor);
+    if let Some(signature) = &constructor_signature {
+        cw.seed_utf8(signature);
+    }
     let mut code = CodeBuilder::new(2);
     code.aload(1);
     code.push_string("function", &mut cw);

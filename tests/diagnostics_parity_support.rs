@@ -100,3 +100,64 @@ pub(super) fn assert_error_parity(cases: &[&str]) {
     }
     assert!(mismatches.is_empty(), "{}", mismatches.join("\n\n"));
 }
+
+/// The argument recommended by the selected compiler's full-value-class diagnostic.
+pub(super) fn full_value_classes_argument() -> &'static str {
+    use krusty::kotlin_version::{environment_release, KotlinVersion};
+
+    if environment_release() >= KotlinVersion::V2_5_0 {
+        "-Xfull-value-classes"
+    } else {
+        "-XXLanguage:+FullValueClasses"
+    }
+}
+
+/// The Kotlin release's public language switch for prohibiting unused qualifier type arguments.
+pub(super) fn forbid_useless_type_arguments() -> &'static str {
+    if krusty::kotlin_version::environment_release()
+        >= krusty::kotlin_version::KotlinVersion::V2_5_0
+    {
+        "-XXLanguage:+ForbidUselessTypeArgumentsIn26"
+    } else {
+        "-XXLanguage:+ForbidUselessTypeArgumentsIn25"
+    }
+}
+
+/// The warning suffix used until unused qualifier type arguments become an error.
+pub(super) fn useless_type_arguments_deprecation() -> &'static str {
+    if krusty::kotlin_version::environment_release()
+        >= krusty::kotlin_version::KotlinVersion::V2_5_0
+    {
+        "This will become an error in language version 2.6. See: https://youtrack.jetbrains.com/issue/KTLC-390"
+    } else {
+        "This will become an error in language version 2.5. See https://youtrack.jetbrains.com/issue/KTLC-390."
+    }
+}
+
+/// The expected CLI wording for an unsafe receiver in the selected kotlinc release.
+pub(super) fn expected_unsafe_call(receiver: &str) -> String {
+    use krusty::kotlin_version::{environment_release, KotlinVersion};
+
+    if environment_release() >= KotlinVersion::V2_5_0 {
+        format!(
+            "unsafe call on receiver of nullable type '{receiver}'. Consider using a safe call \
+             '?.' or non-null asserted call '!!.'."
+        )
+    } else {
+        format!(
+            "only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver \
+             of type '{receiver}'."
+        )
+    }
+}
+
+/// Kotlin 2.5 appends the checked receiver type to a wrong-receiver diagnostic.
+pub(super) fn expected_wrong_receiver_suffix(actual: &str) -> String {
+    use krusty::kotlin_version::{environment_release, KotlinVersion};
+
+    if environment_release() >= KotlinVersion::V2_5_0 {
+        format!(" Actual receiver type is '{actual}'.")
+    } else {
+        String::new()
+    }
+}

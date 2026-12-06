@@ -90,6 +90,7 @@ mod reified_operations;
 mod result_null_checks;
 mod runtime_capabilities;
 mod sam_projected_adapters;
+mod sam_slots;
 mod sam_wrappers;
 mod shared_captures;
 mod signature_polymorphic_calls;

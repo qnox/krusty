@@ -207,6 +207,8 @@ void *kt_gc_allocate(const KType *type, uint32_t size);
 void kt_gc_collect(void);
 /* The standard library's `GC.collect`, by the symbol its `@GCUnsafeCall` names. */
 void Kotlin_native_internal_GC_collect(void *receiver);
+/* The Native standard library's `getTimeNanos`, by the symbol its `@GCUnsafeCall` names. */
+kt_long Kotlin_system_getSteadyTimeNanos(void);
 
 /* Register a global slot that may hold a reference, so it is treated as a root. Static storage
    is not scanned — a freestanding program has no portable way to find its own data section. The
@@ -295,6 +297,10 @@ extern const KType kt_type_number;
 extern const KType kt_type_comparable;
 /* `kotlin.CharSequence`, which a `String` and a `StringBuilder` both point at. */
 extern const KType kt_type_char_sequence;
+/* `kotlin.text.Appendable`, which a `StringBuilder` points at. */
+extern const KType kt_type_appendable;
+/* `kotlin.ranges.ClosedRange`, which each of the runtime's ranges points at. */
+extern const KType kt_type_closed_range;
 /* The four unsigned integers. Each is a value class over a signed primitive and is carried as the
    machine integer it wraps, so a descriptor of its own is the only thing keeping a BOXED one from
    being an `Int`: `1u as? Int` must fail, and printing one must not print the signed number sharing
@@ -335,12 +341,30 @@ kt_int kt_array_copy_into(KRef destination, kt_int at, KRef source);
    overlap within one array. */
 void kt_array_copy_range(KRef source, kt_int from, KRef destination, kt_int to, kt_int count);
 
+/* Kotlin/Native's `arrayFill`: write `value` to `from until to` of `array`. A range outside the
+   array raises `IndexOutOfBoundsException`, and a start past the end `IllegalArgumentException`,
+   before anything is written.
+   One function per array kind; `Kotlin_Array_fillImpl` is the reference array's. */
+void Kotlin_Array_fillImpl(KRef array, kt_int from, kt_int to, KRef value);
+void Kotlin_BooleanArray_fillImpl(KRef array, kt_int from, kt_int to, kt_boolean value);
+void Kotlin_ByteArray_fillImpl(KRef array, kt_int from, kt_int to, kt_byte value);
+void Kotlin_CharArray_fillImpl(KRef array, kt_int from, kt_int to, kt_char value);
+void Kotlin_ShortArray_fillImpl(KRef array, kt_int from, kt_int to, kt_short value);
+void Kotlin_IntArray_fillImpl(KRef array, kt_int from, kt_int to, kt_int value);
+void Kotlin_LongArray_fillImpl(KRef array, kt_int from, kt_int to, kt_long value);
+void Kotlin_FloatArray_fillImpl(KRef array, kt_int from, kt_int to, kt_float value);
+void Kotlin_DoubleArray_fillImpl(KRef array, kt_int from, kt_int to, kt_double value);
+
 /* An index outside `0 until size`: raises Kotlin's `IndexOutOfBoundsException`, with the JVM's
    wording, and returns; the caller returns too. */
 void kt_index_out_of_bounds(kt_int index, kt_int size);
 
 /* `Enum.toString()`: the constant's name, read from the storage `kotlin.Enum` contributes. */
 KRef kt_enum_to_string(KRef self);
+
+/* The `kotlin.Enum` marker every enum class descriptor has as its `super`, whether an object is one
+   of an enum's constants (or an entry body of one), and `Enum.compareTo` over two of them. */
+extern const KType kt_type_enum;
 
 /* An exhaustive `when` none of whose branches matched after all: Kotlin's
    `NoWhenBranchMatchedException`, raised and returned from. */
@@ -429,6 +453,7 @@ extern const KType kt_type_suspend_function22;
    type and asks about these instead. The whole chain is named on each descriptor, because
    `KType.interfaces` is flattened and an interface's own bases are not walked. */
 extern const KType kt_type_kcallable;
+extern const KType kt_type_kfunction;
 extern const KType kt_type_kproperty;
 extern const KType kt_type_kproperty0;
 extern const KType kt_type_kproperty1;
@@ -534,6 +559,8 @@ extern const KType kt_type_mutable_list;
 kt_boolean kt_is_mutable_list(KRef value);
 KRef kt_mutable_list_new(void);
 KRef kt_mutable_list_with_capacity(kt_int capacity);
+/* `ArrayList.build()`: the list a `buildList` block filled. */
+KRef kt_mutable_list_build(KRef self);
 /* A growable list holding a COPY of an array's elements. */
 KRef kt_mutable_list_of(KRef elements);
 /* `ArrayList(elements)`: a growable list holding a copy of any collection's elements. */
@@ -564,6 +591,7 @@ kt_boolean kt_list_iterator_has_previous(KRef iterator);
 KRef kt_list_iterator_previous(KRef iterator);
 kt_int kt_list_iterator_next_index(KRef iterator);
 kt_int kt_list_iterator_previous_index(KRef iterator);
+void kt_list_iterator_set(KRef iterator, KRef element);
 
 /* Iteration through a receiver the generator could only type by the INTERFACE, where either of the
    two iterable things this runtime has may turn up. The descriptor decides which, and `next`
@@ -761,43 +789,6 @@ kt_long kt_range_last(KRef range);
 kt_long kt_range_step_value(KRef range);
 kt_boolean kt_range_is_empty(KRef range);
 
-/* ---- floating-point ranges -------------------------------------------------------------------
-
-   `0.0..2.0`. Not a progression: it has no step and no walk, because there is no next
-   floating-point number for Kotlin to name — it is a pair of bounds and the question `value in it`.
-   A `Float` range is stored at `double`, which is exact and order-preserving, so both widths share
-   one shape and the descriptor remembers which. NaN needs no case of its own: `contains` is
-   `value >= start && value <= end` and `isEmpty` is `!(start <= end)`, which is Kotlin's own
-   `lessThanOrEquals` on these types. */
-extern const KType kt_type_double_range;
-extern const KType kt_type_float_range;
-
-KRef kt_double_range(kt_double start, kt_double end);
-KRef kt_float_range(kt_float start, kt_float end);
-kt_boolean kt_floating_range_contains(KRef range, kt_double value);
-kt_boolean kt_floating_range_is_empty(KRef range);
-kt_double kt_floating_range_start(KRef range);
-kt_double kt_floating_range_end(KRef range);
-
-/* ---- comparable ranges ------------------------------------------------------------------------
-
-   `"a".."c"`, and every other `a..b` ordered by `Comparable` rather than by a machine comparison.
-   The bounds are OBJECTS, and the range carries the `compareTo` it orders them by: the generator
-   chose that operation where it built the range, knowing the element type, so the runtime never
-   has to rediscover it from the bounds' descriptors. `kt_compare_any` is the one for the builtin
-   comparables; a program's own `Comparable` class passes its `compareTo`. Not a progression
-   either: `Comparable` names no successor, so there is no step and no walk. */
-extern const KType kt_type_comparable_range;
-
-/* `a.compareTo(b)`: negative, zero or positive. A program's `compareTo` may raise instead; it then
-   leaves the exception pending and its answer means nothing. */
-typedef kt_int (*kt_compare_fn)(KRef a, KRef b);
-
-KRef kt_comparable_range(KRef start, KRef end, kt_compare_fn compare);
-kt_boolean kt_comparable_range_contains(KRef range, KRef value);
-kt_boolean kt_comparable_range_is_empty(KRef range);
-KRef kt_comparable_range_start(KRef range);
-KRef kt_comparable_range_end(KRef range);
 
 /* `for (x in range)` over a range the program materialized. The iterator is its own object because
    the loop reads it twice per step; a range iterated straight from a literal never becomes one,
@@ -914,6 +905,9 @@ KRef kt_string_plus(KRef a, KRef b);
 /* `String.length` — a count of UTF-16 CODE UNITS, which a UTF-8 string does not store. */
 kt_int kt_string_length(KRef self);
 
+/* Whether the runtime can index this text through its storage or an installed thunk. */
+kt_boolean kt_has_text_index(KRef object);
+
 /* `s[index]` — the UTF-16 code unit at `index`, walking the UTF-8 bytes to find it. */
 kt_char kt_string_get(KRef self, kt_int index);
 
@@ -928,6 +922,13 @@ KRef kt_string_substring(KRef self, kt_int start, kt_int end);
    units of the `CharArray` from `start`, whose bounds the caller has proven. */
 KRef kt_string_from_char_array(KRef chars, kt_int start, kt_int size);
 
+/* Kotlin/Native's `toCharArray(string, destination, destinationOffset, start, size)`: the `size`
+   UTF-16 units of `string` from `start`, written into the `CharArray` `destination` from
+   `destinationOffset`, and `destination` itself, whose bounds the caller has proven. It allocates
+   nothing. */
+KRef kt_string_to_char_array(KRef text, KRef destination, kt_int destination_offset, kt_int start,
+                             kt_int size);
+
 /* `s.substring(start)`: from there to the end. */
 KRef kt_string_substring_from(KRef self, kt_int start);
 
@@ -936,9 +937,8 @@ KRef kt_string_substring_from(KRef self, kt_int start);
    kotlinc-native's library (`KT_LIBRARY_STRING_ORDER_IS_SIGN`). */
 kt_int kt_string_compare_to(KRef a, KRef b);
 
-/* The behaviours of kotlinc-native's standard library that differ from the JVM's, one bit each.
-   A program reproduces all of them unless its entry passes the ones it keeps to
-   `kt_runtime_library_quirks` before anything else runs; each names its `Quirk`. */
+/* The selected kotlinc-native stdlib behaviours, one bit each. A generated program sets them
+   before initialization. Standalone runtime users start with KT_DEFAULT_LIBRARY_QUIRKS. */
 enum {
     /* `Quirk::StringCompareToAnswersOnlyTheSign`. */
     KT_LIBRARY_STRING_ORDER_IS_SIGN = 1,
@@ -946,6 +946,8 @@ enum {
     KT_LIBRARY_BUILDER_REVERSED_RANGE_IS_ILLEGAL_ARGUMENT = 2,
     /* `Quirk::FunctionReferenceEqualityAsksItsReceiver`. */
     KT_LIBRARY_REFERENCE_EQUALITY_ASKS_RECEIVER = 4,
+    /* The integral ranges inherit progression equality and hashing from Kotlin 2.5. */
+    KT_LIBRARY_RANGES_USE_PROGRESSION_MEMBERS = 8,
 };
 
 /* The library behaviours `kt_runtime_library_quirks` set. */
@@ -1049,6 +1051,7 @@ KRef kt_string_builder_insert_chars(KRef self, kt_int index, KRef chars);
 
 /* `sb.setLength(n)`, by UTF-16 unit as Kotlin counts: shorter truncates, longer pads with NUL. */
 void kt_string_builder_set_length(KRef self, kt_int length);
+KRef kt_string_builder_reverse(KRef self);
 
 /* Whether a value is one, for the entry points that serve both shapes. */
 kt_boolean kt_is_string_builder(KRef value);
@@ -1423,8 +1426,9 @@ kt_int kt_compare_double(kt_double a, kt_double b);
 /* `a.compareTo(b)` where the static type says only `Comparable`. The DESCRIPTOR says what to
    compare, and only the orders the runtime defines are here: a boxed primitive at its own width
    (Kotlin's TOTAL order for the floating ones), a string by UTF-16 unit, the unsigned integers read
-   unsigned. A program's own `Comparable` is not among them — a file that declares one declines at
-   the call site. Two values of different types raise `ClassCastException`, as the JVM does. */
+   unsigned. The interface dispatcher routes program classes to their linked implementations.
+   Two runtime values of different types raise `ClassCastException`, as the JVM does. */
+kt_boolean kt_has_builtin_order(KRef object);
 kt_int kt_compare_any(KRef a, KRef b);
 
 /* The `kotlin.Unit` singleton. */

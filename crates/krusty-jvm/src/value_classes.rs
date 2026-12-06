@@ -2921,7 +2921,10 @@ pub(crate) fn lower_value_classes(
                     Callee::ModuleWithDefaults { .. } => default_calls::provider_owner(ir, callee)
                         .is_some_and(|owner| !is_value_class_internal(owner, &under)),
                     Callee::Intrinsic { operation, .. } => {
-                        *operation == krusty::ir::IrIntrinsic::NullableAnyToString
+                        matches!(
+                            operation,
+                            krusty::ir::IrIntrinsic::NullableAnyToString { .. }
+                        )
                     }
                     _ => false,
                 };

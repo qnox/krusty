@@ -76,7 +76,6 @@ pub(crate) struct RuntimeEntryShape<'a> {
     pub expect: bool,
     pub vararg: bool,
     pub context_parameters: bool,
-    pub type_parameters: bool,
     pub defaulted_parameters: bool,
     /// The `callee` string of the declaration's one `@GCUnsafeCall`; `None` when there is not
     /// exactly one application or it does not pass exactly that string.
@@ -107,7 +106,6 @@ impl<'a> RuntimeEntryShape<'a> {
             vararg: declaration.vararg.is_some(),
             context_parameters: declaration.context_count != 0
                 || !declaration.context_kinds.is_empty(),
-            type_parameters: !declaration.formals.is_empty(),
             defaulted_parameters: declaration
                 .param_defaults
                 .iter()
@@ -124,7 +122,6 @@ impl<'a> RuntimeEntryShape<'a> {
             && !self.expect
             && !self.vararg
             && !self.context_parameters
-            && !self.type_parameters
             && !self.defaulted_parameters;
         self.callee.filter(|_| plain)
     }

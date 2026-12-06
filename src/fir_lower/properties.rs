@@ -667,6 +667,7 @@ fn materialize_member_extension_property(
         .or_default()
         .push(crate::ir::MemberExtProp {
             name: property.name.clone(),
+            declaration_span: property.declaration_source.map(|source| source.declaration),
             diagnostic_span: property.diagnostic_span,
             getter_diagnostic_span: property.getter_diagnostic_span,
             setter_diagnostic_span: property.setter_diagnostic_span,
@@ -768,8 +769,7 @@ fn materialize_top_level_property(
             init,
             is_var: property.flags.has(DeclarationFlags::MUTABLE),
             is_const: property.flags.has(DeclarationFlags::CONST),
-            is_lateinit: companion_block_owner.is_none()
-                && property.flags.has(DeclarationFlags::LATEINIT),
+            is_lateinit: property.flags.has(DeclarationFlags::LATEINIT),
             owner: companion_block_owner.map(|class| ir.classes[class as usize].fq_name_id()),
             visibility: property.visibility,
             erased_declared_ty: None,
@@ -1014,6 +1014,7 @@ pub(super) fn record_companion_block_property(
         .record_property(crate::ir::IrCompanionBlockProperty {
             class,
             name: property.name.clone(),
+            declaration_span: property.declaration_source.map(|source| source.declaration),
             diagnostic_span: property.diagnostic_span,
             getter_diagnostic_span: property.getter_diagnostic_span,
             setter_diagnostic_span: property.setter_diagnostic_span,
@@ -1558,6 +1559,7 @@ fn materialize_member_property(
             crate::ir::IrPropertyOrigin::Declaration
         },
         name: property.name.clone(),
+        declaration_span: property.declaration_source.map(|source| source.declaration),
         diagnostic_span: property.diagnostic_span,
         getter_diagnostic_span: property.getter_diagnostic_span,
         setter_diagnostic_span: property.setter_diagnostic_span,

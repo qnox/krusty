@@ -240,6 +240,54 @@ fn an_inner_class_member_names_its_outer_class_type_parameter_by_that_class() {
     );
 }
 
+/// `setter.counter`, `setter.Holder.mutable` (a `var`) and `setter.Holder.fixed` (a `val`).
+fn setters(runtime: &HostRuntime) -> PathBuf {
+    static OUT: OnceLock<PathBuf> = OnceLock::new();
+    OUT.get_or_init(|| {
+        let out = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("plugin-host-setter-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&out);
+        let source =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/setter/Holder.kt");
+        kotlinc(runtime, &[stdlib(runtime)], &out, &[source.as_path()], &[]);
+        out
+    })
+    .clone()
+}
+
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable"]
+fn a_var_propertys_setter_resolves_by_the_property_type_and_a_val_has_none() {
+    let (runtime, _) = runtime();
+    let mut host = opened(&runtime, vec![stdlib(&runtime), setters(&runtime)]);
+    let setter = |classes: &[&str], name: &str| CallableIdentity {
+        kind: CallableKind::PropertySetter { name: name.into() },
+        classes: classes.iter().map(|class| class.to_string()).collect(),
+        ..function("setter", "", vec![kotlin("Int")])
+    };
+    let resolved = host
+        .resolve(&[setter(&[], "counter"), setter(&["Holder"], "mutable")])
+        .unwrap();
+    assert_eq!(resolved.len(), 2);
+    assert_eq!(
+        resolved,
+        [
+            "FUN IR_EXTERNAL_DECLARATION_STUB name:<set-counter> visibility:public \
+             modality:FINAL <> (<set-?>:kotlin.Int) returnType:kotlin.Unit",
+            "FUN IR_EXTERNAL_DECLARATION_STUB name:<set-mutable> visibility:public \
+             modality:FINAL <> (<this>:setter.Holder, <set-?>:kotlin.Int) returnType:kotlin.Unit",
+        ]
+    );
+    assert_eq!(
+        host.resolve(&[setter(&["Holder"], "fixed")]).unwrap_err(),
+        HostError::Plugin {
+            message: "var setter.Holder.fixed(kotlin.Int) names no declaration on the session's \
+                      classpath"
+                .into()
+        }
+    );
+}
+
 /// Two jars that each declare `duplicate.twice()`, in files of different names.
 fn duplicates(runtime: &HostRuntime) -> Vec<PathBuf> {
     static JARS: OnceLock<Vec<PathBuf>> = OnceLock::new();
