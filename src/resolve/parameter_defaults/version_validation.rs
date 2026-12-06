@@ -201,14 +201,10 @@ impl Checker<'_> {
                     names::INVALID_VERSIONING_ON_VARARG,
                     "'@IntroducedAt' annotation cannot be used in a function with 'vararg'.",
                 );
-            } else if !optional {
-                self.report_versioned_parameter(
-                    scope,
-                    parameter,
-                    version.annotation,
-                    names::INVALID_VERSIONING_ON_NON_OPTIONAL,
-                    "'@IntroducedAt' annotation can only be added to parameters with default values.",
-                );
+            } else {
+                self.with_parameter_policies(scope, parameter, |checker| {
+                    checker.check_introduced_parameter_requiredness(version.annotation, optional);
+                });
             }
             if let Some((prior, latest)) = previous.filter(|(_, latest)| {
                 latest.version.cmp_as_kotlinc(&version.version) == Ordering::Greater
@@ -233,6 +229,21 @@ impl Checker<'_> {
             } else {
                 previous = Some((ordinal, version));
             }
+        }
+    }
+
+    pub(in crate::resolve) fn check_introduced_parameter_requiredness(
+        &mut self,
+        annotation: Span,
+        optional: bool,
+    ) {
+        let diagnostic = names::INVALID_VERSIONING_ON_NON_OPTIONAL;
+        if !optional && !self.suppresses_diagnostic(diagnostic.as_str()) {
+            self.diags.error_named(
+                annotation,
+                diagnostic,
+                "'@IntroducedAt' annotation can only be added to parameters with default values.",
+            );
         }
     }
 
