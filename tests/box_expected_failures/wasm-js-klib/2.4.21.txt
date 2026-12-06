@@ -47,7 +47,6 @@ bridges/test24.kt
 bridges/test3.kt
 bridges/test5.kt
 builtinStubMethods/extendJavaClasses/overrideAbstractSetMethod.kt
-callableReference/adaptedReferences/innerConstructorWithVararg.kt
 callableReference/adaptedReferences/suspendConversion/inlineWithContextParameterAsAPropertyType.kt
 callableReference/adaptedReferences/suspendConversion/inlineWithExtensionProperty.kt
 callableReference/arrayOfNulls.kt
@@ -90,16 +89,11 @@ coroutines/captureMutableLocalVariableInsideCoroutineBlock.kt
 coroutines/controlFlow/breakFinally.kt
 coroutines/controlFlow/doWhileStatement.kt
 coroutines/controlFlow/kt22694_1_3.kt
-coroutines/controlFlow/returnFromFinally.kt
-coroutines/controlFlow/returnWithFinally.kt
 coroutines/controlFlow/throwFromCatch.kt
 coroutines/controlFlow/whileStatement.kt
 coroutines/controlFlow_finally1.kt
 coroutines/controlFlow_finally2.kt
 coroutines/controlFlow_finally3.kt
-coroutines/controlFlow_finally4.kt
-coroutines/controlFlow_finally5.kt
-coroutines/controlFlow_finally6.kt
 coroutines/controlFlow_finally7.kt
 coroutines/controlFlow_tryCatch5.kt
 coroutines/controlFlow_while1.kt
@@ -133,7 +127,6 @@ coroutines/multiModule/inheritFromAnotherModule.kt
 coroutines/multiModule/inlineMultiModuleOverride.kt
 coroutines/nestedTryCatch.kt
 coroutines/returnsNothing1.kt
-coroutines/stackUnwinding/rethrowInFinallyWithSuspension.kt
 coroutines/stopAfter.kt
 coroutines/suspendFunctionAsCoroutine/handleException.kt
 coroutines/suspendFunctionAsCoroutine/ifExpressionInsideCoroutine_1_3.kt
@@ -166,8 +159,6 @@ delegatedProperty/valByMapDelegatedProperty.kt
 delegation/delegationDifferentModule.kt
 delegation/kt30102_comparable.kt
 elvis/primitive.kt
-enum/defaultCtor/constructorWithVararg.kt
-enum/defaultCtor/entryClassConstructorWithVarargs.kt
 enum/defaultCtor/noPrimaryConstructor.kt
 enum/enumEntriesNameClashes.kt
 enum/sortEnumEntries.kt
@@ -209,7 +200,6 @@ inlineClasses/boxReturnValueOnOverride/kt35234a.kt
 inlineClasses/bridgesWhenInlineClassImplementsGenericInterfaceGeneric.kt
 inlineClasses/defaultParameterValues/defaultValueOfInlineClassTypeInInlineFunInInlineClassGeneric.kt
 inlineClasses/dnnInValue.kt
-inlineClasses/hiddenConstructor/kt28855.kt
 inlineClasses/inlineClassCollection/inlineCollectionOfInlineClass.kt
 inlineClasses/inlineClassCollection/inlineCollectionOfInlineClassGeneric.kt
 inlineClasses/inlineClassCollection/inlineListOfInlineClass.kt

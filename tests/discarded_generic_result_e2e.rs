@@ -99,3 +99,28 @@ fn a_discarded_generic_result_pops_after_an_argument_whose_last_arm_throws() {
         assert_eq!(krusty, kotlinc, "{method}");
     }
 }
+
+#[test]
+fn a_discarded_typed_try_materializes_erased_call_results_inside_its_region() {
+    let source = r#"
+fun text(f: () -> String): Throwable? {
+    try { f() } catch (failure: Throwable) { return failure }
+    return null
+}
+fun number(f: () -> Int): Throwable? {
+    try { f() } catch (failure: Throwable) { return failure }
+    return null
+}
+fun any(f: () -> Int) {
+    try { f() } catch (failure: Throwable) { "unused" }
+}
+fun unit(f: () -> String) {
+    try { f() } catch (failure: Throwable) { println(failure) }
+}
+"#;
+    let pair = common::ModuleClassPair::compile(&[("TypedTry.kt", source)], "TypedTryKt");
+    for method in ["text", "number", "any", "unit"] {
+        let (reference, emitted) = pair.method_code("TypedTryKt", method);
+        assert_eq!(emitted, reference, "{method}");
+    }
+}

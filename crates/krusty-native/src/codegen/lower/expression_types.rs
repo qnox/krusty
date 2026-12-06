@@ -70,7 +70,7 @@ impl BodyLowering<'_, '_, '_> {
             IrExpr::GetValue(slot) => match self.values.get(slot) {
                 Some(&(_, ty)) => ty,
                 None if self.unit_values.contains(slot) => Ty::Unit,
-                None => return None,
+                None => *self.erased_value_types.get(slot)?,
             },
             IrExpr::GetField { class, index, .. }
             // The RAW field behind `::prop.isInitialized`; the comparison against null is a node

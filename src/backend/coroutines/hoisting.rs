@@ -1290,83 +1290,36 @@ fn hoist_expr(
             preserve_replacement_logical_type(ir, e, v);
             hoist_expr(ir, v, suspend_set, typing, value_types, prelude)
         }
-        // A checked property read evaluates its dispatch receiver, extension receiver and context
-        // arguments, in that order, before the access: hoist their suspensions like a call's
-        // operands (`call().value` reads a bound temporary).
-        IrExpr::Checked(operation) => {
-            let (target, dispatch_receiver, extension_receiver, context_arguments, substitutions) =
-                match *operation {
-                    crate::ir::IrCheckedOperation::PropertyRead {
-                        target,
-                        dispatch_receiver,
-                        extension_receiver,
-                        context_arguments,
-                        substitutions,
-                    } => (
-                        target,
-                        dispatch_receiver,
-                        extension_receiver,
-                        context_arguments,
-                        substitutions,
-                    ),
-                    // A checked property write evaluates the same receivers and then its value.
-                    crate::ir::IrCheckedOperation::PropertyWrite {
-                        target,
-                        dispatch_receiver,
-                        extension_receiver,
-                        context_arguments,
-                        value,
-                        substitutions,
-                    } => {
-                        let mut operands = vec![dispatch_receiver, extension_receiver];
-                        operands.extend(context_arguments.iter().map(|&argument| Some(argument)));
-                        operands.push(Some(value));
-                        let Some(mut hoisted) = hoist_operands_in_order(
-                            ir,
-                            &operands,
-                            suspend_set,
-                            typing,
-                            value_types,
-                            prelude,
-                        ) else {
-                            return e;
-                        };
-                        let value = hoisted
-                            .pop()
-                            .flatten()
-                            .expect("a property write keeps its value operand");
-                        let context_arguments =
-                            hoisted.split_off(2).into_iter().flatten().collect();
-                        ir.exprs[e as usize] = IrExpr::Checked(Box::new(
-                            crate::ir::IrCheckedOperation::PropertyWrite {
-                                target,
-                                dispatch_receiver: hoisted[0],
-                                extension_receiver: hoisted[1],
-                                context_arguments,
-                                value,
-                                substitutions,
-                            },
-                        ));
-                        return e;
-                    }
-                    _ => return e,
-                };
-            let mut operands = vec![dispatch_receiver, extension_receiver];
-            operands.extend(context_arguments.iter().map(|&argument| Some(argument)));
-            let Some(mut hoisted) =
+        // A checked property access evaluates each receiver and argument before the access,
+        // regardless of whether the declaration is defined in this module or a dependency.
+        IrExpr::Checked(operation)
+            if matches!(
+                *operation,
+                crate::ir::IrCheckedOperation::PropertyRead { .. }
+                    | crate::ir::IrCheckedOperation::PropertyWrite { .. }
+                    | crate::ir::IrCheckedOperation::ExternalPropertyRead { .. }
+                    | crate::ir::IrCheckedOperation::ExternalPropertyWrite { .. }
+                    | crate::ir::IrCheckedOperation::BackingFieldRead { .. }
+                    | crate::ir::IrCheckedOperation::BackingFieldWrite { .. }
+                    | crate::ir::IrCheckedOperation::LateinitFieldRead { .. }
+            ) =>
+        {
+            let mut operands = Vec::new();
+            crate::ir::for_each_child(&ir.exprs, e, &mut |child| operands.push(Some(child)));
+            let Some(hoisted) =
                 hoist_operands_in_order(ir, &operands, suspend_set, typing, value_types, prelude)
             else {
                 return e;
             };
-            let context_arguments = hoisted.split_off(2).into_iter().flatten().collect();
-            ir.exprs[e as usize] =
-                IrExpr::Checked(Box::new(crate::ir::IrCheckedOperation::PropertyRead {
-                    target,
-                    dispatch_receiver: hoisted[0],
-                    extension_receiver: hoisted[1],
-                    context_arguments,
-                    substitutions,
-                }));
+            let mut rewritten = IrExpr::Checked(operation);
+            let mut hoisted = hoisted.into_iter().flatten();
+            crate::ir::remap_direct_children(&mut rewritten, |_| {
+                hoisted
+                    .next()
+                    .expect("each checked operand has a replacement")
+            });
+            debug_assert!(hoisted.next().is_none());
+            ir.exprs[e as usize] = rewritten;
             e
         }
         // A leaf or a conditional/unhandled node: leave it (any suspension inside surfaces to the
@@ -1715,6 +1668,72 @@ mod tests {
         assert!(
             matches!(ir.exprs[receiver as usize], IrExpr::GetValue(read_index) if read_index == index)
         );
+    }
+
+    #[test]
+    fn dependency_property_access_hoists_its_receiver_in_operand_order() {
+        use crate::ir::{IrCheckedOperation, IrPropertyDispatch};
+
+        let mut ir = IrFile::default();
+        let suspension = ir.add_expr(IrExpr::UnitInstance);
+        ir.intrinsic_suspension_points.insert(
+            suspension,
+            IrIntrinsicSuspensionPoint { result: Ty::String },
+        );
+        let argument = ir.add_expr(IrExpr::Const(IrConst::Int(7)));
+        let target = crate::fir::ExternalPropertyId::from_raw(0);
+        let read = ir.add_expr(IrExpr::Checked(Box::new(
+            IrCheckedOperation::ExternalPropertyRead {
+                target,
+                dispatch: IrPropertyDispatch::Ordinary,
+                receiver: Some(suspension),
+                arguments: vec![argument],
+                parameters: vec![Ty::Int],
+                result: Ty::Boolean,
+                substitutions: Vec::new(),
+                source_receiver: Some(Ty::String),
+            },
+        )));
+        let mut prelude = Vec::new();
+        assert_eq!(
+            hoist_expr(
+                &mut ir,
+                read,
+                &HashSet::default(),
+                &typing(),
+                &mut HashMap::default(),
+                &mut prelude,
+            ),
+            read
+        );
+
+        let [binding] = prelude.as_slice() else {
+            panic!("one suspension binding")
+        };
+        let IrExpr::Variable {
+            init: Some(initializer),
+            index,
+            ..
+        } = *ir.expr(*binding)
+        else {
+            panic!("the receiver is bound before the read")
+        };
+        assert_eq!(initializer, suspension);
+        let IrExpr::Checked(operation) = ir.expr(read) else {
+            panic!("the read keeps its checked operation")
+        };
+        let IrCheckedOperation::ExternalPropertyRead {
+            target: selected,
+            receiver: Some(receiver),
+            arguments,
+            ..
+        } = &**operation
+        else {
+            panic!("the read keeps its resolved external receiver and arguments")
+        };
+        assert_eq!(*selected, target);
+        assert_eq!(arguments, &[argument]);
+        assert!(matches!(ir.expr(*receiver), IrExpr::GetValue(value) if *value == index));
     }
 
     #[test]

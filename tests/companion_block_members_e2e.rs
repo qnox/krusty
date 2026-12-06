@@ -1634,6 +1634,35 @@ fn hoisted_companion_delegate_initializes_with_its_companion_on_2_5() {
     assert_eq!(actual, expected);
 }
 
+#[test]
+fn enum_block_initializers_match_kotlincs_static_initializer_lines() {
+    let source = include_str!("box_regressions/enumCompanionBlockSourceOrder.kt");
+    let build = ReleaseBuild::new(
+        "EnumBlockInitializerLines",
+        source,
+        krusty::kotlin_version::KotlinVersion::V2_5_0,
+        &["+CompanionBlocks", "+CompanionExtensions"],
+    );
+    let lines = |dir: &std::path::Path| {
+        let path = dir.join("Ordered.class");
+        let text = common::javap(&["-v", "-p", &path.to_string_lossy()]).expect("javap");
+        let initializer = text.split_once("static {};").expect("enum <clinit>").1;
+        initializer
+            .lines()
+            .map(str::trim)
+            .take_while(|line| *line != "}")
+            .filter(|line| line.starts_with("line "))
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    let reference = lines(&build.reference);
+    assert!(
+        !reference.is_empty(),
+        "kotlinc's enum initializer line table"
+    );
+    assert_eq!(lines(&build.krusty), reference);
+}
+
 /// From 2.5 a class's static state initializes in program order: the stores of the block
 /// properties written before its `companion object`, the companion's construction, properties and
 /// `init` blocks, then the block properties written after it. Before 2.5 every block property is
@@ -1690,6 +1719,22 @@ fn interface_storage_initializers_use_the_interfaces_private_call_bridges() {
             "{class}: kotlinc's InnerClasses entries"
         );
     }
+}
+
+#[test]
+fn hoisted_companion_initializers_read_the_singleton_like_kotlinc() {
+    let source = include_str!("box_regressions/companionReadDuringPriorStaticInitialization.kt");
+    let build = ReleaseBuild::new(
+        "HoistedCompanionInitializer",
+        source,
+        krusty::kotlin_version::KotlinVersion::V2_5_0,
+        &["+CompanionBlocks"],
+    );
+    assert_eq!(
+        build.krusty_class("Phased"),
+        build.reference_class("Phased"),
+        "Phased static initializer"
+    );
 }
 
 /// From Kotlin 2.5 an interface's block properties are stored: kotlinc keeps their fields in

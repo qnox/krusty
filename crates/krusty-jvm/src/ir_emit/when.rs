@@ -167,6 +167,16 @@ impl Emitter<'_> {
             return;
         }
         if !selector_diverges {
+            if self.inside_condition
+                && crate::line_numbers::realizes_inlined_call(self.ir, selector_boundary)
+            {
+                // In a condition the safe-call join resumes on the caller's line. Keep that
+                // mark at the jump, after the inline frame's provisional resumption nop.
+                let line = code.line_marks().last().map(|&(_, line)| line);
+                if let Some(line) = line {
+                    code.resume_inlined_line_after_trailing_nop(line);
+                }
+            }
             code.goto(emission.end);
         }
         self.bind(null_path, code);
