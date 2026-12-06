@@ -1928,6 +1928,15 @@ impl<'a> StreamedModuleSymbols<'a> {
 }
 
 impl SymbolSource for StreamedModuleSymbols<'_> {
+    fn numeric_class_actualizations(&self, internal: TypeName) -> Option<Vec<Ty>> {
+        let classifier = self.classifier(internal)?;
+        let annotations = match classifier.stable_declaration {
+            Some(stable) => self.index.declaration_applied_annotations(stable),
+            None => &classifier.annotations,
+        };
+        crate::numeric_class::actualizations_of(annotations)
+    }
+
     fn classifier_declaration_name(
         &self,
         declaration: crate::libraries::ClassifierDeclarationKey,

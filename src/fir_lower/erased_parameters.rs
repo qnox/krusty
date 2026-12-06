@@ -22,6 +22,7 @@ impl BodyLowering<'_> {
             Some(
                 FirConversionKind::NumericWidening { to }
                 | FirConversionKind::NumericConversion { to }
+                | FirConversionKind::NumericClassConversion { to }
                 | FirConversionKind::NullabilityWidening { to }
                 | FirConversionKind::SmartCast { to }
                 | FirConversionKind::PlatformNarrowing { to, .. }

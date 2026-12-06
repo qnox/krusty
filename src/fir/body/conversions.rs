@@ -14,6 +14,12 @@ pub enum FirConversionKind {
     NumericConversion {
         to: ResolvedTy,
     },
+    /// A value converted between a `@kotlin.NumericClass` class and a builtin integer type. Unlike a
+    /// [`Self::NumericConversion`] it is never folded: the class is a distinct type until a target
+    /// realizes its actualization.
+    NumericClassConversion {
+        to: ResolvedTy,
+    },
     NullabilityWidening {
         to: ResolvedTy,
     },

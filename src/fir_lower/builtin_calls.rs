@@ -22,7 +22,11 @@ pub(super) fn builtin_call(body: &FirBody, expression: &FirExpr) -> Option<IrBui
             vec![ty(*lhs)?, ty(*rhs)?],
         ),
         FirExprKind::ImplicitConversion { value, conversion }
-            if matches!(conversion.kind, FirConversionKind::NumericConversion { .. }) =>
+            if matches!(
+                conversion.kind,
+                FirConversionKind::NumericConversion { .. }
+                    | FirConversionKind::NumericClassConversion { .. }
+            ) =>
         {
             (IrBuiltinCallKind::NumericConversion, vec![ty(*value)?])
         }

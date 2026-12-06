@@ -572,6 +572,18 @@ impl BodyFirChecker<'_> {
             }
             return Ok(Some(conversion));
         }
+        if self
+            .info
+            .selected_numeric_class_conversions
+            .get(&expression)
+            .copied()
+            == Some(target.get())
+        {
+            return Ok(Some(FirConversion {
+                origin: cause,
+                kind: FirConversionKind::NumericClassConversion { to: target },
+            }));
+        }
         if let Some(conversion) = self.selected_argument_conversion(expression, cause)? {
             return Ok(Some(conversion));
         }

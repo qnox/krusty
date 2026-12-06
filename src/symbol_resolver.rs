@@ -502,6 +502,18 @@ pub(super) fn parameter_at_least_as_specific(
     left == right
         || (left == arg.ty() && arg.adapts_integer_literal_to(right))
         || semantic_arg_assignable(src, &right, &left)
+        || numeric_class_is_more_specific(src, left, right)
+}
+
+/// kotlinc's `foo(SizeT) >= foo(Int)`: a `@kotlin.NumericClass` parameter is at least as specific as
+/// a parameter of a class that is not one.
+pub(crate) fn numeric_class_is_more_specific(src: &dyn SymbolSource, left: Ty, right: Ty) -> bool {
+    let is_numeric_class = |ty: Ty| {
+        ty.non_null()
+            .kotlin_class_internal()
+            .is_some_and(|class| src.numeric_class_actualizations(class).is_some())
+    };
+    is_numeric_class(left) && !is_numeric_class(right)
 }
 
 /// Select the unique most-specific parameter shape from an already-applicable tied family. This is

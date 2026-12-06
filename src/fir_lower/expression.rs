@@ -1770,11 +1770,10 @@ impl BodyLowering<'_> {
         }
         let converted = match conversion.kind {
             FirConversionKind::NumericWidening { to }
-            | FirConversionKind::NumericConversion { to } => self.ir.add_expr(IrExpr::type_op(
-                IrTypeOp::ImplicitCoercion,
-                expression,
-                to.get(),
-            )),
+            | FirConversionKind::NumericConversion { to }
+            | FirConversionKind::NumericClassConversion { to } => self.ir.add_expr(
+                IrExpr::type_op(IrTypeOp::ImplicitCoercion, expression, to.get()),
+            ),
             FirConversionKind::NullabilityWidening { .. }
                 if source_type == crate::types::Ty::Unit
                     && !matches!(

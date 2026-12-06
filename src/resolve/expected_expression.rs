@@ -42,6 +42,12 @@ impl Checker<'_> {
             self.selected_value_smartcasts
                 .insert(expression, contextual);
         }
+        if contextual == expected && self.numeric_class_conversion(expression, nominal, expected) {
+            self.selected_numeric_class_conversions
+                .insert(expression, expected);
+        } else {
+            self.selected_numeric_class_conversions.remove(&expression);
+        }
         if contextual != nominal
             && !matches!(
                 self.file.expr(expression),

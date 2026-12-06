@@ -1221,6 +1221,7 @@ impl Checker<'_> {
         let receiver_type_mismatch = candidate.is_extension()
             && declared_receiver.is_some_and(|declared| {
                 !self.receiver_is_assignable(constraints.receiver, declared)
+                    && !self.numeric_class_receiver_converts(constraints.receiver, declared)
             });
         let receiver_bound_mismatch = matches!(phase, ReceiverAdmissionPhase::AfterArguments)
             && candidate.is_extension()
