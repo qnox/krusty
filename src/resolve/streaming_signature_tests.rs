@@ -5993,6 +5993,19 @@ fun destructured(line: String) = run {
         Some((reference, _)) => format!("{reference}."),
         None => message.to_string(),
     };
+    let error = |lo, hi, message: &str| {
+        (
+            0,
+            crate::diag::Span::new(lo, hi),
+            None,
+            crate::diag::Severity::Error,
+            crate::diag::DiagnosticKind::Compiler,
+            message.to_string(),
+            None,
+        )
+    };
+    let component =
+        |name| format!("Destructuring of type '<error>' requires operator function '{name}()'.");
     assert_eq!(
         diagnostics
             .diags
@@ -6008,44 +6021,10 @@ fun destructured(line: String) = run {
             ))
             .collect::<Vec<_>>(),
         vec![
-            (
-                0,
-                crate::diag::Span::new(70, 83),
-                None,
-                crate::diag::Severity::Error,
-                crate::diag::DiagnosticKind::Compiler,
-                "Unresolved reference 'undefinedCall'.".to_string(),
-                None,
-            ),
-            (
-                0,
-                crate::diag::Span::new(175, 190),
-                None,
-                crate::diag::Severity::Error,
-                crate::diag::DiagnosticKind::Compiler,
-                "Unresolved reference 'undefinedMember'.".to_string(),
-                None,
-            ),
-            (
-                0,
-                crate::diag::Span::new(148, 201),
-                None,
-                crate::diag::Severity::Error,
-                crate::diag::DiagnosticKind::Compiler,
-                "Destructuring of type '<error>' requires operator function 'component1()'."
-                    .to_string(),
-                None,
-            ),
-            (
-                0,
-                crate::diag::Span::new(148, 201),
-                None,
-                crate::diag::Severity::Error,
-                crate::diag::DiagnosticKind::Compiler,
-                "Destructuring of type '<error>' requires operator function 'component2()'."
-                    .to_string(),
-                None,
-            ),
+            error(70, 83, "Unresolved reference 'undefinedCall'."),
+            error(175, 190, "Unresolved reference 'undefinedMember'."),
+            error(148, 201, &component("component1")),
+            error(148, 201, &component("component2")),
         ],
     );
 }

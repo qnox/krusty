@@ -4760,8 +4760,6 @@ compiler/testData/diagnostics/tests/samConversions/samConversionWithConditionJav
 compiler/testData/diagnostics/tests/samConversions/samConversionWithJavaFlexibleType.kt
 compiler/testData/diagnostics/tests/samConversions/samConversionsWithSmartCasts.kt
 compiler/testData/diagnostics/tests/samConversions/samWithEquals.kt
-compiler/testData/diagnostics/tests/samConversions/samWithLambda.kt
-compiler/testData/diagnostics/tests/samConversions/samWithLambdaNoFlexible.kt
 compiler/testData/diagnostics/tests/samConversions/starProjectedTypesAndExplicitLambdaParameters.kt
 compiler/testData/diagnostics/tests/samConversions/typeMismatchOnGenericSam.kt
 compiler/testData/diagnostics/tests/scopes/AmbiguousNonExtensions.kt
