@@ -77,6 +77,10 @@ pub struct FileLanguagePolicy {
     /// `+UnitConversionsOnArbitraryExpressions`: a call argument whose function value returns
     /// non-`Unit` may be converted to a function type returning `Unit`.
     pub unit_conversions_on_arbitrary_expressions: bool,
+    /// A `@kotlin.NumericClass` class converts to and from the builtin integers its annotation
+    /// names (KT-87284). The annotation has no language feature: kotlinc gives it this meaning
+    /// from release 2.5.0, so this is the release's, not the language version's, policy.
+    pub numeric_class_conversions: bool,
     /// `-ImprovedCapturedTypeApproximationInInference`: the capture a supertype walk introduces
     /// (a capture read through its bound at another class) is approximated to its projections
     /// before it is related, so it is no longer the capture the rest of the call mentions.
@@ -106,6 +110,9 @@ pub struct FileLanguagePolicy {
     /// `+FullValueClasses` (boxed value classes with structural members) is enabled when this
     /// is `None`; otherwise it is the `UNSUPPORTED_FEATURE` such a declaration reports.
     pub unsupported_full_value_classes: Option<crate::diag::NamedMessage>,
+    /// `+AllowExpectValueClassesWithNoPrimaryConstructor`: an expect value class may defer its
+    /// entire constructor shape to an actual declaration.
+    pub expect_value_class_without_primary_constructor: bool,
     /// `+ExplicitInlineValueClassesSyntax`: `inline value class` declares an inline class.
     pub explicit_inline_value_classes: bool,
     /// `+AllowSmartCastsOnValueClassUnderlyingProperties`: a value class's component declared in

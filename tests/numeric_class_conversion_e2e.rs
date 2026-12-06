@@ -1,0 +1,171 @@
+//! `@kotlin.NumericClass` classes (KT-87284), from Kotlin 2.5: an `expect` class whose annotation
+//! names the builtin integer types it actualizes converts to and from them where a value meets an
+//! expected type. The common fragment types the class as its own, so what it accepts and rejects is
+//! kotlinc's, diagnostic for diagnostic.
+
+use std::path::PathBuf;
+
+use krusty::kotlin_version::KotlinVersion;
+
+use super::common;
+
+const ANNOTATIONS: &str = "package kotlin\n\
+    import kotlin.reflect.KClass\n\
+    @Target(AnnotationTarget.CLASS)\n\
+    @Retention(AnnotationRetention.SOURCE)\n\
+    annotation class NumericClass(vararg val actualizations: KClass<*>)\n";
+
+const PLATFORM: &str = "actual typealias NSInteger = Long\n\
+    actual fun getNSInteger(): NSInteger = 10L\n\
+    actual typealias SizeT = Int\n\
+    actual fun getSize(): SizeT = 20\n\
+    fun box(): String = \"OK\"\n";
+
+/// The common declarations every program shares: a `Long`-backed and an `Int`-backed class.
+const DECLARATIONS: &str = "@kotlin.NumericClass(Long::class)\n\
+    expect class NSInteger {\n\
+        fun toLong(): Long\n\
+    }\n\
+    expect fun getNSInteger(): NSInteger\n\
+    @kotlin.NumericClass(Int::class)\n\
+    expect class SizeT {\n\
+        fun toInt(): Int\n\
+    }\n\
+    expect fun getSize(): SizeT\n";
+
+/// What one compiler says about the three-fragment program: its exit code and diagnostics.
+fn compile(common_body: &str, krusty: bool) -> (i32, String) {
+    let work = common::scratch_dir().expect("allocate a scratch directory");
+    let path = |name: &str| -> PathBuf { work.join(name) };
+    let text = |path: PathBuf| path.to_string_lossy().into_owned();
+    let common_source = format!("{DECLARATIONS}{common_body}");
+    for (name, source) in [
+        ("Annotations.kt", ANNOTATIONS),
+        ("Common.kt", common_source.as_str()),
+        ("Platform.kt", PLATFORM),
+    ] {
+        std::fs::write(path(name), source).expect("write a source");
+    }
+    let arguments = vec![
+        "-Xmulti-platform".to_string(),
+        "-Xexpect-actual-classes".to_string(),
+        "-Xallow-kotlin-package".to_string(),
+        "-Xfragments=common,jvm".to_string(),
+        format!("-Xfragment-sources=common:{}", text(path("Annotations.kt"))),
+        format!("-Xfragment-sources=common:{}", text(path("Common.kt"))),
+        format!("-Xfragment-sources=jvm:{}", text(path("Platform.kt"))),
+        "-Xfragment-refines=jvm:common".to_string(),
+        "-d".to_string(),
+        text(path("out")),
+        text(path("Annotations.kt")),
+        text(path("Common.kt")),
+        text(path("Platform.kt")),
+    ];
+    let result = if krusty {
+        let output = std::process::Command::new(common::krusty_binary())
+            .args(&arguments)
+            .output()
+            .expect("run krusty");
+        (
+            output.status.code().expect("krusty exited"),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        )
+    } else {
+        common::kotlinc_compile(&arguments).expect("the reference kotlinc is available")
+    };
+    let _ = std::fs::remove_dir_all(work);
+    // The scratch directory differs between the two runs; the diagnostics' positions do not.
+    (result.0, without_scratch_directory(&result.1))
+}
+
+/// `text` with each `target/scratch/<process>/<run>/` prefix removed.
+fn without_scratch_directory(text: &str) -> String {
+    let marker = "target/scratch/";
+    let absolute = format!(
+        "{}/",
+        std::env::current_dir()
+            .expect("the working directory")
+            .display()
+    );
+    let text = text.replace(&absolute, "");
+    let mut rest = text.as_str();
+    let mut out = String::new();
+    while let Some(start) = rest.find(marker) {
+        out.push_str(&rest[..start]);
+        let mut tail = &rest[start + marker.len()..];
+        for _ in 0..2 {
+            let digits = tail
+                .find(|c: char| !c.is_ascii_digit())
+                .unwrap_or(tail.len());
+            tail = tail[digits..].strip_prefix('/').unwrap_or(&tail[digits..]);
+        }
+        rest = tail;
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Both compilers over `common_body`, which must be accepted (`code == 0`) or rejected alike.
+fn assert_as_kotlinc(common_body: &str) -> (i32, String) {
+    let kotlinc = compile(common_body, false);
+    let krusty = compile(common_body, true);
+    assert_eq!(
+        krusty, kotlinc,
+        "krusty against kotlinc for:\n{common_body}"
+    );
+    kotlinc
+}
+
+/// A class converts to the builtin integer it actualizes, as an argument, an initializer, an
+/// assigned value and a result, and to a wider one; it picks the overload its actualization fits.
+#[test]
+fn a_numeric_class_converts_to_the_integers_its_actualization_fits_into() {
+    let body = "fun acceptLong(value: Long) {}\n\
+         fun acceptInt(value: Int) {}\n\
+         fun Long.over() = 1\n\
+         fun Int.over() = 2\n\
+         fun use(): Long {\n\
+             acceptLong(getNSInteger())\n\
+             acceptInt(getSize())\n\
+             var long: Long = getNSInteger()\n\
+             long = getNSInteger()\n\
+             val widened: Long = getSize()\n\
+             if (getNSInteger().over() != 1) return 0L\n\
+             return getNSInteger()\n\
+         }\n";
+    // Before the release that gives the annotation its meaning the program is rejected alike.
+    if krusty::kotlin_version::environment_release() < KotlinVersion::V2_5_0 {
+        // The extension-receiver line is left out: before the annotation means anything it is an
+        // ordinary receiver mismatch, whose multi-candidate wording is not this feature's concern.
+        let without_receiver: String = body
+            .lines()
+            .filter(|line| !line.contains(".over()"))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        let (code, _) = assert_as_kotlinc(&without_receiver);
+        assert_eq!(code, 1);
+        return;
+    }
+    // kotlinc's frontend accepts the program and its JVM lowering then has no conversion function
+    // (the conversion is Kotlin/Native's), so only its diagnostics are the oracle here.
+    let (_, kotlinc) = compile(body, false);
+    assert!(
+        !kotlinc.contains("error:"),
+        "kotlinc's frontend rejects the program:\n{kotlinc}"
+    );
+    assert_eq!(compile(body, true), (0, String::new()));
+}
+
+/// The conversion never narrows: each of these is kotlinc's mismatch.
+#[test]
+fn a_numeric_class_does_not_convert_to_a_narrower_integer() {
+    let (code, stderr) = assert_as_kotlinc(
+        "fun acceptInt(value: Int) {}\n\
+         fun acceptShort(value: Short) {}\n\
+         fun use() {\n\
+             acceptInt(getNSInteger())\n\
+             acceptShort(getSize())\n\
+         }\n",
+    );
+    assert_eq!(code, 1, "{stderr}");
+}

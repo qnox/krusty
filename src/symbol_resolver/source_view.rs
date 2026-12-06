@@ -20,6 +20,13 @@ impl<'a> ResolverSource<'a> {
         Self::Direct(CompositeSource::new(children))
     }
 
+    pub(super) fn with_numeric_classes(self, enabled: bool) -> Self {
+        match self {
+            Self::Direct(source) => Self::Direct(source.with_numeric_classes(enabled)),
+            Self::Memoized(source) => Self::Memoized(source.with_numeric_classes(enabled)),
+        }
+    }
+
     pub(super) fn memoize_in(self, cache: &'a SymbolQueryCache) -> Self {
         match self {
             Self::Direct(source) => {
@@ -113,6 +120,12 @@ impl<'a> SymbolResolver<'a> {
     /// federation (the module over the platform) for one bounded source unit, during which neither
     /// changes. A checker resolves every call, receiver and supertype walk of its unit against the
     /// same few records; this is the composite provider cache every such query shares.
+    /// Report `@kotlin.NumericClass` classes to receiver matching.
+    pub(crate) fn with_numeric_classes(mut self, enabled: bool) -> Self {
+        self.src = self.src.with_numeric_classes(enabled);
+        self
+    }
+
     pub(crate) fn with_symbol_query_cache(mut self, cache: &'a SymbolQueryCache) -> Self {
         self.src = self.src.memoize_in(cache);
         self
@@ -134,6 +147,13 @@ impl SymbolSource for ResolverSource<'_> {
         match self {
             Self::Direct(source) => source.actualized_expect(internal),
             Self::Memoized(source) => source.actualized_expect(internal),
+        }
+    }
+
+    fn numeric_class_actualizations(&self, internal: TypeName) -> Option<Vec<Ty>> {
+        match self {
+            Self::Direct(source) => source.numeric_class_actualizations(internal),
+            Self::Memoized(source) => source.numeric_class_actualizations(internal),
         }
     }
 

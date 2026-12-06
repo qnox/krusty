@@ -579,7 +579,11 @@ pub fn analyze_module(
         .map(|(index, (stem, source))| {
             let input = SourceInput::kotlin(source).with_file_stem(stem);
             if index < unit.common_file_count {
-                input.common()
+                input
+                    .common()
+                    .with_fragment(krusty::source::SourceFragment::new(0, []))
+            } else if unit.common_file_count != 0 {
+                input.with_fragment(krusty::source::SourceFragment::new(1, [0]))
             } else {
                 input
             }

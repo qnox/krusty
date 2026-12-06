@@ -22,8 +22,6 @@ compiler/testData/diagnostics/tests/Constructors.kt
 compiler/testData/diagnostics/tests/ConstructorsOfPrimitives.kt
 compiler/testData/diagnostics/tests/CovariantOverrideType.kt
 compiler/testData/diagnostics/tests/DefaultValueForParameterInFunctionType.kt
-compiler/testData/diagnostics/tests/DefaultValuesCheckWithoutBody.kt
-compiler/testData/diagnostics/tests/DefaultValuesTypechecking.kt
 compiler/testData/diagnostics/tests/DeferredTypes.kt
 compiler/testData/diagnostics/tests/DeprecatedGetSetPropertyDelegateConvention.kt
 compiler/testData/diagnostics/tests/DeprecatedUnaryOperatorConventions.kt
@@ -4705,7 +4703,6 @@ compiler/testData/diagnostics/tests/resolve/overloadConflicts/kt37692.kt
 compiler/testData/diagnostics/tests/resolve/overloadConflicts/varargsInDifferentPositions.kt
 compiler/testData/diagnostics/tests/resolve/overloadConflicts/varargsMixed.kt
 compiler/testData/diagnostics/tests/resolve/overloadConflicts/withVariance.kt
-compiler/testData/diagnostics/tests/resolve/parameterAsDefaultValueInLocalFunction.kt
 compiler/testData/diagnostics/tests/resolve/priority/invokeExtensionVsOther.kt
 compiler/testData/diagnostics/tests/resolve/priority/invokeExtensionVsOther2.kt
 compiler/testData/diagnostics/tests/resolve/priority/kt9965.kt
@@ -5600,14 +5597,12 @@ compiler/testData/diagnostics/tests/variance/Visibility.kt
 compiler/testData/diagnostics/tests/variance/privateToThis/FunctionCall.kt
 compiler/testData/diagnostics/tests/variance/privateToThis/GetVal.kt
 compiler/testData/diagnostics/tests/variance/privateToThis/SetVar.kt
-compiler/testData/diagnostics/tests/versionOverload/defaultNewerParam.kt
 compiler/testData/diagnostics/tests/versionOverload/inlineDefaultLambdaCapture.kt
 compiler/testData/diagnostics/tests/versionOverload/locals.kt
 compiler/testData/diagnostics/tests/versionOverload/nonAscendingVersion.kt
 compiler/testData/diagnostics/tests/versionOverload/nonOptionalParameter.kt
 compiler/testData/diagnostics/tests/versionOverload/optInRequred.kt
 compiler/testData/diagnostics/tests/versionOverload/overrideMember.kt
-compiler/testData/diagnostics/tests/versionOverload/propertySetterParameter.kt
 compiler/testData/diagnostics/tests/versionOverload/tooComplexDefault.kt
 compiler/testData/diagnostics/tests/versionOverload/vararg.kt
 compiler/testData/diagnostics/tests/visibility/abstractInvisibleMemberFromJava.kt

@@ -407,6 +407,15 @@ pub(super) fn declarations(
                     .constructor_initialization_objects(&identity, bodies)
                     .map_err(|reason| format!("an invalid class initialization: {reason:?}"))?;
                 read_values(platform, bodies, &facts, &objects, &mut state)?;
+            } else if let Some(callees) = facts
+                .target_class_constructor_callees(&identity, bodies)
+                .map_err(|reason| format!("an invalid target class constructor: {reason:?}"))?
+            {
+                // A class the target lays out runs this constructor's own statements at each
+                // caller, which reach their callees as a body's calls do.
+                state
+                    .pending
+                    .extend(callees.into_iter().map(|callee| (callee, None)));
             }
             let dispatched = facts
                 .constructor_dispatched_members(&identity, bodies)
@@ -576,6 +585,13 @@ pub(super) fn declarations(
                 walk_declared_instances(platform, bodies, &facts, class, &mut state)?;
             }
             let emitted = crate::klib_lowering::emitted_body(bodies, &identity);
+            // A local class's superclass delegation links its constructor in the delegation role,
+            // which the closure decides as the unit's linker does.
+            for delegation in &emitted.superclass_delegations {
+                facts
+                    .check_superclass_delegation(delegation, bodies)
+                    .map_err(|reason| format!("an invalid superclass delegation: {reason:?}"))?;
+            }
             read_values(platform, bodies, &facts, &emitted.objects, &mut state)?;
             // A `super` call runs the interface body it names without dispatch, so the unit
             // emits that body as a callable entry even where no class inherits it.

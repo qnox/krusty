@@ -8,9 +8,10 @@
 //! missing constructor, feature or annotation is reported at the keyword, a wrong parameter count
 //! at the primary-constructor parameter list.
 
-use crate::ast::ValueClassKeyword;
+use crate::ast::{ClassDecl, DeclId, File, ValueClassKeyword};
 use crate::compilation_target::CompilationTarget;
 use crate::diag::{DiagSink, Span};
+use crate::fir::DeclarationFlags;
 
 /// The written shape of one `value class` declaration.
 pub(super) struct ValueClassDeclaration {
@@ -28,6 +29,8 @@ pub(super) enum ValueClassRepresentation {
     Inline,
     /// A boxed full value class with structural `equals`/`hashCode`/`toString`.
     Full,
+    /// A common expect class whose actual declaration owns the representation.
+    ExpectWithoutPrimary,
     /// Rejected with a diagnostic; collected as an ordinary class.
     Rejected,
 }
@@ -36,9 +39,33 @@ impl ValueClassDeclaration {
     pub(super) fn representation(
         &self,
         target: CompilationTarget,
-        unsupported_full_value_classes: Option<&crate::diag::NamedMessage>,
+        file: &File,
+        declaration: DeclId,
+        class: &ClassDecl,
+        declaration_flags: Option<DeclarationFlags>,
         diags: &mut DiagSink,
     ) -> ValueClassRepresentation {
+        if self.parameters.is_none()
+            && file.language.expect_value_class_without_primary_constructor
+            && declaration_flags.map_or_else(
+                || {
+                    file.expect_decls
+                        .iter()
+                        .any(|entry| entry.declaration == declaration)
+                },
+                |flags| flags.has(DeclarationFlags::EXPECT),
+            )
+        {
+            for constructor in &class.secondary_ctors {
+                diags.error_named(
+                    constructor.declaration_span,
+                    crate::diag::names::EXPECT_VALUE_CLASS_WITH_NO_PRIMARY_CONSTRUCTOR_HAS_SECONDARY,
+                    "Expect value class without primary constructor cannot have secondary constructors.",
+                );
+            }
+            return ValueClassRepresentation::ExpectWithoutPrimary;
+        }
+        let unsupported_full_value_classes = file.language.unsupported_full_value_classes.as_ref();
         let full_value_classes = unsupported_full_value_classes.is_none();
         let annotation_required = target.inline_value_classes_require_jvm_inline();
         // Only the JVM reads the annotation; elsewhere it is not part of the representation. An

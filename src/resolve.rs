@@ -281,6 +281,7 @@ mod inner_constructor_calls;
 mod member_call_bindings;
 mod member_slot_calls;
 mod nested_producer_bindings;
+mod numeric_class;
 mod tailrec_calls;
 mod try_expression;
 use inner_constructor_calls::BoundInnerConstruction;
@@ -1410,6 +1411,10 @@ pub struct TypeInfo {
     /// argument target. The expression itself may still be an `Int` operator tree; checked FIR
     /// carries this boundary explicitly so lowering never repeats constant-expression inference.
     pub(crate) selected_numeric_conversions: HashMap<ExprId, Ty>,
+    /// Context-selected conversion between a `@kotlin.NumericClass` class and a builtin integer
+    /// type, with the expected type the expression converts to. Unlike a folded constant's
+    /// conversion it is a runtime operation, never evaluated at compile time.
+    pub(crate) selected_numeric_class_conversions: HashMap<ExprId, Ty>,
     /// Exact regular callable constituent selected for a function-value conversion (suspend and/or
     /// `Unit` result), with its target and whether a `null` value stays `null`. The nominal value
     /// may implement several callable supertypes, so checked FIR consumes this selection.
@@ -13997,7 +14002,10 @@ impl<'a> Checker<'a> {
                 .or_else(|| property.storage().map(|(ty, _)| ty))
         };
         let vt = match assignment_expected {
-            Some(expected) => self.expr_declared(scope, value, expected),
+            Some(expected) => {
+                let value_ty = self.expr_declared(scope, value, expected);
+                self.assigned_numeric_class_value(value, value_ty, expected)
+            }
             None => self.expr(scope, value),
         };
         // One narrowing record for every assignment target below (local, backing field, member or
@@ -23471,6 +23479,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         unnarrowed_dispatch_calls: Default::default(),
         equality_operand_types: Default::default(),
         selected_numeric_conversions: HashMap::default(),
+        selected_numeric_class_conversions: HashMap::default(),
         deferred_constructor_failures: HashMap::default(),
         selected_function_value_conversions: HashMap::default(),
         narrowed_this_member: HashMap::default(),
@@ -24461,6 +24470,7 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
         unnarrowed_dispatch_calls,
         equality_operand_types,
         selected_numeric_conversions,
+        selected_numeric_class_conversions,
         selected_function_value_conversions,
         narrowed_this_member,
         resolved_calls,
@@ -24792,6 +24802,7 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
         unnarrowed_dispatch_calls,
         equality_operand_types,
         selected_numeric_conversions,
+        selected_numeric_class_conversions,
         selected_function_value_conversions,
         generated_class_names,
         narrowed_this_member,
@@ -25561,6 +25572,7 @@ struct Checker<'a> {
     unnarrowed_dispatch_calls: HashMap<ExprId, Ty>,
     equality_operand_types: HashMap<ExprId, [Ty; 2]>,
     selected_numeric_conversions: HashMap<ExprId, Ty>,
+    selected_numeric_class_conversions: HashMap<ExprId, Ty>,
     /// A qualified call's inapplicable nested-constructor rung, kept while its later rungs select.
     deferred_constructor_failures:
         HashMap<ExprId, constructor_rung_failure::DeferredConstructorFailure>,
@@ -38238,6 +38250,36 @@ impl<'a> Checker<'a> {
         })
     }
 
+    /// The type an integer literal, or an expression folded to an integer constant, takes where
+    /// `expected` is wanted; `None` for any other expression.
+    fn integer_constant_type_for_expected(
+        &self,
+        expression: ExprId,
+        expected: Option<Ty>,
+    ) -> Option<Ty> {
+        Some(if let Expr::IntLit(value) = self.file.expr(expression) {
+            self.contextual_signed_integer_literal_type(*value, expected)
+        } else if let Expr::UIntLit(value) = self.file.expr(expression) {
+            self.contextual_unsigned_integer_literal_type(*value, expected)
+        } else {
+            match self.integer_constant_provenance(expression)? {
+                IntegerConstant::Signed(value) => {
+                    self.contextual_signed_integer_literal_type(i64::from(value), expected)
+                }
+                IntegerConstant::Unsigned(value) => {
+                    let Some(value) = i64::try_from(value).ok() else {
+                        return Some(Ty::ULong);
+                    };
+                    self.contextual_unsigned_integer_literal_type(value, expected)
+                }
+                IntegerConstant::DivisionByZero => self.contextual_integer_literal_type(
+                    expected,
+                    IntegerConstant::division_by_zero_type,
+                ),
+            }
+        })
+    }
+
     /// The expression type used by assignability and overload checks. Callable references keep a
     /// nominal reflection type (`KFunction`/`KProperty`) and an exact callable signature; only a
     /// functional expectation consumes the latter. Every checking seam uses this one policy.
@@ -38249,26 +38291,14 @@ impl<'a> Checker<'a> {
         expected: Ty,
     ) -> Ty {
         let expected = self.declared_function_semantic_type(expected);
-        if let Expr::IntLit(value) = self.file.expr(expression) {
-            self.contextual_signed_integer_literal_type(*value, Some(expected))
-        } else if let Expr::UIntLit(value) = self.file.expr(expression) {
-            self.contextual_unsigned_integer_literal_type(*value, Some(expected))
-        } else if let Some(value) = self.integer_constant_provenance(expression) {
-            match value {
-                IntegerConstant::Signed(value) => {
-                    self.contextual_signed_integer_literal_type(i64::from(value), Some(expected))
-                }
-                IntegerConstant::Unsigned(value) => {
-                    let Some(value) = i64::try_from(value).ok() else {
-                        return Ty::ULong;
-                    };
-                    self.contextual_unsigned_integer_literal_type(value, Some(expected))
-                }
-                IntegerConstant::DivisionByZero => self.contextual_integer_literal_type(
-                    Some(expected),
-                    IntegerConstant::division_by_zero_type,
-                ),
-            }
+        if self.numeric_class_conversion(expression, nominal, expected) {
+            // The conversion is the expression's value at this boundary; it is committed by
+            // `recorded_expression_type_for_expected`, never by this read-only probe.
+            expected
+        } else if let Some(literal) =
+            self.integer_constant_type_for_expected(expression, Some(expected))
+        {
+            literal
         } else if expected.non_null().is_fun() {
             self.expression_function_types(scope, expression, nominal)
                 .into_iter()
@@ -45086,6 +45116,9 @@ impl<'a> Checker<'a> {
                     false,
                     None,
                 );
+            } else if self.numeric_class_receiver_converts(rt, selected_receiver) {
+                self.selected_numeric_class_conversions
+                    .insert(receiver_expression, selected_receiver);
             } else {
                 self.expect_assignable(
                     selected_receiver,
