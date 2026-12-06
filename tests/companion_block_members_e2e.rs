@@ -1558,6 +1558,83 @@ impl Drop for ReleaseBuild {
     }
 }
 
+#[test]
+fn companion_block_lateinit_accessors_keep_visibility_and_owner_calls() {
+    use krusty::kotlin_version::KotlinVersion;
+
+    const SOURCE: &str = r#"
+open class Storage {
+    companion {
+        protected lateinit var protectedValue: String
+        lateinit var protectedSetter: String
+            protected set
+        lateinit var publicValue: String
+        private lateinit var privateValue: String
+        protected var ordinary: String = ""
+
+        fun update() {
+            protectedValue = "O"
+            protectedSetter = "K"
+            publicValue = protectedValue
+            privateValue = protectedSetter
+            ordinary = publicValue
+        }
+
+        fun read() = ordinary + privateValue
+    }
+    fun ownRead() = protectedValue
+}
+
+fun box(): String {
+    Storage.update()
+    return Storage.read()
+}
+"#;
+    let methods = |bytes: &[u8]| {
+        krusty::jvm::classreader::parse_class(bytes)
+            .expect("parse Storage")
+            .methods
+            .into_iter()
+            .map(|method| (method.name, method.access))
+            .collect::<Vec<_>>()
+    };
+    for (release, features) in [
+        (
+            KotlinVersion::V2_4_21,
+            &["+CompanionBlocksAndExtensions"][..],
+        ),
+        (KotlinVersion::V2_5_0, &["+CompanionBlocks"][..]),
+    ] {
+        let build = ReleaseBuild::new("BlockAccessorCalls", SOURCE, release, features);
+        let reference = build.reference_class("Storage");
+        let actual = build.krusty_class("Storage");
+        assert_eq!(
+            methods(&actual),
+            methods(&reference),
+            "{release}: access flags"
+        );
+        for callee in [
+            "getProtectedValue",
+            "setProtectedValue",
+            "getProtectedSetter",
+            "setProtectedSetter",
+            "getPublicValue",
+            "setPublicValue",
+            "getPrivateValue",
+            "setPrivateValue",
+            "getOrdinary",
+            "setOrdinary",
+        ] {
+            assert_eq!(
+                common::class_calls_method(&actual, callee),
+                common::class_calls_method(&reference, callee),
+                "{release}: calls to {callee}",
+            );
+        }
+        assert_eq!(build.box_results(), ("OK".into(), "OK".into()), "{release}");
+    }
+}
+
 /// A public block property of an interface is a static method of that interface. The read in
 /// `box()` names it with an `InterfaceMethodref`; a `Methodref` fails to link.
 #[test]
