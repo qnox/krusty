@@ -208,3 +208,48 @@ pub fn lambda_object(
         function_invoke,
     })
 }
+
+/// One default of a dependency's interface the object a lambda becomes inherits: its checked
+/// declaration, and the identity its module published it under.
+pub struct InheritedDependencyDefault<'a> {
+    /// The checked declaration the default is.
+    pub declaration: crate::fir::ExternalCallableId,
+    /// The frozen header of the declaration.
+    pub fact: &'a super::super::BackendCallableFact,
+    /// The declaration's published identity, which a target names its body by.
+    pub identity: Vec<u8>,
+}
+
+/// The defaults of dependency interfaces `target` inherits, each with the identity its module
+/// published, for a target that gives the converted object the body each module exported.
+///
+/// Every backend realizes these the same way, so what is decided here — that each default is a
+/// dependency declaration with a frozen header and a published identity — is decided once.
+pub fn inherited_dependency_defaults<'a>(
+    callables: &'a super::super::CheckedBackendCallables,
+    target: &IrSamTarget,
+) -> Result<Vec<InheritedDependencyDefault<'a>>, Unsupported> {
+    let mut defaults = Vec::new();
+    for frame in &target.default_methods {
+        let declaration = match frame.method {
+            Some(IrSamMethod::External(declaration)) => declaration,
+            // The module's own defaults are placed at the module's interface numbers.
+            Some(IrSamMethod::Module(_)) => continue,
+            Some(IrSamMethod::FunctionTypeInvoke) | None => {
+                return Err("a functional interface default of no known declaration".into())
+            }
+        };
+        let fact = callables
+            .sam_declaration(declaration)
+            .ok_or("a SAM default without its checked declaration")?;
+        let identity = fact
+            .member_slot_identity()
+            .ok_or("a dependency's interface default with no member identity")?;
+        defaults.push(InheritedDependencyDefault {
+            declaration,
+            fact,
+            identity,
+        });
+    }
+    Ok(defaults)
+}
