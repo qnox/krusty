@@ -730,7 +730,16 @@ pub(super) fn declare_static(
     let hoisted = ir.is_jvm_companion_hoisted_static(static_index);
     let jvm_field = ir.is_jvm_field_static(static_index);
     let block_storage = companion_blocks::storage_is_private(ir, static_index);
-    let visibility = if let Some(visibility) = hoisted_lateinit_field_visibility(ir, static_index) {
+    let block_lateinit_setter_visibility = if s.is_lateinit {
+        ir.companion_blocks
+            .property_for_storage(static_index)
+            .map(|property| property.setter_visibility)
+    } else {
+        None
+    };
+    let visibility = if let Some(visibility) = block_lateinit_setter_visibility
+        .or_else(|| hoisted_lateinit_field_visibility(ir, static_index))
+    {
         static_visibility_access(visibility)
     } else if jvm_field || (s.is_const && !hoisted) {
         // A `const val`'s field, like a `@JvmField`'s, takes its declaration's visibility.
