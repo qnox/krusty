@@ -98,7 +98,11 @@ fn harness_limitation(src: &str) -> Option<&'static str> {
     // missing option model is our failure and therefore stays in the denominator.
     if src
         .lines()
-        .any(|line| line.starts_with("// FREE_COMPILER_ARGS:") && line.contains("genericSafeCasts"))
+        .filter_map(|line| line.strip_prefix("// FREE_COMPILER_ARGS:"))
+        .flat_map(str::split_whitespace)
+        .any(|option| {
+            option.contains("genericSafeCasts") && option != "-Xbinary=genericSafeCasts=true"
+        })
     {
         return Some("Native compiler options are not modeled by the harness");
     }
