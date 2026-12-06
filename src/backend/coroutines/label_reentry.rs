@@ -309,7 +309,7 @@ impl Split<'_> {
                 body,
                 catches,
                 finally,
-                result,
+                ..
             } => {
                 // A resumed activation enters the `try` again with the label of a suspension in
                 // its body, takes the resumed value there (a failure it carries is thrown inside
@@ -356,16 +356,16 @@ impl Split<'_> {
                 for catch in &mut catches {
                     catch.body = self.with_forward_label(ir, catch.body);
                 }
-                let logical = ir.checked_type(stmt);
+                // This re-entry rewrites the protected region and each handler in statement
+                // position. The guarded try itself produces no value, even if the original
+                // expression had a value type that its caller discarded.
                 let attempt = ir.add_expr(IrExpr::Try {
                     body: inner,
                     catches,
                     finally,
-                    result,
+                    result: Ty::Unit,
                 });
-                if let Some(logical) = logical {
-                    ir.set_logical_type(attempt, logical);
-                }
+                ir.set_logical_type(attempt, Ty::Unit);
                 let forward = self.label_is(ir, 0);
                 let held = self.label_in(ir, first, first + count - 1);
                 let entered = or_else(ir, forward, held);
@@ -382,8 +382,6 @@ impl Split<'_> {
         }
     }
 
-    /// A branch body: rewritten when it suspends, else run as it is (its guard already tested the
-    /// label).
     fn with_forward_label(&self, ir: &mut IrFile, body: ExprId) -> ExprId {
         let zero = int_const(ir, 0);
         let reset = self.storage.write_label(ir, zero);
@@ -393,6 +391,8 @@ impl Split<'_> {
         })
     }
 
+    /// A branch body: rewritten when it suspends, else run as it is (its guard already tested the
+    /// label).
     fn stmt_or_plain(&mut self, ir: &mut IrFile, body: ExprId) -> Result<ExprId, ReentryDecline> {
         match self.suspends(ir, body) {
             true => self.stmt(ir, body),
