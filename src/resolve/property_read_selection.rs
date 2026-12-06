@@ -130,6 +130,58 @@ impl PropertyReadSelection {
 }
 
 impl Checker<'_> {
+    /// Reject the stdlib intrinsic on a checked reference to a read-only lateinit property.
+    /// A source extension may shadow it, so consume the selected extension and property target.
+    pub(super) fn check_lateinit_val_intrinsic(
+        &mut self,
+        expression: Option<ExprId>,
+        selection: &PropertyReadSelection,
+        span: Span,
+    ) {
+        let PropertyReadSelection::Extension(access, _) = selection else {
+            return;
+        };
+        let getter = &access.property.getter;
+        if access.property.name != "isInitialized"
+            || getter.origin != Origin::Library
+            || !matches!(getter.declaration_owner, Some(crate::types::SemanticCallableOwner::Package(owner)) if owner.matches("kotlin"))
+            || !access
+                .property
+                .receiver
+                .and_then(Ty::obj_internal)
+                .is_some_and(|owner| owner.matches("kotlin/reflect/KProperty0"))
+        {
+            return;
+        }
+        let Some(Expr::Member { receiver, .. }) =
+            expression.map(|expression| self.file.expr(expression))
+        else {
+            return;
+        };
+        let Some(ExprLowering::CallableReference { target, .. }) = self.expr_lowers.get(receiver)
+        else {
+            return;
+        };
+        let declaration = match target {
+            CallableReferenceTarget::Property(property) => property.stable_declaration,
+            CallableReferenceTarget::TopLevelProperty(property) => property.stable_declaration,
+            _ => None,
+        };
+        if declaration
+            .and_then(|declaration| self.resolved_index?.declaration_header(declaration))
+            .is_some_and(|header| {
+                header.flags.has(crate::fir::DeclarationFlags::LATEINIT)
+                    && !header.flags.has(crate::fir::DeclarationFlags::MUTABLE)
+            })
+        {
+            self.diags.error_named(
+                span,
+                crate::diag::names::LATEINIT_INTRINSIC_CALL_ON_LATEINIT_VAL,
+                "This declaration cannot be called on a reference to a 'val' property.",
+            );
+        }
+    }
+
     pub(super) fn select_property_read(
         &self,
         scope: &CheckerScope<'_>,

@@ -4686,6 +4686,9 @@ impl<'a> Checker<'a> {
                     }
                     return self.type_of_rejected_property_read(&selection, report_diagnostics);
                 }
+                if report_diagnostics {
+                    self.check_lateinit_val_intrinsic(mexpr, &selection, diagnostic_span);
+                }
                 return self.record_property_read(scope, mexpr, selection);
             }
             Err(ambiguity) => {
@@ -42211,11 +42214,14 @@ impl<'a> Checker<'a> {
         } else {
             None
         };
-        let stable_is_lateinit = |declaration: Option<crate::fir::DeclarationId>| {
+        let stable_is_lateinit_var = |declaration: Option<crate::fir::DeclarationId>| {
             self.resolved_index.is_none_or(|index| {
                 declaration
                     .and_then(|declaration| index.declaration_header(declaration))
-                    .is_some_and(|header| header.flags.has(crate::fir::DeclarationFlags::LATEINIT))
+                    .is_some_and(|header| {
+                        header.flags.has(crate::fir::DeclarationFlags::LATEINIT)
+                            && header.flags.has(crate::fir::DeclarationFlags::MUTABLE)
+                    })
             })
         };
         // Select the exact property-reference facet and require its stable `LATEINIT` header
@@ -42227,7 +42233,7 @@ impl<'a> Checker<'a> {
             candidates
                 .property
                 .or(candidates.extension_property)
-                .filter(|property| stable_is_lateinit(property.stable_declaration))
+                .filter(|property| stable_is_lateinit_var(property.stable_declaration))
                 .map(|property| property.stable_declaration)
         };
         if receiver.is_none() || bound_to_this {
@@ -42245,7 +42251,7 @@ impl<'a> Checker<'a> {
                 })
                 .unwrap_or_default();
             if let [property] = associated.as_slice() {
-                return stable_is_lateinit(property.stable_declaration)
+                return stable_is_lateinit_var(property.stable_declaration)
                     .then_some(property.stable_declaration);
             }
             if let Some(selected) =
@@ -42266,7 +42272,7 @@ impl<'a> Checker<'a> {
             let current_source = index
                 .declaration_anchor(declaration)
                 .is_some_and(|anchor| anchor.source.raw() == self.file_index);
-            return (current_source && stable_is_lateinit(Some(declaration)))
+            return (current_source && stable_is_lateinit_var(Some(declaration)))
                 .then_some(Some(declaration));
         }
         let source = property.property.source_key?;
