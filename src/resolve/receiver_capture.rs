@@ -201,6 +201,15 @@ impl Checker<'_> {
         match ty.kind() {
             // A value typed by a capture selects its members through the bound the capture reads.
             TyKind::Captured(_, bounds) => bounds.upper,
+            // A wrapper around a value nothing was captured in stays as written: re-wrapping would
+            // drop how the type spells (an enhanced `Int!` is not a plain platform `Int`).
+            TyKind::Nullable(inner)
+            | TyKind::PlatformNullable(inner)
+            | TyKind::MutabilityFlexible(inner)
+                if self.capture_projected_arguments(site, inner) == inner =>
+            {
+                ty
+            }
             TyKind::Nullable(inner) => Ty::nullable(self.capture_projected_arguments(site, inner)),
             TyKind::PlatformNullable(inner) => {
                 Ty::platform_nullable(self.capture_projected_arguments(site, inner))
