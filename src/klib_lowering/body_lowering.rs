@@ -649,6 +649,8 @@ pub(super) struct BodyLowering<'a> {
     /// The members of the object literals being lowered, by serialized signature.
     object_members:
         HashMap<crate::metadata::klib_ir::KlibIrSignature, object_literals::ObjectMember>,
+    /// The local classes declared as statements of this body, by constructor signature.
+    local_classes: HashMap<crate::metadata::klib_ir::KlibIrSignature, object_literals::LocalClass>,
     /// The member function whose `return`s are being lowered, when that is not the template.
     member_return: Option<KlibIrSymbol>,
     /// The result type of [`Self::member_return`].
@@ -688,6 +690,7 @@ impl<'a> BodyLowering<'a> {
             member_result: None,
             object_members: HashMap::default(),
             enclosing_returns: Vec::new(),
+            local_classes: HashMap::default(),
         }
     }
 
@@ -723,7 +726,7 @@ impl<'a> BodyLowering<'a> {
             KlibIrStatement::Expression(expression) => self.discarded(*expression),
             KlibIrStatement::Variable(variable) => self.variable(*variable),
             KlibIrStatement::Function(_) => unsupported("a local function"),
-            KlibIrStatement::Class(_) => unsupported("a local class"),
+            KlibIrStatement::Class(class) => self.local_class_statement(*class),
             KlibIrStatement::LocalDelegatedProperty(_) => unsupported("a local delegated property"),
             KlibIrStatement::TypeAlias(_) => unsupported("a local type alias"),
         }
@@ -794,6 +797,9 @@ impl<'a> BodyLowering<'a> {
                 access,
                 constructor_type_arguments,
             } => {
+                if self.local_classes.contains_key(&access.symbol.signature) {
+                    return self.construct_declared_local_class(id);
+                }
                 let ty = self.ty(expression, "constructor call")?;
                 (
                     self.constructor_call(access, *constructor_type_arguments, ty)?,
