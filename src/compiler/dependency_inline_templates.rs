@@ -90,6 +90,11 @@ impl DependencyInlineTemplates for KlibInlineTemplates {
                     .compiler_intrinsic
                     .is_some_and(crate::libraries::CompilerIntrinsic::replaces_its_body)
                     || realization
+                        .klib_body_callable()
+                        .and_then(|callable| callable.declared_signature())
+                        .and_then(crate::libraries::DependencyCallableSignature::native_c_integer_conversion)
+                        .is_some()
+                    || realization
                         .declaration_owner
                         .is_some_and(|owner| self.plugins.replaces_dependency_calls_of(owner))
             })

@@ -489,6 +489,154 @@ fn a_multiplatform_source_set_compiles_its_fragments_into_one_program() {
     std::fs::remove_dir_all(&scratch).expect("remove the compiler command's directory");
 }
 
+const NUMERIC_CLASS_ANNOTATIONS: &str = "\
+package kotlin
+
+import kotlin.reflect.KClass
+
+@Target(AnnotationTarget.CLASS)
+@Retention(AnnotationRetention.SOURCE)
+annotation class NumericClass(vararg val actualizations: KClass<*>)
+";
+
+const NUMERIC_CLASS_COMMON: &str = "\
+import kotlinx.cinterop.convert
+
+@kotlin.NumericClass(Long::class)
+expect class NSInteger {
+    fun toLong(): Long
+}
+
+expect fun acceptNSInteger(num: NSInteger)
+expect fun getNSInteger(): NSInteger
+expect fun acceptLong(num: Long)
+
+var sum: Long = 0L
+
+@kotlin.NumericClass(UInt::class)
+expect value class SizeT {
+    fun toULong(): ULong
+}
+
+expect fun acceptSizeT(num: SizeT)
+expect fun getSize(): SizeT
+expect fun acceptULong(length: ULong)
+
+sealed class OverloadVariant {
+    data object NSInteger : OverloadVariant()
+    data object Long : OverloadVariant()
+    data object Int : OverloadVariant()
+}
+
+fun acceptNSIntegerOrInt(num: NSInteger) = OverloadVariant.NSInteger
+fun acceptNSIntegerOrInt(num: Int) = OverloadVariant.Int
+fun acceptLongOrInt(num: Long) = OverloadVariant.Long
+fun acceptLongOrInt(num: Int) = OverloadVariant.Int
+
+@OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+fun converted(): OverloadVariant = acceptNSIntegerOrInt(0.convert())
+
+fun common(): String {
+    acceptNSInteger(10)
+    acceptNSInteger(1_000_000_000_000L)
+    acceptLong(getNSInteger())
+    acceptULong(getSize())
+    acceptSizeT(30u)
+    val _ignore1: OverloadVariant.Int = acceptNSIntegerOrInt(20)
+    val _ignore2: OverloadVariant.Long = acceptLongOrInt(getNSInteger())
+    var a: NSInteger = 10
+    acceptNSInteger(a)
+    acceptLong(a)
+    var b: Long = getNSInteger()
+    acceptNSInteger(b)
+    var c: ULong = getSize()
+    acceptULong(c)
+    if (converted() !== OverloadVariant.NSInteger) return \"FAIL: convert\"
+    @OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+    val narrowed: UByte = 300.convert()
+    if (narrowed != 44.toUByte()) return \"FAIL: convert narrows to $narrowed\"
+    @OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+    val widened: Long = (-1).convert()
+    if (widened != -1L) return \"FAIL: convert widens to $widened\"
+    return if (sum == 1_000_000_000_120L) \"OK\" else \"FAIL: sum = $sum\"
+}
+";
+
+const NUMERIC_CLASS_NATIVE: &str = "\
+actual typealias NSInteger = Long
+actual fun acceptNSInteger(num: NSInteger) { sum += num }
+actual fun getNSInteger(): NSInteger = 10L
+actual fun acceptLong(num: Long) { sum += num }
+actual typealias SizeT = UInt
+actual fun acceptSizeT(num: SizeT) { sum += num.toLong() }
+actual fun getSize() = 20.toUInt()
+actual fun acceptULong(length: ULong) { sum += length.toLong() }
+
+fun main() {
+    val result = common()
+    if (result != \"OK\") throw IllegalStateException(result)
+}
+";
+
+/// `@kotlin.NumericClass` expect classes (KT-87284) actualized by builtin integers: the common
+/// fragment converts between the class and its actualizations, and the platform fragment's
+/// program runs those conversions as the builtin integers they actualize to.
+#[test]
+fn numeric_class_conversions_run_as_the_builtin_integers_they_actualize() {
+    // `@kotlin.NumericClass` conversions are a Kotlin 2.5 feature: before it kotlinc reports the
+    // conversions this program makes as mismatches.
+    if krusty::kotlin_version::environment_release() < krusty::kotlin_version::KotlinVersion::V2_5_0
+        || !native_compiler_available()
+    {
+        return;
+    }
+    let scratch = common::scratch_dir().expect("allocate the compiler command's directory");
+    let annotations = scratch.join("annotations.kt");
+    let common_source = scratch.join("common.kt");
+    let native_source = scratch.join("native.kt");
+    std::fs::write(&annotations, NUMERIC_CLASS_ANNOTATIONS).expect("write annotations.kt");
+    std::fs::write(&common_source, NUMERIC_CLASS_COMMON).expect("write common.kt");
+    std::fs::write(&native_source, NUMERIC_CLASS_NATIVE).expect("write native.kt");
+    let compiled = Command::new(common::krusty_binary())
+        .args([
+            "kotlinc-native",
+            "-Xmulti-platform",
+            "-Xexpect-actual-classes",
+            "-Xallow-kotlin-package",
+            "-XXLanguage:+AllowExpectValueClassesWithNoPrimaryConstructor",
+            "-Xfragments=common,native",
+            "-Xfragment-refines=native:common",
+        ])
+        .arg(format!(
+            "-Xfragment-sources=common:{}",
+            annotations.display()
+        ))
+        .arg(format!(
+            "-Xfragment-sources=common:{}",
+            common_source.display()
+        ))
+        .arg(format!(
+            "-Xfragment-sources=native:{}",
+            native_source.display()
+        ))
+        .arg("-o")
+        .arg(scratch.join("app"))
+        .arg(&annotations)
+        .arg(&common_source)
+        .arg(&native_source)
+        .output()
+        .expect("run krusty kotlinc-native");
+    assert_eq!(
+        completed(compiled),
+        (Some(0), String::new(), String::new()),
+        "the program compiles and links silently"
+    );
+    let run = common::run_freshly_written(&mut Command::new(scratch.join("app.kexe")))
+        .expect("run the Native program");
+    assert_eq!(completed(run), (Some(0), String::new(), String::new()));
+    std::fs::remove_dir_all(&scratch).expect("remove the compiler command's directory");
+}
+
 /// Without `-Xmulti-platform` the same sources are an ordinary module, so kotlinc's refusal of
 /// `expect` and `actual` outside a multiplatform project stands.
 #[test]
