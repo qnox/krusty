@@ -236,6 +236,10 @@ impl KlibIntrinsicFacts {
         self.atomic_array_elements.get(identity).copied()
     }
 
+    pub(crate) fn has_atomic_fields(&self) -> bool {
+        !self.atomic_fields.is_empty()
+    }
+
     /// The atomic field access `identity` declares, when it is an authenticated Native one.
     pub(crate) fn atomic_field(
         &self,

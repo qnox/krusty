@@ -157,6 +157,15 @@ pub enum AtomicOperation {
 }
 
 impl AtomicOperation {
+    /// The result of operating on a field or array element of `value` type.
+    pub const fn result_type(self, value: crate::types::Ty) -> crate::types::Ty {
+        match self {
+            Self::CompareAndSet => crate::types::Ty::Boolean,
+            Self::Store => crate::types::Ty::Unit,
+            Self::Load | Self::Exchange | Self::CompareAndExchange | Self::FetchAndAdd => value,
+        }
+    }
+
     /// The operands after the storage location.
     pub const fn operands(self) -> usize {
         match self {

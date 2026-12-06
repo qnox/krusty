@@ -14,7 +14,6 @@ annotations/instances/annotationToString.kt
 annotations/instances/annotationWithTypeParameters.kt
 annotations/instances/arraysAndKClass.kt
 annotations/instances/inInlineFunction.kt
-annotations/instances/innerAnnotationInstantiation.kt
 annotations/instances/instanceEquality.kt
 annotations/instances/mixedArray.kt
 annotations/instances/multimoduleTypeParams.kt
