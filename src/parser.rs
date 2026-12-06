@@ -3445,6 +3445,7 @@ impl<'a> Parser<'a> {
                     self.report_function_type_arrow_expected(span);
                     Self::error_type_ref(span)
                 } else {
+                    self.move_leading_type_annotations(span.lo, inner.span.lo);
                     inner
                 }
             } else {
@@ -3563,6 +3564,7 @@ impl<'a> Parser<'a> {
             let receiver_start = self.tok().span.lo;
             let mut receiver = self.parse_type();
             let receiver_hi = self.t[self.i.saturating_sub(1)].span.hi;
+            self.move_leading_type_annotations(receiver.span.lo, receiver_start);
             receiver.span = Span::new(receiver_start, receiver_hi);
             self.expect(TokenKind::Dot, "'.'");
             return (Some(receiver), self.ident_or_error(name_context));
