@@ -3773,32 +3773,7 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                                 ),
                                 stable_declaration: compact_property.map(|stub| stub.id),
                             };
-                            let overloads = table.ext_props.entry(key).or_default();
-                            if overloads.iter().any(|existing| {
-                                existing.package == signature.package
-                                    && extension_property_headers_alpha_equivalent(
-                                        existing, &signature,
-                                    )
-                                    && !(existing.visibility.is_private()
-                                        && signature.visibility.is_private()
-                                        && existing.source.0 != i as u32)
-                                    // An `expect` and the `actual` replacing it are one
-                                    // declaration, not two overloads.
-                                    && !extension_property_replaces(
-                                        &table.source_fragments,
-                                        existing,
-                                        &signature,
-                                    )
-                                    && !extension_property_replaces(
-                                        &table.source_fragments,
-                                        &signature,
-                                        existing,
-                                    )
-                            }) {
-                                diags.error(property_span, format!("krusty: conflicting extension property '{}' (same erased receiver)", property_name));
-                            } else {
-                                overloads.push(signature);
-                            }
+                            table.register_top_level_extension_property(key, signature, property_span, diags);
                         }
                         continue;
                     }
@@ -4315,17 +4290,4 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
     }
     table.finish_module_mutation();
     table
-}
-
-/// Whether `expect` is a top-level `expect` extension property that the `actual` extension
-/// property `actual` replaces, as opposed to merely being one that some other `actual` replaces.
-fn extension_property_replaces(
-    fragments: &crate::source::SourceFragments,
-    expect: &ExtPropSig,
-    actual: &ExtPropSig,
-) -> bool {
-    expect
-        .stable_declaration
-        .and_then(|declaration| fragments.replacing_actual(declaration))
-        .is_some_and(|replacing| Some(replacing) == actual.stable_declaration)
 }
