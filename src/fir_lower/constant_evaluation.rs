@@ -69,6 +69,10 @@ pub(super) struct ConstantText {
     /// Whether a `Float` or `Double` constant is rendered (see
     /// [`crate::ir::IrFile::floating_point_text_at_run_time`]).
     pub(super) floating_point: bool,
+    /// Whether a conversion that realizes an inlined call in place (`Char.code`) is folded over a
+    /// constant (see [`crate::ir::IrFile::folds_inlined_conversions`]). A `const val`
+    /// initializer is evaluated by the frontend, which folds it in every release.
+    pub(super) inlined_conversions: bool,
 }
 
 impl ConstantText {
@@ -153,6 +157,9 @@ impl ConstantEvaluation {
         let FirConversionKind::NumericConversion { to } = conversion.kind else {
             return None;
         };
+        if !self.text.inlined_conversions && body.is_inlined_call_conversion(conversion.origin) {
+            return None;
+        }
         let constant = self.evaluate(body, expression)?;
         let converted = convert(constant, conversion)?;
         (converted.ty == to.get().canonical_semantic()).then_some(converted)
@@ -278,6 +285,11 @@ impl ConstantEvaluation {
                 },
             }),
             FirExprKind::ImplicitConversion { value, conversion } => {
+                if !self.text.inlined_conversions
+                    && body.is_inlined_call_conversion(conversion.origin)
+                {
+                    return None;
+                }
                 let value = self.evaluate(body, *value)?;
                 convert(value, *conversion)
             }
@@ -979,9 +991,11 @@ mod tests {
 
     const JVM_TEXT: ConstantText = ConstantText {
         floating_point: true,
+        inlined_conversions: true,
     };
     const WASM_TEXT: ConstantText = ConstantText {
         floating_point: false,
+        inlined_conversions: true,
     };
 
     fn rendered_as(text: ConstantText, value: FirConstant, ty: Ty) -> Option<String> {

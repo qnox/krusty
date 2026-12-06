@@ -277,6 +277,7 @@ pub(crate) fn lower_body_with_context(
         lowering.constants =
             constant_evaluation::ConstantEvaluation::new(constant_evaluation::ConstantText {
                 floating_point: true,
+                inlined_conversions: true,
             });
     }
     let root_is_default = body.is_default_fragment();
@@ -731,6 +732,7 @@ impl<'a> BodyLowering<'a> {
             constants: constant_evaluation::ConstantEvaluation::new(
                 constant_evaluation::ConstantText {
                     floating_point: !ir.floating_point_text_at_run_time,
+                    inlined_conversions: ir.folds_inlined_conversions(),
                 },
             ),
             expression_states: vec![LoweringState::Uncomputed; body.expression_count()],

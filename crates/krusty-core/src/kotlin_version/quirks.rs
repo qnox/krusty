@@ -277,6 +277,16 @@ quirks! {
         kind: Output,
         platforms: [],
     }
+    /// The IR constant folder folds `Char.code` of a constant (`f('a'.code)` loads `97` with no
+    /// inlined call). From 2.5 it leaves the inline getter to run, so the call ends an inlined
+    /// call and the line table marks the caller's line again; a `const val` initializer is still
+    /// evaluated by the frontend.
+    CharCodeOfConstantIsFolded {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [],
+    }
     /// A copy of an inline function's anonymous object declares its fields before the objects its
     /// constructor and methods create are regenerated, so a field whose type is such an object
     /// keeps the original class's type while the code stores the regenerated copy: reading the
