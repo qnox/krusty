@@ -1931,6 +1931,16 @@ fn wasm_runtime_list_iterator_is_a_list_iterator() {
     );
 }
 
+// PLATFORM-SPECIFIC: kotlinc-jvm's reference `hashCode` ignores the bound context values
+// (KT-86452), so the JVM oracle cannot run this program; kotlinc-wasm's folds them in.
+#[test]
+fn wasm_contextual_reference_hash_code_folds_the_bound_contexts() {
+    expect_wasm_box(
+        include_str!("wasm_regressions/contextualReferenceHashCodeSeesContexts.kt"),
+        "wasmContextualReferenceHashCode",
+    );
+}
+
 // PLATFORM-SPECIFIC: kotlinc's Wasm analyzer services import `kotlin.js.*` on both Wasm targets,
 // but only the wasm-js stdlib declares `JsAny` there, so this program runs on wasm-js alone.
 #[test]

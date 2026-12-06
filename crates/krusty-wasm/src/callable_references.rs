@@ -65,6 +65,7 @@ impl CallableReferences {
         module: &mut Module,
         objects: &ObjectRoot,
         object_equals: u32,
+        value_hash_code: u32,
         contexts: u32,
     ) -> Self {
         let object = module.subtype(SubType {
@@ -170,15 +171,60 @@ impl CallableReferences {
             },
         );
         let hash_code = module.declare();
+        // The declaration's number folded with the hash of each bound context value and of the
+        // receiver, so it agrees with `equals`, which compares the same three.
+        // Locals: 1 = the bound contexts, 2 = the running hash, 3 = the next index.
         let mut code = Code::default();
         code.local_get(0)
             .ref_cast(false, HeapType::Concrete(object))
-            .struct_get(object, DECLARATION_FIELD);
+            .struct_get(object, DECLARATION_FIELD)
+            .local_set(2)
+            .local_get(0)
+            .ref_cast(false, HeapType::Concrete(object))
+            .struct_get(object, CONTEXTS_FIELD)
+            .local_tee(1)
+            .ref_is_null()
+            .op(super::runtime::EQZ32)
+            .if_(BlockType::Empty)
+            .block(BlockType::Empty)
+            .loop_(BlockType::Empty)
+            .local_get(3)
+            .local_get(1)
+            .ref_as_non_null()
+            .array_len()
+            .op(super::runtime::GE_S32)
+            .br_if(1)
+            .local_get(2)
+            .i32_const(31)
+            .op(super::runtime::MUL32)
+            .local_get(1)
+            .ref_as_non_null()
+            .local_get(3)
+            .array_get(contexts)
+            .call(value_hash_code)
+            .op(super::runtime::ADD32)
+            .local_set(2)
+            .local_get(3)
+            .i32_const(1)
+            .op(super::runtime::ADD32)
+            .local_set(3)
+            .br(0)
+            .end()
+            .end()
+            .end()
+            .local_get(2)
+            .i32_const(31)
+            .op(super::runtime::MUL32)
+            .local_get(0)
+            .ref_cast(false, HeapType::Concrete(object))
+            .struct_get(object, RECEIVER_FIELD)
+            .call(value_hash_code)
+            .op(super::runtime::ADD32);
         module.define(
             hash_code,
             Function {
                 ty: objects.any_slot_types[1],
-                locals: Vec::new(),
+                locals: vec![ValType::nullable(contexts), ValType::I32, ValType::I32],
                 code,
             },
         );
