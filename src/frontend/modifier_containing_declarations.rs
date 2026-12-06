@@ -21,6 +21,7 @@ enum Target {
     LocalClass,
     AnnotationClass,
     Interface,
+    InterfaceCompanionBlock,
     EnumClass,
     EnumEntry,
     Object,
@@ -52,6 +53,10 @@ const ANNOTATION_CLASS: Container = Container {
 };
 const INTERFACE: Container = Container {
     targets: &[Target::Interface],
+    description: "interface",
+};
+const INTERFACE_COMPANION_BLOCK: Container = Container {
+    targets: &[Target::Interface, Target::InterfaceCompanionBlock],
     description: "interface",
 };
 const ENUM_CLASS: Container = Container {
@@ -86,7 +91,15 @@ fn admitted(modifier: ModifierKeyword) -> Option<&'static [Target]> {
             ClassOnly, LocalClass, Object, Interface, EnumClass, EnumEntry,
         ],
         ModifierKeyword::Protected => &[ClassOnly, LocalClass, EnumClass, CompanionObject],
-        ModifierKeyword::Internal => &[ClassOnly, LocalClass, Object, EnumClass, EnumEntry, File],
+        ModifierKeyword::Internal => &[
+            ClassOnly,
+            LocalClass,
+            Object,
+            EnumClass,
+            EnumEntry,
+            File,
+            InterfaceCompanionBlock,
+        ],
         ModifierKeyword::Private => &[
             ClassOnly, LocalClass, Object, Interface, EnumClass, EnumEntry, File,
         ],
@@ -157,10 +170,14 @@ pub(super) fn check(file: &File, diagnostics: &mut DiagSink) {
                 }
                 findings.members(class, container_of(file, id, class));
             }
-            Decl::Fun(function) if is_top_level(file, id) => {
+            Decl::Fun(function)
+                if !function.is_companion_block_member() && is_top_level(file, id) =>
+            {
                 findings.declaration(function.span, Declaration::Callable, FILE)
             }
-            Decl::Property(property) if is_top_level(file, id) => {
+            Decl::Property(property)
+                if !property.is_companion_block_member && is_top_level(file, id) =>
+            {
                 findings.declaration(property.span, Declaration::Callable, FILE)
             }
             _ => {}
@@ -272,6 +289,27 @@ impl Findings<'_> {
         }
         for property in &class.body_props {
             self.declaration(property.span, Declaration::Callable, container);
+        }
+        // Hoisted companion block members retain their lexical classifier. Later releases also
+        // admit internal members in an interface's block, while ordinary interface members still
+        // use the interface's own targets.
+        let block_container =
+            if class.kind == crate::ast::ClassKind::Interface
+                && !self.file.language.reference.has(
+                    crate::kotlin_version::Quirk::InternalInterfaceCompanionBlockMemberIsRejected,
+                )
+            {
+                INTERFACE_COMPANION_BLOCK
+            } else {
+                container
+            };
+        for member in &class.companion_block_members {
+            let anchor = match self.file.decl(member.declaration) {
+                Decl::Fun(function) => function.span,
+                Decl::Property(property) => property.span,
+                _ => continue,
+            };
+            self.declaration(anchor, Declaration::Callable, block_container);
         }
         for constructor in &class.secondary_ctors {
             self.declaration(constructor.span, Declaration::Constructor, container);

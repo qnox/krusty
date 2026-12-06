@@ -595,6 +595,8 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             wasm: None,
             otherwise: &[],
         }),
+        Quirk::ProtectedCompanionBlockAccessIsOwnerOnly
+        | Quirk::InternalInterfaceCompanionBlockMemberIsRejected => None,
         Quirk::StringCompareToAnswersOnlyTheSign => Some(Defect {
             fixed_on: &[KotlincPlatform::Jvm, KotlincPlatform::WasmWasi],
             source: STRING_ORDER_MAGNITUDE,
