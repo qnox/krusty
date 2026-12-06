@@ -377,6 +377,7 @@ controlStructures/tryCatchInExpressions/catch.kt
 controlStructures/tryCatchInExpressions/complexChain.kt
 controlStructures/tryCatchInExpressions/differentTypes.kt
 controlStructures/tryCatchInExpressions/finally.kt
+controlStructures/tryCatchInExpressions/inlineTryFinally.kt
 controlStructures/tryCatchInExpressions/kt17572.kt
 controlStructures/tryCatchInExpressions/kt17572_2.kt
 controlStructures/tryCatchInExpressions/kt17572_2_ext.kt
@@ -715,6 +716,7 @@ diagnostics/functions/tailRecursion/labeledThisReferences.kt
 diagnostics/functions/tailRecursion/recursiveCallInInlineLambda.kt
 diagnostics/functions/tailRecursion/recursiveCallInInlineLambdaWithCapture.kt
 diagnostics/functions/tailRecursion/recursiveInnerFunction.kt
+diagnostics/functions/tailRecursion/returnInFinally.kt
 diagnostics/functions/tailRecursion/simpleReturnWithElse.kt
 diagnostics/functions/tailRecursion/tailrecWithExplicitCompanionObjectDispatcher.kt
 diagnostics/functions/tailRecursion/tailrecWithExplicitObjectDispatcher.kt
@@ -825,6 +827,7 @@ fakeOverride/privateFakeOverrides0.kt
 fakeOverride/privateFakeOverrides1.kt
 finally/decrementInFinally.kt
 finally/kt3867.kt
+finally/kt3894.kt
 finally/loopAndFinally.kt
 finally/nestedFinallyAndNonFinallyTry3.kt
 finally/notChainCatch.kt
