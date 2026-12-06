@@ -92,19 +92,18 @@ impl BodyLowering<'_, '_, '_> {
         Ok(self.builder.inst_results(call).first().copied())
     }
 
-    /// Invoked by an initializer's exception path while the original cause is still pending.
+    /// Wrap the original cause still pending on an initializer's exception path.
+    pub(super) fn wrap_pending_initialization_failure(&mut self) -> Result<(), Unsupported> {
+        self.runtime_call_unchecked("kt_wrap_initialization_failure", &[], Ty::Unit, &[])?;
+        Ok(())
+    }
+
     pub(super) fn wrap_pending_class_initialization_failure(&mut self) -> Result<(), Unsupported> {
         if self.file.ir.remembers_klib_initializer_failures() {
-            self.runtime_call_unchecked(
-                "kt_wrap_class_initialization_failure",
-                &[],
-                Ty::Unit,
-                &[],
-            )?;
+            self.wrap_pending_initialization_failure()
         } else {
-            self.throw_legacy_initializer_failure(true)?;
+            self.throw_legacy_initializer_failure(true)
         }
-        Ok(())
     }
 
     fn throw_legacy_initializer_failure(&mut self, first_attempt: bool) -> Result<(), Unsupported> {
@@ -122,22 +121,32 @@ impl BodyLowering<'_, '_, '_> {
     }
 
     /// Propagate the failure of a previous initialization attempt.
+    pub(super) fn throw_failed_initialization(&mut self, message: &str) -> Result<(), Unsupported> {
+        let message = self.string_literal(message.as_bytes())?;
+        self.runtime_call_unchecked(
+            "kt_throw_failed_initialization",
+            &[Ty::String],
+            Ty::Unit,
+            &[message],
+        )?;
+        self.unwind_failed_initialization();
+        Ok(())
+    }
+
     pub(super) fn throw_failed_class_initialization(
         &mut self,
         owner: &str,
     ) -> Result<(), Unsupported> {
         if self.file.ir.remembers_klib_initializer_failures() {
-            let message =
-                self.string_literal(format!("Could not initialize class {owner}").as_bytes())?;
-            self.runtime_call_unchecked(
-                "kt_throw_failed_class_initialization",
-                &[Ty::String],
-                Ty::Unit,
-                &[message],
-            )?;
-        } else {
-            self.throw_legacy_initializer_failure(false)?;
+            return self
+                .throw_failed_initialization(&format!("Could not initialize class {owner}"));
         }
+        self.throw_legacy_initializer_failure(false)?;
+        self.unwind_failed_initialization();
+        Ok(())
+    }
+
+    fn unwind_failed_initialization(&mut self) {
         let target = self.unwind_target();
         self.builder.ins().jump(target, &[]);
         self.terminate();

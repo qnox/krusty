@@ -957,14 +957,14 @@ void kt_throw(KRef thrown) {
 /* The in-flight exception, for the check a call site makes and for the clause that matches it. */
 KRef kt_pending_exception(void) { return kt_pending; }
 
-void kt_wrap_class_initialization_failure(void) {
+void kt_wrap_initialization_failure(void) {
     KRef cause = kt_pending_exception();
     if (cause != NULL && !kt_is_instance(cause, &kt_type_error)) {
         kt_throw(kt_throwable_new_with_cause(&kt_type_exception_in_initializer_error, NULL, cause));
     }
 }
 
-void kt_throw_failed_class_initialization(KRef message) {
+void kt_throw_failed_initialization(KRef message) {
     kt_throw(kt_throwable_new(&kt_type_no_class_def_found_error, message));
 }
 
