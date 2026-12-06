@@ -93,10 +93,10 @@ fn native_applicability_uses_native_directives_not_jvm_mutes() {
 
 /// Why an applicable case cannot yet be constructed by this runner.
 fn harness_limitation(src: &str) -> Option<&'static str> {
-    let arguments =
-        krusty::conformance::reference_only_kotlinc_arguments_for_target(src, TestTarget::Native)
-            .ok()?;
-    arguments
+    let configuration =
+        krusty::conformance::platform_compiler_configuration(src, TestTarget::Native).ok()?;
+    configuration
+        .arguments
         .iter()
         .filter_map(|arg| arg.strip_prefix("-Xbinary="))
         .filter_map(|binary| binary.split_once('='))
