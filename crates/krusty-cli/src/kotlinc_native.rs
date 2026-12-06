@@ -32,6 +32,7 @@ const SHARED_ARGUMENTS: &[&str] = &[
     "-Xfragment-dependency",
     "-Xfragment-friend-dependency",
     "-Xexpect-actual-classes",
+    "-Xallow-kotlin-package",
     "-opt-in",
     "-Xopt-in",
 ];
@@ -302,6 +303,19 @@ mod tests {
                 "-Xfragment-dependency flag could be used only with -Xseparate-kmp-compilation"
                     .to_string()
             )
+        );
+    }
+
+    #[test]
+    fn the_kotlin_package_opt_in_is_a_shared_flag() {
+        let Invocation::Compile(options) =
+            parse(&arguments("-Xallow-kotlin-package a.kt")).expect("parses")
+        else {
+            panic!("not a compilation");
+        };
+        assert_eq!(
+            options.sources,
+            vec![NativeSource::plain(PathBuf::from("a.kt"))]
         );
     }
 
