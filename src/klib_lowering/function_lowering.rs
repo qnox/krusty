@@ -55,6 +55,7 @@ pub(super) struct FunctionHeader {
     identities: Vec<IrParameterIdentity>,
     context_count: usize,
     extension_receiver: bool,
+    suspend: bool,
     dispatch_receiver: Option<Ty>,
     /// A member template's dispatch receiver, which the body reads in the value slot ahead of the
     /// parameters, as a same-module member body reads `this`.
@@ -508,6 +509,7 @@ pub(super) fn prepared_inline_header(
             .map(IrParameterIdentity::resolved)
             .collect(),
         context_count: selected.context_count(),
+        suspend: function.base.flags & crate::metadata::function_flags::IS_SUSPEND != 0,
         extension_receiver,
         dispatch_receiver: None,
         receiver_slot,
@@ -978,6 +980,7 @@ fn header(
         ret,
         identities,
         context_count: function.context_parameters.len(),
+        suspend: function.base.flags & crate::metadata::function_flags::IS_SUSPEND != 0,
         extension_receiver: function.extension_receiver.is_some(),
         dispatch_receiver,
         receiver_slot: None,
@@ -1223,6 +1226,7 @@ pub(super) fn initialization_header(name: &str) -> FunctionHeader {
         identities: Vec::new(),
         context_count: 0,
         extension_receiver: false,
+        suspend: false,
         dispatch_receiver: None,
         receiver_slot: None,
         value_receiver: None,
@@ -1253,6 +1257,12 @@ pub(super) fn declare_function(ir: &mut IrFile, header: &FunctionHeader) -> FunI
     ir.fn_source_names.insert(function, header.name.clone());
     ir.fn_params
         .insert(function, FnParamInfo::identities(header.identities.clone()));
+    // A materialized dependency method, including an abstract slot, has the same
+    // continuation-passing signature as a source declaration. Inline templates retain their
+    // membership so the inliner identifies calls to them as suspension points.
+    if header.suspend {
+        ir.suspend_funs.push(function);
+    }
     if header.extension_receiver {
         ir.extension_receiver_fns.insert(function);
     }
