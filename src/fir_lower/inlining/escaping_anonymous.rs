@@ -20,9 +20,7 @@ use crate::ir::{ClassId, ExprId, FunId, IrExpr};
 use crate::types::{ty_subst_keep_unbound, Ty, TypeName};
 
 mod capturing_lambdas;
-use capturing_lambdas::{
-    consume_parameterized_lambdas, lift_capturing_lambda, spliced_lambda_frame,
-};
+use capturing_lambdas::{consume_parameterized_lambdas, lift_capturing_lambda};
 mod reified_uses;
 use reified_uses::class_uses_binding;
 
@@ -2059,13 +2057,13 @@ fn inline_lambda(ir: &crate::ir::IrFile, expression: ExprId) -> Option<(u32, Exp
     }
 }
 
-/// Inline a lambda into the copy when every use is a zero-argument call of its capture field.
+/// Inline a lambda into the copy when every use is a call of its capture field.
 ///
-/// A capture-free, parameter-free, non-suspend body with no value slots is spliced as it is. A
-/// zero-argument lambda that captures values is lifted: each capture becomes a field of the copy,
-/// stored from the caller's capture operand, and each call reads that field instead of invoking
-/// the lambda. A lambda that takes its own parameters, or a suspend lambda, stays a constructor
-/// argument until the ordinary inline-body splicer can realize it.
+/// A capture-free lambda with no value slots is spliced at each call as it is, binding the call's
+/// arguments to its parameters. A lambda that captures values is lifted: each capture becomes a
+/// field of the copy, stored from the caller's capture operand, and each call reads that field
+/// instead of invoking the lambda. Both splice through one path. A suspend lambda that captures
+/// values, and a lambda the copy's constructor code reads, stay constructor arguments.
 fn consume_trivially_spliceable_lambdas(
     ir: &mut crate::ir::IrFile,
     class: ClassId,
@@ -2105,7 +2103,7 @@ fn consume_trivially_spliceable_lambdas(
             lambda.field,
             lambda,
             inline_callee,
-        ) {
+        )? {
             continue;
         }
         ir.inline_only_fns.insert(lambda.impl_fn);
@@ -2198,6 +2196,8 @@ fn body_uses_values(ir: &crate::ir::IrFile, root: ExprId) -> bool {
     false
 }
 
+/// Splice a capture-free lambda's body at every call of its field, through the splice a lifted
+/// capturing lambda uses (with no captures). `Ok(false)` when the lambda must stay callable.
 fn inline_lambda_into_field_invokes(
     ir: &mut crate::ir::IrFile,
     class: ClassId,
@@ -2205,104 +2205,28 @@ fn inline_lambda_into_field_invokes(
     field: u32,
     lambda: &InlineLambdaArgument,
     inline_callee: &str,
-) -> bool {
-    let (inline_body, implementation) = (lambda.inline_body, lambda.impl_fn);
-    let parameter_types = ir.functions[implementation as usize].params.clone();
-    let parameter_names = ir
-        .function_parameter_identities(implementation)
-        .map(|identities| {
-            identities
-                .iter()
-                .map(|identity| identity.source_name.clone())
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
-    let mut roots = ir.classes[class as usize]
-        .methods
-        .iter()
-        .filter_map(|method| ir.functions.get(*method as usize)?.body)
-        .collect::<Vec<_>>();
-    roots.extend(ir.classes[class as usize].init_body);
-    roots.extend(pending_property_roots.iter().copied());
-    let mut pending = roots;
-    let mut seen = HashSet::default();
-    let mut invocations = Vec::new();
-    let mut field_reads = HashSet::default();
-    let mut invoked_reads = HashSet::default();
-    while let Some(expression) = pending.pop() {
-        if !seen.insert(expression) {
-            continue;
-        }
-        if let IrExpr::Lambda { .. } = ir.expr(expression) {
-            continue;
-        }
-        crate::ir::for_each_child(&ir.exprs, expression, &mut |child| pending.push(child));
-        if let IrExpr::GetField {
-            class: owner,
-            index,
-            ..
-        } = ir.expr(expression)
-        {
-            if *owner == class && *index == field {
-                field_reads.insert(expression);
-            }
-        }
-        if let IrExpr::InvokeFunction { func, args, .. } = ir.expr(expression) {
-            if let Some(read) = capture_field_read(ir, *func, class, field) {
-                if args.len() != parameter_types.len() {
-                    return false;
-                }
-                invoked_reads.insert(read);
-                invocations.push((expression, args.clone()));
-            }
-        }
+) -> Result<bool, super::super::FirLoweringFailure> {
+    let Some(invocations) =
+        capturing_lambdas::capturing_field_invocations(ir, class, pending_property_roots, field)
+    else {
+        return Ok(false);
+    };
+    let parameters = ir.functions[lambda.impl_fn as usize].params.len();
+    let every_call_passes_the_parameters = invocations.iter().all(|(invocation, _)| {
+        matches!(ir.expr(*invocation), IrExpr::InvokeFunction { args, .. } if args.len() == parameters)
+    });
+    if !every_call_passes_the_parameters {
+        return Ok(false);
     }
-    if invocations.is_empty() || field_reads != invoked_reads {
-        return false;
+    for invocation in invocations {
+        capturing_lambdas::splice_lifted_body(ir, invocation, lambda, 0, class, inline_callee)?;
     }
-    for (invocation, arguments) in invocations {
-        let (body, _) = crate::ir::clone_expression_dag(ir, inline_body);
-        // Each argument is evaluated once, in order, into the slot the lambda's parameter becomes.
-        let first = ir.next_value_slot();
-        let formal_slots = (0..parameter_types.len() as u32)
-            .map(|offset| first + offset)
-            .collect::<Vec<_>>();
-        let local_base = first + formal_slots.len() as u32;
-        if super::super::source_calls::rehome_inline_body_values(
-            ir,
-            body,
-            &formal_slots,
-            local_base,
-        )
-        .is_none()
-        {
-            return false;
-        }
-        let declarations = arguments
-            .into_iter()
-            .zip(parameter_types.iter().copied())
-            .zip(formal_slots)
-            .enumerate()
-            .map(|(position, ((argument, ty), index))| {
-                let name = parameter_names.get(position).cloned().flatten();
-                let declaration = ir.add_expr(IrExpr::Variable {
-                    index,
-                    ty,
-                    init: Some(argument),
-                    named: name.is_some(),
-                });
-                if let Some(name) = name {
-                    ir.value_names.insert(declaration, name);
-                }
-                declaration
-            })
-            .collect::<Vec<_>>();
-        ir.exprs[invocation as usize] =
-            spliced_lambda_frame(ir, body, implementation, inline_callee, declarations);
-        ir.suspend_calls.remove(&invocation);
-        ir.suspend_call_overridden_results.remove(&invocation);
-    }
-    !capture_field_remains(ir, class, pending_property_roots, field)
+    Ok(!capture_field_remains(
+        ir,
+        class,
+        pending_property_roots,
+        field,
+    ))
 }
 
 fn capture_field_read(
