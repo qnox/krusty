@@ -1807,6 +1807,34 @@ fn interface_block_storage_follows_kotlinc_2_5() {
     assert_eq!(actual, expected);
 }
 
+/// A block property's initializer runs in the private-fields class that stores it, so a private
+/// block function it calls is reached through the accessor kotlinc gives that function, not
+/// directly: the storage class cannot invoke an interface's private method.
+#[test]
+fn interface_block_initializer_reaches_a_private_block_function() {
+    const SRC: &str = "interface I {\n\
+        \x20   companion {\n\
+        \x20       private fun make() = \"OK\"\n\
+        \x20       val value: String = make()\n\
+        \x20   }\n\
+        }\n\
+        fun box(): String = I.value\n";
+    let build = ReleaseBuild::new(
+        "PrivateCallInStorage",
+        SRC,
+        krusty::kotlin_version::KotlinVersion::V2_5_0,
+        &["+CompanionBlocks", "+CompanionExtensions"],
+    );
+    let (expected, actual) = build.box_results();
+    assert_eq!(expected, "OK", "kotlinc ran the program");
+    assert_eq!(actual, expected);
+    assert_eq!(
+        ReleaseBuild::class_files(&build.krusty),
+        ReleaseBuild::class_files(&build.reference),
+        "kotlinc's class files"
+    );
+}
+
 /// An interface's block-property storage keeps every fact of the property's field when it moves to
 /// the private-fields class: a `@Volatile` var's `ACC_VOLATILE`, a generic type's `Signature`, and
 /// FIELD-targeted annotations, beside its nullability. A class's own block storage keeps them too.
