@@ -53,3 +53,21 @@ fn typealias_exposing_a_less_visible_classifier_matches_kotlinc() {
         "diagnostic count"
     );
 }
+
+#[test]
+fn a_suppressed_exposure_is_accepted_like_kotlinc() {
+    let source = "@file:Suppress(\"EXPOSED_TYPEALIAS_EXPANDED_TYPE\")\n\nprivate class Hidden\n\ntypealias Alias = Hidden\n";
+    let result = common::compiler_diagnostics_with_shared_args(
+        &[("suppressedExposure.kt", source)],
+        &[common::stdlib_jar()],
+        &[],
+    );
+    let krusty_output = format!("{}{}", result.krusty_stderr, result.krusty_stdout);
+    let krusty_errors = render(&common::compiler_errors(&krusty_output));
+    let kotlinc_errors = render(&common::compiler_errors(&result.reference_stderr));
+    assert_eq!(kotlinc_errors, Vec::<String>::new(), "kotlinc diagnostics");
+    assert_eq!(
+        krusty_errors, kotlinc_errors,
+        "diagnostic list\n{krusty_output}"
+    );
+}

@@ -240,6 +240,9 @@ impl Checker<'_> {
             }
             None => declared,
         };
+        if self.suppresses_diagnostic("EXPOSED_TYPEALIAS_EXPANDED_TYPE") {
+            return;
+        }
         let Some((classifier, exposed, argument)) =
             self.exposed_classifier(expansion, alias, false)
         else {
