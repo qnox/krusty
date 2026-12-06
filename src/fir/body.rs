@@ -725,6 +725,9 @@ pub struct FirCastPlan {
     /// upper bound reached through nested parameters. `None` for any other target, which is
     /// checked as written.
     pub erased: Option<Ty>,
+    /// The operand's type and `T` erase to one classifier, as for an `is` test: the cast changes
+    /// only type arguments or nullability.
+    pub same_erased_upper_bound: bool,
 }
 
 /// Resolver-finalized facts used only by runtime type tests. Casts and null assertions carry no

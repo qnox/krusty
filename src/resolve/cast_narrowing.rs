@@ -9,7 +9,7 @@ use crate::symbol_source::SymbolSource;
 use crate::types::{Ty, TyKind};
 
 use super::scope::{NarrowPath, ScopeKind};
-use super::{Checker, CheckerScope};
+use super::{Checker, CheckerScope, ExprLowering};
 
 impl Checker<'_> {
     /// `Array` has no runtime type without its element: a bare `is Array`/`as Array` target is
@@ -24,6 +24,29 @@ impl Checker<'_> {
             );
         }
         bare
+    }
+
+    /// Publishes the runtime plan of the cast `e`: its type-parameter erasure, and whether the
+    /// operand's type and the target erase to one classifier (the rule `is` plans with), so that
+    /// the cast can only change type arguments or nullability.
+    pub(super) fn plan_runtime_cast(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        e: ExprId,
+        operand: Ty,
+        target: Ty,
+        safe_cast: bool,
+    ) {
+        let erased = self.runtime_cast_erasure(scope, target, safe_cast);
+        let same_erased_upper_bound =
+            crate::erased_upper_bound::same_erased_upper_bound(&self.fed_source(), operand, target);
+        self.expr_lowers.insert(
+            e,
+            ExprLowering::RuntimeCast {
+                erased,
+                same_erased_upper_bound,
+            },
+        );
     }
 
     /// What a runtime cast to `target` checks when `target` is a type parameter: its erasure over

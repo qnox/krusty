@@ -586,7 +586,8 @@ impl BodyLowering<'_> {
                                 operand,
                                 target.get(),
                             )
-                            .with_erased(plan.erased),
+                            .with_erased(plan.erased)
+                            .with_same_erased_upper_bound(plan.same_erased_upper_bound),
                         );
                         self.ir.written_casts.insert(cast);
                         cast
@@ -1798,15 +1799,24 @@ impl BodyLowering<'_> {
             // The bound a member was selected through names the call's dispatch class; the value
             // itself is not converted.
             FirConversionKind::BoundView { .. } => expression,
-            FirConversionKind::SmartCast { to } => self.ir.add_expr(IrExpr::type_op(
-                if to.get().is_reference() {
-                    IrTypeOp::Cast
-                } else {
-                    IrTypeOp::ImplicitCoercion
-                },
-                expression,
-                to.get(),
-            )),
+            FirConversionKind::SmartCast { to } => self.ir.add_expr(
+                IrExpr::type_op(
+                    if to.get().is_reference() {
+                        IrTypeOp::Cast
+                    } else {
+                        IrTypeOp::ImplicitCoercion
+                    },
+                    expression,
+                    to.get(),
+                )
+                // A smart cast to the operand's own classifier (the checker narrowed its
+                // nullability or type arguments) erases to it, as a written cast's plan records.
+                .with_same_erased_upper_bound(
+                    source_type
+                        .nominal_classifier()
+                        .is_some_and(|source| to.get().nominal_classifier() == Some(source)),
+                ),
+            ),
             FirConversionKind::PlatformNarrowing { narrowing, to } => {
                 let check = self
                     .body
