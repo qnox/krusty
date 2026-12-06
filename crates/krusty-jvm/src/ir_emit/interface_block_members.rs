@@ -53,6 +53,7 @@ pub(super) fn emit_clinit_steps(
     statics.sort_by_key(|&(_, s, _)| s.source_order == u32::MAX);
     let companion_initializer = ir.companion_clinit_body(c.fq_name);
     for step in static_fields::class_initializer_steps(ir, &statics) {
+        let terminal = step.diverges(emitter, companion_initializer);
         match step {
             ClassInitializerStep::ConstructCompanion => {
                 // The storage classes of the stored block properties initialize around the
@@ -70,6 +71,9 @@ pub(super) fn emit_clinit_steps(
                 if let Some(body) = companion_initializer {
                     emitter.emit_companion_clinit_body(c, fq_name, body, clinit, clinit_lines);
                 }
+                if terminal {
+                    break;
+                }
                 companion_blocks::emit_interface_storage_initialization(
                     ir,
                     c,
@@ -84,6 +88,9 @@ pub(super) fn emit_clinit_steps(
                 };
                 emitter.emit_interface_clinit_store(c, static_index, init, clinit, clinit_lines);
             }
+        }
+        if terminal {
+            break;
         }
     }
 }

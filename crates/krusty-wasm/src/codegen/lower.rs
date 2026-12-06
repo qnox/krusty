@@ -2259,6 +2259,13 @@ impl<'a> Body<'a> {
                 return Err(format!("a call to {}", callee_kind(&callee)));
             }
             IrExpr::Checked(operation) => {
+                if let krusty::ir::IrCheckedOperation::ExternalPropertyRead { target, .. }
+                | krusty::ir::IrCheckedOperation::ExternalPropertyWrite { target, .. } = &*operation
+                {
+                    let accessor = self.callables.property(*target)
+                        .and_then(|property| self.callables.callable(property.getter));
+                    krusty::trace_compiler!("lower", "unsupported Wasm property {target:?}: {:?}", accessor.map(|call| (call.physical_owner, &call.physical_name)));
+                }
                 return Err(format!(
                     "the expression `Checked` ({})",
                     checked_operation_name(&operation)
