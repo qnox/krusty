@@ -101,6 +101,16 @@ impl SymbolSource for CheckerModuleSymbols<'_> {
         }
     }
 
+    fn classifier_for_hierarchy(
+        &self,
+        internal: TypeName,
+    ) -> Option<std::sync::Arc<crate::libraries::LibraryType>> {
+        match self {
+            Self::Legacy(source) => source.classifier_for_hierarchy(internal),
+            Self::Streamed(source) => source.classifier_for_hierarchy(internal),
+        }
+    }
+
     fn sees_function(&self, function: &crate::libraries::FunctionInfo) -> bool {
         match self {
             Self::Legacy(source) => source.sees_function(function),
