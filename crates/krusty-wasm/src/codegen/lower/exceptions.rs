@@ -3,7 +3,7 @@
 use krusty::backend::BackendCompilerIntrinsic as CompilerIntrinsic;
 use krusty::fir::ExternalCallableId;
 use krusty::ir::IrCatch;
-use krusty::types::{type_name, TypeName};
+use krusty::types::TypeName;
 
 use super::*;
 use krusty::backend::throwable_storage::{suppression_list_type, SuppressionAccessor};
