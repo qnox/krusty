@@ -892,6 +892,9 @@ impl<'a> BodyLowering<'a> {
             dispatch_receiver: Some(owner),
             param_checks: vec![None; params.len()],
         });
+        if function.is_suspend() {
+            self.ir.suspend_funs.push(fun);
+        }
         self.ir.fn_source_names.insert(fun, function.name.clone());
         self.ir.fn_params.insert(
             fun,
@@ -1123,7 +1126,7 @@ impl<'a> BodyLowering<'a> {
                     implementation_parameter_identities: Vec::new(),
                     overridden_parameter_identities: Vec::new(),
                     implementation_result: ret,
-                    suspend: false,
+                    suspend: function.is_suspend(),
                     has_kotlin_superclass_override: false,
                     depth: 1,
                 });

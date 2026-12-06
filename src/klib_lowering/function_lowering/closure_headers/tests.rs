@@ -9,6 +9,7 @@ fn a_receiver_after_a_value_capture_keeps_its_origin_through_nested_recapture() 
     let receiver = symbol(KlibIrSymbolKind::ReceiverParameter, 1);
     let value = symbol(KlibIrSymbolKind::ValueParameter, 2);
     let mut header = FunctionHeader {
+        suspend: false,
         name: "factory".to_owned(),
         params: vec![Ty::String, Ty::Int],
         ret: Ty::Int,
@@ -99,6 +100,7 @@ fn instance_header() -> (FunctionHeader, KlibIrSymbol, KlibIrSymbol, Ty) {
     let formal = Ty::ty_param("T", Ty::nullable(Ty::obj("kotlin/Any")));
     let receiver_ty = Ty::obj_args("demo/Container", &[formal]);
     let header = FunctionHeader {
+        suspend: false,
         name: "member".into(),
         params: vec![formal],
         ret: formal,

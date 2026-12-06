@@ -69,6 +69,7 @@ pub(in super::super) fn initializer_header(
     }
     Ok(FunctionHeader {
         name: header.function.name.clone(),
+        suspend: false,
         params,
         ret: Ty::Unit,
         identities,
@@ -113,6 +114,7 @@ pub(in super::super) fn constructor_template_header(
     }
     Ok(FunctionHeader {
         name: header.function.name.clone(),
+        suspend: false,
         params,
         ret: super::super::class_headers::declared_receiver(header.contract),
         identities,
@@ -247,6 +249,7 @@ pub(in super::super) fn local_member_header(
         types.clone(),
     );
     header.extension_receiver = function.extension_receiver.is_some();
+    header.suspend = function.is_suspend();
     Ok(header)
 }
 
@@ -289,6 +292,7 @@ fn member_header(
 ) -> FunctionHeader {
     FunctionHeader {
         name: bound.name,
+        suspend: false,
         params: bound.params,
         ret: bound.ret,
         identities: bound.identities,

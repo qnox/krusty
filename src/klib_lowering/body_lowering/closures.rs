@@ -116,7 +116,8 @@ impl BodyLowering<'_> {
             function,
             &|signature| self.linker.local_class(signature),
         )?;
-        let header = closure_header(self.arena, function, types, &captures)?;
+        let mut header = closure_header(self.arena, function, types, &captures)?;
+        header.suspend = signature.suspend;
         if header.params()[captures.len()..] != *signature.params
             || header.result() != signature.ret
         {
@@ -136,9 +137,6 @@ impl BodyLowering<'_> {
         let implementation = declare_function(self.ir, &header);
         self.ir
             .record_lambda_type_parameters(implementation, type_parameters);
-        if signature.suspend {
-            self.ir.suspend_funs.push(implementation);
-        }
         self.ir.lambda_own_params_from.insert(
             implementation,
             u32::try_from(captures.len()).expect("a capture list fits u32"),

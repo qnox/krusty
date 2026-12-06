@@ -49,6 +49,7 @@ pub(super) struct ParameterValue {
 
 /// The declaration a body is lowered into, before the body exists.
 pub(super) struct FunctionHeader {
+    pub(super) suspend: bool,
     name: String,
     params: Vec<Ty>,
     ret: Ty,
@@ -501,6 +502,7 @@ pub(super) fn prepared_inline_header(
     let erased_result = read_type(function.return_type, selected.ret())?;
     Ok(FunctionHeader {
         name: function.name.clone(),
+        suspend: function.is_suspend(),
         params: declared.to_vec(),
         ret: selected.ret(),
         identities: identities
@@ -974,6 +976,7 @@ fn header(
     }
     Ok(FunctionHeader {
         name: function.name.clone(),
+        suspend: function.is_suspend(),
         params,
         ret,
         identities,
@@ -1218,6 +1221,7 @@ fn mismatch(detail: String) -> KlibBodyDeclineReason {
 pub(super) fn initialization_header(name: &str) -> FunctionHeader {
     FunctionHeader {
         name: name.to_owned(),
+        suspend: false,
         params: Vec::new(),
         ret: Ty::Unit,
         identities: Vec::new(),
@@ -1250,6 +1254,9 @@ pub(super) fn declare_function(ir: &mut IrFile, header: &FunctionHeader) -> FunI
             .value_receiver
             .and_then(|receiver| receiver.kotlin_class_internal()),
     });
+    if header.suspend {
+        ir.suspend_funs.push(function);
+    }
     ir.fn_source_names.insert(function, header.name.clone());
     ir.fn_params
         .insert(function, FnParamInfo::identities(header.identities.clone()));
