@@ -1435,9 +1435,15 @@ impl<'s> CallLinker for Linker<'_, 's> {
         argument: Ty,
         bound: Ty,
     ) -> bool {
-        self.sources
-            .callees
-            .constructor_bound(parameters, argument, bound)
+        let classes = super::same_library_class::ConstructorClassModel {
+            bodies: self.sources.bodies,
+            module: &self.active_module,
+            materialized: super::same_library_class::MaterializedClassModel {
+                classes: self.local_classes,
+                public: self.sources.callees.class_type_oracle(),
+            },
+        };
+        super::type_evidence::satisfies(Some(&classes), parameters, argument, bound)
     }
 
     fn enum_entry(
@@ -2494,7 +2500,6 @@ impl<'s> Linker<'_, 's> {
         let declared = declare_function(ir, &header);
         let callee = inline_functions::Candidate::new(declared, function, &header, selected);
         callee.declare(ir, self.root, identity, &mut |name| self.is_interface(name))?;
-        callee.register_suspension(ir);
         self.functions.insert(identity.clone(), declared);
         if let Some(formals) = self.private_members.get_mut(identity) {
             *formals = header.own_formals(function);
