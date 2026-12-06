@@ -884,7 +884,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         // A `Throwable` the RUNTIME provides. These classes are declared in no file either, but they do carry state — the
         // message — so the runtime allocates and fills one rather than the generator doing it.
         if let Some(descriptor) = super::super::super::intrinsics::throwable_descriptor(internal) {
-            return self.runtime_throwable(descriptor, &name, args, selected);
+            return self.runtime_throwable(internal, descriptor, args, selected);
         }
         // `Pair(a, b)`, the runtime's two-field carrier. Declared in no file either, and the
         // runtime already builds one for every `a to b` and for each step of a `withIndex` walk —
@@ -1032,6 +1032,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
     /// the caller pick the entry point. `Ok(None)` means the lowering left.
     pub(super) fn throwable_operands(
         &mut self,
+        owner: TypeName,
         name: &str,
         args: &[u32],
         selected: Option<&[Ty]>,
@@ -1042,7 +1043,31 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 .and_then(super::super::super::intrinsics::throwable_descriptor)
                 .is_some()
         };
+        use super::super::super::intrinsics::{classifier_matches, is_any};
         match (args, selected) {
+            // `AssertionError(message: Any?)` renders its operand and keeps it as the cause
+            // when the object is a Throwable.
+            ([argument], Some([only]))
+                if classifier_matches(owner, "kotlin/AssertionError")
+                    && only.non_null().obj_internal().is_some_and(is_any) =>
+            {
+                let object = self.coerce(*argument, Ty::nullable(Ty::obj("kotlin/Any")))?;
+                if self.terminated {
+                    return Ok(None);
+                }
+                let object = object.ok_or_else(|| declined!("a `Unit` message for `{name}`"))?;
+                let message =
+                    self.runtime_call("kt_throwable_render_message", &[any()], any(), &[object])?;
+                if self.terminated {
+                    return Ok(None);
+                }
+                let cause =
+                    self.runtime_call("kt_throwable_cause_of_message", &[any()], any(), &[object])?;
+                Ok(Some(ThrowableOperands::MessageAndCause {
+                    message: message.expect("the renderer returns a nullable reference"),
+                    cause: cause.expect("the cast returns a nullable reference"),
+                }))
+            }
             // `Throwable(cause)`: the runtime fills the message from it.
             ([argument], Some([only])) if cause_operand(only) => {
                 let Some(cause) =
@@ -1136,12 +1161,13 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
     /// constructors, each reaching the runtime entry point that fills what it was given.
     fn runtime_throwable(
         &mut self,
+        owner: TypeName,
         descriptor: &str,
-        name: &str,
         args: &[u32],
         selected: Option<&[Ty]>,
     ) -> Result<Option<Value>, Unsupported> {
-        let Some(operands) = self.throwable_operands(name, args, selected)? else {
+        let Some(operands) = self.throwable_operands(owner, &owner.render(), args, selected)?
+        else {
             return Ok(None);
         };
         if self.terminated {

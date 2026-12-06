@@ -1059,7 +1059,7 @@ impl<'a> FileLowering<'a> {
         let mut prefix_operands = 0usize;
         // Whether the `super(…)` this constructor writes reaches a `Throwable` the RUNTIME owns.
         // There is no constructor to call then, so the two fields are written here instead.
-        let mut throwable_base = false;
+        let mut throwable_base = None;
         // Whether this constructor writes its own prefix into the fields those parameters back.
         let mut stores_its_prefix = false;
         let (target, target_params): (Option<FuncId>, Vec<Ty>) = match &secondary.delegate {
@@ -1175,7 +1175,7 @@ impl<'a> FileLowering<'a> {
                     // The operands are read from the delegation's own arguments, so all four of
                     // Kotlin's forms reach the same two fields.
                     None if model::external_base(*owner).is_some() => {
-                        throwable_base = true;
+                        throwable_base = Some(*owner);
                         (None, target_params.clone())
                     }
                     // A superclass an earlier file laid out, through the entry its file exports
@@ -1316,27 +1316,27 @@ impl<'a> FileLowering<'a> {
                     .ins()
                     .store(trusted(), params[slot], this, offset);
             }
-            let mut operands = vec![this];
-            // The prefix this constructor was handed, passed on unchanged: a sibling of an inner
-            // class's constructor takes the same outer instance.
-            for index in 0..prefix_operands {
-                operands.push(params[index + 1]);
-            }
-            for (&argument, ty) in arguments.iter().zip(&target_params) {
-                let Some(value) = body.coerce(argument, *ty)? else {
-                    return Err("a `Unit` constructor delegation argument".into());
-                };
-                operands.push(value);
-            }
             if let Some(target) = target {
+                let mut operands = vec![this];
+                // The prefix this constructor was handed, passed on unchanged: a sibling of an inner
+                // class's constructor takes the same outer instance.
+                for index in 0..prefix_operands {
+                    operands.push(params[index + 1]);
+                }
+                for (&argument, ty) in arguments.iter().zip(&target_params) {
+                    let Some(value) = body.coerce(argument, *ty)? else {
+                        return Err("a `Unit` constructor delegation argument".into());
+                    };
+                    operands.push(value);
+                }
                 let func_ref = body.func_ref(target);
                 body.emit_call(func_ref, &operands)?;
-            } else if throwable_base {
+            } else if let Some(owner) = throwable_base {
                 // The base's storage, written in the place and order its constructor would have
                 // run. The operands are the delegation's own arguments, read the same way a direct
                 // `Exception(…)` reads them, so all four of Kotlin's forms land here.
                 let Some(written) =
-                    body.throwable_operands(&name, &arguments, Some(&target_params))?
+                    body.throwable_operands(owner, &name, &arguments, Some(&target_params))?
                 else {
                     return Ok(());
                 };
@@ -1350,7 +1350,7 @@ impl<'a> FileLowering<'a> {
                     ThrowableOperands::MessageAndCause { message, cause } => (message, cause),
                     ThrowableOperands::Cause(cause) => {
                         let rendered = body.runtime_call(
-                            "kt_throwable_message_of_cause",
+                            "kt_throwable_render_message",
                             &[any()],
                             any(),
                             &[cause],
@@ -1705,6 +1705,7 @@ impl<'a> FileLowering<'a> {
             // Kotlin's `null` message and a `null` cause.
             if parent.is_none() && model::external_base(declaration.superclass).is_some() {
                 let Some(operands) = body.throwable_operands(
+                    declaration.superclass,
                     &declaration.fq_name(),
                     &declaration.super_args,
                     Some(&declaration.super_ctor_params),
@@ -1726,7 +1727,7 @@ impl<'a> FileLowering<'a> {
                     ThrowableOperands::MessageAndCause { message, cause } => (message, cause),
                     ThrowableOperands::Cause(cause) => {
                         let rendered = body.runtime_call(
-                            "kt_throwable_message_of_cause",
+                            "kt_throwable_render_message",
                             &[any()],
                             any(),
                             &[cause],
@@ -1840,6 +1841,9 @@ impl<'a> FileLowering<'a> {
         let name = format!("{}.INSTANCE", self.ir.classes[class as usize].fq_name());
         let signature = self.signature_of(&[], any())?;
         self.emit_function(getter, signature, any(), &name, &mut |body, _| {
+            if let Some(owner) = owner {
+                body.check_failed_class_initialization(owner)?;
+            }
             if let Some(initializer) = enclosing_enum {
                 let func_ref = body.func_ref(initializer);
                 body.emit_call(func_ref, &[])?;
@@ -1882,7 +1886,7 @@ impl<'a> FileLowering<'a> {
                 body.builder
                     .ins()
                     .store(trusted(), one, slot_address, ACTIVATING);
-                let mut clear = |body: &mut BodyLowering<'_, '_, '_>| {
+                let clear = |body: &mut BodyLowering<'_, '_, '_>| -> Result<(), Unsupported> {
                     let zero = body.builder.ins().iconst(types::I8, 0);
                     body.builder
                         .ins()
@@ -1891,7 +1895,10 @@ impl<'a> FileLowering<'a> {
                 };
                 body.undone_on_failure(
                     &mut |body| body.activate_class(owner, |triggers| &triggers.before_companion),
-                    &mut clear,
+                    &mut |body| {
+                        clear(body)?;
+                        body.record_class_initialization_failure(owner)
+                    },
                 )?;
                 clear(body)?;
             }
@@ -1905,10 +1912,12 @@ impl<'a> FileLowering<'a> {
             let func_ref = body.func_ref(constructor);
             body.undone_on_failure(
                 &mut |body| body.emit_call(func_ref, &[instance]).map(drop),
-                // The next access constructs it again, and throws again, where Kotlin throws.
                 &mut |body| {
                     let null = body.builder.ins().iconst(types::I64, 0);
                     body.builder.ins().store(trusted(), null, slot_address, 0);
+                    if let Some(owner) = owner {
+                        body.record_class_initialization_failure(owner)?;
+                    }
                     Ok(())
                 },
             )?;

@@ -238,6 +238,14 @@ pub(super) fn throwable_descriptor(owner: krusty::types::TypeName) -> Option<&'s
         ),
         ("kotlin/AssertionError", "kt_type_assertion_error"),
         (
+            "kotlin/ExceptionInInitializerError",
+            "kt_type_exception_in_initializer_error",
+        ),
+        (
+            "kotlin/NoClassDefFoundError",
+            "kt_type_no_class_def_found_error",
+        ),
+        (
             "kotlin/NullPointerException",
             "kt_type_null_pointer_exception",
         ),
@@ -323,19 +331,13 @@ pub(super) fn is_number_base(owner: krusty::types::TypeName) -> bool {
 pub(super) enum ThrowableMessage {
     /// `message: String?` — the string IS the message, and a `null` stays `null`.
     Verbatim,
-    /// `message: Any?` — the message is its `toString`, which for `null` is `"null"`. This is
-    /// `AssertionError`'s only one-argument form, and the difference from [`Self::Verbatim`] is
-    /// observable exactly there: `AssertionError(null)` reports `null` where `Exception(null)`
-    /// reports no message at all.
+    /// Legacy object and scalar message signatures render the operand with `toString`.
     Rendered,
 }
 
-/// Which message a one-argument `Throwable` constructor takes, or `None` for one that is not a
-/// message at all.
-///
-/// `Throwable`'s constructors are told apart by this one parameter. A `cause: Throwable?` is the
-/// other one-argument form and answers `None`, because this `Throwable` has no cause field and
-/// accepting it would silently drop what the program passed.
+/// Which message a one-argument `Throwable` constructor takes. A `Throwable?` parameter
+/// supplies the cause instead. The caller handles `AssertionError(Any?)` separately because
+/// its operand can supply both fields.
 pub(super) fn throwable_message(ty: &Ty) -> Option<ThrowableMessage> {
     match ty.kind() {
         TyKind::Nullable(inner) | TyKind::PlatformNullable(inner) => throwable_message(&inner),

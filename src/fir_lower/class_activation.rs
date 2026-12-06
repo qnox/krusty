@@ -172,7 +172,8 @@ fn wasm_triggers(
             IrClassActivationStep::Companion(owner) => has_initializers(owner),
             IrClassActivationStep::OwnStatics(_)
             | IrClassActivationStep::OwnStaticsAfterCompanion(_)
-            | IrClassActivationStep::Dependency(_) => true,
+            | IrClassActivationStep::Dependency(_)
+            | IrClassActivationStep::CheckFailure(_) => true,
         });
     IrActivationTriggers {
         before_arguments: Box::default(),

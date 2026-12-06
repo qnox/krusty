@@ -1150,6 +1150,8 @@ extern const KType kt_type_runtime_exception;
 extern const KType kt_type_illegal_state_exception;
 extern const KType kt_type_illegal_argument_exception;
 extern const KType kt_type_assertion_error;
+extern const KType kt_type_exception_in_initializer_error;
+extern const KType kt_type_no_class_def_found_error;
 extern const KType kt_type_null_pointer_exception;
 extern const KType kt_type_class_cast_exception;
 extern const KType kt_type_index_out_of_bounds_exception;
@@ -1189,9 +1191,11 @@ extern const KType kt_type_result;
 KRef kt_result_box(KRef value);
 KRef kt_result_unbox(KRef box);
 
-/* `cause?.toString()`, for a subclass of `Throwable` the generator lays out itself: it writes the
-   two fields in place and needs the same rendering `kt_throwable_new_from_cause` performs. */
-KRef kt_throwable_message_of_cause(KRef cause);
+/* The message derived by `Throwable(cause)` and `AssertionError(message)`. */
+KRef kt_throwable_render_message(KRef object);
+
+/* The cause retained by `AssertionError(message)`, the nullable Throwable cast of its argument. */
+KRef kt_throwable_cause_of_message(KRef object);
 
 /* Its `message`, or NULL. */
 KRef kt_throwable_message(KRef self);
@@ -1225,6 +1229,8 @@ extern KRef kt_pending;
 
 /* The same slot through a call, for the runtime's own use. */
 KRef kt_pending_exception(void);
+void kt_wrap_class_initialization_failure(void);
+void kt_throw_failed_class_initialization(KRef message);
 
 /* A clause took it; nothing is in flight any more. */
 void kt_clear_pending(void);
