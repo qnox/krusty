@@ -544,6 +544,37 @@ impl BodyLowering<'_, '_, '_> {
                     && realization.is_member_function()
                     && realization.member_realization
                         == krusty::libraries::MemberRealization::Dispatch;
+                if let Some(receiver) = dispatch_receiver.filter(|_| {
+                    virtual_interface_member
+                        && realization.compiler_operation().is_none()
+                        && realization
+                            .klib_body_declaration_modifiers
+                            .is_some_and(|modifiers| modifiers.is_suspend())
+                }) {
+                    let frame = krusty::backend::published_dependency_member_frame(
+                        self.file.ir,
+                        site,
+                        realization,
+                        callee,
+                    )?;
+                    let identity = realization.member_slot_identity().ok_or_else(|| {
+                        declined!("a suspend interface member without its declaration identity")
+                    })?;
+                    let physical = super::super::super::intrinsics::FunctionSignature::new(
+                        owner,
+                        &name,
+                        &frame.declared_parameters,
+                        frame.declared_result,
+                    );
+                    return self.dependency_interface_stub(
+                        identity,
+                        super::implementor_dispatch::DependencyInterfaceMember::Function(physical),
+                        receiver,
+                        args,
+                        &frame.applied_parameters,
+                        frame.applied_result,
+                    );
+                }
                 let export = if virtual_interface_member {
                     None
                 } else {
