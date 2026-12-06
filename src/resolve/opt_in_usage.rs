@@ -643,7 +643,7 @@ impl Checker<'_> {
     /// kotlinc accepts `kotlin.ExperimentalCollectionLiteralsApi` wherever `+CollectionLiterals` is
     /// enabled: the feature's own stdlib factories carry that marker.
     fn accepted_by_enabled_feature(&self, marker: TypeName) -> bool {
-        self.file.language.collection_literals_enabled
+        self.file.language.unsupported_collection_literals.is_none()
             && marker == type_name("kotlin/ExperimentalCollectionLiteralsApi")
     }
 

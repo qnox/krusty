@@ -298,6 +298,13 @@ impl Checker<'_> {
         let operator = function
             .operator_span
             .expect("an operator function must retain its modifier span");
+        if function.name == "of" {
+            if let Some(report) = &self.file.language.unsupported_collection_literals {
+                self.diags
+                    .error_named(operator, report.name, report.message.clone());
+            }
+            return;
+        }
         match function.name.as_str() {
             "set" => {
                 let parameters = &function.params[function.context_count..];

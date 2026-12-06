@@ -22,7 +22,6 @@ fn both(stem: &str, files: &[(&str, &str)], flags: &[&str]) -> (Vec<Reported>, V
     let reference_out = dir.join(format!("{stem}-reference"));
     std::fs::create_dir_all(&reference_out).expect("reference output directory");
     let mut reference_args = vec![
-        LANGUAGE.to_string(),
         "-d".to_string(),
         reference_out.to_string_lossy().into_owned(),
         "-cp".to_string(),
@@ -38,7 +37,7 @@ fn both(stem: &str, files: &[(&str, &str)], flags: &[&str]) -> (Vec<Reported>, V
         common::kotlinc_compile(&reference_args).expect("reference kotlinc available");
     let out = std::process::Command::new(common::krusty_binary())
         .args(flags)
-        .args([LANGUAGE, "-no-stdlib", "-cp"])
+        .args(["-no-stdlib", "-cp"])
         .arg(common::stdlib_jar())
         .arg("-d")
         .arg(dir.join(format!("{stem}-krusty")))
@@ -56,7 +55,7 @@ fn both(stem: &str, files: &[(&str, &str)], flags: &[&str]) -> (Vec<Reported>, V
 }
 
 fn assert_same(stem: &str, files: &[(&str, &str)], expected_count: usize) {
-    let (reference, krusty) = both(stem, files, &[]);
+    let (reference, krusty) = both(stem, files, &[LANGUAGE]);
     assert_eq!(
         reference.len(),
         expected_count,
@@ -186,8 +185,30 @@ class EquivalentBounds<T> {
     let (reference, actual) = both(
         "of_compatibility",
         &[("Main.kt", source)],
-        &["-Xrender-internal-diagnostic-names"],
+        &[LANGUAGE, "-Xrender-internal-diagnostic-names"],
     );
     assert_eq!(reference.len(), 3, "reference ledger: {reference:#?}");
+    assert_eq!(actual, reference);
+}
+
+#[test]
+fn operator_of_requires_collection_literals() {
+    let source = r#"operator fun of(vararg values: String): String = ""
+class Items {
+    operator fun of(vararg values: String): Items = Items()
+    companion object {
+        operator fun of(vararg values: Int): Items? = null
+    }
+}
+fun enclosing() {
+    operator fun of(vararg values: String): String = ""
+}
+"#;
+    let (reference, actual) = both(
+        "of_without_collection_literals",
+        &[("Main.kt", source)],
+        &["-Xrender-internal-diagnostic-names"],
+    );
+    assert_eq!(reference.len(), 4, "reference ledger: {reference:#?}");
     assert_eq!(actual, reference);
 }
