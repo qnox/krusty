@@ -73,10 +73,24 @@ fn declared_names_distinguish_member_local_and_anonymous_classes() {
     let mut member = IrClass::synthetic(type_name("demo/Outer"));
     member.is_source_declared = true;
     let member = ir.add_class(member);
-    let mut local = IrClass::synthetic(type_name("demo/Local"));
+    // A source local class names itself by its naming provenance, not by its physical identity.
+    let mut local = IrClass::synthetic(type_name("demo/L0"));
     local.is_source_declared = true;
     local.is_local_class = true;
     let local = ir.add_class(local);
+    ir.local_class_name_provenance.insert(
+        local,
+        IrLocalClassNameProvenance {
+            source: crate::ir::IrLocalClassNameRoot::Source(crate::ir::IrModuleSource {
+                source: crate::fir::SourceFileId::from_raw(0),
+                package: type_name("demo"),
+            }),
+            lexical_owner: None,
+            segments: Box::new(["box".to_owned(), "Local".to_owned()]),
+            ordinal: None,
+            parents: Box::new([]),
+        },
+    );
     let mut anonymous = IrClass::synthetic(type_name("demo/Anonymous"));
     anonymous.is_source_declared = true;
     anonymous.is_anonymous_object = true;
@@ -105,6 +119,42 @@ fn declared_names_distinguish_member_local_and_anonymous_classes() {
     let names = declared_class(&ir, anonymous);
     assert_eq!(names.kind(), ReflectionNameKind::Anonymous);
     assert_eq!(names.package, "demo");
+}
+
+#[test]
+fn a_local_class_takes_its_simple_name_from_its_recorded_naming_only() {
+    let mut ir = IrFile::default();
+    // A serialized body's local class records its declaration site and no source provenance.
+    let mut serialized = IrClass::synthetic(type_name("demo/$Local$0"));
+    serialized.is_source_declared = true;
+    serialized.is_local_class = true;
+    serialized.site_name = Some(crate::ir::IrSiteClassName {
+        container: crate::ir::IrSiteClassContainer::Package(type_name("demo")),
+        name: "Counted".into(),
+    });
+    let serialized = ir.add_class(serialized);
+    // One that recorded no naming has no name, never one spelled from its physical identity.
+    let mut unnamed = IrClass::synthetic(type_name("demo/Spelled"));
+    unnamed.is_source_declared = true;
+    unnamed.is_local_class = true;
+    let unnamed = ir.add_class(unnamed);
+
+    assert_eq!(
+        declared_class(&ir, serialized),
+        ReflectionNames {
+            package: "demo".into(),
+            simple: Some("Counted".into()),
+            qualified: None,
+        }
+    );
+    assert_eq!(
+        declared_class(&ir, unnamed),
+        ReflectionNames {
+            package: "demo".into(),
+            simple: None,
+            qualified: None,
+        }
+    );
 }
 
 fn qualified(ir: &IrFile, class: ClassId) -> Option<String> {
