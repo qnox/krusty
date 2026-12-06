@@ -450,13 +450,37 @@ fn a_multiplatform_source_set_compiles_its_fragments_into_one_program() {
         "compilerCommandFragments",
     );
 
-    let scratch = common::scratch_dir().expect("allocate the compiler command's directory");
+    assert_native_fragments(COMMON, NATIVE, "");
+}
+
+#[test]
+fn native_fragments_use_builtin_members_of_the_actual_typealias() {
+    if !native_compiler_available() {
+        return;
+    }
+    let source = include_str!("fixtures/actualAliasBuiltinCrossWidthMembers.kt");
+    if let Some(reference) = common::kotlin_native_multimodule_outcome(source) {
+        assert!(
+            matches!(reference, common::NativeModulesOutcome::Answer(answer) if answer == "OK")
+        );
+    }
+    let modules =
+        krusty::conformance::split_modules(source).expect("the fixture declares its fragments");
+    let [common, platform] = modules.as_slice() else {
+        panic!("the fixture has one common and one platform fragment");
+    };
+    let platform = format!("{}\nfun main() {{ println(box()) }}", platform.files[0].1);
+    assert_native_fragments(&common.files[0].1, &platform, "OK");
+}
+
+fn assert_native_fragments(common: &str, native: &str, expected: &str) {
+    let scratch = crate::common::scratch_dir().expect("allocate the compiler command's directory");
     let common_source = scratch.join("common.kt");
     let native_source = scratch.join("native.kt");
-    std::fs::write(&common_source, COMMON).expect("write common.kt");
-    std::fs::write(&native_source, NATIVE).expect("write native.kt");
+    std::fs::write(&common_source, common).expect("write common.kt");
+    std::fs::write(&native_source, native).expect("write native.kt");
 
-    let compiled = Command::new(common::krusty_binary())
+    let compiled = Command::new(crate::common::krusty_binary())
         .args([
             "kotlinc-native",
             "-Xmulti-platform",
@@ -483,9 +507,13 @@ fn a_multiplatform_source_set_compiles_its_fragments_into_one_program() {
         (Some(0), String::new(), String::new()),
         "the program compiles and links silently"
     );
-    let run = common::run_freshly_written(&mut Command::new(scratch.join("app.kexe")))
+    let run = crate::common::run_freshly_written(&mut Command::new(scratch.join("app.kexe")))
         .expect("run the Native program");
-    assert_eq!(completed(run), (Some(0), String::new(), String::new()));
+    let (status, stdout, stderr) = completed(run);
+    assert_eq!(
+        (status, stdout.trim_end(), stderr.as_str()),
+        (Some(0), expected, "")
+    );
     std::fs::remove_dir_all(&scratch).expect("remove the compiler command's directory");
 }
 

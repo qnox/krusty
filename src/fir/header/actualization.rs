@@ -83,6 +83,9 @@ pub struct ActualizedDeclarationPair {
 #[derive(Clone, Debug, Default)]
 pub struct Actualization {
     pub pairs: Vec<ActualizedDeclarationPair>,
+    /// The provider declarations that implement expect functions of actual typealiases.
+    pub(crate) alias_functions:
+        crate::fx_hash::HashMap<DeclarationId, crate::source::ActualizedAliasFunction>,
     /// Top-level implementations that did NOT write `actual`.
     ///
     /// A declaration sharing an `expect`'s package, kind, name, receiver and arity is the
@@ -1299,6 +1302,7 @@ pub fn actualization(
     }
     let mut incompatible = crate::fx_hash::HashSet::default();
     let mut unactualized_members: Vec<UnactualizedMembers> = Vec::new();
+    let mut alias_functions = crate::fx_hash::HashMap::default();
     let mut incompatible_members = crate::fx_hash::HashMap::default();
     let mut incompatible_actuals = Vec::new();
     let mut select_top_level = |stub: &DeclarationStub, aliases: &[ActualizedAlias]| {
@@ -1589,7 +1593,7 @@ pub fn actualization(
                     .filter_map(|owner| bindings.inherited_dependency_members.get(&owner))
                     .flatten()
             };
-            let discharged_by_dependency = || match dependency_members::implementations(
+            let mut discharged_by_dependency = || match dependency_members::implementations(
                 headers,
                 bindings,
                 &actualized_aliases,
@@ -1597,7 +1601,14 @@ pub fn actualization(
                 &key.1,
                 dependency_scope(),
             ) {
-                dependency_members::Discharge::Implemented => true,
+                dependency_members::Discharge::Implemented(member) => {
+                    if dependency_alias_target {
+                        if let Some(target) = member.actual_target {
+                            alias_functions.insert(child.id, target);
+                        }
+                    }
+                    true
+                }
                 dependency_members::Discharge::Unprovable => dependency_alias_target,
                 dependency_members::Discharge::Owed => {
                     dependency_alias_target
@@ -1730,6 +1741,7 @@ pub fn actualization(
         .collect::<Vec<_>>();
     Actualization {
         pairs,
+        alias_functions,
         unmarked,
         unactualized_members,
         incompatible_members,
@@ -2144,6 +2156,7 @@ mod tests {
         result: crate::types::Ty,
     ) -> InheritedDependencyMember {
         InheritedDependencyMember {
+            actual_target: None,
             kind: DeclarationKind::Function,
             name: name.to_owned(),
             parameters: parameters.into(),
@@ -2164,6 +2177,7 @@ mod tests {
         mutable: bool,
     ) -> InheritedDependencyMember {
         InheritedDependencyMember {
+            actual_target: None,
             kind: DeclarationKind::Property,
             name: name.to_owned(),
             parameters: Box::default(),
