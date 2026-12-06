@@ -382,6 +382,9 @@ impl Body<'_> {
         class: ClassId,
         steps: fn(&krusty::ir::IrActivationTriggers) -> &[IrClassActivationStep],
     ) -> Result<(), Unsupported> {
+        if self.run_enum_initializer(class)? {
+            return Ok(());
+        }
         let steps = steps(&self.ir.classes[class as usize].activation.wasm).to_vec();
         self.run_activation_steps(&steps, None)
     }
@@ -394,6 +397,9 @@ impl Body<'_> {
         class: ClassId,
         initializing: Option<ClassId>,
     ) -> Result<(), Unsupported> {
+        if self.run_enum_initializer(class)? {
+            return Ok(());
+        }
         let steps = self.ir.classes[class as usize].activation.steps.clone();
         // The owner's statics written after its companion object run when the companion has been
         // constructed, not before it: the companion's getter runs them itself.
@@ -450,7 +456,18 @@ impl Body<'_> {
         Ok(())
     }
 
-    fn run_activation_steps(
+    /// Run the shared initializer when a use reaches an enum.
+    pub(super) fn run_enum_initializer(&mut self, class: ClassId) -> Result<bool, Unsupported> {
+        let Some(initializer) = self.ir.enum_initializers().get(&class) else {
+            return Ok(false);
+        };
+        let function = self.functions[*initializer as usize]
+            .ok_or("an enum initializer without an emitted body")?;
+        self.code.call(function);
+        Ok(true)
+    }
+
+    pub(super) fn run_activation_steps(
         &mut self,
         steps: &[IrClassActivationStep],
         initializing: Option<ClassId>,

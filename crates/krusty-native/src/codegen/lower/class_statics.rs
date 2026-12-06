@@ -10,8 +10,9 @@ use super::*;
 use krusty::backend::class_statics::{ClassStaticPlan, ClassStaticTarget};
 use krusty::ir::IrClassActivationStep;
 
-const STATICS_STARTED: i64 = 1;
-const STATICS_COMPLETE: i64 = 2;
+const STATICS_ROOTED: i64 = 1;
+const STATICS_STARTED: i64 = 2;
+const STATICS_COMPLETE: i64 = 3;
 
 /// A file's class static plan, and the emitted initializer of each class it gives statics.
 pub(super) struct FileClassStatics {
@@ -56,7 +57,8 @@ impl FileClassStatics {
 struct ClassInitializer {
     /// `kt_classinit_<class>`: runs the class's statics at most once.
     function: FuncId,
-    /// Zero before the phase starts, then `STATICS_STARTED` or `STATICS_COMPLETE`.
+    /// Zero before the phase starts. The first phase records `STATICS_ROOTED` before the
+    /// initializers can run, then each phase records `STATICS_STARTED` and `STATICS_COMPLETE`.
     flag: DataId,
 }
 
@@ -103,28 +105,16 @@ impl<'a> FileLowering<'a> {
         let ir = self.ir;
         let mut work = Vec::new();
         for group in self.class_statics.plan.classes() {
-            let rooted = group
-                .statics
-                .iter()
-                .chain(group.after_companion.as_deref().into_iter().flatten())
-                .map(|&index| (self.statics[index as usize], ir.statics[index as usize].ty))
-                .collect::<Vec<_>>();
             work.push((
                 group.class,
                 StaticsPhase::BeforeCompanion,
                 group.statics.to_vec(),
-                rooted,
             ));
             if let Some(after) = &group.after_companion {
-                work.push((
-                    group.class,
-                    StaticsPhase::AfterCompanion,
-                    after.to_vec(),
-                    Vec::new(),
-                ));
+                work.push((group.class, StaticsPhase::AfterCompanion, after.to_vec()));
             }
         }
-        for (class, phase, statics, roots) in work {
+        for (class, phase, statics) in work {
             let declarations: Vec<_> = statics
                 .iter()
                 .map(|&index| {
@@ -171,25 +161,23 @@ impl<'a> FileLowering<'a> {
                     let started = body.builder.ins().icmp_imm_s(IntCC::NotEqual, state, 0);
                     body.builder.ins().bor(started, unfinished)
                 } else {
-                    state
+                    body.builder.ins().icmp_imm_s(
+                        IntCC::UnsignedGreaterThanOrEqual,
+                        state,
+                        STATICS_STARTED,
+                    )
                 };
                 body.builder.ins().brif(skip, done, &[], run, &[]);
 
                 body.continue_in(run);
+                if phase == StaticsPhase::BeforeCompanion {
+                    body.root_class_static_storage(class)?;
+                }
                 let flag_address = body.data_address(flag);
                 let started = body.builder.ins().iconst(types::I8, STATICS_STARTED);
                 body.builder
                     .ins()
                     .store(trusted(), started, flag_address, 0);
-                // The first phase roots both phases' slots. Reentrant code can store a value
-                // in a later slot while its explicit initializer still has to wait.
-                for &(slot, ty) in &roots {
-                    if body.carrier(ty) != Carrier::Ref {
-                        continue;
-                    }
-                    let address = body.data_address(slot);
-                    body.runtime_call("kt_gc_add_global_root", &[any()], Ty::Unit, &[address])?;
-                }
                 for &(slot, ty, init) in &declarations {
                     let Some(init) = init else {
                         continue;
@@ -311,6 +299,52 @@ impl FileLowering<'_> {
 }
 
 impl BodyLowering<'_, '_, '_> {
+    /// Register the static reference slots of both phases before any initializer can write them.
+    /// Enum entries can reenter their owner's activation before either phase executes.
+    pub(super) fn root_class_static_storage(&mut self, class: ClassId) -> Result<(), Unsupported> {
+        let statics = &self.file.class_statics;
+        let groups = statics.plan.classes();
+        let Ok(group) = groups.binary_search_by_key(&class, |group| group.class) else {
+            return Ok(());
+        };
+        let group = &groups[group];
+        let slots: Vec<_> = group
+            .statics
+            .iter()
+            .chain(group.after_companion.as_deref().into_iter().flatten())
+            .filter_map(|&index| {
+                let index = index as usize;
+                (self.carrier(self.file.ir.statics[index].ty) == Carrier::Ref)
+                    .then_some(self.file.statics[index])
+            })
+            .collect();
+        if slots.is_empty() {
+            return Ok(());
+        }
+
+        let flag = statics.initializers[&(class, StaticsPhase::BeforeCompanion)].flag;
+        let address = self.data_address(flag);
+        let state = self.builder.ins().load(types::I8, trusted(), address, 0);
+        let registered = self.builder.ins().icmp_imm_u(IntCC::NotEqual, state, 0);
+        let register = self.builder.create_block();
+        let done = self.builder.create_block();
+        self.builder
+            .ins()
+            .brif(registered, done, &[], register, &[]);
+
+        self.continue_in(register);
+        for slot in slots {
+            let address = self.data_address(slot);
+            self.runtime_call("kt_gc_add_global_root", &[any()], Ty::Unit, &[address])?;
+        }
+        let address = self.data_address(flag);
+        let rooted = self.builder.ins().iconst(types::I8, STATICS_ROOTED);
+        self.builder.ins().store(trusted(), rooted, address, 0);
+        self.builder.ins().jump(done, &[]);
+        self.continue_in(done);
+        Ok(())
+    }
+
     /// Initialize `class` for a use of it: the steps its recorded activation runs for that use
     /// on Kotlin/Native ([`krusty::ir::IrActivationTriggers`]).
     ///
@@ -322,8 +356,22 @@ impl BodyLowering<'_, '_, '_> {
         class: ClassId,
         steps: fn(&krusty::ir::IrActivationTriggers) -> &[IrClassActivationStep],
     ) -> Result<(), Unsupported> {
+        if let Some(initializer) = self.file.ir.enum_initializers().get(&class) {
+            let function = self.file.functions[*initializer as usize]
+                .ok_or("an enum initializer without an emitted body")?;
+            let function = self.func_ref(function);
+            self.emit_call(function, &[])?;
+            return Ok(());
+        }
         let steps = steps(&self.file.ir.classes[class as usize].activation.native).to_vec();
-        for step in steps {
+        self.run_activation_steps(&steps)
+    }
+
+    pub(super) fn run_activation_steps(
+        &mut self,
+        steps: &[IrClassActivationStep],
+    ) -> Result<(), Unsupported> {
+        for &step in steps {
             match step {
                 IrClassActivationStep::OwnStatics(owner) => {
                     self.run_class_statics(owner, StaticsPhase::BeforeCompanion)?
