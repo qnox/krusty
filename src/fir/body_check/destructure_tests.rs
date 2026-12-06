@@ -114,7 +114,7 @@ fn multiple_smartcast_destructure_projects_each_component_receiver() {
         .get("component1")
         .expect("component1 must resolve through IC1");
     let Some(FirConversion {
-        kind: FirConversionKind::SmartCast { to },
+        kind: FirConversionKind::SmartCast { to, .. },
         ..
     }) = component1.conversion
     else {
@@ -127,7 +127,7 @@ fn multiple_smartcast_destructure_projects_each_component_receiver() {
         .expect("component2 must resolve through IC2");
     assert_eq!(component1.value, component2.value);
     if let Some(FirConversion {
-        kind: FirConversionKind::SmartCast { to },
+        kind: FirConversionKind::SmartCast { to, .. },
         ..
     }) = component2.conversion
     {

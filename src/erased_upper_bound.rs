@@ -7,7 +7,7 @@
 use std::collections::HashSet;
 
 use crate::symbol_source::SymbolSource;
-use crate::types::{ClassifierRole, Ty, TyKind};
+use crate::types::{ClassifierRole, Ty, TyKind, TypeName};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ErasedBound {
@@ -16,11 +16,45 @@ enum ErasedBound {
 }
 
 pub(crate) fn same_erased_upper_bound(source: &dyn SymbolSource, operand: Ty, target: Ty) -> bool {
-    erased_bound(source, operand)
-        .is_some_and(|operand| Some(operand) == erased_bound(source, target))
+    same_erased_bounds(operand, target, |name| {
+        source.classifier(name).and_then(|ty| ty.classifier_role())
+    })
 }
 
-fn erased_bound(source: &dyn SymbolSource, ty: Ty) -> Option<ErasedBound> {
+/// Compare already resolved types at the checked FIR boundary. Kotlin's builtin callable
+/// classifiers are sufficient to normalize the nominal and structural forms of a function type.
+pub(crate) fn same_checked_type_erasure(operand: Ty, target: Ty) -> bool {
+    same_erased_bounds(operand, target, |name| {
+        let classifier = crate::libraries::function_classifiers::classifier(name)?;
+        if classifier.is_reflective() {
+            return None;
+        }
+        function_role(classifier.arity(), classifier.is_suspend())
+    })
+}
+
+fn function_role(arity: usize, suspend: bool) -> Option<ClassifierRole> {
+    let arity = u8::try_from(arity).ok()?;
+    Some(if suspend {
+        ClassifierRole::SuspendFunctionOfArity(arity)
+    } else {
+        ClassifierRole::FunctionOfArity(arity)
+    })
+}
+
+fn same_erased_bounds(
+    operand: Ty,
+    target: Ty,
+    classify: impl Fn(TypeName) -> Option<ClassifierRole>,
+) -> bool {
+    erased_bound(&classify, operand)
+        .is_some_and(|operand| Some(operand) == erased_bound(&classify, target))
+}
+
+fn erased_bound(
+    classify: &impl Fn(TypeName) -> Option<ClassifierRole>,
+    ty: Ty,
+) -> Option<ErasedBound> {
     let mut current = ty.non_null();
     let mut seen = HashSet::new();
     loop {
@@ -30,7 +64,7 @@ fn erased_bound(source: &dyn SymbolSource, ty: Ty) -> Option<ErasedBound> {
             }
             TyKind::DefinitelyNotNull(inner) => current = inner.non_null(),
             TyKind::Obj(name, _) => {
-                let role = source.classifier(name).and_then(|ty| ty.classifier_role());
+                let role = classify(name);
                 return Some(match role {
                     Some(
                         role @ (ClassifierRole::FunctionOfArity(_)
@@ -42,12 +76,8 @@ fn erased_bound(source: &dyn SymbolSource, ty: Ty) -> Option<ErasedBound> {
                 });
             }
             TyKind::Fun(signature) => {
-                let arity = u8::try_from(signature.params.len()).ok()?;
-                return Some(ErasedBound::Function(if signature.suspend {
-                    ClassifierRole::SuspendFunctionOfArity(arity)
-                } else {
-                    ClassifierRole::FunctionOfArity(arity)
-                }));
+                return function_role(signature.params.len(), signature.suspend)
+                    .map(ErasedBound::Function);
             }
             TyKind::TyParam(..)
             | TyKind::Var(..)

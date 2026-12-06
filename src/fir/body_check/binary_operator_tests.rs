@@ -413,7 +413,7 @@ fn a_comparator_lambda_subtracts_its_enhanced_parameters_as_ints() {
         matches!(
             kind(lambda, lhs),
             FirExprKind::ImplicitConversion {
-                conversion: FirConversion { kind: FirConversionKind::SmartCast { to }, .. },
+                conversion: FirConversion { kind: FirConversionKind::SmartCast { to, .. }, .. },
                 ..
             } if to.get() == Ty::Int
         ),

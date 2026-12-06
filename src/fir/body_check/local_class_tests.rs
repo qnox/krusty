@@ -127,7 +127,7 @@ fn inferred_intersection_delegate_carries_its_selected_interface_projection() {
         &conversion.kind,
         FirExprKind::ImplicitConversion {
             conversion: FirConversion {
-                kind: FirConversionKind::SmartCast { to },
+                kind: FirConversionKind::SmartCast { to, .. },
                 ..
             },
             ..

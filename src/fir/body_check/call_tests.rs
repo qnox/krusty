@@ -1519,7 +1519,7 @@ fn smartcast_primitive_binary_receiver_keeps_its_unbox_boundary() {
         body.expr(lhs).expect("converted left operand").kind,
         FirExprKind::ImplicitConversion {
             conversion: FirConversion {
-                kind: FirConversionKind::SmartCast { to },
+                kind: FirConversionKind::SmartCast { to, .. },
                 ..
             },
             ..
@@ -1598,7 +1598,7 @@ fn generic_call_solves_mixed_lower_constraints_with_its_declared_bound() {
         value,
         conversion:
             FirConversion {
-                kind: FirConversionKind::SmartCast { to },
+                kind: FirConversionKind::SmartCast { to, .. },
                 ..
             },
     } = &root.kind
@@ -3253,7 +3253,7 @@ fn smart_casted_implicit_receiver_call_retains_its_conversion() {
         .dispatch_receiver
         .and_then(|receiver| receiver.conversion)
         .expect("narrowed implicit receiver must publish a conversion");
-    let FirConversionKind::SmartCast { to } = conversion.kind else {
+    let FirConversionKind::SmartCast { to, .. } = conversion.kind else {
         panic!("narrowed implicit receiver must use a smart-cast conversion")
     };
     assert_eq!(to.get(), Ty::obj("Create"));
@@ -4098,7 +4098,7 @@ fn java_sam_platform_number_is_explicitly_narrowed_before_primitive_operator() {
                 value,
                 conversion:
                     FirConversion {
-                        kind: FirConversionKind::SmartCast { to },
+                        kind: FirConversionKind::SmartCast { to, .. },
                         ..
                     },
             } = converted.kind

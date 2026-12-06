@@ -39,7 +39,7 @@ fn flow_intersection_type_argument_preserves_all_bounds_in_checked_fir() {
     let [FirCallArgument::Expression {
         conversion:
             Some(FirConversion {
-                kind: FirConversionKind::SmartCast { to },
+                kind: FirConversionKind::SmartCast { to, .. },
                 ..
             }),
         ..

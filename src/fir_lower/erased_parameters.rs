@@ -23,7 +23,7 @@ impl BodyLowering<'_> {
                 FirConversionKind::NumericWidening { to }
                 | FirConversionKind::NumericConversion { to }
                 | FirConversionKind::NullabilityWidening { to }
-                | FirConversionKind::SmartCast { to }
+                | FirConversionKind::SmartCast { to, .. }
                 | FirConversionKind::PlatformNarrowing { to, .. }
                 | FirConversionKind::FunctionValue { to, .. },
             ) => to.get(),

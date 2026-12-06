@@ -1799,7 +1799,10 @@ impl BodyLowering<'_> {
             // The bound a member was selected through names the call's dispatch class; the value
             // itself is not converted.
             FirConversionKind::BoundView { .. } => expression,
-            FirConversionKind::SmartCast { to } => self.ir.add_expr(
+            FirConversionKind::SmartCast {
+                to,
+                same_erased_upper_bound,
+            } => self.ir.add_expr(
                 IrExpr::type_op(
                     if to.get().is_reference() {
                         IrTypeOp::Cast
@@ -1809,13 +1812,7 @@ impl BodyLowering<'_> {
                     expression,
                     to.get(),
                 )
-                // A smart cast to the operand's own classifier (the checker narrowed its
-                // nullability or type arguments) erases to it, as a written cast's plan records.
-                .with_same_erased_upper_bound(
-                    source_type
-                        .nominal_classifier()
-                        .is_some_and(|source| to.get().nominal_classifier() == Some(source)),
-                ),
+                .with_same_erased_upper_bound(same_erased_upper_bound),
             ),
             FirConversionKind::PlatformNarrowing { narrowing, to } => {
                 let check = self

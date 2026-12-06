@@ -72,7 +72,7 @@ impl BodyLowering<'_> {
     pub(super) fn dispatch_class(&self, receiver: Option<FirReceiver>) -> Option<TypeName> {
         let receiver = receiver?;
         let ty = match receiver.conversion.map(|conversion| conversion.kind) {
-            Some(FirConversionKind::SmartCast { to } | FirConversionKind::BoundView { to }) => {
+            Some(FirConversionKind::SmartCast { to, .. } | FirConversionKind::BoundView { to }) => {
                 to.get()
             }
             _ => return self.unconverted_dispatch_class(receiver.value),
