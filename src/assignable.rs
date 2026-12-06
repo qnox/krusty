@@ -458,11 +458,12 @@ fn assignable_inner(cx: &TyCtx, oracle: &dyn TypeOracle, sub: Ty, sup: Ty) -> bo
         return assignable_inner(cx, oracle, inner, sup)
             || assignable_inner(cx, oracle, Ty::nullable(inner), sup);
     }
-    // A non-null Java collection `(Mutable)X` is the interval `MutableX..X`: as a target it accepts
-    // what its read-only upper face accepts, and as a source its mutable lower face fits wherever
-    // either face does.
+    // A non-null flexible Java type keeps its lower bound and accepts what its upper face
+    // accepts. A collection's upper face is the read-only classifier. A reference array's is
+    // `Array<out E>`. As a source the lower face fits wherever either face does, because that
+    // face is a subtype of the upper one.
     if let TyKind::MutabilityFlexible(inner) = sup.kind() {
-        let upper = oracle.platform_flexible_upper_bound(inner);
+        let upper = platform_shape_upper_bound(oracle.platform_flexible_upper_bound(inner));
         return assignable_inner(cx, oracle, sub, upper);
     }
     if let TyKind::MutabilityFlexible(inner) = sub.kind() {
@@ -821,10 +822,12 @@ fn flexible_bound_matches(oracle: &dyn TypeOracle, inner: Ty, other: Ty) -> bool
                 || same_type_argument_with(oracle, other, Ty::nullable(upper))))
 }
 
-/// `other` matches the non-null collection `(Mutable)X` at its mutable or its read-only face.
+/// `other` matches a non-null flexible Java type at its lower bound or its upper face: the
+/// read-only collection, or `Array<out E>` for a reference array.
 fn mutability_bound_matches(oracle: &dyn TypeOracle, inner: Ty, other: Ty) -> bool {
+    let upper = platform_shape_upper_bound(oracle.platform_flexible_upper_bound(inner));
     same_type_argument_with(oracle, other, inner)
-        || same_type_argument_with(oracle, other, oracle.platform_flexible_upper_bound(inner))
+        || (upper != inner && same_type_argument_with(oracle, other, upper))
 }
 
 /// Resolve a generic argument only for invariant identity comparison. A free type parameter becomes
@@ -1210,6 +1213,28 @@ mod tests {
         assert!(ok(one, one));
         // Raw targets deliberately query class ownership, not generic assignability.
         assert!(ok(one, raw));
+    }
+
+    #[test]
+    fn not_null_java_array_accepts_covariant_upper_bound() {
+        let element = Ty::platform_nullable(Ty::String);
+        let java = Ty::mutability_flexible(g("kotlin/Array", &[element]));
+        let covariant = g("kotlin/Array", &[Ty::out_projection(Ty::String)]);
+        let invariant = g("kotlin/Array", &[Ty::String]);
+        assert!(ok(covariant, java), "Array<out String> overrides the Java array");
+        assert!(ok(invariant, java), "Array<String> is the invariant lower bound");
+        assert!(
+            ok(java, covariant),
+            "the Java array is usable as Array<out String>"
+        );
+        assert!(
+            !ok(covariant, g("kotlin/Array", &[element])),
+            "a Kotlin array stays invariant"
+        );
+        assert!(!ok(
+            g("kotlin/Array", &[Ty::out_projection(s("kotlin/Any"))]),
+            java
+        ));
     }
 
     #[test]

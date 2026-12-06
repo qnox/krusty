@@ -94,10 +94,13 @@ fn apply_java_nullability(ty: Ty, nullability: Option<JavaNullability>) -> Ty {
     match nullability {
         // `@NotNull T` is `T & Any`: a nullable argument substituted for `T` stays non-null. A
         // collection keeps the mutability its Java type leaves open: `@NotNull List<T>` is
-        // `(Mutable)List<T!>`, not `MutableList<T!>`.
+        // `(Mutable)List<T!>`, not `MutableList<T!>`. A reference array keeps that same non-null
+        // interval: the invariant `Array<T>` stays the lower bound, and common type semantics
+        // reads `Array<out T>` as its upper bound, so `Array<out String>` overrides
+        // `String @NotNull []`.
         Some(JavaNullability::NotNull) => {
             let ty = ty.definitely_non_null();
-            if super::super::jvm_class_map::platform_flexible_upper_bound(ty) != ty {
+            if java_type_keeps_flexible_upper_bound(ty) {
                 Ty::mutability_flexible(ty)
             } else {
                 ty
@@ -115,6 +118,13 @@ fn apply_java_nullability(ty: Ty, nullability: Option<JavaNullability>) -> Ty {
         }
         None => Ty::platform_nullable(ty),
     }
+}
+
+/// Whether `@NotNull` still leaves a non-null flexible interval. A mapped collection keeps
+/// `(Mutable)X..X`. A reference array keeps `Array<T>..Array<out T>`: this provider retains the
+/// invariant lower bound, and common type semantics reads the covariant upper bound.
+fn java_type_keeps_flexible_upper_bound(ty: Ty) -> bool {
+    super::super::jvm_class_map::platform_flexible_upper_bound(ty) != ty || ty.is_reference_array()
 }
 
 /// Fix the nullability of the written type `path` addresses below a classifier whose arguments are
@@ -358,6 +368,22 @@ mod tests {
             java_type_nullability(Ty::ty_param("E", any), Some(JavaNullability::NotNull)),
             Ty::ty_param("E", any),
             "`@NotNull E` stays `E & Any`"
+        );
+    }
+
+    #[test]
+    fn not_null_reference_array_keeps_covariant_upper_bound() {
+        let base = Ty::obj("fixtures/Base");
+        assert_eq!(
+            java_type_nullability(Ty::array(base), Some(JavaNullability::NotNull)),
+            Ty::mutability_flexible(Ty::obj_args(
+                "kotlin/Array",
+                &[Ty::platform_nullable(base)],
+            )),
+        );
+        assert_eq!(
+            java_type_nullability(Ty::obj("kotlin/IntArray"), Some(JavaNullability::NotNull)),
+            Ty::obj("kotlin/IntArray"),
         );
     }
 
