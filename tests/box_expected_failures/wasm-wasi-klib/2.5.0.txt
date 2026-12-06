@@ -58,7 +58,6 @@ callableReference/function/kt32462.kt
 callableReference/function/local/enumExtendsTrait.kt
 callableReference/generticReferences.kt
 callableReference/kt52270.kt
-callableReference/property/accessorForPropertyWithPrivateSetter.kt
 casts/asForConstants.kt
 casts/asToNothing.kt
 casts/genericLambdaBridgeCast.kt
@@ -76,7 +75,6 @@ classes/kt2566_2.kt
 classes/nestedInitBlocksWithLambda.kt
 closures/captureInSuperConstructorCall/kt4174a.kt
 closures/closuresAsSingleton.kt
-collectionLiterals/stdlibSequence.kt
 collections/clashWithInternalMapMethod.kt
 constants/kt9532.kt
 contracts/referenceToGenericInDeserializedContract.kt
