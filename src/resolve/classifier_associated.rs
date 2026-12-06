@@ -666,8 +666,7 @@ impl Checker<'_> {
         };
         self.diags.error_named(
             span,
-            crate::diag::DiagnosticName::parse("INVISIBLE_REFERENCE")
-                .expect("cataloged invisible reference diagnostic"),
+            crate::diag::names::INVISIBLE_REFERENCE,
             format!("Cannot access '{declaration}': it is {visibility} in {container}."),
         );
     }
