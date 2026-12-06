@@ -27,3 +27,30 @@ fn an_override_of_a_final_property_is_overriding_final_member() {
         "open class A { val p: Int = 1 }\nclass B : A() {\n    override val p: Int = 2\n}\n",
     )]);
 }
+
+#[test]
+fn only_matched_overrides_reject_written_default_values() {
+    let source = r#"interface Base {
+    fun withDefault(value: Int = 0): Int
+    fun withoutDefault(value: Int): Int
+}
+class Child : Base {
+    override fun withDefault(value: Int = 1): Int = value
+    override fun withoutDefault(value: Int = 2): Int = value
+    override fun missing(value: Int = 3): Int = value
+}
+"#;
+    let result = common::compiler_diagnostics_with_shared_args(
+        &[("Defaults.kt", source)],
+        &[common::stdlib_jar()],
+        &["-Xrender-internal-diagnostic-names".to_owned()],
+    );
+    assert_eq!(
+        result
+            .reference_stderr
+            .matches("[DEFAULT_VALUE_NOT_ALLOWED_IN_OVERRIDE]")
+            .count(),
+        2
+    );
+    common::expect_identical_rejection(&result, "overriding parameter defaults");
+}

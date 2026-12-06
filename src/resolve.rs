@@ -33591,7 +33591,9 @@ impl<'a> Checker<'a> {
                                 )
                             });
                     }
-                    if !overrides_super {
+                    if overrides_super {
+                        self.check_override_default_values(scope, m);
+                    } else {
                         let declarations = candidates
                             .iter()
                             .filter(|candidate| candidate.visibility != Visibility::Private)
@@ -33610,6 +33612,9 @@ impl<'a> Checker<'a> {
                                 .map(|candidate| candidate.callable.owner)
                         });
                         self.report_unmatched_function_override(cl, m, final_owner, &declarations);
+                        if final_owner.is_some() {
+                            self.check_override_default_values(scope, m);
+                        }
                     }
                 }
                 if !self.signature_defaults_only || default_owned_class {
