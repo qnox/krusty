@@ -446,6 +446,10 @@ fn synthesize_hash_code(
         // data object would then hash alike. It returns the hash of the object's SOURCE qualified
         // name (`Origin.Owned`, dots for nesting) as a compile-time constant, which distinguishes
         // two singletons without giving either identity-dependent behaviour.
+        // A `value object` is not data: like any full value class without properties it hashes to 0.
+        [] if !ir.classes[class as usize].is_data => {
+            ir.add_expr(IrExpr::Const(crate::ir::IrConst::Int(0)))
+        }
         [] => {
             let source_name = ir.class_source_qualified_name(class).ok_or(
                 FirFileLoweringFailure::MissingClassSourceQualifiedName(declaration),
