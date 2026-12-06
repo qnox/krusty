@@ -297,6 +297,16 @@ fn defect(quirk: Quirk) -> Option<Defect> {
     match quirk {
         Quirk::InlineObjectInnerClassKeepsOriginalSingletonName
         | Quirk::InlineObjectInnerClassKeepsOriginalSamWrapperName => None,
+        Quirk::NullAssertionErrorObjectMessageIsAbsent => Some(Defect {
+            fixed_on: &[KotlincPlatform::Jvm],
+            source: r#"fun box(): String = AssertionError(null as Any?).message ?: "<absent>""#,
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Answer("<absent>".to_string()),
+            fixed: Outcome::Answer("null".to_string()),
+            wasm: None,
+            otherwise: &[],
+        }),
         Quirk::NativeIntegerDivisionByZeroHasNoMessage => Some(Defect {
             fixed_on: &[KotlincPlatform::Jvm],
             source: INTEGER_DIVISION_BY_ZERO_MESSAGE,
@@ -721,6 +731,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         | Quirk::NumberedInlineRootFollowsBytecodeOrder
         | Quirk::InlineCallableReferenceReceiverHasDollarPrefix
         | Quirk::UnresolvedClassLiteralArgumentMustBeConst
+        | Quirk::KlibInitializersUseLegacyFailureProtocol
         | Quirk::AnnotationArgumentDiagnosedOnWholeExpression
         | Quirk::LocalVariableAnnotationArgumentIsNotConstant
         | Quirk::ReturnValueCheckerHasNoDefaultMode
@@ -862,6 +873,51 @@ fn the_fix_is_what_the_platforms_without_the_defect_give() {
             {
                 assert_eq!(outcome, defect.fixed, "{quirk:?} on {platform:?}");
             }
+        }
+    }
+}
+
+#[test]
+fn initializer_failure_uses_the_release_runtime() {
+    let source = include_str!("kotlinc_defects/initializerFailureRuntime.kt");
+    let fixed = Outcome::Answer("ExceptionInInitializerError;NoClassDefFoundError".to_owned());
+    let release = ReferenceProfile::of_release(environment_release());
+    let quirk = Quirk::KlibInitializersUseLegacyFailureProtocol;
+    for platform in [
+        KotlincPlatform::Jvm,
+        KotlincPlatform::Native,
+        KotlincPlatform::WasmJs,
+        KotlincPlatform::WasmWasi,
+    ] {
+        let expected = if release.has_on(quirk, platform) {
+            let legacy = match platform {
+                KotlincPlatform::Native => {
+                    "FileFailedToInitializeException;FileFailedToInitializeException"
+                }
+                KotlincPlatform::WasmJs | KotlincPlatform::WasmWasi => {
+                    "IllegalStateException;returned"
+                }
+                KotlincPlatform::Jvm => unreachable!("the legacy protocol is KLIB-only"),
+            };
+            Outcome::Answer(legacy.to_owned())
+        } else {
+            fixed.clone()
+        };
+        let program = Defect {
+            fixed_on: &[],
+            source,
+            java: &[],
+            separate_fragments: false,
+            with_defect: expected.clone(),
+            fixed: fixed.clone(),
+            wasm: None,
+            otherwise: &[],
+        };
+        if let Some(outcome) = kotlinc_outcome(platform, &program) {
+            assert_eq!(outcome, expected, "{platform:?} kotlinc");
+        }
+        if let Some(outcome) = krusty_outcome(platform, &program, &[]) {
+            assert_eq!(outcome, expected, "{platform:?} Krusty");
         }
     }
 }
