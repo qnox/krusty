@@ -1201,6 +1201,14 @@ impl<'a> BodyLowering<'a> {
         if let Some(read) = self.atomic_reference_read(lowered, actual, expected) {
             return Ok(read);
         }
+        // A prepared copy states the erasure of its type parameters as the type arguments of its
+        // calls, so a value declared with them is read at its erasure there: a parameter typed
+        // `suspend R.() -> T` is passed where `suspend Any?.() -> Any?` is expected.
+        let erased = self.header.erased(actual);
+        if erased != actual && is_value_of(erased, expected) {
+            let coerced = self.coercion(lowered, expected);
+            return Ok(self.typed(coerced, expected));
+        }
         let upcast = self
             .upcast(lowered, actual, expected)
             .ok_or(KlibBodyDeclineReason::ImplicitConversion)?;
