@@ -4198,7 +4198,6 @@ compiler/testData/diagnostics/tests/override/NoInapplicableOperatorModifierOnAny
 compiler/testData/diagnostics/tests/override/NoOverrideAndWeakenedVisibilityOnOneLine.kt
 compiler/testData/diagnostics/tests/override/NonGenerics.kt
 compiler/testData/diagnostics/tests/override/ObjectDelegationManyImpl.kt
-compiler/testData/diagnostics/tests/override/OverridingFinalMember.kt
 compiler/testData/diagnostics/tests/override/ParentInheritsManyImplementations.kt
 compiler/testData/diagnostics/tests/override/ProtectedAndPrivateFromSupertypes.kt
 compiler/testData/diagnostics/tests/override/ToAbstractMembersFromSuper-kt1996.kt

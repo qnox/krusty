@@ -144,6 +144,7 @@ fn open_libraries(
     inputs.push(KlibLibraryInput::platform_stdlib(stdlib, semantics));
     inputs.extend(super::super::box_lane::wasm_test_library(
         target.compilation_target(),
+        krusty::kotlin_version::environment_release(),
     ));
     KlibLibraries::open(&inputs).map_err(|error| error.to_string())
 }

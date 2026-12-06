@@ -2022,6 +2022,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 internal,
                 args,
                 ctor_params,
+                declared_params,
                 external_target,
                 defaults,
                 default_prefix_count,
@@ -2053,7 +2054,10 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                     id,
                     internal,
                     &args,
-                    ctor_params.as_deref(),
+                    objects::ConstructorParams {
+                        selected: ctor_params.as_deref(),
+                        declared: declared_params.as_deref(),
+                    },
                     (!omitted.is_empty()).then_some(omitted.as_slice()),
                     placement,
                 )
@@ -2225,6 +2229,19 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             {
                 self.realized_operation_call(id, getter, Some(*receiver), &[], None, *result)
                     .expect("the guard selected a getter with an exact operation")
+            }
+            IrExpr::Checked(ref checked_op)
+                if let IrCheckedOperation::ExternalPropertyWrite {
+                    target,
+                    receiver: Some(receiver),
+                    arguments,
+                    result,
+                    ..
+                } = &**checked_op
+                    && let Some(setter) = self.throwable_suppression_setter(*target) =>
+            {
+                self.realized_operation_call(id, setter, Some(*receiver), arguments, None, *result)
+                    .expect("the guard selected the Throwable suppression setter")
             }
             // `array.size` read through its getter, as an expanded library body reads it.
             IrExpr::Checked(ref checked_op)

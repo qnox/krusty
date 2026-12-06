@@ -415,6 +415,7 @@ impl<'a> KlibBodyCallable<'a> {
             kind: self.kind,
             parameters: self.params,
             result: self.ret,
+            declaration: Some(self.signature()),
         })
     }
 

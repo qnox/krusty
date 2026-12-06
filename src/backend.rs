@@ -38,6 +38,7 @@ pub mod receiver_property_accessors;
 pub mod reference_names;
 pub(crate) mod source_atomic_fields;
 mod source_class_members;
+pub mod throwable_storage;
 pub use source_class_members::SourceMemberAnnotations;
 pub mod value_classes;
 
