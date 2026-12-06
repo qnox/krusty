@@ -285,11 +285,12 @@ fn an_object_s_inherited_forwarders_precede_its_static_initializer() {
 }
 
 #[test]
-fn an_enum_s_bridges_precede_its_static_initializer() {
+fn an_enum_places_inherited_forwarders_before_values_and_erased_bridges_after_it() {
     assert_same_member_order(
         "EnumBridgeBeforeInitializer",
         "interface Pick<T> { fun pick(t: T): Int = 0 }\n\
-         enum class Mode : Pick<String> {\n\
+         interface Default { fun inherited(): String = \"value\" }\n\
+         enum class Mode : Default, Pick<String> {\n\
          \x20   ON, OFF;\n\
          \x20   override fun pick(t: String): Int = 1\n\
          }\n",
