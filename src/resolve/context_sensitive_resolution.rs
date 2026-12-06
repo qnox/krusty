@@ -40,7 +40,12 @@ pub(super) fn contextual_test_classifier(
 ) -> Option<TypeName> {
     use crate::types::{type_name_nested_child, ClassifierDeclarationName};
 
-    let expected = definite_contextual_type(source, expected, &has_extra_bounds)?;
+    let expected = definite_contextual_type(
+        source,
+        expected,
+        &has_extra_bounds,
+        &mut crate::fx_hash::HashSet::default(),
+    )?;
     let mut scope = expected.obj_internal()?;
     let mut visited = crate::fx_hash::HashSet::default();
     while visited.insert(scope) {
@@ -76,6 +81,7 @@ fn definite_contextual_type(
     source: &dyn SymbolSource,
     expected: Ty,
     has_extra_bounds: &impl Fn(Ty) -> bool,
+    active: &mut crate::fx_hash::HashSet<crate::types::TyParamName>,
 ) -> Option<Ty> {
     use crate::types::TyKind;
 
@@ -84,19 +90,30 @@ fn definite_contextual_type(
         TyKind::Nullable(inner)
         | TyKind::PlatformNullable(inner)
         | TyKind::DefinitelyNotNull(inner)
-        | TyKind::OutProjection(inner) => definite_contextual_type(source, inner, has_extra_bounds),
-        TyKind::TyParam(identity, bound)
-            if !matches!(bound.kind(), TyKind::Intersection(_))
-                && !has_extra_bounds(expected)
-                && source.type_variable_bounds(identity.as_str()).len() <= 1 =>
-        {
-            definite_contextual_type(source, bound, has_extra_bounds)
+        | TyKind::OutProjection(inner) => {
+            definite_contextual_type(source, inner, has_extra_bounds, active)
+        }
+        TyKind::TyParam(identity, bound) | TyKind::Var(identity, bound) => {
+            if has_extra_bounds(expected) || !active.insert(identity) {
+                return None;
+            }
+            let declared = source.type_variable_bounds(identity.as_str());
+            let selected = match declared.as_slice() {
+                [] if !matches!(bound.kind(), TyKind::Intersection(_)) => Some(bound),
+                [single] => Some(*single),
+                _ => None,
+            };
+            let resolved = selected.and_then(|selected| {
+                definite_contextual_type(source, selected, has_extra_bounds, active)
+            });
+            active.remove(&identity);
+            resolved
         }
         TyKind::Intersection(parts) => {
             let ctx = crate::assignable::TyCtx::new();
             let oracle = crate::symbol_resolver::SourceOracle(source);
             parts.iter().copied().find_map(|part| {
-                let root = definite_contextual_type(source, part, has_extra_bounds)?;
+                let root = definite_contextual_type(source, part, has_extra_bounds, active)?;
                 if parts.iter().all(|other| {
                     part == *other || crate::assignable::is_subtype(&ctx, &oracle, part, *other)
                 }) {
