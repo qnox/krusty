@@ -4630,7 +4630,7 @@ pub(crate) fn finalized_streamed_signature_index(
                 "fir",
                 "signature finalization declined {declaration:?}: {reason}",
             );
-            stop_with_failure!(declaration);
+            failed.push(declaration);
         }
     }
     emit_publication_diagnostics!();
