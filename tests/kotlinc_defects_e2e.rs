@@ -197,6 +197,9 @@ const NULL_CAST_TO_NON_NULL_TYPE: &str = include_str!("kotlinc_defects/nullCastT
 const NULL_CAST_TO_NON_NULL_TYPE_PARAMETER: &str =
     include_str!("kotlinc_defects/nullCastToNonNullTypeParameter.kt");
 
+/// `NullablePrimitiveUnboxTraps`: a null `Array<Int?>` element unboxed to `Int`.
+const NULL_ARRAY_ELEMENT_UNBOX: &str = include_str!("kotlinc_defects/nullArrayElementUnbox.kt");
+
 /// `ReadOnlyCollectionIsNoMutableCollection`: a read-only `listOf` asked whether it is a
 /// `MutableList`.
 const READ_ONLY_LIST_IS_MUTABLE_LIST: &str =
@@ -645,6 +648,16 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             wasm: None,
             otherwise: &[],
         }),
+        Quirk::NullablePrimitiveUnboxTraps => Some(Defect {
+            fixed_on: &[KotlincPlatform::Jvm],
+            source: NULL_ARRAY_ELEMENT_UNBOX,
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Trap,
+            fixed: Outcome::Answer("OK".to_string()),
+            wasm: None,
+            otherwise: &[],
+        }),
         Quirk::ReadOnlyCollectionIsNoMutableCollection => Some(Defect {
             fixed_on: &[KotlincPlatform::Jvm],
             source: READ_ONLY_LIST_IS_MUTABLE_LIST,
@@ -844,6 +857,32 @@ fn the_flag_of_each_quirks_kind_fixes_it() {
                 assert_eq!(outcome, reference, "{quirk:?} on {platform:?} {other}");
             }
         }
+    }
+}
+
+/// A null `Array<Int?>` element unboxed to `Int` throws a catchable `NullPointerException` on the
+/// JVM, including when `-Xfix-kotlinc-defects` names the Wasm trap.
+#[test]
+fn a_null_array_element_unbox_throws_a_catchable_npe_on_the_jvm() {
+    let defect = defect(Quirk::NullablePrimitiveUnboxTraps).expect("the defect has a program");
+    let fixed = defect.fixed.clone();
+    assert_eq!(
+        kotlinc_outcome(KotlincPlatform::Jvm, &defect),
+        Some(fixed.clone())
+    );
+    assert_eq!(
+        krusty_outcome(KotlincPlatform::Jvm, &defect, &[]),
+        Some(fixed.clone())
+    );
+    for flag in [
+        "-Xfix-kotlinc-defects",
+        "-Xfix-kotlinc-defects=NullablePrimitiveUnboxTraps",
+    ] {
+        assert_eq!(
+            krusty_outcome(KotlincPlatform::Jvm, &defect, &[flag]),
+            Some(fixed.clone()),
+            "{flag}"
+        );
     }
 }
 

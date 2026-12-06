@@ -25,6 +25,15 @@ impl Body<'_> {
                 self.cast(arg, type_operand, null)
             }
             // `as Int` and `as Int?` on a reference check it against the primitive's box.
+            // Unboxing a value that is already that box (`Int? as Int`) reads through a null
+            // while the Wasm defect is reproduced, and throws the JVM's NullPointerException
+            // once it is fixed.
+            IrTypeOp::Cast | IrTypeOp::CastNonNull
+                if check.null_unbox_traps
+                    || self.is_nullable_primitive_unbox(arg, type_operand) =>
+            {
+                self.nullable_primitive_unbox(arg, type_operand, check.null_unbox_traps)
+            }
             IrTypeOp::Cast | IrTypeOp::CastNonNull if self.is_primitive_cast(arg, type_operand) => {
                 self.checked_primitive_cast(arg, type_operand)
             }
@@ -40,6 +49,17 @@ impl Body<'_> {
                 self.coercion(id, op, arg, type_operand, null)
             }
         }
+    }
+
+    /// Whether `as` of `arg` to `target` unboxes a value whose type is already that nullable
+    /// primitive.
+    fn is_nullable_primitive_unbox(&self, arg: u32, target: Ty) -> bool {
+        target.boxed_ref().is_some()
+            && self
+                .type_of(arg)
+                .ok()
+                .flatten()
+                .is_some_and(|source| source.is_nullable() && source.non_null() == target)
     }
 
     /// A cast to a non-null type is the cast to its nullable form, then a null check: `as String`

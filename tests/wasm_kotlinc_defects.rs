@@ -6,7 +6,9 @@
 //! `StringCompareToAnswersOnlyTheSign` (`wasm-js` only),
 //! `InvokeCallTakesFirstOfAmbiguousExtensionProperties`,
 //! `StringBuilderReversedRangeIsIllegalArgument`, `SuspendFunctionCastChecksSuspendInterface`,
-//! `NullCastToNonNullTypeIsClassCast`, `NullCastToNonNullTypeParameterIsUnchecked`, `NullReceiverIsNotChecked` (a call on a `null` receiver
+//! `NullCastToNonNullTypeIsClassCast`, `NullCastToNonNullTypeParameterIsUnchecked`,
+//! `NullablePrimitiveUnboxTraps` (unboxing a null `Array<Int?>` element traps),
+//! `NullReceiverIsNotChecked` (a call on a `null` receiver
 //! traps), classes initializing after their constructor arguments,
 //! the messages of an integer division or remainder by zero,
 //! `WasmFloatingPointTextIsNotConstantFolded` (a body template prints `1e-5` as `0.00001`), and
@@ -88,6 +90,12 @@ const DEFECTS: &[WasmDefect] = &[
         stem: "wasmNullCastToNonNullTypeParameter",
         source: include_str!("kotlinc_defects/nullCastToNonNullTypeParameter.kt"),
         observed: Observed::Answer("accepted"),
+        targets: BOTH,
+    },
+    WasmDefect {
+        stem: "wasmNullArrayElementUnbox",
+        source: include_str!("kotlinc_defects/nullArrayElementUnbox.kt"),
+        observed: Observed::Trap,
         targets: BOTH,
     },
     WasmDefect {
@@ -234,6 +242,50 @@ fn reproduces(defect: &WasmDefect, target: WasmTarget) {
             "{stem} on {} must trap as the reference does, got {outcome:?}",
             target.name()
         ),
+    }
+    std::fs::remove_dir_all(work).unwrap();
+}
+
+#[test]
+fn a_null_array_element_unbox_throws_when_the_defect_is_fixed() {
+    use krusty::features::LangFeatures;
+    use krusty::kotlin_version::{Quirk, QuirkFixes};
+
+    let source = include_str!("kotlinc_defects/nullArrayElementUnbox.kt");
+    let stem = "wasmNullArrayElementUnboxFixed";
+    let named = format!(
+        "-Xfix-kotlinc-defects={}",
+        Quirk::NullablePrimitiveUnboxTraps.name()
+    );
+    let fixes = QuirkFixes::from_argument(&named).unwrap().unwrap();
+    let work = std::env::temp_dir().join(format!("{stem}-{}", std::process::id()));
+    std::fs::create_dir_all(&work).unwrap();
+    for target in [WasmTarget::Js, WasmTarget::Wasi] {
+        let lane = WasmLane { target };
+        assert!(
+            focused_wasm_lane_available(&lane, stem),
+            "{stem} requires its {} lane",
+            target.name()
+        );
+        let backend = lane.backend("").unwrap();
+        let features = LangFeatures::from_environment().with_fixes(fixes);
+        let inputs = [(stem.to_owned(), source.to_owned())];
+        let compiled = super::box_lane::compile_with_features(
+            &inputs,
+            source,
+            lane.test_target(),
+            &backend,
+            "box",
+            super::DECLINE_PREFIX,
+            &features,
+        )
+        .unwrap_or_else(|error| panic!("{stem} on {} did not compile: {error:?}", target.name()));
+        assert_eq!(
+            lane.run_artifacts(&work, stem, "fixed", source, compiled),
+            Outcome::Pass,
+            "{} fixed null array-element unbox",
+            target.name()
+        );
     }
     std::fs::remove_dir_all(work).unwrap();
 }

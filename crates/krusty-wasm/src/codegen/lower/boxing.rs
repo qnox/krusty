@@ -1,6 +1,7 @@
 //! Boxing and unboxing a scalar where a use carries it as a reference (see
 //! `crate::boxes`).
 
+use super::exceptions::NullOperand;
 use super::objects::any;
 use super::*;
 
@@ -31,6 +32,23 @@ impl Body<'_> {
             Some(value) => self.runtime.box_form(self.module, ty, value)?,
             None => None,
         })
+    }
+
+    /// Unbox a value whose type is already the nullable primitive. While
+    /// [`krusty::kotlin_version::Quirk::NullablePrimitiveUnboxTraps`] is reproduced, a null is
+    /// read through and the program traps. Once that defect is fixed, a null throws the JVM's
+    /// `NullPointerException` and the value is then read out of its box.
+    pub(super) fn nullable_primitive_unbox(
+        &mut self,
+        arg: u32,
+        target: Ty,
+        trap: bool,
+    ) -> Result<(), Unsupported> {
+        self.value(arg, any())?;
+        if !trap {
+            self.reject_null(REFERENCE, NullOperand::NullPointer)?;
+        }
+        self.unbox(target)
     }
 
     /// Read the `ty` value out of the box the frontend checked the reference on the stack is.

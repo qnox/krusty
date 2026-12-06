@@ -1,7 +1,5 @@
-// WITH_STDLIB
-// A null `Array<Int?>` element stays null for a reference consumer. A primitive consumer unboxes
-// it, and that unbox throws.
-
+// Unboxing a null `Array<Int?>` element throws a catchable NullPointerException. kotlinc-wasm
+// reads through the null instead.
 fun primitive(n: Int): Int = n
 
 fun box(): String {
