@@ -327,13 +327,21 @@ impl Checker<'_> {
         position: usize,
         parameter: DeclaredParameter<'_>,
     ) -> Option<(String, Span)> {
+        let is_value_parameter_site = |site| {
+            matches!(
+                site,
+                None | Some(crate::types::PropertyAnnotationSite::ValueParameter)
+            )
+        };
         let (annotation, arguments) = parameter
             .annotations
             .iter()
             .zip(parameter.annotation_args)
             .find(|(annotation, _)| {
-                self.annotation_identity_in_scope(scope, annotation)
-                    .is_some_and(|resolved| resolved.matches(INTRODUCED_AT))
+                is_value_parameter_site(annotation.property_site)
+                    && self
+                        .annotation_identity_in_scope(scope, annotation)
+                        .is_some_and(|resolved| resolved.matches(INTRODUCED_AT))
             })?;
         let span = Span::new(annotation.at, annotation.application_end);
         if let Some((index, declaration)) = self.resolved_index.zip(declaration) {
@@ -341,7 +349,14 @@ impl Checker<'_> {
             if let Some(version) = index
                 .parameter_applied_annotations(declaration, position)
                 .iter()
-                .find(|applied| applied.annotation.matches(INTRODUCED_AT))
+                .find(|applied| {
+                    is_value_parameter_site(
+                        applied
+                            .written
+                            .as_ref()
+                            .and_then(|written| written.use_site),
+                    ) && applied.annotation.matches(INTRODUCED_AT)
+                })
                 .and_then(|applied| version_argument(&applied.arguments))
             {
                 return Some((version.to_owned(), span));

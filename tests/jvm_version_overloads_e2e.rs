@@ -162,6 +162,11 @@ fun withoutDefault(@IntroducedAt("1") x: Int) = x
 fun variadic(@IntroducedAt("1") vararg x: Int) = x.size
 fun descending(@IntroducedAt("2") a: Int = 0, @IntroducedAt("1") b: Int = 1) = a + b
 fun requiredAfter(@IntroducedAt("1") a: Int = 0, b: Int) = a + b
+class SetterSite(
+    @setparam:Suppress("INVALID_VERSIONING_ON_NON_OPTIONAL")
+    @setparam:IntroducedAt("1") var x: Int = 0,
+    val y: Int,
+)
 class Constructor(@IntroducedAt("1") val x: Int)
 fun allowed(@IntroducedAt("2") a: Int = 0, @IntroducedAt("2") b: Int = 0, body: () -> Int) = a + b + body()
 "#;
