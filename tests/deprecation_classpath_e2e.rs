@@ -326,10 +326,10 @@ fun use(jo: JOld) {
 #[test]
 fn deprecated_since_kotlin_warnings() {
     assert_matches_kotlinc(
-        r#"fun use() {
-    "a".capitalize()
-    listOf(1).sumBy { it }
-}
+        r#"fun use() = Pair(
+    "a".capitalize(),
+    listOf(1).sumBy { it },
+)
 "#,
         &[],
         &[],
@@ -360,21 +360,25 @@ fn deprecated_since_kotlin_errors() {
     );
 }
 
-/// The level follows `-api-version`: below the error version, the same uses only warn.
+/// The same library declaration warns below its error API version and errors at that version.
 #[test]
 fn deprecated_since_kotlin_follows_the_api_version() {
+    const SOURCE: &str = "fun file() = kotlin.io.createTempFile()\n";
+    const DIAGNOSTIC: &str = "1:24: 'fun createTempFile(prefix: String = ..., suffix: String? = ..., directory: File? = ...): File' is deprecated. \
+        Avoid creating temporary files in the default temp location with this function due to too wide permissions on the newly created file. \
+        Use kotlin.io.path.createTempFile instead or resort to java.io.File.createTempFile.";
     assert_matches_kotlinc(
-        r#"fun use() {
-    "a".toUpperCase()
-    "a".toLowerCase()
-}
-"#,
+        SOURCE,
         &[],
-        &["-api-version", "2.0", "-language-version", "2.0"],
+        &["-language-version", "2.4", "-api-version", "2.2"],
         &[],
-        &[
-            "2:9: 'fun String.toUpperCase(): String' is deprecated. Use uppercase() instead.",
-            "3:9: 'fun String.toLowerCase(): String' is deprecated. Use lowercase() instead.",
-        ],
+        &[DIAGNOSTIC],
+    );
+    assert_matches_kotlinc(
+        SOURCE,
+        &[],
+        &["-language-version", "2.4", "-api-version", "2.3"],
+        &[DIAGNOSTIC],
+        &[],
     );
 }

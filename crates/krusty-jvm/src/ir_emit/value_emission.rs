@@ -20,6 +20,17 @@ use super::{
 mod virtual_call;
 
 impl super::Emitter<'_> {
+    /// Whether `class`, declared by another file of the module or by a dependency, is realized as a
+    /// JVM interface.
+    fn classifier_is_interface(&self, class: krusty::types::TypeName) -> bool {
+        self.classifiers.classifier(class).is_some_and(|fact| {
+            matches!(
+                fact.kind,
+                krusty::libraries::TypeKind::Interface | krusty::libraries::TypeKind::Annotation
+            )
+        })
+    }
+
     pub(super) fn emit_physical_value_node(
         &mut self,
         e: u32,
@@ -72,7 +83,9 @@ impl super::Emitter<'_> {
             IrExpr::BottomValue { producer, .. } => {
                 let baseline = code.stack_height();
                 self.emit_value(*producer, code);
-                bottom_values::finish(self.cw, code, baseline, true);
+                if self.completes_bottom_value(e) {
+                    bottom_values::finish(self.cw, code, baseline, true);
+                }
             }
             // `break`/`continue` are `Nothing`-typed: in value position (e.g. `x ?: break`) they diverge
             // — emit the jump and push nothing; the consuming branch is dead past this point.
@@ -838,7 +851,7 @@ impl super::Emitter<'_> {
                     | krusty::ir::IrIntrinsic::StringLength
                     | krusty::ir::IrIntrinsic::EnumOrdinal
                     | krusty::ir::IrIntrinsic::EnumName
-                    | krusty::ir::IrIntrinsic::NullableAnyToString) => {
+                    | krusty::ir::IrIntrinsic::NullableAnyToString { .. }) => {
                         self.emit_builtin_member(e, op, dispatch_receiver.unwrap(), args, code)
                     }
                     krusty::ir::IrIntrinsic::EnumValues { classifier } => {
@@ -963,12 +976,14 @@ impl super::Emitter<'_> {
                     // A top-level function from another file → `invokestatic <facade>.<name>(desc)`.
                     let param_tys = jvm_tys(params);
                     let ret = jvm_declared_ty(ret);
+                    // A `companion { … }` block member of an interface another file declares is a
+                    // static of that interface.
                     let owner_is_interface =
                         super::super::module_calls::static_owner_is_jvm_interface(
                             self.ir,
                             *facade,
                             *module_target,
-                        );
+                        ) || self.classifier_is_interface(*facade);
                     let (facade, name) = (facade.render(), name.clone());
                     // A private function is reachable from this file only because a non-private
                     // inline function called it. The caller's class file uses the public accessor
@@ -1589,14 +1604,40 @@ impl super::Emitter<'_> {
                         };
                         let impl_mh = emitter.cw.method_handle_ref(6, impl_ref);
                         let inst_mt = emitter.cw.method_type(&inst_desc);
-                        let meta = emitter.cw.method_handle_static(
-                            "java/lang/invoke/LambdaMetafactory",
-                            "metafactory",
-                            LMF_METAFACTORY_DESC,
-                        );
-                        let bootstrap = emitter
-                            .cw
-                            .add_bootstrap(meta, vec![sam_mt, impl_mh, inst_mt]);
+                        let bridges = sam
+                            .as_ref()
+                            .map(|target| lambda_class::sam_bridge_descriptors(target, &sam_desc))
+                            .unwrap_or_default();
+                        let bootstrap = if bridges.is_empty() {
+                            let meta = emitter.cw.method_handle_static(
+                                "java/lang/invoke/LambdaMetafactory",
+                                "metafactory",
+                                LMF_METAFACTORY_DESC,
+                            );
+                            emitter
+                                .cw
+                                .add_bootstrap(meta, vec![sam_mt, impl_mh, inst_mt])
+                        } else {
+                            let meta = emitter.cw.method_handle_static(
+                                "java/lang/invoke/LambdaMetafactory",
+                                "altMetafactory",
+                                lambda_class::LMF_ALT_METAFACTORY_DESC,
+                            );
+                            // `FLAG_BRIDGES`, the bridge count, then each bridge's method type.
+                            let mut arguments = vec![
+                                sam_mt,
+                                impl_mh,
+                                inst_mt,
+                                emitter.cw.const_int(lambda_class::LMF_FLAG_BRIDGES),
+                                emitter.cw.const_int(bridges.len() as i32),
+                            ];
+                            arguments.extend(
+                                bridges
+                                    .iter()
+                                    .map(|descriptor| emitter.cw.method_type(descriptor)),
+                            );
+                            emitter.cw.add_bootstrap(meta, arguments)
+                        };
                         emitter
                             .cw
                             .invoke_dynamic(bootstrap, &sam_method, &indy_desc)

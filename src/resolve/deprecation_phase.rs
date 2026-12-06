@@ -41,4 +41,27 @@ impl Checker<'_> {
                 .error_named(span, names.error, message.to_string()),
         }
     }
+
+    /// Report a feature-gated diagnostic and return whether it rejects the selected declaration.
+    /// A release without the feature accepts the declaration without a diagnostic.
+    pub(super) fn report_feature_deprecation(
+        &mut self,
+        span: Span,
+        policy: Option<crate::ast::FeatureDeprecation>,
+        names: DeprecationNames,
+        message: &str,
+    ) -> bool {
+        let Some(policy) = policy else {
+            return false;
+        };
+        let rejected = policy.forbidden || policy.warning.is_none();
+        self.report_deprecation_error(
+            span,
+            policy.forbidden,
+            policy.warning.as_deref(),
+            names,
+            message,
+        );
+        rejected
+    }
 }

@@ -4,6 +4,7 @@
 //! the JVM.
 
 use super::common;
+use super::diagnostics_parity_support::expected_unsafe_call;
 
 fn run(src: &str) -> Option<String> {
     common::compile_and_run_with_stdlib(src, "Main")
@@ -651,10 +652,7 @@ class C(val value: String?) {
 "#;
     let diagnostics = common::front_end_diagnostics(SRC, &[], None);
     assert_eq!(diagnostics.len(), 1);
-    assert_eq!(
-        diagnostics,
-        ["only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'String?'."]
-    );
+    assert_eq!(diagnostics, [expected_unsafe_call("String?")]);
 }
 
 #[test]

@@ -29,13 +29,14 @@ impl Parser<'_> {
             .iter()
             .map(|parameter| parameter.name.clone())
             .collect();
+        let mut param_spans = context_params
+            .iter()
+            .map(|parameter| parameter.name_span.unwrap_or(parameter.span))
+            .collect::<Vec<_>>();
         let mut param_types: Vec<Option<TypeRef>> = context_params
             .into_iter()
             .map(|parameter| Some(parameter.ty))
             .collect();
-        // Context parameters were parsed before this expression and are always explicitly typed;
-        // only value-parameter spans can own expectation-free inference diagnostics here.
-        let mut param_spans = vec![start; params.len()];
         // A context parameter's anonymity is its context kind; the roles describe value parameters.
         let mut roles = vec![LambdaParameterRole::Named; params.len()];
         self.skip_semicolons();

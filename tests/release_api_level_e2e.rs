@@ -14,15 +14,15 @@ use krusty::language_version::LanguageVersion;
 
 use crate::common;
 
-/// `ifOrNull` is `@SinceKotlin("2.5")` in the 2.5.0-RC2 stdlib.
+/// `ifOrNull` is `@SinceKotlin("2.5")` in the 2.5.0 stdlib.
 const SOURCE: &str = "@OptIn(ExperimentalStdlibApi::class)\n\
                       fun chosen(): Int? = ifOrNull(true) { 1 }\n";
 
-const RELEASE: KotlinVersion = KotlinVersion::V2_5_0_RC2;
+const RELEASE: KotlinVersion = KotlinVersion::V2_5_0;
 
 fn stdlib() -> PathBuf {
     common::kotlinc_server::kotlinc_lib_for_release(&RELEASE.to_string())
-        .expect("kotlinc 2.5.0-RC2 is provisioned")
+        .expect("kotlinc 2.5.0 is provisioned")
         .join("kotlin-stdlib.jar")
 }
 
@@ -88,7 +88,7 @@ fn krusty_errors(api_version: LanguageVersion) -> Vec<String> {
         .collect()
 }
 
-/// Every error kotlinc 2.5.0-RC2 reports for the program at `api_version`, as
+/// Every error kotlinc 2.5.0 reports for the program at `api_version`, as
 /// `line:column: message` in emission order.
 fn kotlinc_errors(api_version: &str) -> Vec<String> {
     let work = common::scratch_dir().expect("scratch directory");
@@ -107,7 +107,7 @@ fn kotlinc_errors(api_version: &str) -> Vec<String> {
     ];
     let (_, output) =
         common::kotlinc_server::kotlinc_compile_for_release(&RELEASE.to_string(), &args)
-            .expect("kotlinc 2.5.0-RC2 runs");
+            .expect("kotlinc 2.5.0 runs");
     let _ = std::fs::remove_dir_all(work);
     common::reference_diagnostics::compiler_errors(&output)
         .into_iter()

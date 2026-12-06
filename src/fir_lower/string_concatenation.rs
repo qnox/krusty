@@ -31,9 +31,12 @@ pub(super) fn flattened_concatenation(
     pending.reverse();
     let mut parts = Vec::new();
     while let Some(part) = pending.pop() {
-        match concatenation_operands(body, part.value).or_else(|| to_string_operand(body, part)) {
-            Some(operands) => pending.extend(operands.into_iter().rev()),
-            None => parts.push(part),
+        if let Some(operands) = concatenation_operands(body, part.value) {
+            pending.extend(operands.into_iter().rev());
+        } else if let Some((receiver, _)) = to_string_operand(body, part) {
+            pending.push(receiver);
+        } else {
+            parts.push(part);
         }
     }
     Some(parts)
@@ -52,9 +55,12 @@ pub(super) enum SourceStep {
     Plus {
         operator: bool,
         nullable_receiver: bool,
+        inline_dependency: Option<crate::fir::ExternalCallableId>,
     },
     /// The `Any?.toString()` call whose receiver the flattened parts append in its place.
-    NullableToString,
+    NullableToString {
+        inline_dependency: Option<crate::fir::ExternalCallableId>,
+    },
 }
 
 /// How `expression`, a concatenation [`flattened_concatenation`] flattens, was written, as
@@ -91,14 +97,11 @@ pub(super) fn concatenation_source(
                     conversion: None,
                 },
             ) {
-                Some(receiver) => {
-                    work.push(Work::Emit(SourceStep::NullableToString));
-                    work.extend(
-                        receiver
-                            .into_iter()
-                            .rev()
-                            .map(|part| Work::Visit(part.value)),
-                    );
+                Some((receiver, inline_dependency)) => {
+                    work.push(Work::Emit(SourceStep::NullableToString {
+                        inline_dependency,
+                    }));
+                    work.push(Work::Visit(receiver.value));
                 }
                 None => steps.push(SourceStep::Operand(expression)),
             }
@@ -129,17 +132,22 @@ pub(super) fn concatenation_source(
                 work.extend(entries.into_iter().rev());
             }
             kind => {
-                let (operator, nullable_receiver) = match kind {
-                    FirExprKind::Binary { .. } => (true, false),
+                let (operator, nullable_receiver, inline_dependency) = match kind {
+                    FirExprKind::Binary { .. } => (true, false, None),
                     FirExprKind::Call(call) => match call.target {
                         // The checker selected the `String?` extension for a nullable receiver.
                         FirCallTarget::Intrinsic {
-                            operation: FirIntrinsic::StringPlus { operator },
+                            operation:
+                                FirIntrinsic::StringPlus {
+                                    operator,
+                                    inline_dependency,
+                                },
                             receiver,
                             ..
                         } => (
                             operator,
                             receiver.is_some_and(|receiver| receiver.get().is_nullable()),
+                            inline_dependency,
                         ),
                         _ => return None,
                     },
@@ -149,6 +157,7 @@ pub(super) fn concatenation_source(
                 work.push(Work::Emit(SourceStep::Plus {
                     operator,
                     nullable_receiver,
+                    inline_dependency,
                 }));
                 work.push(Work::Visit(appended.value));
                 work.push(Work::Visit(receiver.value));
@@ -186,7 +195,7 @@ fn literal_addition(body: &FirBody, expression: FirExprId) -> bool {
             FirExprKind::Call(call) => matches!(
                 call.target,
                 FirCallTarget::Intrinsic {
-                    operation: FirIntrinsic::StringPlus { operator: true },
+                    operation: FirIntrinsic::StringPlus { operator: true, .. },
                     ..
                 }
             ),
@@ -277,25 +286,31 @@ fn appended(conversion: Option<FirConversion>) -> Option<FirConversion> {
 }
 
 /// The receiver of an `Any?.toString()` operand, which a concatenation appends itself.
-fn to_string_operand(body: &FirBody, part: ConcatenationPart) -> Option<Vec<ConcatenationPart>> {
+fn to_string_operand(
+    body: &FirBody,
+    part: ConcatenationPart,
+) -> Option<(ConcatenationPart, Option<crate::fir::ExternalCallableId>)> {
     let FirExprKind::Call(call) = &body.expr(part.value)?.kind else {
         return None;
     };
-    if !matches!(
-        call.target,
-        FirCallTarget::Intrinsic {
-            operation: FirIntrinsic::NullableAnyToString,
-            ..
-        }
-    ) || !call.arguments.is_empty()
-    {
+    let FirCallTarget::Intrinsic {
+        operation: FirIntrinsic::NullableAnyToString { inline_dependency },
+        ..
+    } = call.target
+    else {
+        return None;
+    };
+    if !call.arguments.is_empty() {
         return None;
     }
     let receiver = call.dispatch_receiver.or(call.extension_receiver)?;
-    Some(vec![ConcatenationPart {
-        value: receiver.value,
-        conversion: appended(receiver.conversion),
-    }])
+    Some((
+        ConcatenationPart {
+            value: receiver.value,
+            conversion: appended(receiver.conversion),
+        },
+        inline_dependency,
+    ))
 }
 
 impl super::BodyLowering<'_> {
@@ -363,11 +378,15 @@ impl super::BodyLowering<'_> {
                 SourceStep::Plus {
                     operator,
                     nullable_receiver,
+                    inline_dependency,
                 } => IrConcatStep::Plus {
                     operator,
                     nullable_receiver,
+                    inline_dependency,
                 },
-                SourceStep::NullableToString => IrConcatStep::NullableToString,
+                SourceStep::NullableToString { inline_dependency } => {
+                    IrConcatStep::NullableToString { inline_dependency }
+                }
             };
             steps.push(step);
         }

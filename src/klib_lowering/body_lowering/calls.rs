@@ -907,17 +907,19 @@ impl BodyLowering<'_> {
             Callee::Local(function) => Some(self.ir.functions[function as usize].ret),
             _ => None,
         };
-        // Only a function of this unit is linked with defaults, so only it can be left to them:
-        // the call carries its supplied arguments and the omitted parameters, as a source call
-        // of a function of its own file does.
+        // A linked local function or a published dependency can fill omitted arguments at its
+        // default entry. Preserve the omitted parameter indices for the target to realize.
         if !operands.omitted.is_empty() {
-            let Callee::Local(function) = callee else {
-                unreachable!("only a unit function declares defaults a call may leave to");
-            };
-            callee = Callee::LocalWithDefaults {
-                function,
-                defaults: operands.omitted.into_boxed_slice(),
-            };
+            match &mut callee {
+                Callee::Local(function) => {
+                    callee = Callee::LocalWithDefaults {
+                        function: *function,
+                        defaults: operands.omitted.into_boxed_slice(),
+                    };
+                }
+                Callee::External { defaults, .. } => *defaults = operands.omitted,
+                _ => unreachable!("only a unit function or a dependency declares defaults"),
+            }
         }
         let (dispatch_receiver, args) = (operands.receiver, operands.args);
         // A backend calls a method with a dispatch slot through it, so a `super` call of one
@@ -1452,13 +1454,8 @@ impl BodyLowering<'_> {
                     let lowered = self.expression(argument)?;
                     let lowered = self.narrowed_receiver(argument, lowered);
                     let applied = self.class_arguments(lowered, declared)?;
-                    bindings.extend(
-                        callee
-                            .class_type_parameters
-                            .iter()
-                            .cloned()
-                            .zip(applied.type_args().iter().copied()),
-                    );
+                    let captured = self.star_captures(applied, callee.class_type_parameters);
+                    bindings.extend(callee.class_type_parameters.iter().cloned().zip(captured));
                     (Some(lowered), Some(applied))
                 }
             }
@@ -1535,6 +1532,20 @@ impl BodyLowering<'_> {
         }
         self.stable_read_smart_cast(argument, lowered, actual, non_null)
             .unwrap_or(lowered)
+    }
+
+    /// The arguments a call through `applied` binds its class's formals to: a star reads as the
+    /// star of its declared bound, specialized by the whole application, through the one operation
+    /// source calls use.
+    fn star_captures(&self, applied: Ty, formals: &[String]) -> Vec<Ty> {
+        let Some(owner) = applied.kotlin_class_internal() else {
+            return applied.type_args().to_vec();
+        };
+        let bounds = (0..formals.len())
+            .map(|slot| self.linker.classifier_parameter_bounds(owner, slot))
+            .collect::<Vec<_>>();
+        let parameters = crate::types::TypeParameters::invariant(formals.to_vec(), bounds);
+        crate::libraries::application_arguments_with_star_bounds(&parameters, applied.type_args())
     }
 
     /// The generic class `declared` names, applied to the type arguments the dispatch receiver

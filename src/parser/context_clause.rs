@@ -99,6 +99,7 @@ impl Parser<'_> {
             let ty = self.parse_type();
             receivers.push(Param {
                 name: "_".to_owned(),
+                name_span: None,
                 span: ty.span,
                 ty,
                 context_kind: crate::types::ContextParameterKind::LegacyReceiver,

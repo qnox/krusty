@@ -1,6 +1,7 @@
 //! A call whose named arguments reorder it stores each argument in a temporary in source order,
 //! except those kotlinc passes in place: a constant (folded ones included), a read of a `val`, a
-//! parameter or `this`, a function literal, an unbound reference and an unbound class literal. A
+//! parameter or `this`, a function literal and an unbound class literal. Kotlin 2.4 also moves a
+//! plain unbound callable reference. A
 //! scalar stored for a reference parameter is boxed where it is passed, not before it is stored. A
 //! bound reference evaluates its receiver where it is written, so it is stored. Constructor
 //! delegations follow the same rules.
@@ -70,6 +71,26 @@ fn reordered_named_arguments_store_only_what_kotlinc_stores() {
 #[test]
 fn reordered_named_arguments_evaluate_in_source_order() {
     common::expect_box_same_as_kotlinc(NAMED, "NamedOperands");
+}
+
+#[test]
+fn reordered_callable_reference_operands_match_the_selected_release() {
+    const SOURCE: &str = include_str!("box_regressions/reorderedCallableReferenceOperands.kt");
+    let classes = common::ModuleClassPair::compile(
+        &[("OperandReferences.kt", SOURCE)],
+        "OperandReferencesKt",
+    );
+    for method in [
+        "memberRef",
+        "propertyRef",
+        "functionRef",
+        "constructorRef",
+        "classLiteral",
+        "lambda",
+    ] {
+        let (reference, product) = classes.method_code("OperandReferencesKt", method);
+        assert_eq!(product, reference, "{method}");
+    }
 }
 
 const CONSTRUCTOR_ARRAY: &str = r#"class Element

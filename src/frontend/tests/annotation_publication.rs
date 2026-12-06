@@ -365,6 +365,7 @@ fun build() {
 /// recovery from the entry it selected.
 #[test]
 fn checked_target_applications_publish_valid_policies_and_isolate_invalid_recovery() {
+    let session = Session::default();
     let source = "import kotlin.annotation.AnnotationTarget.PROPERTY_GETTER\n\
                   enum class MyTarget { PROPERTY_GETTER }\n\
                   @Target(PROPERTY_GETTER) annotation class Imported\n\
@@ -379,16 +380,30 @@ fn checked_target_applications_publish_valid_policies_and_isolate_invalid_recove
     let analysis = analyze_source_set_in(
         &[SourceInput::kotlin(source).with_file_stem("Targets")],
         crate::frontend::PlatformProvider::jvm(platform),
-        &Session::default(),
+        &session,
         &mut diagnostics,
     );
+    let mut expected = vec![
+        "Argument type mismatch: actual type is 'MyTarget', but 'AnnotationTarget' was expected.",
+    ];
+    if session
+        .reference()
+        .at_least(crate::kotlin_version::KotlinVersion::V2_5_0)
+    {
+        expected.push(
+            "Resolution of the annotation argument is ambiguous between the following candidates:\n\
+             enum entry PROPERTY_GETTER: AnnotationTarget\n\
+             enum entry PROPERTY_GETTER: MyTarget\n\
+             Use a fully qualified name as argument.",
+        );
+    }
     assert_eq!(
         diagnostics
             .diags
             .iter()
             .map(|diagnostic| diagnostic.msg.as_str())
             .collect::<Vec<_>>(),
-        ["Argument type mismatch: actual type is 'MyTarget', but 'AnnotationTarget' was expected."]
+        expected
     );
     let policies = analysis
         .streamed

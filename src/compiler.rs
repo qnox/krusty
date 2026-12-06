@@ -7,6 +7,7 @@ mod capture_storage;
 mod checked_body_observer;
 mod declaration_metadata;
 mod dependency_body_emission;
+mod dependency_inline_serialization;
 mod dependency_inline_templates;
 mod diagnostic_recovery;
 mod emission_session;
@@ -86,6 +87,7 @@ pub fn emit_analyzed_with_origins_to<B: Backend>(
         &mut target,
         diags,
         PassTwoHooks {
+            writes_dependency_klib_ir: false,
             before_target: &mut |_, _| {},
             checked_bodies: &mut NoObserver,
             artifacts: &mut *sink,
@@ -115,12 +117,14 @@ struct TargetEmission<'a, B: Backend> {
 /// Only the successful complete-source path below creates this handoff value. Header-only or
 /// manually unfinished IR cannot enter the storage-retirement handoff API.
 struct CompletedSourceIr {
+    checked_parameters: crate::fx_hash::HashMap<Span, crate::types::Ty>,
     local_storage_owners: crate::fx_hash::HashSet<crate::ir::ClassId>,
     ir: crate::ir::IrFile,
 }
 
 /// What a caller of [`emit_analyzed_into`] sees of Pass 2.
 struct PassTwoHooks<'a> {
+    writes_dependency_klib_ir: bool,
     /// Observes each immutable checked file and may attach dependency-export facts before target
     /// representation consumes it.
     before_target: &'a mut dyn FnMut(&mut CheckedIrFile<'_>, &mut DiagSink),
@@ -143,6 +147,7 @@ fn emit_analyzed_into<B: Backend>(
 ) -> Option<target_emission::CheckedModule> {
     let backend = emission.backend;
     let PassTwoHooks {
+        writes_dependency_klib_ir,
         before_target,
         checked_bodies,
         artifacts,
@@ -204,7 +209,9 @@ fn emit_analyzed_into<B: Backend>(
     let dispatched_classes = backend.dispatched_dependency_classes();
     let backend_module_facts = match crate::backend::BackendModuleFacts::from_resolved_index(&index)
     {
-        Ok(facts) if backend.numbers_slots() => facts.with_classes(&index),
+        Ok(facts) if backend.numbers_slots() => facts.with_classes(&index, &|classifier| {
+            backend.represents_dependency_classifier(classifier)
+        }),
         Ok(facts) => facts,
         Err(error) => {
             diags.error(
@@ -234,6 +241,10 @@ fn emit_analyzed_into<B: Backend>(
         source_map: &source_map,
         sources: &observed_sources,
     });
+    let dependency_platform = symbols.shared_semantic_platform();
+    let prepare_dependency_bodies = |file: &crate::ir::IrFile, roots: &[crate::ir::ExprId]| {
+        dependency_inline_serialization::for_roots(file, roots, dependency_platform.as_ref())
+    };
     let mut retained = target_emission::RetainedFiles::default();
     for (raw_source, source) in reparse_sources.iter().enumerate() {
         // Java declaration headers participated in Pass 1 through the platform provider. Java
@@ -263,8 +274,15 @@ fn emit_analyzed_into<B: Backend>(
         // The same per-source features the parser projected onto the file's language policy.
         let features = reparse_sources.features().for_source(source.text());
         ir.recursive_type_of = features.has("JvmSupportRecursiveTypeOf");
+        ir.wraps_tail_call_continuations = features.has("WrapContinuationForTailCallFunctions");
+        // `CompanionBlocks` is a feature of its own only from the release that split it from
+        // `CompanionBlocksAndExtensions`; kotlinc-native's order follows the feature, not the
+        // combined one an older release has.
+        ir.companion_blocks_enabled =
+            features.table().get("CompanionBlocks").is_some() && features.has("CompanionBlocks");
         ir.reference = features.reference();
-        ir.record_floating_point_text(target);
+        ir.source_language = features.language_version();
+        ir.record_body_constant_folding(target);
         ir.source_debug =
             crate::ir::SourceDebug::from_map(&source_map, source_id, &source_line_counts);
         let mut sink = match crate::fir_lower::CommonIrBodySink::new(&index, source_id, &mut ir) {
@@ -325,6 +343,8 @@ fn emit_analyzed_into<B: Backend>(
         }
         let mut source_failed = false;
         let mut source_rejected = false;
+        let mut checked_parameters = default_arguments.checked_parameters.take(source_id);
+        checked_parameters.extend(inline_bodies.checked_parameters.take(source_id));
         source.visit_declaration_units(reparse_sources.features(), diags, |active_file, diags| {
             if source_failed {
                 return;
@@ -384,6 +404,7 @@ fn emit_analyzed_into<B: Backend>(
                         session: &mut body_session,
                         sink: &mut sink,
                         observer: &mut *checked_bodies,
+                        checked_parameters: &mut checked_parameters,
                         diags,
                     },
                 ) {
@@ -476,6 +497,7 @@ fn emit_analyzed_into<B: Backend>(
             CompletedSourceIr {
                 local_storage_owners: capture_storage::source_owners(&ir, &index, source_id),
                 ir,
+                checked_parameters,
             },
             source_id,
             &backend_module_facts,
@@ -488,12 +510,24 @@ fn emit_analyzed_into<B: Backend>(
                 common_ir_coroutines: common_ir_preparation.is_some(),
                 dispatched_classes: &dispatched_classes,
                 appends_char_sequences_by_index: backend.appends_char_sequences_by_index(),
+                klib_first_stage_inlining: features
+                    .has("IrIntraModuleInlinerBeforeKlibSerialization"),
             },
             diags,
         ) else {
             continue;
         };
+        let writes_target_klib_ir = backend.writes_klib_ir();
+        if file.klib_first_stage_inlining
+            && features.has("IrCrossModuleInlinerBeforeKlibSerialization")
+            && (writes_target_klib_ir || writes_dependency_klib_ir)
+        {
+            file.klib_dependency_inline_bodies = Some(&prepare_dependency_bodies);
+        }
         before_target(&mut file, diags);
+        if !writes_target_klib_ir {
+            file.klib_dependency_inline_bodies = None;
+        }
         if diags.has_errors() {
             continue;
         }
@@ -596,6 +630,7 @@ pub(crate) fn lower_analyzed_observing(
         },
         diags,
         PassTwoHooks {
+            writes_dependency_klib_ir: false,
             before_target: &mut |_, _| {},
             checked_bodies: observer,
             artifacts: &mut |_, _| {
@@ -1005,6 +1040,7 @@ struct BodyGroupConsumers<'a, 'ir> {
     session: &'a mut crate::fir::BodyCheckSession,
     sink: &'a mut crate::fir_lower::CommonIrBodySink<'ir>,
     observer: &'a mut dyn CheckedBodyObserver,
+    checked_parameters: &'a mut crate::fx_hash::HashMap<Span, crate::types::Ty>,
     diags: &'a mut DiagSink,
 }
 
@@ -1028,6 +1064,7 @@ fn consume_body_group(
         session: body_session,
         sink,
         observer,
+        checked_parameters,
         diags,
     } = consumers;
     let Some(info) = check_body_group(
@@ -1045,6 +1082,7 @@ fn consume_body_group(
     ) else {
         return false;
     };
+    checked_parameters.extend(info.checked_parameter_types(active_file));
     if let Err(identity) = sink
         .ir_mut()
         .record_external_builtin_implementations(&info.builtin_implementations)

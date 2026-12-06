@@ -168,12 +168,8 @@ pub(super) fn function_locals(
     types: &[krusty::types::Ty],
 ) -> Option<Vec<Option<String>>> {
     let identities = ir.function_parameter_identities(function)?;
-    let anonymous = if anonymous_context_locals(ir, function) {
-        let semantic_types = function_semantic_parameter_types(ir, function, identities, types);
-        disambiguated_anonymous_context_labels(identities, &semantic_types)
-    } else {
-        vec![None; identities.len()]
-    };
+    let anonymous = anonymous_context_local_names(ir, function, types)
+        .unwrap_or_else(|| vec![None; identities.len()]);
     Some(
         identities
             .iter()
@@ -239,14 +235,36 @@ pub(super) fn property_annotation_marker_locals(
     )
 }
 
-/// kotlinc names an anonymous context parameter by its generated label in the IR itself, so the
-/// label is also its local-variable name. A lambda literal's own context-function parameter
-/// stays unnamed in the method's `LocalVariableTable` at every version: the label is only the
-/// null-check message.
-fn anonymous_context_locals(ir: &IrFile, function: u32) -> bool {
-    ir.lambda_origins
-        .get(&function)
-        .is_none_or(|origin| origin.form != IrLambdaForm::Literal)
+/// Context parameter labels are declaration-derived and shared by emitted and inlined methods.
+pub(super) fn anonymous_context_local_names(
+    ir: &IrFile,
+    function: u32,
+    types: &[krusty::types::Ty],
+) -> Option<Vec<Option<String>>> {
+    if ir
+        .reference
+        .has(krusty::kotlin_version::Quirk::LambdaContextParametersOmittedFromLocals)
+        && ir
+            .lambda_origins
+            .get(&function)
+            .is_some_and(|origin| origin.form == IrLambdaForm::Literal)
+    {
+        return None;
+    }
+    let identities = ir.function_parameter_identities(function)?;
+    if !identities.iter().any(|identity| {
+        matches!(
+            identity.role,
+            IrParameterRole::AnonymousContextParameter { .. }
+        )
+    }) {
+        return None;
+    }
+    let semantic_types = function_semantic_parameter_types(ir, function, identities, types);
+    Some(disambiguated_anonymous_context_labels(
+        identities,
+        &semantic_types,
+    ))
 }
 
 /// kotlinc's spelling of the extension receiver of a value class's interface entry. The entry is a
@@ -435,7 +453,7 @@ fn function_semantic_parameter_types(
     identities: &[IrParameterIdentity],
     physical_types: &[krusty::types::Ty],
 ) -> Vec<krusty::types::Ty> {
-    let declared = ir
+    let before_lowering = ir
         .vc_declared_sigs
         .get(&function)
         .map(|(_, params, _)| params.as_slice())
@@ -443,24 +461,37 @@ fn function_semantic_parameter_types(
             ir.suspend_declared_sigs
                 .get(&function)
                 .map(|(params, _)| params.as_slice())
-        })
-        .or_else(|| {
-            ir.signatures
-                .get(&function)
-                .map(|signature| signature.params.as_slice())
-        })
+        });
+    let source = ir
+        .signatures
+        .get(&function)
+        .map(|signature| signature.params.as_slice())
         .or_else(|| {
             ir.member_semantic_sigs
                 .get(&function)
                 .map(|(params, _)| params.as_slice())
         });
+    // A lifted callable's saved pre-lowering signature includes its leading captures. The
+    // context ordinal is relative to the declaration's own inputs, as in a source signature.
+    let capture_prefix = identities
+        .iter()
+        .take_while(|identity| {
+            matches!(
+                identity.role,
+                IrParameterRole::CapturedValue { .. } | IrParameterRole::CapturedReceiver { .. }
+            )
+        })
+        .count();
+    let declared = before_lowering
+        .map(|params| (params, capture_prefix))
+        .or_else(|| source.map(|params| (params, 0)));
     identities
         .iter()
         .enumerate()
         .map(|(index, identity)| match identity.role {
             IrParameterRole::AnonymousContextParameter { ordinal } => match declared {
-                Some(params) => *params
-                    .get(ordinal as usize)
+                Some((params, prefix)) => *params
+                    .get(prefix + ordinal as usize)
                     .expect("an anonymous context parameter retains its declared semantic type"),
                 // These maps are installed only when a representation pass changes a declaration
                 // parameter. Without one, the function's physical list is still the checked common-
@@ -1019,7 +1050,7 @@ mod tests {
     }
 
     #[test]
-    fn a_lambda_literal_quotes_its_context_parameter_without_a_local_row() {
+    fn a_lambda_literal_quotes_its_context_parameter_and_names_its_local_from_2_5() {
         let receiver = krusty::types::Ty::obj("Receiver");
         let mut ir = IrFile::default();
         let function = ir.add_fun(IrFunction {
@@ -1052,14 +1083,22 @@ mod tests {
                 class_provenance: None,
             },
         );
-        assert_eq!(
-            function_locals(&ir, function, &[receiver]),
-            Some(vec![None])
-        );
-        assert_eq!(
-            function_assertions(&ir, function, &[receiver]),
-            Some(vec![Some("$context-Receiver".to_string())])
-        );
+        use krusty::kotlin_version::{KotlinVersion, ReferenceProfile};
+        let label = Some("$context-Receiver".to_string());
+        for (release, local) in [
+            (KotlinVersion::V2_4_21, None),
+            (KotlinVersion::V2_5_0, label.clone()),
+        ] {
+            ir.reference = ReferenceProfile::of_release(release);
+            assert_eq!(
+                function_locals(&ir, function, &[receiver]),
+                Some(vec![local])
+            );
+            assert_eq!(
+                function_assertions(&ir, function, &[receiver]),
+                Some(vec![label.clone()])
+            );
+        }
 
         let mut declared = IrFile::default();
         let declared_function = declared.add_fun(IrFunction {
@@ -1297,6 +1336,45 @@ mod tests {
                 Some("$context-Wrapped".to_string()),
                 Some("value".to_string()),
             ])
+        );
+    }
+
+    #[test]
+    fn lifted_context_labels_skip_captures_in_saved_signatures() {
+        use krusty::types::Ty;
+
+        let mut ir = IrFile::default();
+        let function = ir.add_fun(IrFunction {
+            name: "lifted".into(),
+            params: vec![Ty::String, Ty::Int],
+            ret: Ty::Unit,
+            body: None,
+            is_static: true,
+            dispatch_receiver: None,
+            param_checks: vec![None; 2],
+        });
+        let identities = [
+            IrParameterIdentity::captured_receiver(0),
+            IrParameterIdentity::anonymous_context_parameter(0),
+        ];
+        let physical = [Ty::String, Ty::Int];
+        let capture = Ty::obj("demo/Capture");
+        let context = Ty::obj("demo/Context");
+        let declared = vec![capture, context];
+
+        ir.vc_declared_sigs
+            .insert(function, ("lifted".into(), declared.clone(), Ty::Unit));
+        assert_eq!(
+            function_semantic_parameter_types(&ir, function, &identities, &physical),
+            vec![Ty::String, context]
+        );
+
+        ir.vc_declared_sigs.remove(&function);
+        ir.suspend_declared_sigs
+            .insert(function, (declared, Ty::Unit));
+        assert_eq!(
+            function_semantic_parameter_types(&ir, function, &identities, &physical),
+            vec![Ty::String, context]
         );
     }
 

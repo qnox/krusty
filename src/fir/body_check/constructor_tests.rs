@@ -393,7 +393,7 @@ fn expected_supertype_completes_nested_constructor_variable_hidden_by_star_proje
 
 #[test]
 fn selected_constructor_lambda_propagates_its_fixed_result_into_when_branches() {
-    let (body, _) = checked_function_body(
+    let (body, _) = checked_function_body_with_platform(
         r#"
 class Parser<I, V>(val parse: (I) -> Result<I, V>) {
     operator fun invoke(input: I): Result<I, V> = parse(input)
@@ -418,6 +418,7 @@ sealed class Result<I, V> {
 }
 "#,
         "mapJoin",
+        jvm_stdlib_semantics(),
     );
 
     // Building the checked body also checks and dispatches the nested lambda body. Before the
