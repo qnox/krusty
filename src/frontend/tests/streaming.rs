@@ -1185,7 +1185,6 @@ fn actualization_keeps_a_distinct_common_overload_after_body_compaction() {
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
 
-
 #[test]
 fn inferred_common_result_keeps_exact_actual_overload_identity() {
     let inputs = [

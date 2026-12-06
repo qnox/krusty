@@ -3773,7 +3773,12 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                                 ),
                                 stable_declaration: compact_property.map(|stub| stub.id),
                             };
-                            table.register_top_level_extension_property(key, signature, property_span, diags);
+                            table.register_top_level_extension_property(
+                                key,
+                                signature,
+                                property_span,
+                                diags,
+                            );
                         }
                         continue;
                     }
