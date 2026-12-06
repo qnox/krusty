@@ -187,7 +187,12 @@ fn official_references_preserve_raw_prepared_identity_and_refusal_rollback() {
     .unwrap();
     let declarations = reference_declarations(
         &libraries,
-        &["makeReference", "inlineMakeReference", "makeOtherReference"],
+        &[
+            "makeReference",
+            "inlineMakeReference",
+            "makeOtherReference",
+            "referenceThenLocalClass",
+        ],
     );
     assert_raw_and_prepared(&libraries, &declarations);
     assert_refusals_and_reuse(&libraries, &declarations);
@@ -205,6 +210,7 @@ fn assert_raw_and_prepared(
         ("makeReference", step.0),
         ("inlineMakeReference", step.0),
         ("makeOtherReference", other.0),
+        ("referenceThenLocalClass", step.0),
     ] {
         let (_, declaration) = selected(libraries, name);
         let callable = declaration.klib_body_callable().unwrap();

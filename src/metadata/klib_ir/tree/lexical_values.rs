@@ -11,38 +11,26 @@ impl KlibIrArena {
         &'a self,
         function: &'a KlibIrFunction,
     ) -> Vec<&'a KlibIrSymbol> {
-        let mut pending = Vec::new();
-        let mut functions = HashSet::default();
-        self.push_lexical_body(function, &mut functions, &mut pending);
-        self.lexical_values_from(pending, functions)
+        self.lexical_references_in_body(function).0
     }
 
-    /// The value symbols a field initializer mentions, as [`Self::lexical_value_symbols`] does
-    /// for a body.
-    pub(crate) fn lexical_value_symbols_of_expression(
+    /// The value and constructor symbols reachable from an initializer.
+    pub(crate) fn lexical_references_in_expression(
         &self,
         initializer: KlibIrExprId,
-    ) -> Vec<&KlibIrSymbol> {
-        self.lexical_values_from(vec![initializer], HashSet::default())
+    ) -> (Vec<&KlibIrSymbol>, Vec<&KlibIrSymbol>) {
+        self.lexical_reads_from(vec![initializer], HashSet::default())
     }
 
-    fn lexical_values_from(
-        &self,
-        pending: Vec<KlibIrExprId>,
-        functions: HashSet<KlibIrSymbol>,
-    ) -> Vec<&KlibIrSymbol> {
-        self.lexical_reads_from(pending, functions).0
-    }
-
-    /// The constructors a body calls, including those of the lambdas and nested bodies it holds.
-    pub(crate) fn lexical_constructor_symbols<'a>(
+    /// The value and constructor symbols reachable through a function and its nested closures.
+    pub(crate) fn lexical_references_in_body<'a>(
         &'a self,
         function: &'a KlibIrFunction,
-    ) -> Vec<&'a KlibIrSymbol> {
+    ) -> (Vec<&'a KlibIrSymbol>, Vec<&'a KlibIrSymbol>) {
         let mut pending = Vec::new();
         let mut functions = HashSet::default();
         self.push_lexical_body(function, &mut functions, &mut pending);
-        self.lexical_reads_from(pending, functions).1
+        self.lexical_reads_from(pending, functions)
     }
 
     /// The value symbols a body reads and the constructor symbols it calls.

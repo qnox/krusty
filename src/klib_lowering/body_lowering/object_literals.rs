@@ -587,50 +587,49 @@ impl<'a> BodyLowering<'a> {
     fn captures_of(&self, class: &KlibIrClass) -> Lowered<Vec<Capture>> {
         let mut seen = HashSet::default();
         let mut captures = Vec::new();
-        for member in &class.members {
-            let mut symbols = Vec::new();
-            match member {
-                KlibIrMember::Function(id) => {
-                    let function = self.arena.function(*id);
-                    symbols.extend(self.arena.lexical_value_symbols(function));
-                    // A local class this member constructs is built from the values the member's
-                    // class holds, so its captures are captured here too.
-                    for constructor in self.arena.lexical_constructor_symbols(function) {
-                        if let Some(local) = self.local_classes.get(&constructor.signature) {
-                            for capture in &local.captures {
-                                if seen.insert(capture.symbol.clone()) {
-                                    captures.push(capture.clone());
-                                }
+        let mut add_captures =
+            |(symbols, constructors): (Vec<&KlibIrSymbol>, Vec<&KlibIrSymbol>)| -> Lowered<()> {
+                // A constructor call forwards the captures required by the local class it builds.
+                for constructor in constructors {
+                    if let Some(local) = self.local_classes.get(&constructor.signature) {
+                        for capture in &local.captures {
+                            if seen.insert(capture.symbol.clone()) {
+                                captures.push(capture.clone());
                             }
                         }
                     }
                 }
+                for symbol in symbols {
+                    if seen.insert(symbol.clone()) {
+                        captures.extend(self.capture(symbol)?);
+                    }
+                }
+                Ok(())
+            };
+        for member in &class.members {
+            match member {
+                KlibIrMember::Function(id) => {
+                    add_captures(
+                        self.arena
+                            .lexical_references_in_body(self.arena.function(*id)),
+                    )?;
+                }
                 KlibIrMember::Property(property) => {
-                    // The stored value is read through its initializer, as the getter reads it.
                     if let Some(initializer) = property
                         .backing_field
                         .as_ref()
                         .and_then(|field| field.initializer)
                     {
-                        symbols.extend(self.arena.lexical_value_symbols_of_expression(initializer));
+                        add_captures(self.arena.lexical_references_in_expression(initializer))?;
                     }
                     for accessor in property.getter.iter().chain(&property.setter) {
-                        symbols.extend(
+                        add_captures(
                             self.arena
-                                .lexical_value_symbols(self.arena.function(*accessor)),
-                        );
+                                .lexical_references_in_body(self.arena.function(*accessor)),
+                        )?;
                     }
                 }
                 _ => {}
-            }
-            for symbol in symbols {
-                if !seen.insert((*symbol).clone()) {
-                    continue;
-                }
-                let Some(capture) = self.capture(symbol)? else {
-                    continue;
-                };
-                captures.push(capture);
             }
         }
         Ok(captures)

@@ -177,6 +177,7 @@ fn assert_bound_lowering(libraries: &KlibLibraries) {
             "makeOtherBoundReference",
             "makeComputedBoundReference",
             "inlineMakeComputedBoundReference",
+            "boundReferenceThenLocalClass",
             "boundReferenceThenLocalFunction",
         ],
     );
@@ -189,6 +190,7 @@ fn assert_bound_lowering(libraries: &KlibLibraries) {
         ("makeOtherBoundReference", other, false),
         ("makeComputedBoundReference", target, false),
         ("inlineMakeComputedBoundReference", target, true),
+        ("boundReferenceThenLocalClass", target, false),
     ] {
         let (_, declaration) = selected(libraries, name);
         let callable = declaration.klib_body_callable().unwrap();

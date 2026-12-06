@@ -20,10 +20,39 @@ fun Int.boundReferenceAdd(value: Int): Int = this + value
 fun makeBoundIntReference(receiver: Int): (Int) -> Int = receiver::boundReferenceAdd
 inline fun inlineMakeBoundIntReference(receiver: Int): (Int) -> Int = receiver::boundReferenceAdd
 
+fun boundReferenceThenLocalClass(prefix: String): (String) -> String {
+    val saved = prefix::boundReferenceAppend
+    class Local
+    return saved
+}
+
 fun boundReferenceThenLocalFunction(prefix: String): (String) -> String {
     val saved = prefix::boundReferenceAppend
     fun local() {}
     return saved
+}
+
+fun localClassUsedFromProperties(value: String): String {
+    class Stored {
+        fun read(): String = value
+    }
+    class Loaded {
+        fun read(): String = value
+    }
+    class Written {
+        fun read(): String = value
+    }
+    val objectWithProperties = object {
+        val stored = Stored()
+        val loaded: String
+            get() = Loaded().read()
+        var written = ""
+            set(suffix) {
+                field = Written().read() + suffix
+            }
+    }
+    objectWithProperties.written = "!"
+    return objectWithProperties.stored.read() + objectWithProperties.loaded + objectWithProperties.written
 }
 // MODULE: main(lib)
 // FILE: Consumer.kt
@@ -80,5 +109,7 @@ fun box(): String {
     if (intRaw(2) != 1002 || intPrepared(3) != 1003 || intRaw(4) != 1004 ||
         boundIntReferenceEvaluations != 1)
         return "primitive receiver invocation/evaluation"
+    if (boundReferenceThenLocalClass("O")("K") != "OK") return "local class after a reference"
+    if (localClassUsedFromProperties("K") != "KKK!") return "local constructor capture in a property"
     return "OK"
 }
