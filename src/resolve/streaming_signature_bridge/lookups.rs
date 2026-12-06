@@ -602,6 +602,17 @@ impl ProductionSignatureSemantics<'_> {
         Some(crate::types::ty_subst_alias_expansion(expansion, &bindings))
     }
 
+    /// Whether `reference` names a typealias whose expansion already mentions an error. The alias
+    /// declaration reported that error; a use must expand to it and not add an unresolved name.
+    pub(super) fn diagnosed_alias_expansion(
+        &self,
+        scope: crate::fir::SignatureScope,
+        reference: &TypeRef,
+    ) -> bool {
+        self.signature_source_alias_expansion(scope, &reference.name)
+            .is_some_and(|(_, _, expansion)| expansion.mentions_error())
+    }
+
     /// Resolve a source type-alias lookup spelling to its declaration-owned expansion. This is a
     /// scope operation, not semantic identity: callers immediately use the qualified alias record
     /// and the expanded `Ty`, and neither value survives signature-graph evaluation.
