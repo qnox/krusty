@@ -16,19 +16,19 @@
 //! So is the static `KClass` of a program-wide descriptor. A type naming something only its file
 //! can name, such as a local class, is that file's own object.
 //!
-//! A type naming a type parameter is declined rather than described: its classifier is a
-//! `KTypeParameter`, which this target does not build. So is a type whose classifier has no
-//! runtime descriptor, and `KType.arguments`, whose `KTypeProjection` objects it does not build
-//! either.
+//! A type parameter classifier carries its checked declaration, including its upper bounds.
+//! KType.arguments needs KTypeProjection objects, which this target still declines.
+
+mod parameters;
 
 use super::*;
 use krusty::types::TyKind;
 use krusty::types::TypeName;
 
-/// Byte offsets of the static object, matching `KTypeOfObject` in `krusty_rt.c`.
+/// Byte offsets of the static object, matching `KTypeOfObject` in `krusty_type_reflection.c`.
 const CLASSIFIER: u32 = model::HEADER_SIZE;
-const CLASSIFIER_CLASS: u32 = CLASSIFIER + 8;
-const NULLABLE: u32 = CLASSIFIER_CLASS + 8;
+const CLASSIFIER_OBJECT: u32 = CLASSIFIER + 8;
+const NULLABLE: u32 = CLASSIFIER_OBJECT + 8;
 const ARGUMENT_COUNT: u32 = NULLABLE + 8;
 const ARGUMENTS: u32 = ARGUMENT_COUNT + 8;
 /// One `KTypeOfArgument`: the variance, then the argument's object.
@@ -50,19 +50,43 @@ pub(super) enum KTypeMember {
     IsMarkedNullable,
     /// `arguments`, which would need `KTypeProjection` objects this target does not build.
     Arguments,
+    ParameterName,
+    ParameterUpperBounds,
+    ParameterIsReified,
+    ParameterVariance,
 }
 
 impl KTypeMember {
     pub(super) fn of(owner: TypeName, name: &str) -> Option<Self> {
-        if !owner.matches("kotlin/reflect/KType") {
-            return None;
+        if owner.matches("kotlin/reflect/KType") {
+            return match name {
+                "classifier" => Some(Self::Classifier),
+                "isMarkedNullable" => Some(Self::IsMarkedNullable),
+                "arguments" => Some(Self::Arguments),
+                _ => None,
+            };
         }
-        match name {
-            "classifier" => Some(Self::Classifier),
-            "isMarkedNullable" => Some(Self::IsMarkedNullable),
-            "arguments" => Some(Self::Arguments),
-            _ => None,
+        if owner.matches("kotlin/reflect/KTypeParameter") {
+            return match name {
+                "name" => Some(Self::ParameterName),
+                "upperBounds" => Some(Self::ParameterUpperBounds),
+                "isReified" => Some(Self::ParameterIsReified),
+                "variance" => Some(Self::ParameterVariance),
+                _ => None,
+            };
         }
+        None
+    }
+
+    fn owner(self) -> TypeName {
+        let owner = match self {
+            Self::Classifier | Self::IsMarkedNullable | Self::Arguments => "kotlin/reflect/KType",
+            Self::ParameterName
+            | Self::ParameterUpperBounds
+            | Self::ParameterIsReified
+            | Self::ParameterVariance => "kotlin/reflect/KTypeParameter",
+        };
+        krusty::types::type_name(owner)
     }
 }
 
@@ -74,19 +98,20 @@ impl FileLowering<'_> {
         }
         let (inner, nullable) = match ty.kind() {
             TyKind::Nullable(inner) => (inner, true),
+            TyKind::DefinitelyNotNull(inner) => (inner, false),
             _ => (ty, false),
         };
         let (classifier, arguments) = match inner.kind() {
             TyKind::Fun(signature) => {
-                if signature.suspend {
-                    return Err(declined!("`typeOf` of the suspend function type `{ty:?}`"));
-                }
                 let descriptor = u8::try_from(signature.params.len())
                     .ok()
                     .and_then(|arity| {
-                        super::classifier_shapes::function_check_descriptor(
-                            krusty::ir::TypeCheckRole::FunctionOfArity(arity),
-                        )
+                        let role = if signature.suspend {
+                            krusty::ir::TypeCheckRole::SuspendFunctionOfArity(arity)
+                        } else {
+                            krusty::ir::TypeCheckRole::FunctionOfArity(arity)
+                        };
+                        super::classifier_shapes::function_check_descriptor(role)
                     })
                     .ok_or_else(|| declined!("`typeOf` of the function type `{ty:?}`"))?;
                 let arguments = signature
@@ -124,11 +149,10 @@ impl FileLowering<'_> {
             // `Nothing` has no instances and no class to look up; the runtime names it with a
             // descriptor of its own, which is what a `KType` naming it (`In<Nothing>`) points at.
             TyKind::Nothing => (self.import_data("kt_type_nothing")?, Vec::new()),
-            TyKind::TyParam(..) | TyKind::DefinitelyNotNull(_) => {
-                return Err(declined!(
-                    "`typeOf` of the type parameter `{ty:?}`, whose classifier is a \
-                     `KTypeParameter`"
-                ))
+            TyKind::TyParam(identity, _) => {
+                let object = self.type_of_parameter(identity, nullable)?;
+                self.type_of_objects.insert(ty, object);
+                return Ok(object);
             }
             _ => return Err(declined!("`typeOf` of `{ty:?}`")),
         };
@@ -188,7 +212,7 @@ impl FileLowering<'_> {
         let mut addresses = vec![
             (0, header),
             (CLASSIFIER, classifier),
-            (CLASSIFIER_CLASS, classifier_class),
+            (CLASSIFIER_OBJECT, classifier_class),
         ];
         for (index, (_, argument)) in objects.iter().enumerate() {
             if let Some(argument) = argument {
@@ -329,15 +353,29 @@ impl BodyLowering<'_, '_, '_> {
         receiver: u32,
     ) -> Result<Option<Value>, Unsupported> {
         let (symbol, ret) = match member {
-            KTypeMember::Classifier => ("kt_ktype_classifier", super::classes_literal::kclass()),
+            KTypeMember::Classifier => (
+                "kt_ktype_classifier",
+                Ty::nullable(Ty::obj("kotlin/reflect/KClassifier")),
+            ),
             KTypeMember::IsMarkedNullable => ("kt_ktype_is_marked_nullable", Ty::Boolean),
             KTypeMember::Arguments => {
                 return Err(declined!(
                     "`KType.arguments`, whose `KTypeProjection` objects this target does not build"
                 ))
             }
+            KTypeMember::ParameterName => ("kt_ktype_parameter_name", Ty::String),
+            KTypeMember::ParameterUpperBounds => (
+                "kt_ktype_parameter_upper_bounds",
+                Ty::obj("kotlin/collections/List"),
+            ),
+            KTypeMember::ParameterIsReified => ("kt_ktype_parameter_is_reified", Ty::Boolean),
+            KTypeMember::ParameterVariance => {
+                return Err(declined!(
+                    "`KTypeParameter.variance` requires a Native `KVariance` enum value"
+                ))
+            }
         };
-        let ktype = krusty::types::type_name("kotlin/reflect/KType");
+        let ktype = member.owner();
         let module_implementors = self.file.module_facts.dependency_implementors(ktype);
         if module_implementors
             .iter()
