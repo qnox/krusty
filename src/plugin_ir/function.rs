@@ -11,8 +11,8 @@ use crate::compiler::ObservedBody;
 use crate::diag::Span;
 use crate::fir::{
     DeclarationId, FirCall, FirCallArgument, FirCallTarget, FirConstant, FirConversion,
-    FirConversionKind, FirExprId, FirExprKind, FirJumpKind, FirStatementId, FirStatementKind,
-    FirTypeParameterRef, LocalValueId, Origin,
+    FirConversionKind, FirExprId, FirExprKind, FirJumpKind, FirPropertyDispatch, FirPropertyTarget,
+    FirStatementId, FirStatementKind, FirTypeParameterRef, LocalValueId, Origin,
 };
 use crate::fx_hash::HashMap;
 use crate::libraries::ExternalCallableKind;
@@ -374,6 +374,75 @@ impl BodyEncoder<'_, '_> {
                     kind: ExpressionKind::Call(Box::new(call)),
                 });
             }
+            FirExprKind::PropertyRead {
+                target,
+                dispatch_receiver,
+                extension_receiver,
+                context_arguments,
+                substitutions,
+            } => {
+                if extension_receiver.is_some()
+                    || !context_arguments.is_empty()
+                    || !substitutions.is_empty()
+                {
+                    return Err(self.refuse(
+                        span,
+                        "a property read with an extension receiver, context or type arguments",
+                    ));
+                }
+                let call = self.property_call(
+                    target,
+                    dispatch_receiver.as_ref(),
+                    None,
+                    expression.ty.get(),
+                    span,
+                )?;
+                let Some(written) = self.calls.get(span) else {
+                    return Err(self.refuse(span, "a property read not written as one"));
+                };
+                return Ok(ExpressionIr {
+                    span: plugin_span(self.offsets, written),
+                    kind: ExpressionKind::Call(Box::new(call)),
+                });
+            }
+            FirExprKind::PropertyWrite {
+                target,
+                dispatch_receiver,
+                extension_receiver,
+                context_arguments,
+                value,
+                conversion,
+                substitutions,
+            } => {
+                if extension_receiver.is_some()
+                    || !context_arguments.is_empty()
+                    || !substitutions.is_empty()
+                {
+                    return Err(self.refuse(
+                        span,
+                        "a property write with an extension receiver, context or type arguments",
+                    ));
+                }
+                let call = self.property_call(
+                    target,
+                    dispatch_receiver.as_ref(),
+                    Some((*value, *conversion)),
+                    expression.ty.get(),
+                    span,
+                )?;
+                // A write through a receiver starts at the property's name, as a read does.
+                let written = if dispatch_receiver.is_some() {
+                    self.calls
+                        .get(span)
+                        .ok_or_else(|| self.refuse(span, "a property write not written as one"))?
+                } else {
+                    span
+                };
+                return Ok(ExpressionIr {
+                    span: plugin_span(self.offsets, written),
+                    kind: ExpressionKind::Call(Box::new(call)),
+                });
+            }
             other => {
                 return Err(self.refuse(span, format!("the expression {}", expression_kind(other))))
             }
@@ -487,6 +556,102 @@ impl BodyEncoder<'_, '_> {
             type_arguments,
             arguments,
         })
+    }
+
+    /// A read of a dependency property as the call of its getter, or, when `written` carries the
+    /// assigned value, a write as the call of its setter: kotlinc's IR spells both as calls.
+    fn property_call(
+        &mut self,
+        target: &FirPropertyTarget,
+        dispatch_receiver: Option<&crate::fir::FirReceiver>,
+        written: Option<(FirExprId, Option<FirConversion>)>,
+        ty: Ty,
+        span: Span,
+    ) -> Result<CallIr, Refusal> {
+        let FirPropertyTarget::External {
+            property,
+            result,
+            parameters,
+            extension_receiver_parameter: None,
+            dispatch: FirPropertyDispatch::Ordinary,
+            ..
+        } = target
+        else {
+            return Err(self.refuse(
+                span,
+                "a property that is not an ordinary dependency member or top-level property",
+            ));
+        };
+        let platform = self.observed.symbols.semantic_platform();
+        let Some(property) = platform.external_property(*property) else {
+            return Err(self.refuse(span, "a property the platform does not describe"));
+        };
+        let accessor = if written.is_some() {
+            property.setter
+        } else {
+            Some(property.getter)
+        };
+        let Some(accessor) = accessor else {
+            return Err(self.refuse(span, "a write to a property that has no setter"));
+        };
+        let Some(realization) = platform.external_callable(accessor) else {
+            return Err(self.refuse(span, "an accessor the platform does not describe"));
+        };
+        let (package, classes) = match (&realization.declaration_owner, dispatch_receiver) {
+            (Some(SemanticCallableOwner::Package(package)), None) => {
+                (package_name(*package), Vec::new())
+            }
+            (Some(SemanticCallableOwner::Classifier(_)), Some(receiver)) => {
+                let class = class_name(self.receiver_class(receiver.value, span)?);
+                (class.package, class.classes)
+            }
+            _ => return Err(self.refuse(span, "a property of unknown owner")),
+        };
+        let name = property.name.clone();
+        // The setter's one value parameter is the property's type; the getter's result is.
+        let property_type = match written {
+            None => result.get(),
+            Some(_) => match parameters.as_ref() {
+                [value] => value.get(),
+                _ => return Err(self.refuse(span, "a setter without exactly one parameter")),
+            },
+        };
+        let mut arguments = Vec::new();
+        if let Some(receiver) = self.converted_receiver(dispatch_receiver, span)? {
+            arguments.push(Some(receiver));
+        }
+        let (kind, value_parameters) = match written {
+            None => (CallableKind::Property { name }, Vec::new()),
+            Some((value, conversion)) => {
+                let identity = self.ty(property_type, span)?;
+                arguments.push(Some(self.converted(value, conversion, span)?));
+                (CallableKind::PropertySetter { name }, vec![identity])
+            }
+        };
+        Ok(CallIr {
+            callee: Callee::External(Box::new(CallableIdentity {
+                kind,
+                package,
+                classes,
+                type_parameters: 0,
+                context_parameters: Vec::new(),
+                extension_receiver: None,
+                value_parameters,
+            })),
+            ty: self.ty(ty, span)?,
+            type_arguments: Vec::new(),
+            arguments,
+        })
+    }
+
+    fn converted_receiver(
+        &mut self,
+        receiver: Option<&crate::fir::FirReceiver>,
+        span: Span,
+    ) -> Result<Option<ExpressionIr>, Refusal> {
+        receiver
+            .map(|receiver| self.converted(receiver.value, receiver.conversion, span))
+            .transpose()
     }
 
     fn module_callee(
