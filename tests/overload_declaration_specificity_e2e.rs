@@ -177,3 +177,43 @@ fn an_incomparable_generic_candidate_still_loses_to_the_concrete_one() {
         "the non-generic SAM overload must still be selected"
     );
 }
+
+#[test]
+fn rejected_numeric_receivers_report_the_most_specific_overloads() {
+    let source = r#"
+fun Long.signed() {}
+fun Int.signed() {}
+fun ULong.unsigned() {}
+fun UInt.unsigned() {}
+fun Float.floating() {}
+fun Double.floating() {}
+fun UInt.mixed() {}
+fun Byte.mixed() {}
+fun Byte.narrow() {}
+fun Short.narrow() {}
+fun UByte.narrowUnsigned() {}
+fun UShort.narrowUnsigned() {}
+
+fun rejected(value: String) {
+    value.signed()
+    value.unsigned()
+    value.floating()
+    value.mixed()
+    value.narrow()
+    value.narrowUnsigned()
+}
+"#;
+    let outcome = common::compiler_diagnostics(&[("ReceiverSpecificity.kt", source)], &[]);
+    assert_eq!(outcome.reference_code, 1, "{}", outcome.reference_stderr);
+    assert_eq!(outcome.krusty_code, 1, "{}", outcome.krusty_stderr);
+    let diagnostics = common::compiler_errors(&outcome.reference_stderr);
+    let selected = ["Int", "UInt", "Double", "Byte", "Short", "UShort"];
+    assert_eq!(diagnostics.len(), selected.len(), "{diagnostics:?}");
+    for (diagnostic, classifier) in diagnostics.iter().zip(selected) {
+        assert!(
+            diagnostic.message.contains(&format!("fun {classifier}.")),
+            "{diagnostic:?}"
+        );
+    }
+    assert_eq!(common::compiler_errors(&outcome.krusty_stderr), diagnostics);
+}
