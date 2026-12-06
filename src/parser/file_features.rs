@@ -61,6 +61,7 @@ pub(super) fn apply_file_features(file: &mut File, features: &LangFeatures) {
     file.language.unsupported_collection_literals =
         crate::diag::unsupported_feature(features, "CollectionLiterals");
     file.language.prioritized_enum_entries = features.has("PrioritizedEnumEntries");
+    file.language.lateinit_vals = features.has("LateinitVals");
     file.language.implicit_signed_to_unsigned_integer_conversion =
         features.has("ImplicitSignedToUnsignedIntegerConversion");
     file.language.data_copy_respects_ctor_visibility =
