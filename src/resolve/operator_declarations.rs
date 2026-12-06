@@ -212,7 +212,7 @@ impl Checker<'_> {
         for (method_index, function) in class.methods.iter().enumerate() {
             // Inline and ordinary bodies may be checked in separate streamed units. Compare the
             // complete finalized overload family wherever its companion declaration is visited.
-            if self.file.language.collection_literals_enabled
+            if self.file.language.unsupported_collection_literals.is_none()
                 && function.is_operator()
                 && function.name == "of"
             {
@@ -311,6 +311,13 @@ impl Checker<'_> {
         let operator = function
             .operator_span
             .expect("an operator function must retain its modifier span");
+        if function.name == "of" {
+            if let Some(report) = &self.file.language.unsupported_collection_literals {
+                self.diags
+                    .error_named(operator, report.name, report.message.clone());
+            }
+            return;
+        }
         match function.name.as_str() {
             "set" => {
                 let parameters = &function.params[function.context_count..];
