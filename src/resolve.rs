@@ -7183,16 +7183,7 @@ impl<'a> Checker<'a> {
             return self.check_collection_literal(scope, call, args, span, expected);
         }
         if let Some(declaration) = self.file.anonymous_object_classes.get(&call).copied() {
-            // Annotation publication precedes the capture-discovery pass. Its argument still
-            // needs a checked body so the annotation checker can diagnose its non-constant use.
-            let check_annotation_body = self.annotation_argument_depth != 0
-                && !self
-                    .discovered_anonymous_captures
-                    .contains_key(&declaration);
-            if self.discover_anonymous_captures
-                || self.discovers_captures_at_construction
-                || check_annotation_body
-            {
+            if self.check_anonymous_constructor_body(declaration) {
                 // A revisit keeps the receivers an earlier complete visit found.
                 let finalized = if self.finalized_anonymous_captures.contains(&declaration) {
                     self.discovered_anonymous_captures

@@ -36,6 +36,17 @@ enum ConstantUse {
 }
 
 impl<'a> Checker<'a> {
+    /// Annotation publication precedes capture discovery. An unchecked anonymous object still
+    /// needs its body checked so the annotation reports its non-constant argument.
+    pub(super) fn check_anonymous_constructor_body(&self, declaration: DeclId) -> bool {
+        self.discover_anonymous_captures
+            || self.discovers_captures_at_construction
+            || (self.annotation_argument_depth != 0
+                && !self
+                    .discovered_anonymous_captures
+                    .contains_key(&declaration))
+    }
+
     /// Report the arguments of an application whose values did not fold. Returns false when no
     /// argument is one kotlinc classifies, so the application's fold failure is krusty's own.
     pub(super) fn report_non_constant_annotation_arguments(
