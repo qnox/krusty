@@ -296,9 +296,7 @@ const INTERFACE_BLOCK_STORED_PROPERTY: &str = "// LANGUAGE: +CompanionBlocksAndE
 fn defect(quirk: Quirk) -> Option<Defect> {
     match quirk {
         Quirk::InlineObjectInnerClassKeepsOriginalSingletonName
-        | Quirk::InlineObjectInnerClassKeepsOriginalSamWrapperName
-        | Quirk::ProtectedCompanionBlockAccessIsOwnerOnly
-        | Quirk::InternalInterfaceCompanionBlockMemberIsRejected => None,
+        | Quirk::InlineObjectInnerClassKeepsOriginalSamWrapperName => None,
         Quirk::NativeIntegerDivisionByZeroHasNoMessage => Some(Defect {
             fixed_on: &[KotlincPlatform::Jvm],
             source: INTEGER_DIVISION_BY_ZERO_MESSAGE,
@@ -597,6 +595,8 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             wasm: None,
             otherwise: &[],
         }),
+        Quirk::ProtectedCompanionBlockAccessIsOwnerOnly
+        | Quirk::InternalInterfaceCompanionBlockMemberIsRejected => None,
         Quirk::StringCompareToAnswersOnlyTheSign => Some(Defect {
             fixed_on: &[KotlincPlatform::Jvm, KotlincPlatform::WasmWasi],
             source: STRING_ORDER_MAGNITUDE,
