@@ -11,7 +11,7 @@
 use super::*;
 use crate::codegen::property_registry::ClassEntry;
 use krusty::backend::class_statics::{
-    remembers_class_initialization_failure, ClassStaticPlan, ClassStaticTarget,
+    remembers_initialization_failure, ClassStaticPlan, ClassStaticTarget,
 };
 use krusty::ir::IrClassActivationStep;
 
@@ -246,12 +246,20 @@ impl ClassInitializers {
                     .collect(),
                 Ty::Unit,
             );
-            for (property, global) in file_statics() {
-                if let Some(init) = property.init {
-                    body.value(init, property.ty)?;
-                    body.code.global_set(*global);
+            // A lazy entry owns the complete file's failure state. An eager file still wraps
+            // the first exception, which aborts the program's start.
+            let eager = !self.files.as_ref().is_some_and(|files| files.lazy);
+            let failure_flag = (eager && body.supports_initialization_failures())
+                .then(|| body.module.global(ValType::I32));
+            body.guard_initialization(failure_flag, None, |body| {
+                for (property, global) in file_statics() {
+                    if let Some(init) = property.init {
+                        body.value(init, property.ty)?;
+                        body.code.global_set(*global);
+                    }
                 }
-            }
+                Ok(())
+            })?;
             let Body { code, locals, .. } = body;
             module.define(index, Function { ty, locals, code });
             Some(index)
@@ -278,24 +286,26 @@ impl ClassInitializers {
         }
         let ty = module.func_type(Vec::new(), Vec::new());
         let flag = module.global(ValType::I32);
-        let mut code = Code::default();
-        code.global_get(flag);
-        code.if_(BlockType::Empty);
-        code.return_();
-        code.end();
-        code.i32_const(1);
-        code.global_set(flag);
-        if let Some(initializer) = initializer {
-            code.call(initializer);
+        let mut body = Body::new(context, module, runtime, &[], Default::default(), Ty::Unit);
+        let failure_flag = body.supports_initialization_failures().then_some(flag);
+        if let Some(flag) = failure_flag {
+            body.check_failed_initialization(flag, "Could not initialize file")?;
         }
-        module.define(
-            files.own,
-            Function {
-                ty,
-                locals: Vec::new(),
-                code,
-            },
-        );
+        body.code
+            .global_get(flag)
+            .if_(BlockType::Empty)
+            .return_()
+            .end()
+            .i32_const(STATICS_STARTED)
+            .global_set(flag);
+        if let Some(initializer) = initializer {
+            body.guard_initialization(failure_flag, None, |body| {
+                body.code.call(initializer);
+                Ok(())
+            })?;
+        }
+        let Body { code, locals, .. } = body;
+        module.define(files.own, Function { ty, locals, code });
         Ok(None)
     }
 
@@ -379,23 +389,25 @@ impl ClassInitializers {
 }
 
 impl Body<'_> {
-    fn class_initialization_failure_flag(&self, class: ClassId) -> Option<u32> {
+    fn supports_initialization_failures(&self) -> bool {
         use krusty::libraries::RuntimeExceptionKind::{
             Error, ExceptionInInitializer, NoClassDefFound,
         };
-        let available = [Error, ExceptionInInitializer, NoClassDefFound]
-            .into_iter()
-            .all(|kind| {
-                self.classifiers
-                    .classifier(kind.classifier())
-                    .is_some_and(|classifier| classifier.runtime_exception.is_some())
-            });
-        if !remembers_class_initialization_failure(self.ir) || !available {
-            return None;
-        }
+        remembers_initialization_failure(self.ir)
+            && [Error, ExceptionInInitializer, NoClassDefFound]
+                .into_iter()
+                .all(|kind| {
+                    self.classifiers
+                        .classifier(kind.classifier())
+                        .is_some_and(|classifier| classifier.runtime_exception.is_some())
+                })
+    }
+
+    fn class_initialization_failure_flag(&self, class: ClassId) -> Option<u32> {
         self.class_initializers
             .classes
             .get(&class)
+            .filter(|_| self.supports_initialization_failures())
             .map(|initializer| initializer.flag)
     }
 
@@ -406,13 +418,17 @@ impl Body<'_> {
         let Some(flag) = self.class_initialization_failure_flag(class) else {
             return Ok(());
         };
+        let owner = self.ir.classes[class as usize].fq_name().replace('/', ".");
+        self.check_failed_initialization(flag, &format!("Could not initialize class {owner}"))
+    }
+
+    fn check_failed_initialization(&mut self, flag: u32, message: &str) -> Result<(), Unsupported> {
         self.code
             .global_get(flag)
             .i32_const(STATICS_FAILED)
             .op(EQ32)
             .if_(BlockType::Empty);
-        let owner = self.ir.classes[class as usize].fq_name().replace('/', ".");
-        self.throw_failed_class_initialization(&owner)?;
+        self.throw_failed_initialization(message)?;
         self.code.end();
         Ok(())
     }
@@ -423,8 +439,17 @@ impl Body<'_> {
         singleton: Option<u32>,
         initialize: impl FnOnce(&mut Self) -> Result<(), Unsupported>,
     ) -> Result<(), Unsupported> {
-        let Some(flag) = class.and_then(|owner| self.class_initialization_failure_flag(owner))
-        else {
+        let flag = class.and_then(|owner| self.class_initialization_failure_flag(owner));
+        self.guard_initialization(flag, singleton, initialize)
+    }
+
+    fn guard_initialization(
+        &mut self,
+        flag: Option<u32>,
+        singleton: Option<u32>,
+        initialize: impl FnOnce(&mut Self) -> Result<(), Unsupported>,
+    ) -> Result<(), Unsupported> {
+        let Some(flag) = flag else {
             return initialize(self);
         };
         self.code.block(BlockType::Empty);

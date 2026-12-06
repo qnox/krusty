@@ -389,7 +389,7 @@ fn initializer(
     // A class-static phase owns the sticky failure flag. An enum without those phases has
     // no class-static flag to inspect before its entry construction.
     if (has_own_statics || has_after_companion)
-        && super::super::class_statics::remembers_class_initialization_failure(ir)
+        && super::super::class_statics::remembers_initialization_failure(ir)
     {
         use crate::ir::IrClassActivationStep::CheckFailure;
         steps.push(
