@@ -144,18 +144,7 @@ fn an_object_in_a_builder_lambda_captures_the_inferred_receiver() {
     );
 }
 
-const RECEIVER_INITIALIZERS: &str = "interface Bounds {\n\
-     \x20   val high: Float\n\
-     \x20   val low: Float\n\
-     }\n\
-     fun Float.inverted(other: Float) = object : Bounds {\n\
-     \x20   override val high: Float = this@inverted\n\
-     \x20   override val low: Float = other\n\
-     }\n\
-     fun box(): String {\n\
-     \x20   val bounds = 2f.inverted(1f)\n\
-     \x20   return if (bounds.high == 2f && bounds.low == 1f) \"OK\" else \"fail\"\n\
-     }\n";
+const RECEIVER_INITIALIZERS: &str = include_str!("box_regressions/ReceiverInitializers.kt");
 
 /// An extension receiver the object reads only while it is constructed is a constructor parameter
 /// in kotlinc: it has no field and is not stored before the superclass constructor runs.
