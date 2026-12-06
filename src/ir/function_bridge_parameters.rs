@@ -52,6 +52,19 @@ impl IrFile {
             .collect();
     }
 
+    /// The type a bridge to `function` checks its erased `parameter` against before it calls the
+    /// override, as kotlinc's generated bridge casts to the override's erased parameter. `None`
+    /// where the erasure is the top type, or an inferred intersection that has no one classifier.
+    pub fn override_entry_test(&self, function: FunId, parameter: Ty) -> Option<Ty> {
+        let tested = declared_test_type(self, function, parameter)?;
+        if matches!(tested.non_null().kind(), TyKind::Intersection(_))
+            || (tested.is_nullable() && tested.is_semantic_top())
+        {
+            return None;
+        }
+        Some(tested)
+    }
+
     pub fn function_bridge_parameters(&self, adapter: FunId) -> &[Option<Ty>] {
         self.function_bridge_parameters
             .get(&adapter)
@@ -66,19 +79,7 @@ fn parameter_test_type(
     function: FunId,
     parameter: Ty,
 ) -> Option<Ty> {
-    let tested = if let TyKind::DefinitelyNotNull(inner) = parameter.kind() {
-        ir.declared_parameter_erasure(inner, Some(function), None)?
-            .non_null()
-    } else if parameter.non_null().is_ty_param() {
-        let erased = ir.declared_parameter_erasure(parameter, Some(function), None)?;
-        if parameter.is_nullable() {
-            Ty::nullable(erased)
-        } else {
-            erased
-        }
-    } else {
-        parameter
-    };
+    let tested = declared_test_type(ir, function, parameter)?;
     // An inferred intersection constrains source uses inside the body. Its erased entry
     // receives one shared classifier, the same approximation used for reified runtime types.
     let tested = if matches!(tested.non_null().kind(), TyKind::Intersection(_)) {
@@ -97,4 +98,21 @@ fn parameter_test_type(
         tested
     };
     (!(tested.is_nullable() && tested.is_semantic_top())).then_some(tested)
+}
+
+/// `parameter` with a type parameter replaced by the erasure its declaration records.
+fn declared_test_type(ir: &IrFile, function: FunId, parameter: Ty) -> Option<Ty> {
+    Some(if let TyKind::DefinitelyNotNull(inner) = parameter.kind() {
+        ir.declared_parameter_erasure(inner, Some(function), None)?
+            .non_null()
+    } else if parameter.non_null().is_ty_param() {
+        let erased = ir.declared_parameter_erasure(parameter, Some(function), None)?;
+        if parameter.is_nullable() {
+            Ty::nullable(erased)
+        } else {
+            erased
+        }
+    } else {
+        parameter
+    })
 }
