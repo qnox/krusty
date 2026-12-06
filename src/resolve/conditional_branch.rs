@@ -120,6 +120,12 @@ pub(super) fn adapted_try_result(
         .unwrap_or(provisional)
 }
 
+/// The single common-supertype join for two values that reach one program point: conditional
+/// branch results and the alternatives of a smart cast (`is A, is B`) both use it.
+pub(super) fn common_value_supertype(checker: &Checker<'_>, left: Ty, right: Ty) -> Option<Ty> {
+    checker.semantic_common_supertype(left, right)
+}
+
 /// Join the values produced by two conditional branches.
 ///
 /// A fixed outer expectation is a representable upper bound when both branches satisfy it. This
@@ -134,7 +140,7 @@ pub(super) fn join_types(
     expression: ExprId,
 ) -> Ty {
     let span = checker.span(expression);
-    let semantic_join = checker.semantic_common_supertype(left, right);
+    let semantic_join = common_value_supertype(checker, left, right);
     if left != Ty::Nothing && right != Ty::Nothing {
         if let Some(expected) = usable_expected(scope, expected) {
             if semantic_join.is_some_and(|joined| checker.receiver_is_assignable(joined, expected))
@@ -207,9 +213,7 @@ pub(super) fn try_branch_join(
         (_, TyKind::Nothing) => left,
         (TyKind::Obj(a, _), TyKind::Obj(b, _)) if a == b => Ty::obj_name(a),
         _ if value_required => Ty::Unit,
-        _ => checker
-            .semantic_common_supertype(left, right)
-            .unwrap_or(Ty::Unit),
+        _ => common_value_supertype(checker, left, right).unwrap_or(Ty::Unit),
     }
 }
 
