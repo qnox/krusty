@@ -27,26 +27,32 @@ pub(crate) fn eliminate(
     }) {
         return Ok(false);
     }
-    let mut interpreter = BoxingInterpreter::new(value_classes);
-    let frames = analyze(method, owner, &mut interpreter)?;
-    interpret_pops(&mut interpreter, method, &frames);
-
-    let tainted_iterators = std::mem::take(&mut interpreter.tainted_iterators);
-    let mut candidates = std::mem::take(&mut interpreter.candidates);
-    if candidates.is_empty() {
-        return Ok(false);
-    }
-    for id in candidates.safe() {
-        if candidates.values[id]
-            .progression_iterator
-            .as_ref()
-            .is_some_and(|iterator| tainted_iterators.contains(&iterator.call))
-        {
-            candidates.remove(id);
+    let mut removed_rebox = false;
+    let (frames, candidates) = loop {
+        let mut interpreter = BoxingInterpreter::new(value_classes);
+        let frames = analyze(method, owner, &mut interpreter)?;
+        interpret_pops(&mut interpreter, method, &frames);
+        let mut candidates = interpreter.candidates;
+        for id in candidates.safe() {
+            if candidates.values[id]
+                .progression_iterator
+                .as_ref()
+                .is_some_and(|iterator| interpreter.tainted_iterators.contains(&iterator.call))
+            {
+                candidates.remove(id);
+            }
         }
+        let positions = LabelPositions::of(method);
+        while remove_values_clashing_with_variables(&mut candidates, method, &positions, &frames) {}
+        if !remove_identity_unbox_rebox(method, &frames, &candidates, value_classes) {
+            break (frames, candidates);
+        }
+        removed_rebox = true;
+    };
+    if candidates.is_empty() {
+        return Ok(removed_rebox);
     }
     let positions = LabelPositions::of(method);
-    while remove_values_clashing_with_variables(&mut candidates, method, &positions, &frames) {}
     retype_local_variables(&candidates, method, &positions, &frames);
     remap_wide_variables(&candidates, method);
     adapt_instructions(&candidates, method)?;
@@ -468,4 +474,50 @@ fn adapt_are_equal(
         }
     }
     Ok(())
+}
+
+/// A short unbox/rebox chain retains its first reference only when the analysis proves that
+/// reference is a nonnull box, and the new box has no identity-sensitive uses. A control-flow
+/// label between the calls bars rewriting either one in isolation.
+fn remove_identity_unbox_rebox(
+    method: &mut MethodNode,
+    frames: &Frames<BoxingValue>,
+    candidates: &Candidates,
+    value_classes: &dyn ValueClasses,
+) -> bool {
+    let mut pairs = Vec::new();
+    for id in candidates.safe() {
+        let boxing = candidates.values[id].boxing;
+        let Node::Insn(boxed) = &method.nodes[boxing] else {
+            continue;
+        };
+        let Some((unbox, Node::Insn(unboxed))) = method.nodes[..boxing]
+            .iter()
+            .enumerate()
+            .rev()
+            .find(|(_, node)| !matches!(node, Node::Line { .. } | Node::Insn(Insn::Op(NOP))))
+        else {
+            continue;
+        };
+        let Some(BoxingValue::Boxed {
+            id: receiver,
+            tainted: false,
+            ..
+        }) = frames[unbox].as_ref().and_then(|frame| frame.stack.last())
+        else {
+            continue;
+        };
+        if candidates.values[*receiver].safe_to_remove
+            && !candidates.values[*receiver].is_value_class_value
+            && candidates.values[*receiver].boxed_type == candidates.values[id].boxed_type
+            && recognizers::is_matched_primitive_rebox(unboxed, boxed, value_classes)
+        {
+            pairs.push((unbox, boxing));
+        }
+    }
+    for (unbox, boxing) in &pairs {
+        method.nodes[*unbox] = Node::Insn(Insn::Op(NOP));
+        method.nodes[*boxing] = Node::Insn(Insn::Op(NOP));
+    }
+    !pairs.is_empty()
 }

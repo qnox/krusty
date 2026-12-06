@@ -514,3 +514,62 @@ fn a_null_safe_unsigned_array_box_returned_as_any_stays() {
     );
     assert_eq!(method.instructions().cloned().collect::<Vec<_>>(), before);
 }
+
+#[test]
+fn a_proven_nonnull_integer_can_be_unboxed_and_reboxed_without_an_extra_box() {
+    let mut method = MethodNode::new(0x0009, "m", "()I");
+    method.nodes = vec![
+        Node::Insn(op(ICONST_1)),
+        Node::Insn(int_value_of()),
+        Node::Insn(call(INVOKEVIRTUAL, "java/lang/Integer", "intValue", "()I")),
+        Node::Insn(int_value_of()),
+        Node::Insn(checkcast("java/lang/Number")),
+        Node::Insn(number_int_value()),
+        Node::Insn(op(IRETURN)),
+    ];
+    assert!(eliminate(&mut method, "A", &NoValueClasses).expect("the analysis completes"));
+    assert_eq!(
+        method
+            .instructions()
+            .filter(|insn| **insn != op(NOP))
+            .cloned()
+            .collect::<Vec<_>>(),
+        [op(ICONST_1), op(IRETURN)],
+    );
+}
+
+#[test]
+fn a_null_integer_still_throws_at_the_unbox_before_its_rebox() {
+    let mut method = MethodNode::new(0x0009, "m", "()Ljava/lang/Integer;");
+    method.nodes = vec![
+        Node::Insn(op(ACONST_NULL)),
+        Node::Insn(call(INVOKEVIRTUAL, "java/lang/Integer", "intValue", "()I")),
+        Node::Insn(int_value_of()),
+        Node::Insn(op(ARETURN)),
+    ];
+    let before = method.instructions().cloned().collect::<Vec<_>>();
+    eliminate(&mut method, "A", &NoValueClasses).expect("the analysis completes");
+    assert_eq!(method.instructions().cloned().collect::<Vec<_>>(), before);
+}
+
+#[test]
+fn a_branch_target_between_an_unbox_and_its_rebox_keeps_both() {
+    let mut method = MethodNode::new(0x0009, "m", "(Ljava/lang/Integer;)Ljava/lang/Integer;");
+    method.max_locals = 1;
+    let land = method.new_label();
+    method.nodes = vec![
+        Node::Insn(op(ICONST_0)),
+        Node::Insn(Insn::Jump {
+            op: GOTO,
+            target: land,
+        }),
+        Node::Insn(var(ALOAD, 0)),
+        Node::Insn(call(INVOKEVIRTUAL, "java/lang/Integer", "intValue", "()I")),
+        Node::Label(land),
+        Node::Insn(int_value_of()),
+        Node::Insn(op(ARETURN)),
+    ];
+    let before = method.instructions().cloned().collect::<Vec<_>>();
+    assert!(!eliminate(&mut method, "A", &NoValueClasses).expect("the analysis completes"));
+    assert_eq!(method.instructions().cloned().collect::<Vec<_>>(), before);
+}

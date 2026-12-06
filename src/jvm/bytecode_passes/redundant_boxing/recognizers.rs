@@ -125,6 +125,25 @@ pub(super) fn is_unboxing(insn: &Insn, value_classes: &dyn ValueClasses) -> bool
     is_class_unboxing(insn)
 }
 
+/// Whether one primitive wrapper produces the same carrier the matching static call boxes.
+pub(super) fn is_matched_primitive_rebox(
+    unbox: &Insn,
+    rebox: &Insn,
+    value_classes: &dyn ValueClasses,
+) -> bool {
+    let Some((owner, name, descriptor)) = method(rebox, INVOKESTATIC) else {
+        return false;
+    };
+    let Some((unbox_owner, _, unbox_descriptor)) = method(unbox, INVOKEVIRTUAL) else {
+        return false;
+    };
+    owner == unbox_owner
+        && is_primitive_boxing(owner, name, descriptor)
+        && is_unboxing(unbox, value_classes)
+        && unbox_descriptor.strip_prefix("()")
+            == unboxed_primitive(&descriptors::of_internal_name(owner))
+}
+
 /// `isJavaLangClassUnboxing`.
 pub(super) fn is_class_unboxing(insn: &Insn) -> bool {
     method(insn, INVOKESTATIC).is_some_and(|(owner, name, desc)| {
