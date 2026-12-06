@@ -54,7 +54,7 @@ impl Checker<'_> {
         result: Ty,
         declaration: Option<DeclarationId>,
     ) {
-        if !self.file.language.collection_literals_enabled
+        if self.file.language.unsupported_collection_literals.is_some()
             || !function.is_operator()
             || function.name != "of"
             || result == Ty::Error
