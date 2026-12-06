@@ -8,6 +8,7 @@ impl Emitter<'_> {
     /// later removes every access to it.
     pub(super) fn reuse_stable_guard_receiver(
         &mut self,
+        guard: u32,
         temporary: u32,
         initializer: Option<u32>,
         physical: Ty,
@@ -29,8 +30,29 @@ impl Emitter<'_> {
         if self.unassigned_values.contains(&binding) || physical != ty || !ty.is_reference() {
             return false;
         }
+        // Keep the receiver's separate local across a suspension bracket. Otherwise the null
+        // check optimizer can turn the guard's load and the selector's load into a single stack
+        // value that crosses beforeInlineCall.
+        if self.guard_evaluates_suspend_call(guard) {
+            return false;
+        }
         self.slots.insert(temporary, (slot, ty));
         true
+    }
+
+    fn guard_evaluates_suspend_call(&self, guard: u32) -> bool {
+        let mut pending = vec![guard];
+        while let Some(expression) = pending.pop() {
+            if self.machine_suspensions.contains_key(&expression)
+                || self.calls_suspend_callee(expression)
+            {
+                return true;
+            }
+            krusty::ir::for_each_child(&self.ir.exprs, expression, &mut |child| {
+                pending.push(child);
+            });
+        }
+        false
     }
 
     /// Emit a discarded safe call with the discard inside its guard, as kotlinc writes it. The
@@ -107,8 +129,13 @@ impl Emitter<'_> {
     /// links its guard with the guard initializing its receiver temporary.
     pub(super) fn link_safe_call_chain(&mut self, block: u32, code: &mut CodeBuilder) {
         if self.ir.safe_calls.contains(&block) {
-            if let IrExpr::Block { stmts, .. } = self.ir.expr(block) {
-                self.guard_receiver_declaration = stmts.first().copied();
+            if let IrExpr::Block {
+                stmts,
+                value: Some(guard),
+            } = self.ir.expr(block)
+            {
+                self.guard_receiver_declaration =
+                    stmts.first().map(|&declaration| (declaration, *guard));
             }
         }
         let guard_of = |emitter: &Self, block: u32| match emitter.ir.expr(block) {
