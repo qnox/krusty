@@ -635,3 +635,65 @@ fn the_arguments_of_an_unresolved_annotation_are_still_resolved() {
 ";
     common::assert_errors_match_kotlinc(&[("main.kt", src)], &[]);
 }
+
+#[test]
+fn compiler_required_string_parameters_follow_the_language_migration() {
+    use krusty::kotlin_version::{environment_release, KotlinVersion};
+
+    let source = r#"package kotlin.probe
+import kotlin.jvm.JvmName as Renamed
+
+const val NAME = "named"
+const val RELEASE = "2.0"
+
+@Renamed(name = NAME) fun constantName() {}
+@Renamed("a" + "b") fun concatenatedName() {}
+@Renamed("${NAME}_different") fun interpolatedName() {}
+@Renamed(("allowed")) fun literalName() {}
+@SinceKotlin(RELEASE) fun available() {}
+@Deprecated("deprecated")
+@DeprecatedSinceKotlin(errorSince = RELEASE)
+fun scheduled() {}
+
+annotation class Ordinary(val name: String)
+@Ordinary(NAME) fun unaffected() {}
+"#;
+    let sources = [("RequiredLiterals.kt", source)];
+    let stable = environment_release() >= KotlinVersion::V2_5_0;
+    let languages: &[&str] = if stable { &["2.4", "2.5"] } else { &["2.4"] };
+    for &language in languages {
+        let arguments = [
+            "-Xallow-kotlin-package",
+            "-Xrender-internal-diagnostic-names",
+            "-language-version",
+            language,
+        ]
+        .map(str::to_owned);
+        let result = common::compiler_diagnostics_with_shared_args(
+            &sources,
+            &[common::stdlib_jar()],
+            &arguments,
+        );
+        let krusty_output = format!("{}{}", result.krusty_stderr, result.krusty_stdout);
+        let reference_errors = common::compiler_errors(&result.reference_stderr);
+        let reference_warnings = common::compiler_warnings(&result.reference_stderr);
+        assert_eq!(
+            common::compiler_errors(&krusty_output),
+            reference_errors,
+            "{language} errors",
+        );
+        assert_eq!(
+            common::compiler_warnings(&krusty_output),
+            reference_warnings,
+            "{language} warnings",
+        );
+        assert_eq!(
+            reference_errors.len(),
+            if language == "2.5" { 5 } else { 0 }
+        );
+        assert_eq!(
+            reference_warnings.len(),
+            if stable && language == "2.4" { 5 } else { 0 }
+        );
+    }
+}
