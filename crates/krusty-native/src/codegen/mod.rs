@@ -293,6 +293,7 @@ impl Backend for CraneliftBackend {
     ) -> bool {
         krusty::backend::throwable_storage::SuppressionAccessor::from_declaration(declaration)
             .is_some()
+            || declaration.native_c_integer_conversion().is_some()
     }
 
     fn realizes_dependency_getter(
