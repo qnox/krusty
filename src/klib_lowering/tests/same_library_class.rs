@@ -2003,3 +2003,44 @@ fn a_body_reads_the_value_of_an_object_private_to_its_enclosing_class() {
     assert_eq!(values, 1, "one read of the companion's value");
     let _ = std::fs::remove_dir_all(&directory);
 }
+
+#[test]
+fn official_klib_materialized_suspend_members_keep_their_continuation_signature() {
+    let source = r#"
+        package fixture
+        private interface Reader<T> {
+            suspend fun <U : T> read(value: U): T
+        }
+        private class Local<T> : Reader<T> {
+            override suspend fun <U : T> read(value: U): T = value
+        }
+        suspend fun runReader(value: String): String {
+            val reader: Reader<String> = Local()
+            return reader.read(value)
+        }
+    "#;
+    let Some((unit, lowered)) =
+        lower_fixture_function("private-suspend-members", source, "runReader")
+    else {
+        return;
+    };
+    assert_eq!(lowered, Ok(()));
+    let ir = unit.ir();
+    validated(ir);
+    let members = ir
+        .classes
+        .iter()
+        .flat_map(|class| class.methods.iter().copied())
+        .filter(|&method| ir.functions[method as usize].name == "read")
+        .collect::<Vec<_>>();
+    assert_eq!(members.len(), 2);
+    for method in members {
+        assert!(
+            ir.suspend_funs.contains(&method),
+            "the installed member must pass its continuation"
+        );
+        let owner = ir.functions[method as usize].dispatch_receiver.unwrap();
+        assert_eq!(ir.class_signature_name(owner).unwrap().type_params.len(), 1);
+        assert_eq!(ir.signatures[&method].type_params.len(), 1);
+    }
+}
