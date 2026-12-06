@@ -1696,7 +1696,6 @@ regressions/LocalIntersectionListOf.kt
 regressions/NestedLambdaResultRejectsMismatchedParameter.kt
 regressions/NullableFunctionValueSuspendConversion.kt
 regressions/ReceiverLifetimeContrast.kt
-regressions/SpacedTypeAnnotationParenthesizedFunctionType.kt
 regressions/anonymousInterfaceDelegateOperands.kt
 regressions/anyMembersOfLibraryDeclarations.kt
 regressions/arrayElementWriteOrder.kt
