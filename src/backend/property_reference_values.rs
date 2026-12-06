@@ -237,19 +237,15 @@ fn add_adapter(
 }
 
 /// The adapter writing the property of a mutable reference: it takes the receiver operand in the
-/// read adapter's slot, captured or not, then the written value, and answers `Unit`. `None` for a
-/// property whose write this does not realize: a dependency property's.
+/// read adapter's slot, captured or not, then the written value, and answers `Unit`. A dependency
+/// property is written through the setter its reference selected, as a source write of it is.
+/// `None` for a reference without a write it can name.
 fn writer(
     ir: &mut IrFile,
     reference: &Reference,
     shape: &ReadShape,
     captured: bool,
 ) -> Option<crate::ir::FunId> {
-    let property = reference.target.module()?;
-    let substitutions = match &reference.target {
-        FirPropertyReferenceTarget::SpecializedModule { .. } => reference.substitutions.clone(),
-        _ => Vec::new(),
-    };
     let receivers = receivers(ir, shape);
     let contexts = context_reads(ir, shape);
     let slot = (shape.contexts.len()
@@ -266,16 +262,57 @@ fn writer(
     if declared != shape.ty {
         value = ir.add_expr(IrExpr::type_op(IrTypeOp::ImplicitCoercion, value, declared));
     }
-    let write = ir.add_expr(IrExpr::Checked(Box::new(
-        IrCheckedOperation::PropertyWrite {
-            target: property,
+    let write = match &reference.target {
+        FirPropertyReferenceTarget::Module(property) => IrCheckedOperation::PropertyWrite {
+            target: *property,
             dispatch_receiver: receivers.dispatch,
             extension_receiver: receivers.extension,
             context_arguments: contexts,
             value,
-            substitutions,
+            substitutions: Vec::new(),
         },
-    )));
+        FirPropertyReferenceTarget::SpecializedModule { property, .. } => {
+            IrCheckedOperation::PropertyWrite {
+                target: *property,
+                dispatch_receiver: receivers.dispatch,
+                extension_receiver: receivers.extension,
+                context_arguments: contexts,
+                value,
+                substitutions: reference.substitutions.clone(),
+            }
+        }
+        FirPropertyReferenceTarget::External {
+            setter: Some(setter),
+            ..
+        } => {
+            let FirPropertyTarget::External {
+                property,
+                receiver,
+                parameters,
+                result,
+                dispatch,
+                ..
+            } = setter.as_ref()
+            else {
+                return None;
+            };
+            IrCheckedOperation::ExternalPropertyWrite {
+                target: *property,
+                dispatch: property_dispatch(dispatch),
+                receiver: receivers.dispatch.or(receivers.extension),
+                arguments: vec![value],
+                parameters: parameters.iter().map(|parameter| parameter.get()).collect(),
+                result: result.get(),
+                substitutions: reference.substitutions.clone(),
+                source_receiver: receivers
+                    .dispatch
+                    .and(*receiver)
+                    .map(|receiver| receiver.get()),
+            }
+        }
+        _ => return None,
+    };
+    let write = ir.add_expr(IrExpr::Checked(Box::new(write)));
     // As a read does, the write records the type a source write's producer does.
     ir.set_logical_type(write, Ty::Unit);
     let body = ir.callable_reference_adapter_body(write, Ty::Unit, Ty::Unit);
@@ -510,13 +547,7 @@ fn read(
         ir.add_expr(IrExpr::Checked(Box::new(
             IrCheckedOperation::ExternalPropertyRead {
                 target: *property,
-                dispatch: match dispatch {
-                    FirPropertyDispatch::Ordinary => IrPropertyDispatch::Ordinary,
-                    FirPropertyDispatch::Super { owner, interface } => IrPropertyDispatch::Super {
-                        owner: *owner,
-                        interface: *interface,
-                    },
-                },
+                dispatch: property_dispatch(dispatch),
                 receiver: receivers.dispatch.or(receivers.extension),
                 arguments: Vec::new(),
                 parameters: parameters.iter().map(|parameter| parameter.get()).collect(),
@@ -529,4 +560,15 @@ fn read(
             },
         ))),
     )
+}
+
+/// The dispatch an external accessor call makes, as the reference's selected accessor records it.
+fn property_dispatch(dispatch: &FirPropertyDispatch) -> IrPropertyDispatch {
+    match dispatch {
+        FirPropertyDispatch::Ordinary => IrPropertyDispatch::Ordinary,
+        FirPropertyDispatch::Super { owner, interface } => IrPropertyDispatch::Super {
+            owner: *owner,
+            interface: *interface,
+        },
+    }
 }
