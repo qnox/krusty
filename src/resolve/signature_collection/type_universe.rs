@@ -943,16 +943,23 @@ pub(in crate::resolve) fn source_alias_expansion(
         && names.get_class(&target.name).is_none()
         && Ty::from_name(&target.name).is_none()
     {
-        return SourceAliasSeed::Skip;
+        return unresolved_alias_seed(declaration, formals);
     }
     let mut diags = DiagSink::new();
     let symbolic = TParams::symbolic_from_decl_with(formals, &[], &|_| None);
     let expansion = ty_of_ref(target, names, &symbolic, &mut diags);
-    if expansion == Ty::Error || expansion.contains_error() {
-        return if function_syntax || chained || target_may_be_pending_alias {
+    if expansion.mentions_error() {
+        // A target that is already an unresolved alias has its error expansion. This alias is
+        // unresolved too. A target that is merely not seeded yet is still waiting.
+        let target_is_unresolved = names
+            .alias_expansion(&target.name)
+            .is_some_and(|alias| alias.expansion.mentions_error());
+        return if target_is_unresolved {
+            unresolved_alias_seed(declaration, formals)
+        } else if function_syntax || chained || target_may_be_pending_alias {
             SourceAliasSeed::Wait
         } else {
-            SourceAliasSeed::Skip
+            unresolved_alias_seed(declaration, formals)
         };
     }
     let Some(target_classifier) = crate::libraries::type_alias_target_classifier(expansion) else {
@@ -966,6 +973,20 @@ pub(in crate::resolve) fn source_alias_expansion(
         expansion,
         expansion_spelling: Spelled::default(),
     })
+}
+
+/// An unresolved right-hand side is still a seeded expansion: the alias's own identity, its
+/// declared formals, and [`Ty::Error`](crate::types::Ty::Error). Callers install that `Ready`
+/// template through the same path as a resolved alias.
+fn unresolved_alias_seed(
+    declaration: SourceAliasDeclaration,
+    formals: &[String],
+) -> SourceAliasSeed {
+    SourceAliasSeed::Ready(unresolved_alias_expansion(
+        declaration.identity,
+        declaration.declaration_name,
+        formals,
+    ))
 }
 
 #[cfg(test)]
