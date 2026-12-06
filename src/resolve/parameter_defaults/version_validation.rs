@@ -2,7 +2,8 @@
 
 use super::{Checker, CheckerScope, DeclaredParameter, ParameterDefaultFlow, VersionedParameter};
 use crate::diag::{names, DiagnosticName, Span};
-use crate::fir::{DeclarationFlags, DeclarationId};
+use crate::fir::{DeclarationFlags, DeclarationId, DeclarationKind};
+use crate::kotlin_version::KotlinVersion;
 use crate::types::{Ty, TyKind};
 use std::cmp::Ordering;
 
@@ -67,11 +68,65 @@ impl Checker<'_> {
                 "'@IntroducedAt' annotation cannot be used in non-final methods.",
             ));
         }
-        (owner.kind == crate::fir::DeclarationKind::Classifier && !owner_is_final).then_some((
+        (owner.kind == DeclarationKind::Classifier && !owner_is_final).then_some((
             function.name_span,
             names::INVALID_VERSIONING_ON_NONFINAL_CLASS,
             "'@IntroducedAt' annotation cannot be used in non-final classes.",
         ))
+    }
+
+    /// Kotlin 2.5 allows versioned boxed value constructors and inline secondary constructors.
+    /// The rule uses the resolved representation and constructor identity.
+    pub(super) fn check_introduced_value_class_constructor(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        declaration: Option<DeclarationId>,
+        flow: ParameterDefaultFlow<'_>,
+        parameters: &[DeclaredParameter<'_>],
+        versions: &[Option<VersionedParameter>],
+    ) -> bool {
+        if !matches!(flow, ParameterDefaultFlow::Constructor { .. }) {
+            return false;
+        }
+        let Some((index, constructor)) = self.resolved_index.zip(declaration) else {
+            return false;
+        };
+        let Some(owner) = index
+            .declaration_header(constructor)
+            .and_then(|header| header.owner)
+        else {
+            return false;
+        };
+        let Some(class) = index.declaration_header(owner) else {
+            return false;
+        };
+        let inline = class.flags.has(DeclarationFlags::VALUE);
+        let reference = self.file.language.reference;
+        let message = if reference.at_least(KotlinVersion::V2_5_0) {
+            if !inline
+                || self.default_constructor_declaration(Some(owner), None) != Some(constructor)
+            {
+                return false;
+            }
+            "'@IntroducedAt' annotation cannot be used in the (single) parameter of an inline value class constructor."
+        } else {
+            if !inline && !class.flags.has(DeclarationFlags::FULL_VALUE) {
+                return false;
+            }
+            "'@IntroducedAt' annotation cannot be used in the (single) parameter of a value class constructor."
+        };
+        for (&parameter, version) in parameters.iter().zip(versions) {
+            if let Some(version) = version {
+                self.report_versioned_parameter(
+                    scope,
+                    parameter,
+                    version.annotation,
+                    names::INVALID_VERSIONING_ON_VALUE_CLASS_PARAMETER,
+                    message,
+                );
+            }
+        }
+        true
     }
 
     pub(super) fn check_introduced_parameter_layout(

@@ -22,7 +22,7 @@ use crate::fir::{DeclarationId, DeclarationKind};
 use crate::fx_hash::{HashMap, HashSet};
 use crate::types::{AnnotationValue, Ty, TyKind};
 
-const INTRODUCED_AT: &str = "kotlin/IntroducedAt";
+pub(super) const INTRODUCED_AT: &str = "kotlin/IntroducedAt";
 
 #[derive(Default)]
 pub(super) struct DefaultParameterChecks {
@@ -256,7 +256,14 @@ impl Checker<'_> {
         let has_versions = versions.iter().any(Option::is_some);
         let invalid_owner = has_versions
             && !self.signature_defaults_only
-            && self.check_introduced_parameter_owner(declaration, flow);
+            && (self.check_introduced_parameter_owner(declaration, flow)
+                || self.check_introduced_value_class_constructor(
+                    scope,
+                    declaration,
+                    flow,
+                    &parameters,
+                    &versions,
+                ));
         if has_versions && !invalid_owner && !self.signature_defaults_only {
             self.check_introduced_parameter_layout(
                 scope,
@@ -359,7 +366,12 @@ impl Checker<'_> {
             .iter()
             .zip(parameter.annotation_args)
             .find(|(annotation, _)| {
-                self.annotation_identity_in_scope(scope, annotation)
+                // A constructor property can also carry annotations for its own accessors.
+                matches!(
+                    annotation.property_site,
+                    None | Some(crate::types::PropertyAnnotationSite::ValueParameter),
+                ) && self
+                    .annotation_identity_in_scope(scope, annotation)
                     .is_some_and(|resolved| resolved.matches(INTRODUCED_AT))
             })?;
         let end = arguments
@@ -373,7 +385,14 @@ impl Checker<'_> {
             if let Some(version) = index
                 .parameter_applied_annotations(declaration, position)
                 .iter()
-                .find(|applied| applied.annotation.matches(INTRODUCED_AT))
+                .find(|applied| {
+                    applied.annotation.matches(INTRODUCED_AT)
+                        && applied
+                            .written
+                            .as_ref()
+                            .and_then(|written| written.use_site)
+                            == annotation.property_site
+                })
                 .and_then(|applied| version_argument(&applied.arguments))
             {
                 return Some((version.to_owned(), span));
@@ -421,13 +440,15 @@ impl Checker<'_> {
         else {
             return;
         };
-        if self
-            .reported_uninitialized_default_parameter_reads
-            .insert(expression)
+        if !self.suppresses_diagnostic(crate::diag::names::UNINITIALIZED_PARAMETER.as_str())
+            && self
+                .reported_uninitialized_default_parameter_reads
+                .insert(expression)
         {
-            self.diags.error(
+            self.diags.error_named(
                 self.span(expression),
-                format!("parameter '{name}' is uninitialized here."),
+                crate::diag::names::UNINITIALIZED_PARAMETER,
+                format!("Parameter '{name}' is uninitialized here."),
             );
         }
     }
@@ -445,13 +466,15 @@ impl Checker<'_> {
         else {
             return;
         };
-        if self
-            .reported_uninitialized_default_parameter_writes
-            .insert(statement)
+        if !self.suppresses_diagnostic(crate::diag::names::UNINITIALIZED_PARAMETER.as_str())
+            && self
+                .reported_uninitialized_default_parameter_writes
+                .insert(statement)
         {
-            self.diags.error(
+            self.diags.error_named(
                 self.assignment_target_span(statement),
-                format!("parameter '{name}' is uninitialized here."),
+                crate::diag::names::UNINITIALIZED_PARAMETER,
+                format!("Parameter '{name}' is uninitialized here."),
             );
         }
     }

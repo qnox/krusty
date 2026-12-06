@@ -70,3 +70,20 @@ fn a_safe_call_over_an_inline_only_library_function_marks_its_null_path_like_kot
         &["SafeCallInlineOnlyNullLineKt"],
     );
 }
+
+#[test]
+fn an_inline_safe_call_condition_keeps_the_selector_and_jump_line_boundaries() {
+    const SOURCE: &str = r#"
+fun branch(value: Throwable?): Boolean {
+    if (value?.let { it.toString() } == "expected") return true
+    return false
+}
+
+fun value(value: Throwable?): String? = value?.let { it.toString() }
+"#;
+    common::assert_classes_identical_to_kotlinc(
+        "SafeCallInlineCondition",
+        SOURCE,
+        &["SafeCallInlineConditionKt"],
+    );
+}
