@@ -25,9 +25,6 @@ fun last(): Step<String> = LastStep()
 import kotlin.coroutines.*
 import memberextensions.*
 
-private suspend fun combineStep(step: Step<String>, receiver: String, value: String): String =
-    step.run { receiver.combine(value) }
-
 fun box(): String {
     val initial = first().run { "O".apply("wrong") }
     if (initial != "O") return "initial: $initial"
@@ -35,8 +32,8 @@ fun box(): String {
     if (terminal != "K") return "terminal: $terminal"
     var result = "pending"
     val work: suspend () -> String = {
-        val left = combineStep(first(), initial, "wrong")
-        val right = combineStep(last(), "wrong", terminal)
+        val left = first().run { initial.combine("wrong") }
+        val right = last().run { "wrong".combine(terminal) }
         left + right
     }
     work.startCoroutine(Continuation(EmptyCoroutineContext) { result = it.getOrThrow() })
