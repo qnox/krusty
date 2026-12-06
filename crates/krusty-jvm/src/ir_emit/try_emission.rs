@@ -365,11 +365,11 @@ impl Emitter<'_> {
                 if let Some(parked) = parked {
                     self.release_temporary(parked);
                 }
-            } // `finally` inlined on the normal path
+                // Even a diverging copy advances the line mapper to its closing line. The
+                // dead jump contributes no bytecode, but the live catch-all must mark its entry.
+                self.mark_block_exit(f, code);
+            }
             if !fin_diverges {
-                if let Some(f) = finally {
-                    self.mark_block_exit(f, code);
-                }
                 code.goto(after);
                 after_reachable = true;
             }
@@ -500,11 +500,9 @@ impl Emitter<'_> {
                     if let Some(parked) = parked {
                         self.release_temporary(parked);
                     }
-                } // `finally` inlined after the catch
+                    self.mark_block_exit(f, code);
+                }
                 if !fin_diverges {
-                    if let Some(f) = finally {
-                        self.mark_block_exit(f, code);
-                    }
                     // The LAST catch of a `try` with no `finally` is followed immediately by
                     // `after`: nothing stands between them, so the jump would be to the next
                     // instruction. kotlinc falls through there, and the three bytes shift every
