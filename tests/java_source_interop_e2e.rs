@@ -2,7 +2,7 @@
 //! krusty's classpath, and run the Java and Kotlin outputs together.
 
 use super::common;
-use super::diagnostics_parity_support::{errors, ObservedError};
+use super::diagnostics_parity_support::{errors, expected_unsafe_call, ObservedError};
 
 /// javac_compile alone: one Java class in, its `.class` bytes out.
 #[test]
@@ -113,10 +113,7 @@ fun box(): String {
     cleanup(&java_dir);
 
     assert_eq!(result.as_deref(), Some("OKnull"));
-    assert_eq!(
-        nullable_diagnostics,
-        ["only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'Box<String>?'."]
-    );
+    assert_eq!(nullable_diagnostics, [expected_unsafe_call("Box<String>?")]);
 }
 
 /// Public and protected Java fields remain writable when a superclass also exposes bean accessors.
@@ -526,7 +523,8 @@ const UNRESOLVED_JAVA_USES: &str = "package p\n\n\
 /// A Kotlin use of a Java source declaration that names an unresolved type reports exactly what
 /// kotlinc reports: the missing class at a return, parameter, type argument, field, index, or
 /// rejected argument, nothing at a type-parameter bound, and the missing supertype through and
-/// below a class that inherits it. `bounded(Any())` keeps the ordinary inference diagnostics.
+/// below a class that inherits it. The constructor diagnostic follows the default eager check.
+/// `bounded(Any())` keeps the ordinary inference diagnostics.
 /// Healthy members of the same classes stay usable.
 #[test]
 fn uses_of_unresolved_java_source_types_report_kotlincs_diagnostics() {
@@ -582,7 +580,10 @@ fn unresolved_java_use_ledger(class: &str) -> Vec<String> {
         )
     };
     let at = |line, column, message: &str| format!("Main.kt:{line}:{column}: error: {message}");
-    vec![
+    let release = krusty::kotlin_version::environment_release();
+    let eager_check = krusty::features::LangFeatures::for_release_default(release)
+        .has("AllowEagerSupertypeAccessibilityChecks");
+    let mut expected = vec![
         at(4, 26, &missing),
         at(5, 27, &missing),
         at(7, 26, &missing),
@@ -609,7 +610,11 @@ fn unresolved_java_use_ledger(class: &str) -> Vec<String> {
             35,
             &format!("too many arguments for 'static fun <T : {class}!> bounded(): T!'."),
         ),
-    ]
+    ];
+    if eager_check {
+        expected.insert(5, at(10, 21, &supertype("p.Derived")));
+    }
+    expected
 }
 
 fn assert_same_diagnostic_ledger(

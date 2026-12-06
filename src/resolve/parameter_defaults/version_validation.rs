@@ -1,0 +1,167 @@
+//! Source-compatibility constraints of a declaration's versioned parameters.
+
+use super::{Checker, CheckerScope, DeclaredParameter, ParameterDefaultFlow, VersionedParameter};
+use crate::diag::{names, DiagnosticName, Span};
+use crate::fir::{DeclarationFlags, DeclarationId};
+use crate::types::{Ty, TyKind};
+use std::cmp::Ordering;
+
+impl Checker<'_> {
+    pub(super) fn check_introduced_parameter_owner(
+        &mut self,
+        declaration: Option<DeclarationId>,
+        flow: ParameterDefaultFlow<'_>,
+    ) -> bool {
+        let diagnostic = match flow {
+            ParameterDefaultFlow::LocalFunction(span) => Some((
+                span,
+                names::INVALID_VERSIONING_ON_LOCAL_FUNCTION,
+                "'@IntroducedAt' annotation cannot be used in local functions.",
+            )),
+            ParameterDefaultFlow::Constructor { annotation } => annotation.map(|span| {
+                (
+                span,
+                names::INVALID_VERSIONING_ON_ANNOTATION_CLASS,
+                "'@IntroducedAt' annotation cannot be used on annotation constructor parameters.",
+            )
+            }),
+            ParameterDefaultFlow::Member(function) => {
+                self.introduced_parameter_member_error(declaration, function)
+            }
+            ParameterDefaultFlow::Function => None,
+        };
+        let Some((span, name, message)) = diagnostic else {
+            return false;
+        };
+        if !self.suppresses_diagnostic(name.as_str()) {
+            self.diags.error_named(span, name, message);
+        }
+        true
+    }
+
+    fn introduced_parameter_member_error(
+        &self,
+        declaration: Option<DeclarationId>,
+        function: &crate::ast::FunDecl,
+    ) -> Option<(Span, DiagnosticName, &'static str)> {
+        let (index, declaration) = self.resolved_index.zip(declaration)?;
+        let member = index.declaration_header(declaration)?;
+        let owner = index.declaration_header(member.owner?)?;
+        let owner_is_final = owner.flags.has(DeclarationFlags::FINAL);
+        let member_is_overridable = !member.flags.has(DeclarationFlags::FINAL)
+            && !member.visibility.is_private()
+            && (member.flags.has(DeclarationFlags::OPEN)
+                || member.flags.has(DeclarationFlags::ABSTRACT)
+                || member.flags.has(DeclarationFlags::OVERRIDE)
+                || owner.flags.has(DeclarationFlags::INTERFACE));
+        let nonfinal_function = names::INVALID_VERSIONING_ON_NONFINAL_FUNCTION;
+        // The older checker diagnoses a non-final function before inspecting its owner.
+        if member_is_overridable
+            && nonfinal_function
+                .severity(self.file.language.reference.release())
+                .is_some()
+        {
+            return Some((
+                function.name_span,
+                nonfinal_function,
+                "'@IntroducedAt' annotation cannot be used in non-final methods.",
+            ));
+        }
+        (owner.kind == crate::fir::DeclarationKind::Classifier && !owner_is_final).then_some((
+            function.name_span,
+            names::INVALID_VERSIONING_ON_NONFINAL_CLASS,
+            "'@IntroducedAt' annotation cannot be used in non-final classes.",
+        ))
+    }
+
+    pub(super) fn check_introduced_parameter_layout(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        declaration: Option<DeclarationId>,
+        parameters: &[DeclaredParameter<'_>],
+        types: &[Ty],
+        versions: &[Option<VersionedParameter>],
+    ) {
+        let defaults = self
+            .resolved_index
+            .zip(declaration)
+            .and_then(|(index, declaration)| {
+                let callable = index.callable_for_declaration(declaration)?;
+                index.callable_default_bitmap(callable.id)
+            });
+        let mut previous: Option<(usize, &VersionedParameter)> = None;
+        for (ordinal, (&parameter, version)) in parameters.iter().zip(versions).enumerate() {
+            let optional = parameter.default.is_some()
+                || defaults.as_ref().and_then(|defaults| defaults.get(ordinal)) == Some(&true);
+            let Some(version) = version else {
+                let trailing_lambda = ordinal + 1 == parameters.len()
+                    && matches!(types[ordinal].non_null().kind(), TyKind::Fun(_));
+                if previous.is_some() && !optional && !trailing_lambda {
+                    self.report_versioned_parameter(
+                        scope,
+                        parameter,
+                        parameter.declaration,
+                        names::INVALID_NON_OPTIONAL_PARAMETER_POSITION,
+                        "A required parameter appears after an optional parameter annotated with '@IntroducedAt', which may cause source-level incompatibility.",
+                    );
+                }
+                continue;
+            };
+            if parameter.is_vararg {
+                self.report_versioned_parameter(
+                    scope,
+                    parameter,
+                    version.annotation,
+                    names::INVALID_VERSIONING_ON_VARARG,
+                    "'@IntroducedAt' annotation cannot be used in a function with 'vararg'.",
+                );
+            } else if !optional {
+                self.report_versioned_parameter(
+                    scope,
+                    parameter,
+                    version.annotation,
+                    names::INVALID_VERSIONING_ON_NON_OPTIONAL,
+                    "'@IntroducedAt' annotation can only be added to parameters with default values.",
+                );
+            }
+            if let Some((prior, latest)) = previous.filter(|(_, latest)| {
+                latest.version.cmp_as_kotlinc(&version.version) == Ordering::Greater
+            }) {
+                let name = parameters[prior].name;
+                let ty = self.diagnostic_type_name(types[prior], &[types[prior]]);
+                let default = if parameters[prior].default.is_some() {
+                    " = ..."
+                } else {
+                    ""
+                };
+                self.report_versioned_parameter(
+                    scope,
+                    parameter,
+                    version.annotation,
+                    names::NON_ASCENDING_VERSION_ANNOTATION,
+                    format!(
+                        "Version '{}' is lower than a previous one ('{}' from '{name}: {ty}{default}'). This may cause source-level incompatibilities.",
+                        version.spelling, latest.spelling,
+                    ),
+                );
+            } else {
+                previous = Some((ordinal, version));
+            }
+        }
+    }
+
+    fn report_versioned_parameter(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        parameter: DeclaredParameter<'_>,
+        span: Span,
+        diagnostic: DiagnosticName,
+        message: impl Into<String>,
+    ) {
+        self.with_parameter_policies(scope, parameter, |checker| {
+            if !checker.suppresses_diagnostic(diagnostic.as_str()) {
+                checker.diags.error_named(span, diagnostic, message);
+            }
+        });
+    }
+}

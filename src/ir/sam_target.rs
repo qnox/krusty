@@ -2,6 +2,16 @@
 
 use crate::types::{Ty, TypeName};
 
+impl super::IrFile {
+    /// Whether a SAM literal implements the method directly in the selected release.
+    pub(crate) fn sam_uses_direct_lambda(&self, contravariant_parameters: &[bool]) -> bool {
+        !contravariant_parameters.contains(&true)
+            || self
+                .reference
+                .has(crate::kotlin_version::Quirk::ProjectedSamUsesDirectLambda)
+    }
+}
+
 /// Stable declaration identity of the abstract method a SAM conversion implements.
 ///
 /// FIR chooses the method; lowering translates that choice once into this IR boundary contract so
@@ -34,6 +44,10 @@ pub struct IrSamTarget {
     pub result: Ty,
     pub declared_parameters: Vec<Ty>,
     pub declared_result: Ty,
+    /// The method as a member of the interface itself: supertype arguments applied, the interface's
+    /// own type parameters open. A class a target writes implements the method with this shape.
+    pub interface_parameters: Vec<Ty>,
+    pub interface_result: Ty,
     pub context_count: u32,
     pub has_receiver: bool,
     pub suspend: bool,
@@ -71,6 +85,16 @@ pub struct IrSamTarget {
     /// The declaration whose code holds the conversion, where a target that writes a class for
     /// it places that class.
     pub placement: IrSamPlacement,
+}
+
+impl IrSamTarget {
+    /// Two conversions compare by the function value they wrap, which is their first capture: a
+    /// reference converted to a fun interface, or a function value converted to one. A lambda
+    /// literal converted in place stays equal only to itself, and so does a conversion that
+    /// captures nothing.
+    pub fn compares_wrapped_value(&self, captures: usize) -> bool {
+        captures > 0 && (self.function_adapter || self.wraps_function_value)
+    }
 }
 
 /// Where the code holding a SAM conversion stands after inlining: Kotlin places the class a

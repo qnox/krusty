@@ -27,18 +27,19 @@ pub enum Lifecycle {
 const ENABLES_DEFAULT_FEATURES: &str =
     " It enables the features that are already on by default in every supported language version.";
 
+/// Whether the argument's declared deprecation or removal version has been reached.
+pub(crate) fn lifecycle_version_reached(version: Option<&str>, reference: KotlinVersion) -> bool {
+    version
+        .and_then(KotlinVersion::parse)
+        .is_some_and(|version| version <= reference)
+}
+
 /// kotlinc's `checkArgumentsLifecycle`: a warning for every explicit argument that is deprecated
 /// or removed as of the reference release, in first-occurrence order.
 pub fn lifecycle_warnings(
     tokenized: &Tokenized,
     reference: KotlinVersion,
 ) -> Vec<(Lifecycle, String)> {
-    let reached = |version: &Option<String>| {
-        version
-            .as_deref()
-            .and_then(KotlinVersion::parse)
-            .is_some_and(|version| version <= reference)
-    };
     let mut warnings = Vec::new();
     for (spec, _) in &tokenized.explicit {
         let feature_note = if spec.changes_language_features() {
@@ -46,7 +47,7 @@ pub fn lifecycle_warnings(
         } else {
             ""
         };
-        if reached(&spec.removed_in) {
+        if lifecycle_version_reached(spec.removed_in.as_deref(), reference) {
             warnings.push((
                 Lifecycle::Removed,
                 format!(
@@ -55,7 +56,7 @@ pub fn lifecycle_warnings(
                     spec.removed_in.as_deref().unwrap_or_default()
                 ),
             ));
-        } else if reached(&spec.deprecated_in) {
+        } else if lifecycle_version_reached(spec.deprecated_in.as_deref(), reference) {
             let removal = match &spec.removed_in {
                 Some(version) => version.clone(),
                 None => "one of the future releases".to_string(),

@@ -19,6 +19,8 @@ use krusty::jvm::classfile::{
     ACC_BRIDGE, ACC_FINAL, ACC_STRICT, ACC_SYNCHRONIZED, ACC_SYNTHETIC, ACC_VARARGS,
 };
 
+mod version_wrappers;
+
 const JVM_OVERLOADS: &str = "kotlin/jvm/JvmOverloads";
 
 /// Whether a declaration with `annotations` asks for overloads.
@@ -122,26 +124,28 @@ pub(super) fn emit_pending_facade_overloads(
         instance: false,
     };
     for function in declared.drain(..) {
-        emit_function_overloads(ir, function, slot, facade, cw, env);
+        emit_function_overloads(ir, function, slot, facade, facade, cw, env);
     }
 }
 
-/// Emit the overloads of declared function `fid`, which is placed as `slot` says in `owner`.
+/// Emit the overloads of declared function `fid`, which is placed as `slot` says in `owner`:
+/// those `@JvmOverloads` asks for, then the wrappers its `@IntroducedAt` parameters publish.
 pub(super) fn emit_function_overloads(
     ir: &IrFile,
     fid: u32,
     slot: MethodSlot,
     owner: &str,
+    facade: &str,
     cw: &mut ClassWriter,
     env: &EmitEnv,
 ) {
-    let Some(annotations) = ir
-        .function_annotations
-        .get(&fid)
-        .filter(|annotations| declared_on(annotations))
-    else {
+    let no_annotations = krusty::ir::DeclarationAnnotations::default();
+    let annotations = ir.function_annotations.get(&fid).unwrap_or(&no_annotations);
+    let jvm_overloads = declared_on(annotations);
+    let versions = version_wrappers::parameter_versions(ir, fid);
+    if !jvm_overloads && versions.iter().all(Option::is_none) {
         return;
-    };
+    }
     let f = &ir.functions[fid as usize];
     if !ir.has_param_defaults(fid) {
         return;
@@ -154,17 +158,22 @@ pub(super) fn emit_function_overloads(
             .map(|(_, defaults)| defaults)
     };
     let Some(defaults) = defaults else {
-        env.run.set_emit_error(format!(
-            "@JvmOverloads function {} has no default-argument wrapper to forward to",
-            f.name
-        ));
+        // A function that inherits its defaults has no default-argument wrapper of its own to
+        // forward to. `@JvmOverloads` forbids that; an override's version wrappers are not yet
+        // emitted, so its class keeps the declared members alone.
+        if jvm_overloads {
+            env.run.set_emit_error(format!(
+                "@JvmOverloads function {} has no default-argument wrapper to forward to",
+                f.name
+            ));
+        }
         return;
     };
     if f.dispatch_receiver
         .is_some_and(|owner| ir.is_value_class_name(owner))
     {
         env.run.set_emit_error(format!(
-            "@JvmOverloads function {} is a value class member, which the JVM realizes as a static",
+            "overloaded function {} is a value class member, which the JVM realizes as a static",
             f.name
         ));
         return;
@@ -179,6 +188,8 @@ pub(super) fn emit_function_overloads(
         ir,
         fid,
         owner,
+        facade,
+        static_owner: slot.static_owner,
         instance,
         static_stub: !instance,
         file_class: slot.static_owner == StaticOwner::Facade,
@@ -186,9 +197,12 @@ pub(super) fn emit_function_overloads(
         annotations,
         env,
     };
-    for kept in kept_parameters(&has_default) {
-        overloads.emit(&kept, cw);
+    if jvm_overloads {
+        for kept in kept_parameters(&has_default) {
+            overloads.emit(&kept, annotations, cw);
+        }
     }
+    version_wrappers::emit(&overloads, &versions, defaults, cw);
 }
 
 /// One declared function and the facts its overloads share.
@@ -196,6 +210,9 @@ struct FunctionOverloads<'a> {
     ir: &'a IrFile,
     fid: u32,
     owner: &'a str,
+    /// The file facade the declaring class's file compiles to.
+    facade: &'a str,
+    static_owner: StaticOwner,
     instance: bool,
     /// Whether the default-argument wrapper is a static without a leading receiver parameter.
     static_stub: bool,
@@ -207,7 +224,13 @@ struct FunctionOverloads<'a> {
 }
 
 impl FunctionOverloads<'_> {
-    fn emit(&self, kept: &[usize], cw: &mut ClassWriter) {
+    /// The overload keeping `kept`, which carries `annotations`.
+    fn emit(
+        &self,
+        kept: &[usize],
+        annotations: &krusty::ir::DeclarationAnnotations,
+        cw: &mut ClassWriter,
+    ) {
         let Self {
             ir,
             fid,
@@ -216,8 +239,8 @@ impl FunctionOverloads<'_> {
             static_stub,
             file_class,
             params,
-            annotations,
             env,
+            ..
         } = *self;
         let f = &ir.functions[fid as usize];
         let name = &crate::value_classes::member_names::overload_name(ir, fid, kept, file_class);
@@ -237,8 +260,14 @@ impl FunctionOverloads<'_> {
         access = access
             & !(ACC_SYNTHETIC | ACC_BRIDGE | ACC_VARARGS | ACC_SYNCHRONIZED | ACC_STRICT)
             | ACC_FINAL;
-        if method_access::varargs_access(ir, fid) != 0
-            && kept.last() == params.len().checked_sub(1).as_ref()
+        // An overload is variadic when the `vararg` parameter is the last it keeps.
+        let vararg_slot = ir
+            .declared_parameters(fid)
+            .vararg
+            .map(|vararg| vararg.index + usize::from(ir.extension_receiver_fns.contains(&fid)));
+        if vararg_slot.is_some()
+            && kept.last() == vararg_slot.as_ref()
+            && !ir.suspend_funs.contains(&fid)
         {
             access |= ACC_VARARGS;
         }
@@ -462,10 +491,10 @@ pub(super) fn sites(members: &[member_schedule::SourceOrderedMember<'_>]) -> Vec
 }
 
 /// What the overloads of a class's primary constructor take from the class emission.
-pub(super) struct PrimaryOverloads<'a> {
+struct PrimaryOverloads<'a> {
     /// The access word of the primary constructor.
-    pub(super) access: u16,
-    pub(super) owner: &'a str,
+    access: u16,
+    owner: &'a str,
 }
 
 /// Emit every `@JvmOverloads` overload of `class`: the primary constructor's first, then those of
@@ -473,13 +502,19 @@ pub(super) struct PrimaryOverloads<'a> {
 pub(super) fn emit_class_overloads(
     ir: &IrFile,
     class: &krusty::ir::IrClass,
-    primary: PrimaryOverloads<'_>,
+    primary_access: u16,
     sites: &[OverloadSite],
+    facade: &str,
     cw: &mut ClassWriter,
     env: &EmitEnv,
 ) {
-    let owner = primary.owner;
+    let class_name = class.fq_name();
+    let owner = class_name.as_str();
     if class.has_primary_ctor && declared_on(&class.primary_ctor_annotations) {
+        let primary = PrimaryOverloads {
+            access: primary_access,
+            owner,
+        };
         emit_primary_overloads(ir, class, primary, Phase::Declarations, cw, env);
     }
     for site in sites {
@@ -489,7 +524,7 @@ pub(super) fn emit_class_overloads(
                     static_owner: StaticOwner::Class(class.fq_name),
                     instance: !ir.functions[function as usize].is_static,
                 };
-                emit_function_overloads(ir, function, slot, owner, cw, env);
+                emit_function_overloads(ir, function, slot, owner, facade, cw, env);
             }
             OverloadSite::SecondaryConstructor(ordinal) => {
                 emit_secondary_overloads(ir, class, ordinal, owner, Phase::Declarations, cw, env);

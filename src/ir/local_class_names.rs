@@ -201,6 +201,7 @@ fn ty(value: Ty, names: &IdentityRemap<'_>) -> Ty {
                 .map(|part| ty(*part, names))
                 .collect::<Vec<_>>(),
         ),
+        TyKind::Captured(..) => value,
         TyKind::Unit
         | TyKind::Null
         | TyKind::Nothing
@@ -529,7 +530,7 @@ fn callee(callee: &mut Callee, names: &IdentityRemap<'_>) {
                 | super::IrIntrinsic::StringLength
                 | super::IrIntrinsic::EnumOrdinal
                 | super::IrIntrinsic::EnumName
-                | super::IrIntrinsic::NullableAnyToString
+                | super::IrIntrinsic::NullableAnyToString { .. }
                 | super::IrIntrinsic::CoroutineContext => {}
             }
         }
@@ -620,6 +621,8 @@ fn sam_target(sam: &mut crate::ir::IrSamTarget, names: &IdentityRemap<'_>) {
     sam.result = ty(sam.result, names);
     tys(&mut sam.declared_parameters, names);
     sam.declared_result = ty(sam.declared_result, names);
+    tys(&mut sam.interface_parameters, names);
+    sam.interface_result = ty(sam.interface_result, names);
     tys(&mut sam.overridden_results, names);
     for frame in sam
         .dispatch_methods
@@ -664,6 +667,7 @@ fn remap_expression(expression: &mut IrExpr, names: &IdentityRemap<'_>) {
             }
             reference.function_type = ty(reference.function_type, names);
             tys(&mut reference.declaration_parameters, names);
+            tys(&mut reference.adapter_input_types, names);
             reference.declaration_result = ty(reference.declaration_result, names);
             if let Some(adaptation) = &mut reference.adaptation {
                 reference_adaptation(adaptation, names);
@@ -684,6 +688,18 @@ fn remap_expression(expression: &mut IrExpr, names: &IdentityRemap<'_>) {
         | IrExpr::EnumEntriesList { classifier, .. }
         | IrExpr::NoSuchEnumConstant { classifier, .. }
         | IrExpr::EnumSwitchKey { classifier, .. } => name(classifier, names),
+        IrExpr::RunClassActivation(steps) => {
+            use super::IrClassActivationStep;
+            for step in steps.iter_mut() {
+                let classifier = match step {
+                    IrClassActivationStep::OwnStatics(classifier)
+                    | IrClassActivationStep::OwnStaticsAfterCompanion(classifier)
+                    | IrClassActivationStep::Companion(classifier)
+                    | IrClassActivationStep::Dependency(classifier) => classifier,
+                };
+                name(classifier, names);
+            }
+        }
         IrExpr::EnumAllocation {
             classifier,
             instance,
@@ -2087,6 +2103,7 @@ mod tests {
                 result_type: resolved(source_ty),
                 suspend_conversion: false,
             })),
+            adapter_input_types: Box::default(),
             reflection_owner: Some(source),
         }));
         remap_expression(&mut callable, &IdentityRemap::classifiers(&names));
@@ -2114,6 +2131,8 @@ mod tests {
                 result: source_ty,
                 declared_parameters: vec![source_ty],
                 declared_result: source_ty,
+                interface_parameters: vec![source_ty],
+                interface_result: source_ty,
                 context_count: 0,
                 has_receiver: false,
                 suspend: false,

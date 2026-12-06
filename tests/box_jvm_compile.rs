@@ -259,9 +259,15 @@ fn command_line<'a>(
             status: options.refusal_exit_status(),
         }));
     }
-    if !options.configuration_errors.is_empty() {
+    let configuration_errors: Vec<String> = options
+        .configuration_errors
+        .iter()
+        .chain(&options.retired_version_error)
+        .cloned()
+        .collect();
+    if !configuration_errors.is_empty() {
         return Err(CompileFailure::CommandLineRefused(
-            CommandLineRefusal::exiting_1(options.configuration_errors.clone()),
+            CommandLineRefusal::exiting_1(configuration_errors),
         ));
     }
     options.inline_scopes_numbers = configuration.inline_scopes_numbers;
@@ -284,6 +290,44 @@ fn command_line<'a>(
             })?;
     }
     Ok(options)
+}
+
+#[test]
+fn jvm_fixtures_keep_the_cli_verdict_for_kotlin_2_language_and_api_levels() {
+    let release = krusty::kotlin_version::environment_release();
+    let policy = krusty::features::LanguageVersionPolicy::for_release(release).unwrap();
+    for (directive, level, label) in [
+        ("LANGUAGE_VERSION", "2.0", "language"),
+        ("API_VERSION", "2.1", "API"),
+    ] {
+        let version = krusty::language_version::LanguageVersion::from_major_minor_text(level)
+            .expect("fixture level");
+        let status = if directive == "LANGUAGE_VERSION" {
+            policy.language(version)
+        } else {
+            policy.api(version)
+        };
+        let source = format!("// {directive}: {level}\nfun box() = \"OK\"\n");
+        let result = command_line(&source, [source.as_str()]);
+        if status.is_some_and(|status| status.unsupported) {
+            let Err(CompileFailure::CommandLineRefused(refusal)) = result else {
+                panic!("Kotlin {release} refuses {directive} {level}");
+            };
+            assert_eq!(refusal.status, 1);
+            assert_eq!(
+                refusal.messages,
+                [format!(
+                    "{label} version {level} is no longer supported; use version {} or greater instead.",
+                    policy.supported()[0]
+                )]
+            );
+        } else {
+            assert!(
+                result.is_ok(),
+                "Kotlin {release} accepts {directive} {level}"
+            );
+        }
+    }
 }
 
 /// What a unit analyzes against: its JVM libraries, with the native compiler plugins its command

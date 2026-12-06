@@ -142,6 +142,7 @@ fn marker_name(ir: &IrFile, declaration: ExprId) -> Option<String> {
         IrDebugLocalProvenance::InlineValue { .. }
         | IrDebugLocalProvenance::InlineLambdaReceiver { .. }
         | IrDebugLocalProvenance::InlineLambdaParameter { .. }
+        | IrDebugLocalProvenance::InlineLambdaContextParameter { .. }
         | IrDebugLocalProvenance::InlineLambdaContinuation { .. }
         | IrDebugLocalProvenance::InlineCallableReferenceParameter { .. }
         | IrDebugLocalProvenance::DeadDefaultBranch => None,
@@ -234,6 +235,21 @@ pub(super) fn render(
                 rendered.push_str("$iv");
             }
             Some(rendered)
+        }
+        Some(IrDebugLocalProvenance::InlineLambdaContextParameter {
+            implementation,
+            parameter,
+            depth,
+        }) => {
+            let types = &ir.functions.get(implementation as usize)?.params;
+            let mut name =
+                super::parameter_names::anonymous_context_local_names(ir, implementation, types)?
+                    .get(parameter as usize)?
+                    .clone()?;
+            for _ in 0..depth {
+                name.push_str("$iv");
+            }
+            Some(name)
         }
         // kotlinc names it as it names every suspend function's continuation parameter.
         Some(IrDebugLocalProvenance::InlineLambdaContinuation { depth }) => {

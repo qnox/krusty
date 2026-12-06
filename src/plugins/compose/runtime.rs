@@ -44,6 +44,11 @@ pub(super) struct ComposeRuntime {
     pub(super) end_restart_group: BoundRuntimeFunction,
     pub(super) should_execute: BoundRuntimeFunction,
     pub(super) skip_to_group_end: BoundRuntimeFunction,
+    /// `startDefaults()` and `endDefaults()`, which bracket the evaluation of a default argument
+    /// that is not a constant, and the `defaultsInvalid` getter that decides whether to evaluate it.
+    pub(super) start_defaults: BoundRuntimeFunction,
+    pub(super) end_defaults: BoundRuntimeFunction,
+    pub(super) defaults_invalid: BoundRuntimeFunction,
     pub(super) update_scope: BoundRuntimeFunction,
     pub(super) source_information: BoundRuntimeFunction,
     /// `sourceInformationMarkerStart(composer, key, information)` and
@@ -106,6 +111,14 @@ impl ComposeRuntime {
                 Ty::Boolean,
             )?,
             skip_to_group_end: function(member, "skipToGroupEnd", Vec::new(), Ty::Unit)?,
+            start_defaults: function(member, "startDefaults", Vec::new(), Ty::Unit)?,
+            end_defaults: function(member, "endDefaults", Vec::new(), Ty::Unit)?,
+            defaults_invalid: function(
+                RuntimeDeclaration::MemberGetter(type_name(COMPOSER)),
+                "defaultsInvalid",
+                Vec::new(),
+                Ty::Boolean,
+            )?,
             update_scope: function(
                 RuntimeDeclaration::Member(type_name(SCOPE_UPDATE_SCOPE)),
                 "updateScope",

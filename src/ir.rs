@@ -63,12 +63,14 @@ mod constructors;
 mod default_arguments;
 mod endless_loops;
 mod enum_switch_whens;
+pub mod version_overloads;
 pub use enum_switch_whens::EnumSwitchWhen;
 mod declared_hierarchy;
 mod emitted_body_roots;
 mod plugin_file_facts;
 pub use plugin_file_facts::PluginFileFacts;
 mod enums;
+mod fresh_values;
 mod host_imports;
 pub use host_imports::IrHostImport;
 mod expect_actualization;
@@ -97,6 +99,7 @@ pub use range_runtime::{IrRangeRuntime, IrRuntimeProperty};
 pub use specialized_copies::{IrInlineCallee, IrSpecializedAnonymousClass, IrSpecializedFunction};
 mod suspension_points;
 pub use suspension_points::{IrIntrinsicSuspensionPoint, IrValueClassSuspendResult};
+mod body_constant_folding;
 mod intrinsic;
 mod klib_checks;
 pub use klib_checks::{IrKlibChecks, IrTypeCheck};
@@ -512,6 +515,8 @@ pub enum IrExpr {
         /// What a cast checks at run time when `type_operand` is a type parameter: its erasure,
         /// recorded by the checker. `None` for every other operation.
         erased: Option<Ty>,
+        /// A subtype operand the KLIB already accepts directly, coerced for execution.
+        klib_operand_coercion: bool,
         /// What the operation checks on each KLIB platform, recorded by
         /// [`IrFile::record_klib_checks`].
         klib: IrKlibChecks<IrTypeCheck>,
@@ -744,6 +749,8 @@ pub enum IrExpr {
     EnumEntries {
         classifier: TypeName,
     },
+    /// Run class initialization steps here in a shared initialization body.
+    RunClassActivation(Box<[IrClassActivationStep]>),
     /// One constant of `classifier` being built by [`crate::backend::enums`]: `construction`, a
     /// `New` of the enum or of the constant's body subclass, with `kotlin.Enum`'s `name` and
     /// `ordinal` storage holding these values before any constructor runs. A target owns that
@@ -1458,6 +1465,8 @@ pub enum InlineLambdaPlacement {
 #[derive(Default)]
 pub struct IrFile {
     pub package: Option<String>,
+    /// Source location of the package keyword, if the file has a package directive.
+    pub package_keyword_span: Option<crate::diag::Span>,
     pub source_line_count: u32,
     /// Every source file in this compilation, so a copied inline body can name the file it came
     /// from. Empty when a test builds an [`IrFile`] without the production compiler.
@@ -1465,9 +1474,27 @@ pub struct IrFile {
     /// Finalized source-language decision for recursive non-reified `typeOf` bounds. The JVM
     /// realizes this checked per-file fact; it does not select the policy itself.
     pub recursive_type_of: bool,
+    /// `+WrapContinuationForTailCallFunctions`: a suspend function whose every suspension point is
+    /// a tail call hands each callee its completion wrapped with the function's frame. The JVM
+    /// realizes this per-file language decision; it does not select it itself.
+    pub wraps_tail_call_continuations: bool,
+    /// The file compiles under `CompanionBlocks`. Kotlin/Native then initializes a class as the
+    /// JVM does, in the language rule's order; without it kotlinc-native initializes each class
+    /// alone ([`crate::kotlin_version::Quirk::NativeClassInitializesAlone`]).
+    pub companion_blocks_enabled: bool,
     /// What this file's compilation reproduces of kotlinc. Backends read their quirks from here,
     /// never from a process setting.
     pub reference: crate::kotlin_version::ReferenceProfile,
+    /// The compilation's source language level, used when writing its metadata.
+    pub source_language: crate::language_version::LanguageVersion,
+    /// Whether common lowering leaves the text of a `Float` or `Double` constant to the run time
+    /// instead of folding it outside a `const val` initializer, as kotlinc-wasm does while the
+    /// profile has [`crate::kotlin_version::Quirk::WasmFloatingPointTextIsNotConstantFolded`].
+    /// [`IrFile::record_body_constant_folding`] decides it before any body is lowered; a file built
+    /// without the compiler folds it as the JVM does.
+    pub floating_point_text_at_run_time: bool,
+    /// Whether ordinary bodies read a string constant's `length` at run time.
+    pub(crate) string_length_at_run_time: bool,
     /// Where a call on a `null` receiver checks nothing, as kotlinc-native and kotlinc-wasm do
     /// ([`crate::kotlin_version::Quirk::NullReceiverIsNotChecked`]), instead of throwing the JVM's
     /// `NullPointerException`. [`IrFile::record_klib_checks`] decides it for the file's
@@ -1605,7 +1632,8 @@ pub struct IrFile {
     class_source_orders: crate::fx_hash::HashMap<ClassId, u32>,
     /// Exact source declaration span for each source classifier. This survives the bounded parser
     /// unit only for diagnostics classified after representation selection.
-    class_diagnostic_spans: crate::fx_hash::HashMap<ClassId, crate::diag::Span>,
+    class_diagnostic_spans:
+        crate::fx_hash::HashMap<ClassId, class_declaration_facts::ClassDiagnosticSpans>,
     /// Stable `(classifier declaration, interface-delegation ordinal)` to its generated storage
     /// field. Common lowering predeclares this source-ordered layout once and both checked
     /// constructor initializers and forwarding-plan materialization consume the exact coordinate.
@@ -2536,6 +2564,9 @@ pub struct IrFile {
     /// result and the checked semantic result, keyed by that coercion. Like
     /// `declaration_result_coercions`, the mark comes from where the boundary was made.
     pub jvm_external_result_coercions: crate::fx_hash::HashSet<ExprId>,
+    /// Conversions from an erased JVM storage slot to the value type owned by the load. A later
+    /// consumer may erase its parameter again, but the storage load has its own conversion.
+    pub jvm_storage_coercions: crate::fx_hash::HashSet<ExprId>,
     /// Call-owned supplied-argument edges whose declaration parameters mention type parameters.
     /// A target may adapt only these exact edges, and only when its own carrier rules select them.
     pub declaration_argument_boundaries:
@@ -2645,6 +2676,32 @@ pub struct IrAppliedClassifier {
 }
 
 impl IrFile {
+    /// Whether atomicfu rejects atomic function and constructor parameter types.
+    pub fn atomicfu_checks_value_parameters(&self) -> bool {
+        !self
+            .reference
+            .has(crate::kotlin_version::Quirk::AtomicfuAllowsAtomicValueParameters)
+    }
+
+    /// Whether a constant operation whose floating result is NaN folds to that constant, as
+    /// kotlinc before 2.5 does ([`crate::kotlin_version::Quirk::NanResultFoldedToConstant`]).
+    pub fn folds_nan_results(&self) -> bool {
+        self.reference
+            .has(crate::kotlin_version::Quirk::NanResultFoldedToConstant)
+    }
+
+    /// Whether unbound callable references can move into parameter order with stable operands.
+    pub(crate) fn moves_unbound_callable_references_when_reordering(&self) -> bool {
+        self.reference
+            .has(crate::kotlin_version::Quirk::NamedArgumentsMoveUnboundCallableReferences)
+    }
+
+    /// Whether atomicfu checks every enclosing classifier when it checks a property's visibility.
+    pub(crate) fn atomicfu_checks_effective_property_visibility(&self) -> bool {
+        self.reference
+            .has(crate::kotlin_version::Quirk::AtomicfuChecksEffectivePropertyVisibility)
+    }
+
     /// Whether this file is a Kotlin script, which compiles to its script class.
     pub fn is_script(&self) -> bool {
         self.classes.iter().any(|class| class.is_script)
@@ -2880,7 +2937,7 @@ pub use generated_members::{
     IrGeneratedFunctionPublication, IrGeneratedMemberPublication,
 };
 mod checked_operation;
-pub use checked_operation::IrCheckedOperation;
+pub use checked_operation::{IrAtomicFieldStorage, IrCheckedOperation};
 mod construction_entries;
 mod exported_entries;
 mod function_parameters;
@@ -2894,7 +2951,7 @@ pub(crate) use clone::make_expression_children_unique;
 pub use clone::make_expression_children_unique_tracked;
 pub(crate) use clone::{
     clone_body_into_declaration, clone_class_method, clone_expression_with_own_lambdas,
-    clone_function_implementation, relocate_with_operands,
+    clone_function_implementation, relocate_with_operands, remap_direct_children,
 };
 pub use clone::{clone_expression_dag, clone_expression_dags};
 mod semantic_validation;

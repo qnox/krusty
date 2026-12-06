@@ -101,7 +101,7 @@ impl Body<'_> {
                 let ty = self
                     .type_of(receiver)?
                     .ok_or_else(|| "a `hashCode` receiver that does not complete".to_string())?;
-                self.generated_property_hash(receiver, ty)
+                self.generated_property_hash(Operand::Expression(receiver), ty)
             }
             (AnyMember::ToString, []) => self.string_of(receiver),
             _ => Err(format!("a malformed call of `kotlin.Any`'s {member:?}")),

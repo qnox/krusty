@@ -94,6 +94,7 @@ impl Checker<'_> {
         let mut sam_converted = crate::fx_hash::HashSet::default();
         let mut misfits = crate::fx_hash::HashSet::default();
         let mut unreachable_results = crate::fx_hash::HashSet::default();
+        let mut empty_intersection_diagnostics = HashMap::default();
         for (index, mut candidate) in overloads.iter().cloned().enumerate() {
             // Inference inputs belong to this call, not to the declaration selection publishes.
             let constructor_constraints = candidate.take_constructor_call_constraints();
@@ -870,6 +871,11 @@ impl Checker<'_> {
                     );
                 }
             }
+            let intersection_uppers = self
+                .file
+                .language
+                .fix_applicability_of_empty_intersection
+                .then(|| denotable_upper_bindings.clone());
             crate::symbol_resolver::publish_denotable_upper_bindings(
                 &mut bindings,
                 denotable_upper_bindings,
@@ -944,6 +950,51 @@ impl Checker<'_> {
                     candidate.callable.name,
                 );
                 continue;
+            }
+            if let Some(upper_arguments) = intersection_uppers {
+                for intersection in crate::symbol_resolver::inferred_empty_intersections(
+                    &source,
+                    &result_signature,
+                    &bindings,
+                    &upper_arguments,
+                    type_args,
+                    self.file
+                        .language
+                        .forbid_inferring_type_variables_into_empty_intersection,
+                ) {
+                    let formal = call_variables
+                        .variables()
+                        .declared_formal(intersection.formal.as_str());
+                    let bounds = intersection
+                        .incompatible
+                        .map(|ty| self.diagnostic_type_name(ty, &intersection.incompatible));
+                    let (factory, prefix, reason) = match intersection.kind {
+                        crate::symbol_resolver::EmptyIntersectionKind::IncompatibleClasses => (
+                            "INFERRED_TYPE_VARIABLE_INTO_EMPTY_INTERSECTION_WARNING",
+                            "incompatible",
+                            "multiple incompatible classes",
+                        ),
+                        crate::symbol_resolver::EmptyIntersectionKind::FinalClassAndInterface => (
+                            "INFERRED_TYPE_VARIABLE_INTO_POSSIBLE_EMPTY_INTERSECTION",
+                            "possible incompatible",
+                            "final class and interface",
+                        ),
+                    };
+                    let report = (
+                        crate::diag::DiagnosticName::parse(factory).expect("cataloged inference diagnostic"),
+                        format!(
+                            "Type argument for type parameter '{}' has {prefix} upper bounds: {}, {} ({reason}).",
+                            crate::types::type_parameter_source_name(formal.as_str()),
+                            bounds[0],
+                            bounds[1],
+                        ),
+                    );
+                    empty_intersection_diagnostics
+                        .entry(index)
+                        .or_insert_with(Vec::new)
+                        .push(report);
+                    bindings.insert(intersection.formal, intersection.solution);
+                }
             }
             if !crate::symbol_resolver::generic_bindings_admit_expected_return_intersection(
                 &result_signature,
@@ -1494,40 +1545,44 @@ impl Checker<'_> {
         // members above ordinary extensions, and skip a rung whose only candidates lack context.
         // Later rules share one rung. Argument score there is type fit and omitted defaults;
         // a vararg loses only after element specificity, as a tie-break among equal shapes.
-        let tower_rank = |candidate: &SelectedCallable| {
-            crate::symbol_resolver::site_tower_rank(
-                crate::symbol_resolver::callable_tower_rank(candidate),
-                self.candidate_visible(candidate, extension_receiver),
+        let tower_rank = |index: usize, candidate: &SelectedCallable| {
+            // Kotlin continues up the tower when only an empty-intersection candidate applies.
+            // A regular applicable candidate wins even when its scope rung is farther away.
+            (
+                empty_intersection_diagnostics.contains_key(&index),
+                crate::symbol_resolver::site_tower_rank(
+                    crate::symbol_resolver::callable_tower_rank(candidate),
+                    self.candidate_visible(candidate, extension_receiver),
+                ),
             )
         };
         let nearest_available_rung = applicable
             .iter()
             .filter(|(_, _, _, missing_context, ..)| !missing_context)
-            .map(|(_, _, _, _, _, candidate, _, _)| tower_rank(candidate))
+            .map(|(_, _, index, _, _, candidate, _, _)| tower_rank(*index, candidate))
             .min()
             .or_else(|| {
                 applicable
                     .iter()
-                    .map(|(_, _, _, _, _, candidate, _, _)| tower_rank(candidate))
+                    .map(|(_, _, index, _, _, candidate, _, _)| tower_rank(*index, candidate))
                     .min()
             })?;
-        applicable.retain(|(_, _, _, _, _, candidate, _, _)| {
-            tower_rank(candidate) == nearest_available_rung
+        applicable.retain(|(_, _, index, _, _, candidate, _, _)| {
+            tower_rank(*index, candidate) == nearest_available_rung
         });
         let low_priority_annotation =
             crate::types::type_name("kotlin/internal/LowPriorityInOverloadResolution");
-        if applicable.iter().any(|(_, _, _, _, _, candidate, _, _)| {
+        let ordinary_priority = |candidate: &SelectedCallable| {
             !candidate
                 .callable
                 .annotations
                 .contains(&low_priority_annotation)
-        }) {
-            applicable.retain(|(_, _, _, _, _, candidate, _, _)| {
-                !candidate
-                    .callable
-                    .annotations
-                    .contains(&low_priority_annotation)
-            });
+        };
+        if applicable
+            .iter()
+            .any(|(_, _, _, _, _, candidate, _, _)| ordinary_priority(candidate))
+        {
+            applicable.retain(|(_, _, _, _, _, candidate, _, _)| ordinary_priority(candidate));
         }
         call_applicability::retain_eager_fits(self.file, &mut applicable, |c| {
             !misfits.contains(&c.2)
@@ -1842,8 +1897,15 @@ impl Checker<'_> {
                 }
             }
         };
-        let (_, _, _, missing_context, _, selected, _, _) =
+        let (_, _, index, missing_context, _, selected, _, _) =
             maximal.into_iter().nth(selected_index)?;
+        let mut warnings = self.inferred_empty_intersection_warnings.borrow_mut();
+        if let Some(diagnostics) = empty_intersection_diagnostics.remove(&index) {
+            warnings.insert(call, diagnostics);
+        } else {
+            warnings.remove(&call);
+        }
+        drop(warnings);
         crate::trace_compiler!(
             "candidate_select",
             "call={} selected={}.{} params={:?} default_realization={} descriptor={}",

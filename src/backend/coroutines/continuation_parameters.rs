@@ -51,6 +51,9 @@ pub(crate) fn add_continuation_parameters_with_runtime(
     if ir.coroutine_runtime.is_none() {
         ir.coroutine_runtime = runtime;
     }
+    if let Some(runtime) = ir.coroutine_runtime {
+        super::coroutine_context::realize_coroutine_context_reads(ir, runtime);
+    }
     let mut suspend_functions = ir.suspend_funs.clone();
     suspend_functions.sort_unstable();
     suspend_functions.dedup();
@@ -81,6 +84,7 @@ pub(crate) fn add_continuation_parameters_with_runtime(
                     && !is_inline_only(ir, *function as u32)
                     && declaration.body.is_some_and(|body| {
                         body_needs_state_machine(ir, body, &suspend_set, &completing)
+                            || reads_current_continuation(ir, body)
                     })
             })
     {
@@ -98,8 +102,13 @@ pub(crate) fn add_continuation_parameters_with_runtime(
         );
         return Err(ContinuationDecline::Suspends);
     }
-    for function in suspend_functions {
+    for &function in &suspend_functions {
         add_continuation_parameter(ir, function);
+    }
+    for &function in &suspend_functions {
+        if !machine_functions.contains(&function) && !is_inline_only(ir, function) {
+            read_own_continuation(ir, function);
+        }
     }
     for function in machine_functions {
         super::state_machine::realize(ir, function, &suspend_set).map_err(|reason| {
@@ -173,7 +182,7 @@ fn body_needs_state_machine(
     suspend_set: &HashSet<u32>,
     completing: &HashSet<u32>,
 ) -> bool {
-    has_unrealized_suspension(ir, body, suspend_set)
+    has_unrealized_suspension_point(ir, body, suspend_set)
         || any_in_body(ir, body, |ir, expression| {
             direct_suspend_callee(ir, expression, suspend_set)
                 .is_some_and(|function| !completing.contains(&function))
@@ -184,9 +193,22 @@ fn body_needs_state_machine(
 /// this file, or a suspend method call whose implementation is selected at run time. A lambda body
 /// belongs to the lambda's function, so only its captures count here.
 fn has_unrealized_suspension(ir: &IrFile, body: ExprId, suspend_set: &HashSet<u32>) -> bool {
+    reads_current_continuation(ir, body) || has_unrealized_suspension_point(ir, body, suspend_set)
+}
+
+/// Whether `body` reads the continuation its function runs with, as `coroutineContext` does.
+fn reads_current_continuation(ir: &IrFile, body: ExprId) -> bool {
     any_in_body(ir, body, |ir, expression| {
         matches!(ir.expr(expression), IrExpr::CurrentContinuation)
-            || ir.intrinsic_suspension_points.contains_key(&expression)
+    })
+}
+
+/// An intrinsic suspension, a suspend call whose callee is not a function of this file, or a
+/// suspend method call whose implementation is selected at run time: the points a body can
+/// suspend at without the call completing in place.
+fn has_unrealized_suspension_point(ir: &IrFile, body: ExprId, suspend_set: &HashSet<u32>) -> bool {
+    any_in_body(ir, body, |ir, expression| {
+        ir.intrinsic_suspension_points.contains_key(&expression)
             || (ir.suspend_calls.contains_key(&expression)
                 && direct_suspend_callee(ir, expression, suspend_set).is_none())
             || suspend_method_slot(ir, expression, suspend_set).is_some_and(|(_, closed)| !closed)
@@ -340,6 +362,29 @@ fn pass_continuations(ir: &mut IrFile, suspend_set: &HashSet<u32>) {
         };
         ir.call_declared_ret.insert(call, suspended);
         ir.exprs[site as usize] = IrExpr::type_op(IrTypeOp::ImplicitCoercion, call, logical);
+    }
+}
+
+/// A suspend body without a state machine runs with the continuation its caller passed, so a read
+/// of the current continuation is its own `$completion` parameter.
+fn read_own_continuation(ir: &mut IrFile, function: u32) {
+    let declaration = &ir.functions[function as usize];
+    let Some(body) = declaration.body else {
+        return;
+    };
+    let receiver = u32::from(declaration.dispatch_receiver.is_some() && !declaration.is_static);
+    let completion = receiver + declaration.params.len() as u32 - 1;
+    let continuation = declaration.params[declaration.params.len() - 1];
+    let mut reads = Vec::new();
+    any_in_body(ir, body, |ir, expression| {
+        if matches!(ir.expr(expression), IrExpr::CurrentContinuation) {
+            reads.push(expression);
+        }
+        false
+    });
+    for read in reads {
+        ir.exprs[read as usize] = IrExpr::GetValue(completion);
+        ir.set_logical_type(read, continuation);
     }
 }
 

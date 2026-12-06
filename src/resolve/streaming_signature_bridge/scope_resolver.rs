@@ -47,14 +47,14 @@ impl ProductionSignatureSemantics<'_> {
         }
         let type_variables = self.active_postponed_type_variables(scope);
         let resolver = crate::symbol_resolver::SymbolResolver::new_import_scoped_with_module(
-            self.table.libraries.as_ref(),
+            self.table.libraries_for_source(scope.source),
             &module,
             &imports,
         )
         .with_access_context(package, scope.source.raw(), lexical_classes)
         .with_visibility_suppression(self.scope_suppresses_visibility(scope))
         .with_type_variables(&type_variables)
-        .with_eager_lambda_results(file.eager_lambda_analysis);
+        .with_file_features(file.eager_lambda_analysis, file.companion_extensions);
         select(&resolver).ok_or_else(Self::failure)
     }
 

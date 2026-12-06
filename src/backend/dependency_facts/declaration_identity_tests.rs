@@ -65,6 +65,8 @@ fn sam_value(
             result: Ty::Unit,
             declared_parameters: vec![],
             declared_result: Ty::Unit,
+            interface_parameters: vec![],
+            interface_result: Ty::Unit,
             contravariant_parameters: vec![],
             context_count: 0,
             has_receiver: false,

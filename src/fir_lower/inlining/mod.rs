@@ -1474,6 +1474,13 @@ impl BodyLowering<'_> {
                                 IrDebugLocalProvenance::InlineLambdaParameter { depth: 0 },
                             );
                         }
+                        if (parameter as usize) >= capture_count && !indexed_parameters {
+                            if let Some(provenance) =
+                                self.ir.inline_context_parameter(impl_fn, parameter)
+                            {
+                                self.ir.set_debug_local_provenance(declaration, provenance);
+                            }
+                        }
                         if let Some(ordinal) = reference_parameter {
                             self.ir.set_debug_local_provenance(
                                 declaration,

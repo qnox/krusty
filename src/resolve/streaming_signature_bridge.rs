@@ -72,6 +72,7 @@ use bound_local_alias_templates::BoundLocalAliasTemplates;
 use implicit_context_candidates::SignatureImplicitReceiver;
 use value_selection::{SelectedEnumEntry, SelectedValue};
 
+use super::declined_header_receiver::decline_header;
 pub(super) use declaration_aliases::publish_compact_nested_aliases;
 pub(crate) use declaration_conflicts::finalize_streamed_top_level_conflicts;
 use declaration_spellings::finalized_compact_declared_spellings;
@@ -92,9 +93,9 @@ use postponed_argument_mapping::MappedTopLevelSelection;
 pub(crate) use source_contracts::{extract_source_contract_candidates, SourceContractCandidate};
 use type_resolution::SelectedTypeSite;
 
-struct ProductionSignatureSemantics<'a> {
-    headers: &'a crate::fir::StreamedHeaderModule,
-    table: &'a SymbolTable,
+pub(super) struct ProductionSignatureSemantics<'a> {
+    pub(super) headers: &'a crate::fir::StreamedHeaderModule,
+    pub(super) table: &'a SymbolTable,
     classifier_types: &'a HashMap<crate::fir::DeclarationId, crate::types::TypeName>,
     classifier_parents: &'a classifier_parents::ParentInventory,
     parameters: HashMap<crate::fir::DeclarationId, Box<[crate::fir::ResolvedTy]>>,
@@ -133,9 +134,9 @@ struct ProductionSignatureSemantics<'a> {
 }
 
 #[derive(Clone)]
-struct DeclarationTypeParameters {
-    formals: Vec<crate::types::TyParamName>,
-    bounds: Vec<Vec<Ty>>,
+pub(super) struct DeclarationTypeParameters {
+    pub(super) formals: Vec<crate::types::TyParamName>,
+    pub(super) bounds: Vec<Vec<Ty>>,
 }
 
 struct ExplicitContextCall {
@@ -149,7 +150,10 @@ impl ProductionSignatureSemantics<'_> {
         crate::fir::DiagnosticId::from_raw(0)
     }
 
-    fn classifier_signature(&self, declaration: crate::fir::DeclarationId) -> Option<&ClassSig> {
+    pub(super) fn classifier_signature(
+        &self,
+        declaration: crate::fir::DeclarationId,
+    ) -> Option<&ClassSig> {
         self.classifier_types
             .get(&declaration)
             .and_then(|classifier| self.table.class_by_type_name(*classifier))
@@ -365,7 +369,10 @@ impl ProductionSignatureSemantics<'_> {
             .map_err(|_| Self::failure())
     }
 
-    fn declaration_extension_receiver(&self, declaration: crate::fir::DeclarationId) -> Option<Ty> {
+    pub(super) fn declaration_extension_receiver(
+        &self,
+        declaration: crate::fir::DeclarationId,
+    ) -> Option<Ty> {
         if let Some(receiver) = self
             .callable_signature(declaration)
             .and_then(|signature| signature.source_receiver)
@@ -1654,29 +1661,17 @@ impl ProductionSignatureSemantics<'_> {
         generic_signature: Option<&crate::libraries::GenericSig>,
         result: Ty,
     ) -> Ty {
-        let Some((_, applied, _)) = self
-            .table
-            .applied_type_hierarchy(receiver.non_null())
-            .into_iter()
-            .find(|(candidate, _, _)| *candidate == owner)
-        else {
-            return result;
-        };
-        let Some(class) = self.table.class_by_type_name(owner) else {
-            return result;
-        };
-        let mut bindings = class.type_parameter_bindings(applied);
-        if let Some(signature) = generic_signature {
-            for formal in &signature.formals {
-                bindings.remove(formal.as_str());
-            }
-        }
-        let specialized = crate::symbol_resolver::ty_subst_keep_unbound(result, &bindings);
-        crate::trace_compiler!(
-            "signature",
-            "apply dispatch receiver={receiver:?} owner={owner:?} applied={applied:?} result={result:?} bindings={bindings:?} specialized={specialized:?}",
-        );
-        specialized
+        let module = crate::module_symbols::ModuleSymbols::new(self.table);
+        super::dispatch_owner_result::apply(
+            self.table,
+            &self.source_over(&module),
+            super::dispatch_owner_result::Dispatch {
+                receiver,
+                owner,
+                generic_signature,
+            },
+            result,
+        )
     }
 
     fn apply_demanded_source_property(
@@ -3142,8 +3137,7 @@ pub(crate) fn finalized_streamed_signature_index(
                 deferred_local_headers.insert(stub.id);
                 continue;
             }
-            failed.push(stub.id);
-            continue;
+            decline_header!(table, resolved_receivers, failed, stub, receiver);
         }
         if may_defer_unpublishable_signature
             && parameters
@@ -3318,14 +3312,12 @@ pub(crate) fn finalized_streamed_signature_index(
                 }
             }
             if header_resolution_failed {
-                failed.push(stub.id);
-                continue;
+                decline_header!(table, resolved_receivers, failed, stub, receiver);
             }
             if let Some(storage) = resolved_backing_field_type {
                 let storage = semantic_type_with_classifier_captures(table, storage);
                 let Ok(storage) = crate::fir::ResolvedTy::new(storage) else {
-                    failed.push(stub.id);
-                    continue;
+                    decline_header!(table, resolved_receivers, failed, stub, receiver);
                 };
                 explicit_backing_field_types.insert(stub.id, storage);
             }
@@ -3348,8 +3340,7 @@ pub(crate) fn finalized_streamed_signature_index(
             }
         }
         if invalid_vararg_shape {
-            failed.push(stub.id);
-            continue;
+            decline_header!(table, resolved_receivers, failed, stub, receiver);
         }
         if let Some(syntax) = result_type.and_then(|syntax| {
             headers
@@ -3362,8 +3353,7 @@ pub(crate) fn finalized_streamed_signature_index(
                 result,
                 constructor_property_vararg,
             ) else {
-                failed.push(stub.id);
-                continue;
+                decline_header!(table, resolved_receivers, failed, stub, receiver);
             };
             result = resolved;
         }
@@ -3376,8 +3366,7 @@ pub(crate) fn finalized_streamed_signature_index(
             .zip(receiver)
         {
             let Some(resolved) = compact_header_star_bounds(table, &syntax, resolved) else {
-                failed.push(stub.id);
-                continue;
+                decline_header!(table, resolved_receivers, failed, stub, receiver);
             };
             receiver = Some(resolved);
         }
@@ -3402,8 +3391,7 @@ pub(crate) fn finalized_streamed_signature_index(
                     "signature finalization declined {:?}: compact explicit parameters do not align with the semantic shape",
                     stub.id,
                 );
-                failed.push(stub.id);
-                continue;
+                decline_header!(table, resolved_receivers, failed, stub, receiver);
             }
             let mut replacement_failed = false;
             for ((parameter, expression), (_, is_vararg)) in parameters
@@ -3421,15 +3409,13 @@ pub(crate) fn finalized_streamed_signature_index(
                 *parameter = super::semantic_value_parameter_ty(resolved, *is_vararg);
             }
             if replacement_failed {
-                failed.push(stub.id);
-                continue;
+                decline_header!(table, resolved_receivers, failed, stub, receiver);
             }
             if let Some(expression) = compact.result {
                 let Some(resolved) =
                     explicit_type_semantics.resolve_compact_graph_type(&graph, expression)
                 else {
-                    failed.push(stub.id);
-                    continue;
+                    decline_header!(table, resolved_receivers, failed, stub, receiver);
                 };
                 result = super::semantic_value_parameter_ty(resolved, constructor_property_vararg);
             }
@@ -3437,8 +3423,7 @@ pub(crate) fn finalized_streamed_signature_index(
                 let Some(resolved) =
                     explicit_type_semantics.resolve_compact_graph_type(&graph, expression)
                 else {
-                    failed.push(stub.id);
-                    continue;
+                    decline_header!(table, resolved_receivers, failed, stub, receiver);
                 };
                 let resolved =
                     super::semantic_value_parameter_ty(resolved, constructor_property_vararg);
@@ -3467,8 +3452,7 @@ pub(crate) fn finalized_streamed_signature_index(
                 let Some(resolved) =
                     explicit_type_semantics.resolve_compact_graph_type(&graph, expression)
                 else {
-                    failed.push(stub.id);
-                    continue;
+                    decline_header!(table, resolved_receivers, failed, stub, receiver);
                 };
                 receiver = Some(resolved);
             }
@@ -3476,13 +3460,11 @@ pub(crate) fn finalized_streamed_signature_index(
                 let Some(resolved) =
                     explicit_type_semantics.resolve_compact_graph_type(&graph, expression)
                 else {
-                    failed.push(stub.id);
-                    continue;
+                    decline_header!(table, resolved_receivers, failed, stub, receiver);
                 };
                 let resolved = semantic_type_with_classifier_captures(table, resolved);
                 let Ok(resolved) = crate::fir::ResolvedTy::new(resolved) else {
-                    failed.push(stub.id);
-                    continue;
+                    decline_header!(table, resolved_receivers, failed, stub, receiver);
                 };
                 explicit_backing_field_types.insert(stub.id, resolved);
             }
@@ -4628,27 +4610,18 @@ pub(crate) fn finalized_streamed_signature_index(
     // stable callable/property identities published above. Close it only now; lowering will consume
     // the finished plan without reopening this symbol source.
     for (declaration, source_file, classifier, delegations) in deferred_interface_delegations {
-        let delegations = delegations
-            .into_iter()
-            .map(|(interface, delegate_source)| {
-                super::interface_delegation::resolve_interface_delegation(
-                    table,
-                    &index,
-                    source_file,
-                    classifier,
-                    interface,
-                    delegate_source,
-                )
-            })
-            .collect::<Option<Vec<_>>>();
-        let Some(delegations) = delegations else {
+        if let Err(reason) = super::interface_delegation::publish_forwarding_surface(
+            table,
+            &mut index,
+            (declaration, source_file, classifier),
+            delegations,
+        ) {
             crate::trace_compiler!(
                 "fir",
-                "signature finalization declined {declaration:?}: interface-delegation closure did not resolve",
+                "signature finalization declined {declaration:?}: {reason}",
             );
             stop_with_failure!(declaration);
-        };
-        index.publish_interface_delegations(declaration, delegations);
+        }
     }
     emit_publication_diagnostics!();
     let resolved_contracts = match resolved_contracts {

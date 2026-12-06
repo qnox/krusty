@@ -95,13 +95,9 @@ impl LanguageSettings {
     /// ([`crate::kotlin_version::environment_release`]), for a test harness or tool that mirrors a
     /// provisioned kotlinc. A compilation never calls this: it carries its own settings.
     pub fn from_environment() -> Self {
-        Self::for_release(
-            crate::kotlin_version::environment_release(),
-            LanguageVersion::default(),
-            None,
-            &[],
-        )
-        .expect("the default language/API versions are compatible")
+        let release = crate::kotlin_version::environment_release();
+        Self::for_release(release, LanguageVersion::default_for(release), None, &[])
+            .expect("the default language/API versions are compatible")
     }
 }
 

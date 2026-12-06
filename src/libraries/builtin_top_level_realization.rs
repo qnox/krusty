@@ -49,6 +49,7 @@ pub(crate) fn attach_dependency_function_realization(
         Some(
             crate::types::SemanticCallRole::KotlinCharSequenceIterator
             | crate::types::SemanticCallRole::IntrinsicConstNumeric(_)
+            | crate::types::SemanticCallRole::IntrinsicConstString(_)
             | crate::types::SemanticCallRole::KotlinSuspendCoroutine,
         ) if !compiler_builtin_owner => None,
         role => role,
@@ -791,13 +792,18 @@ pub(crate) fn normalized_function_semantic_role(
         is_operator: function.flags.operator,
         is_infix: function.flags.infix,
     };
-    function_semantic_role(&facts).or_else(|| {
-        crate::libraries::intrinsic_const_numeric::function_operation(
-            &facts,
-            &function.callable.annotations,
-        )
-        .map(crate::types::SemanticCallRole::IntrinsicConstNumeric)
-    })
+    function_semantic_role(&facts)
+        .or_else(|| {
+            crate::libraries::intrinsic_const_numeric::function_operation(
+                &facts,
+                &function.callable.annotations,
+            )
+            .map(crate::types::SemanticCallRole::IntrinsicConstNumeric)
+        })
+        .or_else(|| {
+            crate::libraries::intrinsic_const_string::function_operation(&facts)
+                .map(crate::types::SemanticCallRole::IntrinsicConstString)
+        })
 }
 
 /// `IndicesHandler`'s `matchIterable`: the read-only `indices: IntRange` extension of

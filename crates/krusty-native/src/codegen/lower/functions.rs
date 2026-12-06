@@ -441,7 +441,15 @@ impl<'a> FileLowering<'a> {
                 arity: declared, ..
             } = &self.ir.exprs[index]
             {
-                if usize::from(*declared) != arity {
+                // The physical frame of a suspend implementation is the interface method's checked
+                // parameters and then its continuation, whichever way the conversion was written;
+                // the lambda node's own arity counts the continuation in some of those forms and
+                // not in others.
+                let expected = match sam.as_ref().filter(|target| target.suspend) {
+                    Some(target) => target.parameters.len() + 1,
+                    None => usize::from(*declared),
+                };
+                if expected != arity {
                     return Err(declined!(
                         "a lambda of arity {declared} whose body takes {} parameters for {} \
                          captures",
@@ -465,8 +473,8 @@ impl<'a> FileLowering<'a> {
             // `FunctionAdapter.equals` compares it. `simpleLambdas.kt` is the first case; the
             // repository's SAM-wrapper execution test pins the second.
             let sam_identity = {
-                sam.as_ref().zip(captures.first()).and_then(|(target, _)| {
-                    (target.function_adapter || target.wraps_function_value).then(|| {
+                sam.as_ref().and_then(|target| {
+                    target.compares_wrapped_value(captures.len()).then(|| {
                         ReferenceIdentity::Local(format!(
                             "kt_refid_sam_{}",
                             super::super::super::symbols::c_identifier(&target.classifier.render())
@@ -610,13 +618,14 @@ impl<'a> FileLowering<'a> {
                     // without knowing which of the two it has. The slot between is a property's
                     // `set`, which no type a function reference wears declares; it is filled
                     // rather than left short so the table has one shape.
-                    if let Some(declared) = self.reference_declaration_name(index as u32) {
+                    let reference_name = self.reference_declaration_name(index as u32);
+                    if let Some(declared) = &reference_name {
                         let name =
                             self.declare_local_function(&format!("{base}_name"), &[any()], any())?;
                         vtable.push(thunk);
                         vtable.push(thunk);
                         vtable.push(name);
-                        self.define_reference_name(name, &base, &declared)?;
+                        self.define_reference_name(name, &base, declared)?;
                     }
                     // `toString` on a function value prints this name, as `Function1` would on the
                     // JVM.
@@ -633,6 +642,11 @@ impl<'a> FileLowering<'a> {
                     if arity <= 22 {
                         markers.push(self.import_data(&format!("kt_type_function{arity}"))?);
                         markers.push(self.import_data("kt_type_function")?);
+                    }
+                    // A function REFERENCE is a `KFunction`, and so a `KCallable`; a lambda is neither.
+                    if reference_name.is_some() {
+                        markers.push(self.import_data("kt_type_kcallable")?);
+                        markers.push(self.import_data("kt_type_kfunction")?);
                     }
                     if let Some(source_arity) = suspend_source_arity {
                         if source_arity <= 22 {
@@ -712,9 +726,6 @@ impl<'a> FileLowering<'a> {
         impl_fn: u32,
         captures: &CaptureStorage,
     ) -> Result<SamTables, Unsupported> {
-        if target.suspend {
-            return Err("a suspend functional interface".into());
-        }
         let numbers = self.model.numbers();
         let object =
             lambda_object(self.ir, numbers, target).map_err(|reason| declined!("{reason}"))?;
@@ -725,7 +736,15 @@ impl<'a> FileLowering<'a> {
                 .function_carriers(PlanKey::Callable(callable))
                 .map(|(parameters, result)| (parameters.to_vec(), result))
                 .ok_or("a functional interface method with no module-wide carriers")?,
-            None => (target.declared_parameters.clone(), target.declared_result),
+            None => {
+                // The interface is itself a suspend function type: its one `invoke` takes the
+                // caller's continuation after the declared parameters, as a suspend lambda's does.
+                let mut parameters = target.declared_parameters.clone();
+                if target.suspend {
+                    parameters.push(any());
+                }
+                (parameters, target.declared_result)
+            }
         };
         let mut signature = vec![any()];
         signature.extend(parameters.iter().copied());
@@ -824,6 +843,41 @@ impl<'a> FileLowering<'a> {
                 .ok_or("an interface of the module with no descriptor")?;
             if !interfaces.contains(&descriptor) {
                 interfaces.push(descriptor);
+            }
+        }
+        // A functional interface this file declares also implements the dependency interfaces its
+        // declaration and its local supertypes name; one another file of the module declares
+        // carries those memberships in that file's own descriptor.
+        if let Some(interface) = self.ir.class_id_by_name(target.classifier) {
+            let local_interfaces = self.model.interfaces[interface as usize].clone();
+            for descriptor in self.dependency_interface_memberships(interface, &local_interfaces)? {
+                if !interfaces.contains(&descriptor) {
+                    interfaces.push(descriptor);
+                }
+            }
+        }
+        // `KType.interfaces` is flat, so an object that is itself a function value names the
+        // markers an `is` against its function type asks about, as a plain lambda does: the
+        // physical `FunctionN`, bare `Function`, and a suspend function's source arity.
+        if object.function_invoke {
+            let physical = parameters.len();
+            if physical <= 22 {
+                for marker in [
+                    format!("kt_type_function{physical}"),
+                    "kt_type_function".into(),
+                ] {
+                    let marker = self.import_data(&marker)?;
+                    if !interfaces.contains(&marker) {
+                        interfaces.push(marker);
+                    }
+                }
+                if target.suspend && physical > 0 {
+                    let marker =
+                        self.import_data(&format!("kt_type_suspend_function{}", physical - 1))?;
+                    if !interfaces.contains(&marker) {
+                        interfaces.push(marker);
+                    }
+                }
             }
         }
         Ok(SamTables {

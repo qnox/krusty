@@ -742,7 +742,11 @@ impl Emitter<'_> {
             std::mem::replace(&mut self.next_inline_frame_identity, 0);
         // It numbers its own inline scopes, as kotlinc's lambda method has a codegen of its own.
         let caller_inline_scopes = self.inline_scopes;
-        self.inline_scopes = caller_inline_scopes.map(|_| Default::default());
+        self.inline_scopes =
+            caller_inline_scopes.map(|caller| krusty::jvm::inliner::InlineScopes {
+                reference: caller.reference,
+                ..Default::default()
+            });
         let caller_inline_scope_units = std::mem::take(&mut self.inline_scope_units);
         let states_before = self.machine_next_ordinal;
         let caller_continuation = match continuation_slot {
@@ -914,6 +918,15 @@ impl Emitter<'_> {
             }
             let identities = self.ir.fn_params.get(&impl_fn).map(|info| &info.identities);
             let reference_parameters = callable_reference_template(self.ir, argument).is_some();
+            let context_local_names = if reference_parameters {
+                None
+            } else {
+                crate::parameter_names::anonymous_context_local_names(
+                    self.ir,
+                    impl_fn,
+                    &self.ir.functions[impl_fn as usize].params,
+                )
+            };
             for (index, &ty) in parameter_types.iter().enumerate() {
                 // A suspend reference's adapter takes its continuation last, as a suspend
                 // literal's implementation does, and kotlinc names it the same.
@@ -953,6 +966,13 @@ impl Emitter<'_> {
                                         },
                                     ),
                                 )
+                            }
+                            krusty::ir::IrParameterRole::AnonymousContextParameter { .. } => {
+                                context_local_names
+                                    .as_ref()
+                                    .and_then(|names| names.get(own_captures + index))
+                                    .cloned()
+                                    .flatten()
                             }
                             _ => crate::parameter_names::local_variable(identity, ""),
                         })
@@ -1050,8 +1070,9 @@ impl Emitter<'_> {
     /// The names kotlinc's `capturedVars` give the lambda `impl_fn`'s first `count` parameters, its
     /// captured values: `$x` for a captured local `x`. A callable reference `argument`'s bound
     /// receiver, which its template places after the reference's captures, is `receiver`, the
-    /// value kotlinc's `InlineCallableReferenceToLambda` binds it to; kotlinc's copy of a plain lambda
-    /// stores it as `$receiver`, and of a suspend lambda as `receiver`. A captured receiver of a
+    /// value kotlinc's `InlineCallableReferenceToLambda` binds it to; a value bound for the
+    /// declaration's `i`-th context parameter is `c<i>`. Before Kotlin 2.5 a plain callable
+    /// reference keeps the `$receiver` spelling in its capture. A captured receiver of a
     /// literal is the parameter kotlinc lifts it to: `this$0` for the enclosing instance,
     /// `$this_f` for the receiver of `f`.
     fn capture_names(
@@ -1068,10 +1089,27 @@ impl Emitter<'_> {
             }
             _ => None,
         };
+        let bound_contexts = match self.ir.expr(argument) {
+            IrExpr::CallableReference(reference) => reference.bound_context_slots(),
+            _ => 0..0,
+        };
+        let receiver_name = if !suspend
+            && self
+                .ir
+                .reference
+                .has(krusty::kotlin_version::Quirk::InlineCallableReferenceReceiverHasDollarPrefix)
+        {
+            "$receiver"
+        } else {
+            "receiver"
+        };
         (0..count)
             .map(|index| {
+                if bound_contexts.contains(&index) {
+                    return Some(format!("c{index}"));
+                }
                 if bound_receiver == Some(index) {
-                    return Some(if suspend { "receiver" } else { "$receiver" }.to_string());
+                    return Some(receiver_name.to_string());
                 }
                 let identity = identities?.get(index)?;
                 if let Some((owner, parameter)) = identity.constructor_receiver() {

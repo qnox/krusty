@@ -267,7 +267,11 @@ impl Emitter<'_> {
     ) {
         // A guard receiver's declaration ends here however it is emitted, so the guard state is
         // taken before an operand binding that shares its local returns.
-        let declared_in_guard = self.guard_receiver_declaration.take() == Some(declaration);
+        let guard = self
+            .guard_receiver_declaration
+            .take()
+            .filter(|&(receiver, _)| receiver == declaration)
+            .map(|(_, guard)| guard);
         if self.shares_local_operand(declaration, index, initializer) {
             return;
         }
@@ -284,6 +288,12 @@ impl Emitter<'_> {
                     .map(|uncast| self.value_ty(uncast))
             })
             .unwrap_or_else(|| slot_type(self.ir, declaration, semantic_ty));
+
+        if guard.is_some_and(|guard| {
+            self.reuse_stable_guard_receiver(guard, index, initializer, slot_ty)
+        }) {
+            return;
+        }
 
         // The synthetic zero on an inline-return result exists for common-IR definite assignment;
         // it is not a JVM store. Keep the semantic slot binding now so it survives the loop body's
@@ -353,7 +363,7 @@ impl Emitter<'_> {
                 self.ir.expr(initializer),
                 IrExpr::Block { value: Some(guard), .. } if self.ir.null_guards.contains(guard)
             );
-            let inside_condition = declared_in_guard
+            let inside_condition = guard.is_some()
                 || self.ir.elvis_temporaries.contains_key(&declaration) && !over_safe_call;
             let materialize = |emitter: &mut Self, code: &mut CodeBuilder| {
                 emitter.materialize_initializer(
@@ -527,7 +537,16 @@ impl Emitter<'_> {
                     let declared_try = matches!(self.ir.expr(initializer), IrExpr::Try { .. })
                         .then_some(initializer);
                     let outer_try = std::mem::replace(&mut self.declared_try, declared_try);
-                    let source = self.emit_consumed_operand(initializer, code);
+                    // kotlinc's `visitVariable` materializes a generic result at the slot after
+                    // it marks the initializer's line, so an inlined call's erased result is
+                    // unboxed on the declaration's line rather than on the inlined body's.
+                    let source = match self.erased_scalar_result(initializer) {
+                        Some((call, slot)) => {
+                            self.emit_deferred_coercion(initializer, call, code);
+                            slot
+                        }
+                        None => self.emit_consumed_operand(initializer, code),
+                    };
                     self.declared_try = outer_try;
                     self.leave_declared_initializer(previous);
                     source
