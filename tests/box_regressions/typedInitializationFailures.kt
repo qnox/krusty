@@ -1,4 +1,3 @@
-// TARGET_BACKEND: JVM_IR, NATIVE
 // KOTLINC_VERSION: [2.5.0,)
 // LANGUAGE: +CompanionBlocks +CompanionExtensions
 
