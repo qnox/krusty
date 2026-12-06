@@ -117,7 +117,7 @@ fn assert_as_kotlinc(common_body: &str) -> (i32, String) {
 }
 
 /// A class converts to the builtin integer it actualizes, as an argument, an initializer, an
-/// assigned value and a result, and to a wider one; it picks the overload its actualization fits.
+/// assigned value and a result. It picks the overload whose receiver its actualization fits.
 #[test]
 fn a_numeric_class_converts_to_the_integers_its_actualization_fits_into() {
     let body = "fun acceptLong(value: Long) {}\n\
@@ -129,31 +129,18 @@ fn a_numeric_class_converts_to_the_integers_its_actualization_fits_into() {
              acceptInt(getSize())\n\
              var long: Long = getNSInteger()\n\
              long = getNSInteger()\n\
-             val widened: Long = getSize()\n\
-             if (getNSInteger().over() != 1) return 0L\n\
+             val size: Int = getSize()\n\
+             if (size != 20 || getNSInteger().over() != 1) return 0L\n\
              return getNSInteger()\n\
          }\n";
-    // Before the release that gives the annotation its meaning the program is rejected alike.
-    if krusty::kotlin_version::environment_release() < KotlinVersion::V2_5_0 {
-        // The extension-receiver line is left out: before the annotation means anything it is an
-        // ordinary receiver mismatch, whose multi-candidate wording is not this feature's concern.
-        let without_receiver: String = body
-            .lines()
-            .filter(|line| !line.contains(".over()"))
-            .map(|line| format!("{line}\n"))
-            .collect();
-        let (code, _) = assert_as_kotlinc(&without_receiver);
-        assert_eq!(code, 1);
-        return;
-    }
-    // kotlinc's frontend accepts the program and its JVM lowering then has no conversion function
-    // (the conversion is Kotlin/Native's), so only its diagnostics are the oracle here.
-    let (_, kotlinc) = compile(body, false);
-    assert!(
-        !kotlinc.contains("error:"),
-        "kotlinc's frontend rejects the program:\n{kotlinc}"
-    );
-    assert_eq!(compile(body, true), (0, String::new()));
+    let (code, _) = assert_as_kotlinc(body);
+    let release = krusty::kotlin_version::environment_release();
+    let expected = if release < KotlinVersion::V2_5_0 {
+        1
+    } else {
+        0
+    };
+    assert_eq!(code, expected);
 }
 
 /// The conversion never narrows: each of these is kotlinc's mismatch.

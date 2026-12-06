@@ -2,9 +2,8 @@
 //! per-argument consistency of a declared receiver with the actual one.
 
 use super::{
-    classifier_callable_signature, declared_function_type, direct_supertypes,
-    ty_subst_keep_unbound, unify_receiver_from_symbols, unify_ty_from_symbols, GSigBinds,
-    SourceOracle,
+    GSigBinds, SourceOracle, classifier_callable_signature, declared_function_type,
+    direct_supertypes, ty_subst_keep_unbound, unify_receiver_from_symbols, unify_ty_from_symbols,
 };
 use crate::symbol_source::SymbolSource;
 use crate::types::{Ty, TyKind};
@@ -379,19 +378,7 @@ impl ReceiverMro {
         }
         // A `@kotlin.NumericClass` receiver converts to the builtin integer its every
         // actualization fits into, below every receiver it is a subtype of.
-        if !self.recv.is_nullable()
-            && !decl_recv.is_nullable()
-            && self
-                .recv
-                .kotlin_class_internal()
-                .and_then(|class| src.numeric_class_actualizations(class))
-                .is_some_and(|actualizations| {
-                    crate::numeric_class::class_converts_to_integer(
-                        &actualizations,
-                        decl_recv.canonical_semantic(),
-                    )
-                })
-        {
+        if crate::numeric_class::receiver_converts(src, self.recv, decl_recv) {
             return Some((u32::MAX - 2, decl_recv));
         }
         // A universal `Any`-receiver extension (`<T> T.let`) applies to every receiver — arrays included

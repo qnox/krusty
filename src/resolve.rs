@@ -15,11 +15,11 @@ use crate::ast::*;
 use crate::diag::{DiagSink, DiagnosticIdentity, DiagnosticKind, Span};
 use crate::diagnostic_wording::unresolved_reference;
 use crate::libraries::{
-    map_call_args, required_arity, AnnotationParameterPolicy, AnnotationPositionalPolicy,
-    CallArgMappingError, CallArgMappingFailure, CallSig, EmptySymbolSource, GenericReturnPolicy,
-    GenericSig, InlineKind, Origin, ParamList, SemanticPlatform,
+    AnnotationParameterPolicy, AnnotationPositionalPolicy, CallArgMappingError,
+    CallArgMappingFailure, CallSig, EmptySymbolSource, GenericReturnPolicy, GenericSig, InlineKind,
+    Origin, ParamList, SemanticPlatform, map_call_args, required_arity,
 };
-use crate::names::{property_getter_name, property_setter_name, COMPANION_OBJECT_NAME};
+use crate::names::{COMPANION_OBJECT_NAME, property_getter_name, property_setter_name};
 use crate::symbol_resolver::{CallArgKind, InheritedNestedClassifier};
 // The compilation-scoped supertype cache is a resolver fact. The driver and the frontend
 // facade enter it through this name so they stay on the resolve contract.
@@ -27,8 +27,8 @@ pub(crate) use crate::symbol_resolver::SupertypeProjectionCache;
 use crate::symbol_source::{CachedCompositeSource, SymbolQueryCache, SymbolSource};
 use crate::type_engine::{DeclKey, DeclineReason, Resolution, TypeEngine};
 use crate::types::{
-    existing_type_name, semantic_value_parameter_ty, ty_mentions_param, type_name,
-    type_name_nested_child, Ty, TypeName, Visibility,
+    Ty, TypeName, Visibility, existing_type_name, semantic_value_parameter_ty, ty_mentions_param,
+    type_name, type_name_nested_child,
 };
 use scope::{ContextReceiver, ContextReceiverKind, FlowExclusion, NarrowPath, Ns, ScopeKind};
 mod callable_signature;
@@ -49,12 +49,12 @@ use source_constructor_failure::ConstructorValueParameters;
 mod symbol_table;
 use common_supertype::*;
 use declaration_type_inference::*;
-use symbol_table::{
-    extension_property_headers_alpha_equivalent, PropertyInferenceFailure, PropertyReadSelection,
-    TopLevelPropertySelection, VisibilitySuppressions,
-};
 pub use symbol_table::{ExtPropSig, ResolvedPropertyAccess, SourcePropertySig, SymbolTable};
 pub(crate) use symbol_table::{MissingContextParameter, PassTwoSymbols, PluginRuntimeInventory};
+use symbol_table::{
+    PropertyInferenceFailure, PropertyReadSelection, TopLevelPropertySelection,
+    VisibilitySuppressions, extension_property_headers_alpha_equivalent,
+};
 mod class_signature;
 use callable_signature::extract_ctor_default;
 pub use callable_signature::{
@@ -62,15 +62,14 @@ pub use callable_signature::{
 };
 pub use class_names::ClassNames;
 use class_names::{
-    declared_supertype_name, declared_supertype_name_from_source_name, implicit_source_supertypes,
-    ClassifierBindingError,
+    ClassifierBindingError, declared_supertype_name, declared_supertype_name_from_source_name,
+    implicit_source_supertypes,
 };
 use class_signature::{
-    compact_generated_member_declaration, generic_member_lambda_params,
+    ArrayBuiltin, DeclaredCallableClassHeader, GenericMemberPlan, GenericMemberQuery,
+    SourceClassHeader, compact_generated_member_declaration, generic_member_lambda_params,
     module_member_lambda_params, source_class_flags, source_declared_callable_order,
     streamed_declaration_is_within, streamed_declared_callable_order, streamed_source_class_flags,
-    ArrayBuiltin, DeclaredCallableClassHeader, GenericMemberPlan, GenericMemberQuery,
-    SourceClassHeader,
 };
 pub use class_signature::{ClassFlags, ClassSig, DeclaredPropertySig, GenericMethod, MethodMap};
 mod abstract_obligations;
@@ -113,13 +112,13 @@ mod backing_field_binding;
 mod dependency_annotation_defaults;
 mod dependency_body_call_edges;
 pub(crate) use anonymous_object_capture::discover_inline_anonymous_object_captures;
-pub use anonymous_object_capture::{
-    discover_anonymous_object_captures, AnonymousObjectCapture, AnonymousObjectCaptureSource,
-    AnonymousObjectReceiverSource, ClassStorageSource,
-};
 use anonymous_object_capture::{
-    record_anonymous_construction_captures, AnonymousCaptureCandidate,
-    SelectedLocalCallableCaptures,
+    AnonymousCaptureCandidate, SelectedLocalCallableCaptures,
+    record_anonymous_construction_captures,
+};
+pub use anonymous_object_capture::{
+    AnonymousObjectCapture, AnonymousObjectCaptureSource, AnonymousObjectReceiverSource,
+    ClassStorageSource, discover_anonymous_object_captures,
 };
 mod anonymous_receiver_labels;
 mod applied_hierarchy;
@@ -132,7 +131,7 @@ pub(crate) use actualization_names::actualization_type_bindings;
 #[cfg(test)]
 pub(crate) use actualization_names::resolve_actualization_classifier_for_test;
 pub(crate) use builtin_implementation::{
-    published_override_facts, record_override_edges, RepresentedOverrides,
+    RepresentedOverrides, published_override_facts, record_override_edges,
 };
 pub(crate) use checked_annotation_publication::publish_checked_declaration_annotations;
 pub(crate) use checked_constant_publication::publish_checked_compile_time_constants;
@@ -328,7 +327,7 @@ mod member_extension_declarations;
 mod member_extension_instantiation;
 pub(crate) use member_extension_instantiation::MemberExtensionProbes;
 use member_extension_instantiation::{
-    instantiate_member_extension_with, InstantiatedMemberExtension, MemberExtensionCall,
+    InstantiatedMemberExtension, MemberExtensionCall, instantiate_member_extension_with,
 };
 mod member_extension_calls;
 mod member_extension_properties;
@@ -348,8 +347,8 @@ mod opt_in_usage;
 mod primitive_reference;
 mod synthetic_property_references;
 use operator_calls::{
-    builtin_inc_dec_result, builtin_unary_result, is_builtin_operator_method, range_operator,
-    OperatorOperand, SelectedBuiltinOperatorAccess,
+    OperatorOperand, SelectedBuiltinOperatorAccess, builtin_inc_dec_result, builtin_unary_result,
+    is_builtin_operator_method, range_operator,
 };
 mod declaration_publication;
 mod declaring_receivers;
@@ -427,23 +426,23 @@ use source_generic_signatures::{
 #[cfg(test)]
 use source_signature_display::source_function_conflict_display;
 use source_signature_display::{
-    source_function_display, write_function_type_shape_with, write_source_type_display_with,
-    write_source_type_leaf, write_source_type_list_with, BoundedSourceDisplay,
+    BoundedSourceDisplay, source_function_display, write_function_type_shape_with,
+    write_source_type_display_with, write_source_type_leaf, write_source_type_list_with,
 };
 use source_type_resolution::{
-    associated_companion_receiver_ty, associated_companion_receiver_ty_from_spelling,
-    class_internal_resolver, classifier_over_default, definitely_non_null_binding,
-    function_type_ref_shape, projected_classifier_argument_bindings, projected_typeref_argument,
-    ty_of_ref, ty_of_ref_with, type_argument_of_ref, typeref_classifier, typeref_leaf,
-    FunctionTypeRefShape,
+    FunctionTypeRefShape, associated_companion_receiver_ty,
+    associated_companion_receiver_ty_from_spelling, class_internal_resolver,
+    classifier_over_default, definitely_non_null_binding, function_type_ref_shape,
+    projected_classifier_argument_bindings, projected_typeref_argument, ty_of_ref, ty_of_ref_with,
+    type_argument_of_ref, typeref_classifier, typeref_leaf,
 };
 mod scope;
 mod selected_argument_commitment;
 mod selected_result_aliases;
 mod selected_result_publication;
 use selected_argument_commitment::{
-    indexed_operator_argument_parameters, indexed_operator_argument_slots, SelectedArgumentBinding,
-    SelectedArgumentCommitment, SelectedParameters,
+    SelectedArgumentBinding, SelectedArgumentCommitment, SelectedParameters,
+    indexed_operator_argument_parameters, indexed_operator_argument_slots,
 };
 mod erased_overload_keys;
 mod signature_collection;
@@ -453,19 +452,19 @@ mod type_parameter_scope;
 mod type_spellings;
 #[cfg(test)]
 pub(crate) use signature_collection::collect_signatures_with_cp_headers;
+pub(crate) use signature_collection::{
+    PassOneHeaders, collect_signatures_with_cp_and_plugins,
+    collect_signatures_with_cp_headers_and_local_contexts,
+};
 use signature_collection::{
-    base_class_type_ref, commit_package_overload_conflicts, compact_classifier_identity,
-    compact_source_imports, enum_entry_member_signature, has_projected_generic_return_hazard,
-    spelling_scope, supertype_components, supertype_graph, TopLevelFunctionConflictCandidates,
-    TopLevelFunctionConflictDecl, TopLevelFunctionConflictDeclaration, TopLevelFunctionConflictKey,
-    TopLevelFunctionConflictRegistration,
+    TopLevelFunctionConflictCandidates, TopLevelFunctionConflictDecl,
+    TopLevelFunctionConflictDeclaration, TopLevelFunctionConflictKey,
+    TopLevelFunctionConflictRegistration, base_class_type_ref, commit_package_overload_conflicts,
+    compact_classifier_identity, compact_source_imports, enum_entry_member_signature,
+    has_projected_generic_return_hazard, spelling_scope, supertype_components, supertype_graph,
 };
 #[cfg(test)]
 pub(crate) use signature_collection::{collect_signatures, collect_signatures_with_cp};
-pub(crate) use signature_collection::{
-    collect_signatures_with_cp_and_plugins, collect_signatures_with_cp_headers_and_local_contexts,
-    PassOneHeaders,
-};
 use signature_parameter_identity::{
     aligned_parameter_identities, copy_parameter_identities, declared_parameter_identities,
     signature_from_resolved_function,
@@ -485,8 +484,8 @@ mod streaming_signature_bridge;
 mod streaming_signature_tests;
 mod super_calls;
 use lexical_receivers::{lexical_context_receiver, lexical_receiver_declaration};
-use super_calls::is_super_qualifier;
 pub use super_calls::ResolvedSuperCall;
+use super_calls::is_super_qualifier;
 mod superclass_validation;
 mod type_parameter_owners;
 use type_parameter_owners::ty_param_names_into;
@@ -512,20 +511,20 @@ use call_result_constraint::CallResultConstraint;
 pub use callable_reference_selection::AdaptedRefArgument;
 use callable_reference_selection::CallableRefSpecialization;
 use capture_analysis::{
-    collect_closure_reassigned, local_class_declarations, local_fun_body_uses_any, used_names,
-    ClosureWrite,
+    ClosureWrite, collect_closure_reassigned, local_class_declarations, local_fun_body_uses_any,
+    used_names,
 };
 use capture_storage::{
-    anonymous_descendant_writes_name, local_class_capture_expressions, AnonymousSuperReadProvenance,
+    AnonymousSuperReadProvenance, anonymous_descendant_writes_name, local_class_capture_expressions,
 };
 use class_literal_receiver::class_literal_type;
 use collection_literals::{default_factory, standard_factory};
-pub(crate) use constant_evaluation::{checked_constant_expression, CheckedConstantExpression};
+pub(crate) use constant_evaluation::{CheckedConstantExpression, checked_constant_expression};
 use constant_evaluation::{reference_name_reads, source_literal_constant};
-pub(crate) use context_capture::{selected_context_values, SelectedContextSources};
+pub(crate) use context_capture::{SelectedContextSources, selected_context_values};
 use context_sensitive_resolution::expected_nested_classifier;
 use delegated_properties::{
-    select_delegate_operator, select_delegate_operator_return, DelegateConventionSite,
+    DelegateConventionSite, select_delegate_operator, select_delegate_operator_return,
 };
 pub(crate) use dependency_body_call_edges::{
     for_checked_klib_bodies, for_checked_klib_bodies_reading,
@@ -545,13 +544,13 @@ use integer_constants::{
     selected_builtin_unary_integer_constant,
 };
 use lambda_expectation::{
-    functional_argument_expectation, module_member_lambda_shape, shaped_argument_inlining,
-    written_inline_modifier, FunctionalArgumentExpectation, MemberLambdaShape,
+    FunctionalArgumentExpectation, MemberLambdaShape, functional_argument_expectation,
+    module_member_lambda_shape, shaped_argument_inlining, written_inline_modifier,
 };
 pub use lambda_returns::ReturnTarget;
-use lambda_returns::{call_implicit_lambda_label, LambdaResultConstraint, LambdaReturnScopes};
+use lambda_returns::{LambdaResultConstraint, LambdaReturnScopes, call_implicit_lambda_label};
 use local_class_scope::EnclosingTypeParameterDeclaration;
-pub(crate) use local_class_scope::{pass_one_local_class_context, PassOneLocalClassContext};
+pub(crate) use local_class_scope::{PassOneLocalClassContext, pass_one_local_class_context};
 use loop_flow::collect_all_reassigned;
 use member_extension_selection::{
     MemberExtensionFunctionSelection, MemberExtensionSearch, MemberExtensionSelection,
@@ -1010,7 +1009,7 @@ fn constructor_argument_matches(
 }
 
 use erased_overload_keys::{
-    erased_params_semantic_key, erased_type_key, same_erased_params, ErasedTypeKey,
+    ErasedTypeKey, erased_params_semantic_key, erased_type_key, same_erased_params,
 };
 use integer_literal_types::{signed_literal_ty, signed_unary_literal_ty, unsigned_literal_ty};
 
@@ -3618,8 +3617,8 @@ struct Wanted {
     value_required: bool,
 }
 
-pub(crate) use type_parameter_scope::declared_tparam_semantic_bound;
 pub use type_parameter_scope::TParams;
+pub(crate) use type_parameter_scope::declared_tparam_semantic_bound;
 
 impl CheckerScope<'_> {
     /// Bind `names` as this scope's type parameters, taking each one's bound (and any bounds beyond
@@ -3962,9 +3961,9 @@ fn member_extension_function_shapes_in(
                 let receiver_applicable = receiver_mro.rank(source, declared_receiver).is_some();
                 if !receiver_applicable {
                     crate::trace_compiler!(
-                            "resolve",
-                            "reject member extension {name}: receiver {extension_receiver:?} is not assignable to {declared_receiver:?}",
-                        );
+                        "resolve",
+                        "reject member extension {name}: receiver {extension_receiver:?} is not assignable to {declared_receiver:?}",
+                    );
                     continue;
                 }
                 // `GenericSig::formals` contains only method-declared parameters for every
@@ -4039,9 +4038,9 @@ fn member_extension_function_shapes_in(
                     owner,
                 });
                 crate::trace_compiler!(
-                        "resolve",
-                        "member extension shape name={name} owner={owner} dispatch_depth={dispatch_depth} receiver={declared_receiver:?} generic={generic_receiver}",
-                    );
+                    "resolve",
+                    "member extension shape name={name} owner={owner} dispatch_depth={dispatch_depth} receiver={declared_receiver:?} generic={generic_receiver}",
+                );
             }
         }
     }
@@ -10870,12 +10869,15 @@ impl<'a> Checker<'a> {
                     }
                     if matches!(self.file.expr(a), Expr::Lambda { .. }) {
                         crate::trace_compiler!(
-                                "lambda_apply",
-                                "call={fname} argument={i} top_params={selected_lambda_pts:?} top_receivers={selected_lambda_recvs:?} member_params={this_member_lambda_pts:?} member_receivers={this_member_lambda_recvs:?} known_params={:?} known_receivers={:?} known_generic={:?}",
-                                known_sig.as_ref().map(|signature| &signature.params),
-                                known_sig.as_ref().map(|signature| &signature.lambda_recv),
-                                known_sig.as_ref().and_then(|signature| signature.generic_sig.as_ref()).map(|signature| &signature.params),
-                            );
+                            "lambda_apply",
+                            "call={fname} argument={i} top_params={selected_lambda_pts:?} top_receivers={selected_lambda_recvs:?} member_params={this_member_lambda_pts:?} member_receivers={this_member_lambda_recvs:?} known_params={:?} known_receivers={:?} known_generic={:?}",
+                            known_sig.as_ref().map(|signature| &signature.params),
+                            known_sig.as_ref().map(|signature| &signature.lambda_recv),
+                            known_sig
+                                .as_ref()
+                                .and_then(|signature| signature.generic_sig.as_ref())
+                                .map(|signature| &signature.params),
+                        );
                     }
                     if postpone_raw_sam_lambda && matches!(self.file.expr(a), Expr::Lambda { .. }) {
                         return self.lambda_probe_ty(a).unwrap_or(Ty::Error);
@@ -11479,10 +11481,10 @@ impl<'a> Checker<'a> {
                                 );
                                 callable_reference_constraints.extend(inferred.keys().copied());
                                 crate::trace_compiler!(
-                                        "resolve",
-                                        "callable-reference argument call={fname} parameter={pi} declared={:?} nominal={checked:?} inferred={inferred:?}",
-                                        generic.params.get(pi),
-                                    );
+                                    "resolve",
+                                    "callable-reference argument call={fname} parameter={pi} declared={:?} nominal={checked:?} inferred={inferred:?}",
+                                    generic.params.get(pi),
+                                );
                                 crate::symbol_resolver::merge_generic_bindings(
                                     generic,
                                     explicit_type_args.as_slice(),
@@ -11490,9 +11492,9 @@ impl<'a> Checker<'a> {
                                     inferred,
                                 );
                                 crate::trace_compiler!(
-                                        "lambda_apply",
-                                        "call={fname} callable_argument={i} parameter={pi} bindings={known_generic_bindings:?}",
-                                    );
+                                    "lambda_apply",
+                                    "call={fname} callable_argument={i} parameter={pi} bindings={known_generic_bindings:?}",
+                                );
                             }
                             return checked;
                         }
@@ -11521,9 +11523,9 @@ impl<'a> Checker<'a> {
                             })
                             .or_else(|| sig.params.get(pi).copied());
                         crate::trace_compiler!(
-                                "lambda_apply",
-                                "call={fname} argument={i} mapped_parameter={pi} semantic_parameter={semantic_parameter:?} bindings={known_generic_bindings:?}",
-                            );
+                            "lambda_apply",
+                            "call={fname} argument={i} mapped_parameter={pi} semantic_parameter={semantic_parameter:?} bindings={known_generic_bindings:?}",
+                        );
                         // A VARARG parameter is declared as the array, but each argument packed
                         // into it has the ELEMENT type — so `vararg selectors: (T) -> R` shapes
                         // every one of its lambdas from `(T) -> R`. Reading the array instead fails
@@ -11543,9 +11545,9 @@ impl<'a> Checker<'a> {
                             matches!(self.file.expr(a), Expr::Lambda { .. }),
                         ) {
                             crate::trace_compiler!(
-                                    "lambda_apply",
-                                    "call={fname} lambda_argument={i} parameter={pi} semantic={expected_function:?} bindings={known_generic_bindings:?}",
-                                );
+                                "lambda_apply",
+                                "call={fname} lambda_argument={i} parameter={pi} semantic={expected_function:?} bindings={known_generic_bindings:?}",
+                            );
                             let postponed_formals = sig
                                 .generic_sig
                                 .as_ref()
@@ -12341,7 +12343,7 @@ impl<'a> Checker<'a> {
                 for rung in self.implicit_rungs_with(scope, callee_receivers.clone()) {
                     let implicit_receiver = match rung {
                         implicit_rungs::ImplicitRung::PrioritizedClassifierProperties(_) => {
-                            continue
+                            continue;
                         }
                         implicit_rungs::ImplicitRung::StaticScope(classifier) => {
                             if let Some(ret) = self.static_scope_call(
@@ -15569,10 +15571,12 @@ mod tests {
         let symbols = collect_signatures(&[file], &mut diagnostics);
 
         assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
-        assert!(symbols
-            .classes
-            .iter()
-            .all(|(internal, signature)| *internal == signature.internal_name()));
+        assert!(
+            symbols
+                .classes
+                .iter()
+                .all(|(internal, signature)| *internal == signature.internal_name())
+        );
         // The forward-reference header index is keyed by those same identities and is generated by
         // the same flag function as the completed signature; it must never become a second, divergent
         // classification table while making source-order-independent inference possible.
@@ -16102,10 +16106,11 @@ fun rejected(owner: Owner) { owner.hidden() }
         let file = parse(source, &tokens, &mut diagnostics);
         let scope = anonymous_lexical_class_scope(&file);
         let (&anonymous, &owner) = scope.owners.iter().next().expect("anonymous owner");
-        assert!(file
-            .anonymous_object_classes
-            .values()
-            .any(|id| *id == anonymous));
+        assert!(
+            file.anonymous_object_classes
+                .values()
+                .any(|id| *id == anonymous)
+        );
         assert!(matches!(file.decl(owner), Decl::Class(class) if class.name == "Outer"));
     }
 
@@ -16788,7 +16793,9 @@ fun use() {
 
         assert_eq!(
             errors,
-            ["Argument type mismatch: actual type is '() -> Unit', but '(Int) -> Unit' was expected."]
+            [
+                "Argument type mismatch: actual type is '() -> Unit', but '(Int) -> Unit' was expected."
+            ]
         );
     }
 
@@ -16916,7 +16923,9 @@ fun use() {
 
         assert_eq!(
             errors,
-            ["'when' expression must be exhaustive. Add the 'is StrLeaf' branch or an 'else' branch."]
+            [
+                "'when' expression must be exhaustive. Add the 'is StrLeaf' branch or an 'else' branch."
+            ]
         );
     }
 
@@ -18715,54 +18724,62 @@ fun box(): String {
 
     #[test]
     fn member_extension_precedes_top_level_extension() {
-        assert!(check(
-            "fun String.pick(): Int = 1\n\
+        assert!(
+            check(
+                "fun String.pick(): Int = 1\n\
              class Container {\n\
                  private fun String.pick(): String = this\n\
                  fun selected(): String = \"member\".pick()\n\
              }"
-        )
-        .0
-        .is_empty());
+            )
+            .0
+            .is_empty()
+        );
     }
 
     #[test]
     fn local_extension_precedes_top_level_extension() {
-        assert!(check(
-            "fun String.pick(): Int = 1\n\
+        assert!(
+            check(
+                "fun String.pick(): Int = 1\n\
              fun selected(): String {\n\
                  fun String.pick(): String = this\n\
                  return \"local\".pick()\n\
              }"
-        )
-        .0
-        .is_empty());
+            )
+            .0
+            .is_empty()
+        );
     }
 
     #[test]
     fn safe_call_local_extension_precedes_top_level_extension() {
-        assert!(check(
-            "fun String.pick(): Int = 1\n\
+        assert!(
+            check(
+                "fun String.pick(): Int = 1\n\
              fun selected(value: String?): String? {\n\
                  fun String.pick(): String = this\n\
                  return value?.pick()\n\
              }"
-        )
-        .0
-        .is_empty());
+            )
+            .0
+            .is_empty()
+        );
     }
 
     #[test]
     fn safe_call_member_extension_precedes_top_level_extension() {
-        assert!(check(
-            "fun String.pick(): Int = 1\n\
+        assert!(
+            check(
+                "fun String.pick(): Int = 1\n\
              class Container {\n\
                  private fun String.pick(): String = this\n\
                  fun selected(value: String?): String? = value?.pick()\n\
              }"
-        )
-        .0
-        .is_empty());
+            )
+            .0
+            .is_empty()
+        );
     }
 
     #[test]
@@ -19875,8 +19892,7 @@ fun box(): String {
 
     #[test]
     fn name_based_destructuring_records_property_getter_for_lowering() {
-        let source =
-            "// LANGUAGE: +NameBasedDestructuring, +EnableNameBasedDestructuringShortForm\n\
+        let source = "// LANGUAGE: +NameBasedDestructuring, +EnableNameBasedDestructuringShortForm\n\
              data class P(val first: Int, val second: String)\n\
              fun read(p: P): String { val (text = second) = p; return text }";
         let (file, info, diagnostics) = retained_standalone_analysis(source);
@@ -20024,44 +20040,50 @@ fun box(): String {
 
     #[test]
     fn context_property_access_supplies_its_context_accessor() {
-        assert!(check(
-            "class Scope\n\
+        assert!(
+            check(
+                "class Scope\n\
              context(scope: Scope)\n\
              val current: Scope get() = scope\n\
              context(scope: Scope)\n\
              fun read(): Scope = current"
-        )
-        .0
-        .is_empty());
+            )
+            .0
+            .is_empty()
+        );
     }
 
     #[test]
     fn member_context_property_access_supplies_its_context_accessor() {
-        assert!(check(
-            "class Scope\n\
+        assert!(
+            check(
+                "class Scope\n\
              class Owner {\n\
                  context(scope: Scope)\n\
                  val current: Scope get() = scope\n\
              }\n\
              context(scope: Scope)\n\
              fun read(owner: Owner): Scope = owner.current"
-        )
-        .0
-        .is_empty());
+            )
+            .0
+            .is_empty()
+        );
     }
 
     #[test]
     fn context_extension_property_access_supplies_its_context_accessor() {
-        assert!(check(
-            "class Scope\n\
+        assert!(
+            check(
+                "class Scope\n\
              class Owner\n\
              context(scope: Scope)\n\
              val Owner.current: Scope get() = scope\n\
              context(scope: Scope)\n\
              fun read(owner: Owner): Scope = owner.current"
-        )
-        .0
-        .is_empty());
+            )
+            .0
+            .is_empty()
+        );
     }
 
     #[test]
@@ -21387,8 +21409,7 @@ fun use() {
 
     #[test]
     fn local_delegated_properties_infer_classpath_extension_getvalue_return() {
-        let source =
-            "package test\nclass Delegate\nfun box(): String { val prop by Delegate(); return prop }";
+        let source = "package test\nclass Delegate\nfun box(): String { val prop by Delegate(); return prop }";
         let (file, info, diagnostics) =
             retained_platform_analysis(source, Box::new(FakeMemberPlatform));
         assert!(
@@ -21447,7 +21468,10 @@ fun use() {
             })
             .expect("source should contain s.tie() call");
         assert!(
-            !matches!(info.resolved_calls.get(&call), Some(ResolvedCall::Member(_))),
+            !matches!(
+                info.resolved_calls.get(&call),
+                Some(ResolvedCall::Member(_))
+            ),
             "ambiguous slot-aware classpath member call must not fall back to first-match resolution"
         );
     }
@@ -21480,10 +21504,14 @@ fun use() {
         );
         // Legal accesses from WITHIN the class (implicit `this`, explicit `this`, and another instance of
         // the same class) are accepted.
-        ok("class C {\n  private val secret = 42\n  fun a(): Int = secret\n  fun b(): Int = this.secret\n  fun c(o: C): Int = o.secret\n}");
+        ok(
+            "class C {\n  private val secret = 42\n  fun a(): Int = secret\n  fun b(): Int = this.secret\n  fun c(o: C): Int = o.secret\n}",
+        );
         // A class NESTED inside the owner (here an `inner class`) may read the enclosing private property
         // through an instance of the owner — kotlinc allows it, so the access check must not reject it.
-        ok("class C {\n  private val secret = 42\n  inner class N {\n    fun r(o: C): Int = o.secret\n  }\n}");
+        ok(
+            "class C {\n  private val secret = 42\n  inner class N {\n    fun r(o: C): Int = o.secret\n  }\n}",
+        );
     }
 
     #[test]
@@ -21512,9 +21540,15 @@ fun use() {
         // body — including its nested classes, at any depth. kotlinc accepts all of these (it routes
         // the call through a synthetic `access$…` bridge); krusty widens the companion method to
         // public instead, so the only question here is the front-end check.
-        ok("class C {\n  companion object { private fun make(): Int = 1 }\n  fun f(): Int = make()\n}");
-        ok("class C {\n  companion object { private fun make(): Int = 1 }\n  class ZZZ { fun f(): Int = C.make() }\n}");
-        ok("class C {\n  companion object { private fun make(): Int = 1 }\n  class ZZZ { class Deep { fun f(): Int = C.make() } }\n}");
+        ok(
+            "class C {\n  companion object { private fun make(): Int = 1 }\n  fun f(): Int = make()\n}",
+        );
+        ok(
+            "class C {\n  companion object { private fun make(): Int = 1 }\n  class ZZZ { fun f(): Int = C.make() }\n}",
+        );
+        ok(
+            "class C {\n  companion object { private fun make(): Int = 1 }\n  class ZZZ { class Deep { fun f(): Int = C.make() } }\n}",
+        );
         // The widening is the COMPANION's alone, and reaches only the containing class. A sibling
         // nested class's private member stays private to itself (kotlinc rejects both directions)…
         err_exact(
@@ -21540,7 +21574,9 @@ fun use() {
             "it is protected in 'Base'",
         );
         // …but readable from a SUBCLASS (through a base-typed receiver inside the subclass).
-        ok("open class Base { protected val secret = 1 }\nclass Sub : Base() {\n  fun r(b: Base): Int = b.secret\n}");
+        ok(
+            "open class Base { protected val secret = 1 }\nclass Sub : Base() {\n  fun r(b: Base): Int = b.secret\n}",
+        );
     }
 
     #[test]
@@ -22009,7 +22045,9 @@ fun use() {
 
     #[test]
     fn block_while_fib_typechecks() {
-        ok("fun fib(n: Int): Int {\n var a = 0\n var b = 1\n var i = 0\n while (i < n) {\n   val t = a + b\n   a = b\n   b = t\n   i = i + 1\n }\n return a\n}");
+        ok(
+            "fun fib(n: Int): Int {\n var a = 0\n var b = 1\n var i = 0\n while (i < n) {\n   val t = a + b\n   a = b\n   b = t\n   i = i + 1\n }\n return a\n}",
+        );
     }
 
     #[test]
@@ -22176,7 +22214,9 @@ fun use() {
         ok("class Point(val x: Int, val y: Int)\nfun ox(p: Point): Int = p.x");
         ok("class Point(val x: Int)\nfun mk(): Point = Point(3)");
         ok("class Point(val x: Int) {\n  fun get(): Int = x\n}\nfun use(p: Point): Int = p.get()");
-        ok("class Box(val v: Int)\nclass Pair(val a: Box, val b: Box)\nfun first(p: Pair): Int = p.a.v");
+        ok(
+            "class Box(val v: Int)\nclass Pair(val a: Box, val b: Box)\nfun first(p: Pair): Int = p.a.v",
+        );
         // forward reference: a function can mention a class declared later.
         ok("fun ox(p: Point): Int = p.x\nclass Point(val x: Int)");
     }
@@ -22367,9 +22407,11 @@ fun use(counter: Counter) {
             })
             .collect::<Vec<_>>();
         assert_eq!(statement_inc_dec.len(), 2);
-        assert!(statement_inc_dec
-            .iter()
-            .all(|&statement| info.resolved_stmt_operator_call(statement, "inc").is_some()));
+        assert!(
+            statement_inc_dec
+                .iter()
+                .all(|&statement| info.resolved_stmt_operator_call(statement, "inc").is_some())
+        );
     }
 
     #[test]
@@ -22426,10 +22468,12 @@ fun use(counter: Counter) {
                 .collect::<Vec<_>>(),
             ["-", "+", "++", "+="],
         );
-        assert!(!info
-            .stmt_lowers
-            .values()
-            .any(|lowering| matches!(lowering, StmtLowering::PlusAssign(_))));
+        assert!(
+            !info
+                .stmt_lowers
+                .values()
+                .any(|lowering| matches!(lowering, StmtLowering::PlusAssign(_)))
+        );
     }
 
     #[test]
@@ -22718,15 +22762,17 @@ fun use(counter: Counter) {
                 &module,
                 &[],
             );
-            assert!(resolver
-                .select_symbol(
-                    crate::symbol_resolver::SymRecv::Value(Ty::obj_name(companion)),
-                    "maxValue",
-                    &[],
-                    &[],
-                )
-                .and_then(crate::symbol_resolver::Symbol::property_ref)
-                .is_some());
+            assert!(
+                resolver
+                    .select_symbol(
+                        crate::symbol_resolver::SymRecv::Value(Ty::obj_name(companion)),
+                        "maxValue",
+                        &[],
+                        &[],
+                    )
+                    .and_then(crate::symbol_resolver::Symbol::property_ref)
+                    .is_some()
+            );
         }
         assert_no_diags(&diagnostics);
     }
@@ -22901,7 +22947,7 @@ pub(crate) fn binary_result_with(
             }
             BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge | BinOp::Eq | BinOp::Ne => Ty::Boolean,
             BinOp::And | BinOp::Or | BinOp::RefEq | BinOp::RefNe => {
-                return Err(BinaryRefusal::Mismatch)
+                return Err(BinaryRefusal::Mismatch);
             }
         });
     }
@@ -24175,11 +24221,16 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
                 scope
                     .declarations
                     .iter()
-                    .map(|declaration| (*declaration, match file.decl(*declaration) {
-                        Decl::Fun(function) => function.span,
-                        Decl::Class(class) => class.span,
-                        Decl::Property(property) => property.span,
-                    }))
+                    .map(|declaration| {
+                        (
+                            *declaration,
+                            match file.decl(*declaration) {
+                                Decl::Fun(function) => function.span,
+                                Decl::Class(class) => class.span,
+                                Decl::Property(property) => property.span,
+                            },
+                        )
+                    })
                     .collect::<Vec<_>>()
             }),
         );
@@ -38250,77 +38301,6 @@ impl<'a> Checker<'a> {
         })
     }
 
-    /// The type an integer literal, or an expression folded to an integer constant, takes where
-    /// `expected` is wanted; `None` for any other expression.
-    fn integer_constant_type_for_expected(
-        &self,
-        expression: ExprId,
-        expected: Option<Ty>,
-    ) -> Option<Ty> {
-        Some(if let Expr::IntLit(value) = self.file.expr(expression) {
-            self.contextual_signed_integer_literal_type(*value, expected)
-        } else if let Expr::UIntLit(value) = self.file.expr(expression) {
-            self.contextual_unsigned_integer_literal_type(*value, expected)
-        } else {
-            match self.integer_constant_provenance(expression)? {
-                IntegerConstant::Signed(value) => {
-                    self.contextual_signed_integer_literal_type(i64::from(value), expected)
-                }
-                IntegerConstant::Unsigned(value) => {
-                    let Some(value) = i64::try_from(value).ok() else {
-                        return Some(Ty::ULong);
-                    };
-                    self.contextual_unsigned_integer_literal_type(value, expected)
-                }
-                IntegerConstant::DivisionByZero => self.contextual_integer_literal_type(
-                    expected,
-                    IntegerConstant::division_by_zero_type,
-                ),
-            }
-        })
-    }
-
-    /// The expression type used by assignability and overload checks. Callable references keep a
-    /// nominal reflection type (`KFunction`/`KProperty`) and an exact callable signature; only a
-    /// functional expectation consumes the latter. Every checking seam uses this one policy.
-    fn expression_type_for_expected(
-        &self,
-        scope: &CheckerScope<'_>,
-        expression: ExprId,
-        nominal: Ty,
-        expected: Ty,
-    ) -> Ty {
-        let expected = self.declared_function_semantic_type(expected);
-        if self.numeric_class_conversion(expression, nominal, expected) {
-            // The conversion is the expression's value at this boundary; it is committed by
-            // `recorded_expression_type_for_expected`, never by this read-only probe.
-            expected
-        } else if let Some(literal) =
-            self.integer_constant_type_for_expected(expression, Some(expected))
-        {
-            literal
-        } else if expected.non_null().is_fun() {
-            self.expression_function_types(scope, expression, nominal)
-                .into_iter()
-                .find(|function| self.receiver_is_assignable(*function, expected))
-                .unwrap_or(nominal)
-        } else if !self.receiver_is_assignable(nominal, expected) {
-            if self.conditional_branches_admit_expected(expression, expected) {
-                expected
-            } else {
-                self.expr_access_path(expression)
-                    .map(|path| self.lookup_intersection_narrowing(scope, &path))
-                    .into_iter()
-                    .flatten()
-                    .find(|&constituent| self.receiver_is_assignable(constituent, expected))
-                    .unwrap_or(nominal)
-            }
-        } else {
-            self.intersection_constituent_for_expected(nominal, expected)
-                .unwrap_or(nominal)
-        }
-    }
-
     /// The constituent of a denotable intersection that is exactly the expected type. Delegation
     /// and other value boundaries record that constituent rather than the whole intersection.
     fn intersection_constituent_for_expected(&self, nominal: Ty, expected: Ty) -> Option<Ty> {
@@ -39163,10 +39143,10 @@ impl<'a> Checker<'a> {
                 Ty::Nothing
             }
             Expr::Lambda { params, body } => {
-                return self.expr_inner_lambda(scope, e, expected, params, body, None)
+                return self.expr_inner_lambda(scope, e, expected, params, body, None);
             }
             Expr::Index { array, indices } => {
-                return self.expr_inner_index(scope, e, array, indices, None)
+                return self.expr_inner_index(scope, e, array, indices, None);
             }
             Expr::SafeIndex {
                 receiver,
@@ -39195,7 +39175,7 @@ impl<'a> Checker<'a> {
                         dec,
                         prefix,
                     },
-                )
+                );
             }
             Expr::Try {
                 body,
@@ -39212,7 +39192,7 @@ impl<'a> Checker<'a> {
                     body,
                     catches,
                     finally,
-                )
+                );
             }
             Expr::Is {
                 operand,
@@ -39465,7 +39445,7 @@ impl<'a> Checker<'a> {
                         prepared_lhs: None,
                     },
                     expected,
-                )
+                );
             }
             Expr::Member { receiver, name } => {
                 self.record_flexible_call_inputs(e, Some(receiver), false);
@@ -39516,13 +39496,13 @@ impl<'a> Checker<'a> {
                     cond,
                     then_branch,
                     else_branch,
-                )
+                );
             }
             Expr::Block { stmts, trailing } => {
-                return self.expr_inner_block(scope, e, expected, value_required, stmts, trailing)
+                return self.expr_inner_block(scope, e, expected, value_required, stmts, trailing);
             }
             Expr::When { subject, arms } => {
-                return self.expr_inner_when(scope, e, expected, value_required, subject, arms)
+                return self.expr_inner_when(scope, e, expected, value_required, subject, arms);
             }
             Expr::CallableRef { receiver, name } => {
                 let referenced =
@@ -43756,10 +43736,10 @@ impl<'a> Checker<'a> {
                 NestedConstructorRefSelection::Missing => {}
             }
             crate::trace_compiler!(
-            "resolve",
-            "unbound callable reference receiver={} member_type={receiver_ty:?} extension_type={extension_receiver_ty:?} member={name}",
-            internal.render(),
-        );
+                "resolve",
+                "unbound callable reference receiver={} member_type={receiver_ty:?} extension_type={extension_receiver_ty:?} member={name}",
+                internal.render(),
+            );
             // A callable inherited or declared by the companion is bound to that singleton when its
             // callable shape fits. If it does not fit, the ordinary unbound outer-class candidates below
             // remain eligible; the spelling alone does not decide between those two meanings.
@@ -44054,7 +44034,7 @@ impl<'a> Checker<'a> {
                 for rung in self.implicit_rungs(scope) {
                     let implicit_receiver = match rung {
                         implicit_rungs::ImplicitRung::PrioritizedClassifierProperties(_) => {
-                            continue
+                            continue;
                         }
                         implicit_rungs::ImplicitRung::StaticScope(classifier) => {
                             let resolver = self.resolver();
@@ -44419,9 +44399,15 @@ impl<'a> Checker<'a> {
                 crate::trace_compiler!(
                     "callable_ref",
                     "bound receiver expression={r:?} type={rty:?} name={name} property={} extension_property={} methods={}",
-                    member_candidates.as_ref().is_some_and(|candidates| candidates.property.is_some()),
-                    member_candidates.as_ref().is_some_and(|candidates| candidates.extension_property.is_some()),
-                    member_candidates.as_ref().map_or(0, |candidates| candidates.overloads.len()),
+                    member_candidates
+                        .as_ref()
+                        .is_some_and(|candidates| candidates.property.is_some()),
+                    member_candidates
+                        .as_ref()
+                        .is_some_and(|candidates| candidates.extension_property.is_some()),
+                    member_candidates
+                        .as_ref()
+                        .map_or(0, |candidates| candidates.overloads.len()),
                 );
                 if let Some(candidates) = member_candidates.as_ref() {
                     if let Some(owner) = rty.kotlin_class_internal() {

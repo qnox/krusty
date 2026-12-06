@@ -1,8 +1,21 @@
 //! Declaration-side most-specific selection and the genericity tiebreaker.
 
+use super::CallArgKind;
 use crate::libraries::{FunctionInfo, GenericSig};
 use crate::symbol_source::SymbolSource;
 use crate::types::{Ty, TypeName};
+
+pub(super) fn parameter_at_least_as_specific(
+    src: &dyn SymbolSource,
+    left: Ty,
+    right: Ty,
+    arg: CallArgKind,
+) -> bool {
+    left == right
+        || (left == arg.ty() && arg.adapts_integer_literal_to(right))
+        || super::semantic_arg_assignable(src, &right, &left)
+        || crate::numeric_class::is_more_specific(src, left, right)
+}
 
 /// A declaration as kotlinc's declaration comparison reads it at a call of `arguments` value
 /// arguments: its receiver and value parameters over its own type variables, without its context
@@ -145,7 +158,25 @@ fn classifier_shape(receiver: Option<Ty>, parameters: &[Ty]) -> Vec<Ty> {
 }
 
 fn classifier_at_least_as_specific(src: &dyn SymbolSource, left: Ty, right: Ty) -> bool {
-    left == right || super::resolution_subtype(src, left, right)
+    left == right
+        || super::resolution_subtype(src, left, right)
+        || builtin_numeric_is_more_specific(left.canonical_semantic(), right.canonical_semantic())
+}
+
+/// Kotlin's declaration comparison orders builtin numerics independently of their assignability.
+fn builtin_numeric_is_more_specific(left: Ty, right: Ty) -> bool {
+    matches!(
+        (left, right),
+        (Ty::Int, Ty::Byte | Ty::Short | Ty::Long)
+            | (Ty::Short, Ty::Byte)
+            | (Ty::UInt, Ty::UByte | Ty::UShort | Ty::ULong)
+            | (Ty::UShort, Ty::UByte)
+            | (Ty::Double, Ty::Float)
+            | (
+                Ty::Byte | Ty::Short | Ty::Int | Ty::Long,
+                Ty::UByte | Ty::UShort | Ty::UInt | Ty::ULong
+            )
+    )
 }
 
 /// Whether two declarations are each at least as specific as the other, the only relation in

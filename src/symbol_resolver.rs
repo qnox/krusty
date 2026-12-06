@@ -25,16 +25,17 @@ mod classifier_static_scope;
 pub(crate) mod contextual_call_parameters;
 
 pub(crate) use classifier_scope::{
-    classifier_candidates_at_import_level, classifier_precedence_levels,
-    explicit_classifier_candidates, scoped_classifier_candidates_at_import_level,
-    ClassifierImportLevel, ScopedClassifier,
+    ClassifierImportLevel, ScopedClassifier, classifier_candidates_at_import_level,
+    classifier_precedence_levels, explicit_classifier_candidates,
+    scoped_classifier_candidates_at_import_level,
 };
 mod declaration_specificity;
+use declaration_specificity::parameter_at_least_as_specific;
 mod default_call_shape;
 use default_call_shape::{default_literal_ty, record_default_vararg_slot};
 mod extension_specialization;
 mod generic_inference;
-pub(crate) use generic_inference::{reified_runtime_type, ReifiedDeclarations};
+pub(crate) use generic_inference::{ReifiedDeclarations, reified_runtime_type};
 mod builtin_overrides;
 pub(crate) use builtin_overrides::{
     builtin_implementation_facts, represented_implementation_facts,
@@ -86,7 +87,7 @@ pub(crate) use argument_compatibility::{
     sam_return_matches,
 };
 pub(crate) use call_argument::{
-    expected_result_keeps_call_evidence, CallArgKind, ProvisionalResult,
+    CallArgKind, ProvisionalResult, expected_result_keeps_call_evidence,
 };
 pub(crate) use callable_shapes::{
     classifier_callable_signature, classifier_callable_signatures, declared_function_type,
@@ -101,15 +102,16 @@ use extension_specialization::{
 };
 pub(crate) use generic_inference::*;
 pub(crate) use hierarchy_projection::{
-    applied_hierarchy, apply_subtype_arguments_from_supertype, classifier_bindings,
-    classifier_companion_instance, classifier_value_receiver, direct_supertypes,
-    inherited_classifier_shape, member_scope_receiver, supports_member_lookup,
-    ClassifierCompanionInstance, SupertypeProjectionCache,
+    ClassifierCompanionInstance, SupertypeProjectionCache, applied_hierarchy,
+    apply_subtype_arguments_from_supertype, classifier_bindings, classifier_companion_instance,
+    classifier_value_receiver, direct_supertypes, inherited_classifier_shape,
+    member_scope_receiver, supports_member_lookup,
 };
 use hierarchy_projection::{projected_supertypes, receiver_hierarchy, supertype_with_classifier};
 pub use lambda_call_shape::LambdaCallShape;
 pub(crate) use member_hierarchy::{
-    apply_inner_alias_outer_in_source, apply_inner_classifier_outer_in_source,
+    BoundInnerConstructorContext, InheritedNestedClassifier, InnerAliasOuterApplication,
+    OverrideInputShape, apply_inner_alias_outer_in_source, apply_inner_classifier_outer_in_source,
     bound_inner_classifier_in_source, bound_inner_constructor_candidates,
     checked_function_result_refines, declared_member_callables, declared_member_declarations,
     function_declaration_identity, function_input_shapes_match,
@@ -119,54 +121,53 @@ pub(crate) use member_hierarchy::{
     member_declarations_in_hierarchy, member_is_inheritable, members_in_hierarchy,
     nested_classifier_supertypes, normalize_inherited_member_functions,
     override_input_shapes_match, override_parameter_types_match, property_declaration_identity,
-    specialize_member_function, supertype_preorder, BoundInnerConstructorContext,
-    InheritedNestedClassifier, InnerAliasOuterApplication, OverrideInputShape,
+    specialize_member_function, supertype_preorder,
 };
 pub(crate) use member_specialization::{
-    apply_property_bindings, compose_position as compose_type_position, instantiate_input_slot,
+    InputProjection, TypePosition, UnboundSpecialization, apply_property_bindings,
+    compose_position as compose_type_position, instantiate_input_slot,
     instantiate_signature_parameters, instantiate_signature_result, instantiate_slot,
     instantiate_vararg_element, specialize_inline_collection_transform,
     specialize_inline_iteration_traversal, specialize_signature_input_type,
     specialize_signature_output_type, specialize_signature_receiver_type,
-    specialized_function_params, specialized_member_params, InputProjection, TypePosition,
-    UnboundSpecialization,
+    specialized_function_params, specialized_member_params,
 };
 use member_specialization::{
-    bind_member_return, bind_member_return_from_call_args_tracking,
+    MemberReturnCall, bind_member_return, bind_member_return_from_call_args_tracking,
     preserve_receiver_identity_bindings, specialize_call_sig, specialize_callable,
-    specialize_final_signature_output_type, specialize_member_type, MemberReturnCall,
+    specialize_final_signature_output_type, specialize_member_type,
 };
 #[cfg(test)]
 use overload_selection::fun_return_compatible;
 pub(crate) use overload_selection::{
-    best_by_args, callable_tower_rank, extension_tower_rank, hides_members, site_tower_rank,
-    CandidateSelectionWithTies, ReceiverFunctionSelection, SelectedReceiverFunction,
+    CandidateSelectionWithTies, ReceiverFunctionSelection, SelectedReceiverFunction, best_by_args,
+    callable_tower_rank, extension_tower_rank, hides_members, site_tower_rank,
 };
 use overload_selection::{
-    generic_bounds_admit, generic_bounds_admit_slots, indexed_call_shape, integer_literal_overload,
+    ExtCtx, IndexedConvention, OverloadCall, SelectionMode, generic_bounds_admit,
+    generic_bounds_admit_slots, indexed_call_shape, integer_literal_overload,
     integer_literal_overload_with_ties, logical_call_params, logical_value_params, select_overload,
     select_overload_tracking_with_functions, select_receiver_overload_from_functions_tracking,
     semantic_arg_assignable, unique_most_specific, unique_most_specific_with_conflicts,
-    unique_most_specific_with_conflicts_and_ties, ExtCtx, IndexedConvention, OverloadCall,
-    SelectionMode,
+    unique_most_specific_with_conflicts_and_ties,
 };
 use property_candidates::source_property_visible;
-pub(crate) use receiver_mro::{function_shape_matches, ReceiverMro};
+pub(crate) use receiver_mro::{ReceiverMro, function_shape_matches};
 pub(crate) use resolved_symbol::ErrorReceiverSelection;
 pub use resolved_symbol::{
     AmbiguousExtensionProperty, EqualCandidates, MemberFacets, ResolvedPropertySetter, SymRecv,
     Symbol,
 };
 pub(crate) use sam::{
-    function_shape, semantic_sam_signature, SamMethodDeclaration, SamMethodFrame, SamSignature,
-};
-use scope_level_callables::{
-    callables_from_symbols, fn_in_scope, level_functions, level_properties, owning_scope_level,
-    symbols_in_function_scope, tagged_symbol_levels_in_function_scope, FunctionScopeRef,
+    SamMethodDeclaration, SamMethodFrame, SamSignature, function_shape, semantic_sam_signature,
 };
 pub(crate) use scope_level_callables::{
-    nearest_level_distinct, retain_nearest_scope_level, same_callable_declaration, scope_level,
-    CallableImport, FunctionImportScope,
+    CallableImport, FunctionImportScope, nearest_level_distinct, retain_nearest_scope_level,
+    same_callable_declaration, scope_level,
+};
+use scope_level_callables::{
+    FunctionScopeRef, callables_from_symbols, fn_in_scope, level_functions, level_properties,
+    owning_scope_level, symbols_in_function_scope, tagged_symbol_levels_in_function_scope,
 };
 pub(crate) use statically_known_subtype::{nominal_type, statically_known_subtype};
 
@@ -491,29 +492,6 @@ fn vararg_parameter_shape_at(
         expanded.push(vararg_expected(argument));
     }
     Some(expanded)
-}
-
-pub(super) fn parameter_at_least_as_specific(
-    src: &dyn SymbolSource,
-    left: Ty,
-    right: Ty,
-    arg: CallArgKind,
-) -> bool {
-    left == right
-        || (left == arg.ty() && arg.adapts_integer_literal_to(right))
-        || semantic_arg_assignable(src, &right, &left)
-        || numeric_class_is_more_specific(src, left, right)
-}
-
-/// kotlinc's `foo(SizeT) >= foo(Int)`: a `@kotlin.NumericClass` parameter is at least as specific as
-/// a parameter of a class that is not one.
-pub(crate) fn numeric_class_is_more_specific(src: &dyn SymbolSource, left: Ty, right: Ty) -> bool {
-    let is_numeric_class = |ty: Ty| {
-        ty.non_null()
-            .kotlin_class_internal()
-            .is_some_and(|class| src.numeric_class_actualizations(class).is_some())
-    };
-    is_numeric_class(left) && !is_numeric_class(right)
 }
 
 /// Select the unique most-specific parameter shape from an already-applicable tied family. This is
@@ -870,16 +848,15 @@ impl<'a> SymbolResolver<'a> {
                 .iter()
                 .map(|constructor| (
                     &constructor.params,
-                    constructor.generic_sig.as_ref().map(|signature| (
-                        &signature.formals,
-                        &signature.params,
-                    )),
+                    constructor
+                        .generic_sig
+                        .as_ref()
+                        .map(|signature| (&signature.formals, &signature.params,)),
                 ))
                 .collect::<Vec<_>>(),
-            selected.as_ref().map(|constructor| (
-                constructor.params.as_slice(),
-                &constructor.call_sig,
-            )),
+            selected
+                .as_ref()
+                .map(|constructor| (constructor.params.as_slice(), &constructor.call_sig,)),
         );
         selected.map(|declaration| selected_constructor::capture(declaration, &classifier))
     }
@@ -3100,13 +3077,15 @@ mod tests {
                 .get("T"),
             Some(&formal)
         );
-        assert!(infer_generic_symbolic_return_constraints(
-            Ty::obj_args("kotlin/collections/Set", &[formal]),
-            expected,
-            &[TyParamName::new("T")],
-        )
-        .bindings
-        .is_empty());
+        assert!(
+            infer_generic_symbolic_return_constraints(
+                Ty::obj_args("kotlin/collections/Set", &[formal]),
+                expected,
+                &[TyParamName::new("T")],
+            )
+            .bindings
+            .is_empty()
+        );
     }
 
     #[test]
@@ -4586,18 +4565,20 @@ mod tests {
 
         let left = member(vec![Ty::obj("demo/Mid"), Ty::obj("demo/Base")]);
         let right = member(vec![Ty::obj("demo/Base"), Ty::obj("demo/Mid")]);
-        assert!(best_callable_member_overload(
-            &source,
-            &source,
-            [&left, &right].into_iter(),
-            "make",
-            &[
-                CallArgKind::Typed(Ty::obj("demo/Leaf")),
-                CallArgKind::Typed(Ty::obj("demo/Leaf")),
-            ],
-            &[],
-        )
-        .is_none());
+        assert!(
+            best_callable_member_overload(
+                &source,
+                &source,
+                [&left, &right].into_iter(),
+                "make",
+                &[
+                    CallArgKind::Typed(Ty::obj("demo/Leaf")),
+                    CallArgKind::Typed(Ty::obj("demo/Leaf")),
+                ],
+                &[],
+            )
+            .is_none()
+        );
 
         let aliases = unique_most_specific(
             [

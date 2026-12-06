@@ -21,27 +21,8 @@ impl Checker<'_> {
         self.file.language.numeric_class_conversions
     }
 
-    pub(super) fn numeric_class_actualizations(&self, ty: Ty) -> Option<Vec<Ty>> {
-        if !self.numeric_classes_convert() {
-            return None;
-        }
-        let classifier = ty.non_null().kotlin_class_internal()?;
-        self.with_classifier_applied_annotations(
-            classifier,
-            crate::numeric_class::actualizations_of,
-        )
-    }
-
-    /// Whether an extension declared on the builtin integer `declared` takes `receiver`, a
-    /// `@kotlin.NumericClass` value every actualization of which fits into it.
     pub(super) fn numeric_class_receiver_converts(&self, receiver: Ty, declared: Ty) -> bool {
-        !receiver.is_nullable()
-            && !declared.is_nullable()
-            && self
-                .numeric_class_actualizations(receiver)
-                .is_some_and(|actualizations| {
-                    class_converts_to_integer(&actualizations, declared.canonical_semantic())
-                })
+        crate::numeric_class::receiver_converts(&self.fed_source(), receiver, declared)
     }
 
     /// The type a value assigned to a target of type `expected` has: `expected` when the value
@@ -78,7 +59,9 @@ impl Checker<'_> {
         if actual_class == expected_class {
             return false;
         }
-        if let Some(actualizations) = self.numeric_class_actualizations(expected_class) {
+        let source = self.fed_source();
+        if let Some(actualizations) = crate::numeric_class::actualizations(&source, expected_class)
+        {
             return !actual.is_nullable()
                 && actualizations.iter().any(|&actualization| {
                     self.integer_fits_actualization(expression, actual, actualization)
@@ -86,8 +69,7 @@ impl Checker<'_> {
         }
         let canonical = expected_class.canonical_semantic();
         (!actual.is_nullable() || expected.is_nullable())
-            && self
-                .numeric_class_actualizations(actual_class)
+            && crate::numeric_class::actualizations(&source, actual_class)
                 .is_some_and(|actualizations| class_converts_to_integer(&actualizations, canonical))
     }
 

@@ -1,6 +1,7 @@
 //! `@kotlin.NumericClass` facts shared by the checker and the symbol resolver: which builtin integer
 //! types an annotated class actualizes, and when one integer type fits into another.
 
+use crate::symbol_source::SymbolSource;
 use crate::types::{AnnotationValue, ResolvedAnnotation, Ty};
 
 /// The builtin integer types, narrowest first. A value converts only toward a wider type of its own
@@ -52,6 +53,26 @@ pub(crate) fn class_converts_to_integer(actualizations: &[Ty], target: Ty) -> bo
         && actualizations
             .iter()
             .all(|&actualization| integer_fits_into(actualization, target))
+}
+
+/// The selected annotation of `ty` as published by its source, when enabled for that source.
+pub(crate) fn actualizations(source: &dyn SymbolSource, ty: Ty) -> Option<Vec<Ty>> {
+    source.numeric_class_actualizations(ty.non_null().kotlin_class_internal()?)
+}
+
+/// An extension on a builtin integer can accept an annotated receiver when every realization
+/// fits into that integer.
+pub(crate) fn receiver_converts(source: &dyn SymbolSource, receiver: Ty, target: Ty) -> bool {
+    !receiver.is_nullable()
+        && !target.is_nullable()
+        && actualizations(source, receiver).is_some_and(|actualizations| {
+            class_converts_to_integer(&actualizations, target.canonical_semantic())
+        })
+}
+
+/// An annotated parameter is more specific than an otherwise equally applicable ordinary one.
+pub(crate) fn is_more_specific(source: &dyn SymbolSource, left: Ty, right: Ty) -> bool {
+    actualizations(source, left).is_some() && actualizations(source, right).is_none()
 }
 
 #[cfg(test)]
