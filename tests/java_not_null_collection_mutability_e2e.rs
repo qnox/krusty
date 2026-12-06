@@ -125,6 +125,8 @@ fn errors(output: &str) -> Vec<String> {
 
 #[test]
 fn a_not_null_java_collection_renders_its_mutability_flexibility_like_kotlinc() {
+    use krusty::kotlin_version::{environment_release, KotlinVersion};
+
     let source = "import jn.Api\n\
         fun bad(): Set<String> = Api.give()\n\
         fun absent() = Api.take(null)\n\
@@ -133,6 +135,15 @@ fn a_not_null_java_collection_renders_its_mutability_flexibility_like_kotlinc() 
     assert_ne!(result.reference_code, 0, "kotlinc accepted the fixture");
     assert_ne!(result.krusty_code, 0, "krusty accepted the fixture");
     let reference = errors(&result.reference_stderr);
+    let initializer_column = if environment_release() >= KotlinVersion::V2_5_0 {
+        28
+    } else {
+        22
+    };
+    let initializer = format!(
+        "Invalid.kt:4:{initializer_column}: error: initializer type mismatch: expected \
+         'Set<String>', actual '(Mutable)List<String!>'."
+    );
     assert_eq!(
         reference,
         [
@@ -140,8 +151,7 @@ fn a_not_null_java_collection_renders_its_mutability_flexibility_like_kotlinc() 
              '(Mutable)List<String!>'.",
             "Invalid.kt:3:25: error: null cannot be a value of a non-null type \
              '(Mutable)List<String!>'.",
-            "Invalid.kt:4:22: error: initializer type mismatch: expected 'Set<String>', actual \
-             '(Mutable)List<String!>'.",
+            initializer.as_str(),
         ]
     );
     let mut krusty = errors(&result.krusty_stderr);

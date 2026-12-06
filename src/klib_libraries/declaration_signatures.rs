@@ -22,19 +22,28 @@ pub(super) fn type_parameter_identities(
     formals: &[crate::metadata::semantic::KotlinTypeParameter],
     enclosing: Option<&TypeParameterIdentities>,
 ) -> TypeParameterIdentities {
+    TypeParameterIdentities::from_provider_with_enclosing(
+        formals,
+        enclosing,
+        |ordinal, parameter| type_parameter_identity(signature, ordinal, &parameter.name),
+    )
+}
+
+/// The identity of the `ordinal`th type parameter, spelled `name`, of the declaration its library
+/// serializes at `signature`: one identity for the declaration, however often it is read.
+pub(super) fn type_parameter_identity(
+    signature: &KlibPublicIdSignature,
+    ordinal: usize,
+    name: &str,
+) -> &'static str {
     let mut identities = TYPE_PARAMETER_IDENTITIES
         .get_or_init(|| Mutex::new(HashMap::default()))
         .lock()
         .unwrap();
-    TypeParameterIdentities::from_provider_with_enclosing(
-        formals,
-        enclosing,
-        |ordinal, parameter| {
-            *identities
-                .entry((signature.clone(), ordinal))
-                .or_insert_with(|| crate::types::metadata_type_parameter(&parameter.name))
-        },
-    )
+    let identity: &'static str = identities
+        .entry((signature.clone(), ordinal))
+        .or_insert_with(|| crate::types::metadata_type_parameter(name));
+    identity
 }
 
 /// A function joined with the identity its library serialized it under and its validated
@@ -60,6 +69,9 @@ pub(super) struct SignedFunction {
     pub(super) internal_friend: bool,
     /// Exact declaring KLIB module identity, when this declaration came from an archive.
     pub(super) module: Option<String>,
+    /// The file-local identity the library's bodies call this top-level function private to its
+    /// file by, once its IR is read.
+    pub(super) file_local: Option<(u32, u32)>,
     /// The constant default of each value parameter, read from the library's IR; empty when the
     /// IR was not read or no default is a constant.
     pub(super) defaults: Vec<Option<crate::libraries::DefaultValue>>,
@@ -203,6 +215,7 @@ pub(super) fn sign_function(
         direct_c_function: None,
         internal_friend,
         module: None,
+        file_local: None,
         defaults: Vec::new(),
     })
 }

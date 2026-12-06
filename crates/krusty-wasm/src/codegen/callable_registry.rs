@@ -10,9 +10,9 @@ use krusty::fx_hash::{HashMap, HashSet};
 use krusty::backend::instance_links::InstanceEntry;
 use krusty::backend::module_links::ModuleLinks;
 use krusty::backend::{
-    CheckedBackendCallables, DependencyExportSignatures, DependencyFunctionSignature,
-    DependencyMemberReceiver, KlibDependencyCallable, SingletonExtensionUnreadReceiver,
-    SingletonMemberReceiver,
+    CheckedBackendCallables, DependencyClassifier, DependencyExportSignatures,
+    DependencyFunctionSignature, DependencyMemberReceiver, KlibDependencyCallable,
+    SingletonExtensionUnreadReceiver, SingletonMemberReceiver,
 };
 use krusty::fir::{CallableId, ExternalCallableId, ResolvedFunctionOverrideTarget};
 use krusty::ir::{Callee, ExprId, IrExpr, IrFile, IrSuperCallKind};
@@ -41,6 +41,8 @@ pub(super) struct CallableRegistry {
     dependencies: HashMap<KlibDependencyCallable, u32>,
     /// The default entry of each published declaration that declares a default.
     dependency_defaults: HashMap<KlibDependencyCallable, u32>,
+    /// The published declarations with no body, whose default entry is all a module defines.
+    dependency_entry_only: HashSet<KlibDependencyCallable>,
     /// The dispatching entry of each published overridable member.
     dependency_dispatches: HashMap<KlibDependencyCallable, u32>,
     signatures: HashMap<KlibDependencyCallable, DependencyFunctionSignature>,
@@ -467,6 +469,12 @@ impl CallableRegistry {
                         // during both dependency prewalking and body emission.
                         continue;
                     }
+                    if super::lower::function_values::is_function_value_invocation(
+                        ir, callables, expression,
+                    ) {
+                        // A function value's invocation is the protocol call emission makes.
+                        continue;
+                    }
                     if super::lower::any_members::call_member(ir, callables, expression).is_some() {
                         // `kotlin.Any`'s members, and the declarations overriding them, are
                         // realized through the receiver's own representation.
@@ -581,7 +589,12 @@ impl CallableRegistry {
                             callable.name
                         )));
                     }
-                    let index = self.dependencies.get(identity).copied().ok_or_else(|| {
+                    // A bodyless member has no code to name: the call goes through its entry.
+                    let bodyless_entry = default_entry.filter(|_| {
+                        self.dependency_entry_only.contains(identity)
+                            && provider_identity == Some(identity)
+                    });
+                    let index = self.dependencies.get(identity).copied().or(bodyless_entry).ok_or_else(|| {
                         krusty::trace_compiler!(
                             "lower",
                             "wasm dependency target not emitted: expression={expression} target={target:?} identity={identity:?} dispatch={dispatch_receiver:?} checked_receiver={:?} receiver_node={:?} selected_source_receiver={:?} operation={:?} semantic_role={:?} call_edge_semantic_role={:?} declaration_owner={:?} kind={:?} declaration_receiver={:?} params={:?} ret={:?} call_params={params:?} overridden={:?}",
@@ -742,6 +755,40 @@ impl CallableRegistry {
                 }
             }
         }
+        self.publish_bodyless_default_entries(ir, exports, functions)
+    }
+
+    /// A bodyless member, such as an abstract interface function, exports no code of its own. When
+    /// it declares a default its entry is still published: a call leaving the argument out
+    /// evaluates the default there and dispatches on the receiver.
+    fn publish_bodyless_default_entries(
+        &mut self,
+        ir: &IrFile,
+        exports: &DependencyExportSignatures,
+        functions: &[Option<u32>],
+    ) -> Result<(), Unsupported> {
+        for (function, identity) in exports.entry_only_callables() {
+            let Some(&entry) = ir.default_entries.get(&function) else {
+                return Err("a bodyless member without its default-argument entry".to_string());
+            };
+            let entry = functions
+                .get(entry as usize)
+                .copied()
+                .flatten()
+                .ok_or_else(|| "a default-argument entry without its function".to_string())?;
+            let signature = DependencyFunctionSignature::from_ir(
+                ir,
+                function,
+                exports.member_receiver(function),
+            )
+            .map_err(str::to_owned)?;
+            self.dependency_defaults.insert(identity.clone(), entry);
+            self.dependency_entry_only.insert(identity.clone());
+            self.signatures.insert(identity.clone(), signature);
+            if let Some(receiver) = exports.member_receiver(function) {
+                self.member_receivers.insert(identity.clone(), receiver);
+            }
+        }
         Ok(())
     }
 
@@ -754,6 +801,11 @@ impl CallableRegistry {
     /// The function an earlier source module published under `identity`.
     pub(super) fn dependency(&self, identity: &KlibDependencyCallable) -> Option<u32> {
         self.dependencies.get(identity).copied()
+    }
+
+    /// The entry that returns the instance of an already emitted dependency object.
+    pub(super) fn dependency_object(&self, classifier: DependencyClassifier) -> Option<u32> {
+        self.instances.defined(&InstanceEntry::Object(classifier))
     }
 
     fn module_default_index(&mut self, target: CallableId, wasm: &mut Module) -> u32 {

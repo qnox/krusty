@@ -4,6 +4,8 @@
 use super::deprecation_phase::DeprecationNames;
 use super::*;
 
+mod required_enum;
+
 type AnnotationElements = Vec<(String, Ty)>;
 type AnnotationShape = (AnnotationElements, ParamList, AnnotationParameterPolicy);
 
@@ -163,6 +165,7 @@ impl Checker<'_> {
     pub(super) fn check_annotation_arguments(
         &mut self,
         scope: &CheckerScope<'_>,
+        owner: TypeName,
         application_span: Span,
         shape: &AnnotationShape,
         arguments: &[ExprId],
@@ -229,10 +232,15 @@ impl Checker<'_> {
         if forbidden_positional {
             return false;
         }
+        let required = if nested_call.is_none() {
+            self.required_annotation_enum_parameter(owner)
+        } else {
+            None
+        };
         for ((&argument, index), name) in
             arguments.iter().zip(parameter_indices).zip(&argument_names)
         {
-            let Some((_, declared)) = elements.get(index) else {
+            let Some((parameter, declared)) = elements.get(index) else {
                 self.diags.error(
                     self.span(argument),
                     "annotation parameter metadata does not match its element declarations"
@@ -257,6 +265,11 @@ impl Checker<'_> {
             // entry inside one is never resolved, and an element-typed expectation (a vararg element
             // passed positionally) could accept an array and write the wrong constant tag.
             self.check_annotation_argument_value(scope, argument, expected);
+            if let Some((required_parameter, enum_owner)) = required {
+                if parameter == required_parameter {
+                    self.report_required_enum_argument(argument, enum_owner);
+                }
+            }
         }
         true
     }
@@ -272,6 +285,30 @@ impl Checker<'_> {
         expected: Ty,
     ) {
         if let Expr::AnnotationArrayLiteral(elements) = self.file.expr(argument).clone() {
+            // A projected array only bounds the inferred element type. A scalar parameter
+            // supplies no element context, but its rejected array still has typed elements.
+            if !elements.is_empty()
+                && expected
+                    .non_null()
+                    .array_elem()
+                    .is_none_or(|element| element.projection_inner().is_some())
+            {
+                self.annotation_argument_depth += 1;
+                let actual = self.check_annotation_array_expression(
+                    scope,
+                    argument,
+                    &elements,
+                    Some(expected),
+                );
+                self.annotation_argument_depth -= 1;
+                self.expect_assignable(
+                    expected,
+                    actual,
+                    self.span(argument),
+                    "annotation argument",
+                );
+                return;
+            }
             let Some(element_ty) = expected.non_null().array_read_elem() else {
                 self.expect_assignable(
                     expected,
@@ -323,6 +360,7 @@ impl Checker<'_> {
                     if selected == Some(ResolvedQualifier::Classifier(expected_internal)) {
                         if self.check_annotation_arguments(
                             scope,
+                            expected_internal,
                             self.span(expression),
                             &shape,
                             &args,

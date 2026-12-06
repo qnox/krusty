@@ -6,6 +6,9 @@ use krusty::ir::IrCatch;
 use krusty::types::TypeName;
 
 use super::*;
+use krusty::backend::throwable_storage::{
+    is_stack_getter, suppression_list_type, SuppressionAccessor,
+};
 use krusty::libraries::RuntimeExceptionKind;
 
 /// Whether `classifier` is one of the exception classes the runtime lays out itself.
@@ -22,16 +25,14 @@ fn constructor_frame(
     selected: Option<&[Ty]>,
     argument_count: usize,
     kind: krusty::libraries::RuntimeExceptionKind,
-    message: bool,
     declaration: &krusty::backend::BackendCallableFact,
 ) -> Result<(), Unsupported> {
-    let message_parameter = [Ty::nullable(Ty::String)];
-    let parameters = if message { &message_parameter[..] } else { &[] };
+    let parameters = declaration.params.as_slice();
     if internal != kind.classifier()
         || declaration.declaration_owner
             != Some(krusty::types::SemanticCallableOwner::Classifier(internal))
         || declaration.kind != krusty::libraries::ExternalCallableKind::Constructor
-        || declaration.params != parameters
+        || ThrowableOperands::of(declaration).is_none()
         || selected != Some(parameters)
         || argument_count != parameters.len()
         || declaration.ret != Ty::Unit
@@ -46,11 +47,60 @@ fn constructor_frame(
     Ok(())
 }
 
-/// One of the two fields the platform's `Throwable` storage holds.
+/// What `Throwable`'s storage receives from the operands of an authenticated runtime exception
+/// constructor, read from that declaration's own parameters: `()`, `(message: String?)`,
+/// `(cause: Throwable?)` or `(message: String?, cause: Throwable?)`, the four the provider
+/// authenticates.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum ThrowableOperands {
+    Nothing,
+    Message,
+    Cause,
+    MessageAndCause,
+}
+
+impl ThrowableOperands {
+    /// The operands of `declaration`, when it is a constructor of a runtime exception class.
+    pub(super) fn of(declaration: &krusty::backend::BackendCallableFact) -> Option<Self> {
+        Self::of_constructor(declaration).map(|(_, operands)| operands)
+    }
+
+    /// The runtime exception class `declaration` constructs and the operands it takes. The
+    /// declaration is recognized by its exact signature: a constructor declared by one of the
+    /// classes the runtime lays out itself, with one of the four parameter lists the stdlib
+    /// declares for it.
+    pub(super) fn of_constructor(
+        declaration: &krusty::backend::BackendCallableFact,
+    ) -> Option<(RuntimeExceptionKind, Self)> {
+        if declaration.kind != krusty::libraries::ExternalCallableKind::Constructor {
+            return None;
+        }
+        let Some(krusty::types::SemanticCallableOwner::Classifier(owner)) =
+            declaration.declaration_owner
+        else {
+            return None;
+        };
+        let kind = RuntimeExceptionKind::of(owner)?;
+        let message = Ty::nullable(Ty::String);
+        let cause = Ty::nullable(Ty::obj("kotlin/Throwable"));
+        let operands = match declaration.params.as_slice() {
+            [] => Self::Nothing,
+            [only] if *only == message => Self::Message,
+            [only] if *only == cause => Self::Cause,
+            [first, second] if *first == message && *second == cause => Self::MessageAndCause,
+            _ => return None,
+        };
+        Some((kind, operands))
+    }
+}
+
+/// A field the platform's `Throwable` storage holds.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum ThrowableField {
     Message,
     Cause,
+    Stack,
+    Suppressed,
 }
 
 /// A jump out of protected code: the function's `return`, or a `br` to the structured instruction
@@ -321,14 +371,9 @@ impl Body<'_> {
                 None => Err("a constructor call with omitted arguments".to_string()),
             };
         }
-        let Some((declaration, kind, message)) = external
+        let Some((declaration, kind)) = external
             .and_then(|target| self.callables.callable(target))
-            .and_then(|fact| match fact.compiler_operation() {
-                Some(CompilerIntrinsic::ThrowableConstructor { kind, message }) => {
-                    Some((fact, kind, message))
-                }
-                _ => None,
-            })
+            .and_then(|fact| ThrowableOperands::of_constructor(fact).map(|(kind, _)| (fact, kind)))
         else {
             if let Some(constructed) = external
                 .and_then(|target| self.root_any_construction(target, internal, args, params))
@@ -347,34 +392,93 @@ impl Body<'_> {
             }
             return self.construction(site, internal, args, params);
         };
-        constructor_frame(internal, params, args.len(), kind, message, declaration)?;
+        constructor_frame(internal, params, args.len(), kind, declaration)?;
+        let operands = ThrowableOperands::of(declaration).ok_or_else(|| {
+            "an authenticated exception constructor of another parameter list".to_owned()
+        })?;
         let structure = self
             .runtime
             .exception_class(self.module, self.classifiers, internal)?;
-        let message = match (message, args) {
-            (false, []) => None,
-            (true, [message]) => {
-                let slot = self.local(STRING);
-                self.value(*message, Ty::nullable(Ty::String))?;
-                self.code.local_set(slot);
-                Some(slot)
-            }
-            _ => {
-                return Err("an authenticated Throwable constructor with malformed operands".into())
-            }
-        };
-        self.runtime.exceptions.construct_class(
+        let (message, cause) = self.throwable_fields(operands, args)?;
+        self.runtime.exceptions.construct_class_with_cause(
             &mut self.code,
             structure,
             message,
+            cause,
             self.runtime.string,
         )?;
         Ok(())
     }
 
-    /// Which of the platform's two `Throwable` fields the authenticated getter `target` reads.
+    /// Evaluate a runtime exception constructor's `args`, which supply `operands`, in order into
+    /// a message local and a cause local, as `Throwable`'s storage receives them. A
+    /// lone cause supplies the message as well: the stdlib's `(cause)` constructor delegates with
+    /// `cause?.toString()`, which dispatches through the cause's own `toString`. That is the
+    /// representation of a class whose storage this target lays out itself, so it runs no stdlib
+    /// body; Native's runtime realizes the same constructor in `kt_throwable_new_from_cause`.
+    pub(super) fn throwable_fields(
+        &mut self,
+        operands: ThrowableOperands,
+        args: &[u32],
+    ) -> Result<(u32, u32), Unsupported> {
+        let message_type = Ty::nullable(Ty::String);
+        let cause_type = Ty::nullable(Ty::obj("kotlin/Throwable"));
+        let message_local = self.local(STRING);
+        let cause_local = self.local(REFERENCE);
+        let string = HeapType::Concrete(self.runtime.string);
+        match (operands, args) {
+            (ThrowableOperands::Nothing, []) => {
+                self.code.ref_null(string).local_set(message_local);
+                self.code.ref_null(HeapType::Eq).local_set(cause_local);
+            }
+            (ThrowableOperands::Message, [message]) => {
+                self.value(*message, message_type)?;
+                self.code.local_set(message_local);
+                self.code.ref_null(HeapType::Eq).local_set(cause_local);
+            }
+            (ThrowableOperands::Cause, [cause]) => {
+                self.value(*cause, cause_type)?;
+                self.code
+                    .local_set(cause_local)
+                    .local_get(cause_local)
+                    .ref_is_null()
+                    .if_(BlockType::Value(STRING))
+                    .ref_null(string)
+                    .else_()
+                    .local_get(cause_local)
+                    .call(self.runtime.object_strings.any_to_string)
+                    .end()
+                    .local_set(message_local);
+            }
+            (ThrowableOperands::MessageAndCause, [message, cause]) => {
+                self.value(*message, message_type)?;
+                self.code.local_set(message_local);
+                self.value(*cause, cause_type)?;
+                self.code.local_set(cause_local);
+            }
+            _ => {
+                return Err(
+                    "an authenticated Throwable constructor with malformed operands".into(),
+                );
+            }
+        }
+        Ok((message_local, cause_local))
+    }
+
+    /// Which `Throwable` field the authenticated getter reads.
     pub(super) fn throwable_field(&self, target: ExternalCallableId) -> Option<ThrowableField> {
-        match self.callables.callable(target)?.compiler_operation()? {
+        let callable = self.callables.callable(target)?;
+        if callable.declared_signature().is_some_and(is_stack_getter) {
+            return Some(ThrowableField::Stack);
+        }
+        if callable
+            .declared_signature()
+            .and_then(SuppressionAccessor::from_declaration)
+            == Some(SuppressionAccessor::Getter)
+        {
+            return Some(ThrowableField::Suppressed);
+        }
+        match callable.compiler_operation()? {
             CompilerIntrinsic::ThrowableMessage => Some(ThrowableField::Message),
             CompilerIntrinsic::ThrowableCause => Some(ThrowableField::Cause),
             _ => None,
@@ -405,6 +509,8 @@ impl Body<'_> {
         let declared = match field {
             ThrowableField::Message => Ty::nullable(Ty::String),
             ThrowableField::Cause => Ty::nullable(throwable),
+            ThrowableField::Stack => Ty::String,
+            ThrowableField::Suppressed => suppression_list_type(),
         };
         if result != declared {
             return Err("an authenticated Throwable field read of another result type".into());
@@ -413,7 +519,42 @@ impl Body<'_> {
         match field {
             ThrowableField::Message => self.runtime.exceptions.message(&mut self.code),
             ThrowableField::Cause => self.runtime.exceptions.cause(&mut self.code),
+            ThrowableField::Stack => {
+                if !self.runtime.exceptions.stack(&mut self.code) {
+                    self.string_constant("");
+                }
+            }
+            ThrowableField::Suppressed => self.runtime.exceptions.suppressed(&mut self.code),
         }
+        Ok(())
+    }
+
+    pub(super) fn is_throwable_suppressed_setter(&self, target: ExternalCallableId) -> bool {
+        self.callables
+            .callable(target)
+            .and_then(|callable| callable.declared_signature())
+            .and_then(SuppressionAccessor::from_declaration)
+            == Some(SuppressionAccessor::Setter)
+    }
+
+    pub(super) fn throwable_suppressed_write(
+        &mut self,
+        receiver: Option<u32>,
+        args: &[u32],
+        parameters: &[Ty],
+        result: Ty,
+    ) -> Result<(), Unsupported> {
+        let (Some(receiver), [value]) = (receiver, args) else {
+            return Err("an authenticated Throwable field write with malformed operands".into());
+        };
+        let ty = suppression_list_type();
+        if parameters != [ty] || result != Ty::Unit {
+            return Err("an authenticated Throwable field write of another signature".into());
+        }
+        self.value(receiver, Ty::obj("kotlin/Throwable"))?;
+        self.runtime.exceptions.cast_receiver(&mut self.code);
+        self.value(*value, ty)?;
+        self.runtime.exceptions.store_suppressed(&mut self.code);
         Ok(())
     }
 
@@ -436,6 +577,27 @@ impl Body<'_> {
                     describe(Ty::obj_name(identity))
                 )
             })
+    }
+
+    /// The failure of an exhaustive `when` no branch of which matched: a thrown
+    /// `NoWhenBranchMatchedException`, or a trap when no library declares it.
+    pub(super) fn no_when_branch_matched(&mut self) -> Result<(), Unsupported> {
+        let identity = krusty::libraries::RuntimeExceptionKind::NoWhenBranchMatched.classifier();
+        if self.classifiers.classifier(identity).is_none() {
+            self.code.unreachable();
+            return Ok(());
+        }
+        let structure = self
+            .runtime
+            .exception_class(self.module, self.classifiers, identity)?;
+        self.runtime.exceptions.construct_class(
+            &mut self.code,
+            structure,
+            None,
+            self.runtime.string,
+        )?;
+        self.code.throw(self.runtime.exceptions.tag);
+        Ok(())
     }
 
     pub(super) fn throw_value(&mut self, operand: u32) -> Result<(), Unsupported> {
@@ -709,6 +871,7 @@ impl NullOperand {
     /// declaration's result to the call's non-null substitution.
     pub(super) fn of(op: IrTypeOp, check: krusty::ir::IrTypeCheck) -> Self {
         match op {
+            IrTypeOp::CastNonNull if check.null_passes_to_type_parameter => Self::Passes,
             IrTypeOp::CastNonNull | IrTypeOp::ImplicitCoercion if check.null_is_class_cast => {
                 Self::ClassCast
             }

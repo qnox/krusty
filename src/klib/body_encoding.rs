@@ -6,11 +6,11 @@
 
 use super::body_tree::{
     BodyCatch, BodyExprId, BodyKind, BodyLambda, BodyLoop, BodyStatement, BodyVariable, CallTarget,
-    FunctionBody, JumpKind, ValueRef, VariableName,
+    FunctionBody, InlinedCall, JumpKind, ValueRef, VariableName,
 };
 use super::ir_tables::{
     lattice, symbol, IrTables, CLASS_SYMBOL, CONSTRUCTOR_SYMBOL, FIELD_SYMBOL, FUNCTION_SYMBOL,
-    VALUE_PARAMETER_SYMBOL,
+    RETURNABLE_BLOCK_SYMBOL, VALUE_PARAMETER_SYMBOL,
 };
 use crate::fx_hash::HashMap;
 use crate::ir::IrConst;
@@ -28,6 +28,8 @@ pub(super) struct BodyEncoder<'t> {
     pub(super) function: u64,
     /// The symbol of each physical parameter slot.
     pub(super) parameters: &'t [u64],
+    /// The nearest declaration owning nested functions in a prepared file with file-local symbols.
+    local_function_owner: Option<u32>,
     /// Each type parameter in scope with its symbol.
     pub(super) type_parameters: &'t [(Ty, u64)],
     locals: HashMap<u32, u64>,
@@ -36,6 +38,7 @@ pub(super) struct BodyEncoder<'t> {
     /// The symbol of each lambda's local function, and of each of its value parameters.
     lambdas: HashMap<u32, u64>,
     lambda_parameters: HashMap<(u32, u32), u64>,
+    return_blocks: HashMap<u32, u64>,
     temporaries: u32,
 }
 
@@ -46,15 +49,18 @@ impl<'t> BodyEncoder<'t> {
         parameters: &'t [u64],
         type_parameters: &'t [(Ty, u64)],
     ) -> Self {
+        let local_function_owner = tables.prepared_package.map(|_| (function >> 8) as u32);
         Self {
             tables,
             function,
+            local_function_owner,
             parameters,
             type_parameters,
             locals: HashMap::default(),
             loops: HashMap::default(),
             lambdas: HashMap::default(),
             lambda_parameters: HashMap::default(),
+            return_blocks: HashMap::default(),
             temporaries: 0,
         }
     }
@@ -111,6 +117,7 @@ impl<'t> BodyEncoder<'t> {
         let origin = variable.origin;
         let name = match &variable.name {
             VariableName::Source(name) => name.clone(),
+            VariableName::InlineArgument(index) => format!("tmp{index}"),
             VariableName::Temporary(role) => {
                 let number = self.temporaries;
                 self.temporaries += 1;
@@ -142,12 +149,12 @@ impl<'t> BodyEncoder<'t> {
         let ty = self.ty(expression.ty);
         let mut encoded = Pb::new();
         encoded.field_varint(2, u64::from(ty));
-        let (field, operation) = self.operation(body, &expression.kind);
+        let (field, operation) = self.operation(body, &expression.kind, ty);
         encoded.field_message(field, &operation);
         encoded
     }
 
-    fn operation(&mut self, body: &FunctionBody, kind: &BodyKind) -> (u32, Pb) {
+    fn operation(&mut self, body: &FunctionBody, kind: &BodyKind, ty: u32) -> (u32, Pb) {
         let mut operation = Pb::new();
         let field = match kind {
             BodyKind::Const(constant) => {
@@ -202,6 +209,14 @@ impl<'t> BodyEncoder<'t> {
                 operation.field_message(2, &value);
                 12
             }
+            BodyKind::InlineReturn { block, value } => {
+                operation.field_varint(1, self.return_blocks[block]);
+                operation.field_message(2, &self.expression(body, *value));
+                12
+            }
+            BodyKind::InlinedCall(expansion) => {
+                return (10, self.inlined_call(body, ty, expansion))
+            }
             BodyKind::When { branches, origin } => {
                 for (condition, result) in branches {
                     let mut branch = Pb::new();
@@ -234,6 +249,10 @@ impl<'t> BodyEncoder<'t> {
                 operation.field_varint(1, self.tables.class_symbol(*class));
                 17
             }
+            BodyKind::GetEnumValue { classifier, name } => {
+                operation.field_varint(1, self.tables.enum_entry_symbol(*classifier, name));
+                20
+            }
             BodyKind::ConstructorCall {
                 target,
                 constructor_type_arguments,
@@ -259,6 +278,23 @@ impl<'t> BodyEncoder<'t> {
                 self.arguments(body, arguments, 3, &mut operation);
                 self.type_arguments(type_arguments, 4, &mut operation);
                 26
+            }
+            BodyKind::EnumConstructorCall {
+                target,
+                type_arguments,
+                arguments,
+                omitted_arguments,
+            } => {
+                operation.field_varint(1, self.callee(target, CONSTRUCTOR_SYMBOL));
+                self.arguments(body, arguments, 3, &mut operation);
+                // An argument the call leaves out is an `IrMissingExpression`.
+                for _ in 0..*omitted_arguments {
+                    let mut missing = Pb::new();
+                    missing.field_message(44, &Pb::new());
+                    operation.repeated_message(3, &missing);
+                }
+                self.type_arguments(type_arguments, 4, &mut operation);
+                27
             }
             BodyKind::InstanceInitializerCall(class) => {
                 let signature =
@@ -371,6 +407,45 @@ impl<'t> BodyEncoder<'t> {
         (field, operation)
     }
 
+    fn inlined_call(&mut self, body: &FunctionBody, ty: u32, expansion: &InlinedCall) -> Pb {
+        let mut arguments = Pb::new();
+        for argument in &expansion.arguments {
+            arguments.repeated_message(1, &self.statement(body, argument));
+        }
+        let origin = self.tables.string("INLINE_ARGS_CONTAINER");
+        arguments.field_varint(2, u64::from(origin));
+
+        let signature = self.tables.local_signature();
+        let target = symbol(signature, RETURNABLE_BLOCK_SYMBOL);
+        self.return_blocks.insert(expansion.return_block, target);
+        // The copied body starts its own temporary numbering. Argument expressions belong
+        // to the caller, so they have already consumed any caller temporaries they declare.
+        let caller_temporaries = std::mem::take(&mut self.temporaries);
+        let mut inlined_body = Pb::new();
+        for statement in &expansion.statements {
+            inlined_body.repeated_message(1, &self.statement(body, statement));
+        }
+        self.temporaries = caller_temporaries;
+        self.return_blocks.remove(&expansion.return_block);
+
+        let mut inlined = Pb::new();
+        inlined.field_varint(1, self.callee(&expansion.target, FUNCTION_SYMBOL));
+        inlined.field_message(3, &inlined_body);
+        // The common body writer has no Kotlin source coordinates. Kotlin IR uses -1 for an
+        // undefined offset, while the entry still names the source the inlined body came from.
+        inlined.field_varint(4, u64::MAX);
+        inlined.field_varint(5, u64::MAX);
+        inlined.field_varint(6, u64::from(self.tables.source_file_entry(&expansion.file)));
+
+        let mut return_body = Pb::new();
+        return_body.repeated_message(1, &expression_statement(ty, 43, &inlined));
+        let mut returnable = Pb::new();
+        returnable.field_varint(1, target);
+        returnable.field_message(2, &return_body);
+        arguments.repeated_message(1, &expression_statement(ty, 11, &returnable));
+        arguments
+    }
+
     fn callee(&mut self, target: &CallTarget, kind: u64) -> u64 {
         let signature = self.tables.target_signature(target);
         symbol(signature, kind)
@@ -432,7 +507,11 @@ impl<'t> BodyEncoder<'t> {
     /// The local function a lambda invokes: `IrFunction`, a local final function whose body
     /// returns to it.
     fn local_function(&mut self, body: &FunctionBody, lambda: &BodyLambda) -> Pb {
-        let function = symbol(self.tables.local_signature(), FUNCTION_SYMBOL);
+        let signature = match self.local_function_owner {
+            Some(owner) => self.tables.file_local_signature(owner),
+            None => self.tables.local_signature(),
+        };
+        let function = symbol(signature, FUNCTION_SYMBOL);
         self.lambdas.insert(lambda.id, function);
         let mut base = Pb::new();
         base.field_varint(1, function);
@@ -459,7 +538,12 @@ impl<'t> BodyEncoder<'t> {
             encoded.field_varint(2, lattice(name, ty));
             function_base.repeated_message(6, &encoded);
         }
+        let enclosing_declaration = self.local_function_owner;
+        if enclosing_declaration.is_some() {
+            self.local_function_owner = Some(signature);
+        }
         let entry = self.statements_body(body, &lambda.statements);
+        self.local_function_owner = enclosing_declaration;
         function_base.field_varint(7, u64::from(entry));
         let mut encoded = Pb::new();
         encoded.field_message(1, &function_base);
@@ -511,5 +595,61 @@ impl<'t> BodyEncoder<'t> {
             ty
         };
         self.tables.ty(ty, self.type_parameters)
+    }
+}
+
+fn expression_statement(ty: u32, field: u32, operation: &Pb) -> Pb {
+    let mut expression = Pb::new();
+    expression.field_varint(2, u64::from(ty));
+    expression.field_message(field, operation);
+    let mut statement = Pb::new();
+    statement.field_message(3, &expression);
+    statement
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::metadata::id_signature::KlibPublicIdSignature;
+
+    #[test]
+    fn nested_prepared_functions_are_owned_by_the_enclosing_function() {
+        let mut tables = IrTables::default();
+        let package = tables.package_signature(&[]);
+        tables.prepared_package = Some(package);
+        let root = tables.file_local_signature(package);
+        let function = symbol(root, FUNCTION_SYMBOL);
+        let mut body = FunctionBody::default();
+        let function_class =
+            KlibPublicIdSignature::classifier(crate::types::TypeName::from("kotlin/Function0"));
+        let lambda = |id, statements| BodyLambda {
+            id,
+            name: "<anonymous>".to_string(),
+            parameters: Vec::new(),
+            result: Ty::Unit,
+            statements,
+            overridden: function_class.member_function("invoke", "invoke(){}"),
+            reflection_target: None,
+            origin: None,
+        };
+        let nested = body.push(
+            Ty::fun(Vec::new(), Ty::Unit),
+            BodyKind::Lambda(Box::new(lambda(1, Vec::new()))),
+        );
+        let outer = lambda(0, vec![BodyStatement::Expression(nested)]);
+        let mut encoder = BodyEncoder::new(&mut tables, function, &[], &[]);
+        let _ = encoder.local_function(&body, &outer);
+
+        let outer = (encoder.lambdas[&0] >> 8) as usize;
+        let nested = (encoder.lambdas[&1] >> 8) as usize;
+        assert_eq!(
+            encoder.tables.signatures[outer],
+            [0x12, 4, 8, root as u8, 16, 2],
+        );
+        assert_eq!(
+            encoder.tables.signatures[nested],
+            [0x12, 4, 8, outer as u8, 16, 3],
+        );
+        assert_eq!(encoder.local_function_owner, Some(root));
     }
 }

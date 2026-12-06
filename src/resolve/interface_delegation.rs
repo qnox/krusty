@@ -9,6 +9,7 @@ use crate::fx_hash::HashSet;
 use std::collections::VecDeque;
 
 mod delegate_calls;
+mod inherited_superclass_members;
 
 pub(super) use delegate_calls::delegate_member_calls;
 
@@ -280,7 +281,7 @@ fn applied_property_signature(
     }
 }
 
-fn function_call(
+pub(super) fn function_call(
     source: &dyn SymbolSource,
     index: &ResolvedModuleIndex,
     receiver: Ty,
@@ -381,7 +382,7 @@ fn classifier_owner(owner: Option<crate::types::SemanticCallableOwner>) -> Optio
     }
 }
 
-fn delegated_function_declaration(
+pub(super) fn delegated_function_declaration(
     source: &dyn SymbolSource,
     index: &ResolvedModuleIndex,
     root: Ty,
@@ -507,7 +508,7 @@ fn delegated_function_declaration(
     })
 }
 
-fn delegated_forwarder_parameter_identities(
+pub(super) fn delegated_forwarder_parameter_identities(
     overridden: &[crate::fir::ResolvedParameterIdentity],
 ) -> Box<[crate::fir::ResolvedParameterIdentity]> {
     overridden
@@ -815,7 +816,7 @@ fn module_type_parameters(
 }
 
 /// A delegated declaration's own type parameters, as its forwarder redeclares them.
-fn delegated_type_parameters(
+pub(super) fn delegated_type_parameters(
     signature: Option<&crate::libraries::GenericSig>,
 ) -> Option<Box<[ResolvedDelegatedTypeParameter]>> {
     let Some(signature) = signature else {
@@ -1175,6 +1176,40 @@ fn delegation_members(
         members: members.into_boxed_slice(),
         error_signature_declarations: error_signature_declarations.into_boxed_slice(),
     })
+}
+
+/// Close the forwarding surface of one classifier once its callable identities are published: its
+/// interface delegations, then the superclass members it inherits as interface implementations.
+pub(super) fn publish_forwarding_surface(
+    table: &SymbolTable,
+    index: &mut ResolvedModuleIndex,
+    (declaration, source_file, classifier): (crate::fir::DeclarationId, u32, TypeName),
+    delegations: Vec<(Ty, ResolvedInterfaceDelegateSource)>,
+) -> Result<(), &'static str> {
+    let delegations = delegations
+        .into_iter()
+        .map(|(interface, delegate_source)| {
+            resolve_interface_delegation(
+                table,
+                index,
+                source_file,
+                classifier,
+                interface,
+                delegate_source,
+            )
+        })
+        .collect::<Option<Vec<_>>>()
+        .ok_or("interface-delegation closure did not resolve")?;
+    index.publish_interface_delegations(declaration, delegations);
+    let inherited = inherited_superclass_members::resolve_inherited_superclass_members(
+        table,
+        index,
+        source_file,
+        classifier,
+    )
+    .ok_or("inherited superclass members did not resolve")?;
+    index.publish_inherited_superclass_members(declaration, inherited);
+    Ok(())
 }
 
 pub(super) fn resolve_interface_delegation(

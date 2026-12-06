@@ -8,7 +8,7 @@
 //! semantic type may reach checked FIR.
 
 use super::capture_storage::local_class_capture_expressions;
-use super::context_capture::context_argument_sites;
+use super::context_capture::{context_argument_sites, ContextUseIdentity};
 use super::scope::PathRoot;
 use super::CheckerScope;
 use super::{
@@ -283,7 +283,7 @@ impl super::Checker<'_> {
         let Some(order) = first_use_order(captures, &uses.fields) else {
             return;
         };
-        let stored = stored_captures(class, captures, &uses.stored);
+        let stored = stored_captures(class, captures, &uses.fields, &uses.stored);
         let construction_reads = uses.construction_reads;
         let layouts = &mut self.class_capture_uses.layouts;
         layouts.construction_reads.extend(construction_reads);
@@ -329,7 +329,7 @@ impl super::Checker<'_> {
                 .map(|field| u32::try_from(field).expect("too many anonymous captures"))
                 .collect()
         });
-        let stored = stored_captures(class, captures, &uses.stored);
+        let stored = stored_captures(class, captures, &uses.fields, &uses.stored);
         let construction_reads = uses.construction_reads;
         let layouts = &mut self.class_capture_uses.layouts;
         layouts.construction_reads.extend(construction_reads);
@@ -373,7 +373,10 @@ impl super::Checker<'_> {
         let span = self.file.stmt_spans[statement.0 as usize];
         let context_uses = self.context_argument_captures(
             &callable_roots(&function.params, &function.body),
-            &delegated,
+            &delegated
+                .iter()
+                .map(|&(binding, field)| (ContextUseIdentity::Binding(binding), field))
+                .collect::<Vec<_>>(),
         );
         let mut uses = FirstUses {
             checker: self,
@@ -426,7 +429,7 @@ impl super::Checker<'_> {
     fn context_argument_captures(
         &self,
         roots: &[ExprId],
-        delegated: &[(u32, u32)],
+        delegated: &[(ContextUseIdentity, u32)],
     ) -> HashMap<ExprId, Vec<u32>> {
         let sources = SelectedContextSources {
             expr_types: &self.expr_types,
@@ -591,17 +594,24 @@ fn first_use_order(captures: &[AnonymousObjectCapture], uses: &[u32]) -> Option<
 fn stored_captures(
     class: &ClassDecl,
     captures: &[AnonymousObjectCapture],
+    used: &[u32],
     stored: &HashSet<u32>,
 ) -> Box<[bool]> {
     captures
         .iter()
         .enumerate()
         .map(|(field, capture)| {
+            let field = u32::try_from(field).expect("too many class captures");
+            let constructor_value = is_value_capture(capture)
+                || (matches!(
+                    capture.receiver,
+                    Some(crate::fir::FirCapturedReceiver::Context { .. })
+                ) && used.contains(&field));
             class.is_data
-                || !is_value_capture(capture)
+                || !constructor_value
                 || capture.storage_ty.is_some()
                 || capture.shared_cell
-                || u32::try_from(field).is_ok_and(|field| stored.contains(&field))
+                || stored.contains(&field)
         })
         .collect()
 }
@@ -765,27 +775,35 @@ impl<'w, 'c> FirstUses<'w, 'c> {
             .filter_map(|(field, (capture, binding))| {
                 let (local, _) =
                     checker.lexical_binding_by_identity(scope, &capture.name, (*binding)?)?;
-                Some((local.flow_identity, u32::try_from(field).ok()?))
+                Some((
+                    ContextUseIdentity::Binding(local.flow_identity),
+                    u32::try_from(field).ok()?,
+                ))
             })
             .collect::<Vec<_>>();
-        // A context parameter captured as a receiver has a flow identity on its value binding.
-        // The calls that pass it name that identity, not the receiver role.
+        // A context receiver has a declaration role even when no lexical alias was declared.
+        // Named aliases can also be selected as values, using their binding's flow identity.
         for (field, capture) in captures.iter().enumerate() {
-            let AnonymousObjectCaptureSource::ImplicitReceiver { .. } = capture.source else {
+            if !matches!(
+                capture.source,
+                AnonymousObjectCaptureSource::ImplicitReceiver { .. }
+            ) {
                 continue;
-            };
-            let Some(super::ReceiverDeclarationRole::ContextParameter(declaration)) =
-                capture.receiver_role
+            }
+            let Some(role) = capture
+                .receiver_role
+                .filter(|role| role.is_context_parameter())
             else {
                 continue;
             };
-            let Some(identity) = checker.context_parameter_flow_identity(scope, declaration) else {
-                continue;
-            };
-            let Some(field) = u32::try_from(field).ok() else {
-                continue;
-            };
-            captured_flows.push((identity, field));
+            let field = u32::try_from(field).expect("too many class captures");
+            captured_flows.push((ContextUseIdentity::Receiver(role), field));
+            if let super::ReceiverDeclarationRole::ContextParameter(declaration) = role {
+                if let Some(identity) = checker.context_parameter_flow_identity(scope, declaration)
+                {
+                    captured_flows.push((ContextUseIdentity::Binding(identity), field));
+                }
+            }
         }
         let context_uses = checker
             .context_argument_captures(&local_class_capture_expressions(class), &captured_flows);

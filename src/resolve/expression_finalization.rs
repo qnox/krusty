@@ -13,6 +13,7 @@ pub(super) fn finalize(
     checker.check_expression_usage(scope, expression);
     checker.check_static_access_type_arguments(expression);
     checker.check_expression_qualifier_tree(expression);
+    checker.finish_return_value_check(expression, ty);
     checker.check_reified_type_arguments(scope, expression);
     checker.check_array_of_nothing_expression(expression, ty);
     checker.check_expression_missing_supertypes(expression);

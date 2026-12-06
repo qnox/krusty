@@ -6253,32 +6253,32 @@ fun conditional(r: Runtime?, flag: Boolean) = run {
         .find(|declaration| index.declaration_name(*declaration) == Some("conditional"))
         .and_then(|declaration| index.signature(declaration));
     assert_eq!(signature, None);
+    // kotlinc reports the unsafe call alone: `status` exists on `Runtime`.
+    assert_eq!(diagnostics.diags.len(), 1);
+    let diagnostic = &diagnostics.diags[0];
+    let expected =
+        crate::diagnostic_wording::unsafe_call(analysis.files[0].language.reference, "Runtime?");
     assert_eq!(
-        diagnostics
-            .diags
-            .iter()
-            .map(|diagnostic| (
-                diagnostic.file,
-                diagnostic.span,
-                diagnostic.editor_span,
-                diagnostic.severity,
-                diagnostic.kind,
-                diagnostic.msg.as_str(),
-                diagnostic.identity,
-            ))
-            .collect::<Vec<_>>(),
-        // kotlinc reports the unsafe call alone: `status` exists on `Runtime`.
-        vec![
-            (
-                0,
-                crate::diag::Span::new(124, 125),
-                None,
-                crate::diag::Severity::Error,
-                crate::diag::DiagnosticKind::Compiler,
-                "Only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'Runtime?'.",
-                None,
-            ),
-        ],
+        (
+            diagnostic.file,
+            diagnostic.span,
+            diagnostic.editor_span,
+            diagnostic.severity,
+            diagnostic.kind,
+            diagnostic.name,
+            diagnostic.msg.as_str(),
+            diagnostic.identity,
+        ),
+        (
+            0,
+            crate::diag::Span::new(124, 125),
+            None,
+            crate::diag::Severity::Error,
+            crate::diag::DiagnosticKind::Compiler,
+            Some(expected.name),
+            expected.message.as_str(),
+            None,
+        ),
     );
 }
 

@@ -447,6 +447,16 @@ impl Emitter<'_> {
         let facts = &literal.facts;
         let arity = facts.physical.len();
         let n_cap = facts.captures;
+        let context_names = self
+            .record_locals
+            .then(|| {
+                crate::parameter_names::anonymous_context_local_names(
+                    self.ir,
+                    facts.impl_fn,
+                    &self.ir.functions[facts.impl_fn as usize].params,
+                )
+            })
+            .flatten();
         krusty::trace_compiler!(
             "splice",
             "inline lambda expression={} impl={} physical={:?} semantic={:?}",
@@ -477,7 +487,7 @@ impl Emitter<'_> {
             // replaced `invoke`'s result.
             let mut scratch = CodeBuilder::new(self.frame.size());
             scratch.set_stack(arity as u16);
-            let mut lam_locals_declared: Vec<(u16, u16, String, String)> = Vec::new();
+            let mut parameter_locals = Vec::new();
             let mut lambda_slot = lambda_slot_base;
             let mut param_slots: Vec<(u16, Ty)> = cap_bindings.slots.clone();
             param_slots.extend(std::iter::repeat_n((0u16, Ty::Error), arity));
@@ -490,24 +500,46 @@ impl Emitter<'_> {
                 self.frame.reserve_through(lambda_slot);
                 store(jt, slot, &mut scratch);
                 param_slots[n_cap + j] = (slot, jt);
-                // Its scope opens once the store completes, and runs to the end of the body.
                 if self.record_locals {
-                    if let Some(name) = self
+                    let parameter = n_cap + j;
+                    let name = self
                         .ir
                         .fn_params
                         .get(&facts.impl_fn)
-                        .and_then(|info| info.identities.get(n_cap + j))
-                        .and_then(|identity| identity.source_name.as_ref())
-                    {
-                        lam_locals_declared.push((
-                            u16::try_from(scratch.bytes.len()).unwrap_or(u16::MAX),
+                        .and_then(|info| info.identities.get(parameter))
+                        .and_then(|identity| identity.source_name.as_ref());
+                    let local = name
+                        .map(|name| (Some(scratch.bytes.len()), name))
+                        .or_else(|| {
+                            context_names
+                                .as_ref()
+                                .and_then(|names| names.get(parameter))
+                                .and_then(Option::as_ref)
+                                .map(|name| (None, name))
+                        });
+                    if let Some((start, name)) = local {
+                        parameter_locals.push((
+                            start,
                             slot,
-                            name.clone(),
+                            name,
                             krusty::jvm::names::type_descriptor(jt),
                         ));
                     }
                 }
             }
+            // Generated context locals share the body start, once the operand stores are done.
+            let body_start = scratch.bytes.len();
+            let mut lam_locals_declared: Vec<_> = parameter_locals
+                .into_iter()
+                .map(|(start, slot, name, descriptor)| {
+                    (
+                        u16::try_from(start.unwrap_or(body_start)).unwrap_or(u16::MAX),
+                        slot,
+                        name.clone(),
+                        descriptor,
+                    )
+                })
+                .collect();
             // The reference compiler opens an inlined lambda body with its own inline-depth marker
             // — `iconst_0; istore` into a `$i$a$-<callee>-<caller>` local — exactly as it opens an
             // inlined function body with `$i$f$<callee>`. The host's marker arrives inside the

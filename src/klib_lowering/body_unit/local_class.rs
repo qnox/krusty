@@ -141,6 +141,7 @@ impl<'s> Linker<'_, 's> {
                 },
             )),
             static_initialization: None,
+            constructor_instance: None,
         });
         if let Some(constructor) = constructor {
             self.classes.insert(constructor.clone(), class_id);
@@ -226,6 +227,7 @@ impl<'s> Linker<'_, 's> {
                     },
                 )),
                 static_initialization: None,
+                constructor_instance: None,
             });
             publish_overrides(
                 ir,
@@ -594,16 +596,11 @@ impl<'s> Linker<'_, 's> {
                 "a materialized member has no serialized declaration".to_owned(),
             ));
         };
-        let defaults = declaration
-            .regular_parameters
-            .iter()
-            .map(|parameter| parameter.default_value.is_some())
-            .collect();
         Ok(super::super::same_library_class::linked_member(
             class,
             (registered.function, &registered.formals),
             ir,
-            defaults,
+            super::parameter_defaults(declaration),
         ))
     }
 }

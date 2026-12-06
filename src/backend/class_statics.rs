@@ -38,7 +38,7 @@ pub struct ClassStatics {
 }
 
 /// A class owns a static whose initialization this plan cannot order with the rest of the class:
-/// an enum, an object, or a value class.
+/// an object or a value class.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UnorderedClassStatic {
     pub owner: TypeName,
@@ -82,13 +82,8 @@ impl ClassStaticPlan {
             let unordered = UnorderedClassStatic { owner };
             let class = ir.class_id_by_name(owner).ok_or(unordered)?;
             let class_declaration = &ir.classes[class as usize];
-            // A class's or an interface's companion object is initialized by the activation step
-            // that follows its statics; an object, an enum and a value class have initialization
-            // parts of their own this plan does not order.
-            if class_declaration.is_object
-                || class_declaration.is_value
-                || class_declaration.is_enum
-            {
+            // Enum initialization uses these same static phases after building the entries.
+            if class_declaration.is_object || class_declaration.is_value {
                 return Err(unordered);
             }
             let (before, after) = groups.get_mut(&class).ok_or(unordered)?;
@@ -131,6 +126,30 @@ impl ClassStaticPlan {
         self.classes
             .binary_search_by_key(&class, |group| group.class)
             .is_ok()
+    }
+
+    /// Whether this target runs the owner's statics before its companion is published.
+    pub fn own_statics_precede_companion(
+        &self,
+        ir: &IrFile,
+        class: ClassId,
+        target: ClassStaticTarget,
+    ) -> bool {
+        if !self.has_statics(class) {
+            return false;
+        }
+        let owner = &ir.classes[class as usize];
+        let steps = match target {
+            ClassStaticTarget::Native if ir.enum_initializers().contains_key(&class) => {
+                &owner.activation.native.on_static_use
+            }
+            ClassStaticTarget::Native => &owner.activation.native.before_companion,
+            ClassStaticTarget::Wasm => &owner.activation.steps,
+        };
+        steps
+            .iter()
+            .take_while(|&&step| step != IrClassActivationStep::Companion(owner.fq_name))
+            .any(|&step| step == IrClassActivationStep::OwnStatics(owner.fq_name))
     }
 
     /// The class to activate before static `index` is read or written.

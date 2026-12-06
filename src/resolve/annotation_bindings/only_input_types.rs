@@ -19,7 +19,7 @@ impl SymbolTable {
     }
 
     /// Keeps the `@OnlyInputTypes` type parameters the finalized index published, by declaration.
-    pub(in crate::resolve) fn record_only_input_type_parameters(
+    pub(crate) fn record_only_input_type_parameters(
         &mut self,
         index: &crate::fir::ResolvedModuleIndex,
     ) {

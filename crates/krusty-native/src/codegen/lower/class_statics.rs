@@ -10,6 +10,10 @@ use super::*;
 use krusty::backend::class_statics::{ClassStaticPlan, ClassStaticTarget};
 use krusty::ir::IrClassActivationStep;
 
+const STATICS_ROOTED: i64 = 1;
+const STATICS_STARTED: i64 = 2;
+const STATICS_COMPLETE: i64 = 3;
+
 /// A file's class static plan, and the emitted initializer of each class it gives statics.
 pub(super) struct FileClassStatics {
     pub(super) plan: ClassStaticPlan,
@@ -53,7 +57,8 @@ impl FileClassStatics {
 struct ClassInitializer {
     /// `kt_classinit_<class>`: runs the class's statics at most once.
     function: FuncId,
-    /// Set once the initializers have started.
+    /// Zero before the phase starts. The first phase records `STATICS_ROOTED` before the
+    /// initializers can run, then each phase records `STATICS_STARTED` and `STATICS_COMPLETE`.
     flag: DataId,
 }
 
@@ -98,7 +103,7 @@ impl<'a> FileLowering<'a> {
     /// Define every class initializer [`Self::declare_class_initializers`] declared.
     pub(super) fn define_class_initializers(&mut self) -> Result<(), Unsupported> {
         let ir = self.ir;
-        let mut work: Vec<(ClassId, StaticsPhase, Vec<u32>)> = Vec::new();
+        let mut work = Vec::new();
         for group in self.class_statics.plan.classes() {
             work.push((
                 group.class,
@@ -123,6 +128,9 @@ impl<'a> FileLowering<'a> {
                 .collect();
             let initializer = &self.class_statics.initializers[&(class, phase)];
             let (function, flag) = (initializer.function, initializer.flag);
+            let before_flag = (phase == StaticsPhase::AfterCompanion).then(|| {
+                self.class_statics.initializers[&(class, StaticsPhase::BeforeCompanion)].flag
+            });
             let name = match phase {
                 StaticsPhase::BeforeCompanion => {
                     format!("{}.<clinit>", ir.classes[class as usize].fq_name())
@@ -141,22 +149,35 @@ impl<'a> FileLowering<'a> {
                     .load(types::I8, trusted(), flag_address, 0);
                 let run = body.builder.create_block();
                 let done = body.builder.create_block();
-                body.builder.ins().brif(state, done, &[], run, &[]);
+                let skip = if let Some(before_flag) = before_flag {
+                    // A read during the first phase can re-enter the class activation sequence.
+                    // Let the outer activation finish that phase before running later statics.
+                    let address = body.data_address(before_flag);
+                    let before = body.builder.ins().load(types::I8, trusted(), address, 0);
+                    let unfinished =
+                        body.builder
+                            .ins()
+                            .icmp_imm_s(IntCC::NotEqual, before, STATICS_COMPLETE);
+                    let started = body.builder.ins().icmp_imm_s(IntCC::NotEqual, state, 0);
+                    body.builder.ins().bor(started, unfinished)
+                } else {
+                    body.builder.ins().icmp_imm_s(
+                        IntCC::UnsignedGreaterThanOrEqual,
+                        state,
+                        STATICS_STARTED,
+                    )
+                };
+                body.builder.ins().brif(skip, done, &[], run, &[]);
 
                 body.continue_in(run);
-                let flag_address = body.data_address(flag);
-                let one = body.builder.ins().iconst(types::I8, 1);
-                body.builder.ins().store(trusted(), one, flag_address, 0);
-                // Every reference slot is rooted before the first initializer runs, which may
-                // allocate and collect. The declaring file's initializer leaves these slots to
-                // this function, because another file can reach it without running that one.
-                for &(slot, ty, _) in &declarations {
-                    if body.carrier(ty) != Carrier::Ref {
-                        continue;
-                    }
-                    let address = body.data_address(slot);
-                    body.runtime_call("kt_gc_add_global_root", &[any()], Ty::Unit, &[address])?;
+                if phase == StaticsPhase::BeforeCompanion {
+                    body.root_class_static_storage(class)?;
                 }
+                let flag_address = body.data_address(flag);
+                let started = body.builder.ins().iconst(types::I8, STATICS_STARTED);
+                body.builder
+                    .ins()
+                    .store(trusted(), started, flag_address, 0);
                 for &(slot, ty, init) in &declarations {
                     let Some(init) = init else {
                         continue;
@@ -175,6 +196,10 @@ impl<'a> FileLowering<'a> {
                     body.builder.ins().store(trusted(), value, address, 0);
                 }
                 if !body.terminated {
+                    let complete = body.builder.ins().iconst(types::I8, STATICS_COMPLETE);
+                    body.builder
+                        .ins()
+                        .store(trusted(), complete, flag_address, 0);
                     body.builder.ins().jump(done, &[]);
                 }
                 body.continue_in(done);
@@ -274,6 +299,52 @@ impl FileLowering<'_> {
 }
 
 impl BodyLowering<'_, '_, '_> {
+    /// Register the static reference slots of both phases before any initializer can write them.
+    /// Enum entries can reenter their owner's activation before either phase executes.
+    pub(super) fn root_class_static_storage(&mut self, class: ClassId) -> Result<(), Unsupported> {
+        let statics = &self.file.class_statics;
+        let groups = statics.plan.classes();
+        let Ok(group) = groups.binary_search_by_key(&class, |group| group.class) else {
+            return Ok(());
+        };
+        let group = &groups[group];
+        let slots: Vec<_> = group
+            .statics
+            .iter()
+            .chain(group.after_companion.as_deref().into_iter().flatten())
+            .filter_map(|&index| {
+                let index = index as usize;
+                (self.carrier(self.file.ir.statics[index].ty) == Carrier::Ref)
+                    .then_some(self.file.statics[index])
+            })
+            .collect();
+        if slots.is_empty() {
+            return Ok(());
+        }
+
+        let flag = statics.initializers[&(class, StaticsPhase::BeforeCompanion)].flag;
+        let address = self.data_address(flag);
+        let state = self.builder.ins().load(types::I8, trusted(), address, 0);
+        let registered = self.builder.ins().icmp_imm_u(IntCC::NotEqual, state, 0);
+        let register = self.builder.create_block();
+        let done = self.builder.create_block();
+        self.builder
+            .ins()
+            .brif(registered, done, &[], register, &[]);
+
+        self.continue_in(register);
+        for slot in slots {
+            let address = self.data_address(slot);
+            self.runtime_call("kt_gc_add_global_root", &[any()], Ty::Unit, &[address])?;
+        }
+        let address = self.data_address(flag);
+        let rooted = self.builder.ins().iconst(types::I8, STATICS_ROOTED);
+        self.builder.ins().store(trusted(), rooted, address, 0);
+        self.builder.ins().jump(done, &[]);
+        self.continue_in(done);
+        Ok(())
+    }
+
     /// Initialize `class` for a use of it: the steps its recorded activation runs for that use
     /// on Kotlin/Native ([`krusty::ir::IrActivationTriggers`]).
     ///
@@ -285,8 +356,22 @@ impl BodyLowering<'_, '_, '_> {
         class: ClassId,
         steps: fn(&krusty::ir::IrActivationTriggers) -> &[IrClassActivationStep],
     ) -> Result<(), Unsupported> {
+        if let Some(initializer) = self.file.ir.enum_initializers().get(&class) {
+            let function = self.file.functions[*initializer as usize]
+                .ok_or("an enum initializer without an emitted body")?;
+            let function = self.func_ref(function);
+            self.emit_call(function, &[])?;
+            return Ok(());
+        }
         let steps = steps(&self.file.ir.classes[class as usize].activation.native).to_vec();
-        for step in steps {
+        self.run_activation_steps(&steps)
+    }
+
+    pub(super) fn run_activation_steps(
+        &mut self,
+        steps: &[IrClassActivationStep],
+    ) -> Result<(), Unsupported> {
+        for &step in steps {
             match step {
                 IrClassActivationStep::OwnStatics(owner) => {
                     self.run_class_statics(owner, StaticsPhase::BeforeCompanion)?
@@ -323,6 +408,25 @@ impl BodyLowering<'_, '_, '_> {
                 },
             ),
         }
+    }
+
+    /// Complete the owner's remaining statics after the companion body returns, including when
+    /// the companion getter itself was the class's first use.
+    pub(super) fn initialize_statics_after_companion_of(
+        &mut self,
+        class: ClassId,
+    ) -> Result<(), Unsupported> {
+        let phase = StaticsPhase::AfterCompanion;
+        if !self.file.ir.classes[class as usize].is_enum
+            && self
+                .file
+                .class_statics
+                .initializers
+                .contains_key(&(class, phase))
+        {
+            self.initialize_own_statics(class, phase)?;
+        }
+        Ok(())
     }
 
     /// Initialize `owner`'s companion object: through its singleton getter when this file
@@ -365,6 +469,27 @@ impl BodyLowering<'_, '_, '_> {
         let func_ref = self.func_ref(function);
         self.emit_call(func_ref, &[])?;
         Ok(())
+    }
+
+    /// A read during the earlier static phase observes the existing companion slot. Let the
+    /// outer activation finish that phase before the getter constructs the companion.
+    pub(super) fn companion_statics_idle(&mut self, owner: ClassId) -> Option<Value> {
+        let statics = &self.file.class_statics;
+        if !statics.plan.own_statics_precede_companion(
+            self.file.ir,
+            owner,
+            ClassStaticTarget::Native,
+        ) {
+            return None;
+        }
+        let flag = statics.initializers[&(owner, StaticsPhase::BeforeCompanion)].flag;
+        let address = self.data_address(flag);
+        let state = self.builder.ins().load(types::I8, trusted(), address, 0);
+        Some(
+            self.builder
+                .ins()
+                .icmp_imm_s(IntCC::NotEqual, state, STATICS_STARTED),
+        )
     }
 
     /// The constructor entry of `class`, which a subclass reaches through `super(…)` even when it

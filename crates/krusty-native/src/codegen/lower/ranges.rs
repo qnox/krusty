@@ -9,8 +9,8 @@
 //!
 //! Three closed integral ranges are realized: `IntRange`, `LongRange` and `CharRange`, in the
 //! `..` and `..<` forms. `downTo` never arrives as a construction — it is an ordinary extension
-//! call — and the unsigned and floating-point ranges are declined by name, so a program using one
-//! is skipped rather than answered wrongly.
+//! call. A floating-point range is the stdlib's own class (`ClosedDoubleRange`,
+//! `ClosedFloatRange`), built and answered by its library bodies like any other dependency class.
 
 use super::classifier_shapes::IntegralRangeElement;
 use super::*;
@@ -66,82 +66,65 @@ fn progression_step_type(element: Ty) -> Ty {
     }
 }
 
-fn range_to_owner(owner: super::super::super::intrinsics::DeclarationOwner) -> bool {
-    super::super::super::intrinsics::is_ranges_facade(owner)
-        || owner.semantic_classifier().is_some_and(|owner| {
-            [
-                "kotlin/Int",
-                "kotlin/Long",
-                "kotlin/Char",
-                "kotlin/UInt",
-                "kotlin/ULong",
-                "kotlin/Float",
-                "kotlin/Double",
-                "kotlin/Comparable",
-            ]
-            .into_iter()
-            .any(|classifier| {
-                super::super::super::intrinsics::classifier_matches(owner, classifier)
-            })
-        })
+/// The descriptor and carrier of an integral range member the runtime implements.
+pub(super) struct RuntimeRangeMember {
+    pub(super) descriptor: &'static str,
+    symbol: &'static str,
+    carried: Ty,
+    element: Ty,
 }
 
-/// A FLOATING-POINT range, as (runtime suffix, element).
-///
-/// `0.0..2.0` answers a `ClosedFloatingPointRange<Double>`, and a variable may hold one under the
-/// plainer `ClosedRange<Double>` too — so both names are read, and the TYPE ARGUMENT says which
-/// width. Neither is a progression: there is no next floating-point number for Kotlin to name, so
-/// there is no walk and no step, only a pair of bounds and the question `value in it`.
-///
-/// Both names are INTERFACES, which [`range_element`] deliberately leaves out because a user class
-/// may implement one. It is safe here for the reason the member chain already relies on: a file
-/// that declares such an implementation is declined at every member asked of a type it implements
-/// itself, before this is reached.
-fn floating_range(ty: Ty) -> Option<(&'static str, Ty)> {
-    let TyKind::Obj(internal, arguments) = ty.non_null().kind() else {
-        return None;
-    };
-    if !super::classifier_shapes::is_closed_floating_range(internal)
-        && !super::classifier_shapes::is_closed_range(internal)
-    {
-        return None;
-    }
-    match arguments.first().map(|argument| argument.non_null()) {
-        Some(Ty::Double) => Some(("double", Ty::Double)),
-        Some(Ty::Float) => Some(("float", Ty::Float)),
-        _ => None,
-    }
-}
-
-/// The runtime function answering one member of a floating-point range, and what it answers with.
-///
-/// Both bounds are kept at `Double` whatever the range's width: widening a `Float` is exact and
-/// order-preserving, so the comparison answers what float comparison would, and a `Float` range's
-/// `start` narrows back to the very float it was built from.
-fn floating_range_symbol(
+/// An erased element can stand for any of the integral runtime range representations. Select
+/// the member from its declaration and distinguish the actual receiver by its runtime descriptor.
+pub(super) fn runtime_range_members(
+    receiver: Ty,
     signature: super::super::super::intrinsics::FunctionSignature<'_>,
-) -> Option<(&'static str, Ty)> {
-    let classifier = signature.owner.semantic_classifier();
-    if !classifier.is_some_and(super::classifier_shapes::is_closed_floating_range)
-        && !classifier.is_some_and(super::classifier_shapes::is_closed_range)
-        && !super::super::super::intrinsics::is_ranges_facade(signature.owner)
-    {
-        return None;
+    property: Option<&str>,
+) -> Vec<RuntimeRangeMember> {
+    use super::classifier_shapes::{is_closed_range, RUNTIME_INTEGRAL_RANGES};
+
+    let TyKind::Obj(internal, arguments) = receiver.non_null().kind() else {
+        return Vec::new();
+    };
+    if !is_closed_range(internal) {
+        return Vec::new();
     }
-    Some(match (signature.name, signature.params, signature.ret) {
-        ("contains", [_], Ty::Boolean) => ("kt_floating_range_contains", Ty::Boolean),
-        ("isEmpty", [], Ty::Boolean) => ("kt_floating_range_is_empty", Ty::Boolean),
-        _ => return None,
-    })
+    let Some(element) = arguments.first().map(|argument| argument.non_null()) else {
+        return Vec::new();
+    };
+    let getter = property.filter(|name| {
+        signature
+            .owner
+            .semantic_classifier()
+            .is_some_and(is_closed_range)
+            && signature.params.is_empty()
+            && matches!(*name, "start" | "endInclusive")
+    });
+    let Some((symbol, carried)) =
+        range_symbol(signature).or_else(|| getter.and_then(integral_range_property_symbol))
+    else {
+        return Vec::new();
+    };
+    let erased = matches!(
+        element.kind(),
+        TyKind::TyParam(..) | TyKind::StarProjection(_)
+    );
+    RUNTIME_INTEGRAL_RANGES
+        .into_iter()
+        .filter(|&(runtime_element, _)| erased || runtime_element == element)
+        .map(|(element, descriptor)| RuntimeRangeMember {
+            descriptor,
+            symbol,
+            carried,
+            element,
+        })
+        .collect()
 }
 
-/// An INTEGRAL range held under the interface `ClosedRange<T>`, as its element.
+/// An integral range held under the interface `ClosedRange<T>`, as its element.
 ///
-/// `fun f(range: ClosedRange<Int>) = x in range` names the interface rather than `IntRange`, and
-/// `range_element` deliberately leaves the interface out because a user class may implement it. It
-/// is safe to read here for the reason [`floating_range`] is: a file that declares such an
-/// implementation is declined at every member asked of a type it implements itself, before this is
-/// reached — and nothing else in this runtime wears the interface over a machine element.
+/// The interface can also be implemented by a program class. The runtime arm is reached only
+/// after the object's descriptor identifies it as an integral runtime range.
 fn closed_range_element(ty: Ty) -> Option<Ty> {
     let TyKind::Obj(internal, arguments) = ty.non_null().kind() else {
         return None;
@@ -153,48 +136,6 @@ fn closed_range_element(ty: Ty) -> Option<Ty> {
         Some(element @ (Ty::Int | Ty::Long | Ty::Char | Ty::UInt | Ty::ULong)) => Some(element),
         _ => None,
     }
-}
-
-/// A COMPARABLE range: `"a".."c"`, and every other `a..b` whose bounds are ordered by `Comparable`
-/// rather than by a machine comparison.
-///
-/// The TYPE ARGUMENT says which: a reference element is one no machine comparison reaches, so the
-/// bounds are kept as objects and each comparison is the value's own. A type PARAMETER is not one
-/// — `Ty::Obj` excludes it — because the object behind a `ClosedRange<T>` in a generic body may be
-/// any of the three shapes, and only a concrete element rules the other two out.
-///
-/// The range carries the `compareTo` it orders by, chosen where it is built
-/// ([`FunctionLowering::range_compare_function`]), so its members need nothing from the element's
-/// descriptor and answer for any element the construction could order.
-fn comparable_range_element(ty: Ty) -> Option<Ty> {
-    let TyKind::Obj(internal, arguments) = ty.non_null().kind() else {
-        return None;
-    };
-    if !super::classifier_shapes::is_closed_range(internal) {
-        return None;
-    }
-    let argument = arguments.first()?.non_null();
-    (matches!(argument.kind(), TyKind::Obj(..)) && machine_carrier(argument) == Carrier::Ref)
-        .then_some(argument)
-}
-
-/// The runtime function answering one member of a comparable range, and what it answers with.
-fn comparable_range_symbol(
-    signature: super::super::super::intrinsics::FunctionSignature<'_>,
-) -> Option<(&'static str, Ty)> {
-    if !signature
-        .owner
-        .semantic_classifier()
-        .is_some_and(super::classifier_shapes::is_closed_range)
-        && !super::super::super::intrinsics::is_ranges_facade(signature.owner)
-    {
-        return None;
-    }
-    Some(match (signature.name, signature.params, signature.ret) {
-        ("contains", [_], Ty::Boolean) => ("kt_comparable_range_contains", Ty::Boolean),
-        ("isEmpty", [], Ty::Boolean) => ("kt_comparable_range_is_empty", Ty::Boolean),
-        _ => return None,
-    })
 }
 
 /// Whether this names text the runtime walks by UTF-16 unit.
@@ -232,22 +173,6 @@ fn integral_range_property_symbol(name: &str) -> Option<(&'static str, Ty)> {
         "first" | "start" => ("kt_range_first", Ty::Long),
         "last" | "endInclusive" => ("kt_range_last", Ty::Long),
         "step" => ("kt_range_step_value", Ty::Long),
-        _ => return None,
-    })
-}
-
-fn floating_range_property_symbol(name: &str) -> Option<(&'static str, Ty)> {
-    Some(match name {
-        "start" => ("kt_floating_range_start", Ty::Double),
-        "endInclusive" => ("kt_floating_range_end", Ty::Double),
-        _ => return None,
-    })
-}
-
-fn comparable_range_property_symbol(name: &str) -> Option<(&'static str, Ty)> {
-    Some(match name {
-        "start" => ("kt_comparable_range_start", any()),
-        "endInclusive" => ("kt_comparable_range_end", any()),
         _ => return None,
     })
 }
@@ -407,29 +332,6 @@ impl BodyLowering<'_, '_, '_> {
         })())
     }
 
-    /// `a..b` on `Float`/`Double`: the library declares `rangeTo` with a body that builds its own
-    /// range class, but the runtime owns the floating-point range object (the member calls on it
-    /// read the runtime's layout), so the object is built here and the library body never enters.
-    /// The operands are the receiver and `that` for a member, or both arguments for an extension.
-    pub(super) fn floating_range_construction(
-        &mut self,
-        signature: super::super::super::intrinsics::FunctionSignature<'_>,
-        receiver: Option<u32>,
-        args: &[u32],
-        ret: Ty,
-    ) -> Option<Result<Option<Value>, Unsupported>> {
-        if signature.name != "rangeTo" || !range_to_owner(signature.owner) {
-            return None;
-        }
-        let (start, end) = match (receiver, args) {
-            (Some(start), [end]) => (start, *end),
-            (None, [start, end]) => (*start, *end),
-            _ => return None,
-        };
-        let (kind, element) = floating_range(ret)?;
-        Some(self.floating_range_of(kind, element, start, end, ret))
-    }
-
     /// A member of a range object, or an ordinary progression adapter on its declaring facade.
     ///
     /// Returns `None` when this is neither, so the caller falls through to the ordinary
@@ -446,40 +348,6 @@ impl BodyLowering<'_, '_, '_> {
     ) -> Option<Result<Option<Value>, Unsupported>> {
         let owner = signature.owner;
         let name = signature.name;
-        // `0.0..2.0` as a VALUE. A floating-point `rangeTo` reaches this backend as an ordinary
-        // member call rather than as a range CONSTRUCTION, because there is no walk for common
-        // lowering to turn into a counted loop — so the object is built here, and the type the
-        // call RETURNS is what says which of the two widths it is.
-        if name == "rangeTo"
-            && matches!(signature.params, [_])
-            && signature.ret.is_reference()
-            && args.len() == 1
-            && range_to_owner(signature.owner)
-        {
-            if let Some((kind, element)) = floating_range(ret) {
-                return Some(self.floating_range_of(kind, element, receiver, args[0], ret));
-            }
-            // `"a".."c"`: the same shape one level up, with the bounds kept as OBJECTS. Kotlin
-            // declares this `rangeTo` on `Comparable<T>`, so the receiver is whatever the program
-            // is ordering and the type it RETURNS is what says the element is a reference.
-            if let Some(element) = comparable_range_element(ret) {
-                return Some(self.comparable_range_of(element, receiver, args[0], ret));
-            }
-        }
-        // A member of one. The RECEIVER is what says so, never the owner: `contains` is declared
-        // on the facade as well as on the interface, and `start` on the interface a user class may
-        // implement.
-        if floating_range(self.checked_type(receiver)?).is_some() {
-            let (_, element) = floating_range(self.checked_type(receiver)?)?;
-            let (symbol, answer) = floating_range_symbol(signature)?;
-            return Some(self.floating_range_call(symbol, answer, element, receiver, args, ret));
-        }
-        // A member of a COMPARABLE range, keyed on the receiver for the same reason. The range
-        // carries its own order, so any element the construction accepted can be asked about.
-        if comparable_range_element(self.checked_type(receiver)?).is_some() {
-            let (symbol, answer) = comparable_range_symbol(signature)?;
-            return Some(self.comparable_range_call(symbol, answer, receiver, args, ret));
-        }
         // `range step n` and `progression.reversed()`. Both answer a PROGRESSION, which this
         // runtime represents as the range it already had with a step beside it — so the receiver
         // carries its own width and there is nothing to pick from the result type. The step
@@ -566,14 +434,6 @@ impl BodyLowering<'_, '_, '_> {
         ret: Ty,
     ) -> Option<Result<Option<Value>, Unsupported>> {
         let receiver_ty = self.checked_type(receiver)?;
-        if let Some((_, element)) = floating_range(receiver_ty) {
-            let (symbol, answer) = floating_range_property_symbol(name)?;
-            return Some(self.floating_range_call(symbol, answer, element, receiver, &[], ret));
-        }
-        if comparable_range_element(receiver_ty).is_some() {
-            let (symbol, answer) = comparable_range_property_symbol(name)?;
-            return Some(self.comparable_range_call(symbol, answer, receiver, &[], ret));
-        }
         if let Some(element) = closed_range_element(receiver_ty) {
             let (symbol, carried) = integral_range_property_symbol(name)?;
             return Some(self.closed_range_call(symbol, carried, element, receiver, &[], ret));
@@ -581,129 +441,6 @@ impl BodyLowering<'_, '_, '_> {
         let element = range_element(owner.physical())?;
         let (symbol, carried) = integral_range_property_symbol(name)?;
         Some(self.range_call(symbol, carried, element, receiver, &[], ret))
-    }
-
-    /// `a..b` on a receiver ordered by `Comparable`: the range object, its bounds kept as objects
-    /// and the `compareTo` that orders them carried beside them.
-    fn comparable_range_of(
-        &mut self,
-        element: Ty,
-        start: u32,
-        end: u32,
-        ret: Ty,
-    ) -> Result<Option<Value>, Unsupported> {
-        let compare = self.range_compare_function(element)?;
-        let first = self.reference(start)?;
-        if self.terminated {
-            return Ok(None);
-        }
-        let last = self.reference(end)?;
-        if self.terminated {
-            return Ok(None);
-        }
-        self.runtime_call(
-            "kt_comparable_range",
-            &[any(), any(), any()],
-            ret,
-            &[first, last, compare],
-        )
-    }
-
-    /// The address of the `compareTo` a range of `element` orders by: what the runtime's
-    /// `kt_compare_fn` calls with two bounds, or a bound and a value.
-    ///
-    /// The element type decides, here, where it is known; the runtime is never left to rediscover
-    /// the order from a bound's descriptor.
-    ///
-    /// - A final class of this file that declares `compareTo(other: Self): Int` passes that
-    ///   function. It takes the receiver and the other object and answers an `Int`, which is the
-    ///   runtime's `kt_compare_fn` exactly, and no subclass can override it.
-    /// - A `String`, or any element in a file that declares no `Comparable` of its own, passes
-    ///   `kt_compare_any`: every object such an element can hold is a builtin comparable, and the
-    ///   builtin order is the runtime's.
-    /// - Anything else declines. An open class could be overridden by the object behind the bound,
-    ///   and an element that could hold both a builtin and a program object has no single function
-    ///   to pass.
-    fn range_compare_function(&mut self, element: Ty) -> Result<Value, Unsupported> {
-        let TyKind::Obj(name, _) = element.non_null().kind() else {
-            return Err(declined!(
-                "a range of `{}`",
-                super::type_checks::type_name_of(element)
-            ));
-        };
-        let ir = self.file.ir;
-        let Some(class) = ir.class_id_by_name(name) else {
-            if name == krusty::types::wk::string() || !self.file.declares_its_own_comparable {
-                let id = self
-                    .file
-                    .import("kt_compare_any", &[any(), any()], Ty::Int)?;
-                let func_ref = self.func_ref(id);
-                return Ok(self.builder.ins().func_addr(types::I64, func_ref));
-            }
-            return Err(declined!(
-                "a range of `{}` in a file that declares its own `Comparable`",
-                name.render().replace('/', ".")
-            ));
-        };
-        let declared = &ir.classes[class as usize];
-        let is_final = !declared.is_open
-            && !declared.is_abstract
-            && !declared.is_interface
-            && !declared.is_sealed
-            && !self.file.values.is_value_class(declared.fq_name)
-            && !declared.is_enum
-            && !declared.is_enum_entry;
-        let own = declared.methods.iter().copied().find(|&function| {
-            let function = &ir.functions[function as usize];
-            function.name == "compareTo"
-                && function.dispatch_receiver.is_some()
-                && function.ret == Ty::Int
-                && matches!(function.params.as_slice(), [other] if other.obj_parts().is_some_and(|(other, _)| other == name))
-        });
-        let (true, Some(function)) = (is_final, own) else {
-            return Err(declined!(
-                "a range of `{}`, which is not a final class declaring its own `compareTo`",
-                name.render().replace('/', ".")
-            ));
-        };
-        let Some(id) = self.file.functions[function as usize] else {
-            return Err(declined!(
-                "a range of `{}`, whose `compareTo` has no body",
-                name.render().replace('/', ".")
-            ));
-        };
-        let func_ref = self.func_ref(id);
-        Ok(self.builder.ins().func_addr(types::I64, func_ref))
-    }
-
-    /// One member of a comparable range. Every operand crosses as a REFERENCE, which is what the
-    /// bounds are: the comparison is the `compareTo` the range carries.
-    fn comparable_range_call(
-        &mut self,
-        symbol: &str,
-        answer: Ty,
-        receiver: u32,
-        args: &[u32],
-        ret: Ty,
-    ) -> Result<Option<Value>, Unsupported> {
-        let object = self.reference(receiver)?;
-        let mut params = vec![any()];
-        let mut operands = vec![object];
-        for argument in args {
-            let value = self.reference(*argument)?;
-            if self.terminated {
-                return Ok(None);
-            }
-            params.push(any());
-            operands.push(value);
-        }
-        if self.terminated {
-            return Ok(None);
-        }
-        let Some(produced) = self.runtime_call(symbol, &params, answer, &operands)? else {
-            return Ok(None);
-        };
-        self.convert(produced, Some(answer), ret)
     }
 
     /// One member of an integral range reached through `ClosedRange<T>`. The call is `range_call`'s
@@ -729,72 +466,55 @@ impl BodyLowering<'_, '_, '_> {
         self.convert(produced, Some(element), ret)
     }
 
-    /// `a..b` on a floating-point receiver: the range object, built at the width the result names.
-    fn floating_range_of(
+    /// One member of a range the runtime makes, answered for a receiver already evaluated: the
+    /// runtime's arm of a call through `ClosedRange<T>` that a class of this file may also
+    /// implement. Each operand is a value with its physical type, converted here to the range's
+    /// element, as the call on an unevaluated range would have.
+    pub(super) fn runtime_range_call(
         &mut self,
-        kind: &str,
-        element: Ty,
-        start: u32,
-        end: u32,
+        member: &RuntimeRangeMember,
+        object: Value,
+        operands: &[(Value, Option<Ty>)],
         ret: Ty,
     ) -> Result<Option<Value>, Unsupported> {
-        let Some(first) = self.coerce(start, element)? else {
-            return Ok(None);
-        };
-        let Some(last) = self.coerce(end, element)? else {
-            return Ok(None);
-        };
-        if self.terminated {
-            return Ok(None);
-        }
-        self.runtime_call(
-            &format!("kt_{kind}_range"),
-            &[element, element],
-            ret,
-            &[first, last],
-        )
-    }
-
-    /// One member of a floating-point range. Every operand crosses at `Double`, which is exact for
-    /// a `Float` and is the width the bounds are stored at.
-    fn floating_range_call(
-        &mut self,
-        symbol: &str,
-        answer: Ty,
-        element: Ty,
-        receiver: u32,
-        args: &[u32],
-        ret: Ty,
-    ) -> Result<Option<Value>, Unsupported> {
-        let object = self.reference(receiver)?;
-        let mut params = vec![any()];
-        let mut operands = vec![object];
-        for argument in args {
-            let Some(value) = self.coerce(*argument, Ty::Double)? else {
+        let RuntimeRangeMember {
+            symbol,
+            carried,
+            element,
+            ..
+        } = *member;
+        let mut arguments = Vec::with_capacity(operands.len());
+        for &(value, physical) in operands {
+            let Some(value) = self.convert(value, physical, element)? else {
                 return Ok(None);
             };
-            params.push(Ty::Double);
-            operands.push(value);
+            arguments.push(value);
         }
-        if self.terminated {
-            return Ok(None);
+        if carried != Ty::Long {
+            return self.range_call_values(symbol, carried, element, object, &arguments, ret);
         }
-        let Some(produced) = self.runtime_call(symbol, &params, answer, &operands)? else {
+        let Some(produced) =
+            self.range_call_values(symbol, carried, element, object, &arguments, element)?
+        else {
             return Ok(None);
         };
-        // A bound is answered at `Double` whatever the range's width, and the ELEMENT is what the
-        // site expects. Going through it rather than straight to `ret` is what makes a `Float`
-        // range's `start` right: `ClosedRange`'s own declaration types it as the erased `T`, so the
-        // value is BOXED there, and a `Float` left in a `Double` box reads back as another number.
-        let answered = if answer == Ty::Double {
-            element
-        } else {
-            answer
+        self.convert(produced, Some(element), ret)
+    }
+
+    /// Whether the value `receiver` is one of the runtime's integral range objects: a concrete
+    /// integral range or progression, or one held under `ClosedRange<T>` with an integral `T` in
+    /// a file that puts no class of its own behind that interface (see [`closed_range_element`]).
+    /// Every other range is a library or program class, answered by its own declarations.
+    pub(super) fn is_runtime_range(&self, receiver: u32) -> bool {
+        let Some(receiver_ty) = self.checked_type(receiver).map(Ty::non_null) else {
+            return false;
         };
-        let Some(narrowed) = self.convert(produced, Some(answer), answered)? else {
-            return Ok(None);
+        let Some(internal) = receiver_ty.obj_internal() else {
+            return false;
         };
-        self.convert(narrowed, Some(answered), ret)
+        range_element(internal).is_some()
+            || (closed_range_element(receiver_ty).is_some()
+                && !self.file.implements_dependency(internal))
     }
 
     /// `x in range` reached through the ranges facade, where `x` is not the range's element type.
@@ -809,16 +529,7 @@ impl BodyLowering<'_, '_, '_> {
         let Some(receiver_ty) = self.checked_type(receiver).map(Ty::non_null) else {
             return Err("`contains` on a receiver with no known type".into());
         };
-        let Some(internal) = receiver_ty.obj_internal() else {
-            return Err(declined!("`contains` on a `{receiver_ty:?}`"));
-        };
-        // A range held under its stdlib interface is the runtime's too, as long as this file
-        // puts no class of its own behind that interface; see [`closed_range_element`].
-        let floating_element = floating_range(receiver_ty).map(|(_, element)| element);
-        let held_under_interface = (closed_range_element(receiver_ty).is_some()
-            || floating_element.is_some())
-            && !self.file.implements_dependency(internal);
-        if range_element(internal).is_none() && !held_under_interface {
+        if !self.is_runtime_range(receiver) {
             return Err(declined!("`contains` on a `{receiver_ty:?}`"));
         }
         let Some(argument_ty) = self.checked_type(argument) else {
@@ -836,16 +547,6 @@ impl BodyLowering<'_, '_, '_> {
         // through the guard.
         if !argument_ty.is_jvm_scalar() {
             return Err(declined!("`contains` of a `{argument_ty:?}`"));
-        }
-        if let Some(element) = floating_element {
-            return self.floating_range_call(
-                "kt_floating_range_contains",
-                Ty::Boolean,
-                element,
-                receiver,
-                &[argument],
-                Ty::Boolean,
-            );
         }
         let object = self.reference(receiver)?;
         let Some(value) = self.coerce(argument, argument_ty)? else {
@@ -1056,11 +757,7 @@ impl BodyLowering<'_, '_, '_> {
             integral_range_property_symbol(&property.name)?;
         } else {
             let ty = self.checked_type(receiver)?;
-            if floating_range(ty).is_some() {
-                floating_range_property_symbol(&property.name)?;
-            } else if comparable_range_element(ty).is_some() {
-                comparable_range_property_symbol(&property.name)?;
-            } else if closed_range_element(ty).is_some() {
+            if closed_range_element(ty).is_some() {
                 integral_range_property_symbol(&property.name)?;
             } else {
                 return None;
@@ -1106,30 +803,47 @@ impl BodyLowering<'_, '_, '_> {
         ret: Ty,
     ) -> Result<Option<Value>, Unsupported> {
         let object = self.reference(receiver)?;
-        let mut params = vec![any()];
-        let mut arguments = vec![object];
+        let mut operands = Vec::with_capacity(args.len());
         for argument in args {
-            // `coerce` to the element type, then widen to the runtime's 64 bits with the
-            // element's OWN signedness — which is what the runtime reads the bounds back with.
-            // `Char` and the unsigned types zero-extend; getting that wrong makes `4294967295u`
-            // arrive as `-1` and sit outside every range it belongs to.
             let Some(value) = self.coerce(*argument, element)? else {
                 return Ok(None);
             };
+            operands.push(value);
+        }
+        self.range_call_values(symbol, carried, element, object, &operands, ret)
+    }
+
+    /// [`Self::range_call`] on operands already evaluated, each at the element type.
+    fn range_call_values(
+        &mut self,
+        symbol: &str,
+        carried: Ty,
+        element: Ty,
+        object: Value,
+        arguments: &[Value],
+        ret: Ty,
+    ) -> Result<Option<Value>, Unsupported> {
+        let mut params = vec![any()];
+        let mut operands = vec![object];
+        for value in arguments {
+            // Widen to the runtime's 64 bits with the element's OWN signedness — which is what the
+            // runtime reads the bounds back with. `Char` and the unsigned types zero-extend;
+            // getting that wrong makes `4294967295u` arrive as `-1` and sit outside every range it
+            // belongs to.
             let signed = element != Ty::Char && !element.is_unsigned();
             let widened = self.resize(
-                value,
-                self.builder.func.dfg.value_type(value),
+                *value,
+                self.builder.func.dfg.value_type(*value),
                 signed,
                 types::I64,
             );
             params.push(Ty::Long);
-            arguments.push(widened);
+            operands.push(widened);
         }
         if self.terminated {
             return Ok(None);
         }
-        let Some(answer) = self.runtime_call(symbol, &params, carried, &arguments)? else {
+        let Some(answer) = self.runtime_call(symbol, &params, carried, &operands)? else {
             return Ok(None);
         };
         if carried != Ty::Long {

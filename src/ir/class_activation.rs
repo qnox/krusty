@@ -60,4 +60,8 @@ pub struct IrActivationTriggers {
     pub on_constructor_entry: Box<[IrClassActivationStep]>,
     /// A use of the class's statics: a block property's storage, or a block function or accessor.
     pub on_static_use: Box<[IrClassActivationStep]>,
+    /// The first access to the class's companion object, before it is constructed: everything
+    /// the class initializes ahead of that companion. Empty when the target initializes a
+    /// companion object alone.
+    pub before_companion: Box<[IrClassActivationStep]>,
 }

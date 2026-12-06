@@ -950,6 +950,9 @@ impl PluginSourceView<'_> {
 
 /// The checked facts behind a file's common IR that only the frontend/backend handoff holds.
 pub trait CheckedSourceFacts {
+    /// Each named source value or context parameter, with its checked declaration type.
+    fn value_parameters(&self) -> &[(crate::diag::Span, Ty)];
+
     /// The span in this file that `expression` was lowered from, when it has one.
     fn expression_span(
         &self,

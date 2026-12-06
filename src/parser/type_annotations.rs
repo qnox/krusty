@@ -26,10 +26,12 @@ impl Parser<'_> {
                 self.record_type_annotation_arguments(annotation_span, arguments);
             }
             if !name.is_empty() {
+                let application_end = self.t[self.i.saturating_sub(1)].span.hi.max(name_end);
                 annotations.push(AnnotationRef {
                     name,
                     at,
                     name_end,
+                    application_end,
                     span: annotation_span,
                     property_site: None,
                 });

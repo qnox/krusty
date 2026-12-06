@@ -31,6 +31,7 @@ pub mod backend;
 mod body_encoding;
 mod body_tree;
 mod class_ir;
+pub(crate) mod dependency_inline_bodies;
 mod inline_ir;
 mod ir_tables;
 mod prepared_inline;

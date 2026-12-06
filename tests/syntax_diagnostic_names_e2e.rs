@@ -79,3 +79,48 @@ fn a_misplaced_top_level_token_is_syntax() {
 fn a_missing_expression_is_syntax() {
     assert_syntax_errors_like_kotlinc("missing-expression", "val x = if (true) 1 else\n", true);
 }
+
+#[test]
+fn literal_spacing_uses_the_reference_compilers_syntax_rules() {
+    use krusty::kotlin_version::KotlinVersion;
+
+    let source = r#"fun result() = if (true) "a" else"b"
+fun loops() {
+    for (c in"abc") { print(c) }
+    for (c in'a'..'z') { print(c) }
+}
+fun permitted(): String {
+    val a = if (true) "a" else/*separator*/ "b"
+    return when(a) { else ->"OK" }
+}
+"#;
+    let result = common::compiler_diagnostics_with_shared_args(
+        &[("LiteralSpacing.kt", source)],
+        &[],
+        &["-Xrender-internal-diagnostic-names".into()],
+    );
+    let locations = common::for_reference(&[
+        (KotlinVersion::V2_4_21, &[][..]),
+        (KotlinVersion::V2_5_0, &[(1, 30), (3, 12), (4, 12)][..]),
+    ]);
+    let code = i32::from(!locations.is_empty());
+    assert_eq!(
+        (result.krusty_code, result.reference_code),
+        (code, code),
+        "krusty: {}\nkotlinc: {}",
+        result.krusty_stderr,
+        result.reference_stderr
+    );
+    let expected: Vec<_> = locations
+        .iter()
+        .map(|&(line, column)| common::CompilerError {
+            file: "LiteralSpacing.kt".into(),
+            line,
+            column,
+            message: "[TRAILING_WHITESPACE_REQUIRED] At least one trailing whitespace is required."
+                .into(),
+        })
+        .collect();
+    assert_eq!(common::compiler_errors(&result.reference_stderr), expected);
+    assert_eq!(common::compiler_errors(&result.krusty_stderr), expected);
+}

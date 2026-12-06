@@ -42,6 +42,9 @@ pub(super) fn emit(
         None,
         Some("Lorg/jetbrains/annotations/NotNull;"),
     );
+    // A generated leading declaration follows the singleton's own storage, even when it
+    // precedes every source property. Its initializer still uses the object's own init order.
+    static_fields::declare_leading(ir, c, fq_name, signature_formatter, cw);
     delegated_property_array::declare(env, c.fq_name, cw);
 
     // An interface companion interleaves const fields with instance fields in source order; a named

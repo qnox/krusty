@@ -598,6 +598,9 @@ impl BodyFirChecker<'_> {
                     classifier,
                     outer: outer_type,
                     parameters: target_parameters.into_boxed_slice(),
+                    vararg_parameter: constructor.call_sig.vararg_index.map(|index| {
+                        u32::try_from(index).expect("too many constructor-reference parameters")
+                    }),
                     result,
                 },
                 function_type: self.reference_function_type(expression)?,
@@ -1087,6 +1090,7 @@ impl BodyFirChecker<'_> {
             declared_result,
             extension_receiver_target,
             parameters,
+            vararg_parameter,
             result,
             suspend,
             inline,
@@ -1183,6 +1187,9 @@ impl BodyFirChecker<'_> {
                 declared_receiver: declared_receiver.map(resolved).transpose()?,
                 extension_receiver: extension_receiver_target,
                 parameters: parameters.into_boxed_slice(),
+                vararg_parameter: vararg_parameter.map(|index| {
+                    u32::try_from(index).expect("too many external callable-reference parameters")
+                }),
                 result: resolved(result)?,
                 declared_result: declared_result.map(resolved).transpose()?,
                 suspend,
@@ -1579,6 +1586,7 @@ struct ExternalReferenceDeclaration<'a> {
     declared_result: Option<Ty>,
     extension_receiver_target: bool,
     parameters: &'a [Ty],
+    vararg_parameter: Option<usize>,
     result: Ty,
     /// The declaration itself is `suspend`, as opposed to a reference suspend-converted to a
     /// `suspend` function type.
@@ -1604,6 +1612,7 @@ impl<'a> ExternalReferenceDeclaration<'a> {
             declared_result: callable.declared_ret,
             extension_receiver_target: false,
             parameters,
+            vararg_parameter: callable.vararg_index,
             result: callable.ret,
             suspend: callable.suspend,
             inline: callable.inline,
@@ -1627,6 +1636,7 @@ impl<'a> ExternalReferenceDeclaration<'a> {
             declared_result: member.declared_ret,
             extension_receiver_target: false,
             parameters: &member.params,
+            vararg_parameter: member.call_sig.vararg_index,
             result: member.ret,
             suspend: member.suspend(),
             inline: member.inline,

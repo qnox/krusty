@@ -213,6 +213,7 @@ impl ReferencedDependencies {
             | IrExpr::EnumEntries { .. }
             | IrExpr::EnumConstant { .. }
             | IrExpr::EnumAllocation { .. }
+        | IrExpr::RunClassActivation(_)
             | IrExpr::EnumEntriesList { .. }
             | IrExpr::NoSuchEnumConstant { .. }
             | IrExpr::EnumSwitchOrdinal { .. }

@@ -126,6 +126,8 @@ fn calls_with_instructions_after_them_are_not_tail_calls() {
             (33, 1, Warning::NoTailCalls),
             (34, 24, Warning::NonTail),
             (37, 1, Warning::NoTailCalls),
+            (38, 1, Warning::NoTailCalls),
+            (39, 46, Warning::NonTail),
         ],
     );
 }
@@ -213,6 +215,8 @@ fn infix_and_operator_calls_are_reported_at_their_start() {
             (8, 58, Warning::NonTail),
             (9, 1, Warning::NoTailCalls),
             (9, 42, Warning::NonTail),
+            (16, 5, Warning::NoTailCalls),
+            (17, 9, Warning::NonTail),
         ],
     );
 }

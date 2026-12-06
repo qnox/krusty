@@ -20,6 +20,8 @@ pub enum SemanticCallRole {
     KotlinStringLength,
     /// The lexicographic UTF-16 comparison declared by `kotlin.String`.
     KotlinStringCompareTo,
+    /// A stdlib unsigned value class comparing two values of its own type.
+    KotlinUnsignedCompareTo,
     /// The `name` property `kotlin.Enum` declares. A read on a direct entry is that entry's
     /// declaration name, a constant kotlinc evaluates without initializing the enum.
     KotlinEnumName,
@@ -46,6 +48,11 @@ pub enum SemanticCallRole {
     /// role or compiler intrinsic names: an unsigned operation or conversion, or `floorDiv`/`mod`.
     /// kotlinc evaluates a call to it whose operands are constants.
     IntrinsicConstNumeric(ConstNumericOperation),
+    /// A `kotlin.text` `String` extension kotlinc's constant evaluator knows by name from Kotlin
+    /// 2.5 (`+IntrinsicConstEvaluation`): case mapping, whitespace trimming and indent trimming.
+    /// The stdlib does not mark these declarations, so the provider names the operation from the
+    /// complete declaration. kotlinc evaluates a call to one whose operands are constants.
+    IntrinsicConstString(ConstStringOperation),
     /// The standard library's `kotlin.coroutines.suspendCoroutine`. kotlinc treats it as a
     /// coroutine intrinsic: the lambda passed to its `crossinline` block stays in the caller's
     /// scope, so that lambda's body reaches the caller's declarations as the caller does.
@@ -70,4 +77,25 @@ pub enum ConstNumericOperation {
     CompareTo,
     /// A conversion to the declared result type (`toUInt()`, `UInt.toLong()`).
     Conversion,
+}
+
+/// The operation of an [`SemanticCallRole::IntrinsicConstString`] declaration. Every operation
+/// reads a `String` receiver and answers a `String`; only [`Self::TrimMargin`] takes an argument.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConstStringOperation {
+    /// `String.uppercase()`: the root-locale full case mapping.
+    Uppercase,
+    /// `String.lowercase()`: the root-locale full case mapping.
+    Lowercase,
+    /// `String.trim()`: drops leading and trailing whitespace.
+    Trim,
+    /// `String.trimStart()`: drops leading whitespace.
+    TrimStart,
+    /// `String.trimEnd()`: drops trailing whitespace.
+    TrimEnd,
+    /// `String.trimIndent()`.
+    TrimIndent,
+    /// `String.trimMargin(marginPrefix = "|")`. A blank prefix throws at run time, so it is not a
+    /// constant.
+    TrimMargin,
 }

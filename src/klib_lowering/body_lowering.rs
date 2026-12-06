@@ -529,6 +529,10 @@ pub(super) struct LinkedConstructor {
     pub(super) target: crate::fir::ExternalCallableId,
     pub(super) declaration: super::constructor_calls::ConstructorDeclaration,
     pub(super) materialized: Option<crate::ir::IrConstructorTarget>,
+    /// The function this unit runs as an allocation of a class the target lays out itself, whose
+    /// constructor runs statements of its own after its delegation: the target's class has no
+    /// place for them, as kotlinc's has.
+    pub(super) body: Option<crate::ir::FunId>,
 }
 
 /// The dependency property a call of one of its accessors reads or writes, as a source access of
@@ -649,6 +653,8 @@ pub(super) struct BodyLowering<'a> {
     /// The members of the object literals being lowered, by serialized signature.
     object_members:
         HashMap<crate::metadata::klib_ir::KlibIrSignature, object_literals::ObjectMember>,
+    /// The local classes declared as statements of this body, by constructor signature.
+    local_classes: HashMap<crate::metadata::klib_ir::KlibIrSignature, object_literals::LocalClass>,
     /// The member function whose `return`s are being lowered, when that is not the template.
     member_return: Option<KlibIrSymbol>,
     /// The result type of [`Self::member_return`].
@@ -688,6 +694,7 @@ impl<'a> BodyLowering<'a> {
             member_result: None,
             object_members: HashMap::default(),
             enclosing_returns: Vec::new(),
+            local_classes: HashMap::default(),
         }
     }
 
@@ -723,7 +730,7 @@ impl<'a> BodyLowering<'a> {
             KlibIrStatement::Expression(expression) => self.discarded(*expression),
             KlibIrStatement::Variable(variable) => self.variable(*variable),
             KlibIrStatement::Function(_) => unsupported("a local function"),
-            KlibIrStatement::Class(_) => unsupported("a local class"),
+            KlibIrStatement::Class(class) => self.local_class_statement(*class),
             KlibIrStatement::LocalDelegatedProperty(_) => unsupported("a local delegated property"),
             KlibIrStatement::TypeAlias(_) => unsupported("a local type alias"),
         }
@@ -794,6 +801,9 @@ impl<'a> BodyLowering<'a> {
                 access,
                 constructor_type_arguments,
             } => {
+                if self.local_classes.contains_key(&access.symbol.signature) {
+                    return self.construct_declared_local_class(id);
+                }
                 let ty = self.ty(expression, "constructor call")?;
                 (
                     self.constructor_call(access, *constructor_type_arguments, ty)?,
@@ -1181,8 +1191,20 @@ impl<'a> BodyLowering<'a> {
         if let Some(read) = self.atomic_reference_read(lowered, actual, expected) {
             return Ok(read);
         }
-        self.upcast(lowered, actual, expected)
-            .ok_or(KlibBodyDeclineReason::ImplicitConversion)
+        let upcast = self
+            .upcast(lowered, actual, expected)
+            .ok_or(KlibBodyDeclineReason::ImplicitConversion)?;
+        if upcast != lowered {
+            let IrExpr::TypeOp {
+                klib_operand_coercion,
+                ..
+            } = &mut self.ir.exprs[upcast as usize]
+            else {
+                unreachable!("a converted subtype operand is a type operation");
+            };
+            *klib_operand_coercion = true;
+        }
+        Ok(upcast)
     }
 
     /// `value`, of the type `actual`, as a value of its supertype `expected`: the value itself, or
@@ -1380,12 +1402,19 @@ impl<'a> BodyLowering<'a> {
         self.locals.declare(&variable.base.symbol, local)?;
         self.locals
             .record_name(&variable.base.symbol, &variable.name);
-        Ok(self.ir.add_expr(IrExpr::Variable {
-            index: local.index,
+        Ok(self.named_local(local.index, ty, init, &variable.name))
+    }
+
+    /// Record the physical slot and spelling together, as checked FIR does for named locals.
+    fn named_local(&mut self, slot: u32, ty: Ty, initializer: ExprId, name: &str) -> ExprId {
+        let declaration = self.ir.add_expr(IrExpr::Variable {
+            index: slot,
             ty,
-            init: Some(init),
+            init: Some(initializer),
             named: true,
-        }))
+        });
+        self.ir.value_names.insert(declaration, name.to_owned());
+        declaration
     }
 
     /// A local declared without an initializer and assigned later (`val x: Int` followed by
@@ -1400,12 +1429,7 @@ impl<'a> BodyLowering<'a> {
             .record_name(&variable.base.symbol, &variable.name);
         let zero = self.ir.add_expr(IrExpr::Const(deferred_zero(ty)));
         self.ir.set_logical_type(zero, ty);
-        let declaration = self.ir.add_expr(IrExpr::Variable {
-            index: local.index,
-            ty,
-            init: Some(zero),
-            named: true,
-        });
+        let declaration = self.named_local(local.index, ty, zero, &variable.name);
         self.ir.deferred_local_types.insert(declaration, ty);
         Ok(declaration)
     }

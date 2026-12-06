@@ -57,14 +57,14 @@ impl Parser<'_> {
             // reference compiler still inlines the body, so such a parameter owns no local either.
             let is_materialized_lambda = pmods.iter().any(|modifier| modifier == "noinline");
             let is_crossinline = pmods.iter().any(|modifier| modifier == "crossinline");
-            let pname = if self.at(TokenKind::Ident) {
-                let n = self.text().to_string();
+            let (pname, name_span) = if self.at(TokenKind::Ident) {
+                let name = (self.text().to_string(), Some(self.tok().span));
                 self.bump();
-                n
+                name
             } else {
                 self.diags
                     .syntax_error(self.tok().span, "expected parameter name");
-                "<error>".to_string()
+                ("<error>".to_string(), None)
             };
             self.expect(TokenKind::Colon, "':'");
             let ty = self.parse_vararg_aware_type(is_vararg);
@@ -84,6 +84,7 @@ impl Parser<'_> {
             );
             params.push(Param {
                 name: pname,
+                name_span,
                 ty,
                 span,
                 context_kind: crate::types::ContextParameterKind::None,

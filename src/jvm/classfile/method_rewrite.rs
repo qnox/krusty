@@ -43,7 +43,7 @@ pub(super) enum BodyStage {
 }
 
 impl CodeBuilder {
-    /// Keep this body as written for an inlining caller: kotlinc writes it unoptimized.
+    /// Record that the body retains the suspension markers an inlining caller reads.
     pub fn keep_for_inlining(&mut self) {
         self.kept_for_inlining = true;
     }

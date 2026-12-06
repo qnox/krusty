@@ -24,7 +24,7 @@ pub enum DefaultArgumentRelation {
     /// chain. The expect headers themselves do not survive signature finalization.
     ActualizedDeclaration,
     /// An overriding callable inherits syntax from a declaration in a different lexical owner.
-    /// Only the callable identity is redirected; the provider's owner scope remains authoritative.
+    /// The target borrows the syntax for its retained body. The provider owns lexical checking.
     InheritedOverride,
 }
 

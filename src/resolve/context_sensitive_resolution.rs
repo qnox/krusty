@@ -6,7 +6,7 @@
 use crate::symbol_resolver::InheritedNestedClassifier;
 use crate::symbol_resolver::{direct_supertypes, inherited_nested_classifier_name};
 use crate::symbol_source::SymbolSource;
-use crate::types::{Ty, TyKind, TypeName};
+use crate::types::{Ty, TypeName};
 
 pub(super) fn expected_nested_classifier(
     source: &dyn SymbolSource,
@@ -27,14 +27,4 @@ pub(super) fn expected_nested_classifier(
         },
         |candidate: TypeName| source.classifier(candidate).is_some(),
     )
-}
-
-/// Attach the represented classifier to the reflection-class base selected by normal resolution.
-pub(super) fn parameterized_class_literal_type(base: Ty, represented: Ty) -> Ty {
-    match base.kind() {
-        TyKind::Obj(internal, args) if args.is_empty() => {
-            Ty::obj_args_name(internal, &[represented])
-        }
-        _ => base,
-    }
 }

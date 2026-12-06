@@ -114,9 +114,8 @@ pub(super) fn report(ir: &IrFile, facts: &SlotSignatureFacts<'_>, diags: &mut Di
                         .collect::<Vec<_>>();
                     let (name, descriptor) = signature;
                     if declared.is_empty() {
-                        let offset = ir
-                            .class_diagnostic_span(class_id as u32)
-                            .map_or(0, |span| span.lo);
+                        let offset =
+                            super::class_clash_span(ir, class_id as u32).map_or(0, |span| span.lo);
                         reports.push((
                             offset,
                             message(
@@ -153,7 +152,7 @@ fn declaration_offset(ir: &IrFile, function: &ResolvedSlotFunction) -> Option<u3
         return None;
     };
     let function = *ir.checked_callable_functions.get(&callable)?;
-    ir.function_position(function).signature_offset
+    super::function_clash_offset(ir, function)
 }
 
 /// The JVM method name and descriptor a slot member occupies in the class.

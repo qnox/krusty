@@ -28,7 +28,7 @@ macro_rules! releases {
 
 releases! {
     V2_4_21 => "2.4.21",
-    V2_5_0_RC2 => "2.5.0-RC2",
+    V2_5_0 => "2.5.0",
 }
 
 /// The Kotlin type of an argument's field, which decides how kotlinc reads its value.

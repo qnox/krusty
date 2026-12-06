@@ -65,12 +65,16 @@ fn selected_any_equals_override(
 fn value_class_equals_hint(
     index: &crate::fir::ResolvedModuleIndex,
     owner: crate::fir::DeclarationId,
+    reference: crate::kotlin_version::ReferenceProfile,
 ) -> Option<String> {
+    use crate::fir::{DeclarationFlags, DeclarationKind};
+    use crate::kotlin_version::Quirk;
+
     let header = index.declaration_header(owner)?;
-    if header.kind != crate::fir::DeclarationKind::Classifier
-        || !(header.flags.has(crate::fir::DeclarationFlags::VALUE)
-            || header.flags.has(crate::fir::DeclarationFlags::FULL_VALUE))
-    {
+    let inline = header.flags.has(DeclarationFlags::VALUE);
+    let boxed = header.flags.has(DeclarationFlags::FULL_VALUE);
+    let suggests_boxed = reference.has(Quirk::BoxedValueClassEqualsSuggestsTypedOverload);
+    if header.kind != DeclarationKind::Classifier || !(inline || boxed && suggests_boxed) {
         return None;
     }
     let mut rendered = index.declaration_name(owner)?.to_string();
@@ -98,6 +102,7 @@ fn equals_member_facts(
         crate::fir::DeclarationId,
         crate::fir::ResolvedOperatorEqualsOverride,
     >,
+    reference: crate::kotlin_version::ReferenceProfile,
 ) -> EqualsMemberFacts {
     let Some(header) = index.declaration_header(declaration) else {
         return EqualsMemberFacts::default();
@@ -141,7 +146,7 @@ fn equals_member_facts(
         anonymous_owner,
         any_equals_override,
         typed_value_class_equals,
-        value_class_equals_hint: value_class_equals_hint(index, owner),
+        value_class_equals_hint: value_class_equals_hint(index, owner, reference),
     }
 }
 
@@ -205,8 +210,11 @@ impl Checker<'_> {
         owner: Option<TypeName>,
     ) {
         for (method_index, function) in class.methods.iter().enumerate() {
+            let strict_equals = self.file.language.strict_equality && function.name == "equals";
             if !matches!(function.body, FunBody::None)
-                || !(function.is_operator() || function.name == ASSIGNMENT_CONVENTION)
+                || !(function.is_operator()
+                    || function.name == ASSIGNMENT_CONVENTION
+                    || strict_equals)
             {
                 continue;
             }
@@ -231,6 +239,16 @@ impl Checker<'_> {
                 Some(receiver) => Some(self.type_ref_ty_silent(scope, receiver)),
                 None => owner.map(Ty::obj_name),
             };
+            if strict_equals {
+                let bound_owner = declaration
+                    .and_then(|declaration| self.selected_any_equals_override(declaration))
+                    .and(owner.map(Ty::obj_name));
+                for parameter in &function.params {
+                    self.with_parameter_policies(scope, parameter.into(), |checker| {
+                        checker.check_explicit_equality_bound(scope, parameter, bound_owner);
+                    });
+                }
+            }
             self.check_operator_declaration(
                 function,
                 ret,
@@ -267,6 +285,11 @@ impl Checker<'_> {
         }
         self.check_assignment_declaration(function, ret, site.call_receiver());
         if let OperatorDeclarationSite::Member(declaration, _) = site {
+            if let Some(declaration) =
+                declaration.filter(|&id| self.selected_any_equals_override(id).is_some())
+            {
+                self.check_equality_bound_override(declaration, function);
+            }
             self.record_operator_of_overload(function, ret, declaration);
         }
         if !function.is_operator() {
@@ -276,6 +299,29 @@ impl Checker<'_> {
             .operator_span
             .expect("an operator function must retain its modifier span");
         match function.name.as_str() {
+            "set" => {
+                let parameters = &function.params[function.context_count..];
+                let has_receiver = function.receiver.is_some()
+                    || matches!(site, OperatorDeclarationSite::Member(..))
+                        && !function.is_companion_block_member();
+                let reason = if !has_receiver {
+                    "must be a member or an extension function"
+                } else if parameters.len() < 2 {
+                    "must have at least 2 value parameters"
+                } else if parameters
+                    .last()
+                    .is_some_and(|parameter| parameter.default.is_some() || parameter.is_vararg)
+                {
+                    "last parameter must not have a default value or be a vararg"
+                } else {
+                    return;
+                };
+                self.diags.error_named(
+                    operator,
+                    crate::diag::names::INAPPLICABLE_OPERATOR_MODIFIER,
+                    format!("'operator' modifier is not applicable to function: {reason}."),
+                );
+            }
             "hasNext" if !matches!(ret.canonical_semantic(), Ty::Boolean | Ty::Error) => {
                 self.diags.error(
                     operator,
@@ -295,6 +341,7 @@ impl Checker<'_> {
                                 index,
                                 declaration,
                                 &self.checked_operator_equals_relations,
+                                self.file.language.reference,
                             )
                         },
                     );

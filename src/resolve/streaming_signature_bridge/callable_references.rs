@@ -8,10 +8,41 @@ use super::super::callable_reference_selection::{self as reference_selection, Ad
 use super::super::extension_reference_selection::{
     select_extension_reference, ExtensionReferenceChoice, ExtensionReferenceRules,
 };
+use super::super::reference_context_arguments::bound_reference_contexts;
 use super::*;
 use crate::types::TyKind;
 
 impl ProductionSignatureSemantics<'_> {
+    /// Binding contexts does not erase a standalone reference's reflective type. Its published
+    /// signature has only the unbound value parameters, the same as the checked expression.
+    pub(super) fn inferred_function_reference_type(
+        &self,
+        selected: &crate::libraries::FunctionInfo,
+        mut parameters: Vec<Ty>,
+        result: Ty,
+        binds_contexts: bool,
+    ) -> Result<crate::fir::ResolvedTy, crate::fir::DiagnosticId> {
+        let contexts =
+            bound_reference_contexts(binds_contexts, selected.context_count).min(parameters.len());
+        drop(parameters.drain(..contexts));
+        let function = Ty::fun_with_shape(
+            parameters,
+            result,
+            selected.context_count - contexts,
+            selected.is_extension(),
+            selected.callable.suspend,
+        );
+        let published = if contexts > 0 {
+            self.table
+                .libraries
+                .function_reference_type(function)
+                .unwrap_or(function)
+        } else {
+            function
+        };
+        crate::fir::ResolvedTy::new(published).map_err(|_| Self::failure())
+    }
+
     /// Select, against the expected function type, the extension among `candidates` that a reference
     /// on `receiver` names, through the same extension-reference selection as checked bodies. Each
     /// extension's inferred result is demanded first; it can legitimately depend on other
@@ -599,7 +630,7 @@ impl super::super::access_control::SourceMemberSite for SignatureMemberSite<'_, 
             .table
             .libraries
             .dependency_access_policy()
-            .internal_callable_accessible(callable, owner)
+            .internal_callable_accessible_in(Some(self.scope.source.raw()), callable, owner)
     }
 
     fn access_classes(&self) -> Vec<crate::types::TypeName> {

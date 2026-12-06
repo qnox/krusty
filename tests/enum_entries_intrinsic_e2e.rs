@@ -90,21 +90,34 @@ fun box(): String {\n\
 
 #[test]
 fn an_enum_entry_named_entries_does_not_hide_enum_entries() {
-    let src = "\
-// LANGUAGE: -PrioritizedEnumEntries -ForbidEnumEntryNamedEntries\n\
-import kotlin.enums.enumEntries\n\
-\n\
-enum class EnumWithClash {\n\
-    values, entries, valueOf;\n\
-}\n\
-\n\
-@OptIn(ExperimentalStdlibApi::class)\n\
-fun box(): String {\n\
-    if (enumEntries<EnumWithClash>().toString() != \"[values, entries, valueOf]\") return \"fail intrinsic\"\n\
-    if (EnumWithClash.entries.toString() != \"entries\") return \"fail entry\"\n\
-    return \"OK\"\n\
-}\n";
-    common::expect_box_same_as_kotlinc(src, "EnumEntriesEntryClash");
+    use krusty::kotlin_version::{environment_release, KotlinVersion};
+
+    // The test can still declare an entry named `entries` in 2.5. With prioritized
+    // entries required, the qualified spelling is ambiguous, while the intrinsic is usable.
+    let (language, qualified_access) = if environment_release() >= KotlinVersion::V2_5_0 {
+        ("-ForbidEnumEntryNamedEntries", "")
+    } else {
+        (
+            "-PrioritizedEnumEntries -ForbidEnumEntryNamedEntries",
+            "    if (EnumWithClash.entries.toString() != \"entries\") return \"fail entry\"\n",
+        )
+    };
+    let src = format!(
+        r#"// LANGUAGE: {language}
+import kotlin.enums.enumEntries
+
+enum class EnumWithClash {{
+    values, entries, valueOf;
+}}
+
+@OptIn(ExperimentalStdlibApi::class)
+fun box(): String {{
+    if (enumEntries<EnumWithClash>().toString() != "[values, entries, valueOf]") return "fail intrinsic"
+{qualified_access}    return "OK"
+}}
+"#
+    );
+    common::expect_box_same_as_kotlinc(&src, "EnumEntriesEntryClash");
 }
 
 #[test]

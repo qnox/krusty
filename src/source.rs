@@ -42,6 +42,8 @@ impl SourceKind {
 pub struct SourceFragment {
     member: u64,
     visible: u64,
+    name: Option<&'static str>,
+    without_library_provider: bool,
 }
 
 impl SourceFragment {
@@ -62,7 +64,37 @@ impl SourceFragment {
             visible: refined
                 .into_iter()
                 .fold(bit(index), |visible, refined| visible | bit(refined)),
+            name: None,
+            without_library_provider: false,
         }
+    }
+
+    /// Give a separately analyzed fragment no dependency or built-ins declaration provider.
+    pub fn without_library_provider(mut self) -> Self {
+        self.without_library_provider = true;
+        self
+    }
+
+    pub(crate) fn libraries(
+        self,
+        platform: &dyn crate::libraries::SemanticPlatform,
+    ) -> &dyn crate::libraries::SemanticPlatform {
+        if self.without_library_provider {
+            &EMPTY_FRAGMENT_LIBRARIES
+        } else {
+            platform
+        }
+    }
+
+    /// The module name a diagnostic uses for a declaration written in this fragment.
+    pub fn with_name(mut self, name: &str) -> Self {
+        self.name = Some(crate::types::intern(name));
+        self
+    }
+
+    /// The declared fragment name, when the caller supplied one.
+    pub fn name(self) -> Option<&'static str> {
+        self.name
     }
 
     /// Whether a source in `from` sees a declaration of a source in `declared_in`. A source outside
@@ -74,6 +106,23 @@ impl SourceFragment {
         }
     }
 }
+
+/// A metadata source session may have no library provider, including no language built-ins.
+struct EmptyFragmentLibraries;
+
+static EMPTY_FRAGMENT_LIBRARIES: EmptyFragmentLibraries = EmptyFragmentLibraries;
+
+impl crate::symbol_source::SymbolSource for EmptyFragmentLibraries {
+    fn symbols(
+        &self,
+        _: crate::symbol_source::SymbolNamespace,
+        _: &str,
+    ) -> std::rc::Rc<crate::libraries::ResolvedSymbols> {
+        std::rc::Rc::new(crate::libraries::ResolvedSymbols::default())
+    }
+}
+
+impl crate::libraries::SemanticPlatform for EmptyFragmentLibraries {}
 
 /// A top-level `expect` function or property that a common source binds by its own signature, and
 /// the source of the `actual` that replaces it everywhere that `actual` is seen.
@@ -114,6 +163,26 @@ impl SourceFragments {
             alias_sources: Default::default(),
             aliased_expects: Default::default(),
             replaced_expects: Default::default(),
+        }
+    }
+
+    pub(crate) fn has_library_provider(&self, source: u32) -> bool {
+        self.fragments
+            .get(source as usize)
+            .copied()
+            .flatten()
+            .is_none_or(|fragment| !fragment.without_library_provider)
+    }
+
+    pub(crate) fn libraries<'a>(
+        &self,
+        source: u32,
+        platform: &'a dyn crate::libraries::SemanticPlatform,
+    ) -> &'a dyn crate::libraries::SemanticPlatform {
+        if self.has_library_provider(source) {
+            platform
+        } else {
+            &EMPTY_FRAGMENT_LIBRARIES
         }
     }
 

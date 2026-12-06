@@ -28,8 +28,8 @@
 //!   (`-Xfix-kotlinc-defects=NameA,NameB`). Every defect and platform behavior has a program in
 //!   `tests/kotlinc_defects_e2e.rs` that shows kotlinc still has it in the releases the table
 //!   names and that its flag fixes it.
-//! - **Dropping an old release** from the manifest leaves quirks that no supported release has
-//!   anymore. `every_quirk_affects_a_supported_release` names them; deleting the entry makes the
+//! - **Dropping an old release** from the manifest leaves quirks that no modeled release has
+//!   anymore. `every_quirk_affects_a_modeled_release` names them; deleting the entry makes the
 //!   compiler point at every consumer, whose quirk branch is then dead and goes with it.
 
 use super::KotlinVersion;
@@ -165,6 +165,61 @@ macro_rules! quirks {
 }
 
 quirks! {
+    /// Atomicfu accepts value parameters whose declared classifier is atomic through Kotlin 2.4.
+    AtomicfuAllowsAtomicValueParameters {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [],
+    }
+    /// The JVM scripting compiler uses the experimental script template and supplies its jar.
+    ScriptUsesExperimentalTemplate {
+        since: Some(KotlinVersion::V2_5_0),
+        fixed_in: None,
+        kind: Output,
+        platforms: [Jvm],
+    }
+    /// A bound script property reference stores the script in a typed outer-instance field.
+    ScriptPropertyReferenceUsesTypedReceiver {
+        since: Some(KotlinVersion::V2_5_0),
+        fixed_in: None,
+        kind: Output,
+        platforms: [Jvm],
+    }
+    /// A deprecation warning ends with `See https://youtrack.jetbrains.com/issue/KT-1.`; from 2.5
+    /// the link is labelled and ends the message: `See: https://youtrack.jetbrains.com/issue/KT-1`.
+    DeprecationWarningLinkEndsTheSentence {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [],
+    }
+    /// A read of a local variable in an annotation argument is `ANNOTATION_ARGUMENT_MUST_BE_CONST`;
+    /// from 2.5 it is `NON_CONST_VAL_USED_IN_CONSTANT_EXPRESSION`, as a property's read is.
+    LocalVariableAnnotationArgumentIsNotConstant {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [],
+    }
+    /// A non-constant operand, template part or nested argument of an annotation argument is
+    /// reported on the complete argument; from 2.5 on the offending part. Before 2.5 an `if` or
+    /// `when` there is an ordinary non-constant value; from 2.5 it has its own diagnostic.
+    AnnotationArgumentDiagnosedOnWholeExpression {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [],
+    }
+    /// A class literal of an unresolved classifier in an annotation argument also earns
+    /// `ANNOTATION_ARGUMENT_MUST_BE_CONST` after its `UNRESOLVED_REFERENCE`; from 2.5 the
+    /// resolution error is its only diagnostic.
+    UnresolvedClassLiteralArgumentMustBeConst {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [],
+    }
     /// Kotlin/Native throws its integer divide-by-zero exception without a message.
     NativeIntegerDivisionByZeroHasNoMessage {
         since: None,
@@ -179,20 +234,92 @@ quirks! {
         kind: PlatformBehavior,
         platforms: [WasmJs, WasmWasi],
     }
-    /// Kotlin/Wasm leaves the text of a `Float` or `Double` constant in a body's string template,
-    /// `String.plus` or `toString()` to its run-time `toString`, which prints `1e-5` as `0.00001`
-    /// where the JVM's folded text is `1.0E-5`. A `const val` initializer is folded on every
-    /// platform.
+    /// JVM, JS and WASI fold a string constant's `length` in an ordinary body before 2.5.
+    /// A `const val` initializer folds it in every release.
+    StringLengthIsFoldedInBodies {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [Jvm, WasmWasi],
+    }
+    /// Before Kotlin 2.5, Wasm leaves the text of a `Float` or `Double` constant in a body's
+    /// string template, `String.plus` or `toString()` to its runtime. The runtime prints `1e-5`
+    /// as `0.00001` where folded text is `1.0E-5`. Constant initializers fold on every platform.
     WasmFloatingPointTextIsNotConstantFolded {
         since: None,
-        fixed_in: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
         kind: PlatformBehavior,
         platforms: [WasmJs, WasmWasi],
+    }
+    /// The FIR builder splices an indexed increment or decrement's lowered statements into its
+    /// enclosing block. Kotlin 2.5 keeps the update in its own block with its own source range.
+    IndexedUpdateSplicesIntoEnclosingBlock {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [],
     }
     /// The JVM optimizer's constant-condition elimination leaves a `goto` that carries a known
     /// `int` to an `if<cond>` jumping there, instead of sending it straight to the branch that
     /// constant takes: a materialized Boolean is tested again (`iconst_1; goto L; …; L: ifne`).
     ConstantGotoNotThreadedToComparison {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [Jvm],
+    }
+    /// Numeric operations with a NaN operand fold in an ordinary body through 2.4. From 2.5
+    /// comparisons and numeric conversions read the NaN at run time, while text can still fold.
+    NanOperandFoldedToConstant {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [],
+    }
+    /// Constant folding of a floating-point operation whose result is NaN (`0.0 / 0`,
+    /// `Double.POSITIVE_INFINITY - Double.POSITIVE_INFINITY`) replaces it with the NaN constant.
+    /// From 2.5 kotlinc leaves such an operation to run: `dconst_0; dconst_0; ddiv`. A `const val`
+    /// initializer is still evaluated by the frontend and keeps the NaN.
+    NanResultFoldedToConstant {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [],
+    }
+    /// A mismatch in a written value is anchored at the outer expression's start or operator.
+    /// From 2.5 a bare qualified access, call or reference points at the selected name.
+    ValueMismatchUsesOuterExpressionSpan {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [],
+    }
+    /// Reordered calls can move an unbound callable reference with the argument.
+    /// Kotlin 2.5 builds a rich reference and freezes it with the other ordered operands.
+    NamedArgumentsMoveUnboundCallableReferences {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [],
+    }
+    /// An invalid boxed value-class `operator equals` suggests a typed overload.
+    /// From 2.5 only an inline value class receives the suggestion.
+    BoxedValueClassEqualsSuggestsTypedOverload {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [],
+    }
+    /// Folding an inline operation to a literal drops its JVM debug-line boundary.
+    /// Kotlin 2.5 preserves the boundary at the folded value.
+    FoldedInlineCallDropsLineBoundary {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [Jvm],
+    }
+    /// Nullable type checks put the non-null instance test before the null arm.
+    NullableInstanceOfTestsNonNullFirst {
         since: None,
         fixed_in: Some(KotlinVersion::V2_5_0),
         kind: Output,
@@ -205,6 +332,46 @@ quirks! {
         fixed_in: Some(KotlinVersion::V2_5_0),
         kind: Output,
         platforms: [],
+    }
+    /// A JVM function reference constructor calls its bound receiver `receiver0` through 2.4.
+    /// From 2.5 kotlinc names that parameter `receiver`.
+    BoundFunctionReferenceNumbersReceiver {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [Jvm],
+    }
+    /// A feature's `forcesPreReleaseBinariesBefore` bound includes the named language level.
+    /// From 2.5 it excludes that level.
+    FeaturePreReleaseBoundIsInclusive {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [],
+    }
+    /// Written companion extensions use the ordinary receiver fields plus the static flag.
+    /// From 2.5 their associated classifier uses dedicated receiver fields.
+    CompanionExtensionMetadataUsesStaticFlag {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [],
+    }
+    /// Keep a Kotlin 1.7 version requirement beside definitely non-null types in metadata.
+    /// Kotlin 2.5 keeps the types' flags and omits the requirement record.
+    DefinitelyNonNullTypeHasVersionRequirement {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [],
+    }
+    /// The first marker in bytecode order gets scope one when inlining a numbered method.
+    /// From 2.5 it is the method's unnumbered marker (KT-88995).
+    NumberedInlineRootFollowsBytecodeOrder {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [Jvm],
     }
     /// `-Xreturn-value-checker` takes only `disable`, `check` and `full`; from 2.5 it also takes
     /// `default`, which leaves the mode to the language version.
@@ -241,6 +408,20 @@ quirks! {
         kind: Defect,
         platforms: [Jvm],
     }
+    /// An array supplied whole to a callable reference's vararg is spread into a fresh array.
+    CallableReferenceSpreadsWholeVarargInput {
+        since: Some(KotlinVersion::V2_5_0),
+        fixed_in: None,
+        kind: Output,
+        platforms: [],
+    }
+    /// Lambda literals implement contravariantly projected SAM methods directly.
+    ProjectedSamUsesDirectLambda {
+        since: Some(KotlinVersion::V2_5_0),
+        fixed_in: None,
+        kind: Output,
+        platforms: [Jvm],
+    }
     /// An explicit context argument of a contextual extension call is evaluated before the
     /// extension receiver, in the order the parameters are passed, although it is written after it.
     /// From 2.5 kotlinc evaluates operands in the order they are written.
@@ -250,11 +431,49 @@ quirks! {
         kind: Defect,
         platforms: [Jvm],
     }
+    /// When a Java dependency is missing from an intersection type, a subsequent unresolved
+    /// member omits that receiver from the message. Kotlin 2.5 retains the intersection.
+    MissingIntersectionMemberOmitsReceiver {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [Jvm],
+    }
+    /// Clashes on generated JVM facade methods point at the source package directive.
+    JvmFacadeClashPointsToPackageDirective {
+        since: Some(KotlinVersion::V2_5_0),
+        fixed_in: None,
+        kind: Output,
+        platforms: [Jvm],
+    }
+    /// Generated and inherited JVM signature clashes point to the owning classifier's name.
+    JvmClashPointsToClassName {
+        since: Some(KotlinVersion::V2_5_0),
+        fixed_in: None,
+        kind: Output,
+        platforms: [Jvm],
+    }
+    /// A JVM signature clash on a written declaration points to its start,
+    /// including annotations and modifiers.
+    JvmSourceClashPointsToDeclarationStart {
+        since: Some(KotlinVersion::V2_5_0),
+        fixed_in: None,
+        kind: Output,
+        platforms: [Jvm],
+    }
     /// kotlinc's Parcelize plugin appends the `CREATOR` field to the parcelized class, after its
     /// other declarations: it follows the class's own fields and initializes after the companion
     /// object. From 2.5 it inserts `CREATOR` before every declaration, so it leads the field table
     /// and initializes before the companion object.
     ParcelizeCreatorIsLastDeclaration {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [],
+    }
+    /// The anonymous-object transformer writes retained fields before its generated constructor.
+    /// From 2.5 it writes them after the constructor, before it writes the other methods.
+    InlineObjectDeclaredFieldsLeadConstructor {
         since: None,
         fixed_in: Some(KotlinVersion::V2_5_0),
         kind: Output,
@@ -292,6 +511,13 @@ quirks! {
         kind: Defect,
         platforms: [Jvm, Native],
     }
+    /// Abstract and sealed value classes omit implicit `Any` member declarations in metadata.
+    OpenValueClassMetadataOmitsImplicitAnyMembers {
+        since: Some(KotlinVersion::V2_5_0),
+        fixed_in: None,
+        kind: Output,
+        platforms: [Jvm],
+    }
     /// A not-null operator (`!!`, the left of `?:`, the receiver of `?.`) applied to a nullable
     /// intersection fixed below an upper type (`pick(a, b)!!` with `S : Base`) narrows it to a new
     /// intersection that publishes `Any`. From 2.5 kotlinc keeps the upper type, so the result still
@@ -327,14 +553,47 @@ quirks! {
         kind: Output,
         platforms: [],
     }
+    /// Through 2.4 a JVM callable reference's adapter can restore its reference line at its
+    /// return. Kotlin 2.5 gives the rich adapter's synthetic return undefined source offsets.
+    JvmCallableReferenceAdapterReturnHasSourceLine {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [Jvm],
+    }
+    /// Kotlin/JVM runs only mandatory optimizer passes on methods named `…$$forInline`.
+    /// Through 2.4 the exemption follows the inline suspend body origin instead.
+    JvmMandatoryOptimizationUsesInlineCopyName {
+        since: Some(KotlinVersion::V2_5_0),
+        fixed_in: None,
+        kind: Output,
+        platforms: [Jvm],
+    }
+    /// Through 2.4, generated lambda and reference classes are public in any inline scope.
+    /// From 2.5 (KT-87821), a private inline scope keeps the class package-private.
+    JvmPrivateInlineScopePublishesGeneratedClass {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [Jvm],
+    }
+    /// Through 2.4, a lifted anonymous function used by invokedynamic omits guards for its own
+    /// non-null parameters. From 2.5 it is an invokedynamic implementation method, like a lambda.
+    JvmAnonymousIndyFunctionSkipsParameterChecks {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [Jvm],
+    }
     /// With `-Xseparate-kmp-compilation`, kotlinc-native crashes actualizing a platform fragment's
     /// class that redeclares a class of a library a common fragment names with
     /// `-Xfragment-dependency`: `NoSuchElementException: Key Module <platform> is missing in the
     /// map` (KT-89466). The fragments compiled together, as kotlinc's own Native box runner does,
     /// build the program, and so does a library only another library of the fragment reaches.
+    /// From 2.5, separate compilation also builds this program.
     SeparateKmpCompilationCannotActualizeAFragmentLibraryClass {
         since: None,
-        fixed_in: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
         kind: Defect,
         platforms: [Native],
     }
@@ -361,6 +620,14 @@ quirks! {
     /// suspension point lies inside a protected range; a named suspend function still checks it
     /// in every state.
     SuspendLambdaChecksResultInEveryState {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [],
+    }
+    /// Lambda literals leave their anonymous context parameters out of the local-variable table.
+    /// From 2.5 Kotlin uses the generated context label in both literal and inlined bodies.
+    LambdaContextParametersOmittedFromLocals {
         since: None,
         fixed_in: Some(KotlinVersion::V2_5_0),
         kind: Output,
@@ -417,25 +684,36 @@ quirks! {
         kind: PlatformBehavior,
         platforms: [Native],
     }
-    /// Kotlin/Wasm initializes a class on entry to its constructor, after the constructor's
-    /// arguments, and a superclass's companion object that has no `companion { }` statics beside
-    /// it initializes after the class's own statics; a static use of the class leaves such a
-    /// companion object alone. KT-84267 already gave companion objects the JVM's superclass-first
-    /// order. The language rule, which the JVM follows, initializes the class before the arguments
-    /// of its construction, with each superclass and its companion object first. A backend quirk,
-    /// which only the Wasm backend tests.
+    /// Kotlin/Wasm initializes the hierarchy on entry to a constructor, after the arguments.
+    /// Kotlin/Wasm 2.4 also defers superclass companions with no block statics on construction
+    /// and skips them on static use. The language rule initializes a class before the arguments
+    /// of its construction, with each superclass and its companion object first.
     WasmClassInitializesInItsConstructor {
         since: None,
         fixed_in: None,
         kind: PlatformBehavior,
         platforms: [WasmJs, WasmWasi],
     }
-    /// Kotlin/Wasm initializes a file when a lambda declared in it runs, as well as on the first
-    /// access to one of its top-level properties or functions: a program that only constructs the
-    /// file's classes and calls a lambda of one of them runs the file's top-level initializers at
-    /// that call. KT-91167 tracks the suspend-lambda case, fixed in 2.5.0-RC; an ordinary lambda
-    /// still does it in 2.5.0-RC2. The JVM and Native initialize a file only on top-level access.
-    /// A backend quirk, which only the Wasm backend tests.
+    /// Kotlin/Wasm 2.4 skips a default-member superinterface that has a companion object but
+    /// no stored block properties when it initializes an implementing class.
+    WasmSkipsSuperinterfaceCompanionsWithoutBlockStatics {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: PlatformBehavior,
+        platforms: [WasmJs, WasmWasi],
+    }
+    /// Kotlin/Wasm 2.4 can construct the same singleton twice when its superclass initializer
+    /// reads the singleton before publication. From 2.5 the recursive read sees null.
+    WasmReentersSingletonConstruction {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Defect,
+        platforms: [WasmJs, WasmWasi],
+    }
+    /// Kotlin/Wasm initializes a file when an ordinary lambda declared in it runs, as well as on
+    /// the first access to a top-level property or function. The pinned 2.4.21 and 2.5.0 compilers
+    /// keep the file uninitialized when entering a suspend lambda. The JVM and Native only
+    /// initialize a file on top-level access.
     WasmLambdaRunInitializesItsFile {
         since: None,
         fixed_in: None,
@@ -463,6 +741,22 @@ quirks! {
         since: None,
         fixed_in: None,
         kind: Defect,
+        platforms: [Jvm],
+    }
+    /// A regenerated class keeps the original `InnerClasses` name of its copied nested singleton.
+    /// Kotlin 2.5 records the regenerated singleton's name.
+    InlineObjectInnerClassKeepsOriginalSingletonName {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [Jvm],
+    }
+    /// A regenerated class keeps the original `InnerClasses` name of its copied SAM wrapper.
+    /// Kotlin 2.5 records the wrapper the inlined code constructs.
+    InlineObjectInnerClassKeepsOriginalSamWrapperName {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
         platforms: [Jvm],
     }
     /// A Kotlin/Native program keeps one declaration of each signature that several of its
@@ -494,10 +788,10 @@ quirks! {
     }
     /// A Kotlin/Wasm program keeps one declaration of each signature that several of its
     /// libraries serialize, the one of the first library in its `-libraries` order, whatever the
-    /// libraries depend on, and links every reference to the signature there, inline functions'
-    /// included. A library calling its dependency's `shared.answer()` reaches an unrelated
-    /// library's `shared.answer()` listed before it. No KT issue tracks it yet. A link quirk, which
-    /// only a Wasm program's link tests.
+    /// libraries depend on. A library calling its dependency's `shared.answer()` reaches an
+    /// unrelated library's `shared.answer()` listed before it. Since Kotlin 2.5 calls of inline
+    /// functions expand the declaration they were bound to, and ordinary calls still link to the
+    /// first declaration even if it is inline. No KT issue tracks it yet.
     LinkBindsASignatureToTheFirstLibraryDeclaringIt {
         since: None,
         fixed_in: None,
@@ -555,6 +849,16 @@ quirks! {
         kind: PlatformBehavior,
         platforms: [Native, WasmJs, WasmWasi],
     }
+    /// Kotlin/Wasm performs no check where a `null` is cast to a type parameter bounded by `Any`
+    /// (`value as T` with `T : Any`): the cast accepts it and the `null` travels on as a `T`,
+    /// where the JVM and Kotlin/Native throw `NullPointerException` at the cast. Only the Wasm
+    /// backend tests it.
+    NullCastToNonNullTypeParameterIsUnchecked {
+        since: None,
+        fixed_in: None,
+        kind: Defect,
+        platforms: [WasmJs, WasmWasi],
+    }
     /// Kotlin/Wasm rejects a `null` cast to a non-null type (`null as String`) with
     /// `ClassCastException`, as a value of the wrong type, where the JVM and Kotlin/Native throw
     /// `NullPointerException`. It casts a generic result to its non-null substitution too, the
@@ -577,6 +881,21 @@ quirks! {
         kind: PlatformBehavior,
         platforms: [Native],
     }
+    /// An adapted constructor reference records when it packs individual inputs into a vararg.
+    ConstructorReferenceReportsVarargConversion {
+        since: Some(KotlinVersion::V2_5_0),
+        fixed_in: None,
+        kind: Output,
+        platforms: [Jvm],
+    }
+    /// An inlined ordinary callable reference captures its bound receiver as `$receiver`.
+    /// From 2.5 it uses `receiver`, matching inlined suspend callable references.
+    InlineCallableReferenceReceiverHasDollarPrefix {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [Jvm],
+    }
     /// A call `name { ... }` or `receiver.name { ... }` whose callee is a property reached through
     /// the invoke convention does not report two equally specific extension properties of that
     /// name as ambiguous: it binds the first of them in import order and takes the lambda's
@@ -588,64 +907,120 @@ quirks! {
         kind: Defect,
         platforms: [Jvm, Native, WasmJs, WasmWasi],
     }
+    /// A stored property of an interface's `companion { … }` block keeps its field in the
+    /// interface itself, as a `private static` (`final` for a `val`) field, which the JVM refuses
+    /// to load: `ClassFormatError: Illegal field modifiers`. From 2.5 the fields live in
+    /// `<Interface>$$PrivateFieldsN` classes.
+    InterfaceBlockPropertyFieldIsPrivateStatic {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Defect,
+        platforms: [Jvm],
+    }
+    /// Kotlin/Wasm stores a class property's initializer even when it writes the zero its fresh
+    /// field already holds, so a value a superclass constructor wrote through an override
+    /// before the subclass's initializers ran is overwritten (KT-87742). kotlinc on the JVM and on
+    /// Native omits that store, and Kotlin/Wasm does from 2.5.
+    WasmKeepsDefaultFieldInitializers {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Defect,
+        platforms: [WasmJs, WasmWasi],
+    }
+    /// Atomicfu checks a property's publication through the full chain of enclosing classifiers.
+    AtomicfuChecksEffectivePropertyVisibility {
+        since: Some(KotlinVersion::V2_5_0),
+        fixed_in: None,
+        kind: Output,
+        platforms: [],
+    }
+    /// The serialization plugin includes sealed classes in its published property order.
+    SerializationMetadataIncludesSealedPropertyOrder {
+        since: Some(KotlinVersion::V2_5_0),
+        fixed_in: None,
+        kind: Output,
+        platforms: [],
+    }
 }
 
-const _: () = assert!(Quirk::ALL.len() <= u64::BITS as usize);
+const WORD_BITS: usize = u64::BITS as usize;
+const QUIRK_WORDS: usize = Quirk::ALL.len().div_ceil(WORD_BITS);
 
-/// The quirks one release has: its whole profile, resolved once. Testing a member is one bit test.
+/// The quirks one release has: its whole profile, resolved once. Testing a member reads one word.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub(super) struct Quirks(u64);
+pub(super) struct Quirks([u64; QUIRK_WORDS]);
 
 impl Quirks {
+    const EMPTY: Self = Self([0; QUIRK_WORDS]);
+
     /// Every quirk `release` has.
     pub(super) const fn of_release(release: KotlinVersion) -> Self {
-        let mut bits = 0;
+        let mut quirks = Self::EMPTY;
         let mut index = 0;
         while index < Quirk::ALL.len() {
             let quirk = Quirk::ALL[index];
             if quirk.affected().contains(release) {
-                bits |= Self::bit(quirk);
+                quirks = quirks.with(quirk, true);
             }
             index += 1;
         }
-        Self(bits)
+        quirks
     }
 
     /// This profile as a compilation that fixes `fixes` reproduces it.
-    pub(super) const fn under(self, fixes: QuirkFixes) -> Self {
-        Self(self.0 & !fixes.0 .0)
+    pub(super) const fn under(mut self, fixes: QuirkFixes) -> Self {
+        let QuirkFixes(Quirks(disabled)) = fixes;
+        let mut word = 0;
+        while word < QUIRK_WORDS {
+            self.0[word] &= !disabled[word];
+            word += 1;
+        }
+        self
     }
 
     /// Every quirk of `kind` in the table.
     const fn of_kind(kind: QuirkKind) -> Self {
-        let mut bits = 0;
+        let mut quirks = Self::EMPTY;
         let mut index = 0;
         while index < Quirk::ALL.len() {
             let quirk = Quirk::ALL[index];
             if quirk.kind() as u8 == kind as u8 {
-                bits |= Self::bit(quirk);
+                quirks = quirks.with(quirk, true);
             }
             index += 1;
         }
-        Self(bits)
+        quirks
     }
 
     /// Whether this profile has `quirk`.
     pub(super) const fn has(self, quirk: Quirk) -> bool {
-        self.0 & Self::bit(quirk) != 0
+        let (word, mask) = Self::position(quirk);
+        self.0[word] & mask != 0
     }
 
     /// This profile with `quirk` on or off.
-    pub(super) const fn with(self, quirk: Quirk, present: bool) -> Self {
+    pub(super) const fn with(mut self, quirk: Quirk, present: bool) -> Self {
+        let (word, mask) = Self::position(quirk);
         if present {
-            Self(self.0 | Self::bit(quirk))
+            self.0[word] |= mask;
         } else {
-            Self(self.0 & !Self::bit(quirk))
+            self.0[word] &= !mask;
         }
+        self
     }
 
-    const fn bit(quirk: Quirk) -> u64 {
-        1 << quirk as u8
+    const fn union(mut self, other: Self) -> Self {
+        let mut word = 0;
+        while word < QUIRK_WORDS {
+            self.0[word] |= other.0[word];
+            word += 1;
+        }
+        self
+    }
+
+    const fn position(quirk: Quirk) -> (usize, u64) {
+        let index = quirk as usize;
+        (index / WORD_BITS, 1 << (index % WORD_BITS))
     }
 }
 
@@ -656,7 +1031,7 @@ pub struct QuirkFixes(Quirks);
 
 impl QuirkFixes {
     /// Fix nothing: reproduce the release exactly.
-    pub const NONE: Self = Self(Quirks(0));
+    pub const NONE: Self = Self(Quirks::EMPTY);
 
     /// Fix every quirk of `kind`.
     pub const fn all(kind: QuirkKind) -> Self {
@@ -673,7 +1048,7 @@ impl QuirkFixes {
 
     /// The quirks either fixes.
     pub const fn union(self, other: Self) -> Self {
-        Self(Quirks(self.0 .0 | other.0 .0))
+        Self(self.0.union(other.0))
     }
 
     /// The fixes `argument` asks for, when it is a fix argument: `-Xfix-kotlinc-defects` or
@@ -718,27 +1093,44 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_quirk_affects_a_supported_release() {
-        let supported = KotlinVersion::supported();
+    fn each_registered_quirk_can_be_selected_and_removed_independently() {
+        let all = Quirk::ALL
+            .iter()
+            .fold(Quirks::EMPTY, |set, &quirk| set.with(quirk, true));
+        for &quirk in Quirk::ALL {
+            let selected = Quirks::EMPTY.with(quirk, true);
+            let remaining = all.under(QuirkFixes(selected));
+            for &candidate in Quirk::ALL {
+                assert_eq!(selected.has(candidate), candidate == quirk);
+                assert_eq!(remaining.has(candidate), candidate != quirk);
+            }
+            assert_eq!(remaining.union(selected), all);
+            assert_eq!(remaining, all.with(quirk, false));
+        }
+    }
+
+    #[test]
+    fn every_quirk_affects_a_modeled_release() {
+        let modeled = KotlinVersion::modeled();
         let stale: Vec<Quirk> = Quirk::ALL
             .iter()
             .copied()
             .filter(|&quirk| {
-                !supported
+                !modeled
                     .iter()
                     .any(|&release| Quirks::of_release(release).has(quirk))
             })
             .collect();
         assert!(
             stale.is_empty(),
-            "no supported release has {stale:?} anymore: delete the quirk and the branches that \
+            "no modeled release has {stale:?} anymore: delete the quirk and the branches that \
              test it"
         );
     }
 
     #[test]
-    fn an_ordinary_lambdas_run_initializes_its_file_on_wasm_through_2_5_0_rc2() {
-        for release in [KotlinVersion::V2_4_21, KotlinVersion::V2_5_0_RC2] {
+    fn an_ordinary_lambdas_run_initializes_its_file_on_wasm_through_2_5_0() {
+        for release in [KotlinVersion::V2_4_21, KotlinVersion::V2_5_0] {
             assert!(
                 Quirks::of_release(release).has(Quirk::WasmLambdaRunInitializesItsFile),
                 "{release}"

@@ -24,7 +24,9 @@
 use std::path::Path;
 
 use krusty::compilation_target::CompilationTarget;
-use krusty::kotlin_version::{KotlincPlatform, Quirk, QuirkKind, ReferenceProfile};
+use krusty::kotlin_version::{
+    environment_release, KotlinVersion, KotlincPlatform, Quirk, QuirkKind, ReferenceProfile,
+};
 
 use super::common;
 
@@ -146,6 +148,11 @@ const CLASS_STATICS_AROUND_COMPANION: &str = "// LANGUAGE: +CompanionBlocksAndEx
 const CLASS_INITIALIZATION_ORDER: &str =
     include_str!("kotlinc_defects/classInitializationOrder.kt");
 
+/// `WasmKeepsDefaultFieldInitializers`: a superclass constructor writes a subclass's fields through
+/// an override before the subclass's own zero and `null` initializers would run.
+const DEFAULT_FIELD_INITIALIZERS: &str =
+    include_str!("kotlinc_defects/wasmDefaultFieldInitializer.kt");
+
 /// `ArrayListAddAllGrowsBeforeReadingItsArgument`: a list appends, and inserts at an index, a
 /// range of itself.
 const LIST_ADD_ALL_OF_ITS_RANGE: &str = include_str!("kotlinc_defects/listAddAllOfItsRange.kt");
@@ -185,6 +192,10 @@ const ORDINARY_FUNCTION_AS_SUSPEND: &str = include_str!("kotlinc_defects/suspend
 
 /// `NullCastToNonNullTypeIsClassCast`: `null` cast to an interface type.
 const NULL_CAST_TO_NON_NULL_TYPE: &str = include_str!("kotlinc_defects/nullCastToNonNullType.kt");
+
+/// `NullCastToNonNullTypeParameterIsUnchecked`: `null` cast to a type parameter bounded by `Any`.
+const NULL_CAST_TO_NON_NULL_TYPE_PARAMETER: &str =
+    include_str!("kotlinc_defects/nullCastToNonNullTypeParameter.kt");
 
 /// `ReadOnlyCollectionIsNoMutableCollection`: a read-only `listOf` asked whether it is a
 /// `MutableList`.
@@ -262,14 +273,30 @@ const INTEGER_DIVISION_BY_ZERO_MESSAGE: &str =
 /// both calls reach `second`'s. From 2.5 it keeps the first library's non-inline declaration
 /// (`NativeLinkBindsANonInlineSignatureToTheFirstLibraryDeclaringIt`) and expands an inline one
 /// from its own library. `LinkBindsASignatureToTheFirstLibraryDeclaringIt`: kotlinc-wasm's
-/// program lists `first` first, so both reach `first`'s.
+/// program lists `first` first. From 2.5 each inline call expands its bound declaration.
 const EQUAL_SIGNATURES_OF_TWO_LIBRARIES: &str =
     include_str!("kotlinc_defects/equalSignaturesOfTwoLibraries.kt");
+
+/// `InterfaceBlockPropertyFieldIsPrivateStatic`: a stored property of an interface's
+/// `companion { … }` block, which the JVM only admits in a class of its own.
+const INTERFACE_BLOCK_STORED_PROPERTY: &str = "// LANGUAGE: +CompanionBlocksAndExtensions\n\
+    interface Source {\n\
+    \x20   companion {\n\
+    \x20       var current: String = \"O\"\n\
+    \x20       val fixed: String = \"K\"\n\
+    \x20   }\n\
+    }\n\
+    fun box(): String {\n\
+    \x20   Source.current += \"\"\n\
+    \x20   return Source.current + Source.fixed\n\
+    }\n";
 
 /// The program that shows `quirk`, for a defect or a platform behavior. Every quirk is named, so a
 /// new one has to say here which program shows it, unless it is an output detail.
 fn defect(quirk: Quirk) -> Option<Defect> {
     match quirk {
+        Quirk::InlineObjectInnerClassKeepsOriginalSingletonName
+        | Quirk::InlineObjectInnerClassKeepsOriginalSamWrapperName => None,
         Quirk::NativeIntegerDivisionByZeroHasNoMessage => Some(Defect {
             fixed_on: &[KotlincPlatform::Jvm],
             source: INTEGER_DIVISION_BY_ZERO_MESSAGE,
@@ -340,6 +367,8 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             wasm: None,
             otherwise: &[],
         }),
+        // The JVM classfile comparison in char_code_inline_line_e2e checks this debug attribute.
+        Quirk::FoldedInlineCallDropsLineBoundary => None,
         Quirk::ContextArgumentEvaluatedBeforeExtensionReceiver => Some(Defect {
             fixed_on: &[],
             source: CONTEXT_ARGUMENT_ORDER,
@@ -409,8 +438,27 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             source: CLASS_INITIALIZATION_ORDER,
             java: &[],
             separate_fragments: false,
-            with_defect: Outcome::Answer("aDB".to_string()),
+            // With Kotlin 2.5's CompanionBlocks, Native still evaluates constructor arguments
+            // first, then activates supertypes before the class itself.
+            with_defect: Outcome::Answer(
+                if environment_release() >= KotlinVersion::V2_5_0 {
+                    "aBD"
+                } else {
+                    "aDB"
+                }
+                .to_string(),
+            ),
             fixed: Outcome::Answer("BDa".to_string()),
+            wasm: None,
+            otherwise: &[],
+        }),
+        Quirk::WasmKeepsDefaultFieldInitializers => Some(Defect {
+            fixed_on: &[KotlincPlatform::Jvm, KotlincPlatform::Native],
+            source: DEFAULT_FIELD_INITIALIZERS,
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Answer("0 null".to_string()),
+            fixed: Outcome::Answer("4 set".to_string()),
             wasm: None,
             otherwise: &[],
         }),
@@ -421,6 +469,26 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             separate_fragments: false,
             with_defect: Outcome::Answer("aBD".to_string()),
             fixed: Outcome::Answer("BDa".to_string()),
+            wasm: None,
+            otherwise: &[],
+        }),
+        Quirk::WasmSkipsSuperinterfaceCompanionsWithoutBlockStatics => Some(Defect {
+            fixed_on: &[KotlincPlatform::Jvm],
+            source: include_str!("kotlinc_defects/wasmSuperinterfaceCompanionInitialization.kt"),
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Answer("C".to_string()),
+            fixed: Outcome::Answer("IC".to_string()),
+            wasm: None,
+            otherwise: &[],
+        }),
+        Quirk::WasmReentersSingletonConstruction => Some(Defect {
+            fixed_on: &[KotlincPlatform::Jvm],
+            source: include_str!("kotlinc_defects/wasmSingletonReentry.kt"),
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Answer("IC1C:false".to_string()),
+            fixed: Outcome::Answer("I0C:false".to_string()),
             wasm: None,
             otherwise: &[],
         }),
@@ -485,7 +553,14 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             source: EQUAL_SIGNATURES_OF_TWO_LIBRARIES,
             java: &[],
             separate_fragments: false,
-            with_defect: Outcome::Answer("first/first first/first".to_string()),
+            with_defect: Outcome::Answer(
+                if environment_release() >= KotlinVersion::V2_5_0 {
+                    "first/first first/second"
+                } else {
+                    "first/first first/first"
+                }
+                .to_string(),
+            ),
             fixed: Outcome::Answer("first/first second/second".to_string()),
             wasm: None,
             otherwise: &[],
@@ -560,6 +635,16 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             wasm: None,
             otherwise: &[],
         }),
+        Quirk::NullCastToNonNullTypeParameterIsUnchecked => Some(Defect {
+            fixed_on: &[KotlincPlatform::Jvm, KotlincPlatform::Native],
+            source: NULL_CAST_TO_NON_NULL_TYPE_PARAMETER,
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Answer("accepted".to_string()),
+            fixed: Outcome::Answer("null pointer".to_string()),
+            wasm: None,
+            otherwise: &[],
+        }),
         Quirk::ReadOnlyCollectionIsNoMutableCollection => Some(Defect {
             fixed_on: &[KotlincPlatform::Jvm],
             source: READ_ONLY_LIST_IS_MUTABLE_LIST,
@@ -584,24 +669,73 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             wasm: None,
             otherwise: &[],
         }),
+        Quirk::InterfaceBlockPropertyFieldIsPrivateStatic => Some(Defect {
+            fixed_on: &[],
+            source: INTERFACE_BLOCK_STORED_PROPERTY,
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Answer(
+                "ERROR:ClassFormatError:Illegal field modifiers in class Source: 0xA".to_string(),
+            ),
+            fixed: Outcome::Answer("OK".to_string()),
+            wasm: None,
+            otherwise: &[],
+        }),
         Quirk::ParcelizeCreatorIsLastDeclaration
+        | Quirk::ScriptUsesExperimentalTemplate
+        | Quirk::AtomicfuAllowsAtomicValueParameters
+        | Quirk::JvmMandatoryOptimizationUsesInlineCopyName
+        | Quirk::JvmCallableReferenceAdapterReturnHasSourceLine
+        | Quirk::JvmPrivateInlineScopePublishesGeneratedClass
+        | Quirk::JvmAnonymousIndyFunctionSkipsParameterChecks
+        | Quirk::ScriptPropertyReferenceUsesTypedReceiver
+        | Quirk::DeprecationWarningLinkEndsTheSentence
+        | Quirk::ProjectedSamUsesDirectLambda
         | Quirk::CompanionFieldLeadsFieldTable
+        | Quirk::InlineObjectDeclaredFieldsLeadConstructor
         | Quirk::NotNullOperatorDropsIntersectionApproximation
+        | Quirk::OpenValueClassMetadataOmitsImplicitAnyMembers
+        | Quirk::NullableInstanceOfTestsNonNullFirst
         | Quirk::JvmTargetsEndAt26
+        | Quirk::MissingIntersectionMemberOmitsReceiver
+        | Quirk::JvmFacadeClashPointsToPackageDirective
+        | Quirk::JvmClashPointsToClassName
+        | Quirk::JvmSourceClashPointsToDeclarationStart
+        | Quirk::CompanionExtensionMetadataUsesStaticFlag
         | Quirk::TailrecDotlessCallReportedAtOperator
+        | Quirk::BoundFunctionReferenceNumbersReceiver
         | Quirk::TailrecUnitObjectReturnFollowsCall
+        | Quirk::NamedArgumentsMoveUnboundCallableReferences
+        | Quirk::ValueMismatchUsesOuterExpressionSpan
+        | Quirk::BoxedValueClassEqualsSuggestsTypedOverload
         | Quirk::SuspendLambdaChecksResultInEveryState
+        | Quirk::ConstructorReferenceReportsVarargConversion
         | Quirk::TailrecElvisLeftOperandIsTail
+        | Quirk::CallableReferenceSpreadsWholeVarargInput
+        | Quirk::IndexedUpdateSplicesIntoEnclosingBlock
         | Quirk::FragmentSessionIgnoresNonKlibDependency
+        | Quirk::SerializationMetadataIncludesSealedPropertyOrder
+        | Quirk::AtomicfuChecksEffectivePropertyVisibility
         | Quirk::FragmentSessionLacksJvmStandardLibrary
+        | Quirk::DefinitelyNonNullTypeHasVersionRequirement
+        | Quirk::NumberedInlineRootFollowsBytecodeOrder
+        | Quirk::InlineCallableReferenceReceiverHasDollarPrefix
+        | Quirk::UnresolvedClassLiteralArgumentMustBeConst
+        | Quirk::AnnotationArgumentDiagnosedOnWholeExpression
+        | Quirk::LocalVariableAnnotationArgumentIsNotConstant
         | Quirk::ReturnValueCheckerHasNoDefaultMode
-        | Quirk::ConstantGotoNotThreadedToComparison => None,
+        | Quirk::LambdaContextParametersOmittedFromLocals
+        | Quirk::StringLengthIsFoldedInBodies
+        | Quirk::FeaturePreReleaseBoundIsInclusive
+        | Quirk::ConstantGotoNotThreadedToComparison
+        | Quirk::NanResultFoldedToConstant
+        | Quirk::NanOperandFoldedToConstant => None,
     }
 }
 
 /// Every defect, with what the reference release gives for its program.
 fn defects() -> Vec<(Quirk, Defect, Outcome)> {
-    let release = ReferenceProfile::of_release(krusty::kotlin_version::environment_release());
+    let release = ReferenceProfile::of_release(environment_release());
     Quirk::ALL
         .iter()
         .filter_map(|&quirk| {
@@ -637,7 +771,7 @@ fn every_fixable_quirk_and_only_one_has_a_program() {
 /// elsewhere.
 #[test]
 fn kotlinc_has_each_defect_in_the_releases_the_table_names() {
-    let release = ReferenceProfile::of_release(krusty::kotlin_version::environment_release());
+    let release = ReferenceProfile::of_release(environment_release());
     for (quirk, defect, reference) in defects() {
         for &platform in quirk.platforms() {
             let wasm = matches!(
@@ -660,7 +794,7 @@ fn kotlinc_has_each_defect_in_the_releases_the_table_names() {
                     outcome,
                     reference,
                     "{quirk:?} on {platform:?} kotlinc {}",
-                    krusty::kotlin_version::environment_release()
+                    environment_release()
                 );
             }
         }
@@ -681,7 +815,7 @@ fn krusty_reproduces_each_defect_by_default() {
 /// The flag of the quirk's kind fixes it, alone or naming it; the other kind's flag does not.
 #[test]
 fn the_flag_of_each_quirks_kind_fixes_it() {
-    let release = ReferenceProfile::of_release(krusty::kotlin_version::environment_release());
+    let release = ReferenceProfile::of_release(environment_release());
     for (quirk, defect, reference) in defects() {
         let flag = quirk
             .kind()
@@ -792,11 +926,10 @@ fn kotlinc_outcome(platform: KotlincPlatform, defect: &Defect) -> Option<Outcome
             })
         }
         KotlincPlatform::Native => {
-            common::kotlin_native_box_run_with(source, &language_arguments(source)).map(|run| {
-                match run {
-                    common::NativeBoxRun::Answer(answer) => Outcome::Answer(answer),
-                    common::NativeBoxRun::Signal(signal) => Outcome::Signal(signal),
-                }
+            let arguments = common::language_directives::kotlinc_args(source);
+            common::kotlin_native_box_run_with(source, &arguments).map(|run| match run {
+                common::NativeBoxRun::Answer(answer) => Outcome::Answer(answer),
+                common::NativeBoxRun::Signal(signal) => Outcome::Signal(signal),
             })
         }
         // The Wasm lane's own test links a module graph's program from kotlinc-wasm's KLIBs.
@@ -840,7 +973,7 @@ fn kotlinc_wasm_outcome(target: CompilationTarget, source: &str) -> Option<Outco
             .expect("write the Kotlin/Wasm fixture");
         vec![path]
     };
-    let arguments = language_arguments(source);
+    let arguments = common::language_directives::kotlinc_args(source);
     let run = if arguments.is_empty() {
         crate::reference_wasm_program::run_wasm_reference_program(target, &work, &paths)
     } else {
@@ -888,8 +1021,7 @@ fn java_classes(defect: &Defect) -> Option<std::path::PathBuf> {
     Some(classes)
 }
 
-/// The `-XXLanguage` arguments of `source`'s `// LANGUAGE:` directives, which every compiler of
-/// the program is given.
+/// The source directive spellings that the Krusty CLI accepts for either release.
 fn language_arguments(source: &str) -> Vec<String> {
     source
         .lines()
@@ -1156,7 +1288,7 @@ fn kotlinc_native_cannot_actualize_a_platform_class_over_a_fragment_library_clas
     ) else {
         return;
     };
-    let has_defect = ReferenceProfile::of_release(krusty::kotlin_version::environment_release())
+    let has_defect = ReferenceProfile::of_release(environment_release())
         .has(Quirk::SeparateKmpCompilationCannotActualizeAFragmentLibraryClass);
     assert_eq!(
         outcome,
@@ -1172,24 +1304,29 @@ fn kotlinc_native_cannot_actualize_a_platform_class_over_a_fragment_library_clas
     );
 }
 
-/// krusty declines the class by default, naming what kotlinc-native fails on, and links it, as a
-/// release without the defect does, under `-Xfix-kotlinc-defects`.
+/// Match kotlinc-native's default behavior and keep the fix flag working on both releases.
 #[test]
-fn krusty_declines_a_platform_class_over_a_fragment_library_class_unless_the_defect_is_fixed() {
+fn krusty_matches_native_platform_class_actualization_with_and_without_the_fix() {
     let compilation = common::FragmentCompilation::Separate;
     let Some((default, diagnostics)) =
         krusty_native_outcome_and_diagnostics(PLATFORM_CLASS_OVER_LIBRARY_CLASS, compilation, &[])
     else {
         return;
     };
-    assert_eq!(default, Outcome::Rejected);
-    assert_eq!(
-        diagnostics,
-        "<work>/modules/module-0001/source-0001/app-platform.kt:18:1: error: the platform \
-         fragment's class `Single` redeclares one of the library `lib-platform`, which a common \
-         fragment depends on: kotlinc-native cannot actualize it with -Xseparate-kmp-compilation \
-         and fails with `Key Module <app-platform> is missing in the map` (KT-89466)\nobject Single {\n^\n"
-    );
+    let reference = ReferenceProfile::of_release(krusty::kotlin_version::environment_release());
+    if reference.has(Quirk::SeparateKmpCompilationCannotActualizeAFragmentLibraryClass) {
+        assert_eq!(default, Outcome::Rejected);
+        assert_eq!(
+            diagnostics,
+            "<work>/modules/module-0001/source-0001/app-platform.kt:18:1: error: the platform \
+             fragment's class `Single` redeclares one of the library `lib-platform`, which a common \
+             fragment depends on: kotlinc-native cannot actualize it with -Xseparate-kmp-compilation \
+             and fails with `Key Module <app-platform> is missing in the map` (KT-89466)\nobject Single {\n^\n"
+        );
+    } else {
+        assert_eq!(default, Outcome::Answer("OK".to_string()));
+        assert!(diagnostics.is_empty(), "{diagnostics}");
+    }
     assert_eq!(
         krusty_native_outcome(
             PLATFORM_CLASS_OVER_LIBRARY_CLASS,

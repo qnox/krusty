@@ -565,15 +565,26 @@ impl DiagSink {
         self.diags[start..].sort_by_key(|diagnostic| (diagnostic.file, diagnostic.span.lo));
     }
 
-    /// Restore deterministic source order after diagnostics from multiple semantic phases have
-    /// been merged. The stable sort preserves production order for diagnostics at the same range.
-    /// Actualization diagnostics keep their production order after all others, as the reference
-    /// compiler reports them from a later phase.
+    /// Restore source order after diagnostics from multiple semantic phases have been merged.
+    /// Kotlinc orders diagnostics at the same range by factory name. If a factory has no name yet,
+    /// keep the range's existing order. Actualization diagnostics keep their later-phase order.
     pub(crate) fn sort_source_order(&mut self) {
-        self.diags.sort_by_key(|diagnostic| match diagnostic.kind {
+        let source_key = |diagnostic: &Diagnostic| match diagnostic.kind {
             DiagnosticKind::Actualization => (1, 0, 0, 0),
             _ => (0, diagnostic.file, diagnostic.span.lo, diagnostic.span.hi),
-        });
+        };
+        self.diags.sort_by_key(source_key);
+        for at_range in self
+            .diags
+            .chunk_by_mut(|left, right| source_key(left) == source_key(right))
+        {
+            if at_range.len() > 1
+                && at_range[0].kind != DiagnosticKind::Actualization
+                && at_range.iter().all(|diagnostic| diagnostic.name.is_some())
+            {
+                at_range.sort_by_key(|diagnostic| diagnostic.name.map(DiagnosticName::as_str));
+            }
+        }
     }
 
     pub fn has_errors(&self) -> bool {

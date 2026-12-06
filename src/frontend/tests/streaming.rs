@@ -1973,7 +1973,7 @@ fn contextual_smartcast_signature_keeps_the_declaration_type_parameter() {
     let mut diagnostics = DiagSink::new();
     let analysis = analyze_source_set_in_and_prepare(
         &inputs,
-        crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
+        crate::frontend::PlatformProvider::jvm(jvm_platform("// WITH_STDLIB")),
         &Session::default(),
         |_, _| {},
         &mut diagnostics,

@@ -15,11 +15,21 @@ use super::{ClassSig, SymbolTable, TParams};
 /// globally unique identities let nested bodies retain enclosing entries without scope-name lookup.
 #[derive(Default)]
 pub(super) struct LexicalBoundsIndex {
-    by_parameter: HashMap<String, Vec<Ty>>,
+    by_parameter: HashMap<String, LexicalBounds>,
+}
+
+struct LexicalBounds {
+    all: Vec<Ty>,
+    written_count: usize,
 }
 
 impl LexicalBoundsIndex {
-    pub(super) fn record(&mut self, names: &[String], parameters: &TParams) {
+    pub(super) fn record(
+        &mut self,
+        names: &[String],
+        source_bounds: &[(String, crate::ast::TypeRef)],
+        parameters: &TParams,
+    ) {
         for source_name in names {
             let parameter = parameters.bound(source_name);
             let (TyKind::TyParam(identity, first_bound) | TyKind::Var(identity, first_bound)) =
@@ -29,16 +39,37 @@ impl LexicalBoundsIndex {
             };
             let extra = parameters.extra_bounds_of(source_name);
             if !extra.is_empty() {
+                // The symbolic lexical view records direct bounds before expanding inherited ones.
+                let written_count = source_bounds
+                    .iter()
+                    .filter(|(owner, _)| owner == source_name)
+                    .count();
                 self.by_parameter.insert(
                     identity.to_string(),
-                    std::iter::once(first_bound).chain(extra).collect(),
+                    LexicalBounds {
+                        all: std::iter::once(first_bound).chain(extra).collect(),
+                        written_count,
+                    },
                 );
             }
         }
     }
 
     pub(super) fn all(&self, identity: &str) -> Option<Vec<Ty>> {
-        self.by_parameter.get(identity).cloned()
+        self.by_parameter
+            .get(identity)
+            .map(|bounds| bounds.all.clone())
+    }
+
+    pub(super) fn written(&self, identity: &str) -> Option<Vec<Ty>> {
+        self.by_parameter.get(identity).map(|bounds| {
+            bounds
+                .all
+                .iter()
+                .take(bounds.written_count)
+                .copied()
+                .collect()
+        })
     }
 }
 

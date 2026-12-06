@@ -33,6 +33,17 @@ fn first_block_expression(ir: &IrFile, block: ExprId) -> ExprId {
     }
 }
 
+/// `block`'s first statement (its value when it has none), or `block` itself when it is not a
+/// block: kotlinc's `firstChild` of a `finally` expression.
+fn first_statement(ir: &IrFile, block: ExprId) -> ExprId {
+    match ir.expr(block) {
+        IrExpr::Block { stmts, value } => {
+            stmts.first().or(value.as_ref()).copied().unwrap_or(block)
+        }
+        _ => block,
+    }
+}
+
 /// An initializer store marks its own line again before the store (`visitFieldAccess`), which
 /// writes an entry once its value moved the line or an inlined value made the mapper forget it.
 pub(super) fn restore_initializer_store_line(line: Option<u32>, code: &mut CodeBuilder) {
@@ -65,9 +76,9 @@ impl Emitter<'_> {
     /// callee's raw line.
     pub(super) fn mark_finalizer_handler_entry(&mut self, block: ExprId, code: &mut CodeBuilder) {
         let mut expression = first_block_expression(self.ir, block);
-        let entry = loop {
+        let rooted = loop {
             if let Some(line) = self.ir.statement_line(expression) {
-                break (line != 0).then_some((expression, line));
+                break Some((line != 0).then_some((expression, line)));
             }
             let krusty::ir::IrExpr::Block { stmts, value } = self.ir.expr(expression) else {
                 break None;
@@ -77,6 +88,17 @@ impl Emitter<'_> {
             };
             expression = first;
         };
+        // kotlinc marks the `finally` block's first statement at its start offset whatever that
+        // statement is. One that roots no statement line of its own, such as a null-safe call
+        // lowered to a temporary and a branch, still starts on a source line.
+        let entry = rooted.unwrap_or_else(|| {
+            let first = first_statement(self.ir, block);
+            self.ir
+                .start_line(first)
+                .or_else(|| self.ir.source_line(first))
+                .filter(|&line| line != 0)
+                .map(|line| (first, line))
+        });
         if let Some((expression, line)) = entry {
             self.note_inlined_expression(expression, code);
             let line = self.mapped_expression_line(expression, line);
@@ -178,7 +200,7 @@ impl Emitter<'_> {
         self.calls_suspend_callee(current).then_some(current)
     }
 
-    fn calls_suspend_callee(&self, call: ExprId) -> bool {
+    pub(super) fn calls_suspend_callee(&self, call: ExprId) -> bool {
         if self.ir.suspend_calls.contains_key(&call) {
             return true;
         }
