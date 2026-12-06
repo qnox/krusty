@@ -16,7 +16,6 @@
 use std::collections::HashMap;
 
 use crate::ir::{ClassId, FunId, IrClassActivationStep, IrFile, IrStaticPhase};
-use crate::kotlin_version::Quirk;
 use crate::types::TypeName;
 
 /// The target a plan is made for, which orders a class's statics by its own release's rule.
@@ -29,8 +28,7 @@ pub enum ClassStaticTarget {
 /// Kotlin 2.5 preserves a failed class or file initializer and reports it on subsequent activation.
 /// Earlier KLIB targets raised the platform's underlying initializer failure.
 pub fn remembers_initialization_failure(ir: &IrFile) -> bool {
-    !ir.reference
-        .has(Quirk::KlibInitializersUseLegacyFailureProtocol)
+    ir.remembers_klib_initializer_failures()
 }
 
 /// The statics one class runs when it is initialized.
