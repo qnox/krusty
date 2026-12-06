@@ -5993,6 +5993,19 @@ fun destructured(line: String) = run {
         Some((reference, _)) => format!("{reference}."),
         None => message.to_string(),
     };
+    let error = |lo, hi, message: &str| {
+        (
+            0,
+            crate::diag::Span::new(lo, hi),
+            None,
+            crate::diag::Severity::Error,
+            crate::diag::DiagnosticKind::Compiler,
+            message.to_string(),
+            None,
+        )
+    };
+    let component =
+        |name| format!("Destructuring of type '<error>' requires operator function '{name}()'.");
     assert_eq!(
         diagnostics
             .diags
@@ -6008,42 +6021,10 @@ fun destructured(line: String) = run {
             ))
             .collect::<Vec<_>>(),
         vec![
-            (
-                0,
-                crate::diag::Span::new(70, 83),
-                None,
-                crate::diag::Severity::Error,
-                crate::diag::DiagnosticKind::Compiler,
-                "Unresolved reference 'undefinedCall'.".to_string(),
-                None,
-            ),
-            (
-                0,
-                crate::diag::Span::new(175, 190),
-                None,
-                crate::diag::Severity::Error,
-                crate::diag::DiagnosticKind::Compiler,
-                "Unresolved reference 'undefinedMember'.".to_string(),
-                None,
-            ),
-            (
-                0,
-                crate::diag::Span::new(148, 201),
-                None,
-                crate::diag::Severity::Error,
-                crate::diag::DiagnosticKind::Compiler,
-                "krusty: cannot destructure this type (no operator 'component1')".to_string(),
-                None,
-            ),
-            (
-                0,
-                crate::diag::Span::new(148, 201),
-                None,
-                crate::diag::Severity::Error,
-                crate::diag::DiagnosticKind::Compiler,
-                "krusty: cannot destructure this type (no operator 'component2')".to_string(),
-                None,
-            ),
+            error(70, 83, "Unresolved reference 'undefinedCall'."),
+            error(175, 190, "Unresolved reference 'undefinedMember'."),
+            error(148, 201, &component("component1")),
+            error(148, 201, &component("component2")),
         ],
     );
 }
@@ -6253,32 +6234,32 @@ fun conditional(r: Runtime?, flag: Boolean) = run {
         .find(|declaration| index.declaration_name(*declaration) == Some("conditional"))
         .and_then(|declaration| index.signature(declaration));
     assert_eq!(signature, None);
+    // kotlinc reports the unsafe call alone: `status` exists on `Runtime`.
+    assert_eq!(diagnostics.diags.len(), 1);
+    let diagnostic = &diagnostics.diags[0];
+    let expected =
+        crate::diagnostic_wording::unsafe_call(analysis.files[0].language.reference, "Runtime?");
     assert_eq!(
-        diagnostics
-            .diags
-            .iter()
-            .map(|diagnostic| (
-                diagnostic.file,
-                diagnostic.span,
-                diagnostic.editor_span,
-                diagnostic.severity,
-                diagnostic.kind,
-                diagnostic.msg.as_str(),
-                diagnostic.identity,
-            ))
-            .collect::<Vec<_>>(),
-        // kotlinc reports the unsafe call alone: `status` exists on `Runtime`.
-        vec![
-            (
-                0,
-                crate::diag::Span::new(124, 125),
-                None,
-                crate::diag::Severity::Error,
-                crate::diag::DiagnosticKind::Compiler,
-                "Only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'Runtime?'.",
-                None,
-            ),
-        ],
+        (
+            diagnostic.file,
+            diagnostic.span,
+            diagnostic.editor_span,
+            diagnostic.severity,
+            diagnostic.kind,
+            diagnostic.name,
+            diagnostic.msg.as_str(),
+            diagnostic.identity,
+        ),
+        (
+            0,
+            crate::diag::Span::new(124, 125),
+            None,
+            crate::diag::Severity::Error,
+            crate::diag::DiagnosticKind::Compiler,
+            Some(expected.name),
+            expected.message.as_str(),
+            None,
+        ),
     );
 }
 

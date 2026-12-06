@@ -7,6 +7,8 @@ mod nullable_actual;
 use nullable_actual::{flexible_variable_argument, nullable_generic_actual};
 mod bound_relations;
 mod call_constraints;
+mod empty_intersection;
+pub(crate) use empty_intersection::{inferred_empty_intersections, EmptyIntersectionKind};
 mod call_site_variables;
 mod classifier_application_join;
 pub(crate) use classifier_application_join::join_classifier_applications;

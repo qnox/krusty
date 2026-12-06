@@ -95,9 +95,9 @@ fn realize_function(ir: &mut IrFile, function: FunId) {
 /// of a lambda literal (`LOCAL_FUNCTION_FOR_LAMBDA`): that one guards its own receiver, the
 /// anonymous context parameters of the function type it is checked against, and its value
 /// parameters, a bare `_` or destructuring pattern included, but not the values it captures or the
-/// ones a compiler plugin adds (Compose's `$composer`). An anonymous function (`fun(…) {}`) lowers
-/// to an ordinary private local function and guards nothing, and a suspend lambda becomes a class
-/// whose resumption arguments are null.
+/// ones a compiler plugin adds (Compose's `$composer`). Kotlin 2.5 applies the same contract to
+/// lifted anonymous functions used by invokedynamic. A suspend lambda's class handles its own
+/// resumption arguments.
 fn realize_lambda(ir: &mut IrFile, function: FunId) {
     if ir.suspend_funs.contains(&function) {
         return;
@@ -138,11 +138,27 @@ fn realize_lambda(ir: &mut IrFile, function: FunId) {
 }
 
 pub(super) fn realize(ir: &mut IrFile) {
+    let guards_anonymous_indy = !ir
+        .reference
+        .has(krusty::kotlin_version::Quirk::JvmAnonymousIndyFunctionSkipsParameterChecks);
+    let class_invokes = if guards_anonymous_indy {
+        ir.classes
+            .iter()
+            .filter_map(|class| class.lambda.as_ref().map(|lambda| lambda.invoke))
+            .collect::<HashSet<_>>()
+    } else {
+        HashSet::default()
+    };
     let mut lambdas = ir
         .lambda_origins
         .iter()
-        .filter(|(_, origin)| origin.form == IrLambdaForm::Literal)
-        .map(|(function, _)| *function)
+        .filter_map(|(&function, origin)| {
+            (origin.form == IrLambdaForm::Literal
+                || guards_anonymous_indy
+                    && !class_invokes.contains(&function)
+                    && !ir.inline_only_fns.contains(&function))
+            .then_some(function)
+        })
         .collect::<Vec<_>>();
     lambdas.sort_unstable();
     for function in lambdas {

@@ -100,6 +100,7 @@ fn a_dependency_super_call_uses_its_frozen_nonvirtual_target() {
         declares_parameter_defaults: false,
         default_parameters: Default::default(),
         composable_parameters: Default::default(),
+        target_scheme: None,
     };
     let mut facts = CheckedBackendCallables::default();
     facts

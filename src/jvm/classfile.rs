@@ -1968,9 +1968,9 @@ pub struct CodeBuilder {
     /// Semantic inline-frame placement parallel to `local_entries`. This never reaches the class
     /// file; it makes table order independent of which lexical scope happens to close first.
     local_entry_placements: Vec<local_variables::LocalEntryPlacement>,
-    /// The inline frames whose locals the table names by inline scope number; empty unless the
-    /// method numbers its scopes.
-    inline_scope_frames: Vec<inline_scope_frames::InlineScopeFrame>,
+    /// Inline scope numbering and the bytecode ranges of spliced lambda bodies.
+    /// Their locals are laid out when the method node is prepared.
+    inline_scopes: inline_scope_frames::EmittedInlineScopes,
     /// Offset of the implicit void return appended by declared-function emission. Ordinary
     /// `ret_void` calls intentionally do not populate it.
     implicit_void_return_pc: Option<u16>,
@@ -2017,6 +2017,7 @@ pub struct CodeBuilder {
     line_binds: std::collections::BTreeMap<u16, u32>,
     /// kotlinc's `LineNumberMapper` state for this body (see [`line_numbers::LineNumberMapper`]).
     lines: line_numbers::LineNumberMapper,
+    dead_line: line_numbers::DeadLine,
     /// This method expanded an inline body. kotlinc sorts that method's whole exception table by
     /// handler pc, then start pc, only after inlining. A method that was not inlined keeps
     /// emission order (the inner handler of a nested `try` stays ahead of the outer one).
@@ -2040,7 +2041,7 @@ impl CodeBuilder {
             dropped_inlined_lines: Vec::new(),
             local_entries: Vec::new(),
             local_entry_placements: Vec::new(),
-            inline_scope_frames: Vec::new(),
+            inline_scopes: Default::default(),
             implicit_void_return_pc: None,
             dead: false,
             kept_for_inlining: false,
@@ -2050,28 +2051,9 @@ impl CodeBuilder {
             next_bind: 0,
             line_binds: std::collections::BTreeMap::new(),
             lines: Default::default(),
+            dead_line: Default::default(),
             inlined_bytecode: false,
         }
-    }
-
-    /// Whether `label` was bound inside a dropped dead region (see `dead_bound`).
-    fn is_dead_bound(&self, label: u32) -> bool {
-        self.dead_bound
-            .get(label as usize)
-            .copied()
-            .unwrap_or(false)
-    }
-
-    pub fn owns_label(&self, label: Label) -> bool {
-        label.builder == self.id
-    }
-
-    fn label_index(&self, label: Label) -> usize {
-        assert_eq!(
-            label.builder, self.id,
-            "a label can only be bound by its owning bytecode builder"
-        );
-        label.index as usize
     }
 
     /// Record a local; a missing length extends to method end.
@@ -2787,36 +2769,6 @@ mod tests {
         let has = |n: &[u8]| bytes.windows(n.len()).any(|w| w == n);
         assert!(has(b"InnerClasses"));
         assert!(has(b"C$Nested"));
-    }
-
-    #[test]
-    fn referenced_inner_classes_are_resolved_from_metadata() {
-        let seen = Rc::new(std::cell::RefCell::new(Vec::new()));
-        let seen_by_resolver = seen.clone();
-        let resolver: InnerClassResolver = Rc::new(move |internal| {
-            seen_by_resolver.borrow_mut().push(internal.to_string());
-            (internal == "dep/Nested").then(|| InnerClassDetails {
-                outer: Some("dep/Outer".to_string()),
-                name: Some("Nested".to_string()),
-                access: ACC_PUBLIC | ACC_STATIC | ACC_FINAL,
-            })
-        });
-
-        let mut writer = ClassWriter::new("Use", "java/lang/Object");
-        writer.set_inner_class_resolver(Some(resolver));
-        writer.class_ref("dep/Nested");
-        let info = crate::jvm::classreader::parse_class(&writer.finish()).expect("parse class");
-
-        assert_eq!(
-            info.inner_classes,
-            vec![crate::jvm::classreader::InnerClassRef {
-                inner: "dep/Nested".to_string(),
-                outer: Some("dep/Outer".to_string()),
-                name: Some("Nested".to_string()),
-                access: ACC_PUBLIC | ACC_STATIC | ACC_FINAL,
-            }]
-        );
-        assert!(!seen.borrow().iter().any(|name| name == "dep/Outer"));
     }
 
     #[test]

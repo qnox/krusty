@@ -6,6 +6,7 @@
 //! boundary consumes that identity; it never reconstructs one from an owner or callable spelling.
 
 use super::*;
+use krusty::backend::throwable_storage::{suppression_list_type, SuppressionAccessor};
 
 impl<'a> BodyLowering<'a, '_, '_> {
     /// The provider's bit reinterpretation of `operand`, a `from` scalar, as the equal-width `to`.
@@ -158,6 +159,18 @@ impl<'a> BodyLowering<'a, '_, '_> {
         extension_receiver_parameter: Option<u32>,
         ret: Ty,
     ) -> Option<Result<Option<Value>, Unsupported>> {
+        if let Some(accessor) = realization
+            .declared_signature()
+            .and_then(SuppressionAccessor::from_declaration)
+        {
+            return Some(self.throwable_suppression_access(
+                dispatch_receiver,
+                args,
+                extension_receiver_parameter,
+                accessor,
+                ret,
+            ));
+        }
         let intrinsic = realization
             .compiler_intrinsic
             .or(realization.member_realization.compiler_intrinsic())
@@ -193,11 +206,74 @@ impl<'a> BodyLowering<'a, '_, '_> {
     ) -> Option<&'a krusty::backend::BackendCallableFact> {
         let callables = self.file.callables;
         let getter = callables.callable(callables.property(target)?.getter)?;
+        if getter
+            .declared_signature()
+            .and_then(SuppressionAccessor::from_declaration)
+            == Some(SuppressionAccessor::Getter)
+        {
+            return Some(getter);
+        }
         let intrinsic = getter
             .compiler_intrinsic
             .or(getter.member_realization.compiler_intrinsic());
         super::super::dependency_intrinsics::declaration_operation(intrinsic, getter.semantic_role)
             .map(|_| getter)
+    }
+
+    pub(super) fn throwable_suppression_setter(
+        &self,
+        target: krusty::fir::ExternalPropertyId,
+    ) -> Option<&'a krusty::backend::BackendCallableFact> {
+        let callables = self.file.callables;
+        let setter = callables.callable(callables.property(target)?.setter?)?;
+        (setter
+            .declared_signature()
+            .and_then(SuppressionAccessor::from_declaration)
+            == Some(SuppressionAccessor::Setter))
+        .then_some(setter)
+    }
+
+    fn throwable_suppression_access(
+        &mut self,
+        receiver: Option<u32>,
+        args: &[u32],
+        extension: Option<u32>,
+        accessor: SuppressionAccessor,
+        result: Ty,
+    ) -> Result<Option<Value>, Unsupported> {
+        let list = suppression_list_type();
+        let (Some(receiver), None) = (receiver, extension) else {
+            return Err("a Throwable suppression accessor without an ordinary receiver".into());
+        };
+        let offset = crate::classes::THROWABLE_SUPPRESSED_OFFSET as i32;
+        let object = self.reference(receiver)?;
+        if self.terminated {
+            return Ok(None);
+        }
+        match (accessor, args) {
+            (SuppressionAccessor::Getter, []) if result == list => {
+                self.null_check(object)?;
+                let pointer = self
+                    .carrier(list)
+                    .clif()
+                    .expect("a nullable list is a reference");
+                Ok(Some(self.builder.ins().load(
+                    pointer,
+                    trusted(),
+                    object,
+                    offset,
+                )))
+            }
+            (SuppressionAccessor::Setter, [source]) if result == Ty::Unit => {
+                let value = self.reference(*source)?;
+                if !self.terminated {
+                    self.null_check(object)?;
+                    self.builder.ins().store(trusted(), value, object, offset);
+                }
+                Ok(None)
+            }
+            _ => Err("a Throwable suppression accessor with malformed operands".into()),
+        }
     }
 
     /// Realize an exact provider operation reached through an ordinary member call.
@@ -393,6 +469,12 @@ impl<'a> BodyLowering<'a, '_, '_> {
                     }
                     _ => return Some(Err("a range membership with malformed operands".into())),
                 };
+                // Only the runtime's own range objects are answered here. A floating-point,
+                // comparable or program range is a class whose `contains` extension body runs as
+                // the library declares it.
+                if !self.is_runtime_range(operands.0) {
+                    return None;
+                }
                 return Some(self.facade_range_contains(operands.0, operands.1));
             }
             Some(
@@ -507,6 +589,30 @@ impl<'a> BodyLowering<'a, '_, '_> {
                     }
                     self.runtime_call(symbol, &params, ret, &arguments)
                 })());
+            }
+            Some(krusty::backend::BackendCompilerIntrinsic::UncheckedArrayGet { array }) => {
+                let (None, [source, index]) = (receiver, args) else {
+                    return Some(Err("an unchecked array read with malformed operands".into()));
+                };
+                if self.checked_type(*source).map(Ty::non_null) != Some(array) {
+                    return Some(Err(
+                        "an unchecked array read of an array of another type".into()
+                    ));
+                }
+                return Some(self.array_get(*source, *index, ret, IndexCheck::Unchecked));
+            }
+            Some(krusty::backend::BackendCompilerIntrinsic::UncheckedArraySet { array }) => {
+                let (None, [target, index, value]) = (receiver, args) else {
+                    return Some(Err(
+                        "an unchecked array store with malformed operands".into()
+                    ));
+                };
+                if self.checked_type(*target).map(Ty::non_null) != Some(array) {
+                    return Some(Err(
+                        "an unchecked array store into an array of another type".into(),
+                    ));
+                }
+                return Some(self.array_set(*target, *index, *value, IndexCheck::Unchecked));
             }
             Some(krusty::backend::BackendCompilerIntrinsic::ArrayCopy { array }) => {
                 let (None, [source, from, destination, to, count]) = (receiver, args) else {
@@ -646,7 +752,9 @@ impl<'a> BodyLowering<'a, '_, '_> {
                 Some(IrIntrinsic::StringLength)
             }
             Some(krusty::backend::BackendCompilerIntrinsic::NullableAnyToString) => {
-                Some(IrIntrinsic::NullableAnyToString)
+                Some(IrIntrinsic::NullableAnyToString {
+                    inline_dependency: None,
+                })
             }
             _ => None,
         };

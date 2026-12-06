@@ -227,9 +227,77 @@ fn inline_template_superclasses_are_frozen_in_pass_one() {
     }
     // The backends read the fact from the frozen module classes: the class has its dependency
     // shape, and the support unit materializing it lays it out for a subclass in another file.
-    let classes =
-        crate::backend::class_tables::module_classes::ModuleClasses::from_resolved_index(index);
+    let classes = crate::backend::class_tables::module_classes::ModuleClasses::from_resolved_index(
+        index,
+        &|_| false,
+    );
     assert!(classes.is_dependency_class(observable));
     assert!(classes.is_inline_template_superclass(observable));
     assert_eq!(classes.subclasses_of(observable).count(), 0);
+}
+
+#[test]
+fn an_enum_inherits_the_enum_compare_to_that_implements_comparable() {
+    let Some(libraries) = native_stdlib() else {
+        return;
+    };
+    let mut diags = DiagSink::new();
+    let platform = crate::frontend::PlatformProvider::new(
+        crate::compilation_target::CompilationTarget::Native,
+        Box::new(libraries.for_compilation()),
+    );
+    let analysis = crate::frontend::analyze_source_set(
+        &["enum class Letter { A, B }\nclass Plain\nenum class Own { A; override fun toString() = \"own\" }\n"],
+        platform,
+        &mut diags,
+    );
+    assert!(diags.diags.is_empty(), "{:?}", diags.diags);
+    let index = analysis
+        .streamed
+        .as_ref()
+        .expect("Pass 1 must finalize")
+        .module
+        .index();
+    let inherited = |name: &str| {
+        let classifier = (0..index.declaration_count())
+            .map(|raw| crate::fir::DeclarationId::from_raw(raw as u32))
+            .find(|declaration| index.declaration_name(*declaration) == Some(name))
+            .expect("named classifier");
+        index
+            .inherited_superclass_members(classifier)
+            .iter()
+            .map(|member| {
+                (
+                    member.superclass.render(),
+                    member.forwarder.name.to_string(),
+                    member
+                        .forwarder
+                        .call
+                        .parameters
+                        .iter()
+                        .map(|ty| ty.get())
+                        .collect::<Vec<_>>(),
+                    member.forwarder.call.result.get(),
+                    member
+                        .forwarder
+                        .overridden
+                        .iter()
+                        .map(|declaration| declaration.owner.render())
+                        .collect::<Vec<_>>(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let compare_to = |class: &str| {
+        (
+            "kotlin/Enum".to_owned(),
+            "compareTo".to_owned(),
+            vec![crate::types::Ty::obj(class)],
+            crate::types::Ty::Int,
+            vec!["kotlin/Comparable".to_owned()],
+        )
+    };
+    assert_eq!(inherited("Letter"), [compare_to("Letter")]);
+    assert_eq!(inherited("Own"), [compare_to("Own")]);
+    assert!(inherited("Plain").is_empty());
 }

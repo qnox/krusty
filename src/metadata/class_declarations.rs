@@ -375,6 +375,7 @@ enum CapturedParameters {
 /// What a target sets on a class's record header: options of the compilation, the class's version
 /// requirement, and how it approximates a non-denotable intersection.
 pub struct ClassTailOptions<'a> {
+    pub reference: crate::kotlin_version::ReferenceProfile,
     pub param_assertions: bool,
     pub annotations_in_metadata: bool,
     pub annotation_defaults_in_metadata: bool,
@@ -408,6 +409,7 @@ impl ClassDeclarationRecord {
         nested: &'a [&'a str],
     ) -> ClassTail<'a> {
         ClassTail {
+            reference: options.reference,
             intersection_approximation: options.intersection,
             classifier_applications: options.classifier_applications,
             spellings: self.spellings.clone(),
@@ -989,10 +991,13 @@ pub(crate) fn build(ir: &IrFile, c: &IrClass) -> Option<ClassDeclarationRecord> 
         declared
     } else if c.is_full_value {
         let mut declared = declared_method_list;
-        if c.is_abstract || c.is_sealed {
-            declared.extend(open_value_class_functions(ir, c));
-        } else {
+        if !c.is_abstract && !c.is_sealed {
             declared.extend(structural_functions(ir, c));
+        } else if !ir
+            .reference
+            .has(crate::kotlin_version::Quirk::OpenValueClassMetadataOmitsImplicitAnyMembers)
+        {
+            declared.extend(open_value_class_functions(ir, c));
         }
         declared
     } else {

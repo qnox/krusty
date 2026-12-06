@@ -113,17 +113,6 @@ impl<'a, 's> Candidate<'a, 's> {
         }
     }
 
-    /// A suspend body is a suspend function of the unit, as a source one is of its file: the common
-    /// coroutine preparation gives it its continuation and state machine. An inline-only prepared
-    /// copy is registered too, because membership is what makes a call of it a suspension point of
-    /// its caller; coroutine preparation skips the template itself (it is never emitted, so it gets
-    /// no state machine) and its call sites are expanded from its body.
-    pub(super) fn register_suspension(&self, ir: &mut IrFile) {
-        if self.function.base.flags & crate::metadata::function_flags::IS_SUSPEND != 0 {
-            ir.suspend_funs.push(self.declared);
-        }
-    }
-
     /// Declare it, which is `identity`, as one the unit expands at each call, unless it is the
     /// selected `root`: the root is lowered as the declaration it is, and a call of an inline
     /// callee is expanded.
@@ -290,8 +279,16 @@ fn sign_type_parameters(
 /// Expand every call of an inline function of the unit in `ir`, including the calls a copied body
 /// itself makes.
 pub(super) fn expand_calls(ir: &mut IrFile) -> Result<(), KlibBodyDeclineReason> {
+    expand_calls_from(ir, 0)
+}
+
+/// Expand newly lowered template calls without rewriting expressions from earlier lowerings.
+pub(in super::super) fn expand_calls_from(
+    ir: &mut IrFile,
+    first: usize,
+) -> Result<(), KlibBodyDeclineReason> {
     let mut sites = Vec::new();
-    for site in 0..ir.exprs.len() as ExprId {
+    for site in first as ExprId..ir.exprs.len() as ExprId {
         if inline_callee(ir, site)?.is_some() {
             sites.push(site);
         }

@@ -349,14 +349,6 @@ impl<'a> KlibCalleeFacts<'a> {
         super::type_evidence::satisfies(self.class_type_oracle, parameters, argument, bound)
     }
 
-    pub(super) fn classifier_parameter_bounds(
-        &self,
-        owner: crate::types::TypeName,
-        index: usize,
-    ) -> Vec<crate::types::Ty> {
-        super::type_evidence::classifier_parameter_bounds(self.class_type_oracle, owner, index)
-    }
-
     pub(super) fn same_type(&self, left: crate::types::Ty, right: crate::types::Ty) -> bool {
         super::type_evidence::same_type(self.class_type_oracle, left, right)
     }
@@ -443,6 +435,40 @@ impl<'a> KlibCalleeFacts<'a> {
             bodies,
             self,
         )
+    }
+
+    /// The edges of the statements every caller of the constructor `identity` of a class the
+    /// target lays out runs after its delegation within the class.
+    pub(crate) fn target_class_constructor_callees(
+        &self,
+        identity: &KlibDependencyCallable,
+        bodies: &crate::klib_libraries::KlibDeclarationBodies,
+    ) -> Result<Option<Vec<KlibDependencyCallable>>, super::decline::KlibBodyDeclineReason> {
+        super::class_initialization::target_class_delegation_callees(
+            self.initialized_class_member(identity)?,
+            bodies,
+            self,
+        )
+    }
+
+    /// Declines, as the body unit's linker does, when a local class delegates to the constructor
+    /// `identity` of a class the target lays out whose callers run its own statements.
+    pub(crate) fn check_superclass_delegation(
+        &self,
+        identity: &KlibDependencyCallable,
+        bodies: &crate::klib_libraries::KlibDeclarationBodies,
+    ) -> Result<(), super::decline::KlibBodyDeclineReason> {
+        let Some(selected) = self.selected_constructor(identity)? else {
+            return Ok(());
+        };
+        let represents = |classifier| self.target_represents(classifier);
+        super::class_initialization::linked_constructor_expansion(
+            selected,
+            bodies,
+            super::class_initialization::ConstructorExpansionTarget::dependency_unit(&represents),
+            super::body_lowering::ConstructorRole::Delegation,
+        )
+        .map(|_| ())
     }
 
     /// The library objects the initialization of the class `identity` constructs reads as values.
@@ -681,6 +707,41 @@ impl<'a> KlibCalleeFacts<'a> {
             Some(bodies),
         )?;
         Ok(Some(operation))
+    }
+
+    /// Authenticate a declaration the target recognizes by its exact declared signature and
+    /// implements without lowering its serialized body.
+    pub(crate) fn target_callable(
+        &self,
+        identity: &KlibDependencyCallable,
+        bodies: &crate::klib_libraries::KlibDeclarationBodies,
+        supports: &dyn Fn(crate::libraries::DependencyCallableSignature<'_>) -> bool,
+    ) -> Result<bool, super::decline::KlibBodyDeclineReason> {
+        use super::decline::KlibBodyDeclineReason;
+        use super::function_lowering::{selected_function_header, HeaderPurpose};
+        let selected = match self.get(identity) {
+            Some(KlibCalleeFact::Ambiguous) => {
+                return Err(KlibBodyDeclineReason::SignatureMismatch(
+                    "conflicting provider contracts for a target declaration".to_owned(),
+                ));
+            }
+            Some(KlibCalleeFact::Selected(callables)) => callables[0],
+            None => return Ok(false),
+        };
+        if !selected.declared_signature().is_some_and(supports) {
+            return Ok(false);
+        }
+        let (arena, declaration) = bodies
+            .function(identity)
+            .ok_or(KlibBodyDeclineReason::Unjoined)?;
+        selected_function_header(
+            selected,
+            HeaderPurpose::External,
+            arena,
+            declaration,
+            Some(bodies),
+        )?;
+        Ok(true)
     }
 
     pub(crate) fn with_declaration(&self, declaration: KlibBodyCallable<'a>) -> Self {

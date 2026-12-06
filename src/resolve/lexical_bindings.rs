@@ -389,6 +389,7 @@ impl Checker<'_> {
         parameter: &Param,
         ty: Ty,
         inherited_equality_bound: Option<Ty>,
+        equality_bound_owner: Option<Ty>,
         is_context_parameter: bool,
     ) {
         if is_context_parameter {
@@ -401,8 +402,10 @@ impl Checker<'_> {
             &parameter.name,
             LexicalValueRole::Parameter(parameter.span),
         );
-        if let Some(bound) = self
-            .equality_bound_parameter_ty(scope, parameter)
+        let explicit = self.with_parameter_policies(scope, parameter.into(), |checker| {
+            checker.check_explicit_equality_bound(scope, parameter, equality_bound_owner)
+        });
+        if let Some(bound) = explicit
             .or(inherited_equality_bound)
             .filter(|bound| self.receiver_is_assignable(*bound, ty))
         {

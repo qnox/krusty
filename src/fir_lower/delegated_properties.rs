@@ -474,6 +474,7 @@ pub(super) fn materialize_member_delegate(
     ir.classes[class_id as usize].properties.push(IrProperty {
         origin: crate::ir::IrPropertyOrigin::Declaration,
         name: property.name.clone(),
+        declaration_span: property.declaration_source.map(|source| source.declaration),
         diagnostic_span: property.diagnostic_span,
         getter_diagnostic_span: property.getter_diagnostic_span,
         setter_diagnostic_span: property.setter_diagnostic_span,
@@ -760,6 +761,7 @@ pub(super) fn materialize_member_extension_delegate(
         .or_default()
         .push(crate::ir::MemberExtProp {
             name: property.name.clone(),
+            declaration_span: property.declaration_source.map(|source| source.declaration),
             diagnostic_span: property.diagnostic_span,
             getter_diagnostic_span: property.getter_diagnostic_span,
             setter_diagnostic_span: property.setter_diagnostic_span,

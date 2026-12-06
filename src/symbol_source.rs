@@ -56,6 +56,16 @@ impl SymbolNamespace {
         }
     }
 
+    /// Written extensions belong to the declaration's package. A companion block's own
+    /// declarations belong to the owning classifier.
+    pub(crate) fn publishes_top_level_callable(
+        self,
+        package: TypeName,
+        companion_block_owner: Option<TypeName>,
+    ) -> bool {
+        self == companion_block_owner.map_or(Self::Package(package), Self::Classifier)
+    }
+
     /// Decompose a classifier identity into its semantic namespace and final source segment. A
     /// top-level classifier always has a package namespace, including `Package(TypeName::ROOT)`;
     /// a nested classifier has its immediate classifier as namespace.
@@ -141,6 +151,13 @@ pub trait SymbolSource {
         (record.classifier_name == Some(internal))
             .then(|| record.classifier.clone())
             .flatten()
+    }
+
+    /// The declaration at an already-resolved hierarchy identity. A platform superclass
+    /// can implement a common expect member without being in the common source-name scope.
+    /// This operation is only for walking those checked supertype edges.
+    fn classifier_for_hierarchy(&self, internal: TypeName) -> Option<std::sync::Arc<LibraryType>> {
+        self.classifier(internal)
     }
 
     /// The classifier an `expect` classifier `internal` stands for in the source this provider
@@ -378,6 +395,13 @@ impl SymbolSource for CompositeSource<'_> {
             .find_map(|child| child.actualized_expect(internal))
     }
 
+    fn classifier_for_hierarchy(&self, internal: TypeName) -> Option<std::sync::Arc<LibraryType>> {
+        let internal = self.actualized_expect(internal).unwrap_or(internal);
+        self.children
+            .iter()
+            .find_map(|child| child.classifier_for_hierarchy(internal))
+    }
+
     fn sees_function(&self, function: &crate::libraries::FunctionInfo) -> bool {
         self.children
             .iter()
@@ -531,6 +555,9 @@ impl SymbolSource for CompositeSource<'_> {
                     classifier,
                     builtin_classifier,
                     callables,
+                    companion_extensions: Callables::concat(
+                        records.iter().map(|record| &record.companion_extensions),
+                    ),
                     importable_declaration,
                 })
             }
@@ -639,6 +666,10 @@ impl SymbolSource for CachedCompositeSource<'_> {
 
     fn actualized_expect(&self, internal: TypeName) -> Option<TypeName> {
         self.source.actualized_expect(internal)
+    }
+
+    fn classifier_for_hierarchy(&self, internal: TypeName) -> Option<std::sync::Arc<LibraryType>> {
+        self.source.classifier_for_hierarchy(internal)
     }
 
     fn sees_function(&self, function: &crate::libraries::FunctionInfo) -> bool {
@@ -954,6 +985,7 @@ mod tests {
                 crate::libraries::Callables::None
             };
             std::rc::Rc::new(ResolvedSymbols {
+                companion_extensions: crate::libraries::Callables::None,
                 classifier_declaration: classifier
                     .as_ref()
                     .and(classifier_name)

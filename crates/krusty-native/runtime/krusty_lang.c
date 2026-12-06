@@ -411,10 +411,14 @@ typedef struct KThrowable {
     /* The throwable this one was given as its cause, or NULL. Kotlin's `Throwable.cause` is a
        `val` set once by a constructor, so there is nothing to write after construction. */
     KRef cause;
+    KRef suppressed;
 } KThrowable;
 
-static const uint32_t kt_throwable_offsets[] = {offsetof(KThrowable, message),
-                                                offsetof(KThrowable, cause)};
+static const uint32_t kt_throwable_offsets[] = {
+    offsetof(KThrowable, message),
+    offsetof(KThrowable, cause),
+    offsetof(KThrowable, suppressed),
+};
 
 KRef kt_throwable_to_string(KRef self) {
     const KType *type = self->header.type;
@@ -435,7 +439,7 @@ static const kt_fn kt_throwable_vtable[] = {(kt_fn)kt_any_equals, (kt_fn)kt_any_
     const KType identifier = {                                                                     \
         KT_NAMED(package, simple),                                                                 \
         .instance_size = sizeof(KThrowable),                                                       \
-        /* `message` and `cause`, counted from the array rather than written out, so adding a      \
+        /* The reference count follows the offsets array so adding a      \
            field to `KThrowable` cannot leave one of them untraced. */                             \
         .reference_count =                                                                         \
             (uint32_t)(sizeof(kt_throwable_offsets) / sizeof(kt_throwable_offsets[0])),            \
@@ -454,6 +458,12 @@ KT_THROWABLE_TYPE(kt_type_illegal_state_exception, "kotlin.", "IllegalStateExcep
 KT_THROWABLE_TYPE(kt_type_illegal_argument_exception, "kotlin.", "IllegalArgumentException",
                   &kt_type_runtime_exception)
 KT_THROWABLE_TYPE(kt_type_assertion_error, "kotlin.", "AssertionError", &kt_type_error)
+KT_THROWABLE_TYPE(kt_type_exception_in_initializer_error, "kotlin.",
+                  "ExceptionInInitializerError", &kt_type_error)
+KT_THROWABLE_TYPE(kt_type_no_class_def_found_error, "kotlin.",
+                  "NoClassDefFoundError", &kt_type_error)
+static KT_THROWABLE_TYPE(kt_type_file_failed_to_initialize, "kotlin.native.internal.",
+                         "FileFailedToInitializeException", &kt_type_error)
 KT_THROWABLE_TYPE(kt_type_null_pointer_exception, "kotlin.", "NullPointerException",
                   &kt_type_runtime_exception)
 KT_THROWABLE_TYPE(kt_type_class_cast_exception, "kotlin.", "ClassCastException",
@@ -484,7 +494,7 @@ KRef kt_throwable_new(const KType *type, KRef message) {
     /* `message` stays in this parameter across the allocation: it is its root.
 
        The size is the DESCRIPTOR's, not `KThrowable`'s: a subclass of `Throwable` lays its own
-       fields out after these two, and an object allocated at the base size would have them overrun
+       fields out after this prefix, and an object allocated at the base size would have them overrun
        into whatever the heap put next. */
     KThrowable *thrown = (KThrowable *)kt_gc_allocate(type, type->instance_size);
     thrown->message = message;
@@ -512,18 +522,19 @@ KRef kt_throwable_new_with_cause(const KType *type, KRef message, KRef cause) {
    program's exception rather than a throwable built around the `null` the rendering came back
    with. */
 KRef kt_throwable_new_from_cause(const KType *type, KRef cause) {
-    KRef message = cause == NULL ? NULL : kt_to_string(cause);
+    KRef message = kt_throwable_render_message(cause);
     if (kt_raised()) {
         return NULL;
     }
     return kt_throwable_new_with_cause(type, message, cause);
 }
 
-/* The message `Throwable(cause)` gives an object the GENERATOR builds rather than this runtime —
-   a class of the program extending `Throwable`, whose fields the constructor writes in place. The
-   rendering is Kotlin's `cause?.toString()`, and it lives here because `toString` does. */
-KRef kt_throwable_message_of_cause(KRef cause) {
-    return cause == NULL ? NULL : kt_to_string(cause);
+KRef kt_throwable_render_message(KRef object) {
+    return object == NULL ? NULL : kt_to_string(object);
+}
+
+KRef kt_throwable_cause_of_message(KRef object) {
+    return kt_is_instance(object, &kt_type_throwable) ? object : NULL;
 }
 
 KRef kt_throwable_message(KRef self) { return ((KThrowable *)self)->message; }
@@ -950,6 +961,25 @@ void kt_throw(KRef thrown) {
 /* The in-flight exception, for the check a call site makes and for the clause that matches it. */
 KRef kt_pending_exception(void) { return kt_pending; }
 
+void kt_wrap_class_initialization_failure(void) {
+    KRef cause = kt_pending_exception();
+    if (cause != NULL && !kt_is_instance(cause, &kt_type_error)) {
+        kt_throw(kt_throwable_new_with_cause(&kt_type_exception_in_initializer_error, NULL, cause));
+    }
+}
+
+void kt_throw_failed_class_initialization(KRef message) {
+    kt_throw(kt_throwable_new(&kt_type_no_class_def_found_error, message));
+}
+
+/* The pre-2.5 Kotlin/Native wrapper is also used for a failed class or singleton. */
+void kt_throw_legacy_initializer_failure(kt_boolean first_attempt) {
+    KRef cause = first_attempt ? kt_pending_exception() : NULL;
+    const char message[] = "There was an error during file or class initialization";
+    kt_throw(kt_throwable_new_with_cause(&kt_type_file_failed_to_initialize,
+                                        kt_string_utf8(message, (kt_int)(sizeof(message) - 1)), cause));
+}
+
 /* A `catch` clause took it: nothing is in flight any more. */
 void kt_clear_pending(void) { kt_pending = NULL; }
 
@@ -969,18 +999,10 @@ void kt_clear_pending(void) { kt_pending = NULL; }
    code. */
 void kt_check_uncaught(void) { kt_report_uncaught("main", 4); }
 
-void kt_report_uncaught(const char *thread, size_t thread_length) {
-    if (kt_pending == NULL) {
-        return;
-    }
-    KRef uncaught = kt_pending;
-    kt_clear_pending();
-    kt_sys_write(2, "Exception in thread \"", 21);
-    kt_sys_write(2, thread, thread_length);
-    kt_sys_write(2, "\" ", 2);
+static void kt_write_uncaught_exception(KRef thrown, const char *thread, size_t thread_length) {
     kt_int length = 0;
     KRef storage = NULL;
-    const char *bytes = kt_render(uncaught, &length, &storage);
+    const char *bytes = kt_render(thrown, &length, &storage);
     if (kt_raised()) {
         const KType *raised = kt_pending->header.type;
         kt_sys_write(2, "\nException: ", 12);
@@ -992,6 +1014,23 @@ void kt_report_uncaught(const char *thread, size_t thread_length) {
     }
     kt_sys_write(2, bytes, (size_t)length);
     kt_sys_write(2, "\n", 1);
+}
+
+void kt_report_uncaught(const char *thread, size_t thread_length) {
+    if (kt_pending == NULL) {
+        return;
+    }
+    KRef uncaught = kt_pending;
+    kt_clear_pending();
+    kt_sys_write(2, "Exception in thread \"", 21);
+    kt_sys_write(2, thread, thread_length);
+    kt_sys_write(2, "\" ", 2);
+    kt_write_uncaught_exception(uncaught, thread, thread_length);
+    for (KRef cause = kt_throwable_cause(uncaught); cause != NULL;
+         cause = kt_throwable_cause(cause)) {
+        kt_sys_write(2, "Caused by: ", 11);
+        kt_write_uncaught_exception(cause, thread, thread_length);
+    }
     kt_sys_exit(134);
 }
 

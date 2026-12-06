@@ -253,6 +253,8 @@ fun box(): String {\n\
 
 #[test]
 fn legacy_unqualified_entries_inside_an_enum_keeps_the_outer_property() {
+    use krusty::kotlin_version::{environment_release, KotlinVersion};
+
     const SRC: &str = "\
 // LANGUAGE: -PrioritizedEnumEntries\n\
 enum class E0 {\n\
@@ -271,6 +273,20 @@ fun box(): String {\n\
     if (Shadowing.E0.E.test() != \"OK\") return \"shadow\"\n\
     return \"OK\"\n\
 }\n";
+    if environment_release() >= KotlinVersion::V2_5_0 {
+        let retired = common::compiler_diagnostics_with_shared_args(
+            &[("EnumEntries.kt", SRC)],
+            &[common::stdlib_jar()],
+            &["-XXLanguage:-PrioritizedEnumEntries".to_owned()],
+        );
+        assert_eq!(retired.reference_code, 1, "{}", retired.reference_stderr);
+        assert!(retired.reference_stderr.contains(
+            "error: the following features cannot be disabled manually, because the version they first appeared in is no longer supported:\nPrioritizedEnumEntries"
+        ));
+        assert_eq!(retired.krusty_code, retired.reference_code);
+        assert_eq!(retired.krusty_stderr, retired.reference_stderr);
+        return;
+    }
     common::expect_box_same_as_kotlinc(SRC, "enum_entries_unqualified_legacy");
 }
 

@@ -427,48 +427,96 @@ fn declare_wrapper(
     let method = forwarding_method(ir, class_id, name, target, function_arity, suspend_adapted);
     let class = &mut ir.classes[class_id as usize];
     class.methods.push(method);
-    let boxes_primitive_result = crate::override_results::boxes_sam_result(target);
-    if boxes_primitive_result {
-        let erased_params = target
-            .declared_parameters
-            .iter()
-            .copied()
-            .map(krusty::jvm::bridge_erasure::bridge_erasure)
-            .collect::<Vec<_>>();
-        for result in crate::override_results::sam_results_boxed_over(target) {
-            let erased_ret = krusty::jvm::bridge_erasure::bridge_erasure(result);
-            if class.bridges.iter().any(|bridge| {
-                bridge.name == target.method
-                    && bridge.erased_params == erased_params
-                    && bridge.erased_ret == erased_ret
-            }) {
-                continue;
-            }
-            class.bridges.push(krusty::ir::Bridge {
-                kind: krusty::ir::BridgeKind::Function,
-                target_function: Some(method),
-                parameters: target
-                    .parameter_identities
-                    .iter()
-                    .cloned()
-                    .zip(target.declared_parameters.iter().copied())
-                    .map(|(identity, semantic)| krusty::ir::BridgeParameter { identity, semantic })
-                    .collect(),
-                name: target.method.clone(),
-                erased_params: erased_params.clone(),
-                erased_ret,
-                concrete_params: target.declared_parameters.clone(),
-                concrete_ret: Ty::nullable(target.declared_result),
-                target_ret: None,
-                overridden_owner: None,
-                collection_barrier: None,
-                barrier_plan: None,
-                special: false,
-                module_name_bridge: false,
-                target_name: None,
-                property_implementation: None,
-            });
+    let boxes_primitive_result = crate::override_results::sam_interface_results_boxed_over(target)
+        .next()
+        .is_some();
+    let own = wrapper_slot(
+        target,
+        &target.interface_parameters,
+        if boxes_primitive_result {
+            Ty::nullable(target.interface_result)
+        } else {
+            target.interface_result
+        },
+        // The method itself takes the continuation, whatever erased parameter the declaration it
+        // implements gives it.
+        Ty::obj("kotlin/coroutines/Continuation"),
+    );
+    let own_descriptor = slot_descriptor(&own);
+    let declared = wrapper_slot(
+        target,
+        &target.declared_parameters,
+        target.declared_result,
+        crate::sam_slots::continuation_slot(Some(target.method_target)),
+    );
+    // kotlinc bridges every erased slot of the override family the wrapper's method does not wear.
+    let mut slots = vec![declared];
+    for slot in crate::sam_slots::family_slots(
+        target,
+        |parameters| {
+            parameters
+                .iter()
+                .copied()
+                .map(krusty::jvm::bridge_erasure::bridge_erasure)
+                .collect()
+        },
+        krusty::jvm::bridge_erasure::bridge_erasure,
+    ) {
+        if !slots.contains(&slot) {
+            slots.push(slot);
         }
+    }
+    for slot in slots {
+        if slot_descriptor(&slot) == own_descriptor {
+            continue;
+        }
+        let (erased_params, erased_ret) = slot;
+        if class.bridges.iter().any(|bridge| {
+            bridge.name == target.method
+                && bridge.erased_params == erased_params
+                && bridge.erased_ret == erased_ret
+        }) {
+            continue;
+        }
+        // The bridge calls the method itself: its concrete parameters are the method's own, the
+        // continuation of a suspend one a `Continuation`, and its result the method's physical one.
+        let mut concrete_params = target.interface_parameters.clone();
+        let mut parameters = target
+            .parameter_identities
+            .iter()
+            .cloned()
+            .zip(target.interface_parameters.iter().copied())
+            .map(|(identity, semantic)| krusty::ir::BridgeParameter { identity, semantic })
+            .collect::<Vec<_>>();
+        let concrete_ret = if target.suspend {
+            let continuation = Ty::obj("kotlin/coroutines/Continuation");
+            concrete_params.push(continuation);
+            parameters.push(krusty::ir::BridgeParameter {
+                identity: krusty::fir::ResolvedParameterIdentity::SuspendCompletion,
+                semantic: continuation,
+            });
+            Ty::nullable(Ty::obj("kotlin/Any"))
+        } else {
+            own.1
+        };
+        class.bridges.push(krusty::ir::Bridge {
+            kind: krusty::ir::BridgeKind::Function,
+            target_function: Some(method),
+            parameters,
+            name: target.method.clone(),
+            erased_params,
+            erased_ret,
+            concrete_params,
+            concrete_ret,
+            target_ret: None,
+            overridden_owner: None,
+            collection_barrier: None,
+            barrier_plan: None,
+            special: false,
+            module_name_bridge: false,
+            target_name: None,
+            property_implementation: None,
+        });
     }
     class.sam_wrapper = Some(krusty::ir::IrSamWrapperClass {
         interface: target.classifier,
@@ -479,6 +527,45 @@ fn declare_wrapper(
         function_adapter,
     });
     name
+}
+
+/// The slot a wrapper's method of `parameters` and `result` occupies: a suspend method takes its
+/// continuation after the value parameters and returns `Object`.
+fn wrapper_slot(
+    target: &IrSamTarget,
+    parameters: &[Ty],
+    result: Ty,
+    continuation: Ty,
+) -> (Vec<Ty>, Ty) {
+    let mut erased = parameters
+        .iter()
+        .copied()
+        .map(krusty::jvm::bridge_erasure::bridge_erasure)
+        .collect::<Vec<_>>();
+    if target.suspend {
+        erased.push(continuation);
+        return (erased, Ty::obj("java/lang/Object"));
+    }
+    (erased, krusty::jvm::bridge_erasure::bridge_erasure(result))
+}
+
+/// The result a wrapper's method returns in the common IR. A suspend function type's `invoke` returns
+/// the `Any?` its continuation contract gives (the numbered `FunctionN`'s erased `R`), so the call
+/// is passed through; any other method returns the interface's own view of its result.
+fn method_result(target: &IrSamTarget) -> Ty {
+    if target.suspend && target.method_target == krusty::ir::IrSamMethod::FunctionTypeInvoke {
+        target.declared_result
+    } else {
+        target.interface_result
+    }
+}
+
+/// The JVM descriptor of a slot: two slots collide exactly where their descriptors do.
+fn slot_descriptor((parameters, result): &(Vec<Ty>, Ty)) -> String {
+    krusty::jvm::names::method_descriptor(
+        &krusty::jvm::method_descriptors::jvm_tys(parameters),
+        krusty::jvm::method_descriptors::jvm_declared_ty(result),
+    )
 }
 
 /// Exact compiler-generated child identity of one file facade's wrapper for `target`.
@@ -546,7 +633,7 @@ fn forwarding_method(
     let argument_count = if suspend_adapted {
         function_arity
     } else {
-        target.declared_parameters.len()
+        target.interface_parameters.len()
     };
     let arguments = (1..=argument_count)
         .map(|parameter| {
@@ -555,12 +642,15 @@ fn forwarding_method(
             ))
         })
         .collect();
-    let invoke_result = if crate::override_results::boxes_sam_result(target) {
-        Ty::nullable(target.declared_result)
+    let boxes_result = crate::override_results::sam_interface_results_boxed_over(target)
+        .next()
+        .is_some();
+    let invoke_result = if boxes_result {
+        Ty::nullable(target.interface_result)
     } else {
-        target.declared_result
+        method_result(target)
     };
-    let mut invoke_params = target.declared_parameters.clone();
+    let mut invoke_params = target.interface_parameters.clone();
     if suspend_adapted {
         invoke_params.truncate(argument_count);
     }
@@ -571,9 +661,9 @@ fn forwarding_method(
         ret: invoke_result,
     });
     if target.suspend && !suspend_adapted {
-        ir.suspend_calls.insert(invoke, target.declared_result);
+        ir.suspend_calls.insert(invoke, method_result(target));
     }
-    let statements = if target.declared_result == Ty::Unit {
+    let statements = if method_result(target) == Ty::Unit {
         vec![invoke, ir.add_expr(IrExpr::Return(None))]
     } else {
         vec![ir.add_expr(IrExpr::Return(Some(invoke)))]
@@ -584,8 +674,8 @@ fn forwarding_method(
     });
     let method = ir.add_fun(krusty::ir::IrFunction {
         name: target.method.clone(),
-        params: target.declared_parameters.clone(),
-        ret: target.declared_result,
+        params: target.interface_parameters.clone(),
+        ret: method_result(target),
         body: Some(body),
         is_static: false,
         dispatch_receiver: Some(name),

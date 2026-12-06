@@ -60,7 +60,7 @@ impl Emitter<'_> {
         }
         self.link_safe_call_chain(block, code);
         let copied_caller = self.copied_function_caller(block, code);
-        let saved = self.open_slot_scope();
+        let saved = self.open_slot_scope(code);
         let terminal_target = self.terminal_statement_target.take();
         let marked_initializer = self.renders_initializer_boundary(block);
         self.mark_initializer_line(block, false, code);
@@ -172,7 +172,7 @@ impl Emitter<'_> {
             super::discard(self.value_ty(discarded), code);
         }
         self.block_depth -= 1;
-        self.restore_slot_scope(saved);
+        self.restore_slot_scope(saved, code);
         self.release_reserved_inline_stack(reserved_inline_stack);
         // A statement-position inline expansion ran under the callee. Forget the line in effect so
         // the next mark is written even when it names that same line: a one-line `Unit` body marks
@@ -213,7 +213,7 @@ impl Emitter<'_> {
         let enclosing_operands = self.enter_external_operand_scope(block);
         self.reserve_receivers_read_twice(stmts, value);
         let enclosing_statement_line = self.statement_line;
-        let saved = self.open_slot_scope();
+        let saved = self.open_slot_scope(code);
         self.block_depth += 1;
         self.note_lambda_body_block(block);
         let brace_join_depth = self.unit_lambda_brace_depth();
@@ -328,7 +328,7 @@ impl Emitter<'_> {
                                 );
                             }
                             self.block_depth -= 1;
-                            self.restore_slot_scope(saved);
+                            self.restore_slot_scope(saved, code);
                             self.release_reserved_inline_stack(reserved_inline_stack);
                             self.statement_line = enclosing_statement_line;
                             self.leave_external_operand_scope(enclosing_operands);
@@ -459,7 +459,7 @@ impl Emitter<'_> {
             self.finish_function_invocation_result(invocation, ret, code);
         }
         self.block_depth -= 1;
-        self.restore_slot_scope(saved);
+        self.restore_slot_scope(saved, code);
         self.release_reserved_inline_stack(reserved_inline_stack);
         self.statement_line = enclosing_statement_line;
         self.leave_external_operand_scope(enclosing_operands);
@@ -1217,6 +1217,7 @@ impl Emitter<'_> {
             self.mark_expression_line(block, line, code);
             code.nop();
         }
+        let default_call_line = code.current_line();
         let default =
             (dead_branch || is_defaulted_parameter(self.ir, statement)).then_some(statement);
         if default.is_some() {
@@ -1225,12 +1226,16 @@ impl Emitter<'_> {
         if dead_branch {
             self.restate_dead_default_line(statement, code);
         }
+        let scopes_numbered = self.inline_scopes.map(|scopes| scopes.inlined);
+        let default_body_scope = default.and_then(|_| self.reserve_default_body_scope(code));
         self.copied_frames.open.push(PendingCopiedFrame {
             block_depth: self.block_depth,
             start: u16::try_from(code.bytes.len()).ok(),
             default,
             enclosing_peak: self.frame.begin_peak(),
-            scopes_numbered: self.inline_scopes.map(|scopes| scopes.inlined),
+            scopes_numbered,
+            default_body_scope,
+            default_call_line,
         });
     }
 
@@ -2156,16 +2161,18 @@ impl Emitter<'_> {
     }
 
     /// Open a lexical slot scope: the value map to restore and the frame point to leave back to.
-    pub(super) fn open_slot_scope(&self) -> SlotScope {
+    pub(super) fn open_slot_scope(&self, code: &CodeBuilder) -> SlotScope {
         SlotScope {
             slots: self.slots.clone(),
             frame: self.frame.mark(),
+            inline_local_depth: code.inline_local_scope_depth(),
         }
     }
 
     /// Close a lexical slot scope: restore the value map and leave the locals declared in it, as
     /// kotlinc's block end does.
-    pub(super) fn restore_slot_scope(&mut self, scope: SlotScope) {
+    pub(super) fn restore_slot_scope(&mut self, scope: SlotScope, code: &mut CodeBuilder) {
+        code.close_inline_local_ranges(scope.inline_local_depth);
         let current = std::mem::take(&mut self.slots);
         let results = self.inline_return_result_values();
         self.slots = close_slot_scope(current, scope.slots, &results, &mut self.unassigned_values);
@@ -2366,6 +2373,7 @@ fn close_slot_scope(
 pub(super) struct SlotScope {
     slots: HashMap<u32, (u16, Ty)>,
     frame: Mark,
+    inline_local_depth: usize,
 }
 
 /// A block expression to emit without closing its slot scope: its id, statements and value.
@@ -2715,6 +2723,10 @@ pub(super) struct PendingCopiedFrame {
     /// How many inline scopes the method had numbered when the frame opened, under
     /// `-Xuse-inline-scopes-numbers`: an inline call the defaults ran numbered more.
     pub(super) scopes_numbered: Option<i32>,
+    /// The stub's own scope, reserved before the nested scopes that its defaults number.
+    pub(super) default_body_scope: Option<i32>,
+    /// The stub call's line before copying its first default expression into the caller.
+    pub(super) default_call_line: Option<u16>,
 }
 
 /// What a same-module expansion's frame tracks between its first operand and its marker.

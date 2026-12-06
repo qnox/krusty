@@ -161,6 +161,7 @@ impl Checker<'_> {
                 ExprLowering::AssociatedPropertyRead {
                     stable_declaration: property.stable_declaration,
                     external_identity: property.getter.external_property_identity,
+                    mutable: property.setter.is_some(),
                     singleton_dispatch: property.getter.singleton_dispatch.as_deref().map(
                         |singleton| SingletonValue {
                             classifier: singleton.classifier,

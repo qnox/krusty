@@ -4,6 +4,7 @@
 //! arguments run only when the receiver is non-null.
 
 use super::common;
+use super::diagnostics_parity_support::expected_unsafe_call;
 
 fn assert_errors_match_kotlinc(source: &str, errors: &[&str]) {
     let result = common::compiler_diagnostics_with_shared_args(
@@ -54,6 +55,6 @@ fun use(sink: Sink?): Int {
     return item.n
 }
 ",
-        &["7:16: only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'Item?'."],
+        &[&format!("7:16: {}", expected_unsafe_call("Item?"))],
     );
 }

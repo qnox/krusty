@@ -169,6 +169,16 @@ impl BodyLowering<'_> {
         })
     }
 
+    /// The declarations of every type parameter the closure of the lambda `body` mentions, in the
+    /// order that closure first sees them, leaving out one no declaration in scope names. The lambda's method stays signed without generics; a
+    /// target that gives the lambda a generic frame declares these.
+    pub(super) fn lambda_closure_type_parameters(&self, body: &FirBody) -> Vec<IrTypeParameter> {
+        self.local_captured_type_parameters(body)
+            .iter()
+            .filter_map(|&ty| self.declared_type_parameter(ty))
+            .collect()
+    }
+
     /// Sign the lifted `function` with the type parameters it captures, then its own.
     pub(super) fn attach_local_type_parameters(
         &mut self,
@@ -218,19 +228,23 @@ impl BodyLowering<'_> {
         let TyKind::TyParam(semantic_name, _) = ty.kind() else {
             unreachable!("a closure captures type parameters only");
         };
-        if let Some(parameter) =
-            super::generics::module_type_parameter(self.index, semantic_name.as_str())
-        {
-            return parameter;
-        }
-        self.published_local_callables
-            .values()
-            .filter_map(|realization| self.ir.signatures.get(&realization.function))
-            .flat_map(|signature| &signature.type_params)
-            .find(|parameter| parameter.semantic_name == semantic_name)
-            .cloned()
-            .unwrap_or_else(|| {
-                panic!("captured type parameter {semantic_name} has a declaration in scope")
-            })
+        self.declared_type_parameter(ty).unwrap_or_else(|| {
+            panic!("captured type parameter {semantic_name} has a declaration in scope")
+        })
+    }
+
+    /// The declaration of the type parameter `ty` names, when this lowering can see one.
+    fn declared_type_parameter(&self, ty: Ty) -> Option<IrTypeParameter> {
+        let TyKind::TyParam(semantic_name, _) = ty.kind() else {
+            return None;
+        };
+        super::generics::module_type_parameter(self.index, semantic_name.as_str()).or_else(|| {
+            self.published_local_callables
+                .values()
+                .filter_map(|realization| self.ir.signatures.get(&realization.function))
+                .flat_map(|signature| &signature.type_params)
+                .find(|parameter| parameter.semantic_name == semantic_name)
+                .cloned()
+        })
     }
 }

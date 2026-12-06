@@ -160,6 +160,30 @@ pub fn ty_mentions_call_variable(ty: super::Ty, site: CallSiteIdentity) -> bool 
     ty_declared_at_call(ty, site) != ty
 }
 
+/// Whether `declared`, a parameter as its declaration spells it, names a formal that call `site`
+/// solves a variable for: a type parameter of the callee itself, not one of its receiver's class.
+pub fn ty_names_call_formal(declared: super::Ty, site: CallSiteIdentity) -> bool {
+    let found = std::cell::Cell::new(false);
+    super::ty_map_symbols(declared, &|symbol, bound| {
+        if let super::TyKind::TyParam(name, _) = symbol.kind() {
+            let CallSiteIdentity {
+                compilation,
+                file,
+                call,
+            } = site;
+            let variable = intern(&format!("\0call:{compilation}:{file}:{call}:{name}"));
+            if CALL_SITE_VARIABLES
+                .get()
+                .is_some_and(|variables| variables.lock().unwrap().contains_key(variable))
+            {
+                found.set(true);
+            }
+        }
+        symbol.with_symbol_bound(bound)
+    });
+    found.get()
+}
+
 /// The call and formal behind a call's inference variable; `None` for every other identity.
 pub fn call_site_variable(variable: super::TyParamName) -> Option<CallSiteVariable> {
     CALL_SITE_VARIABLES
