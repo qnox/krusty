@@ -58,9 +58,9 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             return None;
         }
         let receiver = receiver?;
+        krusty::trace_compiler!("suspend", "published native dispatch: declaration={:?} owner={:?} modifiers={:?} extension={:?} realization={:?}", fact.dependency_callable, fact.declaration_owner, fact.klib_body_declaration_modifiers, fact.source_receiver, fact.member_realization);
         if !fact.is_member_function()
             || fact.owner_is_interface
-            || fact.source_receiver.is_some()
             || fact.member_realization != krusty::libraries::MemberRealization::Dispatch
             || fact.compiler_intrinsic.is_some()
             || fact
@@ -87,6 +87,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             // A final class has no consumer-side override. Keep its existing direct realization.
             return None;
         }
+        krusty::trace_compiler!("suspend", "published native class: owner={owner:?} identity={identity:?} laid_out={}", self.file.laid_out.get(owner).is_some());
         let Some(record) = self.file.laid_out.get(owner) else {
             // Runtime/Kotlin library classes also carry exact KLIB identities, but no Native
             // source-object layout. They retain their existing runtime or direct realization.
