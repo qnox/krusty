@@ -226,6 +226,7 @@ fn expression_facts(ir: &mut IrFile, source: ExprId, target: ExprId, action: Exp
         file_annotations: _,
         file_annotations_attached: _,
         functions: _,
+        function_bridge_parameters: _,
         local_delegate_plans: _,
         local_delegate_plan_ids: _,
         jvm_suspend_impl_bodies: _,

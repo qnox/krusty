@@ -24,6 +24,7 @@
 use super::type_checks::ErasureOwner;
 use super::*;
 use krusty::fir::FirPropertyReferenceTarget;
+use krusty::ir::TypeCheckRole;
 
 /// Where the three members live: right after `kotlin.Any`'s three.
 #[derive(Clone, Copy)]
@@ -720,8 +721,17 @@ impl<'a> FileLowering<'a> {
         };
         // What an `is` against a reflection type asks about: this object's own type is one of a
         // kind, so the markers are what it shares with the type written at the check.
-        let markers =
+        let mut markers =
             super::super::super::intrinsics::property_reference_markers(site.mutable, arity);
+        let function_marker = arity.try_into().ok().and_then(|arity| {
+            super::classifier_shapes::function_check_descriptor(TypeCheckRole::FunctionOfArity(
+                arity,
+            ))
+        });
+        if let Some(function) = function_marker {
+            // Its getter is also the invoke slot of the corresponding Kotlin function type.
+            markers.push(function);
+        }
         let markers = markers
             .into_iter()
             .map(|symbol| self.import_data(symbol))

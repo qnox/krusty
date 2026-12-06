@@ -958,6 +958,8 @@ impl<'a> FileLowering<'a> {
             }
             for (index, ty) in declared[captures.offsets.len()..].iter().enumerate() {
                 // A `Unit` parameter is passed as the `Unit` instance, in a reference slot.
+                // The checked SAM entry supplies its declared carrier, which can already be an
+                // unboxed value-class payload. The erased FunctionN entry checks boxed arguments.
                 let Some(value) = body.convert(
                     params[index + 1],
                     Some(parameter_slot(incoming[index])),
@@ -1037,9 +1039,16 @@ impl<'a> FileLowering<'a> {
             }
             for (index, ty) in parameters[captures.offsets.len()..].iter().enumerate() {
                 // A `Unit` parameter is passed as the `Unit` instance, in a reference slot.
-                let Some(value) =
-                    body.convert(params[index + 1], Some(any()), parameter_slot(*ty))?
-                else {
+                let mut value = params[index + 1];
+                if let Some(&Some(tested)) = body
+                    .file
+                    .ir
+                    .function_bridge_parameters(impl_fn)
+                    .get(captures.offsets.len() + index)
+                {
+                    value = body.check_function_argument(value, tested)?;
+                }
+                let Some(value) = body.convert(value, Some(any()), parameter_slot(*ty))? else {
                     return Err("a `Unit` lambda parameter".into());
                 };
                 arguments.push(value);
