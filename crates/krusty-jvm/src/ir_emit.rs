@@ -3318,6 +3318,8 @@ fn emit_enum_class(
     // `@JvmOverloads` follows the synthesized members: kotlinc's enum lowering runs before it.
     jvm_overloads::emit_class_overloads(ir, c, 0x0002, &overload_sites, facade, &mut cw, env);
     emit_members(&mut cw, &schedule.local_functions);
+    // Inherited interface defaults occupy the enum member sequence before the array builder.
+    emit_default_impls_forwarders(ir, c, &mut cw, env);
     cw.reserve_method_name("$values");
     // $values(): build the backing array — `new E[n]` filled with each entry constant (kotlinc factors
     // this out of `<clinit>`). Private static final synthetic, returning `E[]`.
@@ -3346,12 +3348,9 @@ fn emit_enum_class(
 
     emit_members(&mut cw, &schedule.lambdas);
     emit_members(&mut cw, &schedule.plugin_generated);
-    // An `enum class` implementing an interface needs the same holder forwarders an ordinary class
-    // does, and the erased bridges for a generic-interface method it overrides (`enum E : A<String>
-    // { …; override fun foo(t: String) }` → bridge `foo(Object)`→`foo(String)`). kotlinc adds both
-    // before `<clinit>`, forwarders first.
+    // The erased bridge for an explicitly overridden generic interface method is emitted after
+    // the array builder, before the enum's static initializer.
     jvm_static_members::emit_companion_bridges(ir, c, &mut cw, env);
-    emit_default_impls_forwarders(ir, c, &mut cw, env);
     bridge_emission::emit_bridges(ir, c, &mut cw, env);
     constructor_accessors::emit_sealed_accessors(ir, c, &fq, &mut cw);
     static_accessors::emit(
