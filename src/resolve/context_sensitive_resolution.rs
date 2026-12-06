@@ -88,7 +88,7 @@ fn definite_contextual_type(
         TyKind::TyParam(identity, bound)
             if !matches!(bound.kind(), TyKind::Intersection(_))
                 && !has_extra_bounds(expected)
-                && source.type_variable_bounds(identity).len() <= 1 =>
+                && source.type_variable_bounds(identity.as_str()).len() <= 1 =>
         {
             definite_contextual_type(source, bound, has_extra_bounds)
         }
