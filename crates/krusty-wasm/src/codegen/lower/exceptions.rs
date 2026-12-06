@@ -85,9 +85,7 @@ impl ThrowableOperands {
             [] => Self::Nothing,
             [only] if *only == message => Self::Message,
             [only] if *only == cause => Self::Cause,
-            [only] if kind == RuntimeExceptionKind::Assertion && *only == Ty::nullable(any()) => {
-                Self::ObjectMessage
-            }
+            [only] if kind.takes_object_message(*only) => Self::ObjectMessage,
             [first, second] if *first == message && *second == cause => Self::MessageAndCause,
             _ => return None,
         };

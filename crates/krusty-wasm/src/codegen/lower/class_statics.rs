@@ -249,7 +249,7 @@ impl ClassInitializers {
             // A lazy entry owns the complete file's failure state. An eager file still wraps
             // the first exception, which aborts the program's start.
             let eager = !self.files.as_ref().is_some_and(|files| files.lazy);
-            let failure_flag = (eager && body.supports_initialization_failures())
+            let failure_flag = (eager && remembers_initialization_failure(body.ir))
                 .then(|| body.module.global(ValType::I32));
             body.guard_initialization(failure_flag, None, |body| {
                 for (property, global) in file_statics() {
@@ -287,7 +287,7 @@ impl ClassInitializers {
         let ty = module.func_type(Vec::new(), Vec::new());
         let flag = module.global(ValType::I32);
         let mut body = Body::new(context, module, runtime, &[], Default::default(), Ty::Unit);
-        let failure_flag = body.supports_initialization_failures().then_some(flag);
+        let failure_flag = remembers_initialization_failure(body.ir).then_some(flag);
         if let Some(flag) = failure_flag {
             body.check_failed_initialization(flag, "Could not initialize file")?;
         }
@@ -389,25 +389,11 @@ impl ClassInitializers {
 }
 
 impl Body<'_> {
-    fn supports_initialization_failures(&self) -> bool {
-        use krusty::libraries::RuntimeExceptionKind::{
-            Error, ExceptionInInitializer, NoClassDefFound,
-        };
-        remembers_initialization_failure(self.ir)
-            && [Error, ExceptionInInitializer, NoClassDefFound]
-                .into_iter()
-                .all(|kind| {
-                    self.classifiers
-                        .classifier(kind.classifier())
-                        .is_some_and(|classifier| classifier.runtime_exception.is_some())
-                })
-    }
-
     fn class_initialization_failure_flag(&self, class: ClassId) -> Option<u32> {
         self.class_initializers
             .classes
             .get(&class)
-            .filter(|_| self.supports_initialization_failures())
+            .filter(|_| remembers_initialization_failure(self.ir))
             .map(|initializer| initializer.flag)
     }
 

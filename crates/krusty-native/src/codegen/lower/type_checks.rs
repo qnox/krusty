@@ -1043,13 +1043,10 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 .and_then(super::super::super::intrinsics::throwable_descriptor)
                 .is_some()
         };
-        use super::super::super::intrinsics::{classifier_matches, is_any};
         match (args, selected) {
-            // `AssertionError(message: Any?)` renders its operand and keeps it as the cause
-            // when the object is a Throwable.
             ([argument], Some([only]))
-                if classifier_matches(owner, "kotlin/AssertionError")
-                    && only.non_null().obj_internal().is_some_and(is_any) =>
+                if krusty::libraries::RuntimeExceptionKind::of(owner)
+                    .is_some_and(|kind| kind.takes_object_message(*only)) =>
             {
                 let object = self.coerce(*argument, Ty::nullable(Ty::obj("kotlin/Any")))?;
                 if self.terminated {

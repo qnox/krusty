@@ -1,6 +1,6 @@
 //! Compiler-owned storage roles for authenticated platform exception declarations.
 
-use crate::types::{type_name, TypeName};
+use crate::types::{type_name, Ty, TypeName};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RuntimeExceptionKind {
@@ -53,6 +53,12 @@ impl RuntimeExceptionKind {
         Self::ALL
             .into_iter()
             .find(|kind| kind.classifier() == classifier)
+    }
+
+    /// `AssertionError(Any?)` renders its operand as the message and also uses it as the cause
+    /// when it is a Throwable. The declared constructor parameter selects this shared rule.
+    pub fn takes_object_message(self, parameter: Ty) -> bool {
+        self == Self::Assertion && parameter == Ty::nullable(Ty::obj("kotlin/Any"))
     }
 
     /// The language-runtime declaration this storage operation requires. A classifier at this

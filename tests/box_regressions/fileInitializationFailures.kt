@@ -36,6 +36,7 @@ fun box(): String {
         failureOf { ordinary },
     )) {
         if (failure?.let { it::class.simpleName } != "NoClassDefFoundError") return "repeat: $failure"
+        if (failure?.message?.startsWith("Could not initialize ") != true) return "repeat message: $failure"
     }
     return "OK"
 }
