@@ -46,6 +46,25 @@ impl Parser<'_> {
         span
     }
 
+    /// Extend a parsed receiver through its enclosing parentheses, keeping its annotations.
+    pub(super) fn widen_receiver_type_span(&mut self, receiver: &mut super::TypeRef, start: u32) {
+        let end = self.t[self.i.saturating_sub(1)].span.hi;
+        self.move_leading_type_annotations(receiver.span.lo, start);
+        receiver.span = Span::new(start, end);
+    }
+
+    /// Preserve annotations when grouping changes the start offset of the same type.
+    pub(super) fn move_leading_type_annotations(&mut self, from: u32, to: u32) {
+        if from == to {
+            return;
+        }
+        if let Some(mut outer) = self.file.type_annotations.remove(&from) {
+            let inner = self.file.type_annotations.entry(to).or_default();
+            outer.append(inner);
+            *inner = outer;
+        }
+    }
+
     /// Whether the token at `at` starts exactly where the previous token ends, with no whitespace
     /// or comment between them.
     pub(super) fn token_adjoins_previous(&self, at: usize) -> bool {

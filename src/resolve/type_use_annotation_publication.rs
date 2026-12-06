@@ -44,7 +44,7 @@ pub(crate) fn publish_checked_type_use_annotations(
         // applications it owns may report here.
         let owned_ranges = applications
             .iter()
-            .map(|annotation| application_range(file, annotation))
+            .map(|annotation| Span::new(annotation.at, annotation.application_end))
             .collect::<Vec<_>>();
         let selected = file
             .decls
@@ -172,17 +172,6 @@ fn declaration_span(file: &File, declaration: DeclId) -> Span {
         Decl::Class(class) => class.span,
         Decl::Property(property) => property.span,
     }
-}
-
-/// The source range of one application: its classifier reference through its last argument.
-fn application_range(file: &File, annotation: &AnnotationRef) -> Span {
-    let hi = application_arguments(file, annotation)
-        .iter()
-        .filter_map(|&argument| file.expr_span(argument))
-        .map(|span| span.hi)
-        .fold(annotation.span.hi, u32::max);
-    // A diagnostic about the application itself starts at its `@`.
-    Span::new(annotation.at.min(annotation.span.lo), hi)
 }
 
 fn application_arguments<'f>(file: &'f File, annotation: &AnnotationRef) -> &'f [ExprId] {

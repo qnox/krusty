@@ -113,8 +113,9 @@ pub(super) enum PropertyAnnotationOwner {
 
 /// One application bound in its scope, before any host check.
 enum FoldedApplication {
-    /// The application bound but cannot be applied (an optional expectation outside common
-    /// sources, or a class with no element declaration); its diagnostic is already reported.
+    /// An optional expectation outside common sources must still be checked against its host.
+    OptionalExpectationOutsideCommon(TypeName),
+    /// The bound class has no element declaration; its diagnostic is already reported.
     Rejected(TypeName),
     /// The bound identity and, when every argument folded, the application's values.
     Arguments(TypeName, Option<crate::types::AppliedAnnotation>),
@@ -150,13 +151,15 @@ impl Checker<'_> {
         kind: AnnotationHostKind,
         hosts: &[crate::types::KotlinTarget],
     ) -> bool {
+        let name = crate::diag::names::WRONG_ANNOTATION_TARGET;
         if hosts.iter().any(|&host| targets.allows(host))
-            || self.suppresses_diagnostic("WRONG_ANNOTATION_TARGET")
+            || self.suppresses_diagnostic(name.as_str())
         {
             return true;
         }
-        self.diags.error(
-            Span::new(annotation.at, annotation.span.hi),
+        self.diags.error_named(
+            Span::new(annotation.at, annotation.application_end),
+            name,
             wrong_annotation_target_message(kind.description(), targets),
         );
         self.discard_annotation_application(annotation);
@@ -470,7 +473,8 @@ impl Checker<'_> {
         arguments: &[ExprId],
     ) -> Option<(TypeName, Vec<(String, crate::types::AnnotationValue)>)> {
         match self.fold_annotation_application_in_scope(scope, annotation, arguments)? {
-            FoldedApplication::Rejected(_) => None,
+            FoldedApplication::OptionalExpectationOutsideCommon(_)
+            | FoldedApplication::Rejected(_) => None,
             FoldedApplication::Arguments(internal, applied) => Some((
                 internal,
                 applied.map(|applied| applied.values).unwrap_or_default(),
@@ -553,7 +557,9 @@ impl Checker<'_> {
                  module sources."
                     .to_string(),
             );
-            return Some(FoldedApplication::Rejected(internal));
+            return Some(FoldedApplication::OptionalExpectationOutsideCommon(
+                internal,
+            ));
         }
         let Some(shape) = self.applied_annotation_shape(owner) else {
             self.diags.error(
@@ -604,6 +610,7 @@ impl Checker<'_> {
     ) -> Option<TypeName> {
         let (internal, applied) =
             match self.fold_annotation_application_in_scope(scope, annotation, arguments)? {
+                FoldedApplication::OptionalExpectationOutsideCommon(internal) => (internal, None),
                 FoldedApplication::Rejected(internal) => {
                     let _ = self.validate_property_annotation_contract(annotation, internal, host);
                     return Some(internal);
@@ -1021,7 +1028,7 @@ pub(super) fn wrong_annotation_target_message(
     targets: crate::types::AnnotationTargets,
 ) -> String {
     format!(
-        "this annotation is not applicable to target '{target_description}'. Applicable targets: \
+        "This annotation is not applicable to target '{target_description}'. Applicable targets: \
          {}",
         targets.diagnostic_list()
     )
