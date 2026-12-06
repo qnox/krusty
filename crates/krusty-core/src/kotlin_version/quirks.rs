@@ -220,6 +220,14 @@ quirks! {
         kind: Output,
         platforms: [],
     }
+    /// KLIB initializers use the old platform failure protocol before the libraries provide
+    /// the authenticated `ExceptionInInitializerError` and `NoClassDefFoundError` classes.
+    KlibInitializersUseLegacyFailureProtocol {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [Native, WasmJs, WasmWasi],
+    }
     /// Kotlin/Native and Kotlin/Wasm leave the message of `AssertionError(null as Any?)`
     /// absent. The JVM's Java constructor renders that operand as the string `"null"`.
     NullAssertionErrorObjectMessageIsAbsent {

@@ -374,11 +374,6 @@ impl ReferenceProfile {
         self.release >= version
     }
 
-    /// Whether KLIB class and file activations remember a failed initializer.
-    pub fn remembers_klib_initialization_failure(&self) -> bool {
-        self.release >= KotlinVersion::V2_5_0
-    }
-
     /// What the compiler plugins bundled with this release generate, where it differs between
     /// releases. A kotlinc defect is a [`Quirk`]; this is the shape of the release's own plugin
     /// output.
