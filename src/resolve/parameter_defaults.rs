@@ -317,7 +317,12 @@ impl Checker<'_> {
             .iter()
             .zip(parameter.annotation_args)
             .find(|(annotation, _)| {
-                self.annotation_identity_in_scope(scope, annotation)
+                // A constructor property can also carry annotations for its own accessors.
+                matches!(
+                    annotation.property_site,
+                    None | Some(crate::types::PropertyAnnotationSite::ValueParameter),
+                ) && self
+                    .annotation_identity_in_scope(scope, annotation)
                     .is_some_and(|resolved| resolved.matches(INTRODUCED_AT))
             })?;
         let end = arguments
@@ -331,7 +336,14 @@ impl Checker<'_> {
             if let Some(version) = index
                 .parameter_applied_annotations(declaration, position)
                 .iter()
-                .find(|applied| applied.annotation.matches(INTRODUCED_AT))
+                .find(|applied| {
+                    applied.annotation.matches(INTRODUCED_AT)
+                        && applied
+                            .written
+                            .as_ref()
+                            .and_then(|written| written.use_site)
+                            == annotation.property_site
+                })
                 .and_then(|applied| version_argument(&applied.arguments))
             {
                 return Some((version.to_owned(), span));
