@@ -2226,6 +2226,19 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 self.realized_operation_call(id, getter, Some(*receiver), &[], None, *result)
                     .expect("the guard selected a getter with an exact operation")
             }
+            IrExpr::Checked(ref checked_op)
+                if let IrCheckedOperation::ExternalPropertyWrite {
+                    target,
+                    receiver: Some(receiver),
+                    arguments,
+                    result,
+                    ..
+                } = &**checked_op
+                    && let Some(setter) = self.throwable_suppression_setter(*target) =>
+            {
+                self.realized_operation_call(id, setter, Some(*receiver), arguments, None, *result)
+                    .expect("the guard selected the Throwable suppression setter")
+            }
             // `array.size` read through its getter, as an expanded library body reads it.
             IrExpr::Checked(ref checked_op)
                 if let IrCheckedOperation::ExternalPropertyRead {

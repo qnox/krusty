@@ -161,6 +161,7 @@ impl BackendCallableFact {
             kind: self.kind,
             parameters: &self.params,
             result: self.ret,
+            declaration: self.declaration_signature.as_ref(),
         })
     }
 

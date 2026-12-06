@@ -15,4 +15,6 @@ pub struct DependencyCallableSignature<'a> {
     pub kind: ExternalCallableKind,
     pub parameters: &'a [Ty],
     pub result: Ty,
+    /// Serialized declaration selected by the KLIB provider, when the callable has one.
+    pub declaration: Option<&'a super::KlibDeclarationSignature>,
 }
