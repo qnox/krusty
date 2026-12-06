@@ -122,3 +122,40 @@ fn a_reached_member_freezes_its_class_initialization() {
         Some(crate::types::SemanticCallRole::KotlinAnyHashCode)
     );
 }
+
+#[test]
+fn a_read_enum_freezes_its_inherited_dispatch_member() {
+    let target = crate::compilation_target::CompilationTarget::WasmWasi;
+    let Some(stdlib) = crate::toolchain::kotlin_stdlib_klib(target) else {
+        return;
+    };
+    let libraries =
+        KlibLibraries::open(&[crate::klib_libraries::KlibLibraryInput::platform_stdlib(
+            stdlib,
+            crate::klib_libraries::KlibStdlibSemantics::Wasm,
+        )])
+        .expect("open the Wasm WASI stdlib");
+    let enum_class = libraries
+        .classifier(type_name("kotlin/Enum"))
+        .expect("Enum");
+    let compare = enum_class.declared_callables["compareTo"].functions()[0]
+        .callable
+        .external_identity
+        .expect("the enum comparison's provider identity");
+    let realization = libraries
+        .external_callable(compare)
+        .expect("the provider declaration");
+    let compare = realization
+        .klib_body_callable()
+        .expect("the comparison body")
+        .identity();
+    let facts = crate::resolve::for_checked_klib_bodies_reading(
+        &libraries,
+        libraries.declaration_bodies(),
+        [],
+        &[],
+        &[type_name("kotlin/time/DurationUnit")],
+    )
+    .expect("freeze the enum's initialization and inherited dispatch");
+    assert!(facts.member_edges().contains_key(compare));
+}
