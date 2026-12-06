@@ -494,7 +494,14 @@ impl<'a> KlibCalleeFacts<'a> {
         match self.get(identity) {
             Some(KlibCalleeFact::Selected(callables)) => Ok(callables[0]),
             _ => Err(super::decline::KlibBodyDeclineReason::SignatureMismatch(
-                "an initializer has no unique selected constructor declaration".to_owned(),
+                format!(
+                    "initializer for {identity:?} has no unique selected constructor: {}",
+                    if self.get(identity).is_some() {
+                        "ambiguous"
+                    } else {
+                        "no fact"
+                    },
+                ),
             )),
         }
     }
@@ -514,7 +521,14 @@ impl<'a> KlibCalleeFacts<'a> {
                 )
             }
             _ => Err(super::decline::KlibBodyDeclineReason::SignatureMismatch(
-                "an initializer has no unique selected constructor declaration".to_owned(),
+                format!(
+                    "initializer for {identity:?} has no unique selected constructor: {}",
+                    if self.get(identity).is_some() {
+                        "ambiguous"
+                    } else {
+                        "no fact"
+                    },
+                ),
             )),
         }
     }
@@ -535,7 +549,14 @@ impl<'a> KlibCalleeFacts<'a> {
                 )
             }
             _ => Err(super::decline::KlibBodyDeclineReason::SignatureMismatch(
-                "an initializer has no unique selected constructor declaration".to_owned(),
+                format!(
+                    "initializer for {identity:?} has no unique selected constructor: {}",
+                    if self.get(identity).is_some() {
+                        "ambiguous"
+                    } else {
+                        "no fact"
+                    },
+                ),
             )),
         }
     }
@@ -602,7 +623,14 @@ impl<'a> KlibCalleeFacts<'a> {
                 )
             }
             _ => Err(super::decline::KlibBodyDeclineReason::SignatureMismatch(
-                "an initializer has no unique selected constructor declaration".to_owned(),
+                format!(
+                    "initializer for {identity:?} has no unique selected constructor: {}",
+                    if self.get(identity).is_some() {
+                        "ambiguous"
+                    } else {
+                        "no fact"
+                    },
+                ),
             )),
         }
     }
