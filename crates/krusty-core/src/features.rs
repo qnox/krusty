@@ -759,13 +759,13 @@ mod tests {
 
     #[test]
     fn a_leading_byte_order_mark_does_not_hide_a_language_directive() {
+        let module = LangFeatures::for_release_default(KotlinVersion::V2_4_21);
         let marked =
-            LangFeatures::from_source("\u{feff}// LANGUAGE: +NameBasedDestructuring\nfun f() {}\n");
+            module.for_source("\u{feff}// LANGUAGE: +NameBasedDestructuring\nfun f() {}\n");
         assert!(marked.has("NameBasedDestructuring"));
-        let program = LangFeatures::from_source("\u{feff}fun box() = \"OK\"\n");
+        let program = module.for_source("\u{feff}fun box() = \"OK\"\n");
         assert!(!program.has("NameBasedDestructuring"));
-        let later =
-            LangFeatures::from_source("fun f() {}\n\u{feff}// LANGUAGE: +NameBasedDestructuring\n");
+        let later = module.for_source("fun f() {}\n\u{feff}// LANGUAGE: +NameBasedDestructuring\n");
         assert!(!later.has("NameBasedDestructuring"));
     }
 
@@ -867,7 +867,7 @@ mod tests {
 
     #[test]
     fn language_level_enables_features_stable_in_2_4() {
-        let features = LangFeatures::new();
+        let features = LangFeatures::for_release_default(KotlinVersion::V2_4_21);
         for name in [
             "AllowAccessToProtectedFieldFromSuperCompanion",
             "BareArrayClassLiteral",
@@ -915,10 +915,22 @@ mod tests {
 
     #[test]
     fn experimental_language_levels_enable_their_standard_feature_baseline() {
-        let features = LangFeatures::for_language_version(LanguageVersion::V2_5);
-        assert!(features.has("ExplicitContextArguments"));
-        assert!(features.has("NameBasedDestructuring"));
-        assert!(features.has("ContextParameters"));
+        let experimental_in_24 = LangFeatures::for_language_version_in_release(
+            KotlinVersion::V2_4_21,
+            LanguageVersion::V2_5,
+        );
+        let experimental_in_25 = LangFeatures::for_language_version_in_release(
+            KotlinVersion::V2_5_0,
+            LanguageVersion::V2_6,
+        );
+        for features in [experimental_in_24, experimental_in_25] {
+            assert!(features.has("ExplicitContextArguments"));
+            assert!(features.has("NameBasedDestructuring"));
+            assert!(features.has("ContextParameters"));
+        }
+        let stable_in_25 = LangFeatures::for_release_default(KotlinVersion::V2_5_0);
+        assert!(stable_in_25.has("NameBasedDestructuring"));
+        assert!(!stable_in_25.has("ExplicitContextArguments"));
     }
 
     #[test]
@@ -944,18 +956,34 @@ mod tests {
 
     #[test]
     fn pre_release_follows_the_language_version_and_explicit_unreleased_features() {
-        assert!(!LangFeatures::for_language_version(LanguageVersion::V2_4).is_pre_release());
-        assert!(LangFeatures::for_language_version(LanguageVersion::V2_5).is_pre_release());
-        let mut features = LangFeatures::new();
-        features.apply_directive("+NameBasedDestructuring");
-        assert!(!features.is_pre_release(), "no pre-release marker");
-        features.apply_directive("+CompanionBlocksAndExtensions");
-        assert!(features.is_pre_release());
-        features.apply_directive("-CompanionBlocksAndExtensions");
-        assert!(
-            !features.is_pre_release(),
-            "a disabled feature forces nothing"
-        );
+        for (release, experimental, companion_feature) in [
+            (
+                KotlinVersion::V2_4_21,
+                LanguageVersion::V2_5,
+                "CompanionBlocksAndExtensions",
+            ),
+            (
+                KotlinVersion::V2_5_0,
+                LanguageVersion::V2_6,
+                "CompanionExtensions",
+            ),
+        ] {
+            assert!(
+                LangFeatures::for_language_version_in_release(release, experimental)
+                    .is_pre_release()
+            );
+            let mut features = LangFeatures::for_release_default(release);
+            assert!(!features.is_pre_release());
+            features.enable("NameBasedDestructuring");
+            assert!(!features.is_pre_release(), "no pre-release marker");
+            features.enable(companion_feature);
+            assert!(features.is_pre_release());
+            features.disable(companion_feature);
+            assert!(
+                !features.is_pre_release(),
+                "a disabled feature forces nothing"
+            );
+        }
     }
 
     #[test]
