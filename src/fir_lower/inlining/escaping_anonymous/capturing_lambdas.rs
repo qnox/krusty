@@ -46,12 +46,19 @@ pub(super) fn consume_parameterized_lambdas(
     }
     lifts.sort_by_key(|lambda| lambda.parameter);
     let before = ir.classes[copy_id as usize].fields.len();
+    // The constructor code is already cloned onto the copy, so it reads parameters by the slots
+    // each lift renumbers.
+    let forest = constructor_forest(ir, copy_id);
+    let site = CopySite {
+        class: copy_id,
+        construction,
+        pending_property_roots: &roots,
+        constructor_forest: &forest,
+    };
     for lambda in lifts.iter().rev() {
         lift_capturing_lambda(
             ir,
-            copy_id,
-            construction,
-            &roots,
+            &site,
             lambda,
             class_name,
             &spec.inline_callee_source_name,
@@ -69,17 +76,34 @@ pub(super) fn consume_parameterized_lambdas(
     Ok(())
 }
 
+/// The anonymous-object copy a lift rewrites: its class, the expression constructing it, the
+/// property roots not yet attached to it, and the constructor code already cloned onto it, which
+/// reads parameters by the slots a lift renumbers. A copy whose constructor code is cloned later
+/// has none.
+pub(super) struct CopySite<'a> {
+    pub(super) class: ClassId,
+    pub(super) construction: ExprId,
+    pub(super) pending_property_roots: &'a [ExprId],
+    pub(super) constructor_forest: &'a [ExprId],
+}
+
+/// The captures a lift stores in the copy's own fields: each capture's operand, type and name.
+pub(super) struct LiftedCaptures<'a> {
+    pub(super) operands: &'a [ExprId],
+    pub(super) types: &'a [Ty],
+    pub(super) names: &'a [String],
+}
+
 /// Replace one capturing lambda with one stored field per capture, and splice its body at each
 /// zero-argument call of that field. The declaration class keeps the original lambda function.
 pub(super) fn lift_capturing_lambda(
     ir: &mut crate::ir::IrFile,
-    class: ClassId,
-    construction: ExprId,
-    pending_property_roots: &[ExprId],
+    site: &CopySite<'_>,
     lambda: &InlineLambdaArgument,
     class_name: TypeName,
     inline_callee: &str,
 ) -> Result<(), super::super::super::FirLoweringFailure> {
+    let class = site.class;
     let IrExpr::Lambda { captures, .. } = ir.expr(lambda.expression).clone() else {
         return Err(malformed(class_name));
     };
@@ -110,7 +134,7 @@ pub(super) fn lift_capturing_lambda(
         names.push(name);
     }
     let Some(invocations) =
-        capturing_field_invocations(ir, class, pending_property_roots, lambda.field)
+        capturing_field_invocations(ir, class, site.pending_property_roots, lambda.field)
     else {
         return Ok(());
     };
@@ -130,22 +154,23 @@ pub(super) fn lift_capturing_lambda(
     remove_capture(
         ir,
         class,
-        construction,
-        pending_property_roots,
+        site.construction,
+        site.pending_property_roots,
         CaptureRemoval {
             parameter: lambda.parameter,
             field: Some(lambda.field),
-            constructor_forest: &[],
+            constructor_forest: site.constructor_forest,
         },
         class_name,
     )?;
     let field_base = append_lifted_captures(
         ir,
-        class,
-        construction,
-        &captures,
-        &types[..lambda.capture_count],
-        &names,
+        site,
+        &LiftedCaptures {
+            operands: &captures,
+            types: &types[..lambda.capture_count],
+            names: &names,
+        },
         class_name,
     )?;
     record_lifted_shared_cells(
@@ -250,13 +275,21 @@ fn record_lifted_shared_cells(
 
 pub(super) fn append_lifted_captures(
     ir: &mut crate::ir::IrFile,
-    class: ClassId,
-    construction: ExprId,
-    captures: &[ExprId],
-    types: &[Ty],
-    names: &[String],
+    site: &CopySite<'_>,
+    lifted: &LiftedCaptures<'_>,
     class_name: TypeName,
 ) -> Result<u32, super::super::super::FirLoweringFailure> {
+    let CopySite {
+        class,
+        construction,
+        constructor_forest,
+        ..
+    } = *site;
+    let LiftedCaptures {
+        operands: captures,
+        types,
+        names,
+    } = *lifted;
     let (insert_at, field_base, added) = {
         let declaration = &mut ir.classes[class as usize];
         let insert_at = usize::try_from(declaration.constructor_prefix_count)
@@ -317,6 +350,12 @@ pub(super) fn append_lifted_captures(
         declaration.constructor_prefix_count += added;
         (insert_at, field_base, added)
     };
+    // Parameters from the insertion point on, such as a forwarded superclass argument kept in the
+    // prefix, move up past the lifted captures; value 0 is `this`.
+    let first_moved = u32::try_from(insert_at).map_err(|_| malformed(class_name))? + 1;
+    crate::ir::remap_forest_value_indices(ir, constructor_forest, first_moved, &|value| {
+        value + added
+    });
     if let Some(record) = ir.specialized_anonymous_classes.get_mut(&class) {
         if insert_at > record.constructor_parameters.len() {
             return Err(malformed(class_name));
