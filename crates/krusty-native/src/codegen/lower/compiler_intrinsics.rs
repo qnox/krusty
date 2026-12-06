@@ -200,6 +200,63 @@ impl<'a> BodyLowering<'a, '_, '_> {
             .map(|_| getter)
     }
 
+    pub(super) fn throwable_suppression_setter(
+        &self,
+        target: krusty::fir::ExternalPropertyId,
+    ) -> Option<&'a krusty::backend::BackendCallableFact> {
+        let callables = self.file.callables;
+        let setter = callables.callable(callables.property(target)?.setter?)?;
+        (setter.compiler_operation()
+            == Some(krusty::backend::BackendCompilerIntrinsic::ThrowableSuppressedSet))
+        .then_some(setter)
+    }
+
+    fn throwable_suppression_access(
+        &mut self,
+        receiver: Option<u32>,
+        args: &[u32],
+        extension: Option<u32>,
+        write: bool,
+        result: Ty,
+    ) -> Result<Option<Value>, Unsupported> {
+        let list = Ty::nullable(Ty::obj_args_name(
+            krusty::types::type_name("kotlin/collections/MutableList"),
+            &[Ty::obj("kotlin/Throwable")],
+        ));
+        let (Some(receiver), None) = (receiver, extension) else {
+            return Err("a Throwable suppression accessor without an ordinary receiver".into());
+        };
+        let offset = crate::classes::THROWABLE_SUPPRESSED_OFFSET as i32;
+        let object = self.reference(receiver)?;
+        if self.terminated {
+            return Ok(None);
+        }
+        match (write, args) {
+            (false, []) if result == list => {
+                self.null_check(object)?;
+                let pointer = self
+                    .carrier(list)
+                    .clif()
+                    .expect("a nullable list is a reference");
+                Ok(Some(self.builder.ins().load(
+                    pointer,
+                    trusted(),
+                    object,
+                    offset,
+                )))
+            }
+            (true, [source]) if result == Ty::Unit => {
+                let value = self.reference(*source)?;
+                if !self.terminated {
+                    self.null_check(object)?;
+                    self.builder.ins().store(trusted(), value, object, offset);
+                }
+                Ok(None)
+            }
+            _ => Err("a Throwable suppression accessor with malformed operands".into()),
+        }
+    }
+
     /// Realize an exact provider operation reached through an ordinary member call.
     ///
     /// Returns `None` only when the selected declaration has no operation handled here, allowing
@@ -286,6 +343,14 @@ impl<'a> BodyLowering<'a, '_, '_> {
                     // such option, so both switches answer the default build: off.
                     Ok(Some(self.builder.ins().iconst(types::I8, 0)))
                 }
+                DependencyOperation::ThrowableSuppressedGet
+                | DependencyOperation::ThrowableSuppressedSet => self.throwable_suppression_access(
+                    receiver,
+                    args,
+                    extension_receiver_parameter,
+                    plan == DependencyOperation::ThrowableSuppressedSet,
+                    ret,
+                ),
                 DependencyOperation::ResultFailureException => {
                     let (Some(failure), [], None) = (receiver, args, extension_receiver_parameter)
                     else {

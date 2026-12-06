@@ -11,7 +11,7 @@ fun box(): String {
     if (throwable.message != "wrapped" || throwable.cause !== first) return "base fields"
     if (other.suppressedExceptions.isNotEmpty()) return "shared state"
 
-    val entries = throwable.suppressedExceptions
+    val entries = throwable.suppressedExceptions.toList()
     if (entries.size != 2 || entries[0] !== first || entries[1] !== second) return "entries"
     throwable.addSuppressed(first)
     if (entries.size != 2 || throwable.suppressedExceptions.size != 3) return "snapshot"

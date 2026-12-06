@@ -411,10 +411,14 @@ typedef struct KThrowable {
     /* The throwable this one was given as its cause, or NULL. Kotlin's `Throwable.cause` is a
        `val` set once by a constructor, so there is nothing to write after construction. */
     KRef cause;
+    KRef suppressed;
 } KThrowable;
 
-static const uint32_t kt_throwable_offsets[] = {offsetof(KThrowable, message),
-                                                offsetof(KThrowable, cause)};
+static const uint32_t kt_throwable_offsets[] = {
+    offsetof(KThrowable, message),
+    offsetof(KThrowable, cause),
+    offsetof(KThrowable, suppressed),
+};
 
 KRef kt_throwable_to_string(KRef self) {
     const KType *type = self->header.type;
@@ -435,7 +439,7 @@ static const kt_fn kt_throwable_vtable[] = {(kt_fn)kt_any_equals, (kt_fn)kt_any_
     const KType identifier = {                                                                     \
         KT_NAMED(package, simple),                                                                 \
         .instance_size = sizeof(KThrowable),                                                       \
-        /* `message` and `cause`, counted from the array rather than written out, so adding a      \
+        /* The reference count follows the offsets array so adding a      \
            field to `KThrowable` cannot leave one of them untraced. */                             \
         .reference_count =                                                                         \
             (uint32_t)(sizeof(kt_throwable_offsets) / sizeof(kt_throwable_offsets[0])),            \
@@ -488,7 +492,7 @@ KRef kt_throwable_new(const KType *type, KRef message) {
     /* `message` stays in this parameter across the allocation: it is its root.
 
        The size is the DESCRIPTOR's, not `KThrowable`'s: a subclass of `Throwable` lays its own
-       fields out after these two, and an object allocated at the base size would have them overrun
+       fields out after this prefix, and an object allocated at the base size would have them overrun
        into whatever the heap put next. */
     KThrowable *thrown = (KThrowable *)kt_gc_allocate(type, type->instance_size);
     thrown->message = message;
