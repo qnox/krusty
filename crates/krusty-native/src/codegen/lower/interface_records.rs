@@ -13,7 +13,7 @@ use krusty::backend::class_tables::module_slots::PlanKey;
 use krusty::backend::interface_identity::{member_identity, property_member_identity};
 use krusty::fir::ResolvedFunctionOverrideTarget;
 
-use super::super::super::laid_out_classes::DependencyImplementation;
+use super::super::super::laid_out_classes::{DependencyBridgeTarget, DependencyImplementation};
 
 #[cfg(test)]
 mod property_identity_tests;
@@ -229,11 +229,12 @@ impl FileLowering<'_> {
                 }
                 DependencyImplementation::Declared(function) => Some(function),
                 DependencyImplementation::Bridge {
-                    slot,
+                    target,
                     declared,
                     implemented,
                 } => {
-                    let function = self.dependency_bridge(class, slot, &declared, &implemented)?;
+                    let function =
+                        self.dependency_bridge(class, target, &declared, &implemented)?;
                     if self.exported.contains(&class) {
                         self.published_dependency_bridges
                             .insert((class, identity.clone()), self.object_function(function));
@@ -287,12 +288,12 @@ impl FileLowering<'_> {
     pub(super) fn publish_dependency_bridges(&mut self, class: ClassId) -> Result<(), Unsupported> {
         for (identity, implementation) in self.dependency_implementations(class)? {
             if let DependencyImplementation::Bridge {
-                slot,
+                target,
                 declared,
                 implemented,
             } = implementation
             {
-                let function = self.dependency_bridge(class, slot, &declared, &implemented)?;
+                let function = self.dependency_bridge(class, target, &declared, &implemented)?;
                 self.published_dependency_bridges
                     .insert((class, identity), self.object_function(function));
             }
@@ -301,12 +302,12 @@ impl FileLowering<'_> {
     }
 
     /// A bridge standing for the member a dependency's interface declares as `declared`, which
-    /// the override at `slot` implements as `implemented`; see
+    /// the override at `target` implements as `implemented`; see
     /// [`DependencyImplementation::Bridge`].
     fn dependency_bridge(
         &mut self,
         class: ClassId,
-        slot: u32,
+        target: DependencyBridgeTarget,
         declared: &(Vec<Ty>, Ty),
         implemented: &(Vec<Ty>, Ty),
     ) -> Result<FuncId, Unsupported> {
@@ -319,11 +320,16 @@ impl FileLowering<'_> {
         );
         self.dependency_bridges += 1;
         let id = self.declare_class_function(class, &name, &params, declared.1)?;
+        use super::object_entries::BridgeTarget;
+        let target = match target {
+            DependencyBridgeTarget::Slot(slot) => BridgeTarget::Slot(slot),
+            DependencyBridgeTarget::Function(function) => BridgeTarget::Function(function),
+        };
         self.define_converting_bridge(
             (&declared.0, declared.1),
             (&implemented.0, implemented.1),
-            super::object_entries::BridgeTarget::Slot(slot),
-            &format!("bridge to slot {slot}"),
+            target,
+            &name,
             id,
         )?;
         Ok(id)
@@ -490,37 +496,34 @@ impl FileLowering<'_> {
                         )
                     })?;
                 let key = model::function_key(self.ir, owner, function);
-                // A final member a base class emits from its body holds no slot: its function
-                // stands in the record as it is, the receiver being the instance it is called on.
-                if carried_alike
-                    && edge.implementation_function == Some(function)
-                    && self.model.slot(owner, &key).is_none()
+                let target = if let Some(slot) = self.model.slot(owner, &key) {
+                    if carried_alike {
+                        implemented.push((identity, DependencyImplementation::Slot(slot)));
+                        continue;
+                    }
+                    DependencyBridgeTarget::Slot(slot)
+                } else if let Some(declared) = self.functions[function as usize]
+                    .filter(|_| edge.implementation_function == Some(function))
                 {
-                    if let Some(declared) = self.functions.get(function as usize).copied().flatten()
-                    {
+                    if carried_alike {
                         implemented.push((identity, DependencyImplementation::Declared(declared)));
                         continue;
                     }
-                }
-                let slot = self.model.slot(owner, &key).ok_or_else(|| {
-                    declined!(
-                        "an implementation of a dependency's interface member with no slot \
-                         (`{}.{}`)",
+                    DependencyBridgeTarget::Function(function)
+                } else {
+                    return Err(declined!(
+                        "an implementation of a dependency's interface member with no slot (`{}.{}`)",
                         self.kotlin_name(owner),
                         edge.name
-                    )
-                })?;
-                let implementation = if carried_alike {
-                    DependencyImplementation::Slot(slot)
-                } else {
-                    DependencyImplementation::Bridge {
-                        slot,
-                        declared: (edge.declared_parameters.clone(), edge.declared_result),
-                        implemented: (
-                            edge.implementation_parameters.clone(),
-                            edge.implementation_result,
-                        ),
-                    }
+                    ));
+                };
+                let implementation = DependencyImplementation::Bridge {
+                    target,
+                    declared: (edge.declared_parameters.clone(), edge.declared_result),
+                    implemented: (
+                        edge.implementation_parameters.clone(),
+                        edge.implementation_result,
+                    ),
                 };
                 implemented.push((identity, implementation));
             }
@@ -689,7 +692,7 @@ impl FileLowering<'_> {
                             };
                             let result = |value: Ty| if setter { Ty::Unit } else { value };
                             DependencyImplementation::Bridge {
-                                slot,
+                                target: DependencyBridgeTarget::Slot(slot),
                                 declared: (
                                     operands(edge.declared_type, edge.declared_receiver),
                                     result(edge.declared_type),

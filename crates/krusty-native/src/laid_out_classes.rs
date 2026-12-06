@@ -127,15 +127,20 @@ pub(crate) enum DependencyImplementation {
     /// A function this file declares that no table of the class holds: a default the class's
     /// interface publishes and the class does not override.
     Declared(cranelift_module::FuncId),
-    /// The member at this vtable slot, carried differently from how the interface declares it
-    /// (`next(): Int` implementing `Iterator<T>.next(): T`): a bridge converting between the
-    /// member's parameter and result types, `declared`, and the override's, `implemented`, and
-    /// dispatching through the slot, which a subclass overriding it fills in turn.
+    /// The interface's declaration needs a checked conversion before reaching its implementation.
     Bridge {
-        slot: u32,
+        target: DependencyBridgeTarget,
         declared: (Vec<Ty>, Ty),
         implemented: (Vec<Ty>, Ty),
     },
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum DependencyBridgeTarget {
+    /// An implementation reached through virtual dispatch.
+    Slot(u32),
+    /// A final member emitted directly without a vtable slot.
+    Function(krusty::ir::FunId),
 }
 
 /// The symbols of the entry point boxing a value class's value and of the one reading it back,
