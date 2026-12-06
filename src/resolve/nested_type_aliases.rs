@@ -19,6 +19,13 @@ use crate::symbol_source::{CompositeSource, SymbolNamespace};
 #[derive(Default)]
 pub(super) struct BodyLocalTypeAliases(HashMap<(TypeName, Box<str>), AliasExpansion>);
 
+pub(super) fn seed_unresolved(
+    checker: &mut super::Checker,
+    aliases: &[crate::libraries::AliasExpansion],
+) {
+    checker.body_local_type_aliases.retain_unresolved(aliases);
+}
+
 impl BodyLocalTypeAliases {
     /// Publish the alias `name` declared in the body of `owner`, under its identity in `owner`'s
     /// classifier namespace.
@@ -43,6 +50,31 @@ impl BodyLocalTypeAliases {
 }
 
 impl BodyLocalTypeAliases {
+    /// Module aliases whose expansion is [`Ty::Error`](crate::types::Ty::Error). The finalized
+    /// index cannot publish that expansion, and Pass 2 still applies the recorded template.
+    fn retain_unresolved(&mut self, aliases: &[AliasExpansion]) {
+        for alias in aliases {
+            let Some(declaration_name) = alias.declaration_name.as_deref() else {
+                continue;
+            };
+            let (owner, name) = match declaration_name {
+                crate::types::ClassifierDeclarationName::TopLevel { package, name } => {
+                    (*package, name.clone())
+                }
+                crate::types::ClassifierDeclarationName::Nested { owner, name } => {
+                    (*owner, name.clone())
+                }
+            };
+            self.0.insert((owner, name.into()), alias.clone());
+        }
+    }
+
+    pub(super) fn identity_in(&self, owner: TypeName, name: &str) -> Option<TypeName> {
+        self.0
+            .get(&(owner, name.into()))
+            .map(|alias| alias.identity)
+    }
+
     /// The alias published under `identity`, which only this source assigns.
     pub(super) fn binding(&self, identity: TypeName) -> Option<AliasExpansion> {
         self.0

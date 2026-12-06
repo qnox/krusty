@@ -393,6 +393,9 @@ pub(crate) struct PassTwoSymbols {
     floating_point_text: Option<floating_point_text::SelectedFloatingPointText>,
     pub(super) native_plugins: crate::plugins::registry::NativePlugins,
     session: crate::features::Session,
+    /// Source aliases whose expansion is [`Ty::Error`](crate::types::Ty::Error). The finalized
+    /// index cannot publish that expansion; Pass 2 applies this same record.
+    pub(super) unresolved_aliases: Vec<crate::libraries::AliasExpansion>,
 }
 
 impl PassTwoSymbols {
@@ -526,6 +529,7 @@ impl SymbolTable {
         );
         let char_sequence_protocol = char_sequence_protocol::selected(&*self.libraries);
         let enum_entries_factory = enum_entries_factory::selected(&*self.libraries);
+        let unresolved_aliases = self.error_alias_expansions();
         PassTwoSymbols {
             compilation_id: self.compilation_id,
             libraries: std::rc::Rc::from(self.libraries),
@@ -537,7 +541,32 @@ impl SymbolTable {
             floating_point_text,
             native_plugins: self.native_plugins,
             session: self.session,
+            unresolved_aliases,
         }
+    }
+
+    /// Aliases recorded with a [`Ty::Error`](crate::types::Ty::Error) expansion. Their qualified
+    /// identity and declared formals stay on the ordinary alias record.
+    pub(super) fn error_alias_expansions(&self) -> Vec<crate::libraries::AliasExpansion> {
+        self.source_alias_expansions
+            .iter()
+            .filter(|(_, template)| template.expansion.mentions_error())
+            .filter_map(|(&identity, template)| {
+                let declaration_name = template.declaration_name.clone()?;
+                Some(crate::libraries::AliasExpansion {
+                    identity,
+                    declaration_name: Some(std::sync::Arc::new(declaration_name)),
+                    target: self
+                        .source_alias_fqns
+                        .get(&identity)
+                        .copied()
+                        .unwrap_or(identity),
+                    formals: template.formals.clone(),
+                    expansion: template.expansion,
+                    expansion_spelling: Default::default(),
+                })
+            })
+            .collect()
     }
 }
 

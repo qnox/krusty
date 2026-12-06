@@ -13,6 +13,7 @@ pub(super) trait CheckerSymbolEnvironment {
     fn compilation_id(&self) -> u64;
     fn pass_one_symbols(&self) -> Option<&SymbolTable>;
     fn pass_one_symbols_mut(&mut self) -> Option<&mut SymbolTable>;
+    fn unresolved_source_aliases(&self) -> Vec<crate::libraries::AliasExpansion>;
 }
 
 impl CheckerSymbolEnvironment for SymbolTable {
@@ -39,6 +40,10 @@ impl CheckerSymbolEnvironment for SymbolTable {
     fn pass_one_symbols_mut(&mut self) -> Option<&mut SymbolTable> {
         Some(self)
     }
+
+    fn unresolved_source_aliases(&self) -> Vec<crate::libraries::AliasExpansion> {
+        self.error_alias_expansions()
+    }
 }
 
 impl CheckerSymbolEnvironment for PassTwoSymbols {
@@ -64,5 +69,9 @@ impl CheckerSymbolEnvironment for PassTwoSymbols {
 
     fn pass_one_symbols_mut(&mut self) -> Option<&mut SymbolTable> {
         None
+    }
+
+    fn unresolved_source_aliases(&self) -> Vec<crate::libraries::AliasExpansion> {
+        self.unresolved_aliases.clone()
     }
 }
