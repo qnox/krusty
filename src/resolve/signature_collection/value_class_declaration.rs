@@ -8,7 +8,7 @@
 //! missing constructor, feature or annotation is reported at the keyword, a wrong parameter count
 //! at the primary-constructor parameter list.
 
-use crate::ast::ValueClassKeyword;
+use crate::ast::{ClassDecl, File, ValueClassKeyword};
 use crate::compilation_target::CompilationTarget;
 use crate::diag::{DiagSink, Span};
 
@@ -19,6 +19,8 @@ pub(super) struct ValueClassDeclaration {
     pub(super) parameter_count: usize,
     pub(super) jvm_inline: bool,
     pub(super) final_class: bool,
+    /// `value object`: a singleton has no primary constructor and is a full value class.
+    pub(super) singleton: bool,
 }
 
 /// How the declaration is represented once its shape is checked.
@@ -33,6 +35,26 @@ pub(super) enum ValueClassRepresentation {
 }
 
 impl ValueClassDeclaration {
+    /// The written shape of `declaration`, when it is a value class: `parameter_count` primary
+    /// constructor parameters, `jvm_inline` when it is annotated `@JvmInline`, and `final_class`
+    /// when it is final.
+    pub(super) fn of(
+        declaration: &ClassDecl,
+        file: &File,
+        parameter_count: usize,
+        jvm_inline: bool,
+        final_class: bool,
+    ) -> Option<Self> {
+        Some(Self {
+            keyword: declaration.value_class_keyword(file)?,
+            parameters: declaration.primary_constructor_parameters_span,
+            parameter_count,
+            jvm_inline,
+            final_class,
+            singleton: declaration.is_singleton(),
+        })
+    }
+
     pub(super) fn representation(
         &self,
         target: CompilationTarget,
@@ -47,6 +69,8 @@ impl ValueClassDeclaration {
         let Some(parameters) = self.parameters else {
             let missing = if !full_value_classes {
                 "primary constructor is required for value classes."
+            } else if self.singleton {
+                return ValueClassRepresentation::Full;
             } else if jvm_inline {
                 "primary constructor is required for @JvmInline value classes."
             } else if self.final_class {
