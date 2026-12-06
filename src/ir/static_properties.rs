@@ -4,6 +4,15 @@
 use super::{ExprId, IrAccessorLines};
 use crate::types::{Ty, TypeName};
 
+impl super::IrFile {
+    /// Whether this release's KLIB runtime remembers a failed initializer for later accesses.
+    pub fn remembers_klib_initializer_failures(&self) -> bool {
+        !self
+            .reference
+            .has(crate::kotlin_version::Quirk::KlibInitializersUseLegacyFailureProtocol)
+    }
+}
+
 /// How each of a static property's accessors comes about.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct IrStaticAccessors {

@@ -92,6 +92,58 @@ impl BodyLowering<'_, '_, '_> {
         Ok(self.builder.inst_results(call).first().copied())
     }
 
+    /// Invoked by an initializer's exception path while the original cause is still pending.
+    pub(super) fn wrap_pending_class_initialization_failure(&mut self) -> Result<(), Unsupported> {
+        if self.file.ir.remembers_klib_initializer_failures() {
+            self.runtime_call_unchecked(
+                "kt_wrap_class_initialization_failure",
+                &[],
+                Ty::Unit,
+                &[],
+            )?;
+        } else {
+            self.throw_legacy_initializer_failure(true)?;
+        }
+        Ok(())
+    }
+
+    fn throw_legacy_initializer_failure(&mut self, first_attempt: bool) -> Result<(), Unsupported> {
+        let first = self
+            .builder
+            .ins()
+            .iconst(types::I8, i64::from(first_attempt));
+        self.runtime_call_unchecked(
+            "kt_throw_legacy_initializer_failure",
+            &[Ty::Boolean],
+            Ty::Unit,
+            &[first],
+        )?;
+        Ok(())
+    }
+
+    /// Propagate the failure of a previous initialization attempt.
+    pub(super) fn throw_failed_class_initialization(
+        &mut self,
+        owner: &str,
+    ) -> Result<(), Unsupported> {
+        if self.file.ir.remembers_klib_initializer_failures() {
+            let message =
+                self.string_literal(format!("Could not initialize class {owner}").as_bytes())?;
+            self.runtime_call_unchecked(
+                "kt_throw_failed_class_initialization",
+                &[Ty::String],
+                Ty::Unit,
+                &[message],
+            )?;
+        } else {
+            self.throw_legacy_initializer_failure(false)?;
+        }
+        let target = self.unwind_target();
+        self.builder.ins().jump(target, &[]);
+        self.terminate();
+        Ok(())
+    }
+
     /// Where an exception in flight goes from here: the innermost enclosing `try`'s dispatch
     /// block, or the block that leaves this frame with it still pending.
     pub(super) fn unwind_target(&mut self) -> Block {

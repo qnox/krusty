@@ -385,7 +385,21 @@ fn initializer(
         origin: crate::ir::IrWhenOrigin::Synthesized,
     });
     ir.set_logical_type(when, Ty::Unit);
-    let body = unit_block(ir, vec![when]);
+    let mut steps = Vec::new();
+    // A class-static phase owns the sticky failure flag. An enum without those phases has
+    // no class-static flag to inspect before its entry construction.
+    if (has_own_statics || has_after_companion)
+        && super::super::class_statics::remembers_class_initialization_failure(ir)
+    {
+        use crate::ir::IrClassActivationStep::CheckFailure;
+        steps.push(
+            ir.add_expr(IrExpr::RunClassActivation(Box::new([CheckFailure(
+                classifier,
+            )]))),
+        );
+    }
+    steps.push(when);
+    let body = unit_block(ir, steps);
     function(ir, name, Vec::new(), Ty::Unit, body)
 }
 

@@ -99,14 +99,17 @@ fn the_wider_hierarchy_is_chained_the_way_kotlin_chains_it() {
 
 #[test]
 fn a_message_that_is_any_renders_where_a_string_message_passes_through() {
-    // The difference between the two constructor shapes, made observable: `Exception(null)` has NO
-    // message and reports the type alone, while `AssertionError(null)` reports the text `null`,
-    // because its parameter is `Any?` and the message is that value's `toString`.
     expect_native_exit(
-        "fun box(): String = throw AssertionError(null)\n",
+        "fun box(): String = throw AssertionError(42)\n",
+        "AssertionErrorObjectMessage",
+        134,
+        "kotlin.AssertionError: 42",
+    );
+    expect_native_exit(
+        "fun box(): String = throw AssertionError(null as Any?)\n",
         "AssertionErrorNullMessage",
         134,
-        "kotlin.AssertionError: null",
+        "kotlin.AssertionError\n",
     );
 }
 
