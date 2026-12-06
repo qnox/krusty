@@ -474,23 +474,24 @@ impl Emitter<'_> {
         let mut stored = Vec::with_capacity(operands.len());
         for &(declaration, index, semantic_ty, initializer, named) in &operands {
             let slot_ty = slot_type(self.ir, declaration, semantic_ty);
-            self.materialize_initializer(
-                declaration,
-                initializer,
-                named,
-                semantic_ty,
-                slot_ty,
-                code,
-            );
-            stored.push((declaration, index, slot_ty));
+            let pending =
+                self.emit_initializer_value(declaration, initializer, named, slot_ty, code);
+            stored.push((pending, index, semantic_ty, slot_ty));
         }
-        for &(declaration, index, slot_ty) in stored.iter().rev() {
+        // The stack holds every operand as its producer left it; each is narrowed to its slot as
+        // it reaches the top, last first.
+        let mut declarations = Vec::with_capacity(stored.len());
+        for (pending, index, semantic_ty, slot_ty) in stored.into_iter().rev() {
+            let declaration = pending.declaration;
+            self.narrow_initializer(pending, semantic_ty, slot_ty, code);
             let slot = self.enter_unassigned_value(index, slot_ty, true);
             self.unassigned_values.remove(&index);
             store(slot_ty, slot, code);
             self.mark_suspend_lambda_parameter_read(declaration, code);
             self.slots.insert(index, (slot, slot_ty));
+            declarations.push((declaration, index, slot_ty));
         }
+        let stored: Vec<_> = declarations.into_iter().rev().collect();
         for &(declaration, index, slot_ty) in &stored {
             let slot = self.slots[&index].0;
             self.open_declared_local(declaration, slot, slot_ty, code);
@@ -509,6 +510,19 @@ impl Emitter<'_> {
         slot_ty: Ty,
         code: &mut CodeBuilder,
     ) {
+        let pending = self.emit_initializer_value(declaration, initializer, named, slot_ty, code);
+        self.narrow_initializer(pending, semantic_ty, slot_ty, code);
+    }
+
+    /// Push `initializer`'s value as its producer leaves it, before the slot's narrowing.
+    fn emit_initializer_value(
+        &mut self,
+        declaration: ExprId,
+        initializer: ExprId,
+        named: bool,
+        slot_ty: Ty,
+        code: &mut CodeBuilder,
+    ) -> PendingInitializer {
         // A declaration without a source initializer holds the parser's zero placeholder. kotlinc's
         // `visitVariable` marks such a declaration before it pushes the default value.
         let default_value = is_deferred_zero(self.ir, declaration, initializer);
@@ -570,13 +584,34 @@ impl Emitter<'_> {
                     source
                 }
             };
+        PendingInitializer {
+            declaration,
+            initializer,
+            source,
+            default_value,
+        }
+    }
+
+    /// kotlinc's `visitVariable`: once the value is on the stack it marks the initializer's
+    /// start, narrows the value to the slot (`checkcast` of an erased result), and marks the
+    /// declaration before the store. A same-module inline call's operand is stored into its
+    /// parameter slot as kotlinc's `genValueAndPut` does, with no line of the declaration's.
+    /// An omitted parameter's default is the callee's `$default` stub assigning the parameter:
+    /// its line is marked ahead of the value only, never again at the store.
+    fn narrow_initializer(
+        &mut self,
+        pending: PendingInitializer,
+        semantic_ty: Ty,
+        slot_ty: Ty,
+        code: &mut CodeBuilder,
+    ) {
+        let PendingInitializer {
+            declaration,
+            initializer,
+            source,
+            default_value,
+        } = pending;
         let semantic = self.ir.logical_type(initializer).unwrap_or(source);
-        // kotlinc's `visitVariable`: once the value is on the stack it marks the initializer's
-        // start, narrows the value to the slot (`checkcast` of an erased result), and marks the
-        // declaration before the store. A same-module inline call's operand is stored into its
-        // parameter slot as kotlinc's `genValueAndPut` does, with no line of the declaration's.
-        // An omitted parameter's default is the callee's `$default` stub assigning the parameter:
-        // its line is marked ahead of the value only, never again at the store.
         let marks_line = self.copied_operand_binding != Some(declaration)
             && !default_value
             && !is_defaulted_parameter(self.ir, declaration);
@@ -742,4 +777,12 @@ impl Emitter<'_> {
             _ => None,
         }
     }
+}
+
+/// An initializer's value on the stack as its producer left it, awaiting the narrowing to its slot.
+struct PendingInitializer {
+    declaration: ExprId,
+    initializer: ExprId,
+    source: Ty,
+    default_value: bool,
 }
