@@ -1,7 +1,9 @@
 //! Declaration-owned formals of ordinary (not prepared-inline) serialized function bodies.
 
 use super::super::klib_types::{semantic_type, semantic_type_in, KlibTypeParameters};
-use super::{mismatch, KlibBodyCallable, KlibBodyDeclineReason, KlibIrArena, KlibIrFunction};
+use super::{
+    mismatch, HeaderPurpose, KlibBodyCallable, KlibBodyDeclineReason, KlibIrArena, KlibIrFunction,
+};
 use crate::fx_hash::HashSet;
 use crate::metadata::klib_ir::tree::KlibIrVariance;
 use crate::metadata::klib_ir::KlibIrSignature;
@@ -10,6 +12,7 @@ use crate::types::{Ty, TyKind, TypeName};
 
 pub(super) fn bind(
     selected: Option<KlibBodyCallable<'_>>,
+    purpose: HeaderPurpose,
     arena: &KlibIrArena,
     function: &KlibIrFunction,
     mut types: KlibTypeParameters,
@@ -142,7 +145,13 @@ pub(super) fn bind(
             ));
         }
     }
-    if !reified.is_empty() {
+    // A replacement intrinsic needs an authenticated generic header, but never emits
+    // this reified body. Ordinary bodies still require prepared-inline specialization.
+    let compiler_implements_call = matches!(purpose, HeaderPurpose::External)
+        && selected
+            .compiler_intrinsic()
+            .is_some_and(crate::libraries::CompilerIntrinsic::replaces_its_body);
+    if !reified.is_empty() && !compiler_implements_call {
         return Err(KlibBodyDeclineReason::UnsupportedDeclaration(
             "reified type parameters",
         ));
