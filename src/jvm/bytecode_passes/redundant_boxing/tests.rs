@@ -627,3 +627,32 @@ fn a_jump_into_the_unbox_does_not_prove_its_duplicate_nonnull() {
     eliminate(&mut method, "A", &NoValueClasses).expect("the analysis completes");
     assert!(method.instructions().any(|insn| *insn == integer_value));
 }
+
+#[test]
+fn an_unproved_array_element_keeps_the_unbox_that_throws_on_null() {
+    let mut method = MethodNode::new(0x0009, "m", "([Ljava/lang/Integer;)I");
+    method.max_locals = 1;
+    method.nodes = vec![
+        Node::Insn(Insn::Var { op: ALOAD, slot: 0 }),
+        Node::Insn(op(ICONST_0)),
+        Node::Insn(op(AALOAD)),
+        Node::Insn(invoke(
+            INVOKEVIRTUAL,
+            "java/lang/Integer",
+            "intValue",
+            "()I",
+        )),
+        Node::Insn(invoke(
+            INVOKESTATIC,
+            "java/lang/Integer",
+            "valueOf",
+            "(I)Ljava/lang/Integer;",
+        )),
+        Node::Insn(invoke(INVOKEVIRTUAL, "java/lang/Number", "intValue", "()I")),
+        Node::Insn(op(IRETURN)),
+    ];
+    eliminate(&mut method, "fake", &ValueClassDescriptors::default()).unwrap();
+    assert!(method.instructions().any(|instruction| {
+        matches!(instruction, Insn::Method { owner, name, .. } if owner == "java/lang/Integer" && name == "intValue")
+    }));
+}

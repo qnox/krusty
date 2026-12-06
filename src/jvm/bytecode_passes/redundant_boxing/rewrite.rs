@@ -42,12 +42,15 @@ pub(crate) fn eliminate(
                 candidates.remove(id);
             }
         }
+        // This substitution keeps the reference representation, including its local-variable
+        // descriptor. Slot conflicts constrain the later primitive slot rewrites only.
+        if remove_identity_unbox_rebox(method, &frames, &candidates, value_classes) {
+            removed_rebox = true;
+            continue;
+        }
         let positions = LabelPositions::of(method);
         while remove_values_clashing_with_variables(&mut candidates, method, &positions, &frames) {}
-        if !remove_identity_unbox_rebox(method, &frames, &candidates, value_classes) {
-            break (frames, candidates);
-        }
-        removed_rebox = true;
+        break (frames, candidates);
     };
     if candidates.is_empty() {
         return Ok(removed_rebox);
@@ -509,13 +512,15 @@ fn remove_identity_unbox_rebox(
                 tainted: false,
                 ..
             }) => {
-                !candidates.values[*receiver].is_value_class_value
-                    && candidates.values[*receiver].boxed_type == candidates.values[id].boxed_type
+                let receiver = &candidates.values[*receiver];
+                receiver.safe_to_remove
+                    && !receiver.is_value_class_value
+                    && receiver.boxed_type == candidates.values[id].boxed_type
             }
             _ => false,
         };
         if receiver_is_boxed
-            || duplicated_receiver_is_nonnull(
+            || guarded_receiver_is_nonnull(
                 method,
                 graph.get_or_insert_with(|| ControlFlowGraph::build(method, true)),
                 unbox,
@@ -531,32 +536,41 @@ fn remove_identity_unbox_rebox(
     !pairs.is_empty()
 }
 
-/// The non-null edge of a check on a duplicated receiver retains the same receiver on the stack.
-/// Every intervening node must have only that predecessor, including exception edges.
-fn duplicated_receiver_is_nonnull(
+/// A check may guard the duplicated stack receiver or an immediately reloaded reference local.
+/// A unique predecessor along each edge keeps alternate branches and exception handlers out.
+fn guarded_receiver_is_nonnull(
     method: &MethodNode,
     graph: &ControlFlowGraph,
     unbox: usize,
 ) -> bool {
-    let Some((check, reaches_check_target)) = previous_instruction(method, graph, unbox) else {
+    let Some((before, jumped)) = previous_instruction(method, graph, unbox) else {
         return false;
     };
-    let Node::Insn(Insn::Jump { op, target }) = &method.nodes[check] else {
+    let (check, enters_target, reloaded) = match method.nodes[before] {
+        Node::Insn(Insn::Var { op: ALOAD, slot }) if !jumped => {
+            let Some((check, enters_target)) = previous_instruction(method, graph, before) else {
+                return false;
+            };
+            (check, enters_target, Some(slot))
+        }
+        _ => (before, jumped, None),
+    };
+    let Node::Insn(Insn::Jump { op, target }) = method.nodes[check] else {
         return false;
     };
-    let target_at = LabelPositions::of(method).at(*target);
-    let lands_on_fallthrough = target_at == check + 1;
-    if lands_on_fallthrough
-        || !matches!(
-            (*op, reaches_check_target),
-            (IFNULL, false) | (IFNONNULL, true)
-        )
+    if LabelPositions::of(method).at(target) == check + 1
+        || !matches!((op, enters_target), (IFNULL, false) | (IFNONNULL, true))
     {
         return false;
     }
-    previous_instruction(method, graph, check).is_some_and(|(dup, jumped)| {
-        !jumped && matches!(method.nodes[dup], Node::Insn(Insn::Op(DUP)))
-    })
+    let Some((source, false)) = previous_instruction(method, graph, check) else {
+        return false;
+    };
+    match (reloaded, &method.nodes[source]) {
+        (None, Node::Insn(Insn::Op(DUP))) => true,
+        (Some(expected), Node::Insn(Insn::Var { op: ALOAD, slot })) => expected == *slot,
+        _ => false,
+    }
 }
 
 fn previous_instruction(
