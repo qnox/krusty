@@ -294,7 +294,6 @@ companionBlocksAndExtensions/constProperties.kt
 companionBlocksAndExtensions/inline_block.kt
 companionBlocksAndExtensions/innerClasses.kt
 companionBlocksAndExtensions/interfaces.kt
-companionBlocksAndExtensions/lateinit.kt
 companionBlocksAndExtensions/propertyDelegation_block.kt
 companionBlocksAndExtensions/typeAlias.kt
 compileKotlinAgainstKotlin/coroutinesBinary.kt

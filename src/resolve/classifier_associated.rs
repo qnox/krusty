@@ -128,14 +128,7 @@ impl Checker<'_> {
         if let Some(expression) = expr {
             self.record_associated_property_read(expression, &property);
         }
-        let access_owner = property.associated_access_owner.unwrap_or(property.owner);
-        if property.visibility != Visibility::Public
-            && !self.callable_accessible(
-                property.visibility,
-                access_owner,
-                property.getter.external_identity,
-            )
-        {
+        if !self.resolver().associated_property_accessible(&property) {
             if let Some(expr) = expr.filter(|_| report_diagnostics) {
                 let span = self.member_name_span(expr, &property.name);
                 self.report_inaccessible_associated_property(&property, span);

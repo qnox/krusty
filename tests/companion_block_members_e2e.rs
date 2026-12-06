@@ -1692,6 +1692,50 @@ fn block_and_companion_object_initialization_follow_each_release() {
 }
 
 #[test]
+fn lateinit_block_fields_take_their_setters_visibility_like_kotlinc() {
+    use krusty::kotlin_version::KotlinVersion;
+
+    const SOURCE: &str = r#"
+open class Storage {
+    companion {
+        lateinit var publicField: String
+        internal lateinit var internalField: String
+        protected lateinit var protectedField: String
+        private lateinit var privateField: String
+        lateinit var privateSetter: String
+            private set
+        lateinit var protectedSetter: String
+            protected set
+    }
+}
+"#;
+    let field_access = |bytes: &[u8]| {
+        krusty::jvm::classreader::parse_class(bytes)
+            .expect("parse Storage")
+            .fields
+            .into_iter()
+            .map(|field| (field.name, field.access))
+            .collect::<Vec<_>>()
+    };
+    for (release, features) in [
+        (
+            KotlinVersion::V2_4_21,
+            &["+CompanionBlocksAndExtensions"][..],
+        ),
+        (KotlinVersion::V2_5_0, &["+CompanionBlocks"][..]),
+    ] {
+        let build = ReleaseBuild::new("LateinitBlock", SOURCE, release, features);
+        let reference = field_access(&build.reference_class("Storage"));
+        assert_eq!(reference.len(), 6, "{release}: kotlinc backing fields");
+        assert_eq!(
+            field_access(&build.krusty_class("Storage")),
+            reference,
+            "{release}: backing field visibility"
+        );
+    }
+}
+
+#[test]
 fn interface_storage_initializers_use_the_interfaces_private_call_bridges() {
     let source = include_str!("box_regressions/interfaceBlockStorageCallsPrivateFunctions.kt");
     let build = ReleaseBuild::new(
@@ -1886,4 +1930,73 @@ fn interface_block_storage_keeps_its_field_facts() {
     let (expected, actual) = build.box_results();
     assert_eq!(expected, "OK", "kotlinc ran the program");
     assert_eq!(actual, expected);
+}
+
+#[test]
+fn protected_companion_block_members_use_the_classifier_access_scope() {
+    let source = r#"
+open class Base {
+    companion {
+        protected var storage: String = "value"
+        protected fun read() = storage
+    }
+    fun own() = read()
+}
+
+class Child : Base() {
+    fun inherited(): String {
+        Base.storage = "updated"
+        return Base.read()
+    }
+}
+enum class Choice {
+    First;
+    companion {
+        protected var storage = "enum"
+        protected fun read() = storage
+    }
+    fun own() = read()
+}
+"#;
+    use krusty::kotlin_version::{environment_release, KotlinVersion};
+
+    let mut args = common::language_directives::kotlinc_args(LANGUAGE);
+    args.push("-Xrender-internal-diagnostic-names".into());
+    let result = common::compiler_diagnostics_with_shared_args(
+        &[("ProtectedAssociated.kt", source)],
+        &[common::stdlib_jar()],
+        &args,
+    );
+    if environment_release() >= KotlinVersion::V2_5_0 {
+        assert_eq!(result.reference_code, 0, "{}", result.reference_stderr);
+        assert_eq!(result.krusty_code, 0, "{}", result.krusty_stderr);
+    } else {
+        common::expect_identical_rejection(&result, "protected companion block subclass access");
+    }
+}
+
+#[test]
+fn companion_block_modifiers_use_their_lexical_classifier() {
+    let source = r#"open class Owner {
+    companion {
+        protected fun valid() = 0
+        protected lateinit var storage: String
+    }
+}
+enum class Option {
+    FIRST;
+    companion { protected fun valid() = 0 }
+}
+interface Interface {
+    internal fun ordinaryInternal() = 0
+
+    companion {
+        protected fun invalid() = 0
+        internal fun blockInternal() = 0
+        internal val storage = 0
+    }
+}
+"#;
+    let args = common::language_directives::kotlinc_args(LANGUAGE);
+    common::assert_errors_match_kotlinc(&[("Main.kt", source)], &args);
 }

@@ -246,6 +246,12 @@ impl<'a> Checker<'a> {
 
     /// [`Self::source_callable_visible`] with a `@Suppress` of the visibility errors ignored.
     fn source_callable_declared_visible(&self, candidate: &crate::libraries::FunctionInfo) -> bool {
+        if candidate.associated_access_owner.is_some() {
+            return self
+                .resolver()
+                .with_visibility_suppression(false)
+                .associated_function_accessible(candidate);
+        }
         // A constructor's access is owned by its classifier and checked when it is committed.
         if candidate.constructor.is_some()
             || !matches!(
