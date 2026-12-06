@@ -20,9 +20,9 @@ fun Int.boundReferenceAdd(value: Int): Int = this + value
 fun makeBoundIntReference(receiver: Int): (Int) -> Int = receiver::boundReferenceAdd
 inline fun inlineMakeBoundIntReference(receiver: Int): (Int) -> Int = receiver::boundReferenceAdd
 
-fun boundReferenceThenLocalClass(prefix: String): (String) -> String {
+fun boundReferenceThenLocalFunction(prefix: String): (String) -> String {
     val saved = prefix::boundReferenceAppend
-    class Local
+    fun local() {}
     return saved
 }
 // MODULE: main(lib)

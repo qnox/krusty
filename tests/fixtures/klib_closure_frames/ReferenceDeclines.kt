@@ -9,8 +9,8 @@ fun <T> genericReferenceTarget(value: T): T = value
 fun specializedReference(): (Int) -> Int = ::genericReferenceTarget
 fun unitAdaptedReference(): (Int) -> Unit = ::referenceStep
 
-fun referenceThenLocalClass(): (Int) -> Int {
+fun referenceThenLocalFunction(): (Int) -> Int {
     val saved = ::referenceStep
-    class Local
+    fun local() {}
     return saved
 }
