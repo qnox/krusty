@@ -605,7 +605,7 @@ impl DiagSink {
         }
         for error in &self.module_errors {
             out.push_str("error: ");
-            out.push_str(error);
+            out.push_str(&decapitalize_if_needed(error));
             out.push('\n');
         }
         out
@@ -632,7 +632,7 @@ impl DiagSink {
         }
         for error in &self.module_errors {
             out.push_str("error: ");
-            out.push_str(error);
+            out.push_str(&decapitalize_if_needed(error));
             out.push('\n');
         }
         out
