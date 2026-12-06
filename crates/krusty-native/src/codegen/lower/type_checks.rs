@@ -420,30 +420,12 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
     ) -> Result<Value, Unsupported> {
         let Some(tested) = krusty::backend::instance_links::function_bridge_test_type(
             self.file.ir,
+            self.file.classifiers,
             function,
             parameter,
         ) else {
             return Ok(value);
         };
-        self.check_function_argument_type(value, tested)
-    }
-
-    fn check_function_argument_type(
-        &mut self,
-        value: Value,
-        tested: Ty,
-    ) -> Result<Value, Unsupported> {
-        if let krusty::types::TyKind::Intersection(parts) = tested.non_null().kind() {
-            for &part in parts.iter() {
-                let part = if tested.is_nullable() {
-                    Ty::nullable(part)
-                } else {
-                    part
-                };
-                self.check_function_argument_type(value, part)?;
-            }
-            return Ok(value);
-        }
         let Some(descriptor) = self.instance_check_descriptor(tested)? else {
             return Ok(value);
         };

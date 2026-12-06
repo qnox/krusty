@@ -353,7 +353,10 @@ impl Body<'_> {
                     if check_boxed_arguments {
                         if let Some(tested) =
                             krusty::backend::instance_links::function_bridge_test_type(
-                                entry.ir, function, param,
+                                entry.ir,
+                                entry.classifiers,
+                                function,
+                                param,
                             )
                         {
                             entry.check_function_argument(slot, tested)?;
@@ -366,8 +369,7 @@ impl Body<'_> {
                 Ok::<_, Unsupported>(())
             });
         result?;
-        let scratch = parameters + locals.len() as u32;
-        self.pack_result(&mut entry, &mut locals, scratch, ret)?;
+        self.pack_result(&mut entry, &mut locals, parameters, ret)?;
         let invoke = self.module.declare();
         self.module.define(
             invoke,
@@ -999,13 +1001,6 @@ impl Body<'_> {
     fn check_function_argument(&mut self, slot: u32, ty: Ty) -> Result<(), Unsupported> {
         let tested = ty.non_null();
         let nullable = ty.is_nullable();
-        if let TyKind::Intersection(parts) = tested.kind() {
-            for &part in parts.iter() {
-                let part = if nullable { Ty::nullable(part) } else { part };
-                self.check_function_argument(slot, part)?;
-            }
-            return Ok(());
-        }
         // A library value class with no nominal box layout supplies its carrier directly.
         // Its logical classifier cannot be tested at this boundary.
         if let Some(classifier) = tested.obj_internal() {
@@ -1046,12 +1041,12 @@ impl Body<'_> {
     }
 
     /// Convert the `ty` value on top of `code`'s stack to a reference, `Unit` to `kotlin.Unit`,
-    /// through locals from `first` on, which this records in `locals`.
+    /// through scratch locals following the parameters, recorded together in `locals`.
     fn pack_result(
         &mut self,
         code: &mut Code,
         locals: &mut Vec<ValType>,
-        first: u32,
+        parameters: u32,
         ty: Ty,
     ) -> Result<(), Unsupported> {
         match carrier(ty)? {
@@ -1069,7 +1064,7 @@ impl Body<'_> {
                     })?;
                 let scratch = form.needs_scratch().then(|| {
                     locals.push(value);
-                    first + locals.len() as u32 - 1
+                    parameters + locals.len() as u32 - 1
                 });
                 form.emit_box(code, scratch);
             }

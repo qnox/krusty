@@ -276,6 +276,7 @@ impl CallableRegistry {
                 ));
                 reads.extend(krusty::backend::instance_links::link_type_test_reads(
                     ir,
+                    classifiers,
                     module_facts,
                     &mut self.instances,
                     || wasm.declare(),

@@ -18,7 +18,9 @@ use crate::ir::{FunId, IrExpr, IrFile};
 use crate::types::{Ty, TyKind, TypeName};
 
 use super::module_links::ModuleLinks;
-use super::{BackendModuleFacts, DependencyExportSignatures, EnumConstant};
+use super::{
+    BackendClassifierSource, BackendModuleFacts, DependencyExportSignatures, EnumConstant,
+};
 
 /// An instance another file reads through its declaring file's entry.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -191,7 +193,12 @@ pub fn link_constructor_reads<V: Clone>(
 }
 
 /// The runtime type checked when an erased function value receives a typed argument.
-pub fn function_bridge_test_type(ir: &IrFile, function: FunId, parameter: Ty) -> Option<Ty> {
+pub fn function_bridge_test_type(
+    ir: &IrFile,
+    classifiers: &dyn BackendClassifierSource,
+    function: FunId,
+    parameter: Ty,
+) -> Option<Ty> {
     let tested = if let TyKind::DefinitelyNotNull(inner) = parameter.kind() {
         ir.declared_parameter_erasure(inner, Some(function), None)?
             .non_null()
@@ -204,6 +211,33 @@ pub fn function_bridge_test_type(ir: &IrFile, function: FunId, parameter: Ty) ->
         }
     } else {
         parameter
+    };
+    // An inferred intersection constrains source uses inside the body. Its erased entry
+    // receives one shared classifier, the same approximation used for reified runtime types.
+    let tested = if matches!(tested.non_null().kind(), TyKind::Intersection(_)) {
+        let declarations = crate::symbol_resolver::ReifiedDeclarations {
+            direct_supertypes: &|name| Some(classifiers.classifier(name)?.supertypes.to_vec()),
+            variance_at: &|name, index| {
+                classifiers
+                    .classifier(name)?
+                    .type_param_variances
+                    .get(index)
+                    .copied()
+            },
+        };
+        let erased = crate::symbol_resolver::reified_runtime_type(tested, &declarations);
+        if matches!(erased.non_null().kind(), TyKind::Intersection(_)) {
+            let any = Ty::obj_name(crate::types::wk::any());
+            if erased.is_nullable() {
+                Ty::nullable(any)
+            } else {
+                any
+            }
+        } else {
+            erased
+        }
+    } else {
+        tested
     };
     (!(tested.is_nullable() && tested.is_semantic_top())).then_some(tested)
 }
@@ -225,6 +259,7 @@ fn type_test_classifiers(ty: Ty, register: &mut impl FnMut(TypeName)) {
 /// An erased function entry also checks each typed parameter against its class.
 pub fn link_type_test_reads<V: Clone>(
     ir: &IrFile,
+    classifiers: &dyn BackendClassifierSource,
     module: &BackendModuleFacts,
     links: &mut ModuleLinks<InstanceEntry, V>,
     mut allocate: impl FnMut() -> V,
@@ -246,7 +281,9 @@ pub fn link_type_test_reads<V: Clone>(
     let bridge_parameters = |function, captures, register: &mut _| {
         if let Some(body) = ir.functions.get(function as usize) {
             for &parameter in body.params.iter().skip(captures) {
-                if let Some(tested) = function_bridge_test_type(ir, function, parameter) {
+                if let Some(tested) =
+                    function_bridge_test_type(ir, classifiers, function, parameter)
+                {
                     type_test_classifiers(tested, register);
                 }
             }
