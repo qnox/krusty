@@ -574,12 +574,47 @@ pub(super) fn assertion_call(
     Some((symbol, compared))
 }
 
-/// The runtime's box and unbox entry points for a library value class whose box the runtime
-/// provides, as `(box, unbox)`.
-pub(super) fn runtime_value_box(classifier: TypeName) -> Option<(&'static str, &'static str)> {
-    classifier
-        .matches("kotlin/Result")
-        .then_some(("kt_result_box", "kt_result_unbox"))
+/// The runtime ABI of a box whose descriptor is owned by Native's runtime.
+pub(super) enum RuntimeValueBoxAbi {
+    Reference {
+        allocate: &'static str,
+        read: &'static str,
+    },
+    Address,
+}
+
+pub(super) struct RuntimeValueBox {
+    pub(super) abi: RuntimeValueBoxAbi,
+    pub(super) descriptor: &'static str,
+}
+
+pub(super) fn runtime_value_box(
+    classifiers: &dyn krusty::backend::BackendClassifierSource,
+    classifier: TypeName,
+) -> Option<RuntimeValueBox> {
+    if classifier.matches("kotlin/Result") {
+        return Some(RuntimeValueBox {
+            abi: RuntimeValueBoxAbi::Reference {
+                allocate: "kt_result_box",
+                read: "kt_result_unbox",
+            },
+            descriptor: "kt_type_result",
+        });
+    }
+    if !krusty::backend::address_carriers::is_declared_address_class(classifiers, classifier) {
+        return None;
+    }
+    let descriptor = if classifier.matches("kotlin/native/internal/NativePtr") {
+        "kt_type_native_ptr"
+    } else if classifier.matches("kotlinx/cinterop/CPointer") {
+        "kt_type_c_pointer"
+    } else {
+        return None;
+    };
+    Some(RuntimeValueBox {
+        abi: RuntimeValueBoxAbi::Address,
+        descriptor,
+    })
 }
 
 /// Whether a construction of `classifier` is the value it is given: a value class this target

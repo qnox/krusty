@@ -34,6 +34,13 @@ pub(in crate::codegen) fn target_owns_call(
 ) -> bool {
     super::declared_by_string_builder(fact)
         || super::array_storage::calls::call_of(fact).is_some()
+        || fact
+            .declared_signature()
+            .and_then(krusty::backend::throwable_storage::SuppressionAccessor::from_declaration)
+            .is_some()
+        || fact
+            .declared_signature()
+            .is_some_and(krusty::backend::throwable_storage::is_stack_getter)
         || super::any_members::call_member(ir, callables, expression).is_some()
 }
 

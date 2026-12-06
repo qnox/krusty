@@ -173,7 +173,7 @@ pub(in super::super) fn represents_dependency_classifier(internal: TypeName) -> 
         || internal == krusty::types::wk::string()
         || is_char_sequence(internal)
         || is_string_builder(internal)
-        || Ty::obj_name(internal).is_array()
+        || (Ty::obj_name(internal).is_array() && !Ty::obj_name(internal).is_unsigned_array())
         || Ty::obj_name(internal).is_unsigned()
         // The pointer classes, carried as the address they hold. Like every row of this table the
         // question is asked of a name alone, before any classifier facts exist; the lowering that

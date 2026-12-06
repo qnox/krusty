@@ -115,15 +115,33 @@ impl<'a> FileLowering<'a> {
         Ok((descriptor, Some(symbol)))
     }
 
+    /// The descriptor of the class of this file that `target` names. An unsigned array names none:
+    /// its instances are the runtime's views, which wear the runtime's descriptor even when this
+    /// file declares the class to lower the library's members of it.
+    pub(super) fn declared_class_descriptor(&self, target: Ty) -> Option<DataId> {
+        if target.is_unsigned_array() {
+            return None;
+        }
+        let class = target
+            .obj_internal()
+            .and_then(|name| self.ir.class_id_by_name(name))?;
+        Some(self.classes[class as usize].descriptor)
+    }
+
     /// The runtime descriptor for a represented type: a class of this file or of another file of
     /// the module, or a built-in.
     pub(super) fn type_descriptor(&mut self, ty: Ty) -> Result<Option<DataId>, Unsupported> {
         let target = ty.non_null();
-        if let Some(class) = target
+        // A materialized KLIB body can declare helpers of a class whose box is still owned by
+        // the runtime. Type checks must name the descriptor the runtime put on the object.
+        if let Some(runtime) = target
             .obj_internal()
-            .and_then(|name| self.ir.class_id_by_name(name))
+            .and_then(|name| crate::intrinsics::runtime_value_box(self.classifiers, name))
         {
-            return Ok(Some(self.classes[class as usize].descriptor));
+            return self.import_data(runtime.descriptor).map(Some);
+        }
+        if let Some(descriptor) = self.declared_class_descriptor(target) {
+            return Ok(Some(descriptor));
         }
         // A named class another file of the module declares: that file defines its descriptor
         // under the module symbol.
@@ -147,12 +165,6 @@ impl<'a> FileLowering<'a> {
                 let symbol = symbol.to_owned();
                 return self.import_data(&symbol).map(Some);
             }
-        }
-        if let Some(symbol) = target
-            .obj_internal()
-            .and_then(|name| super::native_pointers::address_box_descriptor(self.classifiers, name))
-        {
-            return self.import_data(symbol).map(Some);
         }
         // The companion object of a built-in type is the runtime's, with a descriptor of its own.
         if let Some(symbol) = target
@@ -375,13 +387,8 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             };
             return self.file.import_data(symbol).map(Some);
         }
-        if let Some(class) = target
-            .obj_internal()
-            .and_then(|name| self.file.ir.class_id_by_name(name))
-        {
-            return Ok(Some(self.file.classes[class as usize].descriptor));
-        }
-        if self.carrier(target) != Carrier::Ref {
+        let local_class = self.file.declared_class_descriptor(target).is_some();
+        if self.carrier(target) != Carrier::Ref && !local_class {
             return Ok(None);
         }
         self.file.type_descriptor(target)

@@ -1,6 +1,7 @@
 //! Semantic-to-physical value representation at the Native lowering boundary.
 
 use super::*;
+use crate::intrinsics::{runtime_value_box, RuntimeValueBoxAbi};
 use krusty::types::TypeName;
 
 impl BodyLowering<'_, '_, '_> {
@@ -98,21 +99,22 @@ impl BodyLowering<'_, '_, '_> {
         value: Value,
         classifier: TypeName,
     ) -> Result<Value, Unsupported> {
-        if let Some(symbol) =
-            super::native_pointers::address_box_descriptor(self.file.classifiers, classifier)
-        {
-            let descriptor = self.file.import_data(symbol)?;
-            let descriptor = self.data_address(descriptor);
-            let boxed = self.runtime_call(
-                "kt_address_box",
-                &[Ty::Long, any()],
-                any(),
-                &[value, descriptor],
-            )?;
-            return Ok(boxed.expect("an address box answers a reference"));
-        }
-        if let Some((symbol, _)) = super::super::super::intrinsics::runtime_value_box(classifier) {
-            let boxed = self.runtime_call(symbol, &[any()], any(), &[value])?;
+        if let Some(runtime) = runtime_value_box(self.file.classifiers, classifier) {
+            let boxed = match runtime.abi {
+                RuntimeValueBoxAbi::Reference { allocate, .. } => {
+                    self.runtime_call(allocate, &[any()], any(), &[value])?
+                }
+                RuntimeValueBoxAbi::Address => {
+                    let descriptor = self.file.import_data(runtime.descriptor)?;
+                    let descriptor = self.data_address(descriptor);
+                    self.runtime_call(
+                        "kt_address_box",
+                        &[Ty::Long, any()],
+                        any(),
+                        &[value, descriptor],
+                    )?
+                }
+            };
             return Ok(boxed.expect("a runtime box answers a reference"));
         }
         let class = match self.value_class(classifier)? {
@@ -135,22 +137,23 @@ impl BodyLowering<'_, '_, '_> {
         object: Value,
         classifier: TypeName,
     ) -> Result<Value, Unsupported> {
-        if let Some(symbol) =
-            super::native_pointers::address_box_descriptor(self.file.classifiers, classifier)
-        {
-            let descriptor = self.file.import_data(symbol)?;
-            let descriptor = self.data_address(descriptor);
-            let value = self.runtime_call(
-                "kt_address_unbox",
-                &[any(), any()],
-                Ty::Long,
-                &[object, descriptor],
-            )?;
-            return Ok(value.expect("an address unbox answers a machine word"));
-        }
-        if let Some((_, symbol)) = super::super::super::intrinsics::runtime_value_box(classifier) {
-            let value = self.runtime_call(symbol, &[any()], any(), &[object])?;
-            return Ok(value.expect("a runtime unbox answers a reference"));
+        if let Some(runtime) = runtime_value_box(self.file.classifiers, classifier) {
+            let value = match runtime.abi {
+                RuntimeValueBoxAbi::Reference { read, .. } => {
+                    self.runtime_call(read, &[any()], any(), &[object])?
+                }
+                RuntimeValueBoxAbi::Address => {
+                    let descriptor = self.file.import_data(runtime.descriptor)?;
+                    let descriptor = self.data_address(descriptor);
+                    self.runtime_call(
+                        "kt_address_unbox",
+                        &[any(), any()],
+                        Ty::Long,
+                        &[object, descriptor],
+                    )?
+                }
+            };
+            return Ok(value.expect("a runtime unbox answers its underlying value"));
         }
         let class = match self.value_class(classifier)? {
             ValueClassHome::Here(class) => class,
