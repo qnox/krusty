@@ -602,6 +602,9 @@ fn an_array_element_unboxed_and_reboxed_keeps_the_throw() {
 
 #[test]
 fn a_null_array_element_unboxed_and_reboxed_as_a_primitive_keeps_the_throw() {
+    // The element is unboxed, boxed again, and unboxed for the primitive return. The rebox feeds
+    // only that second unbox, so it goes. The load is not a non-null proof, so the first unbox
+    // stays and a null element still throws.
     let mut method = MethodNode::new(0x0009, "m", "([Ljava/lang/Integer;)I");
     method.max_locals = 1;
     method.nodes = vec![
@@ -609,11 +612,21 @@ fn a_null_array_element_unboxed_and_reboxed_as_a_primitive_keeps_the_throw() {
         Node::Insn(op(ICONST_0)),
         Node::Insn(op(AALOAD)),
         Node::Insn(call(INVOKEVIRTUAL, "java/lang/Integer", "intValue", "()I")),
+        Node::Insn(int_value_of()),
+        Node::Insn(call(INVOKEVIRTUAL, "java/lang/Integer", "intValue", "()I")),
         Node::Insn(op(IRETURN)),
     ];
-    let before = method.instructions().cloned().collect::<Vec<_>>();
-    assert!(!eliminate(&mut method, "A", &NoValueClasses).expect("the analysis completes"));
-    assert_eq!(method.instructions().cloned().collect::<Vec<_>>(), before);
+    assert!(eliminate(&mut method, "A", &NoValueClasses).expect("the analysis completes"));
+    assert_eq!(
+        method.instructions().cloned().collect::<Vec<_>>(),
+        vec![
+            var(ALOAD, 0),
+            op(ICONST_0),
+            op(AALOAD),
+            call(INVOKEVIRTUAL, "java/lang/Integer", "intValue", "()I"),
+            op(IRETURN),
+        ]
+    );
 }
 
 #[test]
