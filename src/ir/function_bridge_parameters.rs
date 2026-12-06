@@ -10,8 +10,18 @@ impl IrFile {
     /// and completed its declaration signature. Targets only realize the selected tests.
     pub(crate) fn record_function_bridge_parameters(
         &mut self,
-        declarations: &ReifiedDeclarations<'_>,
+        classifiers: &dyn crate::backend::BackendClassifierSource,
     ) {
+        let declarations = ReifiedDeclarations {
+            direct_supertypes: &|name| Some(classifiers.classifier(name)?.supertypes.to_vec()),
+            variance_at: &|name, index| {
+                classifiers
+                    .classifier(name)?
+                    .type_param_variances
+                    .get(index)
+                    .copied()
+            },
+        };
         let mut adapters = HashSet::default();
         for expression in &self.exprs {
             match expression {
@@ -35,7 +45,7 @@ impl IrFile {
                 let parameters = self.functions[adapter as usize]
                     .params
                     .iter()
-                    .map(|&parameter| parameter_test_type(self, declarations, adapter, parameter))
+                    .map(|&parameter| parameter_test_type(self, &declarations, adapter, parameter))
                     .collect();
                 (adapter, parameters)
             })

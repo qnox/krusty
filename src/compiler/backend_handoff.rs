@@ -6,8 +6,8 @@
 //! still answers a dependency classifier through the provider.
 
 use crate::backend::{
-    BackendClassifierSource, BackendModuleFacts, CheckedBackendCallables,
-    CheckedBackendClassifiers, CheckedIrFile, CheckedIrUnitKind,
+    BackendModuleFacts, CheckedBackendCallables, CheckedBackendClassifiers, CheckedIrFile,
+    CheckedIrUnitKind,
 };
 use crate::diag::{DiagSink, Span};
 use crate::fir::SourceFileId;
@@ -329,17 +329,7 @@ pub(super) fn prepare_common_ir(
     );
     crate::backend::coroutines::add_continuation_parameters(&mut file.ir)
         .map_err(crate::backend::CommonIrPreparationError::Suspend)?;
-    file.ir
-        .record_function_bridge_parameters(&crate::symbol_resolver::ReifiedDeclarations {
-            direct_supertypes: &|name| Some(file.classifiers.classifier(name)?.supertypes.to_vec()),
-            variance_at: &|name, index| {
-                file.classifiers
-                    .classifier(name)?
-                    .type_param_variances
-                    .get(index)
-                    .copied()
-            },
-        });
+    file.ir.record_function_bridge_parameters(&file.classifiers);
 
     let plugin_runtime = file.callables.plugin_runtime_bindings();
     let char_sequence_protocol = file.callables.char_sequence_protocol();
