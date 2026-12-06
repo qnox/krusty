@@ -7183,7 +7183,7 @@ impl<'a> Checker<'a> {
             return self.check_collection_literal(scope, call, args, span, expected);
         }
         if let Some(declaration) = self.file.anonymous_object_classes.get(&call).copied() {
-            if self.discover_anonymous_captures || self.discovers_captures_at_construction {
+            if self.check_anonymous_constructor_body(declaration) {
                 // A revisit keeps the receivers an earlier complete visit found.
                 let finalized = if self.finalized_anonymous_captures.contains(&declaration) {
                     self.discovered_anonymous_captures
@@ -14809,7 +14809,7 @@ impl<'a> Checker<'a> {
                 f.params.iter().map(DeclaredParameter::from),
                 &semantic_params,
                 None,
-                ParameterDefaultFlow::Function,
+                ParameterDefaultFlow::LocalFunction(f.name_span),
             );
         }
 
@@ -33576,12 +33576,24 @@ impl<'a> Checker<'a> {
                             })
                         });
                     }
+                    // An override of a final member is reported even when the frozen plan records
+                    // an edge to an open declaration further up the hierarchy: the final member
+                    // is the one the override replaces.
+                    let declarations = candidates
+                        .iter()
+                        .filter(|candidate| candidate.visibility != Visibility::Private)
+                        .collect::<Vec<_>>();
+                    let final_owner = (!overrides_super)
+                        .then(|| {
+                            self.final_overridden_owner(implementation.as_ref(), &declarations)
+                        })
+                        .flatten();
                     // A body group may be checked again after publishing a local classifier's
                     // inherited visibility. Its frozen override plan is then authoritative: do
                     // not try to rediscover the same edge from the transient local scope, whose
                     // providers were consumed by the first traversal. Bind this parser method to
                     // its stable declaration and consume the exact recorded implementation edge.
-                    if !overrides_super {
+                    if !overrides_super && final_owner.is_none() {
                         overrides_super = self
                             .resolved_index
                             .zip(self.active_declarations)
@@ -33592,23 +33604,6 @@ impl<'a> Checker<'a> {
                             });
                     }
                     if !overrides_super {
-                        let declarations = candidates
-                            .iter()
-                            .filter(|candidate| candidate.visibility != Visibility::Private)
-                            .collect::<Vec<_>>();
-                        let final_owner = implementation.as_ref().and_then(|implementation| {
-                            declarations
-                                .iter()
-                                .find(|candidate| {
-                                    candidate.flags.is_final
-                                        && crate::symbol_resolver::function_input_shapes_match(
-                                            &source,
-                                            candidate,
-                                            implementation,
-                                        )
-                                })
-                                .map(|candidate| candidate.callable.owner)
-                        });
                         self.report_unmatched_function_override(cl, m, final_owner, &declarations);
                     }
                 }
@@ -34488,21 +34483,13 @@ impl<'a> Checker<'a> {
                 }
                 let ctor_scope = ctor_receiver_scope.child(ScopeKind::Block);
                 let scope = &ctor_scope;
-                // Constructor defaults have no dispatch `this`, but otherwise use the same
-                // left-to-right parameter scope as functions and primary constructors.
-                self.with_this_unavailable(|checker| {
-                    let context_count = semantic_params.len().saturating_sub(sc.params.len());
-                    checker.check_parameter_defaults(
-                        scope,
-                        sc.params.iter().map(DeclaredParameter::from),
-                        &semantic_params[context_count..],
-                        checker.default_constructor_declaration(
-                            stable_classifier_header,
-                            Some(sc_index),
-                        ),
-                        ParameterDefaultFlow::Constructor,
-                    );
-                });
+                self.check_secondary_constructor_defaults(
+                    scope,
+                    cl,
+                    sc_index,
+                    semantic_params,
+                    stable_classifier_header,
+                );
                 if self.signature_defaults_only && !default_owned_class {
                     self.active_lexical_policies
                         .truncate(constructor_suppression_depth);
@@ -34659,7 +34646,7 @@ impl<'a> Checker<'a> {
                         cl.props.iter().map(DeclaredParameter::from),
                         &source_primary_params,
                         checker.default_constructor_declaration(stable_classifier_header, None),
-                        ParameterDefaultFlow::Constructor,
+                        ParameterDefaultFlow::primary_constructor(cl),
                     );
                 });
                 self.active_lexical_policies

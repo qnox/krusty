@@ -243,10 +243,36 @@ const DIRECTORY_CHECKER_MODES: [(&str, &str); 3] = [
     ),
 ];
 
-/// Spell the diagnostics runner's defaults as directives seen by both compilers. Its analysis flag
-/// defaults the checker to disabled. The CLI has the same default before Kotlin 2.5, so those
-/// releases need an argument only for an explicit directory setting.
+/// Kotlin's BaseDiagnosticConfiguration.kt enables these features by directory. Feed the same
+/// ordinary directives to both compilers, before settings supplied by the test case itself.
 fn with_directory_defaults(key: &str, mut source: Assembled, release: KotlinVersion) -> Assembled {
+    const TESTS: &str = "compiler/testData/diagnostics/tests/";
+    if let Some(path) = key.strip_prefix(TESTS) {
+        if path.starts_with("strictEquals/enabled/") {
+            source
+                .chunks
+                .splice(0..0, Assembled::added("// LANGUAGE: +StrictEquals\n"));
+            // The older runner selected the future API for EqualityBound. The shared corpus
+            // argument loader raises the implicit language level to match that API.
+            if release < KotlinVersion::V2_5_0
+                && !source
+                    .chunks
+                    .iter()
+                    .any(|(line, _)| line.trim_start().starts_with("// API_VERSION:"))
+            {
+                source
+                    .chunks
+                    .splice(0..0, Assembled::added("// API_VERSION: 2.5\n"));
+            }
+        }
+        if release >= KotlinVersion::V2_5_0 && path.starts_with("collectionLiterals/") {
+            source
+                .chunks
+                .splice(0..0, Assembled::added("// LANGUAGE: +CollectionLiterals\n"));
+        }
+    }
+
+    // The test runner's default checker is disabled. The CLI agrees before Kotlin 2.5.
     let mode = DIRECTORY_CHECKER_MODES
         .iter()
         .find_map(|(directory, mode)| key.starts_with(directory).then_some(*mode))
@@ -875,6 +901,30 @@ mod tests {
             false_accepts: BTreeSet::from([LISTED.to_string()]),
             not_scored: BTreeSet::from([LISTED.to_string()]),
         }
+    }
+
+    #[test]
+    fn experimental_diagnostics_use_the_reference_runner_directory_defaults() {
+        let collection = "compiler/testData/diagnostics/tests/collectionLiterals/cfg/a.kt";
+        let equality = "compiler/testData/diagnostics/tests/strictEquals/enabled/body/a.kt";
+        let disabled = "compiler/testData/diagnostics/tests/strictEquals/disabled/a.kt";
+        let source = "// LANGUAGE: -CollectionLiterals\nfun f() {}\n";
+        let configured = |key, release| {
+            let case = with_directory_defaults(key, Assembled::of_case(source), release);
+            assert!(case.line_origins().ends_with(&[Some(0), Some(1)]));
+            case.text()
+        };
+        let modern = configured(collection, KotlinVersion::V2_5_0);
+        assert!(
+            modern.contains("// LANGUAGE: +CollectionLiterals\n// LANGUAGE: -CollectionLiterals")
+        );
+        assert_eq!(configured(collection, KotlinVersion::V2_4_21), source);
+        let modern = configured(equality, KotlinVersion::V2_5_0);
+        assert!(modern.contains("// LANGUAGE: +StrictEquals"));
+        assert!(!modern.contains("// API_VERSION:"));
+        let legacy = configured(equality, KotlinVersion::V2_4_21);
+        assert!(legacy.starts_with("// API_VERSION: 2.5\n// LANGUAGE: +StrictEquals\n"));
+        assert!(!configured(disabled, KotlinVersion::V2_5_0).contains("+StrictEquals"));
     }
 
     #[test]

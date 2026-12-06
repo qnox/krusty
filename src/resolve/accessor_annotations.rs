@@ -8,7 +8,7 @@
 
 use super::annotation_host_kind::AnnotationHostKind;
 use super::*;
-use crate::types::KotlinTarget;
+use crate::types::{KotlinTarget, PropertyAnnotationSite};
 
 impl Checker<'_> {
     pub(super) fn check_accessor_annotations(
@@ -28,18 +28,46 @@ impl Checker<'_> {
             KotlinTarget::PropertyGetter,
         );
         if let Some(setter) = &property.setter {
+            let setter_depth =
+                self.push_accessor_policies(scope, property, PropertyAnnotationSite::Setter);
             self.check_accessor_annotation_site(
                 scope,
                 &setter.annotations,
                 KotlinTarget::PropertySetter,
             );
+            self.push_accessor_policies(scope, property, PropertyAnnotationSite::SetterParameter);
             self.check_accessor_annotation_site(
                 scope,
                 &setter.param_annotations,
                 KotlinTarget::ValueParameter,
             );
+            self.active_lexical_policies.truncate(setter_depth);
         }
         self.active_lexical_policies.truncate(policy_depth);
+    }
+
+    /// A setter's value is required regardless of where its annotation was written.
+    pub(super) fn check_required_setter_parameter_annotation(
+        &mut self,
+        annotation: &AnnotationRef,
+    ) {
+        let span = annotation.span;
+        let versioned = self
+            .applied_annotations
+            .get(&(span.lo, span.hi))
+            .is_some_and(|applied| {
+                applied
+                    .internal
+                    .matches(super::parameter_defaults::INTRODUCED_AT)
+            });
+        let diagnostic = crate::diag::names::INVALID_VERSIONING_ON_NON_OPTIONAL;
+        if versioned && !self.suppresses_diagnostic(diagnostic.as_str()) {
+            self.diags.error_named(
+                Span::new(annotation.at, annotation.application_end),
+                diagnostic,
+                "'@IntroducedAt' annotation can only be added to parameters with default values.",
+            );
+        }
     }
 
     fn check_accessor_annotation_site(
@@ -59,6 +87,9 @@ impl Checker<'_> {
             };
             if entry.annotation.property_site.is_some() {
                 continue;
+            }
+            if target == KotlinTarget::ValueParameter {
+                self.check_required_setter_parameter_annotation(&entry.annotation);
             }
             let Some(targets) = self.diagnostic_annotation_targets(classifier) else {
                 continue;
