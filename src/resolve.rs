@@ -14332,16 +14332,7 @@ impl<'a> Checker<'a> {
             }
             if let Some(property) = self.resolver().associated_property_for_write(owner, &name) {
                 let member_span = self.assignment_member_name_span(s, &name);
-                let access_owner = property.associated_access_owner.unwrap_or(property.owner);
-                if !self.callable_accessible(
-                    property.visibility,
-                    access_owner,
-                    property
-                        .setter
-                        .as_ref()
-                        .and_then(|setter| setter.external_identity)
-                        .or(property.getter.external_identity),
-                ) {
+                if !self.resolver().associated_property_accessible(&property) {
                     self.report_inaccessible_associated_property(&property, member_span);
                     return;
                 }

@@ -103,10 +103,13 @@ impl SymbolResolver<'_> {
             Visibility::Private => property
                 .associated_access_owner
                 .map_or(current_module, |owner| self.lexically_inside(owner)),
-            Visibility::Protected => property.associated_access_owner.map_or_else(
-                || self.in_protected_scope_of(property.owner),
-                |owner| self.protected_companion_block_member_accessible(owner),
-            ),
+            Visibility::Protected => property
+                .associated_access_owner
+                .filter(|&owner| property.associated_classifier == Some(owner))
+                .map_or_else(
+                    || self.in_protected_scope_of(property.owner),
+                    |owner| self.protected_companion_block_member_accessible(owner),
+                ),
         }
     }
 

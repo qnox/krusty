@@ -157,10 +157,14 @@ pub(super) fn check(file: &File, diagnostics: &mut DiagSink) {
                 }
                 findings.members(class, container_of(file, id, class));
             }
-            Decl::Fun(function) if is_top_level(file, id) => {
+            Decl::Fun(function)
+                if is_top_level(file, id) && !function.is_companion_block_member() =>
+            {
                 findings.declaration(function.span, Declaration::Callable, FILE)
             }
-            Decl::Property(property) if is_top_level(file, id) => {
+            Decl::Property(property)
+                if is_top_level(file, id) && !property.is_companion_block_member =>
+            {
                 findings.declaration(property.span, Declaration::Callable, FILE)
             }
             _ => {}
@@ -272,6 +276,16 @@ impl Findings<'_> {
         }
         for property in &class.body_props {
             self.declaration(property.span, Declaration::Callable, container);
+        }
+        // Companion-block declarations are hoisted for lookup, but their modifiers belong
+        // to the classifier whose body contains the block.
+        for member in &class.companion_block_members {
+            let span = match self.file.decl(member.declaration) {
+                Decl::Fun(function) => function.span,
+                Decl::Property(property) => property.span,
+                _ => continue,
+            };
+            self.declaration(span, Declaration::Callable, container);
         }
         for constructor in &class.secondary_ctors {
             self.declaration(constructor.span, Declaration::Constructor, container);
