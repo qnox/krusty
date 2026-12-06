@@ -26,11 +26,13 @@ mod arrays;
 mod closures;
 mod inline_calls;
 mod loops;
+mod value_class_members;
 
 use arrays::array_member;
 pub(in crate::klib) use closures::function_type_class;
 pub(in crate::klib) use inline_calls::InlinedCall;
 use loops::{EnclosingLoop, RangeLoop};
+pub(super) use value_class_members::{generated_members, GeneratedMembers, ValueClass};
 
 /// What a body's nodes are translated against: the file, the identities its calls name, and the
 /// declaring function's own parameters.
