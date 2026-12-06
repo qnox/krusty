@@ -1765,6 +1765,22 @@ fn interface_storage_initializers_use_the_interfaces_private_call_bridges() {
     }
 }
 
+#[test]
+fn hoisted_companion_initializers_read_the_singleton_like_kotlinc() {
+    let source = include_str!("box_regressions/companionReadDuringPriorStaticInitialization.kt");
+    let build = ReleaseBuild::new(
+        "HoistedCompanionInitializer",
+        source,
+        krusty::kotlin_version::KotlinVersion::V2_5_0,
+        &["+CompanionBlocks"],
+    );
+    assert_eq!(
+        build.krusty_class("Phased"),
+        build.reference_class("Phased"),
+        "Phased static initializer"
+    );
+}
+
 /// From Kotlin 2.5 an interface's block properties are stored: kotlinc keeps their fields in
 /// synthetic `$$PrivateFields1` (blocks before the companion object) and `$$PrivateFields2`
 /// (blocks after it) classes behind the interface's static accessors, and the interface's
