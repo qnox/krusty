@@ -576,9 +576,9 @@ impl Body<'_> {
     }
 
     /// Throw the error for a class whose initializer already failed.
-    pub(super) fn throw_failed_class_initialization(
+    pub(super) fn throw_failed_initialization(
         &mut self,
-        owner: &str,
+        message_text: &str,
     ) -> Result<(), Unsupported> {
         let failure = self.runtime.exception_class(
             self.module,
@@ -589,7 +589,7 @@ impl Body<'_> {
             nullable: true,
             heap: HeapType::Concrete(self.runtime.string),
         });
-        self.string_constant(&format!("Could not initialize class {owner}"));
+        self.string_constant(message_text);
         self.code.local_set(message);
         self.runtime.exceptions.construct_class(
             &mut self.code,
