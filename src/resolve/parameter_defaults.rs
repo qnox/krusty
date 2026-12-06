@@ -96,6 +96,17 @@ pub(super) struct DeclaredParameter<'p> {
     pub(super) annotation_args: &'p [Vec<ExprId>],
 }
 
+impl DeclaredParameter<'_> {
+    /// Whether a checked application belongs to the parameter itself, including `@param:` on a
+    /// constructor property. Explicit accessor and field sites have their own lexical policies.
+    pub(super) fn accepts_use_site(site: Option<crate::types::PropertyAnnotationSite>) -> bool {
+        matches!(
+            site,
+            None | Some(crate::types::PropertyAnnotationSite::ValueParameter)
+        )
+    }
+}
+
 impl<'p> From<&'p crate::ast::Param> for DeclaredParameter<'p> {
     fn from(parameter: &'p crate::ast::Param) -> Self {
         Self {
@@ -327,18 +338,12 @@ impl Checker<'_> {
         position: usize,
         parameter: DeclaredParameter<'_>,
     ) -> Option<(String, Span)> {
-        let is_value_parameter_site = |site| {
-            matches!(
-                site,
-                None | Some(crate::types::PropertyAnnotationSite::ValueParameter)
-            )
-        };
         let (annotation, arguments) = parameter
             .annotations
             .iter()
             .zip(parameter.annotation_args)
             .find(|(annotation, _)| {
-                is_value_parameter_site(annotation.property_site)
+                DeclaredParameter::accepts_use_site(annotation.property_site)
                     && self
                         .annotation_identity_in_scope(scope, annotation)
                         .is_some_and(|resolved| resolved.matches(INTRODUCED_AT))
@@ -350,7 +355,7 @@ impl Checker<'_> {
                 .parameter_applied_annotations(declaration, position)
                 .iter()
                 .find(|applied| {
-                    is_value_parameter_site(
+                    DeclaredParameter::accepts_use_site(
                         applied
                             .written
                             .as_ref()
