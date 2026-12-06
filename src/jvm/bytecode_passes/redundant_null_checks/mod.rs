@@ -279,7 +279,7 @@ pub(crate) fn non_null_stack_top(
     let mut interpreter = NullabilityInterpreter::new(value_classes, assumed.placements);
     let frames = analyze(&assumed.method, owner, &mut interpreter)?;
     let mut proven = vec![false; method.nodes.len()];
-    for (index, &moved) in assumed.moved_to.iter().enumerate() {
+    for (proven_at, &moved) in proven.iter_mut().zip(assumed.moved_to.iter()) {
         let Some(frame) = frames.get(moved) else {
             continue;
         };
@@ -288,13 +288,13 @@ pub(crate) fn non_null_stack_top(
             .last()
             .is_some_and(|top| top.nullability() == Nullability::NotNull)
         {
-            proven[index] = true;
+            *proven_at = true;
         }
     }
     let positions = LabelPositions::of(method);
     let branches = branch_targets(method);
-    for index in 0..method.nodes.len() {
-        if proven[index] || frames.get(assumed.moved_to[index]).is_none() {
+    for (index, proven_at) in proven.iter_mut().enumerate() {
+        if *proven_at || frames.get(assumed.moved_to[index]).is_none() {
             continue;
         }
         let Some(ifnull_at) = previous_code(&method.nodes, index, &branches) else {
@@ -317,11 +317,11 @@ pub(crate) fn non_null_stack_top(
             .last()
             .is_some_and(|top| top.nullability() != Nullability::Null)
         {
-            proven[index] = true;
+            *proven_at = true;
         }
     }
-    for index in 0..method.nodes.len() {
-        if proven[index] || frames.get(assumed.moved_to[index]).is_none() {
+    for (index, proven_at) in proven.iter_mut().enumerate() {
+        if *proven_at || frames.get(assumed.moved_to[index]).is_none() {
             continue;
         }
         let Some(reload) = previous_code(&method.nodes, index, &branches) else {
@@ -350,16 +350,16 @@ pub(crate) fn non_null_stack_top(
             .last()
             .is_some_and(|top| top.nullability() != Nullability::Null)
         {
-            proven[index] = true;
+            *proven_at = true;
         }
     }
     // `dup; checkNotNull` throws for null and leaves the other copy. The assumption updates the
     // local, not that copy, so the unbox's receiver is read off the shape.
-    for index in 0..method.nodes.len() {
-        if proven[index] || !checked_copy_survives(&method.nodes, index, &branches) {
+    for (index, proven_at) in proven.iter_mut().enumerate() {
+        if *proven_at || !checked_copy_survives(&method.nodes, index, &branches) {
             continue;
         }
-        proven[index] = true;
+        *proven_at = true;
     }
     Ok(proven)
 }
