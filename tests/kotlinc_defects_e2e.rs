@@ -462,6 +462,19 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             wasm: None,
             otherwise: &[],
         }),
+        Quirk::WasmStaticInitializationFailureIsNotReported => Some(Defect {
+            fixed_on: &[KotlincPlatform::Jvm],
+            source: include_str!("kotlinc_defects/staticInitializationFailure.kt"),
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Answer("IllegalStateException:null|none".to_string()),
+            fixed: Outcome::Answer(
+                "ExceptionInInitializerError:boom|NoClassDefFoundError:Could not initialize class Holder"
+                    .to_string(),
+            ),
+            wasm: None,
+            otherwise: &[],
+        }),
         Quirk::WasmClassInitializesInItsConstructor => Some(Defect {
             fixed_on: &[KotlincPlatform::Jvm],
             source: CLASS_INITIALIZATION_ORDER,

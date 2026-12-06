@@ -2074,6 +2074,7 @@ pub(super) fn define_class_functions(
                 .flatten()
                 .map(|owner| owner as ClassId);
             if let Some(owner) = owner {
+                body.throw_if_failed(owner)?;
                 body.return_current_companion_during_statics(owner, singleton.global);
             }
             // A direct use of an enum's companion first runs the enum's guarded initializer.
