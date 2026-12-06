@@ -14,8 +14,8 @@ use crate::ir::{
     IrPropertyOverride,
 };
 use crate::metadata::klib_ir::tree::{
-    KlibIrClass, KlibIrExprKind, KlibIrField, KlibIrFunction, KlibIrMember, KlibIrMemberAccess,
-    KlibIrStatement,
+    KlibIrClass, KlibIrClassId, KlibIrExprId, KlibIrExprKind, KlibIrField, KlibIrFunction,
+    KlibIrMember, KlibIrMemberAccess, KlibIrStatement,
 };
 use crate::metadata::klib_ir::KlibIrSymbol;
 use crate::types::{ContextParameterKind, Ty, TypeName};
@@ -48,6 +48,15 @@ impl SuperclassForwards {
             external: None,
         }
     }
+}
+
+/// A local class whose members are lowered: what one construction of it passes.
+#[derive(Clone)]
+pub(super) struct LocalClass {
+    owner: TypeName,
+    captures: Vec<Capture>,
+    operands: Vec<(ExprId, Ty)>,
+    prefix_count: u32,
 }
 
 /// The fields an object literal's properties with storage add after its captured values.
@@ -88,6 +97,7 @@ impl ObjectMember {
     }
 }
 
+#[derive(Clone)]
 struct Capture {
     symbol: KlibIrSymbol,
     name: String,
@@ -99,12 +109,71 @@ struct Capture {
 
 impl<'a> BodyLowering<'a> {
     pub(super) fn object_literal(&mut self, statements: &[KlibIrStatement]) -> Lowered<ExprId> {
+        if let [KlibIrStatement::Expression(composite), KlibIrStatement::Expression(construction)] =
+            statements
+        {
+            if matches!(
+                &self.arena.expr(*composite).kind,
+                KlibIrExprKind::Composite { statements, .. } if statements.is_empty()
+            ) {
+                return self.construct_declared_local_class(*construction);
+            }
+        }
         let [KlibIrStatement::Class(class_id), KlibIrStatement::Expression(construction)] =
             statements
         else {
             return unsupported("an object literal of another shape");
         };
-        match &self.arena.expr(*construction).kind {
+        self.require_argumentless_construction(*construction)?;
+        let local = self.declare_local_class(*class_id)?;
+        self.construct_local_class(&local)
+    }
+
+    /// A local class declared as a statement of its own: its members are lowered where it is
+    /// declared and each later construction of it, which may sit inside another local class's
+    /// member, passes the values it captures.
+    pub(super) fn local_class_statement(&mut self, class_id: KlibIrClassId) -> Lowered<ExprId> {
+        let local = self.declare_local_class(class_id)?;
+        if !local.operands.is_empty() {
+            return unsupported("a local class whose superclass constructor takes arguments");
+        }
+        let constructor = self
+            .arena
+            .class(class_id)
+            .members
+            .iter()
+            .find_map(|member| match member {
+                KlibIrMember::Function(id) if self.arena.function(*id).constructor => {
+                    Some(self.arena.function(*id).base.symbol.signature.clone())
+                }
+                _ => None,
+            })
+            .ok_or_else(|| mismatch("a local class declares no constructor"))?;
+        self.local_classes.insert(constructor, local);
+        Ok(self.ir.add_expr(IrExpr::Block {
+            stmts: Vec::new(),
+            value: None,
+        }))
+    }
+
+    /// The construction of a local class an earlier statement of this body declared.
+    pub(super) fn construct_declared_local_class(
+        &mut self,
+        construction: KlibIrExprId,
+    ) -> Lowered<ExprId> {
+        self.require_argumentless_construction(construction)?;
+        let KlibIrExprKind::ConstructorCall { access, .. } = &self.arena.expr(construction).kind
+        else {
+            return unsupported("an object literal of another shape");
+        };
+        let Some(local) = self.local_classes.get(&access.symbol.signature).cloned() else {
+            return unsupported("a construction of a local class declared elsewhere");
+        };
+        self.construct_local_class(&local)
+    }
+
+    fn require_argumentless_construction(&self, construction: KlibIrExprId) -> Lowered<()> {
+        match &self.arena.expr(construction).kind {
             KlibIrExprKind::ConstructorCall { access, .. }
                 if matches!(
                     access.arguments,
@@ -117,12 +186,21 @@ impl<'a> BodyLowering<'a> {
                         extension_receiver: None,
                         ref values,
                     } if values.is_empty()
-                ) => {}
-            KlibIrExprKind::ConstructorCall { .. } => {
-                return unsupported("an object literal constructor passes arguments")
+                ) =>
+            {
+                Ok(())
             }
-            _ => return unsupported("an object literal of another shape"),
+            KlibIrExprKind::ConstructorCall { .. } => {
+                unsupported("an object literal constructor passes arguments")
+            }
+            _ => unsupported("an object literal of another shape"),
         }
+    }
+
+    /// Declares the local class `class_id` and lowers its members, which read the values the
+    /// class captures through its constructor fields.
+    fn declare_local_class(&mut self, class_id: KlibIrClassId) -> Lowered<LocalClass> {
+        let class_id = &class_id;
         let arena = self.arena;
         let class = arena.class(*class_id);
         let delegation = self.prepared_constructor(class)?;
@@ -273,20 +351,9 @@ impl<'a> BodyLowering<'a> {
         self.linker
             .implement_inherited_members(self.ir, &class.base.symbol.signature, owner)?;
         self.initialize_object(class, class_id, owner, &capture_fields, &storage, &stored)?;
-        let mut args = Vec::with_capacity(captures.len());
-        let mut params = Vec::with_capacity(captures.len());
-        for capture in &captures {
-            args.push(self.read(&capture.symbol)?);
-            params.push(capture.ty);
-        }
-        let mut forwarded_reads = Vec::with_capacity(forwarded.operands.len());
-        for (operand, ty) in &forwarded.operands {
-            args.push(*operand);
-            params.push(*ty);
-            forwarded_reads.push(*ty);
-        }
+        let operands = forwarded.operands.clone();
         {
-            let reads = (0..forwarded_reads.len())
+            let reads = (0..operands.len())
                 .map(|ordinal| {
                     let slot = 1 + capture_count + u32::try_from(ordinal).expect("fits u32");
                     self.ir.add_expr(IrExpr::GetValue(slot))
@@ -300,6 +367,28 @@ impl<'a> BodyLowering<'a> {
                 self.ir.external_super_constructors.insert(name, external);
             }
         }
+        Ok(LocalClass {
+            owner,
+            captures,
+            operands,
+            prefix_count,
+        })
+    }
+
+    /// One construction of a declared local class: its captured values read where it is
+    /// constructed, then the superclass operands evaluated there.
+    fn construct_local_class(&mut self, local: &LocalClass) -> Lowered<ExprId> {
+        let mut args = Vec::with_capacity(local.captures.len());
+        let mut params = Vec::with_capacity(local.captures.len());
+        for capture in &local.captures {
+            args.push(self.read(&capture.symbol)?);
+            params.push(capture.ty);
+        }
+        for (operand, ty) in &local.operands {
+            args.push(*operand);
+            params.push(*ty);
+        }
+        let owner = local.owner;
         let constructed = self.ir.add_expr(IrExpr::New {
             internal: owner,
             args,
@@ -308,7 +397,7 @@ impl<'a> BodyLowering<'a> {
             ctor_desc: None,
             external_target: None,
             defaults: Box::new([]),
-            default_prefix_count: prefix_count,
+            default_prefix_count: local.prefix_count,
         });
         Ok(self.typed(constructed, Ty::obj_name(owner)))
     }
@@ -498,38 +587,49 @@ impl<'a> BodyLowering<'a> {
     fn captures_of(&self, class: &KlibIrClass) -> Lowered<Vec<Capture>> {
         let mut seen = HashSet::default();
         let mut captures = Vec::new();
+        let mut add_captures =
+            |(symbols, constructors): (Vec<&KlibIrSymbol>, Vec<&KlibIrSymbol>)| -> Lowered<()> {
+                // A constructor call forwards the captures required by the local class it builds.
+                for constructor in constructors {
+                    if let Some(local) = self.local_classes.get(&constructor.signature) {
+                        for capture in &local.captures {
+                            if seen.insert(capture.symbol.clone()) {
+                                captures.push(capture.clone());
+                            }
+                        }
+                    }
+                }
+                for symbol in symbols {
+                    if seen.insert(symbol.clone()) {
+                        captures.extend(self.capture(symbol)?);
+                    }
+                }
+                Ok(())
+            };
         for member in &class.members {
-            let mut symbols = Vec::new();
             match member {
                 KlibIrMember::Function(id) => {
-                    symbols.extend(self.arena.lexical_value_symbols(self.arena.function(*id)));
+                    add_captures(
+                        self.arena
+                            .lexical_references_in_body(self.arena.function(*id)),
+                    )?;
                 }
                 KlibIrMember::Property(property) => {
-                    // The stored value is read through its initializer, as the getter reads it.
                     if let Some(initializer) = property
                         .backing_field
                         .as_ref()
                         .and_then(|field| field.initializer)
                     {
-                        symbols.extend(self.arena.lexical_value_symbols_of_expression(initializer));
+                        add_captures(self.arena.lexical_references_in_expression(initializer))?;
                     }
                     for accessor in property.getter.iter().chain(&property.setter) {
-                        symbols.extend(
+                        add_captures(
                             self.arena
-                                .lexical_value_symbols(self.arena.function(*accessor)),
-                        );
+                                .lexical_references_in_body(self.arena.function(*accessor)),
+                        )?;
                     }
                 }
                 _ => {}
-            }
-            for symbol in symbols {
-                if !seen.insert((*symbol).clone()) {
-                    continue;
-                }
-                let Some(capture) = self.capture(symbol)? else {
-                    continue;
-                };
-                captures.push(capture);
             }
         }
         Ok(captures)

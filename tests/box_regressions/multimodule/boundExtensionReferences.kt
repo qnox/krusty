@@ -25,6 +25,47 @@ fun boundReferenceThenLocalClass(prefix: String): (String) -> String {
     class Local
     return saved
 }
+
+fun boundReferenceThenLocalFunction(prefix: String): (String) -> String {
+    val saved = prefix::boundReferenceAppend
+    fun local() {}
+    return saved
+}
+
+fun localClassUsedFromProperties(value: String): String {
+    class Stored {
+        fun read(): String = value
+    }
+    class Loaded {
+        fun read(): String = value
+    }
+    class Written {
+        fun read(): String = value
+    }
+    val objectWithProperties = object {
+        val stored = Stored()
+        val loaded: String
+            get() = Loaded().read()
+        var written = ""
+            set(suffix) {
+                field = Written().read() + suffix
+            }
+    }
+    objectWithProperties.written = "!"
+    return objectWithProperties.stored.read() + objectWithProperties.loaded + objectWithProperties.written
+}
+
+fun localClassDeclaredInMember(value: String): String {
+    val enclosing = object {
+        fun read(): String {
+            class Nested {
+                fun captured(): String = value
+            }
+            return Nested().captured()
+        }
+    }
+    return enclosing.read()
+}
 // MODULE: main(lib)
 // FILE: Consumer.kt
 package fixture
@@ -80,5 +121,8 @@ fun box(): String {
     if (intRaw(2) != 1002 || intPrepared(3) != 1003 || intRaw(4) != 1004 ||
         boundIntReferenceEvaluations != 1)
         return "primitive receiver invocation/evaluation"
+    if (boundReferenceThenLocalClass("O")("K") != "OK") return "local class after a reference"
+    if (localClassUsedFromProperties("K") != "KKK!") return "local constructor capture in a property"
+    if (localClassDeclaredInMember("OK") != "OK") return "local class nested in a member"
     return "OK"
 }
