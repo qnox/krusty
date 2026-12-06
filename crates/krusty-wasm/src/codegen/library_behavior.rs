@@ -11,6 +11,8 @@ pub(crate) fn of(profile: ReferenceProfile) -> LibraryBehavior {
         string_compare_answers_only_the_sign: profile.has(Quirk::StringCompareToAnswersOnlyTheSign),
         builder_reversed_range_is_illegal_argument: profile
             .has(Quirk::StringBuilderReversedRangeIsIllegalArgument),
+        bound_reference_hash_includes_bound_values: profile
+            .has(Quirk::WasmBoundReferenceHashIncludesBoundValues),
         reuses_small_integer_boxes: profile.at_least(KotlinVersion::V2_5_0),
     }
 }

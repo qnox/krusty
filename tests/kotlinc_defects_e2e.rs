@@ -565,6 +565,16 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             wasm: None,
             otherwise: &[],
         }),
+        Quirk::WasmBoundReferenceHashIncludesBoundValues => Some(Defect {
+            fixed_on: &[KotlincPlatform::Jvm],
+            source: include_str!("kotlinc_defects/boundReferenceHash.kt"),
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Answer("OK".to_string()),
+            fixed: Outcome::Answer("first hash count: 0".to_string()),
+            wasm: None,
+            otherwise: &[],
+        }),
         Quirk::NativeAtomicAddAndGetEvaluatesDeltaTwice => Some(Defect {
             fixed_on: &[],
             source: ATOMIC_ADD_AND_GET,

@@ -8,6 +8,7 @@
 //! `StringBuilderReversedRangeIsIllegalArgument`, `SuspendFunctionCastChecksSuspendInterface`,
 //! `NullCastToNonNullTypeIsClassCast`, `NullCastToNonNullTypeParameterIsUnchecked`, `NullReceiverIsNotChecked` (a call on a `null` receiver
 //! traps), classes initializing after their constructor arguments,
+//! `WasmBoundReferenceHashIncludesBoundValues`,
 //! the messages of an integer division or remainder by zero,
 //! `WasmFloatingPointTextIsNotConstantFolded` (a body template prints `1e-5` as `0.00001`), and
 //! `LinkBindsASignatureToTheFirstLibraryDeclaringIt` (a program links each signature several of its
@@ -65,6 +66,12 @@ const DEFECTS: &[WasmDefect] = &[
         source: include_str!("kotlinc_defects/stringCompareToSign.kt"),
         observed: Observed::Answer("-1 1"),
         targets: &[WasmTarget::Js],
+    },
+    WasmDefect {
+        stem: "wasmBoundReferenceHash",
+        source: include_str!("kotlinc_defects/boundReferenceHash.kt"),
+        observed: Observed::Answer("OK"),
+        targets: BOTH,
     },
     WasmDefect {
         stem: "wasmStringBuilderReversedRange",
@@ -234,6 +241,54 @@ fn reproduces(defect: &WasmDefect, target: WasmTarget) {
             "{stem} on {} must trap as the reference does, got {outcome:?}",
             target.name()
         ),
+    }
+    std::fs::remove_dir_all(work).unwrap();
+}
+
+#[test]
+fn bound_reference_hash_uses_only_the_declaration_with_the_fix() {
+    use krusty::features::LangFeatures;
+    use krusty::kotlin_version::{Quirk, QuirkFixes};
+
+    let source = include_str!("kotlinc_defects/boundReferenceHash.kt").replacen(
+        "fun box()",
+        "fun observed()",
+        1,
+    );
+    let program = format!(
+        "{source}\nfun box(): String {{ val seen = observed(); \
+         return if (seen == \"first hash count: 0\") \"OK\" else seen }}\n"
+    );
+    let stem = "wasmBoundReferenceHashFix";
+    let named = format!(
+        "-Xfix-kotlinc-defects={}",
+        Quirk::WasmBoundReferenceHashIncludesBoundValues.name()
+    );
+    let fixes = QuirkFixes::from_argument(&named).unwrap().unwrap();
+    let features = LangFeatures::from_environment().with_fixes(fixes);
+    let work = std::env::temp_dir().join(format!("{stem}-{}", std::process::id()));
+    std::fs::create_dir_all(&work).unwrap();
+    for &target in BOTH {
+        let lane = WasmLane { target };
+        assert!(focused_wasm_lane_available(&lane, stem));
+        let backend = lane.backend("").unwrap();
+        let inputs = [(stem.to_owned(), program.clone())];
+        let compiled = super::box_lane::compile_with_features(
+            &inputs,
+            &program,
+            lane.test_target(),
+            &backend,
+            "box",
+            super::DECLINE_PREFIX,
+            &features,
+        )
+        .unwrap();
+        assert_eq!(
+            lane.run_artifacts(&work, stem, target.name(), &program, compiled),
+            Outcome::Pass,
+            "{} with the JVM-compatible reference hash",
+            target.name()
+        );
     }
     std::fs::remove_dir_all(work).unwrap();
 }

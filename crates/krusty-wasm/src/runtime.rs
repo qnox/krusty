@@ -35,6 +35,8 @@ pub(crate) struct LibraryBehavior {
     pub(crate) string_compare_answers_only_the_sign: bool,
     /// A `StringBuilder` range checks itself and calls a reversed range an illegal argument.
     pub(crate) builder_reversed_range_is_illegal_argument: bool,
+    /// Callable reference hashes also evaluate their bound values' hash functions.
+    pub(crate) bound_reference_hash_includes_bound_values: bool,
     /// The Wasm library reuses boxes for the small signed integers and characters.
     pub(crate) reuses_small_integer_boxes: bool,
 }
@@ -192,10 +194,16 @@ impl Runtime {
         let string_builders =
             StringBuilders::declare(module, &mut objects, &identity, chars, string);
         let object_equals = module.declare();
-        let callable_references =
-            CallableReferences::declare(module, &objects, object_equals, references);
-        let string_concat = module.declare();
         let hashing = Hashing::declare(module);
+        let callable_references = CallableReferences::declare(
+            module,
+            &objects,
+            object_equals,
+            hashing.hash_code,
+            references,
+            library.bound_reference_hash_includes_bound_values,
+        );
+        let string_concat = module.declare();
         let floating_remainder = FloatingRemainder::declare(module);
         let class_tokens = ClassTokens::declare(
             module,
