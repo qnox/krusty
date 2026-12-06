@@ -4,7 +4,7 @@
 //! the operation before publishing the selected constructor/accessor's external identity.
 
 use crate::libraries::{
-    CompilerIntrinsic, LibraryMember, MemberRealization, PropKind, PropertyInfo,
+    CompilerIntrinsic, LibraryCallable, LibraryMember, MemberRealization, PropKind, PropertyInfo,
     RuntimeExceptionLayout,
 };
 use crate::types::{type_name, Ty, TypeName};
@@ -49,15 +49,24 @@ pub(in super::super) fn realize_throwable_property(
     compiler_builtin_owner: bool,
     property: &mut PropertyInfo,
 ) {
-    // `message: String?` and `cause: Throwable?`, the two fields the platform's storage holds.
-    let (intrinsic, ty) = match property.name.as_str() {
+    let (getter, setter, ty) = match property.name.as_str() {
         "message" => (
             CompilerIntrinsic::ThrowableMessage,
+            None,
             Ty::nullable(Ty::String),
         ),
         "cause" => (
             CompilerIntrinsic::ThrowableCause,
+            None,
             Ty::nullable(Ty::obj_name(owner)),
+        ),
+        "suppressedExceptionsList" => (
+            CompilerIntrinsic::ThrowableSuppressedGet,
+            Some(CompilerIntrinsic::ThrowableSuppressedSet),
+            Ty::nullable(Ty::obj_args_name(
+                type_name("kotlin/collections/MutableList"),
+                &[Ty::obj_name(owner)],
+            )),
         ),
         _ => return,
     };
@@ -69,20 +78,30 @@ pub(in super::super) fn realize_throwable_property(
         && property.formals.is_empty()
         && property.associated_classifier.is_none()
         && property.context_count == 0
-        && property.setter.is_none()
         && !property.is_const
         && property.ty == ty
-        && property.getter.params.is_empty()
-        && property.getter.context_count == 0
-        && property.getter.generic_sig.is_none()
-        && property.getter.source_receiver.is_none()
-        && !property.getter.owner_is_interface
-        && !property.getter.is_abstract
-        && property.getter.ret == property.ty
-        && !property.getter.suspend
+        && exact_accessor(&property.getter, &[], ty)
     {
-        property.getter.compiler_intrinsic = Some(intrinsic);
+        match (property.setter.as_deref_mut(), setter) {
+            (None, None) => {}
+            (Some(accessor), Some(operation)) if exact_accessor(accessor, &[ty], Ty::Unit) => {
+                accessor.compiler_intrinsic = Some(operation);
+            }
+            _ => return,
+        }
+        property.getter.compiler_intrinsic = Some(getter);
     }
+}
+
+fn exact_accessor(accessor: &LibraryCallable, params: &[Ty], result: Ty) -> bool {
+    accessor.params == params
+        && accessor.context_count == 0
+        && accessor.generic_sig.is_none()
+        && accessor.source_receiver.is_none()
+        && !accessor.owner_is_interface
+        && !accessor.is_abstract
+        && accessor.ret == result
+        && !accessor.suspend
 }
 
 /// The platform `Result.Failure` carrier has no serialized target layout: the Native runtime's
@@ -209,6 +228,44 @@ mod tests {
             },
             &Default::default(),
         )
+    }
+
+    #[test]
+    fn throwable_suppression_requires_both_authenticated_exact_accessors() {
+        let owner = type_name("kotlin/Throwable");
+        let ty = Ty::nullable(Ty::obj_args_name(
+            type_name("kotlin/collections/MutableList"),
+            &[Ty::obj_name(owner)],
+        ));
+        let mut property = message_property();
+        property.name = "suppressedExceptionsList".into();
+        property.ty = ty;
+        property.getter.ret = ty;
+        let mut setter = property.getter.clone();
+        setter.params = vec![ty];
+        setter.ret = Ty::Unit;
+        property.setter = Some(Box::new(setter));
+
+        let mut untrusted = property.clone();
+        realize_throwable_property(owner, false, &mut untrusted);
+        assert_eq!(untrusted.getter.compiler_intrinsic, None);
+        assert_eq!(untrusted.setter.unwrap().compiler_intrinsic, None);
+
+        let mut malformed = property.clone();
+        malformed.setter.as_mut().unwrap().params.clear();
+        realize_throwable_property(owner, true, &mut malformed);
+        assert_eq!(malformed.getter.compiler_intrinsic, None);
+        assert_eq!(malformed.setter.unwrap().compiler_intrinsic, None);
+
+        realize_throwable_property(owner, true, &mut property);
+        assert_eq!(
+            property.getter.compiler_intrinsic,
+            Some(CompilerIntrinsic::ThrowableSuppressedGet)
+        );
+        assert_eq!(
+            property.setter.unwrap().compiler_intrinsic,
+            Some(CompilerIntrinsic::ThrowableSuppressedSet)
+        );
     }
 
     #[test]

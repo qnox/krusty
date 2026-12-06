@@ -3,7 +3,7 @@
 use krusty::backend::BackendCompilerIntrinsic as CompilerIntrinsic;
 use krusty::fir::ExternalCallableId;
 use krusty::ir::IrCatch;
-use krusty::types::TypeName;
+use krusty::types::{type_name, TypeName};
 
 use super::*;
 use krusty::libraries::RuntimeExceptionKind;
@@ -91,11 +91,19 @@ impl ThrowableOperands {
     }
 }
 
-/// One of the two fields the platform's `Throwable` storage holds.
+/// A field the platform's `Throwable` storage holds.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum ThrowableField {
     Message,
     Cause,
+    Suppressed,
+}
+
+fn throwable_suppressed_type() -> Ty {
+    Ty::nullable(Ty::obj_args_name(
+        type_name("kotlin/collections/MutableList"),
+        &[Ty::obj("kotlin/Throwable")],
+    ))
 }
 
 /// A jump out of protected code: the function's `return`, or a `br` to the structured instruction
@@ -452,17 +460,20 @@ impl Body<'_> {
                 self.code.local_set(cause_local);
             }
             _ => {
-                return Err("an authenticated Throwable constructor with malformed operands".into())
+                return Err(
+                    "an authenticated Throwable constructor with malformed operands".into(),
+                );
             }
         }
         Ok((message_local, cause_local))
     }
 
-    /// Which of the platform's two `Throwable` fields the authenticated getter `target` reads.
+    /// Which `Throwable` field the authenticated getter reads.
     pub(super) fn throwable_field(&self, target: ExternalCallableId) -> Option<ThrowableField> {
         match self.callables.callable(target)?.compiler_operation()? {
             CompilerIntrinsic::ThrowableMessage => Some(ThrowableField::Message),
             CompilerIntrinsic::ThrowableCause => Some(ThrowableField::Cause),
+            CompilerIntrinsic::ThrowableSuppressedGet => Some(ThrowableField::Suppressed),
             _ => None,
         }
     }
@@ -491,6 +502,7 @@ impl Body<'_> {
         let declared = match field {
             ThrowableField::Message => Ty::nullable(Ty::String),
             ThrowableField::Cause => Ty::nullable(throwable),
+            ThrowableField::Suppressed => throwable_suppressed_type(),
         };
         if result != declared {
             return Err("an authenticated Throwable field read of another result type".into());
@@ -499,7 +511,35 @@ impl Body<'_> {
         match field {
             ThrowableField::Message => self.runtime.exceptions.message(&mut self.code),
             ThrowableField::Cause => self.runtime.exceptions.cause(&mut self.code),
+            ThrowableField::Suppressed => self.runtime.exceptions.suppressed(&mut self.code),
         }
+        Ok(())
+    }
+
+    pub(super) fn is_throwable_suppressed_setter(&self, target: ExternalCallableId) -> bool {
+        self.callables.callable(target).is_some_and(|callable| {
+            callable.compiler_operation() == Some(CompilerIntrinsic::ThrowableSuppressedSet)
+        })
+    }
+
+    pub(super) fn throwable_suppressed_write(
+        &mut self,
+        receiver: Option<u32>,
+        args: &[u32],
+        parameters: &[Ty],
+        result: Ty,
+    ) -> Result<(), Unsupported> {
+        let (Some(receiver), [value]) = (receiver, args) else {
+            return Err("an authenticated Throwable field write with malformed operands".into());
+        };
+        let ty = throwable_suppressed_type();
+        if parameters != [ty] || result != Ty::Unit {
+            return Err("an authenticated Throwable field write of another signature".into());
+        }
+        self.value(receiver, Ty::obj("kotlin/Throwable"))?;
+        self.runtime.exceptions.cast_receiver(&mut self.code);
+        self.value(*value, ty)?;
+        self.runtime.exceptions.store_suppressed(&mut self.code);
         Ok(())
     }
 

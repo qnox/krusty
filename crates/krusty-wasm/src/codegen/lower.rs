@@ -72,6 +72,8 @@ pub(super) fn is_direct_operation(operation: krusty::backend::BackendCompilerInt
         || IrBinOp::of_primitive_operator(operation).is_some()
         || operation == krusty::backend::BackendCompilerIntrinsic::ThrowableMessage
         || operation == krusty::backend::BackendCompilerIntrinsic::ThrowableCause
+        || operation == krusty::backend::BackendCompilerIntrinsic::ThrowableSuppressedGet
+        || operation == krusty::backend::BackendCompilerIntrinsic::ThrowableSuppressedSet
         || operation == krusty::backend::BackendCompilerIntrinsic::ArrayGet
         || operation == krusty::backend::BackendCompilerIntrinsic::ArraySet
         || operation == krusty::backend::BackendCompilerIntrinsic::ArraySize
@@ -1716,6 +1718,16 @@ impl<'a> Body<'a> {
                 callee: ref call_callee,
                 dispatch_receiver,
                 args,
+            } if let Callee::External { target, params, ret, defaults, .. } = &**call_callee
+                && defaults.is_empty()
+                && self.is_throwable_suppressed_setter(*target) =>
+            {
+                self.throwable_suppressed_write(dispatch_receiver, &args, params, *ret)?;
+            }
+            IrExpr::Call {
+                callee: ref call_callee,
+                dispatch_receiver,
+                args,
             } if let Callee::External {
                 target,
                 params,
@@ -2082,9 +2094,27 @@ impl<'a> Body<'a> {
                     && parameters.is_empty()
                     && let Some(field) = self.throwable_field_property(*target) =>
             {
-                // The runtime stores both fields directly, so a `super` read of one, which names
-                // the base's own accessor, reads the same storage an ordinary read does.
+                // A `super` read of the base accessor uses the same storage.
                 self.throwable_field_read(field, *receiver, arguments, *result)?;
+            }
+            IrExpr::Checked(ref checked_op)
+                if let krusty::ir::IrCheckedOperation::ExternalPropertyWrite {
+                    target,
+                    dispatch:
+                        krusty::ir::IrPropertyDispatch::Ordinary
+                        | krusty::ir::IrPropertyDispatch::Super { .. },
+                    receiver,
+                    arguments,
+                    parameters,
+                    result,
+                    source_receiver: Some(_),
+                    ..
+                } = &**checked_op
+                    && self.callables.property(*target)
+                        .and_then(|property| property.setter)
+                        .is_some_and(|setter| self.is_throwable_suppressed_setter(setter)) =>
+            {
+                self.throwable_suppressed_write(*receiver, arguments, parameters, *result)?;
             }
             IrExpr::Checked(ref checked_op)
                 if let krusty::ir::IrCheckedOperation::ExternalPropertyRead {
