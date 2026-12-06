@@ -1329,6 +1329,51 @@ impl BodyLowering<'_> {
         Some(())
     }
 
+    /// Evaluate each operand of a reference invoked in place where the adapted call reads it.
+    ///
+    /// kotlinc gives such an invocation no temporaries: the operands are the call's own
+    /// arguments, evaluated in order. That holds only while `body` reads every operand exactly
+    /// once and in the order they were written, so evaluating at the read changes nothing.
+    /// Returns `false`, having changed nothing, when it does not.
+    fn place_in_place_operands(&mut self, body: ExprId, operands: &[(u32, ExprId, Ty)]) -> bool {
+        fn reads(
+            ir: &crate::ir::IrFile,
+            expression: ExprId,
+            operands: &[(u32, ExprId, Ty)],
+            found: &mut Vec<(usize, ExprId)>,
+        ) {
+            if let IrExpr::GetValue(slot) = ir.expr(expression) {
+                if let Some(ordinal) = operands.iter().position(|&(held, ..)| held == *slot) {
+                    found.push((ordinal, expression));
+                }
+            }
+            crate::ir::for_each_child(&ir.exprs, expression, &mut |child| {
+                reads(ir, child, operands, found);
+            });
+        }
+        let mut found = Vec::new();
+        reads(self.ir, body, operands, &mut found);
+        if found.len() != operands.len()
+            || found
+                .iter()
+                .enumerate()
+                .any(|(position, &(ordinal, _))| position != ordinal)
+        {
+            return false;
+        }
+        for (&(_, read), &(_, value, _)) in found.iter().zip(operands) {
+            let logical = self.ir.logical_type(value);
+            self.ir.exprs[read as usize] = IrExpr::Block {
+                stmts: Vec::new(),
+                value: Some(value),
+            };
+            if let Some(logical) = logical {
+                self.ir.set_logical_type(read, logical);
+            }
+        }
+        true
+    }
+
     /// Record an inline-depth frame boundary named `callee`, live to the end of the block that
     /// declares it. It is not a value: the JVM debug boundary materializes the slot, the zero
     /// store, and the spelling.
@@ -1399,12 +1444,17 @@ impl BodyLowering<'_> {
         // The declarations holding the invocation's own operands, after the captures'.
         let mut operand_declarations = None;
         let mut formal_slots = Vec::with_capacity(parameter_types.len());
+        let mut in_place_operands: Vec<(u32, ExprId, Ty)> = Vec::new();
         // A lambda's own VALUE parameters are locals of the splice and keep their source names, so a
         // suspension inside the body spills them under those names. Captures are not: they are the
         // enclosing locals, already named where they were declared. No provenance is attached here —
         // a lambda written at source level renders its parameter bare, and cloning the body into an
         // enclosing expansion is what raises the typed inline depth the JVM boundary formats.
         let capture_count = captures.len();
+        let in_place = matches!(
+            binding,
+            LambdaParameterBinding::Declared { callee: None, .. }
+        );
         let lambda_parameter_identities = self
             .ir
             .function_parameter_identities(impl_fn)
@@ -1437,7 +1487,10 @@ impl BodyLowering<'_> {
                 declarations.push(declaration);
                 slot
             } else {
-                let reference_parameter = indexed_parameters
+                // A reference passed to an inline function names its parameters `pN` and keeps
+                // them as locals. One invoked in place has no such frame: kotlinc calls what it
+                // adapts with the operands as they are evaluated.
+                let reference_parameter = (indexed_parameters && !in_place)
                     .then(|| (parameter as usize).checked_sub(capture_count))
                     .flatten();
                 let source_name = if reference_parameter.is_some() {
@@ -1453,6 +1506,17 @@ impl BodyLowering<'_> {
                         .flatten()
                 };
                 match (self.ir.expr(value), &source_name, binding) {
+                    // An operand of a reference invoked in place is read once by the call it
+                    // adapts: it waits for that read instead of taking a local.
+                    (expression, None, _)
+                        if in_place
+                            && indexed_parameters
+                            && !matches!(expression, IrExpr::GetValue(_)) =>
+                    {
+                        let slot = self.allocate_temporary();
+                        in_place_operands.push((slot, value, ty));
+                        slot
+                    }
                     // A callable-reference parameter is `pN` even when the argument already
                     // lives in a slot. Reusing that slot would drop the local kotlinc writes.
                     (IrExpr::GetValue(slot), None, _) if reference_parameter.is_none() => *slot,
@@ -1578,6 +1642,20 @@ impl BodyLowering<'_> {
             local_base,
         )?;
         self.next_temporary = local_base.checked_add(local_count)?;
+        if !in_place_operands.is_empty() && !self.place_in_place_operands(body, &in_place_operands)
+        {
+            // An operand the call does not read once, in order, keeps its evaluation here.
+            for &(slot, value, ty) in &in_place_operands {
+                let declaration = self.ir.add_expr(IrExpr::Variable {
+                    index: slot,
+                    ty,
+                    init: Some(value),
+                    named: false,
+                });
+                self.ir.call_operand_bindings.insert(declaration);
+                declarations.push(declaration);
+            }
+        }
         // A callable-reference adapter may still be the invoke of a carrier realized for another
         // use of the same reference. Only a source lambda's implementation is consumed by the splice.
         if !indexed_parameters {

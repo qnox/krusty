@@ -130,7 +130,6 @@ callableReference/adaptedReferences/manyDefaultsAndVararg.kt
 callableReference/adaptedReferences/referenceToFakeOverrideWithTypeParameter.kt
 callableReference/adaptedReferences/simpleEmptyVararg.kt
 callableReference/adaptedReferences/suspendConversion/crossInline.kt
-callableReference/adaptedReferences/suspendConversion/extensionFunctionAsASuperType.kt
 callableReference/adaptedReferences/suspendConversion/inlineAdaptedWithCoercionToUnit.kt
 callableReference/adaptedReferences/suspendConversion/inlineAdaptedWithDefaultArguments.kt
 callableReference/adaptedReferences/suspendConversion/inlineAdaptedWithVarargs.kt
@@ -144,7 +143,6 @@ callableReference/adaptedReferences/suspendConversion/inlineWithExtensionFunctio
 callableReference/adaptedReferences/suspendConversion/inlineWithExtensionProperty.kt
 callableReference/adaptedReferences/suspendConversion/inlineWithParameters.kt
 callableReference/adaptedReferences/suspendConversion/propertyReferenceToSuspendFunction.kt
-callableReference/adaptedReferences/suspendConversion/withContextParametersAsASupertype.kt
 callableReference/adaptedReferences/suspendUnitConversion.kt
 callableReference/adaptedReferences/unboundReferences.kt
 callableReference/adaptedReferences/varargFromBaseClass.kt
@@ -180,7 +178,6 @@ callableReference/function/local/enumExtendsTrait.kt
 callableReference/function/local/extensionWithClosure.kt
 callableReference/function/local/localLocal.kt
 callableReference/function/nestedExtensionInSAMInterface.kt
-callableReference/function/referenceToStaticOrStaticLike.kt
 callableReference/function/sortListOfStrings.kt
 callableReference/function/specialCalls.kt
 callableReference/function/topLevelFromTopLevelUnitManyArgs.kt
@@ -200,7 +197,6 @@ callableReference/property/kt12044.kt
 callableReference/property/privateSetOuterClass.kt
 callableReference/property/privateSetterInsideClass.kt
 callableReference/serializability/referenceToCompanionFunction.kt
-callableReference/staticFunctionReferenceMultiUse.kt
 casts/asForConstants.kt
 casts/asSafeForConstants.kt
 casts/asToNothing.kt
@@ -712,15 +708,12 @@ diagnostics/functions/tailRecursion/tailrecWithExplicitObjectDispatcher.kt
 diagnostics/functions/tailRecursion/thisReferences.kt
 diagnostics/functions/tailRecursion/whenWithIs.kt
 directInvokeOptimization/boundInnerContructorRef.kt
-directInvokeOptimization/boundMemberRef.kt
 directInvokeOptimization/capturingLambda.kt
-directInvokeOptimization/contructorRef.kt
 directInvokeOptimization/kt53202.kt
 directInvokeOptimization/kt53202_funLiteral.kt
 directInvokeOptimization/kt53202_returns.kt
 directInvokeOptimization/nestedLambdas.kt
 directInvokeOptimization/simpleAnonymousFun.kt
-directInvokeOptimization/simpleFunRef.kt
 directInvokeOptimization/simpleLambda.kt
 directInvokeOptimization/unboundInnerContructorRef.kt
 directInvokeOptimization/unboundMemberRef.kt
@@ -1260,7 +1253,6 @@ localClasses/capturingInDefaultConstructorParameter.kt
 localClasses/closureOfLambdaInLocalClass.kt
 localClasses/closureWithSelfInstantiation.kt
 localClasses/defaultParameterInConstructor.kt
-localClasses/inCallableReferenceLHS.kt
 localClasses/inLocalExtensionFunction.kt
 localClasses/inLocalExtensionProperty.kt
 localClasses/kt10835.kt
@@ -1275,7 +1267,6 @@ localClasses/localDataClass.kt
 localClasses/localExtendsInnerAndReferencesOuterMember.kt
 localClasses/nameWithWhitespace.kt
 localClasses/subclassingExtensionReceiverClass.kt
-localEscapeAnalysis/arraysFieldWrite.kt
 lower/forLoopsLowering/nested.kt
 lower/forLoopsLowering/progressions.kt
 lower/forLoopsLowering/withIndex.kt
