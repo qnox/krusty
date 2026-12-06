@@ -1057,6 +1057,41 @@ fn wasm_library_suspend_coroutine_runs() {
     );
 }
 
+// PLATFORM-SPECIFIC: on the JVM a suspend conversion is a function reference bound to the converted
+// value, so two conversions of the same lambda are equal there; the KLIB backends keep them apart,
+// so the JVM oracle cannot run this program (KT-91139).
+#[test]
+fn wasm_suspend_conversions_of_the_same_function_value_are_distinct() {
+    expect_wasm_box(
+        r#"
+import kotlin.coroutines.*
+
+fun convert(f: suspend () -> String): suspend () -> String = f
+
+fun toSuspend(f: () -> String): suspend () -> String = convert(f)
+
+val lambda: () -> String = { "lambda" }
+
+fun builder(c: suspend () -> Unit) {
+    c.startCoroutine(Continuation(EmptyCoroutineContext) { it.getOrThrow() })
+}
+
+fun box(): String {
+    val a = toSuspend(lambda)
+    val b = toSuspend(lambda)
+
+    var result = ""
+    builder { result = a() }
+    if (result != "lambda") return "Fail: $result"
+    if (a == b) return "Fail: equal to another conversion of the same lambda"
+    if (a != a) return "Fail: not equal to itself"
+    return "OK"
+}
+"#,
+        "wasmSuspendConversionsAreDistinct",
+    );
+}
+
 #[test]
 fn wasm_annotation_and_data_class_equality_canonicalizes_nan_payloads() {
     let source = include_str!("fixtures/annotation_float_equality/FloatEquality.kt");
