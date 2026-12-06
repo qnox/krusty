@@ -5600,14 +5600,11 @@ compiler/testData/diagnostics/tests/variance/Visibility.kt
 compiler/testData/diagnostics/tests/variance/privateToThis/FunctionCall.kt
 compiler/testData/diagnostics/tests/variance/privateToThis/GetVal.kt
 compiler/testData/diagnostics/tests/variance/privateToThis/SetVar.kt
-compiler/testData/diagnostics/tests/versionOverload/abstractMember.kt
 compiler/testData/diagnostics/tests/versionOverload/defaultNewerParam.kt
 compiler/testData/diagnostics/tests/versionOverload/inlineDefaultLambdaCapture.kt
-compiler/testData/diagnostics/tests/versionOverload/interfaceMember.kt
 compiler/testData/diagnostics/tests/versionOverload/locals.kt
 compiler/testData/diagnostics/tests/versionOverload/nonAscendingVersion.kt
 compiler/testData/diagnostics/tests/versionOverload/nonOptionalParameter.kt
-compiler/testData/diagnostics/tests/versionOverload/openMember.kt
 compiler/testData/diagnostics/tests/versionOverload/optInRequred.kt
 compiler/testData/diagnostics/tests/versionOverload/overrideMember.kt
 compiler/testData/diagnostics/tests/versionOverload/tooComplexDefault.kt
@@ -6436,7 +6433,6 @@ compiler/testData/diagnostics/testsWithStdLib/versionOverloads/multiplatformAnno
 compiler/testData/diagnostics/testsWithStdLib/versionOverloads/multiplatformDefaults.kt
 compiler/testData/diagnostics/testsWithStdLib/versionOverloads/noDefaultExpression.kt
 compiler/testData/diagnostics/testsWithStdLib/versionOverloads/nonAscending.kt
-compiler/testData/diagnostics/testsWithStdLib/versionOverloads/overridableFunction.kt
 compiler/testData/diagnostics/testsWithStdLib/versionOverloads/withJvmOverloads.kt
 compiler/testData/diagnostics/testsWithStdLib/when/kt10192.kt
 compiler/testData/diagnostics/testsWithStdLib/when/kt10807.kt
