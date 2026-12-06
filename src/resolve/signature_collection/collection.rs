@@ -3784,12 +3784,16 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                                         && existing.source.0 != i as u32)
                                     // An `expect` and the `actual` replacing it are one
                                     // declaration, not two overloads.
-                                    && ![&existing.stable_declaration, &signature.stable_declaration]
-                                        .into_iter()
-                                        .flatten()
-                                        .any(|declaration| {
-                                            table.source_fragments.is_replaced_expect(*declaration)
-                                        })
+                                    && !extension_property_replaces(
+                                        &table.source_fragments,
+                                        existing,
+                                        &signature,
+                                    )
+                                    && !extension_property_replaces(
+                                        &table.source_fragments,
+                                        &signature,
+                                        existing,
+                                    )
                             }) {
                                 diags.error(property_span, format!("krusty: conflicting extension property '{}' (same erased receiver)", property_name));
                             } else {
@@ -4311,4 +4315,17 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
     }
     table.finish_module_mutation();
     table
+}
+
+/// Whether `expect` is a top-level `expect` extension property that the `actual` extension
+/// property `actual` replaces, as opposed to merely being one that some other `actual` replaces.
+fn extension_property_replaces(
+    fragments: &crate::source::SourceFragments,
+    expect: &ExtPropSig,
+    actual: &ExtPropSig,
+) -> bool {
+    expect
+        .stable_declaration
+        .and_then(|declaration| fragments.replacing_actual(declaration))
+        .is_some_and(|replacing| Some(replacing) == actual.stable_declaration)
 }

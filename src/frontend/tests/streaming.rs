@@ -1220,6 +1220,43 @@ fn a_fragmented_expect_and_its_actual_extension_property_are_one_declaration() {
 }
 
 #[test]
+fn two_fragmented_expect_extension_properties_still_conflict_with_each_other() {
+    let common = crate::source::SourceFragment::new(0, []);
+    let platform = crate::source::SourceFragment::new(1, [0]);
+    let inputs = [
+        SourceInput::kotlin(
+            "// LANGUAGE: +MultiPlatformProjects\n\
+             expect val Char.tag: String\n\
+             expect val Char.tag: String\n",
+        )
+        .with_file_stem("Common")
+        .common()
+        .with_fragment(common),
+        SourceInput::kotlin("actual val Char.tag: String get() = toString()\n")
+            .with_file_stem("Platform")
+            .with_fragment(platform),
+    ];
+    let mut diagnostics = DiagSink::new();
+    let _analysis = analyze_source_set_in_and_prepare(
+        &inputs,
+        crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
+        &Session::from(LangFeatures::from_source(inputs[0].text)),
+        |_, _| {},
+        &mut diagnostics,
+    );
+
+    let messages = diagnostics
+        .diags
+        .iter()
+        .map(|diagnostic| diagnostic.msg.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        messages,
+        ["krusty: conflicting extension property 'tag' (same erased receiver)"]
+    );
+}
+
+#[test]
 fn actualization_selects_overloads_through_an_actual_typealias() {
     let inputs = [
         SourceInput::kotlin(
