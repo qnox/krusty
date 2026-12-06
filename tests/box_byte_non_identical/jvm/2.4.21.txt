@@ -668,7 +668,6 @@ delegatedProperty/extensionPropertyAndExtensionGetValue.kt
 delegatedProperty/genericSetValueViaSyntheticAccessor.kt
 delegatedProperty/kt35707.kt
 delegatedProperty/kt4138.kt
-delegatedProperty/kt45431.kt
 delegatedProperty/kt6722.kt
 delegatedProperty/kt9712.kt
 delegatedProperty/local/kt16864.kt
@@ -687,7 +686,6 @@ delegatedProperty/privateVar.kt
 delegatedProperty/provideDelegate/delegatedPropertyWithIdProvideDelegate.kt
 delegatedProperty/provideDelegate/inClass.kt
 delegatedProperty/provideDelegate/inlineProvideDelegate.kt
-delegatedProperty/provideDelegate/kt16441.kt
 delegatedProperty/provideDelegate/kt39588.kt
 delegatedProperty/provideDelegate/local.kt
 delegatedProperty/referenceEnclosingClassFieldInReceiver.kt
