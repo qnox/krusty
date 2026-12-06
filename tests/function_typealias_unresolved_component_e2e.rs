@@ -15,6 +15,17 @@ fn a_function_typealias_with_an_unresolved_component_matches_kotlinc() {
 }
 
 #[test]
+fn a_nested_function_typealias_waits_for_a_later_sibling() {
+    let source =
+        include_str!("fixtures/function_typealias_unresolved_component/NestedFunctionAlias.kt");
+    let result = common::compiler_diagnostics(&[("NestedFunctionAlias.kt", source)], &[]);
+    common::expect_identical_rejection(
+        &result,
+        "a nested function typealias whose parameter names a later sibling alias",
+    );
+}
+
+#[test]
 fn a_function_typealias_chain_matches_kotlinc() {
     let source = include_str!("box_regressions/functionTypealiasChain.kt");
     common::expect_box_same_as_kotlinc(source, "FunctionTypealiasChain");

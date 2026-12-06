@@ -841,8 +841,9 @@ fn seed_source_alias_expansions(
                     continue;
                 }
                 let (alias, formals, target) = &file_type_aliases[file_index][alias_index];
-                let waits =
-                    reference_waits_for_alias(&module, file_index, target, &seeded, &skipped);
+                let waits = reference_waits_for_alias(target, &mut |name| {
+                    module.target_waits_for_alias(file_index, name, &seeded, &skipped)
+                });
                 let package = source_package_ids[file_index];
                 match source_alias_expansion(
                     &names,
@@ -933,30 +934,31 @@ impl SourceAliasModule<'_> {
 
 /// Whether any alias named by `target` is still unseeded. The head name and every nested part
 /// — the result, arguments, function components, and qualifier arguments — share this walk.
-fn reference_waits_for_alias(
-    module: &SourceAliasModule<'_>,
-    file_index: usize,
+/// `name_waits` is the caller's notion of a name that has not been installed yet.
+pub(in crate::resolve) fn reference_waits_for_alias(
     target: &TypeRef,
-    seeded: &[Vec<Option<crate::libraries::AliasExpansion>>],
-    skipped: &[Vec<bool>],
+    name_waits: &mut impl FnMut(&str) -> bool,
 ) -> bool {
-    if module.target_waits_for_alias(file_index, &target.name, seeded, skipped) {
+    if name_waits(&target.name) {
         return true;
     }
     target
         .fun_params
         .iter()
-        .any(|component| reference_waits_for_alias(module, file_index, component, seeded, skipped))
-        || target.arg.as_deref().is_some_and(|component| {
-            reference_waits_for_alias(module, file_index, component, seeded, skipped)
-        })
-        || target.targs.iter().any(|component| {
-            reference_waits_for_alias(module, file_index, component, seeded, skipped)
-        })
+        .any(|component| reference_waits_for_alias(component, name_waits))
+        || target
+            .arg
+            .as_deref()
+            .is_some_and(|component| reference_waits_for_alias(component, name_waits))
+        || target
+            .targs
+            .iter()
+            .any(|component| reference_waits_for_alias(component, name_waits))
         || target.qualifier_arguments.iter().any(|segment| {
-            segment.arguments.iter().any(|component| {
-                reference_waits_for_alias(module, file_index, component, seeded, skipped)
-            })
+            segment
+                .arguments
+                .iter()
+                .any(|component| reference_waits_for_alias(component, name_waits))
         })
 }
 
