@@ -466,10 +466,8 @@ fn actualize_headers_and_collect_inherited_defaults(
     // found its `expect`: this matcher compares resolved type SHAPES and follows an
     // `actual typealias`, so it pairs `expect val S.tag: S` with `actual val String.tag: String`
     // where a name-and-arity key cannot.
-    // Only a refined fragment hierarchy analyzes common sources as their own module.
     let aliased = pairs
         .iter()
-        .filter(|_| fragmented)
         .filter(|pair| {
             headers
                 .declarations
@@ -1277,8 +1275,6 @@ fn analyze_source_set_impl<F>(
 where
     F: FnOnce(&[File], &mut FrontendSymbols),
 {
-    let implicit_fragments = SourceInput::infer_fragments(sources);
-    let sources = implicit_fragments.as_deref().unwrap_or(sources);
     let project_features = session.features();
     let AnalysisScope {
         checked_count,
@@ -1693,6 +1689,13 @@ where
     symbols
         .source_fragments
         .publish_actualized_alias_functions(alias_functions);
+    symbols.source_fragments.publish_unframed_common(
+        sources
+            .iter()
+            .enumerate()
+            .filter(|(_, file)| file.is_common)
+            .map(|(index, _)| index as u32),
+    );
     if multiplatform {
         report_unmatched_expect_roots(
             UnmatchedExpectRoots {

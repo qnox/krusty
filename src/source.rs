@@ -151,6 +151,7 @@ pub(crate) struct ExpectStandIn {
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct SourceFragments {
     fragments: Vec<Option<SourceFragment>>,
+    unframed_common: crate::fx_hash::HashSet<u32>,
     expect_sources: crate::fx_hash::HashMap<crate::fir::DeclarationId, u32>,
     alias_sources: crate::fx_hash::HashMap<crate::types::TypeName, u32>,
     actualized_alias_functions:
@@ -168,6 +169,7 @@ impl SourceFragments {
     pub fn new(fragments: impl IntoIterator<Item = Option<SourceFragment>>) -> Self {
         Self {
             fragments: fragments.into_iter().collect(),
+            unframed_common: Default::default(),
             expect_sources: Default::default(),
             alias_sources: Default::default(),
             actualized_alias_functions: Default::default(),
@@ -238,6 +240,13 @@ impl SourceFragments {
         }
     }
 
+    /// Identify common source files when callers supply a source set without a fragment graph.
+    pub(crate) fn publish_unframed_common(&mut self, sources: impl IntoIterator<Item = u32>) {
+        if self.fragments.iter().all(Option::is_none) {
+            self.unframed_common.extend(sources);
+        }
+    }
+
     /// Record the source declaring each top-level `typealias` identity.
     pub(crate) fn publish_alias_sources(
         &mut self,
@@ -284,7 +293,9 @@ impl SourceFragments {
 
     /// Whether a reference in source `from` sees the `typealias` `identity`.
     pub(crate) fn sees_alias(&self, from: Option<u32>, identity: crate::types::TypeName) -> bool {
-        self.sees(from, self.alias_sources.get(&identity).copied(), None)
+        let common_expect = self.aliased_expects.contains(&identity)
+            && from.is_some_and(|source| self.unframed_common.contains(&source));
+        !common_expect && self.sees(from, self.alias_sources.get(&identity).copied(), None)
     }
 
     /// Whether a reference in source `from` sees `declaration` of source `declared_in`. A
@@ -335,27 +346,6 @@ pub struct SourceInput<'a> {
 }
 
 impl<'a> SourceInput<'a> {
-    /// The implicit common and platform fragments of a source set configured through common
-    /// source membership. Explicit fragment graphs carry their own visibility edges.
-    pub(crate) fn infer_fragments(sources: &[Self]) -> Option<Vec<Self>> {
-        if sources.iter().any(|source| source.fragment.is_some())
-            || !sources.iter().any(|source| source.is_common)
-            || sources.iter().all(|source| source.is_common)
-        {
-            return None;
-        }
-        let common = SourceFragment::new(0, []);
-        let platform = SourceFragment::new(1, [0]);
-        Some(
-            sources
-                .iter()
-                .map(|&source| {
-                    source.with_fragment(if source.is_common { common } else { platform })
-                })
-                .collect(),
-        )
-    }
-
     pub fn new(kind: SourceKind, text: &'a str) -> Self {
         Self {
             kind,
