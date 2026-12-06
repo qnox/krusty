@@ -1942,7 +1942,7 @@ fn wasm_js_kotlin_js_declarations_resolve_without_an_import() {
 #[test]
 fn wasm_initializes_linked_default_random_before_use() {
     let stem = "defaultRandomUsesPlatformInitialization";
-    let source = include_str!("wasm_regressions/defaultRandomUsesPlatformInitialization.kt");
+    let source = include_str!("box_regressions/defaultRandomUsesPlatformInitialization.kt");
     let files = [(format!("{stem}.kt"), source.to_owned())];
     for target in WasmTarget::ALL {
         let lane = WasmLane { target };
