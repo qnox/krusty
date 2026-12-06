@@ -127,6 +127,8 @@ pub(super) fn apply_file_features(file: &mut File, features: &LangFeatures) {
     // kotlinc binds the generated structural `equals` under `StrictEquals` from the release that
     // introduced strict equality for structural classes; 2.4 leaves it unbound.
     file.language.strict_equality = features.has("StrictEquals");
+    file.language.unsupported_strict_equality =
+        crate::diag::unsupported_feature(features, "StrictEquals");
     file.language.structural_equality_bound = file.language.strict_equality
         && features
             .table()

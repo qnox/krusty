@@ -247,6 +247,23 @@ const DIRECTORY_CHECKER_MODES: [(&str, &str); 3] = [
 /// defaults the checker to disabled. The CLI has the same default before Kotlin 2.5, so those
 /// releases need an argument only for an explicit directory setting.
 fn with_directory_defaults(key: &str, mut source: Assembled, release: KotlinVersion) -> Assembled {
+    // BaseDiagnosticConfiguration.kt enables this test-only feature for the whole directory.
+    // The 2.4 runner also gives it the experimental 2.5 API.
+    if key.starts_with("compiler/testData/diagnostics/tests/strictEquals/enabled/") {
+        source
+            .chunks
+            .insert(0, ("// LANGUAGE: +StrictEquals\n".into(), None));
+        if release < KotlinVersion::V2_5_0
+            && !source
+                .chunks
+                .iter()
+                .any(|(line, _)| line.trim_start().starts_with("// API_VERSION:"))
+        {
+            source
+                .chunks
+                .insert(0, ("// API_VERSION: 2.5\n".into(), None));
+        }
+    }
     let mode = DIRECTORY_CHECKER_MODES
         .iter()
         .find_map(|(directory, mode)| key.starts_with(directory).then_some(*mode))
@@ -927,6 +944,33 @@ mod tests {
             )
             .text(),
             explicit
+        );
+    }
+
+    #[test]
+    fn strict_equality_directory_selects_the_upstream_feature_and_api() {
+        let key =
+            "compiler/testData/diagnostics/tests/strictEquals/enabled/subdirectory/example.kt";
+        let case = "fun f() {}\n";
+        for (release, defaults) in [
+            (
+                KotlinVersion::V2_4_21,
+                "// API_VERSION: 2.5\n// LANGUAGE: +StrictEquals\n",
+            ),
+            (
+                KotlinVersion::V2_5_0,
+                "// RETURN_VALUE_CHECKER_MODE: DISABLED\n// LANGUAGE: +StrictEquals\n",
+            ),
+        ] {
+            let prepared = with_directory_defaults(key, Assembled::of_case(case), release);
+            assert_eq!(prepared.text(), format!("{defaults}{case}"));
+            assert_eq!(prepared.line_origins().last(), Some(&Some(0)));
+        }
+        let disabled = "compiler/testData/diagnostics/tests/strictEquals/disabled/example.kt";
+        assert_eq!(
+            with_directory_defaults(disabled, Assembled::of_case(case), KotlinVersion::V2_4_21)
+                .text(),
+            case,
         );
     }
 

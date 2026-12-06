@@ -7,10 +7,32 @@ use crate::fir::{DeclarationId, ResolvedFunctionOverrideTarget, ResolvedParamete
 use crate::symbol_source::SymbolSource;
 
 impl Checker<'_> {
+    pub(super) fn check_equality_bound_feature(
+        &mut self,
+        annotation: &AnnotationRef,
+        identity: crate::types::TypeName,
+    ) {
+        if !identity.matches("kotlin/EqualityBound")
+            || self.suppresses_diagnostic(names::UNSUPPORTED_FEATURE.as_str())
+        {
+            return;
+        }
+        if let Some(report) = &self.file.language.unsupported_strict_equality {
+            self.diags.report_error(
+                Span::new(annotation.at, annotation.application_end),
+                report.clone(),
+            );
+        }
+    }
+
     /// Compiler-known equality bound selected by the receiver's semantic `equals` declaration.
     /// The closest declaration wins; inherited bounds remain available when an override omits the
     /// annotation because the bound is part of the overridden parameter contract.
     pub(super) fn equality_bound_for_receiver(&self, receiver: Ty) -> Option<Ty> {
+        if !self.file.language.strict_equality {
+            return None;
+        }
+
         receiver.non_null().obj_internal()?;
         // Current-module and dependency classifiers share the federated semantic provider. Walk
         // that one hierarchy so an inherited bound survives module boundaries without reopening a
@@ -169,6 +191,9 @@ impl Checker<'_> {
         scope: &CheckerScope<'_>,
         parameter: &Param,
     ) -> Option<Ty> {
+        if !self.file.language.strict_equality {
+            return None;
+        }
         let (_, arguments) = self.explicit_equality_bound(scope, parameter)?;
         let argument = *arguments.first()?;
         let receiver = self.equality_bound_class_literal(argument)?;
@@ -223,6 +248,9 @@ impl Checker<'_> {
         parameter: &Param,
         equals_owner: Option<Ty>,
     ) -> Option<Ty> {
+        if !self.file.language.strict_equality {
+            return None;
+        }
         let (annotation, arguments) = self.explicit_equality_bound(scope, parameter)?;
         let check = !self.signature_defaults_only
             && names::EQUALITY_BOUND_NOT_SUPERTYPE_OF_CONTAINING_CLASS
