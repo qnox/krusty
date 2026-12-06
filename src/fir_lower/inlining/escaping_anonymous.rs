@@ -2215,6 +2215,7 @@ fn inline_lambda_into_field_invokes(
 ) -> bool {
     let (inline_body, implementation) = (lambda.inline_body, lambda.impl_fn);
     let parameter_types = ir.functions[implementation as usize].params.clone();
+    let suspends = ir.suspend_funs.contains(&implementation);
     let parameter_names = ir
         .function_parameter_identities(implementation)
         .map(|identities| {
@@ -2274,7 +2275,8 @@ fn inline_lambda_into_field_invokes(
         let formal_slots = (0..parameter_types.len() as u32)
             .map(|offset| first + offset)
             .collect::<Vec<_>>();
-        let local_base = first + formal_slots.len() as u32;
+        let continuation_slot = first + formal_slots.len() as u32;
+        let local_base = continuation_slot + u32::from(suspends);
         if super::super::source_calls::rehome_inline_body_values(
             ir,
             body,
@@ -2298,14 +2300,51 @@ fn inline_lambda_into_field_invokes(
                     init: Some(argument),
                     named: name.is_some(),
                 });
+                ir.copy_position(invocation, declaration);
+                ir.copy_inline_copy_mark(invocation, declaration);
                 if let Some(name) = name {
                     ir.value_names.insert(declaration, name);
+                    ir.set_debug_local_provenance(
+                        declaration,
+                        crate::ir::IrDebugLocalProvenance::InlineLambdaParameter { depth: 0 },
+                    );
                 }
                 declaration
             })
             .collect::<Vec<_>>();
+        let mut declarations = declarations;
+        if suspends {
+            // A suspend lambda's invoke takes the caller's continuation last; the splice binds it
+            // to a continuation parameter of the lambda's own, as an ordinary splice does.
+            let continuation = ir.add_expr(IrExpr::CurrentContinuation);
+            ir.copy_position(invocation, continuation);
+            ir.copy_inline_copy_mark(invocation, continuation);
+            let ty = Ty::obj("kotlin/coroutines/Continuation");
+            ir.set_logical_type(continuation, ty);
+            let declaration = ir.add_expr(IrExpr::Variable {
+                index: continuation_slot,
+                ty,
+                init: Some(continuation),
+                named: true,
+            });
+            ir.set_debug_local_provenance(
+                declaration,
+                crate::ir::IrDebugLocalProvenance::InlineLambdaContinuation { depth: 0 },
+            );
+            ir.copy_position(invocation, declaration);
+            ir.copy_inline_copy_mark(invocation, declaration);
+            declarations.push(declaration);
+        }
+        ir.call_operand_bindings
+            .extend(declarations.iter().copied());
+        ir.invocation_operand_bindings
+            .extend(declarations.iter().copied());
         ir.exprs[invocation as usize] =
             spliced_lambda_frame(ir, body, implementation, inline_callee, declarations);
+        // The closing `nop` is the lambda literal's last line (its `}`).
+        if let Some(end) = ir.end_line(lambda.expression) {
+            ir.set_end_line(invocation, end);
+        }
         ir.suspend_calls.remove(&invocation);
         ir.suspend_call_overridden_results.remove(&invocation);
     }
