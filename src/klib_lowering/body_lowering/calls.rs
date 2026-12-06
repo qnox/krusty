@@ -1519,18 +1519,15 @@ impl BodyLowering<'_> {
     }
 
     /// The dispatch receiver `lowered` of a call, read by `argument`, as its non-null view when
-    /// the receiver is nullable and a null proof or its stability narrows it: the safe-call
-    /// temporary a selector reads, or a smart cast immutable local.
+    /// the receiver is nullable and a null proof narrows it: the safe-call temporary a
+    /// selector reads, or an immutable value a null test guards.
     fn narrowed_receiver(&mut self, argument: KlibIrExprId, lowered: ExprId) -> ExprId {
         let actual = self.lowered_type(lowered);
         if !actual.is_nullable() {
             return lowered;
         }
         let non_null = actual.non_null();
-        if let Some(narrowed) = self.null_proven_field(argument, lowered, actual, non_null) {
-            return narrowed;
-        }
-        self.stable_read_smart_cast(argument, lowered, actual, non_null)
+        self.null_proven_field(argument, lowered, actual, non_null)
             .unwrap_or(lowered)
     }
 

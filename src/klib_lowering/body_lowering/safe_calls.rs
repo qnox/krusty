@@ -10,7 +10,8 @@ use crate::types::Ty;
 /// A read whose non-null proof is in scope where it is lowered.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) enum NullProvenRead {
-    /// A safe-call temporary, inside the selector its `null` test guards.
+    /// A safe-call temporary inside the selector its `null` test guards, or a stable value inside
+    /// the code a `null` test of it guards ([`BodyLowering::condition_proofs`]).
     Value(crate::metadata::klib_ir::KlibIrSymbol),
     /// A field read on a value, in the `else` of a compiler-generated `when` testing the same read
     /// against `null`. A generated data or value class member reads the field it tested without
@@ -207,7 +208,7 @@ impl BodyLowering<'_> {
     }
 
     /// `read`, already lowered as `lowered` of the nullable `actual`, as a value of the non-null
-    /// `expected`, when a generated `when` proved this exact field read non-null: the smart cast
+    /// `expected`, when a null proof of this exact read is in scope: the smart cast
     /// checked FIR lowering places, to the definitely-non-null form of `actual` (`String` for
     /// `String?`, `T & Any` for a `T` whose bound admits `null`), which is then a value of each
     /// non-null supertype `expected` of that form.
@@ -243,31 +244,6 @@ impl BodyLowering<'_> {
         expected: Ty,
     ) -> Option<ExprId> {
         if !actual.is_nullable() || !actual.non_null().is_ty_param() {
-            return None;
-        }
-        self.definitely_non_null_view(lowered, actual, expected)
-    }
-
-    /// `read`, already lowered as `lowered` of the nullable `actual`, as a value of the non-null
-    /// `expected`, when it reads an immutable local or a parameter: kotlinc smart casts such a
-    /// read after a null test and serializes the smart cast to a non-null type as the bare read.
-    /// `None` for any other read, which has no stable value to have been narrowed.
-    pub(super) fn stable_read_smart_cast(
-        &mut self,
-        read: KlibIrExprId,
-        lowered: ExprId,
-        actual: Ty,
-        expected: Ty,
-    ) -> Option<ExprId> {
-        let KlibIrExprKind::GetValue { symbol, .. } = &self.arena.expr(read).kind else {
-            return None;
-        };
-        let stable = self.header.value(symbol).is_some()
-            || self
-                .locals
-                .get(symbol)
-                .is_some_and(|local| local.stability() == crate::ir::IrBindingStability::Stable);
-        if !stable || !actual.is_nullable() {
             return None;
         }
         self.definitely_non_null_view(lowered, actual, expected)

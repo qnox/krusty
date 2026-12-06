@@ -1,11 +1,11 @@
 //! Safe-call temporaries, their null proofs and guarded selectors, against checked FIR lowering.
 
 use super::super::DependencyBodyUnit;
-use super::demo_package::{demo, eqeq, not, source_body_with_stdlib, Demo, T};
+use super::demo_package::{demo, eqeq, not, source_body_with_stdlib, Body, Demo, T};
 use super::{lowered_body, public_symbol, validated};
 use crate::metadata::klib_ir::tree::{
-    KlibIrArguments, KlibIrBranch, KlibIrExprKind, KlibIrMemberAccess, KlibIrStatement,
-    KlibIrTypeOperator,
+    KlibIrArguments, KlibIrBranch, KlibIrExprId, KlibIrExprKind, KlibIrMemberAccess,
+    KlibIrStatement, KlibIrTypeOperator,
 };
 use crate::metadata::klib_ir::{KlibIrConstant, KlibIrSymbolKind};
 
@@ -137,30 +137,125 @@ fn a_selector_reading_its_proven_temporary_without_a_cast_lowers_as_the_cast_one
     assert_eq!(unit.ir().safe_calls.len(), 1);
 }
 
+/// `a != null`, as kotlinc serializes it: the negation of the `EQEQ` null comparison.
+fn non_null_test(body: &mut Body) -> KlibIrExprId {
+    let read = body.param(0);
+    let null = body.constant(T::NullableNothing, KlibIrConstant::Null);
+    let equals = body.builtin(eqeq(), vec![read, null], Some("EQEQ"));
+    body.builtin(not(), vec![equals], Some("EXCLEQ"))
+}
+
 /// kotlinc serializes the smart cast of an immutable local or a parameter to the non-null type as
-/// the bare read. The read is the narrowed value only where the declaration cannot change.
+/// the bare read, but only where a null test of the value holds. Without one the read has no
+/// proof, and a mutable value has none a later assignment cannot end.
 #[test]
-fn a_stable_nullable_read_passes_as_its_smart_cast_and_a_mutable_one_does_not() {
+fn a_nullable_read_with_no_null_proof_does_not_pass_as_its_smart_cast() {
     let stable = demo(&[("f", &[T::NullableBoolean], T::Boolean)], |_, body| {
         let read = body.param(0);
         let negated = body.builtin(not(), vec![read], None);
         Some(vec![body.ret(negated)])
     });
-    let mut unit = DependencyBodyUnit::default();
-    stable.lower(&mut unit, "f", &[]).unwrap();
-    validated(unit.ir());
+    assert_eq!(
+        stable.declined("f", &[]),
+        "the KLIB body of `demo.f` (it converts a value implicitly)"
+    );
 
     let mutable = demo(&[("f", &[T::NullableBoolean], T::Boolean)], |_, body| {
         let value = body.param(0);
         let (variable, symbol) =
             body.variable_with(T::NullableBoolean, Some(value), 1 << 1, "DEFINED");
+        let condition = non_null_test(body);
         let read = body.get(&symbol, T::NullableBoolean);
         let negated = body.builtin(not(), vec![read], None);
-        Some(vec![variable, body.ret(negated)])
+        let otherwise = body.boolean(false);
+        let guarded = body.when_("IF", vec![(condition, negated)], otherwise, T::Boolean);
+        Some(vec![variable, body.ret(guarded)])
     });
     assert_eq!(
         mutable.declined("f", &[]),
         "the KLIB body of `demo.f` (it converts a value implicitly)"
+    );
+}
+
+#[test]
+fn a_null_test_proves_a_stable_read_in_the_branch_it_guards() {
+    let guarded = demo(&[("f", &[T::NullableBoolean], T::Boolean)], |_, body| {
+        let condition = non_null_test(body);
+        let read = body.param(0);
+        let negated = body.builtin(not(), vec![read], None);
+        let otherwise = body.boolean(false);
+        let guarded = body.when_("IF", vec![(condition, negated)], otherwise, T::Boolean);
+        Some(vec![body.ret(guarded)])
+    });
+    let mut unit = DependencyBodyUnit::default();
+    let function = guarded.lower(&mut unit, "f", &[]).unwrap();
+    validated(unit.ir());
+    assert_eq!(
+        lowered_body(&unit, function),
+        source_body_with_stdlib(
+            "fun f(a: Boolean?): Boolean {\n return if (a != null) !a else false\n}\n",
+            "f",
+            1
+        )
+    );
+}
+
+#[test]
+fn a_null_test_proves_the_right_operand_of_a_conjunction() {
+    let conjunction = demo(&[("f", &[T::NullableBoolean], T::Boolean)], |_, body| {
+        let condition = non_null_test(body);
+        let read = body.param(0);
+        let negated = body.builtin(not(), vec![read], None);
+        let otherwise = body.boolean(false);
+        let both = body.when_("ANDAND", vec![(condition, negated)], otherwise, T::Boolean);
+        Some(vec![body.ret(both)])
+    });
+    let mut unit = DependencyBodyUnit::default();
+    let function = conjunction.lower(&mut unit, "f", &[]).unwrap();
+    validated(unit.ir());
+    assert_eq!(
+        lowered_body(&unit, function),
+        source_body_with_stdlib(
+            "fun f(a: Boolean?): Boolean {\n return a != null && !a\n}\n",
+            "f",
+            1
+        )
+    );
+}
+
+/// The proof of `if (a == null) return false` holds for the rest of the block.
+#[test]
+fn a_null_test_that_leaves_the_block_proves_the_rest_of_it() {
+    let early = demo(&[("f", &[T::NullableBoolean], T::Boolean)], |_, body| {
+        let read = body.param(0);
+        let null = body.constant(T::NullableNothing, KlibIrConstant::Null);
+        let condition = body.builtin(eqeq(), vec![read, null], Some("EQEQ"));
+        let absent = body.boolean(false);
+        let leave = body.return_(absent);
+        let exit = body.expr(
+            T::Unit,
+            KlibIrExprKind::When {
+                branches: vec![KlibIrBranch {
+                    condition,
+                    result: leave,
+                }],
+                origin: Some("IF".to_owned()),
+            },
+        );
+        let read = body.param(0);
+        let negated = body.builtin(not(), vec![read], None);
+        Some(vec![KlibIrStatement::Expression(exit), body.ret(negated)])
+    });
+    let mut unit = DependencyBodyUnit::default();
+    let function = early.lower(&mut unit, "f", &[]).unwrap();
+    validated(unit.ir());
+    assert_eq!(
+        lowered_body(&unit, function),
+        source_body_with_stdlib(
+            "fun f(a: Boolean?): Boolean {\n if (a == null) return false\n return !a\n}\n",
+            "f",
+            1
+        )
     );
 }
 

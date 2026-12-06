@@ -28,6 +28,7 @@ mod elvis_blocks;
 mod enum_members;
 mod instance_storage;
 mod loops;
+mod null_proofs;
 mod object_literals;
 mod safe_calls;
 mod sam_conversions;
@@ -1165,9 +1166,6 @@ impl<'a> BodyLowering<'a> {
             return Ok(narrowed);
         }
         if let Some(narrowed) = self.type_parameter_smart_cast(lowered, actual, expected) {
-            return Ok(narrowed);
-        }
-        if let Some(narrowed) = self.stable_read_smart_cast(id, lowered, actual, expected) {
             return Ok(narrowed);
         }
         if site.is_some_and(|site| captures_star_projection(actual, expected, site)) {
