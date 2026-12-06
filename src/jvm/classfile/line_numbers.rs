@@ -372,11 +372,9 @@ mod tests {
         let mut writer = ClassWriter::new("DeadReturn", "java/lang/Object");
         writer.add_method(ACC_STATIC, "<clinit>", "()V", &code);
         writer.set_method_lines("<clinit>", "()V", &[(0, 3), (dead_return, 4)]);
-        let class = crate::jvm::classreader::ClassInfo::parse(std::sync::Arc::new(writer.finish()))
-            .expect("the emitted class should parse");
-        let initializer = class
-            .method_code("<clinit>", "()V")
-            .expect("class initializer");
+        let initializer =
+            crate::jvm::classreader::read_method_code(&writer.finish(), "<clinit>", "()V")
+                .expect("class initializer");
         assert_eq!(initializer.lines, vec![(0, 3)]);
     }
 
