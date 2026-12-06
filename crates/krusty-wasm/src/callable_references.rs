@@ -1,7 +1,7 @@
-//! Callable-reference objects compare their checked declaration, adaptation, and bound receiver.
+//! Callable-reference objects compare and hash their checked declaration, adaptation and bound values.
 //!
 //! A reference is still an object with an identity: kotlinc-wasm's `toString` prints its identity
-//! hash, which its `hashCode`, the declaration's, is not. So the object extends `$Identified` and
+//! hash. So the object extends `$Identified` and
 //! is given its hash when it is created.
 
 mod declarations;
@@ -20,6 +20,7 @@ use krusty::types::TypeName;
 
 use super::encode::{BlockType, Code, CompositeType, Function, HeapType, Module, SubType, ValType};
 use super::objects::{immutable, ObjectRoot, REFERENCE};
+use super::runtime::{ADD32, GE_S32, MUL32};
 
 pub(super) const DECLARATION_FIELD: u32 = super::identity::PREFIX_FIELDS;
 pub(super) const RECEIVER_FIELD: u32 = DECLARATION_FIELD + 1;
@@ -65,7 +66,9 @@ impl CallableReferences {
         module: &mut Module,
         objects: &ObjectRoot,
         object_equals: u32,
+        object_hash: u32,
         contexts: u32,
+        hash_bound_values: bool,
     ) -> Self {
         let object = module.subtype(SubType {
             composite: CompositeType::Struct(vec![
@@ -171,14 +174,77 @@ impl CallableReferences {
         );
         let hash_code = module.declare();
         let mut code = Code::default();
-        code.local_get(0)
-            .ref_cast(false, HeapType::Concrete(object))
-            .struct_get(object, DECLARATION_FIELD);
+        let locals = if hash_bound_values {
+            // Fold the reference kind and each bound value. The receiver's hash and the contexts'
+            // hashes are evaluated when hashCode is called, through the ordinary nullable Any dispatch.
+            let reference = 1;
+            let hash = 2;
+            let context_values = 3;
+            let index = 4;
+            code.local_get(0)
+                .ref_cast(false, HeapType::Concrete(object))
+                .local_tee(reference)
+                .struct_get(object, DECLARATION_FIELD)
+                .i32_const(31)
+                .op(MUL32)
+                .local_get(reference)
+                .ref_as_non_null()
+                .struct_get(object, RECEIVER_FIELD)
+                .call(object_hash)
+                .op(ADD32)
+                .local_set(hash)
+                .local_get(reference)
+                .ref_as_non_null()
+                .struct_get(object, CONTEXTS_FIELD)
+                .local_tee(context_values)
+                .ref_is_null()
+                .if_(BlockType::Empty)
+                .local_get(hash)
+                .return_()
+                .end()
+                .block(BlockType::Empty)
+                .loop_(BlockType::Empty)
+                .local_get(index)
+                .local_get(context_values)
+                .ref_as_non_null()
+                .array_len()
+                .op(GE_S32)
+                .br_if(1)
+                .local_get(hash)
+                .i32_const(31)
+                .op(MUL32)
+                .local_get(context_values)
+                .ref_as_non_null()
+                .local_get(index)
+                .array_get(contexts)
+                .call(object_hash)
+                .op(ADD32)
+                .local_set(hash)
+                .local_get(index)
+                .i32_const(1)
+                .op(ADD32)
+                .local_set(index)
+                .br(0)
+                .end()
+                .end()
+                .local_get(hash);
+            vec![
+                ValType::nullable(object),
+                ValType::I32,
+                ValType::nullable(contexts),
+                ValType::I32,
+            ]
+        } else {
+            code.local_get(0)
+                .ref_cast(false, HeapType::Concrete(object))
+                .struct_get(object, DECLARATION_FIELD);
+            Vec::new()
+        };
         module.define(
             hash_code,
             Function {
                 ty: objects.any_slot_types[1],
-                locals: Vec::new(),
+                locals,
                 code,
             },
         );
