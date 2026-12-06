@@ -26,6 +26,15 @@ fn payload<'a>(line: &'a str, name: &str) -> Option<&'a str> {
         .strip_prefix(':')
 }
 
+/// A file-leading U+FEFF is not part of the first directive line.
+fn directive_line(index: usize, line: &str) -> &str {
+    if index == 0 {
+        line.strip_prefix('\u{feff}').unwrap_or(line)
+    } else {
+        line
+    }
+}
+
 /// Whether `line` is one of the quirk directives.
 fn is_directive(line: &str) -> bool {
     DIRECTIVES
@@ -37,7 +46,8 @@ impl QuirkFixes {
     /// The quirks a test program's directives fix, or why a directive names no quirk of its kind.
     pub fn from_test_directives(src: &str) -> Result<Self, String> {
         let mut fixes = Self::NONE;
-        for line in src.lines() {
+        for (index, line) in src.lines().enumerate() {
+            let line = directive_line(index, line);
             for (name, kind) in DIRECTIVES {
                 let Some(payload) = payload(line, name) else {
                     continue;
@@ -73,8 +83,9 @@ impl QuirkFixes {
     /// `src` without its quirk directives, so a compiler reproduces every quirk, as kotlinc does.
     pub fn without_test_directives(src: &str) -> String {
         src.lines()
-            .filter(|line| !is_directive(line))
-            .map(|line| format!("{line}\n"))
+            .enumerate()
+            .filter(|(index, line)| !is_directive(directive_line(*index, line)))
+            .map(|(_, line)| format!("{line}\n"))
             .collect()
     }
 }

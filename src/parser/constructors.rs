@@ -52,7 +52,7 @@ impl Parser<'_> {
                 "this" => CtorDelegation::This(call),
                 "super" => CtorDelegation::Super(call),
                 _ => {
-                    self.diags.error(
+                    self.diags.syntax_error(
                         keyword,
                         "expected 'this' or 'super' in constructor delegation",
                     );

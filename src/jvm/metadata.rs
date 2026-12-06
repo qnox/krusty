@@ -25,6 +25,7 @@ pub use serialization_program_order::SerialElementName;
 mod since_kotlin;
 mod string_table;
 mod type_aliases;
+mod type_decoding;
 mod type_facts;
 mod type_parameter_bodies;
 mod value_parameter;
@@ -45,6 +46,7 @@ use string_table::{
     decode_d1, parse_string_table, resolve_class_name, resolve_string, split_d1, Rec,
 };
 use type_aliases::decode_type_aliases;
+use type_decoding::{decode_metadata_type, MetadataTypeSource};
 #[cfg(test)]
 use type_facts::ParsedTypeFacts;
 use type_facts::{parse_type_facts, parse_type_nullable};
@@ -1314,144 +1316,6 @@ fn decode_class_signature(ctx: &MetaCtx<'_>) -> MetadataResult<ClassSignature> {
     ))
 }
 
-/// The type table, string table, and type-parameter bindings one metadata `Type` is decoded
-/// against. Nested types share this source; each occurrence supplies its own body, table
-/// nullability, and depth.
-#[derive(Clone, Copy)]
-struct MetadataTypeSource<'a> {
-    type_table: Option<&'a [u8]>,
-    records: &'a [Rec],
-    d2: &'a [String],
-    tparams: &'a HashMap<u64, String>,
-    bounds: &'a HashMap<String, Ty>,
-}
-
-fn decode_metadata_type(
-    body: &[u8],
-    source: &MetadataTypeSource<'_>,
-    table_nullable: bool,
-    depth: u32,
-) -> Option<Ty> {
-    let MetadataTypeSource {
-        type_table,
-        records,
-        d2,
-        tparams,
-        bounds,
-    } = *source;
-    if depth > BUILTIN_TYPE_DEPTH_LIMIT {
-        return None;
-    }
-    let node = parse_type_node(body)?;
-    let mut args = node
-        .arguments
-        .into_iter()
-        .map(|argument| match argument {
-            ParsedTypeArgument::Inline(body, projection) => {
-                decode_metadata_type(body, source, false, depth + 1)
-                    .map(|ty| project_ty(projection, ty))
-            }
-            ParsedTypeArgument::Table(id, projection) => {
-                let (body, nullable) = type_table_entry(type_table?, id as usize)?;
-                decode_metadata_type(body, source, nullable, depth + 1)
-                    .map(|ty| project_ty(projection, ty))
-            }
-            ParsedTypeArgument::Star => {
-                Some(Ty::star_projection(Ty::nullable(Ty::obj("kotlin/Any"))))
-            }
-        })
-        .collect::<Option<Vec<_>>>()?;
-    let outer = match (node.outer_type, node.outer_type_id) {
-        (Some(body), _) => Some(decode_metadata_type(body, source, false, depth + 1)?),
-        (None, Some(id)) => {
-            let (body, nullable) = type_table_entry(type_table?, id as usize)?;
-            Some(decode_metadata_type(body, source, nullable, depth + 1)?)
-        }
-        (None, None) => None,
-    };
-    if let Some(outer) = outer {
-        let TyKind::Obj(_, outer_arguments) = outer.non_null().kind() else {
-            return None;
-        };
-        args.extend_from_slice(outer_arguments.as_slice());
-    }
-    let flexible_upper_bound = node.flexible_upper_bound;
-    let flexible_upper_bound_id = node.flexible_upper_bound_id;
-    let definitely_non_null = node.definitely_non_null;
-    let nullable = node.nullable || table_nullable;
-    let receiver_fun = node.annotations.iter().any(|annotation| {
-        annotation
-            .class_id()
-            .and_then(|id| resolve_class_name(records, d2, id as usize))
-            .is_some_and(|name| name == "kotlin/ExtensionFunctionType")
-    });
-    let context_annotation = node.annotations.iter().find(|annotation| {
-        annotation
-            .class_id()
-            .and_then(|id| resolve_class_name(records, d2, id as usize))
-            .is_some_and(|name| name == "kotlin/ContextFunctionTypeParams")
-    });
-    let context_count = if let Some(annotation) = context_annotation {
-        let count = annotation.int_arguments().find_map(|(name_id, value)| {
-            (resolve_string(records, d2, name_id as usize).as_deref() == Some("count"))
-                .then_some(value)
-        })?;
-        usize::try_from(count).ok()?
-    } else {
-        0
-    };
-    let suspend_fun = parse_type_facts(body).suspend_fun;
-    let ty = if let Some(id) = node.class_id.or(node.type_alias_id) {
-        let internal = resolve_class_name(records, d2, id as usize)?;
-        if is_kotlin_function_classifier(&internal) {
-            let parameter_count = args.len().checked_sub(1)?;
-            if context_count + usize::from(receiver_fun) > parameter_count {
-                return None;
-            }
-        }
-        let decoded = gsig_from_kotlin_class(&internal, args, receiver_fun, context_count);
-        if suspend_fun {
-            source_suspend_function_type(decoded)
-        } else {
-            decoded
-        }
-    } else {
-        let name = node
-            .type_parameter_id
-            .and_then(|id| tparams.get(&id).cloned())
-            .or_else(|| {
-                node.type_parameter_name_id
-                    .and_then(|id| resolve_string(records, d2, id as usize))
-            })?;
-        Ty::ty_param(
-            &name,
-            bounds
-                .get(&name)
-                .copied()
-                .unwrap_or_else(|| Ty::nullable(Ty::obj("kotlin/Any"))),
-        )
-    };
-    let ty = if definitely_non_null {
-        ty.definitely_non_null()
-    } else if nullable {
-        Ty::nullable(ty)
-    } else {
-        ty
-    };
-    let flexible_upper = flexible_upper_bound
-        .and_then(|body| decode_metadata_type(body, source, false, depth + 1))
-        .or_else(|| {
-            let (body, nullable) =
-                type_table_entry(type_table?, flexible_upper_bound_id? as usize)?;
-            decode_metadata_type(body, source, nullable, depth + 1)
-        });
-    Some(if flexible_upper.is_some_and(Ty::is_nullable) {
-        Ty::platform_nullable(ty.non_null())
-    } else {
-        ty
-    })
-}
-
 /// Decode every `Function` (proto field `fn_field`: 9 in a `Class`, 3 in a `Package`) of this class's
 /// `@Metadata` message into [`MetaFn`]s. The single metadata-primary function reader.
 fn decode_functions(
@@ -1801,6 +1665,11 @@ fn decode_functions(
                         context_params,
                         context_parameter_kinds,
                         annotations: since_kotlin::annotation_names(
+                            &pf.annotation_bodies,
+                            records,
+                            d2,
+                        ),
+                        annotation_applications: since_kotlin::annotation_applications(
                             &pf.annotation_bodies,
                             records,
                             d2,
@@ -2567,6 +2436,51 @@ mod module_reader_tests {
     }
 
     #[test]
+    fn an_annotated_receiver_argument_annotates_the_function_parameter() {
+        // `(@TypeUseMarker String).() -> Unit`: the receiver argument's own `Type` carries the
+        // marker, the function type carries only `@ExtensionFunctionType`.
+        let body = [
+            0x30, 0x00, // Function1
+            0x12, 0x09, 0x12, 0x07, 0x30, 0x01, 0xa2, 0x06, 0x02, 0x08,
+            0x04, // @Marker String
+            0x12, 0x04, 0x12, 0x02, 0x30, 0x02, // Unit return
+            0xa2, 0x06, 0x02, 0x08, 0x03, // @ExtensionFunctionType
+        ];
+        let d2 = [
+            "kotlin/Function1".to_string(),
+            "kotlin/String".to_string(),
+            "kotlin/Unit".to_string(),
+            "kotlin/ExtensionFunctionType".to_string(),
+            "sample/TypeUseMarker".to_string(),
+        ];
+        assert_eq!(
+            decode_metadata_type(
+                &body,
+                &super::MetadataTypeSource {
+                    type_table: None,
+                    records: &[],
+                    d2: &d2,
+                    tparams: &HashMap::default(),
+                    bounds: &HashMap::default(),
+                },
+                false,
+                0,
+            ),
+            Some(Ty::fun_annotated(
+                vec![Ty::String],
+                Ty::Unit,
+                0,
+                true,
+                false,
+                vec![crate::types::FnAnnotation {
+                    site: crate::types::FnAnnotationSite::Parameter(0),
+                    annotation: crate::types::type_name("sample/TypeUseMarker"),
+                }],
+            ))
+        );
+    }
+
+    #[test]
     fn receiver_function_mark_is_independent_of_type_annotation_order() {
         // Type.class_name = d2[0] (`Function1`), followed by its receiver and return type arguments.
         // Type.annotation is extension field 100 (tag varint `a2 06`); each nested Annotation stores its
@@ -2586,7 +2500,19 @@ mod module_reader_tests {
             "kotlin/ExtensionFunctionType".to_string(),
             "sample/TypeUseMarker".to_string(),
         ];
-        let expected = Ty::fun_with_shape(vec![Ty::String], Ty::Unit, 0, true, false);
+        // The marker is a type-use annotation of the function type itself; the function-type shape
+        // annotation is not.
+        let expected = Ty::fun_annotated(
+            vec![Ty::String],
+            Ty::Unit,
+            0,
+            true,
+            false,
+            vec![crate::types::FnAnnotation {
+                site: crate::types::FnAnnotationSite::Type,
+                annotation: crate::types::type_name("sample/TypeUseMarker"),
+            }],
+        );
         for annotations in [
             [extension_annotation, unrelated_annotation],
             [unrelated_annotation, extension_annotation],

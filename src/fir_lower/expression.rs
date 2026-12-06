@@ -389,11 +389,10 @@ impl BodyLowering<'_> {
                                     ..
                                 },
                             ..
-                        }
-                        | Callee::External {
-                            relational_operator,
-                            ..
                         } => *relational_operator = true,
+                        Callee::External { operator, .. } => {
+                            *operator = Some(crate::ir::IrCallOperator::Relational);
+                        }
                         _ => {}
                     }
                 }
@@ -411,40 +410,18 @@ impl BodyLowering<'_> {
                 // negation for `!in`. The outer FIR expression records the negation's type, not
                 // this nested call's, so preserve the checker-owned result before building it.
                 self.ir.set_logical_type(call, Ty::Boolean);
+                // kotlinc's `RangeContainsLowering` folds only the `contains` call an `in` wrote,
+                // never an explicit call of the same declaration.
+                if let IrExpr::Call { callee, .. } = &mut self.ir.exprs[call as usize] {
+                    if let Callee::External { operator, .. } = &mut **callee {
+                        *operator = Some(crate::ir::IrCallOperator::In);
+                    }
+                }
                 if *negated {
                     self.ir.add_negation(call)
                 } else {
                     call
                 }
-            }
-            FirExprKind::ComparableRangeContainment {
-                lower,
-                upper_bound,
-                negated,
-            } => {
-                let lower = self.checked_call(
-                    lower,
-                    self.body.expression_debug_lines(expression_id).source,
-                )?;
-                if !matches!(
-                    self.ir.expr(lower),
-                    IrExpr::Call {
-                        dispatch_receiver: Some(_),
-                        args,
-                        ..
-                    } if args.len() == 1
-                ) {
-                    return Err(FirLoweringFailure::InvalidComparableRangeOrdering { origin });
-                }
-                self.ir.set_logical_type(lower, Ty::Int);
-                let end = self.expression(*upper_bound)?;
-                self.ir.add_expr(IrExpr::Checked(Box::new(
-                    crate::ir::IrCheckedOperation::ComparableRangeContains {
-                        lower,
-                        end,
-                        negated: *negated,
-                    },
-                )))
             }
             FirExprKind::ClassLiteral { classifier, value } => {
                 self.checked_class_literal(*classifier, *value)?
@@ -566,7 +543,7 @@ impl BodyLowering<'_> {
                 let operand = if operand_ty == Ty::Unit
                     && !matches!(operation, FirTypeOperation::SafeCast(_))
                 {
-                    self.unit_value_after_effect(operand)
+                    self.unit_value_after_effect(operand, true)
                 } else {
                     operand
                 };
@@ -962,28 +939,6 @@ impl BodyLowering<'_> {
                     )))
                 }
             }
-            FirExprKind::InRange {
-                operation,
-                provenance: _,
-                comparison,
-                unsigned_compare,
-                value,
-                start,
-                end,
-                negated,
-            } => self.in_range_expression(super::ranges::InRangeLowering::new(
-                *operation,
-                comparison.get(),
-                unsigned_compare.clone(),
-                [*value, *start, *end],
-                *negated,
-                origin,
-            ))?,
-            FirExprKind::IndicesContainment {
-                value,
-                indices,
-                comparison,
-            } => self.indices_contains_expression(*value, indices, comparison.get())?,
             FirExprKind::StringTemplate(_) => {
                 unreachable!("a string template folds to a constant or is a concatenation")
             }
@@ -1822,7 +1777,7 @@ impl BodyLowering<'_> {
             FirConversionKind::NullabilityWidening { .. }
                 if source_type == crate::types::Ty::Unit =>
             {
-                self.unit_value_after_effect(expression)
+                self.unit_value_after_effect(expression, false)
             }
             FirConversionKind::NullabilityWidening { to } => self.ir.add_expr(IrExpr::type_op(
                 IrTypeOp::ImplicitCoercion,
@@ -1867,11 +1822,28 @@ impl BodyLowering<'_> {
                     _ => None,
                 };
                 if let Some(operand) = cast_operand {
+                    let cast_target = match self.ir.exprs.get(expression as usize) {
+                        Some(IrExpr::TypeOp { type_operand, .. }) => *type_operand,
+                        _ => unreachable!("the operand was just matched as a cast"),
+                    };
                     let asserted = self.ir.add_expr(IrExpr::NotNullAssert { operand, check });
-                    if let IrExpr::TypeOp { arg, .. } = &mut self.ir.exprs[expression as usize] {
-                        *arg = asserted;
+                    // A smart cast to the platform box of this narrowing's scalar (`Int!` under
+                    // a use as `Int`) does not change the value. The check leaves the box, and
+                    // the coercion unboxes it. Returning the reference cast would hand the box
+                    // to a primitive operator.
+                    if platform_box_of_scalar(cast_target, to.get()) {
+                        self.ir.add_expr(IrExpr::type_op(
+                            IrTypeOp::ImplicitCoercion,
+                            asserted,
+                            to.get(),
+                        ))
+                    } else {
+                        if let IrExpr::TypeOp { arg, .. } = &mut self.ir.exprs[expression as usize]
+                        {
+                            *arg = asserted;
+                        }
+                        expression
                     }
-                    expression
                 } else {
                     let asserted = self.ir.add_expr(IrExpr::NotNullAssert {
                         operand: expression,
@@ -1986,7 +1958,7 @@ impl BodyLowering<'_> {
                 }
             }
             FirConversionKind::FunctionValue { .. } => unreachable!("converted above"),
-            FirConversionKind::CoerceToUnit => self.unit_value_after_effect(expression),
+            FirConversionKind::CoerceToUnit => self.unit_value_after_effect(expression, true),
         };
         Ok((converted, None))
     }
@@ -2077,8 +2049,19 @@ impl BodyLowering<'_> {
     /// Realize a checked boundary at which semantic `Unit` becomes a first-class value. Common IR
     /// retains the source effect and names the language-level singleton; target backends decide how
     /// that singleton and a statement-like Unit result are represented physically.
-    fn unit_value_after_effect(&mut self, effect: ExprId) -> ExprId {
+    ///
+    /// `positioned` is whether the `Unit` is an explicit coercion to `Unit`, which kotlinc builds at
+    /// the expression's offsets. The `Unit` a widening to a supertype materializes has no source
+    /// position, so it marks no line.
+    fn unit_value_after_effect(&mut self, effect: ExprId, positioned: bool) -> ExprId {
         let unit = self.ir.add_expr(IrExpr::UnitInstance);
+        if !positioned {
+            let unit_index = unit as usize;
+            self.ir.settle_positions(
+                unit_index..unit_index + 1,
+                crate::ir::IrNodePosition::default(),
+            );
+        }
         let block = self.ir.add_expr(IrExpr::Block {
             stmts: vec![effect],
             value: Some(unit),
@@ -2638,6 +2621,11 @@ pub(super) fn lower_constant(
         FirConstant::Char(value) => IrConst::Char(*value),
         FirConstant::Null => IrConst::Null,
     })
+}
+
+/// Whether `cast_target` is the platform box of scalar `target` (`Int!` for `Int`).
+fn platform_box_of_scalar(cast_target: crate::types::Ty, target: crate::types::Ty) -> bool {
+    target.scalar_value_repr().is_some() && cast_target.nullable_primitive() == Some(target)
 }
 
 fn lower_binary_operation(operation: FirBinaryOperation) -> IrBinOp {

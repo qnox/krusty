@@ -54,6 +54,78 @@ pub(super) fn reject_unavailable_member(
     true
 }
 
+/// Type and receiver of an unqualified `this`.
+///
+/// A smart-cast narrowing (`this != null` in a nullable-prim-receiver extension) declares a
+/// `"this"` scope entry; it wins over the declared receiver type. `this` is otherwise never a
+/// scope local.
+///
+/// The instance under construction is not a legal `this` in its own constructor header. When an
+/// enclosing instance is already available — the class around an anonymous object, or the outer
+/// class of an inner class — unqualified `this` names that instance. A header with no enclosing
+/// instance keeps the uninitialized-`this` diagnostic.
+pub(super) fn unqualified_this(
+    checker: &mut Checker<'_>,
+    scope: &CheckerScope<'_>,
+    expression: ExprId,
+) -> (Ty, Option<ImplicitReceiver>) {
+    let receivers = checker.implicit_receivers(scope);
+    if let Some(local) = checker.lookup(scope, "this") {
+        return (local.ty, receivers.into_iter().next());
+    }
+    let Some(ty) = scope.this_ty() else {
+        checker.diags.error(
+            checker.span(expression),
+            "'this' is not defined in this context.".to_string(),
+        );
+        return (Ty::Error, None);
+    };
+    if checker.this_unavailable
+        && checker.static_companion_this.is_none()
+        && checker.static_singleton_this.is_none()
+        && checker
+            .this_labels
+            .last()
+            .is_some_and(|(_, receiver, is_class, _)| *is_class && *receiver == ty)
+    {
+        return match receivers
+            .into_iter()
+            .find(|receiver| receiver.receiver_depth != usize::MAX)
+        {
+            Some(receiver) => (receiver.ty, Some(receiver)),
+            None => {
+                checker.diags.error(
+                    checker.span(expression),
+                    "cannot access '<this>' before the instance has been initialized.".to_string(),
+                );
+                (Ty::Error, None)
+            }
+        };
+    }
+    if let Some(instance) = checker
+        .static_singleton_this
+        .as_ref()
+        .filter(|instance| ty == Ty::obj_name(instance.classifier))
+    {
+        checker
+            .expr_lowers
+            .insert(expression, ExprLowering::SingletonValue(instance.clone()));
+    } else if let Some(instance) = checker
+        .static_companion_this
+        .as_ref()
+        .filter(|instance| ty == Ty::obj_name(instance.companion))
+    {
+        checker.expr_lowers.insert(
+            expression,
+            ExprLowering::SingletonValue(SingletonValue {
+                classifier: instance.companion,
+                companion_owner: None,
+            }),
+        );
+    }
+    (ty, receivers.into_iter().next())
+}
+
 /// kotlinc's UNSAFE_CALL for a bare member of a nullable implicit receiver: the name is not found
 /// on the receiver as written, but the member exists on its non-null view. Ordinary lexical values
 /// and available receivers must have had their turn before this probe.
@@ -337,7 +409,7 @@ pub(super) fn declared_receivers(
             });
         }
     }
-    checker.mark_dsl_shadowed_receivers(&mut receivers);
+    checker.mark_dsl_shadowed_receivers(scope, &mut receivers);
     receivers
 }
 

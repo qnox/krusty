@@ -633,6 +633,7 @@ mod tests {
             masks: vec![1],
             parameters: vec![(0, 0)],
             inline_lambdas: Vec::new(),
+            handler: true,
         };
         assert_eq!(
             bytecode_inline_call::ensure_no_unexpanded_default_masks(None),
@@ -914,6 +915,15 @@ mod tests {
         non_local_jump: bool,
         inline_only: bool,
     ) -> (bool, Option<String>, Option<String>) {
+        let (_, run, emitted) = emit_box_calling_run(host, non_local_jump, inline_only);
+        (emitted, run.emit_error(), run.inline_bail())
+    }
+
+    fn emit_box_calling_run(
+        host: Vec<u8>,
+        non_local_jump: bool,
+        inline_only: bool,
+    ) -> (IrFile, EmitRun, bool) {
         let mut ir = IrFile::default();
         let block = ir.add_expr(IrExpr::Block {
             stmts: Vec::new(),
@@ -985,7 +995,7 @@ mod tests {
             },
         )
         .is_some();
-        (emitted, run.emit_error(), run.inline_bail())
+        (ir, run, emitted)
     }
 
     /// The host's invoke reads no parameter, so no frame plan places the literal: a host shape the
@@ -1040,5 +1050,60 @@ mod tests {
                 None
             )
         );
+    }
+
+    /// A failed splice names the call it failed on and where that call starts, so a corpus failure
+    /// can be traced to a callee without a debugger.
+    #[test]
+    fn a_failed_splice_reports_its_call_and_source_offset() {
+        let mut host = vec![0x2a];
+        host.extend(INVOKE_AND_READ_ASSERTIONS);
+        let (mut ir, run, emitted) = emit_box_calling_run(host, false, false);
+        assert!(!emitted);
+        let site = run
+            .inline_failure
+            .site()
+            .expect("the failing call is recorded");
+        ir.set_start_offset(site, 42);
+        assert_eq!(
+            crate::ir_emit::inline_failure::diagnostic(
+                &ir,
+                Some(site),
+                Some("MissingReifiedArgument(\"T\")"),
+                "reported reason"
+            ),
+            (
+                42,
+                "reported reason\n  while inlining lib/HostKt.host(Lkotlin/jvm/functions/Function0;)V\n  inliner: MissingReifiedArgument(\"T\")"
+                    .to_string()
+            ),
+        );
+        assert_eq!(
+            crate::ir_emit::inline_failure::diagnostic(&ir, Some(site), None, "reported reason"),
+            (
+                42,
+                "reported reason\n  while inlining lib/HostKt.host(Lkotlin/jvm/functions/Function0;)V"
+                    .to_string()
+            ),
+        );
+        assert_eq!(
+            crate::ir_emit::inline_failure::diagnostic(&ir, None, None, "reported reason"),
+            (0, "reported reason".to_string()),
+        );
+    }
+
+    #[test]
+    fn a_later_failure_does_not_keep_an_earlier_inliner_detail() {
+        let failure = crate::ir_emit::inline_failure::InlineFailure::default();
+        failure.record_detail("first".to_string());
+        failure.record("first reason");
+        assert_eq!(failure.detail().as_deref(), Some("first"));
+        failure.record("second reason");
+        assert_eq!(failure.detail(), None);
+        failure.record_detail("third".to_string());
+        failure.record_at(1, "third reason");
+        assert_eq!(failure.detail().as_deref(), Some("third"));
+        failure.record_at(1, "fourth reason");
+        assert_eq!(failure.detail(), None);
     }
 }

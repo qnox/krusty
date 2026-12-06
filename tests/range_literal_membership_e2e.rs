@@ -216,3 +216,48 @@ fun box(): String = if (
         let _ = std::fs::remove_dir_all(root);
     }
 }
+
+/// A Java value written as the receiver of the floating-point `rangeTo` extension is that
+/// extension's receiver argument: kotlinc asserts it like a written `rangeTo` call's receiver,
+/// whether the range is kept or only compared against.
+#[test]
+fn platform_floating_range_start_is_asserted_as_the_extension_receiver() {
+    let java = [(
+        "PlatformBound.java".to_string(),
+        "public final class PlatformBound {\
+            public static Double one() { return 1.0; }\
+            public static Float oneFloat() { return 1.0f; }\
+        }"
+        .to_string(),
+    )];
+    let (directory, _) = common::javac_compile(&java, &[]).expect("compile Java platform bound");
+    let source = r#"
+fun doubleRange(): ClosedFloatingPointRange<Double> = PlatformBound.one()..2.0
+fun floatRange(): ClosedFloatingPointRange<Float> = PlatformBound.oneFloat()..2.0f
+fun calledRange(): ClosedFloatingPointRange<Double> = PlatformBound.one().rangeTo(2.0)
+fun box(): String = if (1.5 in doubleRange() && 1.5f in floatRange() && 1.5 in calledRange()) "OK" else "FAIL"
+"#;
+    common::assert_class_code_matches_kotlinc_jdk_cp(
+        "PlatformFloatingRangeStart",
+        source,
+        "PlatformFloatingRangeStartKt",
+        std::slice::from_ref(&directory),
+    );
+    common::expect_true_e2e(
+        "platform floating range starts",
+        source,
+        std::slice::from_ref(&directory),
+    );
+    if let Some(root) = directory.parent() {
+        let _ = std::fs::remove_dir_all(root);
+    }
+}
+
+#[test]
+fn only_the_in_operator_compares_with_a_range_literal_s_bounds() {
+    common::assert_classes_identical_to_kotlinc(
+        "RangeMembershipOperatorForm",
+        include_str!("box_regressions/rangeMembershipOperatorForm.kt"),
+        &["RangeMembershipOperatorFormKt"],
+    );
+}

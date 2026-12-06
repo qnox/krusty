@@ -2,6 +2,7 @@
 //! phase and every compiler plugin shares it, so it lives below both.
 
 pub mod assertions;
+pub mod compilation_target;
 pub mod context_parameters;
 pub mod enhanced_nullability;
 pub mod features;

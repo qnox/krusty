@@ -73,6 +73,16 @@ pub struct IrSamTarget {
     pub placement: IrSamPlacement,
 }
 
+impl IrSamTarget {
+    /// Two conversions compare by the function value they wrap, which is their first capture: a
+    /// reference converted to a fun interface, or a function value converted to one. A lambda
+    /// literal converted in place stays equal only to itself, and so does a conversion that
+    /// captures nothing.
+    pub fn compares_wrapped_value(&self, captures: usize) -> bool {
+        captures > 0 && (self.function_adapter || self.wraps_function_value)
+    }
+}
+
 /// Where the code holding a SAM conversion stands after inlining: Kotlin places the class a
 /// conversion compiles to in the class whose member holds it, or at its file's level. A target
 /// that names that class (kotlinc-wasm's `pkg.Owner.sam$pkg_Interface$0`) formats it from this.

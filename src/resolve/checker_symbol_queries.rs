@@ -82,6 +82,11 @@ impl Checker<'_> {
             ],
             &self.stable_federated_symbol_cache,
         )
+        .with_precise_flexible_lower(
+            self.file
+                .language
+                .precise_simplification_to_flexible_lower_constraint,
+        )
     }
 
     /// Receiver declarations from the finalized module and dependency providers. Body-local

@@ -466,7 +466,19 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                     }
                     _ => None,
                 };
-                accessor.ok_or_else(unknown)?
+                match accessor {
+                    Some(accessor) => accessor,
+                    None => {
+                        return self.field_accessor_call(
+                            class,
+                            krusty::fir::ResolvedPropertyOverrideTarget::Module(property),
+                            setter,
+                            receiver,
+                            args,
+                            unknown,
+                        );
+                    }
+                }
             }
             _ => {
                 let declared = params.map(|(params, _)| params.as_slice());
@@ -498,6 +510,51 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         // still crosses as what the slot expects.
         let carried = super::super::super::captures::carried_parameters(ir, fid);
         let ret = function.ret;
+        let Some(object) = self.receiver(receiver)? else {
+            return Ok(None);
+        };
+        let arguments = self.arguments(args, &carried)?;
+        if self.terminated {
+            return Ok(None);
+        }
+        self.dispatch_through(object, slot, &carried, ret, &arguments)
+    }
+
+    /// A virtual call of a member property's default accessor, which has no function of its own: it
+    /// dispatches through the accessor slot the class table gives that property, as a read or
+    /// write of the property through the receiver's class does.
+    fn field_accessor_call(
+        &mut self,
+        class: ClassId,
+        target: krusty::fir::ResolvedPropertyOverrideTarget,
+        setter: bool,
+        receiver: u32,
+        args: &[u32],
+        unknown: impl Fn() -> String,
+    ) -> Result<Option<Value>, Unsupported> {
+        let Some(krusty::ir::IrLocalPropertyLayout::Member { ty, .. }) = (match target {
+            krusty::fir::ResolvedPropertyOverrideTarget::Module(property) => {
+                self.file.ir.local_property_layouts.get(&property)
+            }
+            krusty::fir::ResolvedPropertyOverrideTarget::External(_) => None,
+        }) else {
+            return Err(unknown().into());
+        };
+        let role = if setter {
+            model::AccessorRole::Setter
+        } else {
+            model::AccessorRole::Getter
+        };
+        let Some(slot) = self.file.dispatch_of(class, &role.key(target)) else {
+            return Err(declined!(
+                "a virtual call of a property accessor with no dispatch slot"
+            ));
+        };
+        let (carried, ret) = if setter {
+            (vec![*ty], Ty::Unit)
+        } else {
+            (Vec::new(), *ty)
+        };
         let Some(object) = self.receiver(receiver)? else {
             return Ok(None);
         };
@@ -639,14 +696,25 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             parameters,
             result,
         } = target;
-        if super::super::super::intrinsics::is_any(owner) {
-            let symbol = match (name, args.len()) {
-                ("toString", 0) => "kt_any_to_string",
-                ("hashCode", 0) => "kt_any_hash_code",
-                ("equals", 1) => "kt_any_equals",
-                _ => return Err(declined!("a `super` call to `Any.{name}`")),
+        // `kotlin.Any` and the bases the runtime lays out fill `Any`'s three slots with runtime
+        // functions of their own, so a `super` call to one of those members is a call of the
+        // function the base's slot holds.
+        let runtime_slots = if kind != krusty::ir::IrSuperCallKind::Function {
+            None
+        } else if super::super::super::intrinsics::is_any(owner) {
+            Some(model::KOTLIN_ANY_SLOTS)
+        } else {
+            model::external_base(owner).map(|base| base.any_slots)
+        };
+        if let Some(slots) = runtime_slots {
+            let Some(member) = self.selected_any_member(declaration) else {
+                return Err(declined!(
+                    "a `super` call to `{}.{name}`, a member its runtime does not realize",
+                    owner.render()
+                ));
             };
-            let (params, ret) = any_member(symbol).expect("a kotlin.Any member");
+            let symbol = slots[member.slot() as usize];
+            let (params, ret) = any_member(symbol).expect("a runtime `kotlin.Any` slot");
             let mut arguments = vec![self.reference(receiver)?];
             for argument in args {
                 arguments.push(self.reference(*argument)?);
@@ -774,6 +842,20 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         }
     }
 
+    /// Which of `Any`'s three members the dependency declaration a `super` call selected is.
+    fn selected_any_member(
+        &self,
+        declaration: Option<krusty::fir::ResolvedFunctionOverrideTarget>,
+    ) -> Option<AnyMember> {
+        let Some(krusty::fir::ResolvedFunctionOverrideTarget::External(member)) = declaration
+        else {
+            return None;
+        };
+        krusty::backend::class_tables::any_member_of_declaration(
+            self.file.callables.callable(member)?,
+        )
+    }
+
     /// `super.f()` to a method of a superclass an earlier file laid out, through the symbol its
     /// record names.
     fn laid_out_direct_call(
@@ -864,7 +946,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                     substitutions: Vec::new(),
                     defaults: Vec::new(),
                     extension_receiver_parameter: None,
-                    relational_operator: false,
+                    operator: None,
                 };
                 // The class application on this selected call is checked FIR data. Reuse the
                 // shared dependency signature validator so a Base<Int> call cannot be compared

@@ -292,6 +292,9 @@ impl BodyLowering<'_> {
         let frame = inline_callee.frame(self.index)?;
         // The name its inline frames are opened under.
         let callee = frame.name.clone();
+        // An operand the call leaves out takes its default, which the callee's default entry
+        // supplies: that entry is what the expansion copies.
+        let callee_default_entry = operands.iter().any(Option::is_none);
         let caller_source_name = match self.body.debug_name() {
             Some(name) => name.to_owned(),
             None => match self.expansion_enclosure {
@@ -1013,6 +1016,7 @@ impl BodyLowering<'_> {
                 source: frame.source(),
                 callee: frame.callee,
                 callee_source_name: &callee,
+                callee_default_entry,
             },
         );
         // An anonymous object's methods are not children of the inlined template. Cloning only the
@@ -1041,6 +1045,7 @@ impl BodyLowering<'_> {
                 caller_site: self.caller_site(caller_declaration),
                 inline_callee: frame.callee,
                 inline_callee_source_name: &callee,
+                inline_callee_default_entry: callee_default_entry,
                 crossinline_operands: &crossinline_operands,
                 parent: None,
             },
@@ -1140,7 +1145,11 @@ impl BodyLowering<'_> {
             // rather than to the call site that follows the frame, and the expansion ends on a
             // `nop` at the object's last line. A block body's `return` keeps both after the frame.
             let constructed = |ir: &crate::ir::IrFile, value: ExprId| {
-                close_line.is_none() && matches!(ir.expr(value), IrExpr::New { .. })
+                close_line.is_none()
+                    && matches!(ir.expr(value), IrExpr::New { internal, .. }
+                    if ir.class_id_by_name(*internal).is_some_and(|class| {
+                        ir.classes[class as usize].is_anonymous_object
+                    }))
             };
             let constructs_object = value.is_some_and(|returned| constructed(self.ir, returned));
             let value = value.map(|returned| {
@@ -1256,6 +1265,7 @@ impl BodyLowering<'_> {
             update: None,
             post_test: false,
             label: Some(label),
+            inline_return_frame: false,
         }));
         let value = match result_slot {
             None => {

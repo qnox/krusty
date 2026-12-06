@@ -15,8 +15,44 @@ pub(super) fn requires_reference_guard(ty: Ty) -> bool {
     (ty.is_reference() || ty == Ty::Unit || ty == Ty::Nothing) && !ty.upper_bound_admits_null()
 }
 
+/// kotlinc's `generateNonNullAssertions` skips a private function's guards, except that a private
+/// `operator` extension still guards its extension receiver (`<this>`); its value parameters stay
+/// unguarded.
+fn realize_private_operator_receiver(ir: &mut IrFile, function: FunId) {
+    let receivers = ir
+        .function_parameter_identities(function)
+        .map(|identities| {
+            identities
+                .iter()
+                .map(|identity| identity.role == IrParameterRole::ExtensionReceiver)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let declared_nullable = ir.declared_parameters(function).nullable.clone();
+    let Some(function) = ir.functions.get_mut(function as usize) else {
+        return;
+    };
+    function.param_checks.resize(function.params.len(), None);
+    for (ordinal, (check, ty)) in function
+        .param_checks
+        .iter_mut()
+        .zip(&function.params)
+        .enumerate()
+    {
+        if receivers.get(ordinal).copied().unwrap_or(false)
+            && !declared_nullable.get(ordinal).copied().unwrap_or(false)
+            && requires_reference_guard(*ty)
+        {
+            *check = Some(krusty::ir::IrParameterCheck::NonNull);
+        }
+    }
+}
+
 fn realize_function(ir: &mut IrFile, function: FunId) {
     if ir.method_visibility(function).is_private() {
+        if ir.operator_fns.contains(&function) {
+            realize_private_operator_receiver(ir, function);
+        }
         return;
     }
     let Some(parameters) = ir

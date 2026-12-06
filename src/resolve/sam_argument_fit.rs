@@ -104,13 +104,7 @@ impl Checker<'_> {
         {
             return None;
         }
-        Some(Ty::fun_with_shape(
-            lambda.params.clone(),
-            sam.ret,
-            sam.context_count,
-            sam.has_receiver,
-            sam.suspend,
-        ))
+        Some(sam.with_components(lambda.params.clone(), sam.ret))
     }
 
     /// Report a lambda whose written parameter types the SAM method's parameters do not fit, as

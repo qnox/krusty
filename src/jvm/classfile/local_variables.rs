@@ -278,6 +278,19 @@ impl ClassWriter {
     /// so without this reservation a parameter whose class appears NOWHERE else in the class file
     /// (the serialization constructor's marker) lands ahead of the local names instead of behind
     /// them.
+    /// Declare a method's `LocalVariableTable` rows ahead of its emission, for a method whose table
+    /// is attached after the method is added: `add_method_sig` interns them where kotlinc's
+    /// `visitLocalVariable` does, before the frame classes.
+    pub fn expect_method_locals(
+        &mut self,
+        name: &str,
+        descriptor: &str,
+        locals: Vec<super::LocalRow>,
+    ) {
+        self.expected_method_locals
+            .insert((name.to_string(), descriptor.to_string()), locals);
+    }
+
     pub fn reserve_method_lvt(&mut self, locals: &[(String, String, u16)]) {
         for (name, descriptor, _) in locals {
             self.cp.utf8(name);

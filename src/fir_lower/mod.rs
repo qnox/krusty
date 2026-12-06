@@ -75,7 +75,6 @@ mod properties;
 #[cfg(test)]
 mod property_dispatch_tests;
 mod property_references;
-mod ranges;
 mod safe_call_equality;
 mod sam_conversions;
 #[cfg(test)]
@@ -269,6 +268,17 @@ pub(crate) fn lower_body_with_context(
         },
         &mut local_callables.dependency_templates,
     );
+    // A `const val` initializer is evaluated by kotlinc's frontend, which renders every constant
+    // as text on every target.
+    if index
+        .declaration_header(declaration)
+        .is_some_and(|header| header.flags.has(crate::fir::DeclarationFlags::CONST))
+    {
+        lowering.constants =
+            constant_evaluation::ConstantEvaluation::new(constant_evaluation::ConstantText {
+                floating_point: true,
+            });
+    }
     let root_is_default = body.is_default_fragment();
     lowering.expansion_enclosure = root_enclosure(index, lowering.ir, declaration);
     lowering.allows_empty_inline_caller_name = matches!(
@@ -718,7 +728,11 @@ impl<'a> BodyLowering<'a> {
             .and_then(|count| count.checked_add(u32::from(has_extension_receiver)))
             .expect("too many FIR value slots");
         Self {
-            constants: constant_evaluation::ConstantEvaluation::default(),
+            constants: constant_evaluation::ConstantEvaluation::new(
+                constant_evaluation::ConstantText {
+                    floating_point: !ir.floating_point_text_at_run_time,
+                },
+            ),
             expression_states: vec![LoweringState::Uncomputed; body.expression_count()],
             statement_states: vec![LoweringState::Uncomputed; body.statement_count()],
             body,
@@ -1098,7 +1112,11 @@ pub(super) fn implicit_return_end(ir: &IrFile, value: ExprId) -> Option<u32> {
     let mut end = ir.end_line(value);
     // The outermost inline expansion owns the call's end line. A region nested inside it, and the
     // value that region returns, keep their own ends for SMAP and do not replace the call.
-    let mut inline_call_end = ir.inline_regions.contains(&value);
+    // `suspendCoroutineUninterceptedOrReturn` is an inline call too, whose block is its body.
+    let is_inline_call = |expression| {
+        ir.inline_regions.contains(&expression) || ir.is_unintercepted_suspension(expression)
+    };
+    let mut inline_call_end = is_inline_call(value);
     let mut returned = value;
     while let crate::ir::IrExpr::Block {
         value: Some(inner), ..
@@ -1106,7 +1124,7 @@ pub(super) fn implicit_return_end(ir: &IrFile, value: ExprId) -> Option<u32> {
     {
         returned = *inner;
         let inner_end = ir.end_line(returned);
-        if ir.inline_regions.contains(&returned) {
+        if is_inline_call(returned) {
             if !inline_call_end {
                 inline_call_end = true;
                 end = inner_end.or(end);

@@ -1732,7 +1732,9 @@ fn qualified_type_name(ty: krusty::types::Ty) -> Result<String, UndeterminedDiag
         TyKind::StarProjection(_) => "*".to_string(),
         TyKind::RawProjection(inner) => qualified_type_name(inner)?,
         TyKind::Error => return Err(UndeterminedDiagnosticType::Error),
-        TyKind::Pending | TyKind::Var(..) => return Err(UndeterminedDiagnosticType::Pending),
+        TyKind::Pending | TyKind::Var(..) | TyKind::Captured(..) => {
+            return Err(UndeterminedDiagnosticType::Pending)
+        }
     })
 }
 

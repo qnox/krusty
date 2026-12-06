@@ -8,9 +8,9 @@
 //! function with a reified own type parameter.
 
 use super::body_encoding::BodyEncoder;
-use super::body_tree::{BodyScope, CallTarget, FunctionBody};
+use super::body_tree::{BodyScope, CallTarget, FunctionBody, ModuleFunctions};
 use super::ir_tables::{
-    declaration_table, entry_table, lattice, per_file, symbol, IrTables, FUNCTION_SYMBOL,
+    declaration_table, entry_table, lattice, per_files, symbol, IrTables, FUNCTION_SYMBOL,
     RECEIVER_PARAMETER_SYMBOL, TYPE_PARAMETER_SYMBOL, VALUE_PARAMETER_SYMBOL,
 };
 use crate::fx_hash::HashMap;
@@ -120,6 +120,13 @@ pub(super) struct PreparedFunction {
     pub(super) body: Option<FunctionBody>,
 }
 
+impl PreparedFunction {
+    /// Whether the function's body links to the module's other files.
+    pub(super) fn links(&self, module: &ModuleFunctions) -> bool {
+        self.body.as_ref().is_none_or(|body| body.links(module))
+    }
+}
+
 /// What a prepared inline copy writes differently from its declaration.
 #[derive(Clone)]
 pub(super) struct PreparedCopy {
@@ -133,15 +140,54 @@ pub(super) struct PreparedCopy {
 pub(super) struct PreparedParameter {
     pub(super) name: String,
     pub(super) ty: Ty,
-    pub(super) default_null: bool,
+    /// The value a call that omits the argument passes.
+    pub(super) default: Option<ParameterDefault>,
     /// The element type of a `vararg` parameter, whose own type is its array type.
     pub(super) vararg_element: Option<Ty>,
+}
+
+impl PreparedTypeParameter {
+    /// The declaration `parameter` writes.
+    pub(super) fn of(parameter: &crate::ir::IrTypeParameter) -> Self {
+        Self {
+            name: parameter.name.clone(),
+            ty: parameter.ty(),
+            // Kotlin IR declares an unbounded type parameter's implicit `Any?` bound.
+            bounds: if parameter.bounds.is_empty() {
+                vec![parameter.upper_bound()]
+            } else {
+                parameter.bounds.iter().map(|(bound, _)| *bound).collect()
+            },
+            variance: parameter.variance,
+            reified: parameter.reified,
+        }
+    }
+}
+
+/// A parameter's default value, evaluated with the parameters before it in scope.
+#[derive(Clone)]
+pub(super) enum ParameterDefault {
+    /// `null`, which kotlinc writes as a constant of `Nothing?` whatever the parameter's type.
+    Null,
+    Expression(FunctionBody, super::body_tree::BodyExprId),
+}
+
+impl ParameterDefault {
+    /// The default `default` of a declaration whose body translates in `scope`, or `None` when
+    /// a node is not translated yet.
+    pub(super) fn of(scope: &BodyScope<'_>, default: crate::ir::ExprId) -> Option<Self> {
+        if is_null_default(scope.ir, default) {
+            return Some(Self::Null);
+        }
+        let (body, value) = super::body_tree::expression_body(scope, default)?;
+        Some(Self::Expression(body, value))
+    }
 }
 
 #[derive(Clone)]
 pub(super) struct PreparedTypeParameter {
     name: String,
-    ty: Ty,
+    pub(super) ty: Ty,
     bounds: Vec<Ty>,
     variance: TypeVariance,
     reified: bool,
@@ -179,7 +225,8 @@ pub(super) fn collect(
         .collect::<Vec<_>>();
     ids.sort_unstable();
     for function in ids {
-        let Some(prepared) = prepared_function(ir, file_name, declarations, facts, function, true)
+        let Some(prepared) =
+            prepared_function(ir, file_name, declarations, facts, function, true, &[])
         else {
             continue;
         };
@@ -196,6 +243,7 @@ pub(super) fn collect(
             facts,
             package_function.function,
             false,
+            &[],
         ) {
             functions.push(prepared);
         }
@@ -210,6 +258,7 @@ pub(super) fn prepared_function(
     facts: &BodyFacts<'_>,
     function: FunId,
     inline: bool,
+    enclosing: &[crate::ir::IrTypeParameter],
 ) -> Option<PreparedFunction> {
     let (signature, dispatch_receiver) = declarations.get(function)?;
     let declaration = ir.functions.get(function as usize)?;
@@ -244,6 +293,18 @@ pub(super) fn prepared_function(
             &own_signature
         }
     };
+    // The type parameters in scope: the enclosing class's, then the function's own.
+    let own_parameters = generic
+        .type_params
+        .iter()
+        .filter(|parameter| !parameter.captured_from_enclosing)
+        .cloned()
+        .collect::<Vec<_>>();
+    let scope_parameters = enclosing
+        .iter()
+        .chain(&own_parameters)
+        .cloned()
+        .collect::<Vec<_>>();
     // An inline function also owns a prepared copy, signed from the copy's own shape.
     let prepared = if inline {
         let erasures = super::prepared_inline::erasures(&generic.type_params)?;
@@ -278,20 +339,18 @@ pub(super) fn prepared_function(
         .copied()
         .chain(declared.iter().copied())
         .collect::<Vec<_>>();
+    let scope = BodyScope {
+        ir,
+        declarations,
+        callables: facts.callables,
+        builtins: facts.builtins,
+        exports: facts.exports,
+        parameters: &slots,
+        type_parameters: &scope_parameters,
+    };
     // A member without a body is abstract; any other function writes its body.
     let body = match declaration.body {
-        Some(body) => Some(super::body_tree::function_body(
-            &BodyScope {
-                ir,
-                declarations,
-                callables: facts.callables,
-                builtins: facts.builtins,
-                exports: facts.exports,
-                parameters: &slots,
-                type_parameters: &generic.type_params,
-            },
-            body,
-        )?),
+        Some(body) => Some(super::body_tree::function_body(&scope, body)?),
         None if dispatch_receiver.is_some() && !inline => None,
         None => return None,
     };
@@ -305,27 +364,24 @@ pub(super) fn prepared_function(
                 (None, IrParameterRole::ExtensionReceiver) => "<this>".to_owned(),
                 _ => return None,
             };
-            let default_null = match ir
+            let default = match ir
                 .declared_param_defaults(function)
                 .and_then(|defaults| defaults.get(index))
                 .copied()
                 .flatten()
             {
-                None => false,
-                Some(default) if is_null_default(ir, default) => true,
-                Some(_) => return None,
+                None => None,
+                Some(default) => Some(ParameterDefault::of(&scope, default)?),
             };
             let vararg_element = vararg
                 .filter(|(at, _)| *at == index)
                 .map(|(_, element)| element);
-            super::body_tree::supported_type(ty, &generic.type_params).then_some(
-                PreparedParameter {
-                    name,
-                    ty,
-                    default_null,
-                    vararg_element,
-                },
-            )
+            super::body_tree::supported_type(ty, &scope_parameters).then_some(PreparedParameter {
+                name,
+                ty,
+                default,
+                vararg_element,
+            })
         })
         .collect::<Option<Vec<_>>>()?;
     if ir
@@ -335,17 +391,16 @@ pub(super) fn prepared_function(
         return None;
     }
     let result = generic.ret?;
-    if !super::body_tree::supported_type(result, &generic.type_params)
+    if !super::body_tree::supported_type(result, &scope_parameters)
         || generic
             .type_params
             .iter()
             .flat_map(|parameter| parameter.bounds.iter().map(|(bound, _)| *bound))
-            .any(|bound| !super::body_tree::supported_type(bound, &generic.type_params))
+            .any(|bound| !super::body_tree::supported_type(bound, &scope_parameters))
     {
         return None;
     }
-    if dispatch_receiver
-        .is_some_and(|ty| !super::body_tree::supported_type(ty, &generic.type_params))
+    if dispatch_receiver.is_some_and(|ty| !super::body_tree::supported_type(ty, &scope_parameters))
     {
         return None;
     }
@@ -392,21 +447,9 @@ pub(super) fn prepared_function(
         context_count,
         extension_parameter,
         result,
-        type_parameters: generic
-            .type_params
+        type_parameters: own_parameters
             .iter()
-            .map(|parameter| PreparedTypeParameter {
-                name: parameter.name.clone(),
-                ty: parameter.ty(),
-                // Kotlin IR declares an unbounded type parameter's implicit `Any?` bound.
-                bounds: if parameter.bounds.is_empty() {
-                    vec![parameter.upper_bound()]
-                } else {
-                    parameter.bounds.iter().map(|(bound, _)| *bound).collect()
-                },
-                variance: parameter.variance,
-                reified: parameter.reified,
-            })
+            .map(PreparedTypeParameter::of)
             .collect(),
         overridden,
         source_order: ir.fn_source_order.get(&function).copied(),
@@ -576,60 +619,84 @@ impl Component {
             Self::Prepared => PREPARED_PREFIX,
         }
     }
-
-    /// Stable provenance for the synthetic `IrFile` that aggregates this component. Individual
-    /// prepared declarations retain their real source file in the function wrapper; the aggregate
-    /// must not pretend that the first declaration's source owns every declaration in the file.
-    fn root_file_name(self) -> &'static str {
-        match self {
-            Self::Main => "<krusty-main-ir>",
-            Self::Prepared => "<krusty-prepared-inline-ir>",
-        }
-    }
 }
 
-/// Lay the collected functions out as Kotlin 2.4's ordinary and prepared-inline IR components.
-/// The declarations of the module's one source file its ordinary IR component records, in
-/// declaration order, with the file's package.
+/// Stable provenance for the prepared component's synthetic `IrFile`. Each prepared declaration
+/// keeps its real source file in its function wrapper; the aggregate must not pretend that the
+/// first declaration's source owns every declaration in the file.
+const PREPARED_ROOT_FILE: &str = "<krusty-prepared-inline-ir>";
+
+/// One source file of a module whose ordinary IR component is written: its name, package and
+/// top-level declarations.
 pub(super) struct MainFile {
+    pub(super) file_name: String,
     pub(super) package: Vec<String>,
+    pub(super) functions: Vec<PreparedFunction>,
     pub(super) classes: Vec<super::class_ir::PreparedClass>,
     pub(super) properties: Vec<super::property_ir::PreparedProperty>,
 }
 
+impl MainFile {
+    /// Whether the file's bodies link to the module's other files.
+    pub(super) fn links(&self, module: &ModuleFunctions) -> bool {
+        self.functions.iter().all(|function| function.links(module))
+            && self.classes.iter().all(|class| class.links(module))
+            && self
+                .properties
+                .iter()
+                .all(|property| property.links(module))
+    }
+
+    fn is_empty(&self) -> bool {
+        self.functions.is_empty() && self.classes.is_empty() && self.properties.is_empty()
+    }
+}
+
+/// Lay a module out as Kotlin 2.4's ordinary and prepared-inline IR components: one ordinary
+/// `IrFile` for each of `files`, in the order `files` lists them (the module's files sorted by
+/// name, as kotlinc lists them), and the prepared copies of `inline`.
+///
+/// kotlinc writes an `IrFile` for every source file of the module, a file declaring nothing or
+/// only type aliases included, so the ordinary component lists them all once any declares one.
+///
+/// A call between the module's files is written as the signature `module` holds for it.
 pub(super) fn artifacts(
-    functions: &[PreparedFunction],
-    main: Option<&MainFile>,
+    inline: &[PreparedFunction],
+    files: &[MainFile],
+    module: &std::rc::Rc<ModuleFunctions>,
 ) -> Vec<(String, Vec<u8>)> {
-    let inline = functions
+    let mut artifacts = Vec::new();
+    if files.iter().any(|file| !file.is_empty()) {
+        let tables = files
+            .iter()
+            .map(|file| {
+                file_tables(
+                    &file.functions,
+                    (&file.classes, &file.properties),
+                    &file.package,
+                    (&file.file_name, Component::Main),
+                    module,
+                )
+            })
+            .collect();
+        artifacts.extend(component_entries(tables, Component::Main));
+    }
+    let prepared = inline
         .iter()
         .filter(|function| function.prepared.is_some())
         .cloned()
         .collect::<Vec<_>>();
-    let mut artifacts = Vec::new();
-    // A member is written within its class.
-    let top_level = functions
-        .iter()
-        .filter(|function| function.dispatch_receiver.is_none())
-        .cloned()
-        .collect::<Vec<_>>();
-    if let Some(main) = main.filter(|main| {
-        !top_level.is_empty() || !main.classes.is_empty() || !main.properties.is_empty()
-    }) {
-        artifacts.extend(component_artifacts(
-            &top_level,
-            (&main.classes, &main.properties),
-            Some(&main.package),
-            Component::Main,
-        ));
-    }
-    if !inline.is_empty() {
-        artifacts.extend(component_artifacts(
-            &inline,
+    if !prepared.is_empty() {
+        // Kotlin's prepared-inline component uses one synthetic root file rather than any
+        // declaration's source package. Its IrFile records that root as one empty segment.
+        let tables = file_tables(
+            &prepared,
             (&[], &[]),
-            None,
-            Component::Prepared,
-        ));
+            &[],
+            (PREPARED_ROOT_FILE, Component::Prepared),
+            module,
+        );
+        artifacts.extend(component_entries(vec![tables], Component::Prepared));
     }
     artifacts
 }
@@ -641,16 +708,33 @@ enum FileDeclaration<'a> {
     Function(&'a PreparedFunction),
 }
 
-fn component_artifacts(
+/// The tables of one `IrFile`, in [`TABLE_NAMES`] order. Each file of a component owns its own
+/// tables; a declaration refers only to its own file's entries.
+type FileTables = [Vec<u8>; TABLE_NAMES.len()];
+
+const TABLE_NAMES: [&str; 8] = [
+    "files.knf",
+    "fileEntries.knf",
+    "bodies.knb",
+    "irDeclarations.knd",
+    "types.knt",
+    "signatures.knt",
+    "strings.knt",
+    "debugInfo.knd",
+];
+
+fn file_tables(
     functions: &[PreparedFunction],
     (classes, properties): (
         &[super::class_ir::PreparedClass],
         &[super::property_ir::PreparedProperty],
     ),
-    package: Option<&[String]>,
-    component: Component,
-) -> Vec<(String, Vec<u8>)> {
+    package: &[String],
+    (file_name, component): (&str, Component),
+    module: &std::rc::Rc<ModuleFunctions>,
+) -> FileTables {
     let mut writer = FileWriter::default();
+    writer.tables.module = std::rc::Rc::clone(module);
     // kotlinc lists a file's properties whose backing fields have an initializer first, the
     // file's initialization order, and then its classes and functions in source order. Each
     // property this writer writes is one of those.
@@ -691,59 +775,50 @@ fn component_artifacts(
         .iter()
         .map(|(signature, _)| u64::from(*signature))
         .collect::<Vec<_>>();
-    let package = match (component, package) {
-        (Component::Main, Some(package)) => {
-            if package.is_empty() {
-                vec![u64::from(writer.tables.string(""))]
-            } else {
-                package
-                    .iter()
-                    .map(|segment| u64::from(writer.tables.string(segment)))
-                    .collect::<Vec<_>>()
-            }
-        }
-        (Component::Main, None) => unreachable!("an ordinary IrFile names its package"),
-        // Kotlin's prepared-inline component uses one synthetic root file rather than any
-        // declaration's source package. Its IrFile records that root as one empty segment.
-        (Component::Prepared, _) => vec![u64::from(writer.tables.string(""))],
+    // The root package is one empty segment.
+    let package = if package.is_empty() {
+        vec![u64::from(writer.tables.string(""))]
+    } else {
+        package
+            .iter()
+            .map(|segment| u64::from(writer.tables.string(segment)))
+            .collect::<Vec<_>>()
     };
-    let root_file_entry = writer.tables.file_entry(component.root_file_name());
+    let file_entry = writer.tables.file_entry(file_name);
     let mut file = Pb::new();
     file.field_packed_varints(1, &ids);
     file.field_packed_varints(3, &package);
-    file.field_varint(7, u64::from(root_file_entry));
-    let entries = [
-        ("files.knf", per_file(file.into_bytes())),
-        (
-            "fileEntries.knf",
-            per_file(entry_table(&writer.tables.file_entries)),
-        ),
-        ("bodies.knb", per_file(entry_table(&writer.tables.bodies))),
-        (
-            "irDeclarations.knd",
-            per_file(declaration_table(&declarations)),
-        ),
-        ("types.knt", per_file(entry_table(&writer.tables.types))),
-        (
-            "signatures.knt",
-            per_file(entry_table(&writer.tables.signatures)),
-        ),
-        (
-            "strings.knt",
-            per_file(entry_table(
-                &writer
-                    .tables
-                    .strings
-                    .iter()
-                    .map(|value| value.as_bytes().to_vec())
-                    .collect::<Vec<_>>(),
-            )),
-        ),
-        ("debugInfo.knd", per_file(entry_table(&[]))),
-    ];
-    entries
+    file.field_varint(7, u64::from(file_entry));
+    let strings = writer
+        .tables
+        .strings
+        .iter()
+        .map(|value| value.as_bytes().to_vec())
+        .collect::<Vec<_>>();
+    [
+        file.into_bytes(),
+        entry_table(&writer.tables.file_entries),
+        entry_table(&writer.tables.bodies),
+        declaration_table(&declarations),
+        entry_table(&writer.tables.types),
+        entry_table(&writer.tables.signatures),
+        entry_table(&strings),
+        entry_table(&[]),
+    ]
+}
+
+/// A component's entries: each table of its files, in file order.
+fn component_entries(files: Vec<FileTables>, component: Component) -> Vec<(String, Vec<u8>)> {
+    let mut tables: [Vec<Vec<u8>>; TABLE_NAMES.len()] = Default::default();
+    for file in files {
+        for (table, bytes) in tables.iter_mut().zip(file) {
+            table.push(bytes);
+        }
+    }
+    TABLE_NAMES
         .into_iter()
-        .map(|(name, bytes)| (format!("{}{name}", component.prefix()), bytes))
+        .zip(tables)
+        .map(|(name, files)| (format!("{}{name}", component.prefix()), per_files(files)))
         .collect()
 }
 
@@ -779,10 +854,7 @@ impl FileWriter {
         function: &PreparedFunction,
         component: Component,
     ) -> (u32, Pb) {
-        let declaration_signature = match &function.signature {
-            CallTarget::Public(signature) => self.tables.public_signature(signature),
-            CallTarget::Accessor(signature) => self.tables.accessor_signature(signature),
-        };
+        let declaration_signature = self.tables.target_signature(&function.signature);
         // A prepared copy is its own declaration beneath its file, signed from the copy's shape:
         // every parameter is a regular one, the dispatch receiver `<this>` first, and each
         // non-reified type parameter is written as its bound. Only its table key is the original
@@ -860,25 +932,12 @@ impl FileWriter {
         function_base.field_message(1, &base);
         let name = self.tables.string(&function.name);
         function_base.field_varint(2, lattice(name, result));
+        let scope = type_parameters
+            .iter()
+            .map(|(_, parameter, symbol)| (parameter.ty, *symbol))
+            .collect::<Vec<_>>();
         for (_, parameter, parameter_symbol) in &type_parameters {
-            let mut declaration = Pb::new();
-            declaration.field_varint(1, *parameter_symbol);
-            declaration.field_varint(2, u64::from(self.tables.string("DEFINED")));
-            let variance = match parameter.variance {
-                TypeVariance::In => 0,
-                TypeVariance::Out => 1,
-                TypeVariance::Invariant => 2,
-            };
-            declaration.field_varint(4, (variance << 1) | (u64::from(parameter.reified) << 3));
-            let mut encoded = Pb::new();
-            encoded.field_message(1, &declaration);
-            encoded.field_varint(2, u64::from(self.tables.string(&parameter.name)));
-            let bounds = parameter
-                .bounds
-                .iter()
-                .map(|bound| u64::from(self.ty(*bound, &type_parameters)))
-                .collect::<Vec<_>>();
-            encoded.field_packed_varints(3, &bounds);
+            let encoded = self.type_parameter(parameter, *parameter_symbol, &scope);
             function_base.repeated_message(3, &encoded);
         }
 
@@ -888,7 +947,7 @@ impl FileWriter {
                 "<this>",
                 dispatch,
                 parameter_symbols[physical],
-                false,
+                None,
                 &type_parameters,
             );
             if copy.is_some() {
@@ -899,11 +958,19 @@ impl FileWriter {
             physical += 1;
         }
         for (index, parameter) in function.parameters.iter().enumerate() {
+            let default = parameter.default.as_ref().map(|default| {
+                self.parameter_default(
+                    default,
+                    declaration_symbol,
+                    &parameter_symbols,
+                    &type_parameters,
+                )
+            });
             let mut encoded = self.parameter(
                 &parameter.name,
                 parameter.ty,
                 parameter_symbols[physical],
-                parameter.default_null,
+                default,
                 &type_parameters,
             );
             if let Some(element) = parameter.vararg_element {
@@ -937,10 +1004,7 @@ impl FileWriter {
             .overridden
             .iter()
             .map(|target| {
-                let signature = match target {
-                    CallTarget::Public(signature) => self.tables.public_signature(signature),
-                    CallTarget::Accessor(signature) => self.tables.accessor_signature(signature),
-                };
+                let signature = self.tables.target_signature(target);
                 symbol(signature, FUNCTION_SYMBOL)
             })
             .collect::<Vec<_>>();
@@ -958,7 +1022,7 @@ impl FileWriter {
         name: &str,
         ty: Ty,
         symbol: u64,
-        default_null: bool,
+        default: Option<u32>,
         parameters: &[(usize, &PreparedTypeParameter, u64)],
     ) -> Pb {
         let mut base = Pb::new();
@@ -969,8 +1033,7 @@ impl FileWriter {
         let mut parameter = Pb::new();
         parameter.field_message(1, &base);
         parameter.field_varint(2, lattice(name, ty));
-        if default_null {
-            let default = self.null_expression(parameters);
+        if let Some(default) = default {
             parameter.field_varint(4, u64::from(default));
         }
         parameter
@@ -983,6 +1046,33 @@ impl FileWriter {
 
     /// One exact `null` default. Its expression type is Kotlin's `Nothing?`, not the receiving
     /// parameter type; the checked declaration already owns the implicit conversion.
+    /// The expression `default` of a parameter of the declaration `declaration_symbol`, whose
+    /// parameters `parameter_symbols` name, written as its `EXPRESSION_BODY`.
+    pub(super) fn parameter_default(
+        &mut self,
+        default: &ParameterDefault,
+        declaration_symbol: u64,
+        parameter_symbols: &[u64],
+        type_parameters: &[(usize, &PreparedTypeParameter, u64)],
+    ) -> u32 {
+        match default {
+            ParameterDefault::Null => self.null_expression(type_parameters),
+            ParameterDefault::Expression(body, value) => {
+                let scope = type_parameters
+                    .iter()
+                    .map(|(_, parameter, symbol)| (parameter.ty, *symbol))
+                    .collect::<Vec<_>>();
+                BodyEncoder::new(
+                    &mut self.tables,
+                    declaration_symbol,
+                    parameter_symbols,
+                    &scope,
+                )
+                .expression_body(body, *value)
+            }
+        }
+    }
+
     fn null_expression(&mut self, parameters: &[(usize, &PreparedTypeParameter, u64)]) -> u32 {
         let ty = self.ty(Ty::nullable(Ty::Nothing), parameters);
         let mut constant = Pb::new();
@@ -1005,6 +1095,34 @@ impl FileWriter {
             .map(|(_, parameter, symbol)| (parameter.ty, *symbol))
             .collect::<Vec<_>>();
         BodyEncoder::new(&mut self.tables, declaration, values, &scope).block_body(body)
+    }
+
+    /// The `IrTypeParameter` of `parameter`, whose bounds name the type parameters of `scope`.
+    pub(super) fn type_parameter(
+        &mut self,
+        parameter: &PreparedTypeParameter,
+        symbol_value: u64,
+        scope: &[(Ty, u64)],
+    ) -> Pb {
+        let mut declaration = Pb::new();
+        declaration.field_varint(1, symbol_value);
+        declaration.field_varint(2, u64::from(self.tables.string("DEFINED")));
+        let variance = match parameter.variance {
+            TypeVariance::In => 0,
+            TypeVariance::Out => 1,
+            TypeVariance::Invariant => 2,
+        };
+        declaration.field_varint(4, (variance << 1) | (u64::from(parameter.reified) << 3));
+        let mut encoded = Pb::new();
+        encoded.field_message(1, &declaration);
+        encoded.field_varint(2, u64::from(self.tables.string(&parameter.name)));
+        let bounds = parameter
+            .bounds
+            .iter()
+            .map(|bound| u64::from(self.tables.ty(*bound, scope)))
+            .collect::<Vec<_>>();
+        encoded.field_packed_varints(3, &bounds);
+        encoded
     }
 
     fn ty(&mut self, ty: Ty, parameters: &[(usize, &PreparedTypeParameter, u64)]) -> u32 {
@@ -1244,7 +1362,7 @@ mod tests {
                 parameters: vec![PreparedParameter {
                     name: "value".to_owned(),
                     ty: Ty::nullable(Ty::obj("kotlin/Any")),
-                    default_null: true,
+                    default: Some(ParameterDefault::Null),
                     vararg_element: None,
                 }],
                 context_count: 0,
@@ -1278,6 +1396,60 @@ mod tests {
         )
     }
 
+    /// The fixture function, its body returning a call of `target`.
+    fn calling(target: CallTarget) -> PreparedFunction {
+        let (mut function, _) = fixture();
+        function.prepared = None;
+        function.body = Some(returning(|body| {
+            body.push(
+                Ty::Boolean,
+                BodyKind::Call {
+                    target,
+                    type_arguments: Vec::new(),
+                    arguments: Vec::new(),
+                    origin: None,
+                },
+            )
+        }));
+        function
+    }
+
+    /// A call of another file's function links only to the signature that file publishes for
+    /// it, declared where the call's receiver says, and is then written as that signature.
+    #[test]
+    fn a_call_between_a_module_s_files_is_written_as_the_declaring_file_s_signature() {
+        let (_, callee) = fixture();
+        let function = crate::fir::CallableId::from_raw(7);
+        let module_call = calling(CallTarget::Module {
+            function,
+            receiver: None,
+        });
+        let mut module = ModuleFunctions::default();
+        assert!(!module_call.links(&module));
+        module.insert(
+            function,
+            (callee.clone(), Some(TypeName::from("fixture/Owner"))),
+        );
+        assert!(!module_call.links(&module));
+        module.insert(function, (callee.clone(), None));
+        assert!(module_call.links(&module));
+        let module = std::rc::Rc::new(module);
+        let written = |function: PreparedFunction| {
+            let file = MainFile {
+                file_name: "Probe.kt".to_owned(),
+                package: vec!["fixture".to_owned()],
+                functions: vec![function],
+                classes: Vec::new(),
+                properties: Vec::new(),
+            };
+            artifacts(&[], &[file], &module)
+        };
+        assert_eq!(
+            written(module_call),
+            written(calling(CallTarget::Public(callee)))
+        );
+    }
+
     /// A block body that returns `value`.
     fn returning(value: impl FnOnce(&mut FunctionBody) -> BodyExprId) -> FunctionBody {
         let mut body = FunctionBody::default();
@@ -1288,19 +1460,26 @@ mod tests {
         body
     }
 
-    fn fixture_main() -> MainFile {
-        main_in(&["fixture"])
-    }
-
-    fn main_in(package: &[&str]) -> MainFile {
-        MainFile {
+    /// The module of one file in `package` declaring `functions`, as the backend lays it out.
+    fn module_artifacts(
+        functions: &[PreparedFunction],
+        package: &[&str],
+    ) -> Vec<(String, Vec<u8>)> {
+        let file = MainFile {
+            file_name: "Probe.kt".to_owned(),
             package: package
                 .iter()
                 .map(|segment| (*segment).to_owned())
                 .collect(),
+            functions: functions
+                .iter()
+                .filter(|function| function.dispatch_receiver.is_none())
+                .cloned()
+                .collect(),
             classes: Vec::new(),
             properties: Vec::new(),
-        }
+        };
+        artifacts(functions, &[file], &std::rc::Rc::default())
     }
 
     fn fixture() -> (PreparedFunction, KlibPublicIdSignature) {
@@ -1310,7 +1489,7 @@ mod tests {
     #[test]
     fn root_package_main_file_records_one_empty_segment() {
         let (function, _) = fixture_in(&[]);
-        let artifacts = artifacts(&[function], Some(&main_in(&[])));
+        let artifacts = module_artifacts(&[function], &[]);
         let raw_entry = |name: &str| {
             artifacts
                 .iter()
@@ -1330,7 +1509,7 @@ mod tests {
     #[test]
     fn multi_segment_main_file_records_each_package_segment() {
         let (function, _) = fixture_in(&["fixture", "inline"]);
-        let artifacts = artifacts(&[function], Some(&main_in(&["fixture", "inline"])));
+        let artifacts = module_artifacts(&[function], &["fixture", "inline"]);
         let raw_entry = |name: &str| {
             artifacts
                 .iter()
@@ -1350,13 +1529,8 @@ mod tests {
     #[test]
     fn prepared_inline_component_round_trips_exact_type_test_and_provenance() {
         let (function, signature) = fixture();
-        let artifacts = artifacts(&[function], Some(&fixture_main()));
+        let artifacts = module_artifacts(&[function], &["fixture"]);
         assert_eq!(artifacts.len(), 16);
-        assert_eq!(Component::Main.root_file_name(), "<krusty-main-ir>");
-        assert_eq!(
-            Component::Prepared.root_file_name(),
-            "<krusty-prepared-inline-ir>"
-        );
         let main_file = artifacts
             .iter()
             .find(|(name, _)| name == "default/ir/files.knf")
@@ -1391,7 +1565,7 @@ mod tests {
             .find(|(name, _)| name == "default/ir_inlinable_functions/fileEntries.knf")
             .map(|(_, bytes)| bytes)
             .expect("prepared component has a file-entry table");
-        assert_ne!(file_entries, &per_file(entry_table(&[])));
+        assert_ne!(file_entries, &per_files(vec![entry_table(&[])]));
 
         let raw_entry = |name: &str| {
             artifacts
@@ -1533,7 +1707,7 @@ mod tests {
         ));
         let _ = std::fs::remove_dir_all(&root);
         let mut writer = crate::klib::write::KlibWriter::native_test_fixture("fixture");
-        for (name, bytes) in artifacts(&[kept, skipped], Some(&fixture_main())) {
+        for (name, bytes) in module_artifacts(&[kept, skipped], &["fixture"]) {
             writer.add_file(&name, bytes);
         }
         for (name, bytes) in writer.entries() {
@@ -1578,7 +1752,7 @@ mod tests {
         ));
         let _ = std::fs::remove_dir_all(&root);
         let mut writer = crate::klib::write::KlibWriter::native_test_fixture("fixture");
-        for (name, bytes) in artifacts(&[function], Some(&fixture_main())) {
+        for (name, bytes) in module_artifacts(&[function], &["fixture"]) {
             writer.add_file(&name, bytes);
         }
         for (name, bytes) in writer.entries() {
@@ -1657,10 +1831,10 @@ mod tests {
             function.inline_only = false;
             function.type_parameters.clear();
             function.parameters[0].ty = Ty::obj("kotlin/Any");
-            function.parameters[0].default_null = false;
+            function.parameters[0].default = None;
             function.result = Ty::obj("kotlin/Any");
             function.body = Some(body);
-            let artifacts = artifacts(&[function], Some(&fixture_main()));
+            let artifacts = module_artifacts(&[function], &["fixture"]);
             assert!(
                 artifacts
                     .iter()

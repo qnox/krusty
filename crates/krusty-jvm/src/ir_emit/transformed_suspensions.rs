@@ -314,9 +314,20 @@ impl Emitter<'_> {
         }
         if self.is_transformed_block(e) {
             code.suspend_marker(SuspendMarker::BeforeSuspend as i32, self.cw);
+            // The primitive's result kind: `Unit`, or a type parameter an inlining call site may
+            // bind to `Unit` (`bind_generic_suspend_call_to_unit`).
             if self.transformed_result(e) == Some(Ty::Unit) {
                 code.suspend_marker(SuspendMarker::BeforeSuspendUnitCall as i32, self.cw);
+            } else if self
+                .ir
+                .intrinsic_suspension_points
+                .get(&e)
+                .is_some_and(|point| point.result.non_null().is_ty_param())
+            {
+                code.suspend_marker(SuspendMarker::BeforeSuspendGenericCall as i32, self.cw);
             }
+            // The primitive is an inline function: kotlinc's inliner opens its body with a `nop`.
+            code.nop();
         }
     }
 
@@ -336,6 +347,15 @@ impl Emitter<'_> {
         let Some(result) = self.transformed_result(e) else {
             return;
         };
+        let block = self.is_transformed_block(e);
+        if block && !code.is_dead() {
+            // The primitive's body returns its result after the probe: the inliner replaces that
+            // return with `nop; goto end` (`MethodInliner.processReturns`).
+            code.nop();
+            let end = code.new_label();
+            code.goto(end);
+            code.bind(end);
+        }
         if self.is_marked(e) {
             code.suspend_marker(SuspendMarker::AfterSuspend as i32, self.cw);
             if let Some(&(value_class, carrier)) =
@@ -349,7 +369,6 @@ impl Emitter<'_> {
             // inlining: the lambda replaces it, and kotlinc marks where its result is on the stack.
             self.written_suspend_marker(SuspendMarker::AfterInlineSuspend, code);
         }
-        let block = self.is_transformed_block(e);
         if block {
             // The block was an inlined body: the line is written afresh after it.
             code.forget_line();
@@ -368,6 +387,7 @@ impl Emitter<'_> {
             // point the resumed path joins; kotlinc's codegen has forgotten its line there, so
             // the next mark, a `return`'s included, writes its entry.
             Some(line) if block && !discarded && line != 0 => {
+                let line = self.mapped_expression_line(e, line);
                 code.inlined_line(line.min(u32::from(u16::MAX)) as u16)
             }
             Some(line) if initializer && code.line_forgotten() && !discarded && line != 0 => {
@@ -375,10 +395,18 @@ impl Emitter<'_> {
             }
             _ => {}
         }
-        let target = jvm_declared_ty(&result);
-        if discarded || target == Ty::Unit {
+        if discarded || jvm_declared_ty(&result) == Ty::Unit {
             code.pop();
-        } else if target.is_jvm_scalar() {
+        } else {
+            self.coerce_erased_suspension_result(result, code);
+        }
+    }
+
+    /// Coerce a suspension point's erased `Object` result on the stack to `result`, the callee's
+    /// declared result.
+    pub(super) fn coerce_erased_suspension_result(&mut self, result: Ty, code: &mut CodeBuilder) {
+        let target = jvm_declared_ty(&result);
+        if target.is_jvm_scalar() {
             let object = Ty::obj("java/lang/Object");
             unbox_prim_from(
                 self.cw,
@@ -528,10 +556,27 @@ impl Emitter<'_> {
 
     /// Leave `calls`, points of the machine just armed, unmarked: the body is kept for inlining
     /// and they are invokes of inline lambda parameters.
-    pub(super) fn leave_inlined_invokes_unmarked(&mut self, calls: Vec<ExprId>) {
+    ///
+    /// kotlinc gives such a template no continuation of its own (`hasContinuation`): it borrows
+    /// the caller's, so a `suspendCoroutineUninterceptedOrReturn` block in it is given the
+    /// `$completion` it was passed, not a fake continuation for a transformer to replace.
+    pub(super) fn leave_inlined_invokes_unmarked(
+        &mut self,
+        calls: Vec<ExprId>,
+        machine: &TransformedMachine,
+    ) {
         self.transformed_suspensions.first_inlined_invoke = calls.first().copied();
         self.transformed_suspensions.inlined = calls.into_iter().collect();
         self.transformed_suspensions.kept_for_inlining = true;
+        for read in &machine.block_continuations {
+            self.transformed_suspensions.fake_continuations.remove(read);
+        }
+    }
+
+    /// Whether the body is kept for an inlining caller, whose continuation it borrows: see
+    /// [`Self::leave_inlined_invokes_unmarked`].
+    pub(super) fn borrows_caller_continuation(&self) -> bool {
+        self.transformed_suspensions.kept_for_inlining
     }
 
     /// Whether suspension point `e` is written between its markers.
@@ -580,8 +625,16 @@ pub(super) fn request_transform(
                 .lambda
                 .as_ref()
                 .map(|lambda| lambda.declared_spill_fields.clone()),
+            lambda_checks_unprotected_result_once: lambda_checks_unprotected_result_once(ir),
         },
     );
+}
+
+/// Whether the reference release checks a suspend lambda's resumption result once
+/// ([`krusty::kotlin_version::Quirk::SuspendLambdaChecksResultInEveryState`]).
+pub(in crate::ir_emit) fn lambda_checks_unprotected_result_once(ir: &IrFile) -> bool {
+    !ir.reference
+        .has(krusty::kotlin_version::Quirk::SuspendLambdaChecksResultInEveryState)
 }
 
 /// The class a member function's continuation captures as `this$0`, by internal name: a member's

@@ -235,6 +235,16 @@ impl Checker<'_> {
         argument.is_expected_type_callable() && !argument.result_is_input_constrained()
     }
 
+    /// Whether the result classifier of the context-only nested call `argument` is related to the
+    /// classifier `expected` names. A result whose class is neither `expected`'s nor one of its
+    /// subtypes cannot be reshaped into it by any binding of the call's type arguments.
+    pub(super) fn context_only_result_reaches(&self, argument: ExprId, expected: Ty) -> bool {
+        let Some(generic) = self.expected_type_callable_signature(argument) else {
+            return true;
+        };
+        crate::symbol_resolver::result_classifier_reaches(&self.fed_source(), generic.ret, expected)
+    }
+
     /// Whether the selected nested call took a solution for every one of its type arguments from
     /// inputs that are themselves determined. A formal no input reaches (`T` of `produce()`) is
     /// only completed, whatever its recorded completion. An argument that is another call whose

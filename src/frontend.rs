@@ -1652,6 +1652,7 @@ where
         target,
         diags,
     );
+    symbols.record_type_parameter_annotations(&files[..inferred_end]);
     symbols.source_fragments.publish_expect_sources(
         actual_expect_sources,
         aliased_expects,
@@ -1888,6 +1889,15 @@ where
         crate::resolve::publish_checked_compile_time_constants(
             &files[..inferred_end],
             &mut symbols,
+        );
+        // Declarations that finalized stay candidates, so their declaration annotations are
+        // published here too. A `DeprecationLevel.HIDDEN` fact is what removes that overload
+        // from candidate collection.
+        crate::resolve::publish_checked_declaration_annotations(
+            &files[..inferred_end],
+            &mut index,
+            &mut symbols,
+            diags,
         );
         crate::resolve::publish_compile_time_constants(&mut index, &symbols);
         // Pass 2 checks each finalized declaration type against the spelling it was written with.

@@ -177,13 +177,7 @@ impl ProductionSignatureSemantics<'_> {
                 };
                 Some((
                     crate::symbol_resolver::scope_level(&candidate),
-                    Ty::fun_with_shape(
-                        parameters,
-                        result,
-                        expected.context_count,
-                        expected.has_receiver,
-                        expected.suspend,
-                    ),
+                    expected.with_components(parameters, result),
                 ))
             })
             .collect::<Vec<_>>();

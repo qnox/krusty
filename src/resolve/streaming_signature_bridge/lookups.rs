@@ -1,6 +1,7 @@
 //! Resolver-backed classifier, type, and member-extension lookups for signature solving.
 
 use super::super::alias_projection::{star_projected_alias_type, AliasArguments};
+use super::super::source_type_resolution::bound_function_type_annotations;
 use super::*;
 
 impl ProductionSignatureSemantics<'_> {
@@ -157,20 +158,25 @@ impl ProductionSignatureSemantics<'_> {
                 );
             }
             let mut unresolved = false;
-            let function = super::super::typeref_leaf(reference, &mut |component| match self
-                .signature_type_ref_at_with_site(
+            let annotations =
+                bound_function_type_annotations(self.headers, self.table, scope.source, reference);
+            let function = super::super::typeref_leaf(
+                reference,
+                &mut |component| match self.signature_type_ref_at_with_site(
                     scope,
                     lexical,
                     component,
                     include_scope_owner_body,
                     self.selected_type_child(selected_site, reference, component),
                 ) {
-                Some(ty) => ty,
-                None => {
-                    unresolved = true;
-                    Ty::Error
-                }
-            });
+                    Some(ty) => ty,
+                    None => {
+                        unresolved = true;
+                        Ty::Error
+                    }
+                },
+                annotations,
+            );
             let function = function.filter(|_| !unresolved)?;
             return Some(if reference.nullable() {
                 Ty::nullable(function)
@@ -445,20 +451,25 @@ impl ProductionSignatureSemantics<'_> {
         // component recursion differs, so a component this path cannot resolve refuses the whole
         // reference instead of silently publishing `Ty::Error`.
         let mut unresolved = false;
-        let leaf = super::super::typeref_leaf(reference, &mut |component| match self
-            .signature_type_ref_at_with_site(
+        let annotations =
+            bound_function_type_annotations(self.headers, self.table, scope.source, reference);
+        let leaf = super::super::typeref_leaf(
+            reference,
+            &mut |component| match self.signature_type_ref_at_with_site(
                 scope,
                 lexical,
                 component,
                 include_scope_owner_body,
                 self.selected_type_child(selected_site, reference, component),
             ) {
-            Some(ty) => ty,
-            None => {
-                unresolved = true;
-                Ty::Error
-            }
-        });
+                Some(ty) => ty,
+                None => {
+                    unresolved = true;
+                    Ty::Error
+                }
+            },
+            annotations,
+        );
         let leaf = leaf.filter(|_| !unresolved)?;
         Some(if reference.nullable() {
             Ty::nullable(leaf)
@@ -975,49 +986,23 @@ impl ProductionSignatureSemantics<'_> {
                     .and_then(|ty| crate::fir::ResolvedTy::new(ty).ok())
                     .ok_or_else(Self::failure)
             };
-            let Ok(mut receiver) = receiver else {
+            let Ok(receiver) = receiver else {
                 continue;
             };
-            let mut resolved = true;
-            let mut pending = segments[length..].iter();
-            if let Some(segment) = pending.next() {
-                if let Some(entries) =
-                    self.prioritized_enum_entries_on_qualifier(scope, &prefix, segment)
+            let mut pending = &segments[length..];
+            let mut receiver = Some(receiver);
+            if let Some(entries) = pending.first().and_then(|segment| {
+                self.prioritized_enum_entries_on_qualifier(scope, &prefix, segment)
+            }) {
+                receiver = crate::fir::ResolvedTy::new(entries).ok();
+                pending = &pending[1..];
+            }
+            if let Some(receiver) = receiver {
+                if let Some(receiver) =
+                    self.member_chain_result(scope, receiver, pending, origin, demand)?
                 {
-                    match crate::fir::ResolvedTy::new(entries) {
-                        Ok(next) => receiver = next,
-                        Err(_) => resolved = false,
-                    }
-                } else {
-                    match <Self as crate::fir::SignatureSemantics>::select_member(
-                        self, scope, segment, origin, receiver, None, demand,
-                    ) {
-                        Ok(next) => receiver = next,
-                        Err(failure) if failure.in_progress_declaration().is_some() => {
-                            return Err(failure)
-                        }
-                        Err(_) => resolved = false,
-                    }
+                    return Ok(receiver);
                 }
-            }
-            if resolved {
-                for segment in pending {
-                    match <Self as crate::fir::SignatureSemantics>::select_member(
-                        self, scope, segment, origin, receiver, None, demand,
-                    ) {
-                        Ok(next) => receiver = next,
-                        Err(failure) if failure.in_progress_declaration().is_some() => {
-                            return Err(failure)
-                        }
-                        Err(_) => {
-                            resolved = false;
-                            break;
-                        }
-                    }
-                }
-            }
-            if resolved {
-                return Ok(receiver);
             }
         }
         // A class qualifier can expose an associated property without itself being a runtime value:
@@ -1030,7 +1015,7 @@ impl ProductionSignatureSemantics<'_> {
             let Some(classifier) = self.qualified_classifier(scope, &prefix) else {
                 continue;
             };
-            let Some(mut receiver) = self
+            let Some(receiver) = self
                 .with_resolver(scope, |resolver| {
                     resolver.associated_property(classifier, segments[length])
                 })
@@ -1039,29 +1024,36 @@ impl ProductionSignatureSemantics<'_> {
             else {
                 continue;
             };
-            let mut resolved = true;
-            for segment in &segments[length + 1..] {
-                match <Self as crate::fir::SignatureSemantics>::select_member(
-                    self,
-                    scope,
-                    segment,
-                    origin,
-                    crate::fir::ResolvedTy::new(receiver).map_err(|_| Self::failure())?,
-                    None,
-                    demand,
-                ) {
-                    Ok(next) => receiver = next.get(),
-                    Err(_) => {
-                        resolved = false;
-                        break;
-                    }
-                }
-            }
-            if resolved {
-                return crate::fir::ResolvedTy::new(receiver).map_err(|_| Self::failure());
+            let receiver = crate::fir::ResolvedTy::new(receiver).map_err(|_| Self::failure())?;
+            if let Some(receiver) =
+                self.member_chain_result(scope, receiver, &segments[length + 1..], origin, demand)?
+            {
+                return Ok(receiver);
             }
         }
         Err(Self::failure())
+    }
+
+    /// Select each remaining segment as a member of the previous result. `None` when a segment does
+    /// not resolve; a declaration still being inferred is a cycle and propagates.
+    fn member_chain_result(
+        &self,
+        scope: crate::fir::SignatureScope,
+        mut receiver: crate::fir::ResolvedTy,
+        segments: &[&str],
+        origin: crate::fir::OriginId,
+        demand: &mut crate::fir::SignatureDemand<'_>,
+    ) -> Result<Option<crate::fir::ResolvedTy>, crate::fir::DiagnosticId> {
+        for segment in segments {
+            match <Self as crate::fir::SignatureSemantics>::select_member(
+                self, scope, segment, origin, receiver, None, demand,
+            ) {
+                Ok(next) => receiver = next,
+                Err(failure) if failure.in_progress_declaration().is_some() => return Err(failure),
+                Err(_) => return Ok(None),
+            }
+        }
+        Ok(Some(receiver))
     }
 
     /// Runtime value denoted by a classifier name. Plain classes have no value; objects denote
@@ -1196,15 +1188,11 @@ impl ProductionSignatureSemantics<'_> {
                         slots.trailing_lambda,
                     )
                     .ok()?;
-                    Some(super::super::CallCandidateScore {
-                        rank: (
-                            0,
-                            std::cmp::Reverse(mapped.iter().filter(|slot| slot.is_none()).count()),
-                            !call_sig.vararg,
-                        ),
-                        sam_signatures: Vec::new(),
-                        lambda_result_fits: true,
-                    })
+                    Some(super::super::CallCandidateScore::fitting((
+                        0,
+                        std::cmp::Reverse(mapped.iter().filter(|slot| slot.is_none()).count()),
+                        !call_sig.vararg,
+                    )))
                 },
             },
         )

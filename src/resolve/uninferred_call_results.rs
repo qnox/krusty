@@ -370,10 +370,13 @@ impl Checker<'_> {
                     && actual
                         .type_parameter_occurrence_bound(formal)
                         .or_else(|| signature.ret.type_parameter_occurrence_bound(formal))
-                        .and_then(|bound| bound.non_null().ty_param_name())
+                        .map(Ty::non_null)
                         .is_none_or(|bound| {
-                            signature.formals.iter().any(|owned| owned == bound)
-                                || lexical_formals.iter().any(|lexical| lexical == bound)
+                            !bound.is_captured()
+                                && bound.ty_param_name().is_none_or(|bound| {
+                                    signature.formals.iter().any(|owned| owned == bound)
+                                        || lexical_formals.iter().any(|lexical| lexical == bound)
+                                })
                         })
             })
             .map(|(index, formal)| (index, *formal))

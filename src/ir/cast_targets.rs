@@ -73,6 +73,10 @@ impl IrFile {
                 })
                 .collect::<Vec<_>>()
                 .join(" & "),
+            // A cast never names a capture: it checks against the bound the capture erases to.
+            TyKind::Captured(_, bounds) => {
+                self.rendered_cast_target(bounds.upper, top_level_owner, qualify_root_classifier)
+            }
             TyKind::TyParam(name, _) => self.rendered_type_parameter(
                 name.as_str(),
                 top_level_owner,

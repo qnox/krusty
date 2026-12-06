@@ -117,6 +117,9 @@ pub(super) fn emit_lambda_class(
         Some(target) => cw.add_interface(&target.classifier.render()),
         None => cw.add_interface(&jvm_function_interface(arity)),
     }
+    if lambda.function_delegate.is_some() {
+        cw.add_interface("kotlin/jvm/internal/FunctionAdapter");
+    }
     if let Some((owner, Some((name, descriptor)))) = replaced_declaration_enclosure {
         cw.retain_replaced_enclosing_method(&owner, &name, &descriptor);
     }
@@ -288,6 +291,17 @@ pub(super) fn emit_lambda_class(
                 env,
             );
         }
+    }
+    if let (Some(delegate), Some(target)) = (&lambda.function_delegate, &lambda.sam) {
+        sam_wrapper_class::emit_function_adapter(
+            &mut cw,
+            &class,
+            &target.classifier.render(),
+            false,
+            |cw, code| {
+                function_reference_class::emit_reference_delegate(ir, delegate, facade, code, cw)
+            },
+        );
     }
     match &lambda.sam {
         Some(target) => emit_sam_bridges(ir, &mut cw, &class, lambda, target),

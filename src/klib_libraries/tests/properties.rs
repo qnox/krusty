@@ -45,6 +45,8 @@ fn property(name: &str, receiver: Option<KotlinType>, ty: KotlinType) -> KotlinP
         context_kinds: Vec::new(),
         constant: None,
         annotations: Vec::new(),
+        since_kotlin: None,
+        hidden_since: None,
         return_value_status: Default::default(),
         read_stability: Default::default(),
     }
@@ -656,4 +658,34 @@ fn a_fixture_companion_extension_function_is_not_a_package_extension() {
     );
     assert!(symbols.callables.functions().is_empty());
     assert!(symbols.callables.properties().is_empty());
+}
+
+#[test]
+fn a_property_newer_than_the_api_is_not_a_candidate() {
+    use crate::language_version::LanguageVersion;
+    let text = class("kotlin/String", false);
+    let mut newer = property("marker", Some(class("kotlin/String", false)), text.clone());
+    newer.since_kotlin = Some(LanguageVersion::V2_5);
+    let older = property("marker", Some(class("kotlin/CharSequence", false)), text);
+    let libraries = libraries_of(&["probe"], vec![newer, older]);
+    let published = |libraries: &KlibLibraries| {
+        libraries
+            .symbols(SymbolNamespace::Package(type_name("probe")), "marker")
+            .callables
+            .properties()
+            .to_vec()
+    };
+    let at_default = published(&libraries);
+    let readable = at_default
+        .iter()
+        .filter(|property| property.readable())
+        .collect::<Vec<_>>();
+    assert_eq!(readable.len(), 1);
+    assert_eq!(readable[0].receiver, Some(Ty::obj("kotlin/CharSequence")));
+    assert!(at_default.iter().any(|property| property.deprecated_hidden));
+
+    let admitted = libraries.with_api_version(LanguageVersion::V2_5);
+    assert!(published(&admitted)
+        .iter()
+        .all(|property| property.readable()));
 }

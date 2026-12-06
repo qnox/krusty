@@ -139,7 +139,10 @@ fn admit<'a, 'b>(
         || callees.target_represents(contract.classifier)
         || !matches!(
             contract.modality,
-            KotlinModality::Final | KotlinModality::Open | KotlinModality::Abstract
+            KotlinModality::Final
+                | KotlinModality::Open
+                | KotlinModality::Abstract
+                | KotlinModality::Sealed
         )
         || contract.is_value
         || contract.is_expect

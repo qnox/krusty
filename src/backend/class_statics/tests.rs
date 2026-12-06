@@ -1,9 +1,9 @@
 //! The class static plan over common IR built by hand.
 
-use super::{ClassStaticPlan, UnorderedClassStatic};
+use super::{ClassStaticPlan, ClassStaticTarget, UnorderedClassStatic};
 use crate::ir::{
     ClassId, IrAccessorLines, IrClassActivationStep, IrConst, IrExpr, IrFile, IrStatic,
-    IrStaticAccessors,
+    IrStaticAccessors, IrStaticPhase, IrStaticPhases,
 };
 use crate::types::{type_name, Ty, Visibility};
 
@@ -37,6 +37,7 @@ fn static_of(ir: &mut IrFile, name: &str, owner: Option<&str>, deferred: bool) -
         source_order: index,
         property_delegate: false,
         deferred,
+        phase: IrStaticPhases::default(),
     });
     index
 }
@@ -51,7 +52,8 @@ fn a_class_runs_its_deferred_statics_in_declaration_order_at_each_activation_poi
     let with_the_file = static_of(&mut ir, "constant", Some("p/Owner"), false);
     let second = static_of(&mut ir, "second", Some("p/Owner"), true);
 
-    let plan = ClassStaticPlan::new(&ir).expect("an ordinary class orders its statics");
+    let plan = ClassStaticPlan::new(&ir, ClassStaticTarget::Wasm)
+        .expect("an ordinary class orders its statics");
 
     let groups: Vec<(ClassId, Vec<u32>)> = plan
         .classes()
@@ -75,7 +77,8 @@ fn a_class_whose_activation_runs_its_statics_has_an_initializer_with_none_deferr
     let owner = class(&mut ir, "p/Owner", true);
     let with_the_file = static_of(&mut ir, "reference", Some("p/Owner"), false);
 
-    let plan = ClassStaticPlan::new(&ir).expect("an empty initializer is still one");
+    let plan = ClassStaticPlan::new(&ir, ClassStaticTarget::Wasm)
+        .expect("an empty initializer is still one");
 
     assert!(plan.has_statics(owner));
     assert_eq!(plan.classes()[0].statics.len(), 0);
@@ -97,7 +100,7 @@ fn a_class_with_other_initialization_parts_declines_a_deferred_static() {
         ir.add_class(declaration);
         static_of(&mut ir, "owned", Some("p/Owner"), true);
 
-        let declined = ClassStaticPlan::new(&ir).map(|_| ());
+        let declined = ClassStaticPlan::new(&ir, ClassStaticTarget::Wasm).map(|_| ());
 
         assert_eq!(
             declined,
@@ -117,8 +120,76 @@ fn a_static_with_the_file_runs_with_the_file_even_on_an_object() {
     ir.add_class(declaration);
     let owned = static_of(&mut ir, "owned", Some("p/Owner"), false);
 
-    let plan = ClassStaticPlan::new(&ir).expect("nothing waits for the object");
+    let plan =
+        ClassStaticPlan::new(&ir, ClassStaticTarget::Wasm).expect("nothing waits for the object");
 
     assert!(plan.classes().is_empty());
     assert!(!plan.is_deferred(owned));
+}
+
+/// A class `p/Owner` with a companion object whose activation runs the statics written after it
+/// only when `after` says so.
+fn owner_with_companion(after: bool) -> IrFile {
+    let mut ir = IrFile::default();
+    let mut companion = crate::ir::test_support::blank_class("p/Owner$Companion");
+    companion.is_object = true;
+    ir.add_class(companion);
+    let mut owner = crate::ir::test_support::blank_class("p/Owner");
+    owner.companion_class = Some(type_name("p/Owner$Companion"));
+    let mut steps = vec![IrClassActivationStep::OwnStatics(type_name("p/Owner"))];
+    if after {
+        steps.push(IrClassActivationStep::OwnStaticsAfterCompanion(type_name(
+            "p/Owner",
+        )));
+    }
+    owner.activation.steps = steps.into_boxed_slice();
+    ir.add_class(owner);
+    ir
+}
+
+#[test]
+fn the_statics_written_after_the_companion_run_in_a_group_of_their_own() {
+    let mut ir = owner_with_companion(true);
+    let before = static_of(&mut ir, "before", Some("p/Owner"), true);
+    let after = static_of(&mut ir, "after", Some("p/Owner"), true);
+    ir.statics[after as usize].phase.wasm = IrStaticPhase::AfterCompanion;
+
+    let plan = ClassStaticPlan::new(&ir, ClassStaticTarget::Wasm)
+        .expect("program order orders the statics");
+
+    let group = &plan.classes()[0];
+    assert_eq!(
+        (group.statics.to_vec(), group.after_companion.as_deref()),
+        (vec![before], Some(&[after][..]))
+    );
+}
+
+#[test]
+fn statics_written_before_the_companion_run_in_the_one_group() {
+    let mut ir = owner_with_companion(false);
+    let first = static_of(&mut ir, "first", Some("p/Owner"), true);
+    let second = static_of(&mut ir, "second", Some("p/Owner"), true);
+
+    let plan = ClassStaticPlan::new(&ir, ClassStaticTarget::Wasm)
+        .expect("every static runs in the one group");
+
+    let group = &plan.classes()[0];
+    assert_eq!(
+        (group.statics.to_vec(), group.after_companion.as_deref()),
+        (vec![first, second], None)
+    );
+}
+
+#[test]
+fn a_static_after_the_companion_with_no_step_to_run_it_is_declined() {
+    let mut ir = owner_with_companion(false);
+    let after = static_of(&mut ir, "after", Some("p/Owner"), true);
+    ir.statics[after as usize].phase.wasm = IrStaticPhase::AfterCompanion;
+
+    assert_eq!(
+        ClassStaticPlan::new(&ir, ClassStaticTarget::Wasm).map(|_| ()),
+        Err(UnorderedClassStatic {
+            owner: type_name("p/Owner")
+        })
+    );
 }

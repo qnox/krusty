@@ -31,6 +31,22 @@ pub(super) fn annotation_names(
         .collect()
 }
 
+/// The typed applications a declaration records, each bound through the string table. An
+/// application whose ids do not resolve is not carried.
+pub(super) fn annotation_applications(
+    bodies: &[Vec<u8>],
+    records: &[Rec],
+    d2: &[String],
+) -> Vec<crate::types::ResolvedAnnotation> {
+    bodies
+        .iter()
+        .filter_map(|body| {
+            let annotation = crate::metadata::decode::parse_annotation(body)?;
+            super::type_aliases::type_annotations::bind_type_annotation(&annotation, records, d2)
+        })
+        .collect()
+}
+
 /// The `version` argument of `@kotlin.SinceKotlin`, when this declaration carries that annotation.
 pub(super) fn version(
     bodies: &[Vec<u8>],

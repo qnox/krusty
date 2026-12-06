@@ -168,6 +168,7 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                     implicit_it,
                     name,
                     spread: argument.spread,
+                    trailing_lambda: argument.trailing_lambda,
                 });
             }
             if matches!(
@@ -195,6 +196,7 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                     spread: argument.spread,
                     integer_literal: None,
                     lambda: argument.lambda,
+                    trailing_lambda: argument.trailing_lambda,
                     contextual_call: true,
                     wrapped_contextual_call: true,
                 }));
@@ -208,6 +210,7 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                 spread: argument.spread,
                 integer_literal: evaluated_integer_literal(semantics, argument.value, graph, memo),
                 lambda: argument.lambda,
+                trailing_lambda: argument.trailing_lambda,
                 contextual_call: matches!(
                     graph.expr(argument.value),
                     Some(SigExpr::Call { .. } | SigExpr::MemberCall { .. })
@@ -267,6 +270,7 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                     spread: argument.spread,
                     integer_literal: None,
                     lambda: argument.lambda,
+                    trailing_lambda: argument.trailing_lambda,
                     contextual_call: false,
                     wrapped_contextual_call: false,
                 });
@@ -313,6 +317,7 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                         memo,
                     ),
                     lambda: argument.lambda,
+                    trailing_lambda: argument.trailing_lambda,
                     contextual_call: false,
                     wrapped_contextual_call: false,
                 });
@@ -351,6 +356,7 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                         spread: argument.spread,
                         integer_literal: None,
                         lambda: argument.lambda,
+                        trailing_lambda: argument.trailing_lambda,
                         contextual_call: false,
                         wrapped_contextual_call: false,
                     });
@@ -388,6 +394,7 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                     spread: argument.spread,
                     integer_literal: None,
                     lambda: argument.lambda,
+                    trailing_lambda: argument.trailing_lambda,
                     contextual_call: false,
                     wrapped_contextual_call: false,
                 });
@@ -525,6 +532,7 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                 spread: argument.spread,
                 integer_literal: None,
                 lambda: argument.lambda,
+                trailing_lambda: argument.trailing_lambda,
                 contextual_call: false,
                 wrapped_contextual_call: false,
             })

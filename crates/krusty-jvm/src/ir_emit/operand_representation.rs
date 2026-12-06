@@ -272,7 +272,7 @@ impl Emitter<'_> {
     /// Emit a deferred coercion's producer in the coercion's place. The coercion still owns its
     /// debug lines: the line it starts on, and the end line its evaluated result marks, exactly
     /// as emitting the coercion itself would record them.
-    fn emit_deferred_coercion(
+    pub(super) fn emit_deferred_coercion(
         &mut self,
         coercion: krusty::ir::ExprId,
         producer: krusty::ir::ExprId,
@@ -507,6 +507,9 @@ impl Emitter<'_> {
     ) -> Option<Ty> {
         if !ir_ty_to_jvm(&slot).is_reference() {
             return None;
+        }
+        if let Some(boxed) = self.emit_boxed_scalar_read(expression, code) {
+            return Some(boxed);
         }
         let (call, erased) = self.erased_scalar_result(expression)?;
         self.emit_value(call, code);

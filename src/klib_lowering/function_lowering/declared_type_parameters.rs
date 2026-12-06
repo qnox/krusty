@@ -169,11 +169,6 @@ pub(in super::super) fn own(
 ) -> Result<KlibTypeParameters, KlibBodyDeclineReason> {
     let mut formals = Vec::with_capacity(function.type_parameters.len());
     for parameter in &function.type_parameters {
-        if parameter.is_reified() {
-            return Err(KlibBodyDeclineReason::UnsupportedDeclaration(
-                "a reified type parameter of an unrecorded declaration",
-            ));
-        }
         if parameter.base.symbol.kind != KlibIrSymbolKind::TypeParameter {
             return Err(mismatch(
                 "an unrecorded declaration's type parameter has no symbol".to_owned(),

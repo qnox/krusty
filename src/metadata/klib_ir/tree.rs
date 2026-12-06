@@ -1278,7 +1278,6 @@ mod tests {
                             KlibIrExprKind::FunctionExpression { function, .. } => Some(function),
                             _ => None,
                         },
-                        folded_call: |_, _| false,
                         folded_calls: |_, _| Vec::new(),
                         implied_callee: |_, _| None,
                         converted_closure: |_, _| None,
@@ -1295,7 +1294,6 @@ mod tests {
                     selected,
                     EmittedCallForms {
                         closure: |_, _| None,
-                        folded_call: |_, _| false,
                         folded_calls: |_, _| Vec::new(),
                         implied_callee: |_, _| None,
                         converted_closure: |_, _| None,

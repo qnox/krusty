@@ -280,8 +280,10 @@ impl JvmLibraries {
             self.register_external_callable(&mut function.callable, realization, declaration_owner);
             if let Some(identity) = function.callable.external_identity {
                 if function.call_sig.param_defaults.contains(&true) {
-                    self.cp
-                        .publish_external_callable_parameter_defaults(identity);
+                    self.cp.publish_external_callable_parameter_defaults(
+                        identity,
+                        function.call_sig.param_defaults,
+                    );
                 }
             }
             if let Some(identity) = function.callable.external_identity {

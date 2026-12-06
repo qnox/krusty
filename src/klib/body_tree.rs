@@ -86,6 +86,18 @@ impl FunctionBody {
         &self.exprs[id.0 as usize]
     }
 
+    /// Whether each call of a function another file of the module declares links to the
+    /// signature that file publishes for it ([`module_signature`]).
+    pub(super) fn links(&self, module: &ModuleFunctions) -> bool {
+        self.exprs.iter().all(|expr| match &expr.kind {
+            BodyKind::Call {
+                target: CallTarget::Module { function, receiver },
+                ..
+            } => module_signature(module, *function, *receiver).is_some(),
+            _ => true,
+        })
+    }
+
     fn ty(&self, id: BodyExprId) -> Ty {
         self.expr(id).ty
     }
@@ -103,11 +115,40 @@ pub(super) enum ValueRef {
     },
 }
 
+/// The signatures the files of a module publish for their non-generic functions, each with the
+/// class declaring a member, by checked identity: what a call from another file of the module
+/// links to.
+pub(super) type ModuleFunctions = crate::fx_hash::HashMap<
+    crate::fir::CallableId,
+    (KlibPublicIdSignature, Option<crate::types::TypeName>),
+>;
+
+/// The signature the file declaring `function` publishes for it, called on a `receiver` of the
+/// given class or on none. A member call links only to a member its receiver's own class
+/// declares: an inherited one is called as the receiver class's fake override, which this writer
+/// does not name across files.
+pub(super) fn module_signature(
+    module: &ModuleFunctions,
+    function: crate::fir::CallableId,
+    receiver: Option<crate::types::TypeName>,
+) -> Option<&KlibPublicIdSignature> {
+    let (signature, declaring) = module.get(&function)?;
+    (*declaring == receiver).then_some(signature)
+}
+
 /// The callee a call names by exact signature.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum CallTarget {
     Public(KlibPublicIdSignature),
     Accessor(KlibAccessorIdSignature),
+    /// A function another file of this module may declare, by its checked identity, and the
+    /// class a member call's receiver has. It is written as the signature the declaring file
+    /// publishes, known once every file is recorded; a body whose call does not link
+    /// ([`FunctionBody::links`]) is not written.
+    Module {
+        function: crate::fir::CallableId,
+        receiver: Option<crate::types::TypeName>,
+    },
 }
 
 /// Kotlin's `IrTypeOperator`, as it is numbered on the wire.
@@ -147,6 +188,8 @@ pub(super) enum BodyKind {
         operand: Ty,
         argument: BodyExprId,
     },
+    /// `IrMissingExpression`: the place of an argument a call omits.
+    Absent,
     Call {
         target: CallTarget,
         type_arguments: Vec<Ty>,
@@ -326,6 +369,7 @@ pub(super) fn expression_body(
 pub(super) fn constructor_body(
     scope: &BodyScope<'_>,
     target: CallTarget,
+    type_arguments: Vec<Ty>,
     arguments: &[ExprId],
     initialized: Option<crate::types::TypeName>,
 ) -> Option<FunctionBody> {
@@ -339,7 +383,7 @@ pub(super) fn constructor_body(
         Ty::Unit,
         BodyKind::DelegatingConstructorCall {
             target,
-            type_arguments: Vec::new(),
+            type_arguments,
             arguments,
         },
     );
@@ -488,6 +532,39 @@ impl Translation<'_, '_> {
         self.body.ty(expression)
     }
 
+    /// The supplied `args` with the place of each parameter `defaults` names as omitted between
+    /// them, of the callee's `parameters`.
+    fn arguments_with_absent(
+        &mut self,
+        args: &[ExprId],
+        defaults: &[u32],
+        parameters: &[Ty],
+    ) -> Option<Vec<BodyExprId>> {
+        if parameters.len() != args.len() + defaults.len() {
+            return None;
+        }
+        let mut supplied = args.iter();
+        let mut arguments = Vec::with_capacity(parameters.len());
+        for (index, ty) in parameters.iter().enumerate() {
+            let argument = if defaults.contains(&u32::try_from(index).ok()?) {
+                self.absent(*ty)?
+            } else {
+                self.expr(*supplied.next()?)?
+            };
+            arguments.push(argument);
+        }
+        Some(arguments)
+    }
+
+    /// The place of an argument the call omits, of the parameter's type `ty`, whose default the
+    /// callee evaluates.
+    fn absent(&mut self, ty: Ty) -> Option<BodyExprId> {
+        if !self.supported(ty) {
+            return None;
+        }
+        self.push(ty, BodyKind::Absent)
+    }
+
     fn expr(&mut self, expression: ExprId) -> Option<BodyExprId> {
         let ir = self.scope.ir;
         match ir.expr(expression) {
@@ -611,8 +688,19 @@ impl Translation<'_, '_> {
                     .get(*class as usize)?
                     .methods
                     .get(*index as usize)?;
-                let args = args.iter().copied().collect::<Option<Vec<_>>>()?;
-                self.call(expression, &Callee::Local(function), Some(*receiver), &args)
+                // An omitted argument takes the member's default.
+                let defaults = (0..args.len())
+                    .filter(|&index| args[index].is_none())
+                    .map(u32::try_from)
+                    .collect::<Result<Box<[u32]>, _>>()
+                    .ok()?;
+                let callee = if defaults.is_empty() {
+                    Callee::Local(function)
+                } else {
+                    Callee::LocalWithDefaults { function, defaults }
+                };
+                let args = args.iter().flatten().copied().collect::<Vec<_>>();
+                self.call(expression, &callee, Some(*receiver), &args)
             }
             IrExpr::Checked(operation) => self.checked(expression, operation),
             IrExpr::New {
@@ -622,7 +710,7 @@ impl Translation<'_, '_> {
                 default_prefix_count: 0,
                 external_target: None,
                 ..
-            } if defaults.is_empty() => self.construction(expression, *internal, args),
+            } => self.construction(expression, *internal, args, defaults),
             IrExpr::UnitInstance => Some(self.unit_value()),
             // An `object` or companion read: Kotlin IR's `IrGetObjectValue` of the singleton's own
             // class.
@@ -640,6 +728,7 @@ impl Translation<'_, '_> {
                 update,
                 post_test,
                 label,
+                ..
             } => self.while_loop(*cond, *body, *update, *post_test, label.as_deref()),
             IrExpr::Break { label } => self.jump(JumpKind::Break, label.as_deref()),
             IrExpr::Continue { label } => self.jump(JumpKind::Continue, label.as_deref()),
@@ -686,7 +775,7 @@ impl Translation<'_, '_> {
                 external_target: Some(target),
                 defaults,
                 default_prefix_count: 0,
-            } if defaults.is_empty() => self.constructor_call(expression, *target, args),
+            } => self.constructor_call(expression, *target, args, defaults),
             IrExpr::NewArray { array_type, size } => self.new_array(*array_type, *size),
             IrExpr::Vararg {
                 array_type,
@@ -881,7 +970,10 @@ impl Translation<'_, '_> {
                     || !(argument_ty.non_null().is_numeric_or_char()
                         && operand.non_null().is_numeric_or_char()) =>
             {
-                if argument_ty == operand {
+                // A value is already one of its nullable type, which kotlinc writes no cast to.
+                if argument_ty == operand
+                    || (operand.is_nullable() && argument_ty == operand.non_null())
+                {
                     return Some(argument);
                 }
                 (TypeOperator::ImplicitCast, operand)
@@ -989,7 +1081,7 @@ impl Translation<'_, '_> {
                 // The `compareTo` convention call the operator selected carries its origin.
                 if let IrExpr::Call { callee, .. } = ir.expr(lhs) {
                     if let Callee::External {
-                        relational_operator: true,
+                        operator: Some(crate::ir::IrCallOperator::Relational),
                         ..
                     } = &**callee
                     {
@@ -1117,9 +1209,23 @@ impl Translation<'_, '_> {
     ) -> Option<BodyExprId> {
         let ir = self.scope.ir;
         let mut local = false;
+        // The parameter types of the callee, which an omitted argument's place takes.
+        let mut omitted: (&[u32], Vec<Ty>) = (&[], Vec::new());
         let (target, ty) = match callee {
-            Callee::Local(function) => {
+            Callee::Local(function) | Callee::LocalWithDefaults { function, .. } => {
                 local = true;
+                if let Callee::LocalWithDefaults { defaults, .. } = callee {
+                    let declared = ir.declared_parameters(*function);
+                    // The ordinals of a receiver's or a context parameter's function do not count
+                    // them; such a call is not written yet.
+                    if ir.extension_receiver_fns.contains(function) || declared.context_count != 0 {
+                        return None;
+                    }
+                    omitted = (
+                        defaults,
+                        ir.functions.get(*function as usize)?.params.clone(),
+                    );
+                }
                 // A call of a generic function passes its type arguments, which common IR does not
                 // record on a local call yet.
                 if ir
@@ -1146,13 +1252,83 @@ impl Translation<'_, '_> {
                 ret,
                 substitutions,
                 defaults,
+                extension_receiver_parameter,
                 ..
-            } if substitutions.is_empty() && defaults.is_empty() => {
+            } if substitutions.is_empty() => {
                 let fact = self.scope.callables.callable(*target)?;
-                if params.len() != args.len() || generic(fact) {
+                if params.len() != args.len() + defaults.len() || generic(fact) {
                     return None;
                 }
+                // The ordinals of a call leaving arguments out do not count a receiver or a
+                // context parameter; such a call is not written yet.
+                if !defaults.is_empty() {
+                    if extension_receiver_parameter.is_some()
+                        || fact.source_receiver.is_some()
+                        || fact.context_count != 0
+                    {
+                        return None;
+                    }
+                    omitted = (defaults, params.clone());
+                }
                 (call_target(fact)?, *ret)
+            }
+            // Another file's function is linked once the module's files are recorded; a vararg
+            // argument, which needs the callee's parameters, is not written yet.
+            Callee::Module {
+                target,
+                params,
+                ret,
+                ..
+            } if dispatch_receiver.is_none() && params.len() == args.len() => (
+                CallTarget::Module {
+                    function: *target,
+                    receiver: None,
+                },
+                *ret,
+            ),
+            // The defaults a declaration other than the target provides are not written yet.
+            Callee::ModuleWithDefaults {
+                target,
+                default_provider,
+                params,
+                ret,
+                defaults,
+                dispatch_receiver_ty: None,
+                extension_receiver_parameter: None,
+                ..
+            } if dispatch_receiver.is_none()
+                && params.len() == args.len() + defaults.len()
+                && *default_provider
+                    == crate::fir::ResolvedFunctionOverrideTarget::Module(*target) =>
+            {
+                omitted = (defaults, params.clone());
+                (
+                    CallTarget::Module {
+                        function: *target,
+                        receiver: None,
+                    },
+                    *ret,
+                )
+            }
+            // A member of a class of this module called on a receiver of exactly that class.
+            Callee::Virtual {
+                owner,
+                params: Some((params, ret)),
+                module_target: Some(target),
+                ..
+            } if params.len() == args.len()
+                && matches!(
+                    ir.logical_type(dispatch_receiver?).map(|ty| ty.kind()),
+                    Some(TyKind::Obj(class, arguments)) if class == *owner && arguments.is_empty()
+                ) =>
+            {
+                (
+                    CallTarget::Module {
+                        function: *target,
+                        receiver: Some(*owner),
+                    },
+                    *ret,
+                )
             }
             Callee::Intrinsic {
                 operation:
@@ -1181,7 +1357,7 @@ impl Translation<'_, '_> {
             _ => return None,
         };
         let vararg = match callee {
-            Callee::Local(function) => ir
+            Callee::Local(function) | Callee::LocalWithDefaults { function, .. } => ir
                 .declared_parameters(*function)
                 .vararg
                 .map(|vararg| vararg.index),
@@ -1197,11 +1373,18 @@ impl Translation<'_, '_> {
         if !self.supported(ty) {
             return None;
         }
-        let mut arguments = Vec::with_capacity(args.len() + 1);
+        let (defaults, parameters) = omitted;
+        let mut arguments = Vec::with_capacity(args.len() + defaults.len() + 1);
         if let Some(receiver) = dispatch_receiver {
             arguments.push(self.expr(receiver)?);
         }
-        for (index, argument) in args.iter().enumerate() {
+        let mut supplied = args.iter();
+        for index in 0..args.len() + defaults.len() {
+            if defaults.contains(&u32::try_from(index).ok()?) {
+                arguments.push(self.absent(*parameters.get(index)?)?);
+                continue;
+            }
+            let argument = supplied.next()?;
             let argument = match ir.expr(*argument) {
                 IrExpr::Vararg {
                     array_type,
@@ -1229,7 +1412,8 @@ impl Translation<'_, '_> {
             return Some(target);
         };
         let class = match self.ty(receiver).kind() {
-            TyKind::Obj(class, arguments) if arguments.is_empty() => class,
+            // A generic class names the same classifier at every application.
+            TyKind::Obj(class, _) => class,
             // A type parameter's member is its bound's own: no class inherits it here.
             TyKind::TyParam(..) => return Some(target),
             _ => return None,
@@ -1242,6 +1426,7 @@ impl Translation<'_, '_> {
         let owner = match &target {
             CallTarget::Public(signature) => signature,
             CallTarget::Accessor(signature) => signature.property(),
+            CallTarget::Module { .. } => return None,
         };
         let declared_here = owner.package() == class.package()
             && owner.declaration().segments().split_last()?.1 == class.declaration().segments();
@@ -1251,6 +1436,7 @@ impl Translation<'_, '_> {
         Some(match target {
             CallTarget::Public(signature) => CallTarget::Public(signature.as_member_of(class)?),
             CallTarget::Accessor(signature) => CallTarget::Accessor(signature.as_member_of(class)?),
+            CallTarget::Module { .. } => return None,
         })
     }
 
@@ -1260,9 +1446,13 @@ impl Translation<'_, '_> {
         expression: ExprId,
         target: crate::fir::ExternalCallableId,
         args: &[ExprId],
+        defaults: &[u32],
     ) -> Option<BodyExprId> {
         let fact = self.scope.callables.callable(target)?;
-        if generic(fact) || fact.params.len() != args.len() || fact.klib_body_vararg_index.is_some()
+        if generic(fact)
+            || fact.params.len() != args.len() + defaults.len()
+            || fact.klib_body_vararg_index.is_some()
+            || fact.context_count != 0
         {
             return None;
         }
@@ -1274,10 +1464,7 @@ impl Translation<'_, '_> {
         if !self.supported(ty) {
             return None;
         }
-        let arguments = args
-            .iter()
-            .map(|argument| self.expr(*argument))
-            .collect::<Option<Vec<_>>>()?;
+        let arguments = self.arguments_with_absent(args, defaults, &fact.params)?;
         self.push(
             ty,
             BodyKind::ConstructorCall {
@@ -1318,8 +1505,10 @@ impl Translation<'_, '_> {
                 dispatch_receiver,
                 extension_receiver: None,
                 context_arguments,
-                substitutions,
-            } if context_arguments.is_empty() && substitutions.is_empty() => {
+                // A class's type arguments apply to the receiver's type; a getter call has none
+                // of its own, and its result is the substituted type the expression already has.
+                substitutions: _,
+            } if context_arguments.is_empty() => {
                 let ty = self.scope.ir.logical_type(expression)?;
                 if !self.supported(ty) {
                     return None;
@@ -1399,29 +1588,38 @@ impl Translation<'_, '_> {
         expression: ExprId,
         class: crate::types::TypeName,
         args: &[ExprId],
+        defaults: &[u32],
     ) -> Option<BodyExprId> {
         let ir = self.scope.ir;
         let ty = ir.logical_type(expression)?;
-        // A generic class passes type arguments, which this writer does not record yet.
-        if !matches!(ty.kind(), TyKind::Obj(name, arguments) if name == class && arguments.is_empty())
-        {
+        let TyKind::Obj(name, type_arguments) = ty.kind() else {
+            return None;
+        };
+        if name != class || !self.supported(ty) {
             return None;
         }
-        let target = constructor_target(
-            self.scope,
-            class,
-            *ir.construction_targets.get(&expression)?,
-        )?;
-        let arguments = args
-            .iter()
-            .map(|argument| self.expr(*argument))
-            .collect::<Option<Vec<_>>>()?;
+        let selected = *ir.construction_targets.get(&expression)?;
+        let target = constructor_target(self.scope, class, selected)?;
+        let declaration = ir.classes.get(ir.class_id_by_name(class)? as usize)?;
+        let parameters = match selected.ordinal.checked_sub(1) {
+            None => declaration
+                .ctor_args
+                .iter()
+                .map(|argument| argument.ty)
+                .collect(),
+            Some(secondary) => declaration
+                .secondary_ctors
+                .get(secondary as usize)?
+                .params
+                .clone(),
+        };
+        let arguments = self.arguments_with_absent(args, defaults, &parameters)?;
         self.push(
             ty,
             BodyKind::ConstructorCall {
                 target,
                 constructor_type_arguments: 0,
-                type_arguments: Vec::new(),
+                type_arguments: type_arguments.to_vec(),
                 arguments,
                 origin: None,
             },
@@ -1724,6 +1922,7 @@ pub(super) fn supported_type(ty: Ty, parameters: &[IrTypeParameter]) -> bool {
         | TyKind::DefinitelyNotNull(_)
         | TyKind::PlatformNullable(_)
         | TyKind::MutabilityFlexible(_)
+        | TyKind::Captured(..)
         | TyKind::Intersection(_) => false,
     }
 }

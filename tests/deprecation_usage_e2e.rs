@@ -12,6 +12,39 @@ fn assert_matches_kotlinc(source: &str, errors: &[&str], warnings: &[&str]) {
     assert_matches_kotlinc_with_args(source, &[], errors, warnings);
 }
 
+/// Compile named sources and require the same complete errors and warnings, including each
+/// diagnostic's file. `errors` and `warnings` are `file:line:column: message` in emission order,
+/// so their length is the diagnostic count.
+fn assert_sources_match_kotlinc(sources: &[(&str, &str)], errors: &[&str], warnings: &[&str]) {
+    let result =
+        common::compiler_diagnostics_with_shared_args(sources, &[common::stdlib_jar()], &[]);
+    let krusty_output = format!("{}{}", result.krusty_stderr, result.krusty_stdout);
+    let render = |diagnostics: &[common::CompilerError]| {
+        diagnostics
+            .iter()
+            .map(|diagnostic| {
+                format!(
+                    "{}:{}:{}: {}",
+                    diagnostic.file, diagnostic.line, diagnostic.column, diagnostic.message
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let krusty_errors = render(&common::compiler_errors(&krusty_output));
+    let kotlinc_errors = render(&common::compiler_errors(&result.reference_stderr));
+    let krusty_warnings = render(&common::compiler_warnings(&krusty_output));
+    let kotlinc_warnings = render(&common::compiler_warnings(&result.reference_stderr));
+    assert_eq!(kotlinc_errors, errors, "kotlinc errors");
+    assert_eq!(kotlinc_warnings, warnings, "kotlinc warnings");
+    assert_eq!(krusty_errors, kotlinc_errors, "errors\n{krusty_output}");
+    assert_eq!(
+        krusty_warnings, kotlinc_warnings,
+        "warnings\n{krusty_output}"
+    );
+    assert_eq!(result.krusty_code == 0, result.reference_code == 0);
+    assert_eq!(krusty_errors.len(), errors.len());
+}
+
 /// [`assert_matches_kotlinc`] with `arguments` passed to both compilers.
 fn assert_matches_kotlinc_with_args(
     source: &str,
@@ -356,6 +389,180 @@ fun use(members: Members) {
         ],
         &[],
     );
+}
+
+/// A `HIDDEN` extension and its same-signature replacement are one imported candidate. The call
+/// site is another package, which is how a dependency module's replacement is used.
+#[test]
+fn hidden_same_signature_replacement_imported_from_another_package_is_the_only_candidate() {
+    let hidden = r#"package app
+
+interface ModalityState
+
+@Deprecated("Moved", level = DeprecationLevel.HIDDEN)
+fun ModalityState.asContextElement(): Int = 1
+"#;
+    let visible = r#"package app
+
+fun ModalityState.asContextElement(): Int = 2
+"#;
+    let call = r#"package use
+
+import app.ModalityState
+import app.asContextElement
+
+fun use(state: ModalityState): Int = state.asContextElement()
+"#;
+    assert_sources_match_kotlinc(
+        &[
+            ("Hidden.kt", hidden),
+            ("Visible.kt", visible),
+            ("Call.kt", call),
+        ],
+        &[],
+        &[],
+    );
+    let checked = inferred_dependency_diagnostics(call, &[hidden, visible]);
+    assert_eq!(
+        checked.len(),
+        0,
+        "checked-file diagnostic count\n{checked:?}"
+    );
+    assert_eq!(checked, Vec::<String>::new(), "checked-file diagnostics");
+}
+
+/// The receiver is a Java class, as `ModalityState` is. The hidden Kotlin extension is still not
+/// a call candidate beside its replacement.
+#[test]
+fn hidden_same_signature_extension_on_a_java_class_is_not_a_candidate() {
+    assert_sources_match_kotlinc(
+        &[
+            (
+                "ModalityState.java",
+                "package app;\npublic abstract class ModalityState {}\n",
+            ),
+            (
+                "Hidden.kt",
+                r#"package app
+
+@Deprecated("Moved", level = DeprecationLevel.HIDDEN)
+fun ModalityState.asContextElement(): Int = 1
+"#,
+            ),
+            (
+                "Visible.kt",
+                r#"package app
+
+fun ModalityState.asContextElement(): Int = 2
+"#,
+            ),
+            (
+                "Call.kt",
+                r#"package use
+
+import app.ModalityState
+import app.asContextElement
+
+fun use(state: ModalityState): Int = state.asContextElement()
+"#,
+            ),
+        ],
+        &[],
+        &[],
+    );
+}
+
+/// A sibling signature that cannot finalize must not keep a `DeprecationLevel.HIDDEN` overload
+/// in candidate collection. kotlinc reports the unresolved type and selects the visible overload.
+#[test]
+fn hidden_overload_stays_hidden_when_a_sibling_signature_fails() {
+    let sources = [
+        ("Host.kt", "package app\ninterface Host\n"),
+        (
+            "Hidden.kt",
+            r#"package app
+
+@Deprecated("Moved", level = DeprecationLevel.HIDDEN)
+fun Host.moved(): Int = 1
+"#,
+        ),
+        (
+            "Visible.kt",
+            r#"package app
+
+fun Host.moved(): Int = 2
+
+@Deprecated("nope")
+fun broken(value: Missing): Int = 0
+"#,
+        ),
+        (
+            "Call.kt",
+            r#"package use
+
+import app.Host
+import app.moved
+
+fun use(host: Host) {
+    host.moved()
+}
+"#,
+        ),
+    ];
+    let result =
+        common::compiler_diagnostics_with_shared_args(&sources, &[common::stdlib_jar()], &[]);
+    let krusty = common::rendered_error_blocks(&result.krusty_stderr, true);
+    let kotlinc = common::rendered_error_blocks(&result.reference_stderr, true);
+    assert!(
+        !kotlinc.is_empty(),
+        "kotlinc reported no error\n{}",
+        result.reference_stderr
+    );
+    assert_eq!(
+        krusty.len(),
+        kotlinc.len(),
+        "diagnostic count\nkrusty={krusty:#?}\nkotlinc={kotlinc:#?}\n{}",
+        result.krusty_stderr
+    );
+    assert_eq!(krusty, kotlinc, "complete diagnostics");
+}
+
+/// Diagnostics of `checked` when `support` files are inferred dependency sources.
+fn inferred_dependency_diagnostics(checked: &str, support: &[&str]) -> Vec<String> {
+    let classpath = std::rc::Rc::new(krusty::jvm::classpath::Classpath::new(vec![
+        common::stdlib_jar(),
+        common::jdk_modules(),
+    ]));
+    let platform = Box::new(
+        krusty::jvm::jvm_libraries::JvmLibraries::new(classpath)
+            .expect("JVM provider initialization"),
+    );
+    let mut inputs = vec![krusty::frontend::SourceInput::kotlin(checked)];
+    inputs.extend(
+        support
+            .iter()
+            .copied()
+            .map(krusty::frontend::SourceInput::kotlin),
+    );
+    let mut diagnostics = krusty::diag::DiagSink::new();
+    let _ = krusty::frontend::analyze_source_set_prefix_in_trimmed(
+        &inputs,
+        1,
+        inputs.len(),
+        krusty::frontend::PlatformProvider::jvm(platform),
+        &krusty::features::Session::from(krusty::features::LangFeatures::from_environment()),
+        &mut diagnostics,
+    );
+    diagnostics
+        .diags
+        .iter()
+        .filter(|diagnostic| diagnostic.file == 0)
+        .map(|diagnostic| {
+            diagnostic
+                .message(krusty::diag::DiagnosticNames::Hidden)
+                .into_owned()
+        })
+        .collect()
 }
 
 /// The selected accessor is the used declaration for deprecation purposes. Its annotation wins
