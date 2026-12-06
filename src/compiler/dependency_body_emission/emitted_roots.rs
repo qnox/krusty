@@ -213,6 +213,11 @@ pub(super) fn declarations(
         if !visited.insert(identity.clone()) {
             continue;
         }
+        crate::trace_compiler!(
+            "dependency_graph",
+            "emit reached {identity:?} via {:?}",
+            member_class.as_ref().map(|class| class.classifier),
+        );
         // A private member of a materialized class has no provider declaration; the member calling it
         // authenticates its class, and it is emitted as that member is.
         if let Some(class) = member_class
@@ -870,6 +875,11 @@ fn walk_declared_instances(
     let dispatched = facts
         .declared_instances_dispatched_members(&class, bodies)
         .map_err(|reason| format!("an invalid object member: {reason:?}"))?;
+    crate::trace_compiler!(
+        "dependency_graph",
+        "emit instance {:?} dispatch={dispatched:?}",
+        class.classifier
+    );
     walk.enqueue_dispatched(dispatched, Some(&class));
     walk.inherited_defaults.extend(
         facts

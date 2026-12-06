@@ -78,6 +78,7 @@ pub(crate) fn for_checked_klib_bodies_reading<'a>(
             if !visited.insert(identity.clone()) {
                 continue;
             }
+            crate::trace_compiler!("dependency_graph", "check reached {identity:?}");
             let emitted = crate::klib_lowering::emitted_body(bodies, &identity);
             classifier_roots.extend(bodies.type_classifiers_in_body(&identity));
             classifier_roots.extend(emitted.hierarchy_roots);
@@ -436,16 +437,19 @@ fn read_object_callees(
                 .with_type_oracle(&hierarchy),
             &chain,
         );
-        if let Ok(Some(initialization)) = facts.declared_instances_callees(&class, bodies) {
+        let initialization = facts.declared_instances_callees(&class, bodies);
+        let dispatched = facts.declared_instances_dispatched_members(&class, bodies);
+        crate::trace_compiler!(
+            "dependency_graph",
+            "check instance {:?} init={initialization:?} dispatch={dispatched:?}",
+            class.classifier
+        );
+        if let Ok(Some(initialization)) = initialization {
             callees.extend(initialization);
         }
         // The emitted dispatch table may reach an inherited class body that no initializer
         // calls and that the class does not declare. Freeze the same edges emission walks.
-        callees.extend(
-            facts
-                .declared_instances_dispatched_members(&class, bodies)
-                .unwrap_or_default(),
-        );
+        callees.extend(dispatched.unwrap_or_default());
         // The interface defaults the object inherits wait for a walked body to call a declaration
         // they implement, as emission releases them.
         defaults.extend(
