@@ -128,9 +128,17 @@ fn check_target(target: CompilationTarget, list: &str) {
             panic!("{target:?} is not a Native/Wasm implementation-coverage target")
         }
     };
-    let libraries = KlibLibraries::open(&[KlibLibraryInput::platform_stdlib(stdlib, semantics)])
-        .unwrap_or_else(|error| panic!("{error}"));
+    let libraries =
+        KlibLibraries::open(&[KlibLibraryInput::platform_stdlib(stdlib.clone(), semantics)])
+            .unwrap_or_else(|error| panic!("{error}"));
     let uncovered = uncovered_implementations(&libraries);
+    if std::env::var_os("KRUSTY_PRINT_KLIB_IMPLEMENTATION_CENSUS").is_some() {
+        eprintln!("[klib-census] {list} {}", stdlib.display());
+        for entry in &uncovered {
+            eprintln!("[klib-uncovered {list}] {entry}");
+        }
+        return;
+    }
     let path = release_list(list).read;
     let shrink = std::env::var_os("KRUSTY_SHRINK_UNCOVERED_IMPLEMENTATIONS").is_some();
     let listed = read_list(&path);
