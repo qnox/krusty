@@ -326,10 +326,32 @@ pub(super) fn lower_file(
             continue;
         }
         if let Some(js) = js_code_functions::js_code_function(ir, callables, id as FunId)? {
+            let import = if let Some(initializer) = js.dependency_initializer {
+                let initializer = indices[initializer as usize]
+                    .ok_or("a JavaScript function with an un-emitted file initializer")?;
+                let import = module.declare();
+                let mut code = Code::default();
+                code.call(initializer);
+                for parameter in 0..function.params.len() as u32 {
+                    code.local_get(parameter);
+                }
+                code.call(import);
+                module.define(
+                    index,
+                    Function {
+                        ty: signature,
+                        locals: Vec::new(),
+                        code,
+                    },
+                );
+                import
+            } else {
+                index
+            };
             runtime.js_functions.import(
                 module,
                 (runtime.chars, runtime.string),
-                index,
+                import,
                 signature,
                 js.code,
                 js.crossings,
