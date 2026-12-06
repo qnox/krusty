@@ -125,7 +125,7 @@ pub(super) fn validate(
         | report_delegated_property_array_clashes(ir, delegated_arrays, diags);
     for class in &ir.classes {
         if let Err(message) = reject_duplicate_constructors(ir, class) {
-            diags.error(Span::new(0, 0), message);
+            report_clash(diags, Span::new(0, 0), message);
             return Err(());
         }
     }
@@ -140,7 +140,7 @@ pub(super) fn validate(
     };
     let package_clash = !package_clashes.is_empty();
     for (span, message) in package_clashes {
-        diags.error(span, message);
+        report_clash(diags, span, message);
     }
     let local_function_clashes = match local_function_diagnostics::report(ir, override_results) {
         Ok(clashes) => clashes,
@@ -153,7 +153,7 @@ pub(super) fn validate(
     };
     let local_function_clash = !local_function_clashes.is_empty();
     for (span, message) in local_function_clashes {
-        diags.error(span, message);
+        report_clash(diags, span, message);
     }
     if platform_clash || package_clash || local_function_clash {
         Err(())
@@ -218,7 +218,7 @@ fn report_delegated_property_array_clashes(
     clashes.sort_by_key(|(offset, _)| *offset);
     let found = !clashes.is_empty();
     for (offset, message) in clashes {
-        diags.error(Span::new(offset, offset), message);
+        report_clash(diags, Span::new(offset, offset), message);
     }
     found
 }
@@ -253,7 +253,7 @@ fn report_jvm_field_companion_alias_clashes(ir: &IrFile, diags: &mut DiagSink) -
             let kind = if property.is_var { "var" } else { "val" };
             let declaration = format!("{kind} {}: {ty} defined in {owner}", property.name);
             let message = format!(
-                "platform declaration clash: The following declarations have the same JVM signature ({name}{descriptor}):\n    {declaration}\n    {declaration}"
+                "Platform declaration clash: The following declarations have the same JVM signature ({name}{descriptor}):\n    {declaration}\n    {declaration}"
             );
             let class_span = class_clash_span(ir, class_id as u32)
                 .expect("a source class with a companion retains its exact diagnostic span");
@@ -266,7 +266,7 @@ fn report_jvm_field_companion_alias_clashes(ir: &IrFile, diags: &mut DiagSink) -
     clashes.sort_by_key(|(offset, _)| *offset);
     let found = !clashes.is_empty();
     for (offset, message) in clashes {
-        diags.error(Span::new(offset, offset), message);
+        report_clash(diags, Span::new(offset, offset), message);
     }
     found
 }
@@ -332,7 +332,7 @@ fn report_jvm_field_enum_entry_clashes(ir: &IrFile, diags: &mut DiagSink) -> boo
     clashes.sort_by_key(|(offset, _)| *offset);
     let found = !clashes.is_empty();
     for (offset, message) in clashes {
-        diags.error(Span::new(offset, offset), message);
+        report_clash(diags, Span::new(offset, offset), message);
     }
     found
 }
@@ -409,7 +409,7 @@ fn report_jvm_field_companion_block_const_clashes(ir: &IrFile, diags: &mut DiagS
     clashes.sort_by_key(|(offset, _)| *offset);
     let found = !clashes.is_empty();
     for (offset, message) in clashes {
-        diags.error(Span::new(offset, offset), message);
+        report_clash(diags, Span::new(offset, offset), message);
     }
     found
 }
@@ -899,7 +899,7 @@ fn report_platform_declaration_clashes(
                 clash_message(&name, &descriptor, &listed)
             } else {
                 format!(
-                    "platform declaration clash: The following declarations have the same JVM signature ({name}{descriptor}):"
+                    "Platform declaration clash: The following declarations have the same JVM signature ({name}{descriptor}):"
                 )
             };
             for declaration in declarations {
@@ -926,7 +926,7 @@ fn report_platform_declaration_clashes(
     clashes.sort_by_key(|(offset, _)| *offset);
     let found = !clashes.is_empty();
     for (offset, message) in clashes {
-        diags.error(Span::new(offset, offset), message);
+        report_clash(diags, Span::new(offset, offset), message);
     }
     found
 }
@@ -1455,7 +1455,7 @@ fn reject_duplicate_constructors(ir: &IrFile, class: &krusty::ir::IrClass) -> Re
             krusty::jvm::names::method_descriptor(&parameters, krusty::types::Ty::Unit);
         if !descriptors.insert(descriptor.clone()) {
             return Err(format!(
-                "platform declaration clash: '{}' contains duplicate JVM constructor <init>{descriptor}",
+                "Platform declaration clash: '{}' contains duplicate JVM constructor <init>{descriptor}",
                 class.fq_name
             ));
         }
@@ -1530,9 +1530,19 @@ fn member_method_is_inventoried(
             .any(|(&(owner, _), &marker)| owner == class.fq_name_id() && marker == function)
 }
 
+/// kotlinc's `CONFLICTING_JVM_DECLARATIONS`: two declarations of one class or file share a JVM
+/// signature. `message` is the platform declaration clash text.
+fn report_clash(diags: &mut DiagSink, span: Span, message: String) {
+    diags.error_named(
+        span,
+        krusty::diag::names::CONFLICTING_JVM_DECLARATIONS,
+        message,
+    );
+}
+
 fn clash_message(name: &str, descriptor: &str, declarations: &[String]) -> String {
     let mut message = format!(
-        "platform declaration clash: The following declarations have the same JVM signature ({name}{descriptor}):"
+        "Platform declaration clash: The following declarations have the same JVM signature ({name}{descriptor}):"
     );
     for declaration in declarations {
         message.push('\n');
@@ -1833,7 +1843,7 @@ mod tests {
             &ir.classes[class_id as usize],
             generated_accessor,
         ));
-        let message = "platform declaration clash: The following declarations have the same JVM signature (getValue()I):";
+        let message = "Platform declaration clash: The following declarations have the same JVM signature (getValue()I):";
         assert_eq!(
             platform_clash_rows(&ir, &crate::override_results::OverrideResults::default(),),
             vec![
@@ -1875,7 +1885,7 @@ mod tests {
             crate::ir_emit::function_descriptor(&ir, &override_results, boxed_override),
             "()Ljava/lang/Integer;"
         );
-        let message = "platform declaration clash: The following declarations have the same JVM signature (getValue()Ljava/lang/Integer;):";
+        let message = "Platform declaration clash: The following declarations have the same JVM signature (getValue()Ljava/lang/Integer;):";
         assert_eq!(
             platform_clash_rows(&ir, &override_results),
             vec![
@@ -1992,7 +2002,7 @@ mod tests {
 
         let descriptor = "(ILkotlin/coroutines/Continuation;)Ljava/lang/Object;";
         let message = format!(
-            "platform declaration clash: The following declarations have the same JVM signature (fetch{descriptor}):"
+            "Platform declaration clash: The following declarations have the same JVM signature (fetch{descriptor}):"
         );
         assert_eq!(
             platform_clash_rows(&ir, &crate::override_results::OverrideResults::default(),),
