@@ -2093,7 +2093,6 @@ compiler/testData/diagnostics/tests/expresssions/propertyAccessWithExplicitTypeA
 compiler/testData/diagnostics/tests/expresssions/protectedVisibility.kt
 compiler/testData/diagnostics/tests/expresssions/receiverConsistency.kt
 compiler/testData/diagnostics/tests/expresssions/syntheticInImplicitBody.kt
-compiler/testData/diagnostics/tests/expresssions/syntheticSmartCast.kt
 compiler/testData/diagnostics/tests/expresssions/when.kt
 compiler/testData/diagnostics/tests/extensionShadowedByMember.kt
 compiler/testData/diagnostics/tests/extensions/ExtensionFunctions.kt
@@ -5098,7 +5097,6 @@ compiler/testData/diagnostics/tests/smartCasts/receivers/implicitReceiverAsWhenS
 compiler/testData/diagnostics/tests/smartCasts/receivers/implicitReceivers.kt
 compiler/testData/diagnostics/tests/smartCasts/safeAs.kt
 compiler/testData/diagnostics/tests/smartCasts/safecalls/argument.kt
-compiler/testData/diagnostics/tests/smartCasts/safecalls/boundSafeCallAndIsCheck.kt
 compiler/testData/diagnostics/tests/smartCasts/safecalls/childProperty.kt
 compiler/testData/diagnostics/tests/smartCasts/safecalls/falseChain.kt
 compiler/testData/diagnostics/tests/smartCasts/safecalls/insideIfExpr.kt
