@@ -1164,6 +1164,16 @@ impl<'a> BodyLowering<'a> {
         if is_value_of(actual, expected) {
             return Ok(lowered);
         }
+        // Prepared inline bodies can pass one of their generic function values to a call
+        // serialized with the same function shape at the declaration's erasures. This is a
+        // representation boundary, not a Kotlin function subtype conversion.
+        if matches!(actual.non_null().kind(), TyKind::Fun(_))
+            && self.header.erased(actual) == expected
+        {
+            let erased = self.coercion(lowered, expected);
+            self.erasure_coercions.insert(erased);
+            return Ok(erased);
+        }
         if let Some(widened) = self.nullable_widening(lowered, actual, expected) {
             return Ok(widened);
         }
