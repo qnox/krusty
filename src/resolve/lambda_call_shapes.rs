@@ -738,8 +738,11 @@ impl Checker<'_> {
                         // parameters still fits arity 0/1 (implicit `it`). Context and receiver
                         // slots are not value parameters a lambda arrow declares.
                         let expected_arity =
-                            crate::symbol_resolver::lambda_shape(&self.fed_source(), expected)
-                                .map(|shape| shape.value_arity());
+                            crate::symbol_resolver::function_shape(&self.fed_source(), expected)
+                                .and_then(|shape| match shape.kind() {
+                                    TyKind::Fun(signature) => Some(signature.value_arity()),
+                                    _ => None,
+                                });
                         match expected_arity {
                             Some(arity) => {
                                 if params.is_empty() {

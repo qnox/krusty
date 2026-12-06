@@ -359,19 +359,23 @@ pub(super) fn functional_argument_expectation(
                     callee_formals,
                 })
             }
-            _ => crate::symbol_resolver::lambda_shape(sam_source, param).map(|shape| {
+            _ => {
+                let function = crate::symbol_resolver::function_shape(sam_source, param)?;
+                let TyKind::Fun(shape) = function.kind() else {
+                    return None;
+                };
                 let (context_types, receiver, value_params) = shape.split();
-                FunctionalArgumentExpectation {
+                Some(FunctionalArgumentExpectation {
                     context_types,
                     value_params,
                     receiver,
                     result: Some(shape.ret),
-                    callable_type: Some(shape.function_type()),
-                    sam_conversion: shape.sam_conversion,
+                    callable_type: Some(function),
+                    sam_conversion: !param.non_null().is_fun(),
                     inlined,
                     callee_formals,
-                }
-            }),
+                })
+            }
         }
     }
 }
