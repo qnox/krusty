@@ -1927,6 +1927,9 @@ impl<'a> FileLowering<'a> {
                     Ok(())
                 },
             )?;
+            if let Some(owner) = owner {
+                body.initialize_statics_after_companion_of(owner)?;
+            }
             body.builder.ins().jump(done, &[]);
 
             body.continue_in(done);
