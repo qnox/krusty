@@ -1914,7 +1914,7 @@ fn official_klib_object_captures_the_prepared_inline_argument_alias() {
         }
         private inline fun make(prefix: String, crossinline suffix: () -> String): Text =
             object : Text {
-                override val result: String get() = prefix + suffix()
+                override val result: String get() = if (prefix === suffix()) prefix else suffix()
             }
         fun text(prefix: String, suffix: String): Text = make(prefix) { suffix }
     "#;
@@ -2040,15 +2040,18 @@ fn a_body_reads_the_value_of_an_object_private_to_its_enclosing_class() {
 fn official_klib_materialized_suspend_members_keep_their_continuation_signature() {
     let source = r#"
         package fixture
-        private interface Reader<T> {
-            suspend fun <U : T> read(value: U): T
+        private interface Reader {
+            suspend fun read(value: String): String
         }
-        private class Local<T> : Reader<T> {
-            override suspend fun <U : T> read(value: U): T = value
+        private class Local : Reader {
+            override suspend fun read(value: String): String = value
+        }
+        private class GenericReader<T> {
+            suspend fun <U : T> readGeneric(value: U): T = value
         }
         suspend fun runReader(value: String): String {
-            val reader: Reader<String> = Local()
-            return reader.read(value)
+            val reader: Reader = Local()
+            return GenericReader<String>().readGeneric(reader.read(value))
         }
     "#;
     let Some((unit, lowered)) =
@@ -2071,8 +2074,16 @@ fn official_klib_materialized_suspend_members_keep_their_continuation_signature(
             ir.suspend_funs.contains(&method),
             "the installed member must pass its continuation"
         );
-        let owner = ir.functions[method as usize].dispatch_receiver.unwrap();
-        assert_eq!(ir.class_signature_name(owner).unwrap().type_params.len(), 1);
-        assert_eq!(ir.signatures[&method].type_params.len(), 1);
     }
+    let (method, generic) = ir
+        .functions
+        .iter()
+        .enumerate()
+        .find(|(_, function)| function.name == "readGeneric")
+        .expect("a materialized generic class member");
+    let method = method as crate::ir::FunId;
+    assert!(ir.suspend_funs.contains(&method));
+    let owner = generic.dispatch_receiver.unwrap();
+    assert_eq!(ir.class_signature_name(owner).unwrap().type_params.len(), 1);
+    assert_eq!(ir.signatures[&method].type_params.len(), 1);
 }

@@ -958,12 +958,14 @@ impl<'a> FileLowering<'a> {
             }
             for (index, ty) in declared[captures.offsets.len()..].iter().enumerate() {
                 // A `Unit` parameter is passed as the `Unit` instance, in a reference slot.
-                let from = parameter_slot(incoming[index]);
-                let mut value = params[index + 1];
-                if from != *ty && body.carrier(from) == Carrier::Ref {
-                    value = body.check_function_argument(value, impl_fn, *ty)?;
-                }
-                let Some(value) = body.convert(value, Some(from), parameter_slot(*ty))? else {
+                // The checked SAM entry supplies its declared carrier, which can already be an
+                // unboxed value-class payload. The erased FunctionN entry checks boxed arguments.
+                let Some(value) = body.convert(
+                    params[index + 1],
+                    Some(parameter_slot(incoming[index])),
+                    parameter_slot(*ty),
+                )?
+                else {
                     return Err("a `Unit` argument to a functional interface".into());
                 };
                 arguments.push(value);

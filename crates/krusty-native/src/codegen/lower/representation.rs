@@ -92,8 +92,8 @@ impl BodyLowering<'_, '_, '_> {
         value: Value,
         classifier: TypeName,
     ) -> Result<Value, Unsupported> {
-        if let Some((symbol, _)) = super::super::super::intrinsics::runtime_value_box(classifier) {
-            let boxed = self.runtime_call(symbol, &[any()], any(), &[value])?;
+        if let Some(runtime) = super::super::super::intrinsics::runtime_value_box(classifier) {
+            let boxed = self.runtime_call(runtime.allocate, &[any()], any(), &[value])?;
             return Ok(boxed.expect("a runtime box answers a reference"));
         }
         let class = match self.value_class(classifier)? {
@@ -116,8 +116,8 @@ impl BodyLowering<'_, '_, '_> {
         object: Value,
         classifier: TypeName,
     ) -> Result<Value, Unsupported> {
-        if let Some((_, symbol)) = super::super::super::intrinsics::runtime_value_box(classifier) {
-            let value = self.runtime_call(symbol, &[any()], any(), &[object])?;
+        if let Some(runtime) = super::super::super::intrinsics::runtime_value_box(classifier) {
+            let value = self.runtime_call(runtime.read, &[any()], any(), &[object])?;
             return Ok(value.expect("a runtime unbox answers a reference"));
         }
         let class = match self.value_class(classifier)? {

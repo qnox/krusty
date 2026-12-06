@@ -110,6 +110,14 @@ impl<'a> FileLowering<'a> {
     /// the module, or a built-in.
     pub(super) fn type_descriptor(&mut self, ty: Ty) -> Result<Option<DataId>, Unsupported> {
         let target = ty.non_null();
+        // A materialized KLIB body can declare helpers of a class whose box is still owned by
+        // the runtime. Type checks must name the descriptor the runtime put on the object.
+        if let Some(runtime) = target
+            .obj_internal()
+            .and_then(super::super::super::intrinsics::runtime_value_box)
+        {
+            return self.import_data(runtime.descriptor).map(Some);
+        }
         if let Some(class) = target
             .obj_internal()
             .and_then(|name| self.ir.class_id_by_name(name))
@@ -360,13 +368,10 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             };
             return self.file.import_data(symbol).map(Some);
         }
-        if let Some(class) = target
+        let local_class = target
             .obj_internal()
-            .and_then(|name| self.file.ir.class_id_by_name(name))
-        {
-            return Ok(Some(self.file.classes[class as usize].descriptor));
-        }
-        if self.carrier(target) != Carrier::Ref {
+            .is_some_and(|name| self.file.ir.class_id_by_name(name).is_some());
+        if self.carrier(target) != Carrier::Ref && !local_class {
             return Ok(None);
         }
         self.file.type_descriptor(target)

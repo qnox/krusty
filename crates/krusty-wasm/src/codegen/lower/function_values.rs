@@ -155,7 +155,10 @@ impl Body<'_> {
             first: first_capture,
             carriers: captured_types.clone(),
         };
-        let invoke = self.function_value_entry(function, &layout)?;
+        // The SAM and callable-reference adapters already define the types of their operands.
+        // A Kotlin lambda has a boxed FunctionN boundary before its source body.
+        let check_boxed_arguments = sam.is_none() && matches!(equality, FunctionEquality::Identity);
+        let invoke = self.function_value_entry(function, &layout, check_boxed_arguments)?;
 
         let [_, _, to_string_ty] = self.runtime.objects.any_slot_types;
         let equals = match equality {
@@ -315,6 +318,7 @@ impl Body<'_> {
         &mut self,
         function: FunId,
         layout: &CaptureLayout,
+        check_boxed_arguments: bool,
     ) -> Result<u32, Unsupported> {
         let declaration = self
             .ir
@@ -335,27 +339,32 @@ impl Body<'_> {
         let body = self.emitted_function(function)?;
         let shape = self.runtime.function_shape(self.module, own.len());
         let parameters = own.len() as u32 + 1;
-        let (result, mut entry, mut locals) = self.synthetic_code(parameters, |entry| {
-            for field in 0..layout.carriers.len() as u32 {
-                entry
-                    .code
-                    .local_get(0)
-                    .ref_cast(false, HeapType::Concrete(layout.structure))
-                    .struct_get(layout.structure, field + layout.first);
-            }
-            for (index, &param) in own.iter().enumerate() {
-                let slot = index as u32 + 1;
-                if let Some(tested) = krusty::backend::instance_links::function_bridge_test_type(
-                    entry.ir, function, param,
-                ) {
-                    entry.check_function_argument(slot, tested)?;
+        let (result, mut entry, mut locals) =
+            self.synthetic_code(parameters, |entry| {
+                for field in 0..layout.carriers.len() as u32 {
+                    entry
+                        .code
+                        .local_get(0)
+                        .ref_cast(false, HeapType::Concrete(layout.structure))
+                        .struct_get(layout.structure, field + layout.first);
                 }
-                entry.code.local_get(slot);
-                unpack_argument(entry.module, entry.runtime, &mut entry.code, param)?;
-            }
-            entry.code.call(body);
-            Ok::<_, Unsupported>(())
-        });
+                for (index, &param) in own.iter().enumerate() {
+                    let slot = index as u32 + 1;
+                    if check_boxed_arguments {
+                        if let Some(tested) =
+                            krusty::backend::instance_links::function_bridge_test_type(
+                                entry.ir, function, param,
+                            )
+                        {
+                            entry.check_function_argument(slot, tested)?;
+                        }
+                    }
+                    entry.code.local_get(slot);
+                    unpack_argument(entry.module, entry.runtime, &mut entry.code, param)?;
+                }
+                entry.code.call(body);
+                Ok::<_, Unsupported>(())
+            });
         result?;
         let scratch = parameters + locals.len() as u32;
         self.pack_result(&mut entry, &mut locals, scratch, ret)?;
@@ -448,7 +457,7 @@ impl Body<'_> {
             entry,
         )?;
         if let Some(writer) = property.writer {
-            let write = self.function_value_entry(writer, &layout)?;
+            let write = self.function_value_entry(writer, &layout, false)?;
             self.runtime.property_reference_accessor(
                 self.module,
                 class,
@@ -996,6 +1005,25 @@ impl Body<'_> {
                 self.check_function_argument(slot, part)?;
             }
             return Ok(());
+        }
+        // A library value class with no nominal box layout supplies its carrier directly.
+        // Its logical classifier cannot be tested at this boundary.
+        if let Some(classifier) = tested.obj_internal() {
+            if self
+                .classifiers
+                .classifier(classifier)
+                .is_some_and(|fact| fact.value_underlying.is_some())
+                && !crate::boxes::is_boxed_scalar(tested)
+                && self.class_structure(tested)?.is_none()
+                && self
+                    .calls
+                    .instance(&krusty::backend::instance_links::InstanceEntry::TypeTest(
+                        classifier,
+                    ))
+                    .is_none()
+            {
+                return Ok(());
+            }
         }
         self.code.local_get(slot);
         match tested {
