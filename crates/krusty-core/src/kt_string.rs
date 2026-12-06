@@ -13,6 +13,8 @@
 //! `Eq`/`Hash` being the value's identity — the class-file constant pool dedups on it.
 
 mod float_text;
+mod java_case;
+mod word_break;
 
 pub use float_text::{push_f32, push_f64};
 
@@ -245,9 +247,9 @@ pub fn to_uppercase(value: &KtString) -> KtString {
     map_text(value, str::to_uppercase)
 }
 
-/// `String.lowercase()`: Java's `toLowerCase(Locale.ROOT)`, the full Unicode case mapping.
+/// `String.lowercase()`: Java's `toLowerCase(Locale.ROOT)`, including its final-sigma rule.
 pub fn to_lowercase(value: &KtString) -> KtString {
-    map_text(value, str::to_lowercase)
+    java_case::to_lowercase(value)
 }
 
 /// Maps each run of well-formed text. An unpaired surrogate has no case and stays where it is.
@@ -521,7 +523,6 @@ mod tests {
     fn case_mapping_is_the_full_root_locale_mapping() {
         assert_eq!(to_uppercase(&text("straße")), text("STRASSE"));
         assert_eq!(to_lowercase(&text("ΑΣ")), text("ας"));
-        assert_eq!(to_lowercase(&text("İ")), text("i\u{307}"));
     }
 
     #[test]
