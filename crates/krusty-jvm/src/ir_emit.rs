@@ -4390,7 +4390,7 @@ struct Emitter<'a> {
     /// The receiver temporary of the safe call whose block is being opened. kotlinc's chain folding
     /// declares it inside the guard's null-test condition, so its initializer is emitted with
     /// `isInsideCondition` set.
-    guard_receiver_declaration: Option<ExprId>,
+    guard_receiver_declaration: Option<(ExprId, ExprId)>,
     /// Receiver declarations of the block being emitted that take their slot before their operand
     /// is evaluated, because the block reads the receiver more than once.
     receivers_reserved_ahead: krusty::fx_hash::HashSet<ExprId>,

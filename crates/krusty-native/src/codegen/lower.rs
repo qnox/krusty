@@ -924,6 +924,7 @@ impl<'a> FileLowering<'a> {
                     builder: &mut builder,
                     values: HashMap::default(),
                     declared_value_types: HashMap::default(),
+                    erased_value_types: HashMap::default(),
                     lowering_depth: 0,
                     result: carried,
                     result_type: result,
@@ -1102,6 +1103,9 @@ struct BodyLowering<'a, 'b, 'c> {
     /// have no `Variable` node, so each common-IR frame records its semantic declarations before
     /// binding their physical values. This table never describes a backend carrier.
     declared_value_types: HashMap<u32, Ty>,
+    /// The slots an inlined declaration stores at a type parameter's erasure, known before the
+    /// declaration is lowered: an operand's physical type is asked before the operand is.
+    erased_value_types: HashMap<u32, Ty>,
     /// Nesting of the statement/expression walkers. A root inventories all of its declarations;
     /// recursive walks are already covered and do not rescan their subtrees.
     lowering_depth: usize,
@@ -1341,6 +1345,8 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         if self.lowering_depth == 0 {
             self.declared_value_types
                 .extend(self.file.ir.declared_value_slot_types(id));
+            self.erased_value_types
+                .extend(self.file.ir.erased_inline_value_slot_types(id));
         }
         self.lowering_depth += 1;
         let result = self.statement_effect(id);
@@ -1462,7 +1468,11 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             } => {
                 let ty = match init.map(|init| self.file.ir.expr(init)) {
                     Some(IrExpr::RefNew { .. }) => any(),
-                    _ => ty,
+                    _ => self
+                        .file
+                        .ir
+                        .erased_inline_declaration_type(id)
+                        .unwrap_or(ty),
                 };
                 if self.carrier(ty) == Carrier::Void {
                     if let Some(init) = init {
@@ -1877,6 +1887,8 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         if self.lowering_depth == 0 {
             self.declared_value_types
                 .extend(self.file.ir.declared_value_slot_types(id));
+            self.erased_value_types
+                .extend(self.file.ir.erased_inline_value_slot_types(id));
         }
         self.lowering_depth += 1;
         let result = self.expression_value(id);
@@ -2010,6 +2022,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 internal,
                 args,
                 ctor_params,
+                declared_params,
                 external_target,
                 defaults,
                 default_prefix_count,
@@ -2041,7 +2054,10 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                     id,
                     internal,
                     &args,
-                    ctor_params.as_deref(),
+                    objects::ConstructorParams {
+                        selected: ctor_params.as_deref(),
+                        declared: declared_params.as_deref(),
+                    },
                     (!omitted.is_empty()).then_some(omitted.as_slice()),
                     placement,
                 )
@@ -2213,6 +2229,19 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             {
                 self.realized_operation_call(id, getter, Some(*receiver), &[], None, *result)
                     .expect("the guard selected a getter with an exact operation")
+            }
+            IrExpr::Checked(ref checked_op)
+                if let IrCheckedOperation::ExternalPropertyWrite {
+                    target,
+                    receiver: Some(receiver),
+                    arguments,
+                    result,
+                    ..
+                } = &**checked_op
+                    && let Some(setter) = self.throwable_suppression_setter(*target) =>
+            {
+                self.realized_operation_call(id, setter, Some(*receiver), arguments, None, *result)
+                    .expect("the guard selected the Throwable suppression setter")
             }
             // `array.size` read through its getter, as an expanded library body reads it.
             IrExpr::Checked(ref checked_op)

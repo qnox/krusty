@@ -295,6 +295,20 @@ const INTERFACE_BLOCK_STORED_PROPERTY: &str = "// LANGUAGE: +CompanionBlocksAndE
 /// new one has to say here which program shows it, unless it is an output detail.
 fn defect(quirk: Quirk) -> Option<Defect> {
     match quirk {
+        Quirk::WasmWasiThrowableUsesSimpleName => Some(Defect {
+            fixed_on: &[],
+            source: include_str!("wasm_regressions/wasiThrowableNames.kt"),
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Answer(
+                "RuntimeException: builtin;CustomException: custom;OverrideException: override".to_string(),
+            ),
+            fixed: Outcome::Answer(
+                "kotlin.RuntimeException: builtin;traces.CustomException: custom;traces.OverrideException: override".to_string(),
+            ),
+            wasm: None,
+            otherwise: &[],
+        }),
         Quirk::InlineObjectInnerClassKeepsOriginalSingletonName
         | Quirk::InlineObjectInnerClassKeepsOriginalSamWrapperName => None,
         Quirk::NativeIntegerDivisionByZeroHasNoMessage => Some(Defect {
@@ -572,6 +586,16 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             separate_fragments: false,
             with_defect: Outcome::Answer("aabb 3 3 3 3".to_string()),
             fixed: Outcome::Answer("ab 3 3 3 3".to_string()),
+            wasm: None,
+            otherwise: &[],
+        }),
+        Quirk::KlibSuspendConversionProducesIdentityClosure => Some(Defect {
+            fixed_on: &[KotlincPlatform::Jvm],
+            source: include_str!("kotlinc_defects/suspendConversionIdentity.kt"),
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Answer("false/null/value".to_string()),
+            fixed: Outcome::Answer("true/suspendConversion0/value".to_string()),
             wasm: None,
             otherwise: &[],
         }),

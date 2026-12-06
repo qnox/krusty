@@ -5,13 +5,15 @@
 //! the list before it reads the argument), `ArrayLiteralReadsSpreadsWhenFilled`,
 //! `StringCompareToAnswersOnlyTheSign` (`wasm-js` only),
 //! `InvokeCallTakesFirstOfAmbiguousExtensionProperties`,
+//! `KlibSuspendConversionProducesIdentityClosure`,
 //! `StringBuilderReversedRangeIsIllegalArgument`, `SuspendFunctionCastChecksSuspendInterface`,
 //! `NullCastToNonNullTypeIsClassCast`, `NullCastToNonNullTypeParameterIsUnchecked`, `NullReceiverIsNotChecked` (a call on a `null` receiver
 //! traps), classes initializing after their constructor arguments,
 //! the messages of an integer division or remainder by zero,
 //! `WasmFloatingPointTextIsNotConstantFolded` (a body template prints `1e-5` as `0.00001`), and
 //! `LinkBindsASignatureToTheFirstLibraryDeclaringIt` (a program links each signature several of its
-//! libraries serialize to the first of them).
+//! libraries serialize to the first of them). `wasmThrowableCapturesJavaScriptHostFrames`
+//! observes JavaScript host frames on `wasm-js`.
 //! `tests/kotlinc_defects_e2e.rs` pins kotlinc's answer on every platform and krusty's on the JVM
 //! and Native, through krusty's CLI. krusty compiles Kotlin/Wasm in process only, so this owning
 //! test runs the same programs under each target's exact kotlinc-wasm and requires the product
@@ -42,6 +44,12 @@ struct WasmDefect {
 const BOTH: &[WasmTarget] = &[WasmTarget::Js, WasmTarget::Wasi];
 
 const DEFECTS: &[WasmDefect] = &[
+    WasmDefect {
+        stem: "wasmThrowableCapturesJavaScriptHostFrames",
+        source: include_str!("wasm_regressions/throwableCapturesJavaScriptHostFrames.kt"),
+        observed: Observed::Answer("OK"),
+        targets: &[WasmTarget::Js],
+    },
     WasmDefect {
         stem: "wasmInvokeCallOnEqualExtensionProperties",
         source: include_str!("box_regressions/invokeCallOnEqualExtensionProperties.kt"),
@@ -97,6 +105,12 @@ const DEFECTS: &[WasmDefect] = &[
         targets: BOTH,
     },
     WasmDefect {
+        stem: "wasmSuspendConversionIdentity",
+        source: include_str!("kotlinc_defects/suspendConversionIdentity.kt"),
+        observed: Observed::Answer("false/null/value"),
+        targets: BOTH,
+    },
+    WasmDefect {
         stem: "wasmClassInitializationOrder",
         source: include_str!("kotlinc_defects/classInitializationOrder.kt"),
         observed: Observed::Answer("aBD"),
@@ -140,6 +154,35 @@ fn suspend_conversion_of_a_null_type_parameter_function_follows_the_release() {
     for &target in defect.targets {
         reproduces(&defect, target);
     }
+}
+
+#[test]
+fn wasi_throwable_names_follow_the_release() {
+    use krusty::kotlin_version::{environment_release, KotlinVersion, ReleaseRecords};
+
+    let observed = *ReleaseRecords::new(&[
+        (
+            KotlinVersion::V2_4_21,
+            Observed::Answer("RuntimeException: builtin;CustomException: custom;OverrideException: override"),
+        ),
+        (
+            KotlinVersion::V2_5_0,
+            Observed::Answer(
+                "kotlin.RuntimeException: builtin;traces.CustomException: custom;traces.OverrideException: override",
+            ),
+        ),
+    ])
+    .get(environment_release())
+    .expect("the selected Kotlin release has recorded WASI exception names");
+    reproduces(
+        &WasmDefect {
+            stem: "wasmWasiThrowableNames",
+            source: include_str!("wasm_regressions/wasiThrowableNames.kt"),
+            observed,
+            targets: &[WasmTarget::Wasi],
+        },
+        WasmTarget::Wasi,
+    );
 }
 
 fn reproduces(defect: &WasmDefect, target: WasmTarget) {

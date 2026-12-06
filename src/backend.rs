@@ -26,6 +26,7 @@ mod dependency_signature;
 pub mod dispatch_entries;
 mod entry;
 pub mod enums;
+pub(crate) mod function_value_conversions;
 pub mod instance_links;
 pub mod interface_identity;
 pub mod local_properties;
@@ -38,6 +39,7 @@ pub mod receiver_property_accessors;
 pub mod reference_names;
 pub(crate) mod source_atomic_fields;
 mod source_class_members;
+pub mod throwable_storage;
 pub use source_class_members::SourceMemberAnnotations;
 pub mod value_classes;
 

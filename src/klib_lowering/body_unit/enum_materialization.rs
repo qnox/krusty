@@ -4,6 +4,7 @@
 //! are lowered in the enum's own initialization frame, and the realization's initializer evaluates
 //! them in declaration order before constructing the constant, as kotlinc's class initializer does.
 
+use super::super::body_lowering::{BodyLowering, LoweredFunction};
 use super::*;
 use crate::ir::{IrConstructorTarget, IrEnumEntry};
 
@@ -173,6 +174,7 @@ impl<'s> Linker<'_, 's> {
             value_member: None,
             local_body: None,
             static_initialization: None,
+            constructor_instance: None,
         });
     }
 }
