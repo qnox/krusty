@@ -88,6 +88,12 @@ impl RuntimeExceptionKind {
     }
 }
 
+/// Whether an authenticated object-taking assertion constructor keeps a null operand as an
+/// absent message. Native and Wasm call this at the message rendering boundary.
+pub fn null_assertion_message_is_absent(profile: crate::kotlin_version::ReferenceProfile) -> bool {
+    profile.has(crate::kotlin_version::Quirk::NullAssertionErrorObjectMessageIsAbsent)
+}
+
 /// Storage authority is separate from executable constructor authority. The parent comes from
 /// the selected declaration's metadata, never from the exception's role or source spelling.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

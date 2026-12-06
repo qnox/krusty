@@ -12,6 +12,11 @@ fun box(): String {
         e.message
     }
     if (message != "rejected") return "Fail: $message"
+    val nullMessage = AssertionError(null as Any?)
+    // The JVM type is Java's AssertionError. The KLIB runtimes own Kotlin's declaration.
+    val expectedNullMessage = if (AssertionError().toString() == "java.lang.AssertionError") "null" else null
+    if (nullMessage.message != expectedNullMessage) return "Fail null message: ${nullMessage.message}"
+    if (nullMessage.cause != null) return "Fail null message cause: ${nullMessage.cause}"
     val failure = RenderedFailure()
     try {
         fail(failure)
