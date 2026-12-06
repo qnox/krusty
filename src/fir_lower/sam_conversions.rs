@@ -101,6 +101,12 @@ impl BodyLowering<'_> {
                 .map(|parameter| parameter.get())
                 .collect(),
             declared_result: conversion.declared_result.get(),
+            interface_parameters: conversion
+                .interface_parameters
+                .iter()
+                .map(|parameter| parameter.get())
+                .collect(),
+            interface_result: conversion.interface_result.get(),
             context_count: conversion.context_count,
             has_receiver: conversion.has_receiver,
             suspend: conversion.suspend,

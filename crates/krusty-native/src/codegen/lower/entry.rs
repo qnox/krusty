@@ -5,23 +5,7 @@
 //! exits through the runtime ABI.
 
 use super::*;
-use krusty::kotlin_version::{Quirk, ReferenceProfile};
-
-/// The runtime's bit for each library behaviour of kotlinc-native that differs from the JVM's,
-/// as `krusty_rt.h` numbers them (`KT_LIBRARY_*`).
-const LIBRARY_QUIRKS: [(Quirk, i64); 3] = [
-    (Quirk::StringCompareToAnswersOnlyTheSign, 1),
-    (Quirk::StringBuilderReversedRangeIsIllegalArgument, 2),
-    (Quirk::FunctionReferenceEqualityAsksItsReceiver, 4),
-];
-
-/// The runtime library behaviours a program reproduces, as `kt_runtime_library_quirks` takes them.
-fn library_quirks(profile: ReferenceProfile) -> i64 {
-    LIBRARY_QUIRKS
-        .iter()
-        .filter(|(quirk, _)| profile.has(*quirk))
-        .fold(0, |bits, (_, bit)| bits | bit)
-}
+use crate::runtime_quirks::library_quirks;
 
 impl<'a> FileLowering<'a> {
     /// `kt_program_entry`: what the runtime's `_start` calls. Records the stack bottom for the
@@ -182,8 +166,8 @@ mod tests {
 
     #[test]
     fn a_program_reproduces_kotlinc_natives_library_unless_it_fixes_its_defects() {
-        use krusty::kotlin_version::{QuirkFixes, QuirkKind};
-        let reproduced = ReferenceProfile::default();
+        use krusty::kotlin_version::{KotlinVersion, QuirkFixes, QuirkKind, ReferenceProfile};
+        let reproduced = ReferenceProfile::of_release(KotlinVersion::V2_4_21);
         assert_eq!(library_quirks(reproduced), 7);
         let jvm = reproduced.with_fixes(QuirkFixes::all(QuirkKind::PlatformBehavior));
         assert_eq!(library_quirks(jvm), 0);
@@ -194,5 +178,14 @@ mod tests {
         .expect("a fix argument")
         .expect("platform behaviors");
         assert_eq!(library_quirks(reproduced.with_fixes(fixes)), 2);
+    }
+
+    #[test]
+    fn kotlin_2_5_range_members_follow_the_release_with_or_without_platform_fixes() {
+        use krusty::kotlin_version::{KotlinVersion, QuirkFixes, QuirkKind, ReferenceProfile};
+        let reproduced = ReferenceProfile::of_release(KotlinVersion::V2_5_0);
+        assert_eq!(library_quirks(reproduced), 15);
+        let fixes = QuirkFixes::all(QuirkKind::PlatformBehavior);
+        assert_eq!(library_quirks(reproduced.with_fixes(fixes)), 8);
     }
 }

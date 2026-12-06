@@ -9,12 +9,14 @@ use std::sync::Arc;
 use super::*;
 use crate::klib::KlibArchive;
 use crate::libraries::{
-    ClassifierAccess, ExternalCallableRealization, LibraryMember, LibraryType, PropKind,
+    Callables, ClassifierAccess, ExternalCallableRealization, LibraryMember, LibraryType, PropKind,
     PropertyInfo, PropertyReadStability, TypeKind,
 };
 use crate::metadata::id_signature::{KlibAccessorIdSignature, KlibPublicIdSignature};
-use crate::metadata::klib_ir::tree::{KlibIrArena, KlibIrMember};
-use crate::metadata::klib_ir::{read_declaration_trees, KlibIrSignature};
+use crate::metadata::klib_ir::tree::{KlibIrArena, KlibIrClass, KlibIrMember};
+use crate::metadata::klib_ir::{
+    read_declaration_trees, KlibIrDeclarationTree, KlibIrModuleTrees, KlibIrSignature,
+};
 use crate::metadata::semantic::{
     parse_package_fragment_checked, KotlinClass, KotlinConstructor, KotlinModality, KotlinTypeAlias,
 };
@@ -516,9 +518,13 @@ fn companion_block_members_and_companion_extensions_are_named_through_their_clas
     );
     assert_eq!(accessor_path(&setter), "Registry.label.<set-label>");
 
-    // A companion extension is declared by its package and has no receiver parameter.
-    let named = libraries.symbols(namespace, "named");
-    let [named] = named.callables.functions() else {
+    // A companion extension is declared by its package and has no receiver parameter. The
+    // package publishes it apart from its callables, and the classifier does not publish it.
+    let package = SymbolNamespace::Package(type_name(PACKAGE));
+    assert!(libraries.symbols(namespace, "named").is_empty());
+    let named = libraries.symbols(package, "named");
+    assert!(matches!(named.callables, Callables::None));
+    let [named] = named.companion_extensions.functions() else {
         panic!("one named");
     };
     assert_eq!(named.kind, FnKind::TopLevel);
@@ -546,10 +552,13 @@ fn companion_block_members_and_companion_extensions_are_named_through_their_clas
         &ResolvedParameterIdentity::ExtensionReceiver
     );
 
-    let capacity = libraries.symbols(namespace, "capacity");
-    let [capacity] = capacity.callables.properties() else {
+    assert!(libraries.symbols(namespace, "capacity").is_empty());
+    let capacity = libraries.symbols(package, "capacity");
+    assert!(matches!(capacity.callables, Callables::None));
+    let [capacity] = capacity.companion_extensions.properties() else {
         panic!("one capacity");
     };
+    assert_eq!(capacity.associated_classifier, Some(registry));
     assert_eq!(capacity.receiver, None);
     let getter = realization(&libraries, capacity.getter.external_identity);
     assert!(getter.parameter_identities.is_empty());
@@ -652,6 +661,60 @@ fn an_enum_class_links_its_implicit_members_by_identity() {
         assert_eq!(linked, external);
         assert_eq!(realization.dependency_callable, Some(identity));
     }
+}
+
+#[test]
+fn a_member_header_stays_with_its_serialized_declaration_when_its_class_links_elsewhere() {
+    let archive = fixture_archive();
+    let metadata = KlibLibraries::from_named_packages("signatures", fixture_packages(&archive))
+        .expect("fixture metadata");
+    let class = identity("Singleton");
+    let signature = KlibPublicIdSignature::classifier(class);
+    let original = read_declaration_trees(&archive).expect("fixture IR");
+    let (_, original_class) = original
+        .classes_with_signature(&KlibIrSignature::Public(signature))
+        .next()
+        .expect("the fixture class");
+    let mut arena = KlibIrArena::default();
+    let empty_class = arena.push_class(KlibIrClass {
+        base: original_class.base.clone(),
+        name: original_class.name.clone(),
+        this_receiver: None,
+        type_parameters: Vec::new(),
+        supertypes: Vec::new(),
+        members: Vec::new(),
+        value_class_representation: None,
+        sealed_subclasses: Vec::new(),
+    });
+    let replacement = KlibIrModuleTrees::from_trees(vec![KlibIrDeclarationTree {
+        arena,
+        declaration: KlibIrMember::Class(empty_class),
+    }])
+    .expect("replacement IR");
+    let bodies = KlibDeclarationBodies::from_body_libraries(vec![
+        KlibBodyLibrary::new("signatures".to_owned(), [], original),
+        KlibBodyLibrary::new("replacement".to_owned(), [], replacement),
+    ])
+    .expect("distinct modules")
+    .linked_by(KlibSignatureLink::LastLibrary);
+    let libraries = KlibLibraries::over_with_bodies(metadata.inventory, bodies);
+    let nominal_class = libraries
+        .klib_body_class_contract(class)
+        .expect("class contract");
+    assert_eq!(nominal_class.module, "replacement");
+
+    let shape = classifier(&libraries, "Singleton");
+    let function = single_function(&shape, "ping");
+    let record = realization(&libraries, function.callable.external_identity);
+    let callable = record.klib_body_callable().expect("serialized callable");
+    assert_eq!(callable.identity().module, "signatures");
+    let contract = callable.class_contract().expect("declaring class contract");
+    assert_eq!(contract.module, callable.identity().module);
+    assert!(libraries
+        .declaration_bodies()
+        .class_member_header(callable.identity(), &contract.signature, None)
+        .expect("a unique exact class member")
+        .is_some());
 }
 
 /// The actual `Box` of the native fragment is the only `Box` metadata declares; the common
@@ -782,20 +845,22 @@ fn fixture_classes_realize_the_signatures_their_ir_declares() {
         realized.extend(realized_identities(&libraries, local));
     }
     let mut namespace_identities = Vec::new();
-    for (owner, name) in [
-        ("Registry", "create"),
-        ("Registry", "size"),
-        ("Registry", "label"),
-        ("Registry", "named"),
-        ("Registry", "capacity"),
-        ("Color", "values"),
-        ("Color", "valueOf"),
+    let package = SymbolNamespace::Package(type_name(PACKAGE));
+    for (namespace, name) in [
+        (SymbolNamespace::Classifier(identity("Registry")), "create"),
+        (SymbolNamespace::Classifier(identity("Registry")), "size"),
+        (SymbolNamespace::Classifier(identity("Registry")), "label"),
+        (package, "named"),
+        (package, "capacity"),
+        (SymbolNamespace::Classifier(identity("Color")), "values"),
+        (SymbolNamespace::Classifier(identity("Color")), "valueOf"),
     ] {
-        let symbols = libraries.symbols(SymbolNamespace::Classifier(identity(owner)), name);
-        for function in symbols.callables.functions() {
+        let symbols = libraries.symbols(namespace, name);
+        let callables = Callables::concat([&symbols.callables, &symbols.companion_extensions]);
+        for function in callables.functions() {
             namespace_identities.extend(function.callable.external_identity);
         }
-        for property in symbols.callables.properties() {
+        for property in callables.properties() {
             namespace_identities.extend(property.getter.external_identity);
             namespace_identities.extend(
                 property

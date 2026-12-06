@@ -202,12 +202,22 @@ pub fn stdlib_klib_available(target: TestTarget) -> bool {
 
 /// A fresh semantic platform for one compilation against that stdlib KLIB.
 fn stdlib_platform(
-    target: krusty::compilation_target::CompilationTarget,
+    target: TestTarget,
     dependencies: &[PathBuf],
     friend_dependencies: &[PathBuf],
-    profile: krusty::kotlin_version::ReferenceProfile,
-) -> PlatformLibraries {
-    STDLIB_KLIBS.with(|opened| {
+    directive_source: &str,
+    features: &krusty::features::LangFeatures,
+) -> Result<PlatformLibraries, Outcome> {
+    let configuration =
+        krusty::conformance::platform_compiler_configuration(directive_source, target)
+            .map_err(Outcome::Harness)?;
+    let api_version = configuration
+        .api_version
+        .or(configuration.language_version)
+        .unwrap_or_else(|| features.api_version());
+    let target = target.compilation_target();
+    let profile = features.reference();
+    Ok(STDLIB_KLIBS.with(|opened| {
         if !dependencies.is_empty() {
             let dependencies = dependencies
                 .iter()
@@ -225,7 +235,7 @@ fn stdlib_platform(
                         panic!("opening the {target:?} dependency KLIBs: {error}")
                     });
             return PlatformLibraries {
-                semantics: Box::new(libraries),
+                semantics: Box::new(libraries.with_api_version(api_version)),
                 native_imports,
             };
         }
@@ -234,7 +244,7 @@ fn stdlib_platform(
             opened.iter().find(|(opened, _, _)| *opened == target)
         {
             return PlatformLibraries {
-                semantics: Box::new(libraries.for_compilation()),
+                semantics: Box::new(libraries.for_compilation().with_api_version(api_version)),
                 native_imports: native_imports.clone(),
             };
         }
@@ -242,12 +252,12 @@ fn stdlib_platform(
             open_klib_inputs(target, platform_inputs(target), Vec::new(), profile)
                 .unwrap_or_else(|error| panic!("opening the {target:?} stdlib KLIB: {error}"));
         let compilation = PlatformLibraries {
-            semantics: Box::new(libraries.for_compilation()),
+            semantics: Box::new(libraries.for_compilation().with_api_version(api_version)),
             native_imports: native_imports.clone(),
         };
         opened.push((target, libraries, native_imports));
         compilation
-    })
+    }))
 }
 
 /// The compiler plugins a case's directives enable (`// WITH_ATOMICFU`, `// WITH_SERIALIZATION`)
@@ -471,7 +481,7 @@ pub fn compile_with_features<B: Backend>(
     let PlatformLibraries {
         semantics,
         native_imports,
-    } = stdlib_platform(compilation_target, &dependencies, &[], features.reference());
+    } = stdlib_platform(target, &dependencies, &[], directive_source, features)?;
     let platform = krusty::frontend::PlatformProvider::new(compilation_target, semantics)
         .with_native_plugins(directive_plugins(directive_source, compilation_target));
     let mut diags = DiagSink::new();
@@ -590,11 +600,12 @@ pub fn analyze_module(
         semantics,
         native_imports,
     } = stdlib_platform(
-        backend_target,
+        target,
         &dependencies,
         module_dependencies.friends,
-        features.reference(),
-    );
+        directive_source,
+        &features,
+    )?;
     let platform = krusty::frontend::PlatformProvider::new(backend_target, semantics)
         .with_native_plugins(directive_plugins(directive_source, backend_target));
     let diagnostics_start = diags.diags.len();
@@ -1460,6 +1471,14 @@ fn lane_outcome(
                 lane.compile_modules_and_run(scratch, stem, &units, &source)
             })
         };
+        // kotlinc links a graph that declares a classifier in several modules through KLIBs, which
+        // bind every use of its signature to one declaration. The source route has no such link,
+        // so the KLIB route is this graph's verdict.
+        if krusty::conformance::declares_a_classifier_in_several_units(&units) {
+            return timed(Stage::Lane, || {
+                lane.compile_klib_modules_and_run(scratch, stem, &units, &source)
+            });
+        }
         if !klib_route.enabled() {
             return source_route();
         }

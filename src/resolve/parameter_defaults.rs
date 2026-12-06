@@ -8,14 +8,79 @@
 //! `@Suppress` on any enclosing element: its type reference and its default are checked inside
 //! their policies.
 
+mod version_validation;
+
+use std::cmp::Ordering;
+use std::rc::Rc;
+
+use krusty_core::maven_version::ComparableVersion;
+
 use super::{Checker, CheckerScope, PlatformNarrowing};
 use crate::ast::{AnnotationRef, ExprId};
-use crate::types::{Ty, TyKind};
+use crate::diag::{names::INVALID_DEFAULT_VALUE_DEPENDENCY, Span};
+use crate::fir::{DeclarationId, DeclarationKind};
+use crate::fx_hash::{HashMap, HashSet};
+use crate::types::{AnnotationValue, Ty, TyKind};
+
+pub(super) const INTRODUCED_AT: &str = "kotlin/IntroducedAt";
+
+#[derive(Default)]
+pub(super) struct DefaultParameterChecks {
+    uninitialized: HashMap<u32, String>,
+    active_versions: Vec<ActiveDefaultVersion>,
+    reported_version_reads: HashSet<ExprId>,
+}
+
+struct ActiveDefaultVersion {
+    parameters: Rc<[Option<VersionedParameter>]>,
+    position: usize,
+}
+
+struct VersionedParameter {
+    identity: Option<u32>,
+    annotation: Span,
+    spelling: String,
+    version: ComparableVersion,
+}
+
+impl ActiveDefaultVersion {
+    fn invalid_dependency(&self, identity: u32) -> Option<(&str, &str)> {
+        let referenced = self
+            .parameters
+            .iter()
+            .flatten()
+            .find(|parameter| parameter.identity == Some(identity))?;
+        let current = self.parameters[self.position].as_ref();
+        current
+            .is_none_or(|current| {
+                referenced.version.cmp_as_kotlinc(&current.version) == Ordering::Greater
+            })
+            .then(|| {
+                (
+                    referenced.spelling.as_str(),
+                    current.map_or("initial version", |parameter| parameter.spelling.as_str()),
+                )
+            })
+    }
+}
+
+fn version_argument(arguments: &[(String, AnnotationValue)]) -> Option<&str> {
+    arguments
+        .iter()
+        .find_map(|(name, value)| match (name.as_str(), value) {
+            ("version", AnnotationValue::String(value)) => value.as_str(),
+            _ => None,
+        })
+}
 
 #[derive(Clone, Copy)]
-pub(super) enum ParameterDefaultFlow {
+pub(super) enum ParameterDefaultFlow<'a> {
     Function,
-    Constructor,
+    Member(&'a crate::ast::FunDecl),
+    LocalFunction(crate::diag::Span),
+    Constructor {
+        annotation: Option<crate::diag::Span>,
+    },
 }
 
 /// One declared parameter: its identity, its default, and the annotations written on it, whose
@@ -24,7 +89,9 @@ pub(super) enum ParameterDefaultFlow {
 pub(super) struct DeclaredParameter<'p> {
     pub(super) name: &'p str,
     pub(super) default: Option<ExprId>,
+    is_vararg: bool,
     pub(super) declaration: crate::diag::Span,
+    pub(super) name_span: Option<crate::diag::Span>,
     pub(super) annotations: &'p [AnnotationRef],
     pub(super) annotation_args: &'p [Vec<ExprId>],
 }
@@ -34,7 +101,9 @@ impl<'p> From<&'p crate::ast::Param> for DeclaredParameter<'p> {
         Self {
             name: &parameter.name,
             default: parameter.default,
+            is_vararg: parameter.is_vararg,
             declaration: parameter.span,
+            name_span: parameter.name_span,
             annotations: &parameter.annotations,
             annotation_args: &parameter.annotation_args,
         }
@@ -46,16 +115,28 @@ impl<'p> From<&'p crate::ast::PropParam> for DeclaredParameter<'p> {
         Self {
             name: &parameter.name,
             default: parameter.default,
+            is_vararg: parameter.is_vararg,
             declaration: parameter.declaration_span,
+            name_span: (!parameter.is_script_parameter).then_some(parameter.span),
             annotations: &parameter.annotations,
             annotation_args: &parameter.annotation_args,
         }
     }
 }
 
-impl ParameterDefaultFlow {
+impl ParameterDefaultFlow<'_> {
+    pub(super) fn primary_constructor(class: &crate::ast::ClassDecl) -> Self {
+        Self::Constructor {
+            annotation: class.is_annotation().then_some(
+                class
+                    .primary_constructor_signature_span
+                    .unwrap_or(class.name_span),
+            ),
+        }
+    }
+
     fn checks_definite_assignment(self) -> bool {
-        matches!(self, Self::Constructor)
+        matches!(self, Self::Constructor { .. })
     }
 }
 
@@ -117,7 +198,8 @@ impl Checker<'_> {
         scope: &CheckerScope<'_>,
         parameters: impl ExactSizeIterator<Item = DeclaredParameter<'p>>,
         parameter_types: &[Ty],
-        flow: ParameterDefaultFlow,
+        declaration: Option<DeclarationId>,
+        flow: ParameterDefaultFlow<'_>,
     ) {
         assert_eq!(
             parameters.len(),
@@ -125,6 +207,11 @@ impl Checker<'_> {
             "checked parameter declarations and semantic types must stay aligned"
         );
         let parameters = parameters.collect::<Vec<_>>();
+        for (parameter, &ty) in parameters.iter().zip(parameter_types) {
+            if let Some(span) = parameter.name_span {
+                self.checked_parameter_types.insert(span, ty);
+            }
+        }
         let identities = parameters
             .iter()
             .zip(parameter_types)
@@ -142,15 +229,57 @@ impl Checker<'_> {
                             name,
                             super::lexical_bindings::LexicalValueRole::Parameter(declaration),
                         );
-                        self.uninitialized_default_parameters
+                        self.default_parameter_checks
+                            .uninitialized
                             .insert(identity, name.to_string());
                         identity
                     })
                 },
             )
             .collect::<Vec<_>>();
-        for ((parameter, &ty), identity) in
-            parameters.into_iter().zip(parameter_types).zip(identities)
+        let versions = parameters
+            .iter()
+            .zip(&identities)
+            .enumerate()
+            .map(|(position, (&parameter, &identity))| {
+                let (spelling, annotation) =
+                    self.parameter_version(scope, declaration, position, parameter)?;
+                let version = ComparableVersion::new(&spelling);
+                Some(VersionedParameter {
+                    identity,
+                    annotation,
+                    spelling,
+                    version,
+                })
+            })
+            .collect::<Vec<_>>();
+        let has_versions = versions.iter().any(Option::is_some);
+        let invalid_owner = has_versions
+            && !self.signature_defaults_only
+            && (self.check_introduced_parameter_owner(declaration, flow)
+                || self.check_introduced_value_class_constructor(
+                    scope,
+                    declaration,
+                    flow,
+                    &parameters,
+                    &versions,
+                ));
+        if has_versions && !invalid_owner && !self.signature_defaults_only {
+            self.check_introduced_parameter_layout(
+                scope,
+                declaration,
+                &parameters,
+                parameter_types,
+                &versions,
+            );
+        }
+        let versions: Option<Rc<[Option<VersionedParameter>]>> =
+            (has_versions && !invalid_owner).then(|| versions.into());
+        for (position, ((parameter, &ty), identity)) in parameters
+            .into_iter()
+            .zip(parameter_types)
+            .zip(identities)
+            .enumerate()
         {
             if let Some(default) = parameter.default {
                 let policy_depth = self.push_declaration_policies(
@@ -161,7 +290,18 @@ impl Checker<'_> {
                 if self.signature_defaults_only {
                     self.signature_default_expression_depth += 1;
                 }
+                let active_versions = &mut self.default_parameter_checks.active_versions;
+                let version_depth = active_versions.len();
+                if let Some(versions) = &versions {
+                    active_versions.push(ActiveDefaultVersion {
+                        parameters: versions.clone(),
+                        position,
+                    });
+                }
                 self.expect_default_argument(scope, default, ty);
+                self.default_parameter_checks
+                    .active_versions
+                    .truncate(version_depth);
                 if flow.checks_definite_assignment() {
                     self.finish_executable_root(default);
                 }
@@ -171,30 +311,144 @@ impl Checker<'_> {
                 self.active_lexical_policies.truncate(policy_depth);
             }
             if let Some(identity) = identity {
-                self.uninitialized_default_parameters.remove(&identity);
+                self.default_parameter_checks
+                    .uninitialized
+                    .remove(&identity);
             }
         }
     }
 
-    pub(super) fn report_uninitialized_default_parameter_read(
+    pub(super) fn check_secondary_constructor_defaults(
         &mut self,
-        expression: ExprId,
-        flow_identity: u32,
+        scope: &CheckerScope<'_>,
+        class: &crate::ast::ClassDecl,
+        index: usize,
+        parameter_types: &[Ty],
+        class_declaration: Option<DeclarationId>,
     ) {
+        let constructor = &class.secondary_ctors[index];
+        // Defaults have no dispatch receiver and see preceding parameters in declaration order.
+        self.with_this_unavailable(|checker| {
+            let context_count = parameter_types
+                .len()
+                .saturating_sub(constructor.params.len());
+            checker.check_parameter_defaults(
+                scope,
+                constructor.params.iter().map(DeclaredParameter::from),
+                &parameter_types[context_count..],
+                checker.default_constructor_declaration(class_declaration, Some(index)),
+                ParameterDefaultFlow::Constructor {
+                    annotation: class.is_annotation().then_some(constructor.signature_span),
+                },
+            );
+        });
+    }
+
+    pub(super) fn default_constructor_declaration(
+        &self,
+        class: Option<DeclarationId>,
+        secondary: Option<usize>,
+    ) -> Option<DeclarationId> {
+        let sibling = u32::try_from(secondary.map_or(0, |index| index + 1)).ok()?;
+        self.resolved_index?
+            .owned_declaration(class?, DeclarationKind::Constructor, sibling)
+    }
+
+    fn parameter_version(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        declaration: Option<DeclarationId>,
+        position: usize,
+        parameter: DeclaredParameter<'_>,
+    ) -> Option<(String, Span)> {
+        let (annotation, arguments) = parameter
+            .annotations
+            .iter()
+            .zip(parameter.annotation_args)
+            .find(|(annotation, _)| {
+                // A constructor property can also carry annotations for its own accessors.
+                matches!(
+                    annotation.property_site,
+                    None | Some(crate::types::PropertyAnnotationSite::ValueParameter),
+                ) && self
+                    .annotation_identity_in_scope(scope, annotation)
+                    .is_some_and(|resolved| resolved.matches(INTRODUCED_AT))
+            })?;
+        let end = arguments
+            .iter()
+            .filter_map(|&argument| self.file.expr_span(argument))
+            .map(|span| span.hi)
+            .fold(annotation.name_end, u32::max);
+        let span = Span::new(annotation.at, end);
+        if let Some((index, declaration)) = self.resolved_index.zip(declaration) {
+            let position = u32::try_from(position).ok()?;
+            if let Some(version) = index
+                .parameter_applied_annotations(declaration, position)
+                .iter()
+                .find(|applied| {
+                    applied.annotation.matches(INTRODUCED_AT)
+                        && applied
+                            .written
+                            .as_ref()
+                            .and_then(|written| written.use_site)
+                            == annotation.property_site
+                })
+                .and_then(|applied| version_argument(&applied.arguments))
+            {
+                return Some((version.to_owned(), span));
+            }
+        }
+        // Body-local parameters can be checked before their applications have been published.
+        let diagnostic_count = self.diags.diags.len();
+        let application = self.use_site_application_values(scope, annotation, arguments);
+        self.diags.diags.truncate(diagnostic_count);
+        let (_, arguments) = application?;
+        version_argument(&arguments).map(|version| (version.to_owned(), span))
+    }
+
+    fn check_versioned_default_parameter_read(&mut self, expression: ExprId, flow_identity: u32) {
+        let invalid = self
+            .default_parameter_checks
+            .active_versions
+            .iter()
+            .rev()
+            .find_map(|active| active.invalid_dependency(flow_identity));
+        if let Some((referenced, current)) = invalid {
+            if !self.suppresses_diagnostic(INVALID_DEFAULT_VALUE_DEPENDENCY.as_str())
+                && self
+                    .default_parameter_checks
+                    .reported_version_reads
+                    .insert(expression)
+            {
+                let message = format!("Parameter with version '{referenced}' is used in the default value of a parameter with a lower version '{current}'.");
+                self.diags.error_named(
+                    self.span(expression),
+                    INVALID_DEFAULT_VALUE_DEPENDENCY,
+                    message,
+                );
+            }
+        }
+    }
+
+    pub(super) fn check_default_parameter_read(&mut self, expression: ExprId, flow_identity: u32) {
+        self.check_versioned_default_parameter_read(expression, flow_identity);
         let Some(name) = self
-            .uninitialized_default_parameters
+            .default_parameter_checks
+            .uninitialized
             .get(&flow_identity)
             .cloned()
         else {
             return;
         };
-        if self
-            .reported_uninitialized_default_parameter_reads
-            .insert(expression)
+        if !self.suppresses_diagnostic(crate::diag::names::UNINITIALIZED_PARAMETER.as_str())
+            && self
+                .reported_uninitialized_default_parameter_reads
+                .insert(expression)
         {
-            self.diags.error(
+            self.diags.error_named(
                 self.span(expression),
-                format!("parameter '{name}' is uninitialized here."),
+                crate::diag::names::UNINITIALIZED_PARAMETER,
+                format!("Parameter '{name}' is uninitialized here."),
             );
         }
     }
@@ -205,19 +459,22 @@ impl Checker<'_> {
         flow_identity: u32,
     ) {
         let Some(name) = self
-            .uninitialized_default_parameters
+            .default_parameter_checks
+            .uninitialized
             .get(&flow_identity)
             .cloned()
         else {
             return;
         };
-        if self
-            .reported_uninitialized_default_parameter_writes
-            .insert(statement)
+        if !self.suppresses_diagnostic(crate::diag::names::UNINITIALIZED_PARAMETER.as_str())
+            && self
+                .reported_uninitialized_default_parameter_writes
+                .insert(statement)
         {
-            self.diags.error(
+            self.diags.error_named(
                 self.assignment_target_span(statement),
-                format!("parameter '{name}' is uninitialized here."),
+                crate::diag::names::UNINITIALIZED_PARAMETER,
+                format!("Parameter '{name}' is uninitialized here."),
             );
         }
     }

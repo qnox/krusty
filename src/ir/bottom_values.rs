@@ -113,7 +113,7 @@ impl IrFile {
         expression: ExprId,
         leaf: &impl Fn(ExprId, &IrExpr) -> bool,
     ) -> bool {
-        self.expr_diverges_by_use(expression, false, leaf)
+        self.expr_diverges_with_completion(expression, false, &|_| true, leaf)
     }
 
     /// Whether evaluating `expression` for effect always transfers control. A bottom completion
@@ -125,13 +125,16 @@ impl IrFile {
         expression: ExprId,
         leaf: &impl Fn(ExprId, &IrExpr) -> bool,
     ) -> bool {
-        self.expr_diverges_by_use(expression, true, leaf)
+        self.expr_diverges_with_completion(expression, true, &|_| true, leaf)
     }
 
-    fn expr_diverges_by_use(
+    /// Compute divergence for a consumer that may leave bottom producers without their
+    /// synthesized completion. Explicit control transfers still diverge in either mode.
+    pub fn expr_diverges_with_completion(
         &self,
         expression: ExprId,
         discarded: bool,
+        complete_bottom: &impl Fn(ExprId) -> bool,
         leaf: &impl Fn(ExprId, &IrExpr) -> bool,
     ) -> bool {
         match self.expr(expression) {
@@ -139,30 +142,40 @@ impl IrFile {
             | IrExpr::Throw { .. }
             | IrExpr::Break { .. }
             | IrExpr::Continue { .. } => true,
-            IrExpr::BottomValue { completion, .. } => {
-                !discarded || completion.diverges_when_discarded()
+            IrExpr::BottomValue {
+                producer,
+                completion,
+            } => {
+                if complete_bottom(expression) {
+                    !discarded || completion.diverges_when_discarded()
+                } else {
+                    self.expr_diverges_with_completion(*producer, discarded, complete_bottom, leaf)
+                }
             }
             IrExpr::Block { stmts, value } => {
-                stmts
-                    .last()
-                    .is_some_and(|stmt| self.expr_diverges_by_use(*stmt, true, leaf))
-                    || value.is_some_and(|value| self.expr_diverges_by_use(value, discarded, leaf))
+                stmts.last().is_some_and(|stmt| {
+                    self.expr_diverges_with_completion(*stmt, true, complete_bottom, leaf)
+                }) || value.is_some_and(|value| {
+                    self.expr_diverges_with_completion(value, discarded, complete_bottom, leaf)
+                })
             }
-            IrExpr::TypeOp { arg, .. } => self.expr_diverges_by_use(*arg, false, leaf),
+            IrExpr::TypeOp { arg, .. } => {
+                self.expr_diverges_with_completion(*arg, false, complete_bottom, leaf)
+            }
             IrExpr::SetValue { value, .. } | IrExpr::SetStatic { value, .. } => {
-                self.expr_diverges_by_use(*value, false, leaf)
+                self.expr_diverges_with_completion(*value, false, complete_bottom, leaf)
             }
             IrExpr::SetField {
                 receiver, value, ..
             } => {
-                self.expr_diverges_by_use(*receiver, false, leaf)
-                    || self.expr_diverges_by_use(*value, false, leaf)
+                self.expr_diverges_with_completion(*receiver, false, complete_bottom, leaf)
+                    || self.expr_diverges_with_completion(*value, false, complete_bottom, leaf)
             }
             IrExpr::When { branches, .. } => {
                 branches.iter().any(|(condition, _)| condition.is_none())
-                    && branches
-                        .iter()
-                        .all(|(_, body)| self.expr_diverges_by_use(*body, discarded, leaf))
+                    && branches.iter().all(|(_, body)| {
+                        self.expr_diverges_with_completion(*body, discarded, complete_bottom, leaf)
+                    })
             }
             IrExpr::Try {
                 body,
@@ -170,11 +183,17 @@ impl IrFile {
                 finally,
                 ..
             } => {
-                finally.is_some_and(|finally| self.expr_diverges_by_use(finally, true, leaf))
-                    || (self.expr_diverges_by_use(*body, discarded, leaf)
-                        && catches
-                            .iter()
-                            .all(|catch| self.expr_diverges_by_use(catch.body, discarded, leaf)))
+                finally.is_some_and(|finally| {
+                    self.expr_diverges_with_completion(finally, true, complete_bottom, leaf)
+                }) || (self.expr_diverges_with_completion(*body, discarded, complete_bottom, leaf)
+                    && catches.iter().all(|catch| {
+                        self.expr_diverges_with_completion(
+                            catch.body,
+                            discarded,
+                            complete_bottom,
+                            leaf,
+                        )
+                    }))
             }
             _ => leaf(expression, self.expr(expression)),
         }

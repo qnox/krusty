@@ -4,6 +4,7 @@
 //! are lowered in the enum's own initialization frame, and the realization's initializer evaluates
 //! them in declaration order before constructing the constant, as kotlinc's class initializer does.
 
+use super::super::body_lowering::{BodyLowering, LoweredFunction};
 use super::*;
 use crate::ir::{IrConstructorTarget, IrEnumEntry};
 
@@ -78,6 +79,72 @@ impl<'s> Linker<'_, 's> {
         Ok(Some((classifier, member)))
     }
 
+    /// Lower the deferred, ordered argument expressions after all selected constructor targets
+    /// have been materialized in this class.
+    pub(super) fn lower_enum_entry_arguments(
+        &mut self,
+        ir: &mut IrFile,
+        builtins: &IrBuiltinOperators,
+        body: &PendingBody<'s>,
+    ) -> Result<bool, KlibBodyDeclineReason> {
+        let Some((class, PendingInitialization::EnumEntries(entries))) = &body.initialization
+        else {
+            return Ok(false);
+        };
+        let arguments = entries
+            .iter()
+            .map(|entry| {
+                let constructor =
+                    self.enum_entry_constructor(ir, *class, entry.secondary.as_ref())?;
+                Ok((constructor, entry.arguments.as_slice()))
+            })
+            .collect::<Result<Vec<_>, KlibBodyDeclineReason>>()?;
+        BodyLowering::new(
+            body.arena,
+            LoweredFunction {
+                symbol: body.symbol,
+                function: body.function,
+            },
+            &body.header,
+            builtins,
+            ir,
+            self,
+        )
+        .enum_entry_arguments(*class, &arguments)?;
+        Ok(true)
+    }
+
+    /// Materialize a selected secondary only after the primary constructor has registered the
+    /// enum. A secondary that reached the enum through its delegation is then already available.
+    fn enum_entry_constructor(
+        &mut self,
+        ir: &mut IrFile,
+        class: crate::ir::ClassId,
+        secondary: Option<&KlibDependencyCallable>,
+    ) -> Result<IrConstructorTarget, KlibBodyDeclineReason> {
+        let Some(identity) = secondary else {
+            return Ok(IrConstructorTarget::UNRESTRICTED_PRIMARY);
+        };
+        let Some(KlibCalleeFact::Selected(selected)) = self.sources.callees.get(identity) else {
+            return Err(KlibBodyDeclineReason::SignatureMismatch(
+                "an enum entry's constructor has no unique provider declaration".to_owned(),
+            ));
+        };
+        self.materialize_class(ir, identity, selected[0])?;
+        let secondary = self
+            .constructors
+            .get(identity)
+            .filter(|_| self.classes.get(identity) == Some(&class))
+            .and_then(|constructor| constructor.secondary)
+            .ok_or(KlibBodyDeclineReason::UnsupportedDeclaration(
+                "an enum entry's secondary constructor without admitted initialization",
+            ))?;
+        Ok(IrConstructorTarget {
+            ordinal: u32::try_from(secondary + 1).expect("a constructor ordinal fits u32"),
+            access: crate::ir::IrConstructorAccess::Unrestricted,
+        })
+    }
+
     /// Queue the frame that lowers the arguments of each constant of the materialized enum
     /// `class`. It is the enum's static initialization, not a function: the lowered arguments
     /// become the constants' own, which the shared enum realization evaluates.
@@ -102,16 +169,12 @@ impl<'s> Linker<'_, 's> {
             function: initializer,
             initialization: Some((
                 class,
-                PendingInitialization::EnumEntries(
-                    plan.entries
-                        .iter()
-                        .map(|entry| entry.arguments.clone())
-                        .collect(),
-                ),
+                PendingInitialization::EnumEntries(plan.entries.clone()),
             )),
             value_member: None,
             local_body: None,
             static_initialization: None,
+            constructor_instance: None,
         });
     }
 }

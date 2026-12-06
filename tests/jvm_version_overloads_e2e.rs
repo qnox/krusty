@@ -1,0 +1,234 @@
+//! `@IntroducedAt` on a function's parameters: from Kotlin 2.5 kotlinc's JVM backend publishes, for
+//! each release before a parameter was introduced, a deprecated wrapper keeping the parameters
+//! introduced up to that release. Wrappers follow every declared member, newest first, and the
+//! initial version's last. A wrapper is a function of its own: it forwards to the declaration's
+//! `$default` stub, and when it keeps a defaulted parameter it has a `$default` stub too, which
+//! evaluates the defaults of the parameters it keeps. Each class is compared byte for byte with
+//! kotlinc's.
+
+use super::common;
+
+const FUNCTIONS: &str = "@file:OptIn(ExperimentalVersionOverloading::class)
+package p
+
+fun top(a: Int, @IntroducedAt(\"1\") b: String = \"b\", @IntroducedAt(\"2\") c: String = \"c\") =
+    a.toString() + b + c
+
+fun String.ext(@IntroducedAt(\"1\") suffix: String = \"\") = this + suffix
+
+fun chained(
+    base: Int = 1,
+    @IntroducedAt(\"1.9\") minor: Int = 19,
+    @IntroducedAt(\"1.10-beta2\") beta: Int = minor + 1,
+    @IntroducedAt(\"1.10\") stable: Int = beta + 1,
+): String = \"$base/$minor/$beta/$stable\"
+
+fun equivalent(
+    @IntroducedAt(\"1\") first: Int = 1,
+    @IntroducedAt(\"01\") second: Int = 2,
+    @IntroducedAt(\"2\") third: Int = 3,
+): Int = first + second + third
+
+fun <T : Number> generic(t: T, @IntroducedAt(\"1\") label: String = \"\"): String = t.toString() + label
+
+fun nested(
+    @IntroducedAt(\"1\") first: Int = 1,
+    @IntroducedAt(\"1-0.1\") second: Int = 2,
+    @IntroducedAt(\"2\") third: Int = 3,
+): Int = first + second + third
+
+class C {
+    fun member(number: Int, @IntroducedAt(\"1\") extra: String = \"Extra\"): String = number.toString() + extra
+    fun String.memberExt(number: Int, @IntroducedAt(\"1\") extra: String = \"Extra\"): String = this + number + extra
+}
+";
+
+/// Compile `src`, saved as `<stem>.kt`, with kotlinc 2.5.0 and with krusty under that release's
+/// language settings, and assert each of `classes` is byte-identical.
+fn assert_classes_identical_on_2_5(stem: &str, src: &str, classes: &[&str]) {
+    let release = krusty::kotlin_version::KotlinVersion::V2_5_0;
+    let name = release.to_string();
+    let work = common::scratch_dir().expect("allocate a scratch directory");
+    let reference = work.join("kotlinc");
+    let source = work.join(format!("{stem}.kt"));
+    std::fs::write(&source, src).expect("write the fixture");
+    let stdlib = common::kotlinc_server::kotlinc_lib_for_release(&name)
+        .unwrap_or_else(|| panic!("kotlinc {name}"))
+        .join("kotlin-stdlib.jar");
+    let args = vec![
+        source.to_string_lossy().into_owned(),
+        "-no-stdlib".to_string(),
+        "-cp".to_string(),
+        stdlib.to_string_lossy().into_owned(),
+        "-d".to_string(),
+        reference.to_string_lossy().into_owned(),
+    ];
+    let (code, stderr) = common::kotlinc_server::kotlinc_compile_for_release(&name, &args)
+        .unwrap_or_else(|| panic!("kotlinc {name}"));
+    assert_eq!(code, 0, "{stem}: kotlinc {name}: {stderr}");
+    let settings = krusty::language_settings::LanguageSettings::for_release(
+        release,
+        krusty::language_version::LanguageVersion::default_for(release),
+        None,
+        &[],
+    )
+    .expect("release settings");
+    let ours = common::source_set_compile::compile(
+        &[(&format!("{stem}.kt"), src)],
+        std::slice::from_ref(&stdlib),
+        Some(common::jdk_modules().as_path()),
+        None,
+        Some(settings.language_version.metadata_version()),
+        &settings,
+    )
+    .unwrap_or_else(|| panic!("{stem}: krusty compiles under {name}"));
+    let mut differences = Vec::new();
+    for class in classes {
+        let expected = std::fs::read(reference.join(format!("{class}.class")))
+            .expect("kotlinc emits the class");
+        let actual = ours
+            .iter()
+            .find(|(emitted, _)| emitted.trim_end_matches(".class") == *class)
+            .map(|(_, bytes)| bytes)
+            .expect("krusty emits the class");
+        if &expected != actual {
+            differences.push(common::exact_class_difference(class, &expected, actual));
+        }
+    }
+    let _ = std::fs::remove_dir_all(&work);
+    assert!(
+        differences.is_empty(),
+        "classes differ from kotlinc's build:\n\n{}",
+        differences.join("\n\n")
+    );
+}
+
+#[test]
+fn later_default_parameters_keep_their_named_flow_diagnostic() {
+    let source = r#"fun direct(a: Int = later, later: Int = 0): Int = a
+fun closure(a: () -> Int = { later }, later: Int = 0): Int = a()
+
+@OptIn(ExperimentalVersionOverloading::class)
+fun versioned(@IntroducedAt("1") a: Int = later, @IntroducedAt("2") later: Int = 0): Int = a
+"#;
+    let args = ["-Xrender-internal-diagnostic-names".into()];
+    common::assert_error_blocks_match_kotlinc(&[("DefaultParameterReads.kt", source)], &args);
+}
+
+#[test]
+fn version_wrappers_match_kotlinc() {
+    assert_classes_identical_on_2_5(
+        "VersionWrappers",
+        FUNCTIONS,
+        &["p/VersionWrappersKt", "p/C"],
+    );
+}
+
+const SINGLETON: &str = r#"@file:OptIn(ExperimentalVersionOverloading::class)
+package p
+
+object Singleton {
+    private val initial = "O"
+
+    @JvmStatic
+    fun render(receiver: Singleton = this, @IntroducedAt("1") suffix: String = "K"): String =
+        receiver.initial + suffix
+}
+"#;
+
+#[test]
+fn a_singleton_wrapper_default_reads_its_static_receiver() {
+    assert_classes_identical_on_2_5("SingletonVersions", SINGLETON, &["p/Singleton"]);
+}
+
+#[test]
+fn a_default_cannot_invoke_a_function_value_from_a_later_version() {
+    let source = r#"@file:OptIn(ExperimentalVersionOverloading::class)
+import kotlin.IntroducedAt as Since
+
+private const val VERSION = "2"
+
+fun calculate(@Since(version = VERSION) added: () -> Int = { 42 }, initial: Int = added()) = initial
+"#;
+    let result = common::compiler_diagnostics_with_shared_args(
+        &[("VersionedDefault.kt", source)],
+        &[],
+        &["-Xrender-internal-diagnostic-names".into()],
+    );
+    let reference = common::compiler_errors(&result.reference_stderr);
+    assert_ne!(result.reference_code, 0);
+    assert_ne!(result.krusty_code, 0);
+    assert_eq!(reference.len(), 1, "{}", result.reference_stderr);
+    assert!(reference[0]
+        .message
+        .starts_with("[INVALID_DEFAULT_VALUE_DEPENDENCY]"));
+    let actual =
+        common::compiler_errors(&format!("{}{}", result.krusty_stderr, result.krusty_stdout));
+    assert_eq!(actual, reference);
+}
+
+#[test]
+fn introduced_parameters_follow_kotlincs_parameter_layout_rules() {
+    let source = r#"@file:OptIn(kotlin.ExperimentalVersionOverloading::class)
+fun withoutDefault(@IntroducedAt("1") x: Int) = x
+fun variadic(@IntroducedAt("1") vararg x: Int) = x.size
+fun descending(@IntroducedAt("2") a: Int = 0, @IntroducedAt("1") b: Int = 1) = a + b
+fun requiredAfter(@IntroducedAt("1") a: Int = 0, b: Int) = a + b
+class Constructor(@IntroducedAt("1") val x: Int)
+fun allowed(@IntroducedAt("2") a: Int = 0, @IntroducedAt("2") b: Int = 0, body: () -> Int) = a + b + body()
+"#;
+    common::assert_named_error_blocks_match_kotlinc(&[("ParameterLayout.kt", source)]);
+}
+
+#[test]
+fn introduced_parameters_follow_kotlincs_callable_owner_rules() {
+    let source = r#"@file:OptIn(ExperimentalVersionOverloading::class)
+import kotlin.IntroducedAt
+
+abstract class AbstractOwner {
+    abstract fun abstractMember(@IntroducedAt("1") x: Int = 0): Int
+    fun finalMember(@IntroducedAt("1") x: Int = 0) = x
+}
+interface InterfaceOwner {
+    fun withBody(@IntroducedAt("1") x: Int = 0) = x
+    private fun helper(@IntroducedAt("1") x: Int = 0) = x
+}
+open class OpenOwner(@IntroducedAt("1") x: Int = 0) {
+    open fun openMember(@IntroducedAt("1") x: Int = 0) = x
+}
+annotation class AnnotationOwner(@IntroducedAt("1") val x: Int = 0)
+annotation class ExplicitConstructor constructor(@IntroducedAt("1") val x: Int = 0)
+fun enclosing(): Int {
+    fun local(@IntroducedAt("1") x: Int = 0) = x
+    return local()
+}
+class FinalOwner {
+    fun allowed(@IntroducedAt("1") x: Int = 0) = x
+}
+"#;
+    common::assert_named_error_blocks_match_kotlinc(&[("VersionedOwners.kt", source)]);
+}
+
+#[test]
+fn versioned_value_constructors_follow_the_resolved_representation() {
+    let source = r#"// LANGUAGE: +FullValueClasses
+@file:OptIn(ExperimentalVersionOverloading::class)
+
+@JvmInline
+value class InlineDefault(@IntroducedAt("2.0") val x: Int = 0)
+
+@JvmInline
+value class InlineRequired(@IntroducedAt("2.0") val x: Int)
+
+@JvmInline
+value class InlineSecondary(val x: Int) {
+    constructor(prefix: String, @IntroducedAt("2.0") postfix: String = "") : this(prefix.length + postfix.length)
+}
+
+value class BoxedPair(val x: Int, @IntroducedAt("2.0") val y: Int = 0)
+value class BoxedSingle(@IntroducedAt("2.0") val x: Int = 0)
+"#;
+    let mut args = common::language_directives::kotlinc_args(source);
+    args.push("-Xrender-internal-diagnostic-names".into());
+    common::assert_error_blocks_match_kotlinc(&[("ValueClassVersions.kt", source)], &args);
+}

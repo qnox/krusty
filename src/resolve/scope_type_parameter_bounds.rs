@@ -9,7 +9,7 @@ impl CheckerScope<'_> {
     pub(super) fn map_tparam_identity<T>(
         &self,
         identity: TyParamName,
-        read: impl Fn(&[Ty], bool) -> T,
+        read: impl Fn(Ty, &[Ty], bool) -> T,
     ) -> Option<T> {
         for rung in self.classifier_rungs() {
             let mut matched = None;
@@ -26,7 +26,7 @@ impl CheckerScope<'_> {
                     bound.non_null().kind(),
                     TyKind::TyParam(found, _) | TyKind::Var(found, _) if found == identity
                 ) {
-                    matched = Some(read(extra_bounds, *reified));
+                    matched = Some(read(*bound, extra_bounds, *reified));
                 }
             });
             if matched.is_some() {
@@ -42,7 +42,7 @@ impl CheckerScope<'_> {
     pub(super) fn tparam_extra_bounds(&self, bound: Ty) -> Vec<Ty> {
         if let TyKind::TyParam(identity, _) | TyKind::Var(identity, _) = bound.non_null().kind() {
             return self
-                .map_tparam_identity(identity, |bounds, _| bounds.to_vec())
+                .map_tparam_identity(identity, |_, bounds, _| bounds.to_vec())
                 .unwrap_or_default();
         }
         let Some(want) = bound.obj_internal() else {

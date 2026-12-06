@@ -9,6 +9,7 @@
 
 use super::annotation_host_kind::AnnotationHostKind;
 use super::*;
+use crate::types::PropertyAnnotationSite;
 
 #[derive(Default)]
 pub(super) struct CheckedAnnotationApplications {
@@ -128,6 +129,7 @@ enum AnnotationApplicationHost {
         has_backing_field: bool,
         mutable: bool,
         constructor_parameter: bool,
+        top_level_with_initializer: bool,
     },
     NonProperty {
         declaration_target: AnnotationHostKind,
@@ -281,10 +283,12 @@ impl Checker<'_> {
             },
         );
         // The parser hoists a `companion { ... }` property as a classifier-associated extension,
-        // but an initialized/lateinit/explicit-field declaration still owns static storage on the
+        // (as is a `companion var C.x` extension), but an initialized/lateinit/explicit-field
+        // declaration still owns static storage on the
         // declaring classifier. Validate its `@field:` site from that semantic storage shape, not
         // from the parser-only receiver used to retain the association.
-        let companion_block_storage = property.is_companion_block_member
+        let companion_block_storage = (property.is_companion_block_member
+            || property.is_companion_extension)
             && (property.init.is_some()
                 || property.is_lateinit
                 || property.explicit_backing_field.is_some());
@@ -308,8 +312,24 @@ impl Checker<'_> {
                     has_backing_field,
                     mutable: property.is_var,
                     constructor_parameter: false,
+                    top_level_with_initializer: matches!(owner, PropertyAnnotationOwner::File)
+                        && !property.is_companion_block_member
+                        && property.init.is_some(),
                 },
             );
+        }
+        let setter_parameters = property.annotations.iter().filter(|annotation| {
+            include(annotation)
+                && annotation.property_site == Some(PropertyAnnotationSite::SetterParameter)
+        });
+        if property.is_var && setter_parameters.clone().next().is_some() {
+            let setter_depth =
+                self.push_accessor_policies(scope, property, PropertyAnnotationSite::Setter);
+            self.push_accessor_policies(scope, property, PropertyAnnotationSite::SetterParameter);
+            for annotation in setter_parameters {
+                self.check_required_setter_parameter_annotation(annotation);
+            }
+            self.active_lexical_policies.truncate(setter_depth);
         }
         policy_depth
     }
@@ -363,6 +383,7 @@ impl Checker<'_> {
                     has_backing_field: !owner_is_annotation,
                     mutable: parameter.is_var,
                     constructor_parameter: true,
+                    top_level_with_initializer: false,
                 }
             } else {
                 AnnotationApplicationHost::NonProperty {
@@ -510,7 +531,17 @@ impl Checker<'_> {
         } else {
             self.type_ref_ty_reported(scope, &reference)
         };
-        let internal = owner.kotlin_class_internal()?;
+        let Some(internal) = owner.kotlin_class_internal() else {
+            // kotlinc still resolves the arguments of an annotation that failed to resolve, and
+            // reports what is wrong with them.
+            if owner == Ty::Error {
+                for &argument in arguments {
+                    self.check_annotation_argument_value(scope, argument, Ty::Error);
+                }
+                self.report_non_constant_annotation_arguments(arguments);
+            }
+            return None;
+        };
         if !self.file.is_common
             && self.is_optional_expectation_classifier(internal)
             && !self.suppresses_diagnostic("OPTIONAL_DECLARATION_USAGE_IN_NON_COMMON_SOURCE")
@@ -531,29 +562,35 @@ impl Checker<'_> {
             );
             return Some(FoldedApplication::Rejected(internal));
         };
-        let applied =
-            if self.check_annotation_arguments(scope, annotation.span, &shape, arguments, None) {
-                match self.fold_annotation_application(
-                    owner,
-                    arguments,
-                    annotation.property_site,
-                    written_short_name(&annotation.name),
-                ) {
-                    Some(applied) => Some(applied),
-                    None => {
-                        if !self.report_non_constant_annotation_arguments(arguments) {
-                            self.diags.error(
-                                annotation.span,
-                                "annotation argument is not a supported compile-time constant"
-                                    .to_string(),
-                            );
-                        }
-                        None
+        let applied = if self.check_annotation_arguments(
+            scope,
+            internal,
+            annotation.span,
+            &shape,
+            arguments,
+            None,
+        ) {
+            match self.fold_annotation_application(
+                owner,
+                arguments,
+                annotation.property_site,
+                written_short_name(&annotation.name),
+            ) {
+                Some(applied) => Some(applied),
+                None => {
+                    if !self.report_non_constant_annotation_arguments(arguments) {
+                        self.diags.error(
+                            annotation.span,
+                            "annotation argument is not a supported compile-time constant"
+                                .to_string(),
+                        );
                     }
+                    None
                 }
-            } else {
-                None
-            };
+            }
+        } else {
+            None
+        };
         Some(FoldedApplication::Arguments(internal, applied))
     }
 
@@ -599,6 +636,16 @@ impl Checker<'_> {
                 }
                 let key = (annotation.span.lo, annotation.span.hi);
                 self.applied_annotations.record(key, applied);
+                if matches!(
+                    host,
+                    AnnotationApplicationHost::Property {
+                        constructor_parameter: true,
+                        ..
+                    }
+                ) && annotation.property_site == Some(PropertyAnnotationSite::SetterParameter)
+                {
+                    self.check_required_setter_parameter_annotation(annotation);
+                }
             }
         }
         Some(internal)
@@ -610,8 +657,55 @@ impl Checker<'_> {
         internal: TypeName,
         host: AnnotationApplicationHost,
     ) -> bool {
+        let valid_initialization = self.validate_eager_initialization(annotation, internal, host);
         if let AnnotationApplicationHost::Property { mutable, .. } = host {
-            return self.validate_immutable_volatile_property(mutable, annotation, internal);
+            return self.validate_immutable_volatile_property(mutable, annotation, internal)
+                && valid_initialization;
+        }
+        valid_initialization
+    }
+
+    /// The initialization annotation needs a top-level property with an initializer. The
+    /// ordinary annotation target check still reports an invalid local-variable application.
+    fn validate_eager_initialization(
+        &mut self,
+        annotation: &AnnotationRef,
+        internal: TypeName,
+        host: AnnotationApplicationHost,
+    ) -> bool {
+        if (internal != crate::types::wk::eager_initialization()
+            && internal != crate::types::wk::native_eager_initialization())
+            || !matches!(
+                host,
+                AnnotationApplicationHost::Property {
+                    top_level_with_initializer: false,
+                    ..
+                } | AnnotationApplicationHost::NonProperty {
+                    declaration_target: AnnotationHostKind::LocalVariable,
+                    ..
+                }
+            )
+        {
+            return true;
+        }
+        let span = Span::new(annotation.at, annotation.span.hi);
+        if self.file.language.forbid_non_top_level_eager_initialization {
+            let name = crate::diag::names::INAPPLICABLE_EAGER_INITIALIZATION_ERROR;
+            if self.suppresses_diagnostic(name.as_str()) {
+                return true;
+            }
+            self.diags.error_named(
+                span,
+                name,
+                crate::diagnostic_wording::INAPPLICABLE_EAGER_INITIALIZATION,
+            );
+            return false;
+        }
+        let name = crate::diag::names::INAPPLICABLE_EAGER_INITIALIZATION_WARNING;
+        if let Some(message) = &self.file.language.inapplicable_eager_initialization_warning {
+            if !self.suppresses_diagnostic(name.as_str()) {
+                self.diags.warning_named(span, name, message.clone());
+            }
         }
         true
     }
@@ -661,6 +755,7 @@ impl Checker<'_> {
                 has_backing_field,
                 mutable,
                 constructor_parameter,
+                ..
             } => (
                 Some(declaration_target),
                 Some(field_unavailable_target),

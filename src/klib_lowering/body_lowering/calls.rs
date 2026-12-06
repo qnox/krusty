@@ -907,17 +907,19 @@ impl BodyLowering<'_> {
             Callee::Local(function) => Some(self.ir.functions[function as usize].ret),
             _ => None,
         };
-        // Only a function of this unit is linked with defaults, so only it can be left to them:
-        // the call carries its supplied arguments and the omitted parameters, as a source call
-        // of a function of its own file does.
+        // A linked local function or a published dependency can fill omitted arguments at its
+        // default entry. Preserve the omitted parameter indices for the target to realize.
         if !operands.omitted.is_empty() {
-            let Callee::Local(function) = callee else {
-                unreachable!("only a unit function declares defaults a call may leave to");
-            };
-            callee = Callee::LocalWithDefaults {
-                function,
-                defaults: operands.omitted.into_boxed_slice(),
-            };
+            match &mut callee {
+                Callee::Local(function) => {
+                    callee = Callee::LocalWithDefaults {
+                        function: *function,
+                        defaults: operands.omitted.into_boxed_slice(),
+                    };
+                }
+                Callee::External { defaults, .. } => *defaults = operands.omitted,
+                _ => unreachable!("only a unit function or a dependency declares defaults"),
+            }
         }
         let (dispatch_receiver, args) = (operands.receiver, operands.args);
         // A backend calls a method with a dispatch slot through it, so a `super` call of one

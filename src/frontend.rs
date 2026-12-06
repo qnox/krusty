@@ -18,6 +18,7 @@ mod external_modifier_targets;
 mod header_validation;
 mod inline_preparation;
 mod library_classifiers;
+mod literal_spacing;
 mod local_class_names;
 pub(crate) use local_class_names::{
     settle_generated_class_names, ReferenceNameReads, ResolvedNamingFacts,
@@ -191,7 +192,7 @@ impl From<SourceSetAnalysis> for StreamingSourceSetAnalysis {
         drop(files);
         drop(types);
         drop(parse_errors);
-        let symbols = symbols.into_pass_two_symbols();
+        let symbols = symbols.into_pass_two_symbols(target);
         Self {
             target,
             symbols,
@@ -617,7 +618,9 @@ struct UnmatchedExpectRoots<'a> {
     matched: &'a crate::fx_hash::HashSet<crate::fir::DeclarationId>,
     incompatible: &'a crate::fx_hash::HashSet<crate::fir::DeclarationId>,
     symbols: &'a FrontendSymbols,
-    module_name: &'a str,
+    session: &'a Session,
+    sources: &'a [SourceInput<'a>],
+    target: CompilationTarget,
     silent: bool,
 }
 
@@ -631,7 +634,9 @@ fn report_unmatched_expect_roots(
         matched,
         incompatible,
         symbols,
-        module_name,
+        session,
+        sources,
+        target,
         silent,
     } = context;
     let mut unmatched = headers
@@ -684,23 +689,24 @@ fn report_unmatched_expect_roots(
             );
             continue;
         };
-        // The target is the PLATFORM's name for itself. A constant here would still say `for JVM`
-        // under another backend, so a provider that does not name itself is a broken contract
-        // rather than an invitation to pick one.
-        let Some(target) = symbols.libraries.diagnostic_target_name() else {
-            diags.error(
-                range,
-                format!(
-                    "internal error: the semantic platform did not name itself, so \
-                     {name} cannot be reported as unactualized"
-                ),
-            );
-            continue;
-        };
+        let compilation_module = session.module_name();
+        let declaration_module = sources
+            .get(source)
+            .and_then(|input| input.fragment)
+            .and_then(crate::source::SourceFragment::name)
+            .unwrap_or(compilation_module);
+        let package = headers.sources.get(stub.source).map(|file| file.package);
         diags.error_kind(
             range,
             crate::diag::DiagnosticKind::Actualization,
-            crate::diagnostic_wording::no_actual_for_expect(name, module_name, target),
+            crate::diagnostic_wording::no_actual_for_expect(
+                session.reference(),
+                name,
+                package,
+                declaration_module,
+                compilation_module,
+                target,
+            ),
         );
     }
 }
@@ -923,24 +929,27 @@ fn parse_source_kind(
     script_definition: &ScriptDefinition,
     features: &LangFeatures,
     diags: &mut DiagSink,
-) -> File {
+) -> (File, Vec<literal_spacing::SpacingError>) {
     if source.kind == SourceKind::Java {
-        return File::default();
+        return (File::default(), Vec::new());
     }
-    match source.kind {
+    let tokens = crate::lexer::lex(source.text, diags);
+    let file = match source.kind {
         SourceKind::Kotlin => {
-            let tokens = crate::lexer::lex(source.text, diags);
             crate::parser::parse_with_features(source.text, &tokens, diags, features)
         }
-        SourceKind::KotlinScript => parse_script(
+        SourceKind::KotlinScript => parse_script_tokens(
             source.text,
+            &tokens,
             source.file_stem,
             script_definition,
             features,
             diags,
         ),
         SourceKind::Java => unreachable!(),
-    }
+    };
+    let spacing = literal_spacing::collect(source.text, &tokens, features.reference().release());
+    (file, spacing)
 }
 
 /// Parse a Kotlin script as its script class. kotlinc names that class after the file, so a script
@@ -953,14 +962,25 @@ pub(crate) fn parse_script(
     diags: &mut DiagSink,
 ) -> File {
     let tokens = crate::lexer::lex(src, diags);
+    parse_script_tokens(src, &tokens, file_stem, definition, features, diags)
+}
+
+fn parse_script_tokens(
+    src: &str,
+    tokens: &[crate::lexer::Token],
+    file_stem: Option<&str>,
+    definition: &ScriptDefinition,
+    features: &LangFeatures,
+    diags: &mut DiagSink,
+) -> File {
     let Some(file_stem) = file_stem else {
         diags.error(
-            crate::diag::Span::new(0, 0),
+            Span::new(0, 0),
             "internal error: a Kotlin script needs its file name",
         );
         return File::default();
     };
-    crate::parser::parse_script_with_features(src, &tokens, diags, features, file_stem, definition)
+    crate::parser::parse_script_with_features(src, tokens, diags, features, file_stem, definition)
 }
 
 /// Tokenize only source names and the separators needed to interpret their declaration/reference
@@ -1254,7 +1274,6 @@ where
     F: FnOnce(&[File], &mut FrontendSymbols),
 {
     let project_features = session.features();
-    let module_name = session.module_name();
     let AnalysisScope {
         checked_count,
         inferred_count,
@@ -1292,7 +1311,7 @@ where
         let script_definition = source
             .script_definition
             .cloned()
-            .unwrap_or_else(ScriptDefinition::standard)
+            .unwrap_or_else(|| ScriptDefinition::standard_for(features.reference()))
             .on_classpath(|template| {
                 platform
                     .platform
@@ -1313,7 +1332,7 @@ where
             released_before_collection: false,
         });
         let diagnostics_before = diags.diags.len();
-        let mut file = parse_source_kind(source, &script_definition, &features, diags);
+        let (mut file, spacing) = parse_source_kind(source, &script_definition, &features, diags);
         let parser_error = source.kind != SourceKind::Java
             && diags.diags[diagnostics_before..]
                 .iter()
@@ -1364,6 +1383,11 @@ where
         parse_errors.push(parse_error);
         syntax_errors.push(parser_error);
         header_validation::validate_after_parsing(&file, &features, parser_error, diags);
+        // Spacing diagnostics leave a complete syntax tree. Continue checking it so the same
+        // source can also report its independent frontend diagnostics.
+        for error in spacing {
+            diags.error_named(error.span, error.name, error.message);
+        }
         diags.sort_source_order_from(diagnostics_before);
         let extracted = pass1_builder.add_source(
             index,
@@ -1665,7 +1689,9 @@ where
                 matched: &matched_expect_declarations,
                 incompatible: &incompatible_expects,
                 symbols: &symbols,
-                module_name,
+                session,
+                sources,
+                target,
                 silent: expect_bodies_rejected,
             },
             &mut parse_errors,

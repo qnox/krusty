@@ -566,3 +566,107 @@ fn flexible_java_sam_parameter_spells_a_rigid_argument() {
         "(String!, Int!) -> Unit"
     );
 }
+
+fn applied_sam_source(classifiers: Vec<(&str, LibraryType)>) -> SamHierarchySource {
+    SamHierarchySource {
+        classifiers: classifiers
+            .into_iter()
+            .map(|(name, classifier)| {
+                (
+                    crate::types::type_name(name),
+                    std::sync::Arc::new(classifier),
+                )
+            })
+            .collect(),
+    }
+}
+
+#[test]
+fn sam_interface_view_applies_supertype_arguments_and_keeps_its_own_type_parameters() {
+    let bound = Ty::nullable(Ty::obj("kotlin/Any"));
+    let element = Ty::ty_param("T", bound);
+    let base = sam_classifier(
+        &["I", "O"],
+        Vec::new(),
+        vec![abstract_generic_member(
+            "apply",
+            vec![Ty::ty_param("I", bound)],
+            Ty::ty_param("O", bound),
+        )],
+    );
+    // `fun interface Child : Base<Int, Int>` fixes the arguments; `Mapper<T> : Base<T, T>` leaves
+    // its own parameter open whatever instantiation a call site names.
+    let child = sam_classifier(
+        &[],
+        vec![Ty::obj_args("test/Base", &[Ty::Int, Ty::Int])],
+        Vec::new(),
+    );
+    let mapper = sam_classifier(
+        &["T"],
+        vec![Ty::obj_args("test/Base", &[element, element])],
+        Vec::new(),
+    );
+    let source = applied_sam_source(vec![
+        ("test/Base", base),
+        ("test/Child", child),
+        ("test/Mapper", mapper),
+    ]);
+
+    let child = semantic_sam_signature(&source, Ty::obj("test/Child"))
+        .expect("the inherited abstract declaration is the SAM");
+    assert_eq!(child.declared_params, [Ty::ty_param("I", bound)]);
+    assert_eq!(child.declared_ret, Ty::ty_param("O", bound));
+    assert_eq!(child.interface_params, [Ty::Int]);
+    assert_eq!(child.interface_ret, Ty::Int);
+
+    let mapper = semantic_sam_signature(&source, Ty::obj_args("test/Mapper", &[Ty::String]))
+        .expect("the inherited abstract declaration is the SAM");
+    assert_eq!(mapper.params, [Ty::String]);
+    assert_eq!(mapper.ret, Ty::String);
+    assert_eq!(mapper.interface_params, [element]);
+    assert_eq!(mapper.interface_ret, element);
+}
+
+#[test]
+fn a_function_type_supertype_contributes_one_declaration_with_the_function_types_own_shape() {
+    let bound = Ty::nullable(Ty::obj("kotlin/Any"));
+    let parameter = Ty::ty_param("P1", bound);
+    let result = Ty::ty_param("R", bound);
+    let mut function = sam_classifier(&["P1", "R"], vec![Ty::obj("kotlin/Function")], Vec::new());
+    function.callable_signature = Some(Ty::fun(vec![parameter], result));
+    // `fun interface F : (Int) -> Int` carries the callable shape of its function supertype, which
+    // is not a second declaration: the one `invoke` is `Function1`'s, erased to its type parameters.
+    let mut interface = sam_classifier(
+        &[],
+        vec![Ty::obj_args("kotlin/Function1", &[Ty::Int, Ty::Int])],
+        Vec::new(),
+    );
+    interface.callable_signature = Some(Ty::fun(vec![Ty::Int], Ty::Int));
+    let source = applied_sam_source(vec![("kotlin/Function1", function), ("test/F", interface)]);
+
+    let signature = semantic_sam_signature(&source, Ty::obj("test/F"))
+        .expect("the function type's invoke is the SAM");
+    assert_eq!(signature.method, "invoke");
+    assert_eq!(
+        signature.declaration,
+        Some(SamMethodDeclaration::FunctionTypeInvoke)
+    );
+    assert_eq!(signature.params, [Ty::Int]);
+    assert_eq!(signature.ret, Ty::Int);
+    assert_eq!(signature.declared_params, [parameter]);
+    assert_eq!(signature.declared_ret, result);
+    assert_eq!(signature.interface_params, [Ty::Int]);
+    assert_eq!(signature.interface_ret, Ty::Int);
+    assert_eq!(
+        signature
+            .dispatch_methods
+            .iter()
+            .map(|frame| (frame.declaration, frame.parameters.clone(), frame.result))
+            .collect::<Vec<_>>(),
+        vec![(
+            Some(SamMethodDeclaration::FunctionTypeInvoke),
+            vec![parameter],
+            result
+        )]
+    );
+}

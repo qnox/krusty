@@ -134,9 +134,12 @@ impl Parser<'_> {
                     members.push(CompanionBlockMember {
                         declaration,
                         private_modifier,
+                        lateinit_modifier: None,
                     });
                 }
                 TokenKind::KwVal | TokenKind::KwVar => {
+                    let lateinit_modifier =
+                        declaration_modifiers::span(self, &own_modifiers, "lateinit");
                     let mut property = self.parse_member_property(&member_modifiers, false, false);
                     property.receiver = Some(receiver());
                     property.is_companion_extension = true;
@@ -151,6 +154,7 @@ impl Parser<'_> {
                     members.push(CompanionBlockMember {
                         declaration,
                         private_modifier,
+                        lateinit_modifier,
                     });
                 }
                 _ => {

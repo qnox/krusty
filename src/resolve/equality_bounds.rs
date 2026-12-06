@@ -1,6 +1,10 @@
 //! The compiler-known equality bound a receiver's `equals` declaration carries.
 
-use super::{Checker, Ty};
+use super::{Checker, CheckerScope, QualifierInput, ResolvedQualifier, Ty};
+use crate::ast::{AnnotationRef, Expr, ExprId, Param};
+use crate::diag::{names, Span};
+use crate::fir::{DeclarationId, ResolvedFunctionOverrideTarget, ResolvedParameterIdentity};
+use crate::symbol_source::SymbolSource;
 
 impl Checker<'_> {
     /// Compiler-known equality bound selected by the receiver's semantic `equals` declaration.
@@ -34,6 +38,89 @@ impl Checker<'_> {
             pending.extend(crate::symbol_resolver::direct_supertypes(&source, current));
         }
         None
+    }
+
+    /// An explicit replacement for an inherited equality bound must narrow the contract of every
+    /// resolved member it implements. An unannotated override uses the inherited contract.
+    pub(super) fn check_equality_bound_override(
+        &mut self,
+        declaration: DeclarationId,
+        function: &crate::ast::FunDecl,
+    ) {
+        let diagnostic = names::EQUALITY_BOUND_MISMATCH_ON_INHERITANCE;
+        if !self.file.language.strict_equality
+            || self.signature_defaults_only
+            || diagnostic
+                .severity(self.file.language.reference.release())
+                .is_none()
+            || self.suppresses_diagnostic(diagnostic.as_str())
+        {
+            return;
+        }
+        let Some(index) = self.resolved_index else {
+            return;
+        };
+        let Some(callable) = index.callable_for_declaration(declaration) else {
+            return;
+        };
+        let Some(bound) = index.callable_equality_bound(callable.id) else {
+            return;
+        };
+        let Some(owner) = index
+            .declaration_header(declaration)
+            .and_then(|header| header.owner)
+        else {
+            return;
+        };
+        let bound = self.equality_bound_type(bound.get());
+        let source = self.fed_source();
+        let mismatched = index.function_overrides(owner).iter().find(|edge| {
+            if edge.implementation != ResolvedFunctionOverrideTarget::Module(callable.id) {
+                return false;
+            }
+            let overridden = match edge.overridden {
+                ResolvedFunctionOverrideTarget::Module(callable) => index
+                    .callable_equality_bound(callable)
+                    .map(|bound| bound.get()),
+                ResolvedFunctionOverrideTarget::External(callable) => source
+                    .external_callable(callable)
+                    .and_then(|declaration| declaration.callable.equality_bound),
+            };
+            overridden.is_some_and(|overridden| {
+                !self.receiver_is_assignable(bound, self.equality_bound_type(overridden))
+            })
+        });
+        if let Some(edge) = mismatched {
+            let declaration_text = |owner, parameters: &[ResolvedParameterIdentity], ty, result| {
+                let owner = self.diagnostic_type_name(Ty::obj_name(owner), &[]);
+                let parameter = match parameters.first() {
+                    Some(ResolvedParameterIdentity::Source(name)) => name.as_ref(),
+                    _ => "other",
+                };
+                let parameter_ty = self.diagnostic_type_name(ty, &[ty]);
+                let result = self.diagnostic_type_name(result, &[result]);
+                format!("'fun equals({parameter}: {parameter_ty}): {result}' defined in '{owner}'")
+            };
+            let implementation = declaration_text(
+                edge.implementation_owner,
+                &edge.implementation_parameter_identities,
+                edge.implementation_parameters[0].get(),
+                edge.implementation_result.get(),
+            );
+            let overridden = declaration_text(
+                edge.overridden_owner,
+                &edge.overridden_parameter_identities,
+                edge.declared_parameters[0].get(),
+                edge.declared_result.get(),
+            );
+            self.diags.error_named(
+                function.declaration_span,
+                diagnostic,
+                format!(
+                    "{implementation} clashes with {overridden}: equality bounds are incompatible."
+                ),
+            );
+        }
     }
 
     /// The type a value proven to satisfy `bound` has. A bound names its classifier without type
@@ -72,5 +159,120 @@ impl Checker<'_> {
         } else {
             expanded
         }
+    }
+    /// Kotlin's strict-equality contract keeps the declared `equals(Any?)` ABI while making an
+    /// `@EqualityBound(C::class)` parameter read as `C` inside the body. Return only the semantic
+    /// class-literal type; the lexical binding remains declared as `Any?`, so checked FIR emits an
+    /// explicit smart-cast conversion instead of changing the function signature.
+    pub(super) fn equality_bound_parameter_ty(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        parameter: &Param,
+    ) -> Option<Ty> {
+        let (_, arguments) = self.explicit_equality_bound(scope, parameter)?;
+        let argument = *arguments.first()?;
+        let receiver = self.equality_bound_class_literal(argument)?;
+        self.resolve_equality_bound_class_literal(scope, argument, receiver)
+    }
+
+    fn resolve_equality_bound_class_literal(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        argument: ExprId,
+        receiver: ExprId,
+    ) -> Option<Ty> {
+        match self.file.expr(receiver) {
+            Expr::Name(name) => self.class_literal_unbound_ty(scope, argument, name),
+            _ => self
+                .qualifier(scope, QualifierInput::Expression(receiver))
+                .ok()
+                .and_then(ResolvedQualifier::classifier)
+                .map(Ty::obj_name),
+        }
+    }
+
+    fn explicit_equality_bound<'p>(
+        &self,
+        scope: &CheckerScope<'_>,
+        parameter: &'p Param,
+    ) -> Option<(&'p AnnotationRef, &'p [ExprId])> {
+        parameter
+            .annotations
+            .iter()
+            .zip(&parameter.annotation_args)
+            .find(|(annotation, _)| {
+                self.annotation_identity_in_scope(scope, annotation)
+                    .is_some_and(|identity| identity.matches("kotlin/EqualityBound"))
+            })
+            .map(|(annotation, args)| (annotation, args.as_slice()))
+    }
+
+    fn equality_bound_class_literal(&self, argument: ExprId) -> Option<ExprId> {
+        match self.file.expr(argument) {
+            Expr::CallableRef { receiver, name } if name == "class" => *receiver,
+            _ => None,
+        }
+    }
+
+    /// Check the annotation where the declared parameter and its checked callable owner meet.
+    /// The bound describes values accepted by this object's equality relation, so the object
+    /// itself must satisfy the bound.
+    pub(super) fn check_explicit_equality_bound(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        parameter: &Param,
+        equals_owner: Option<Ty>,
+    ) -> Option<Ty> {
+        let (annotation, arguments) = self.explicit_equality_bound(scope, parameter)?;
+        let check = !self.signature_defaults_only
+            && names::EQUALITY_BOUND_NOT_SUPERTYPE_OF_CONTAINING_CLASS
+                .severity(self.file.language.reference.release())
+                .is_some();
+        if check && equals_owner.is_none() {
+            if !self.suppresses_diagnostic(names::UNSUPPORTED.as_str()) {
+                let end = arguments
+                    .iter()
+                    .filter_map(|&argument| self.file.expr_span(argument))
+                    .map(|span| span.hi)
+                    .fold(annotation.name_end, u32::max);
+                self.diags.error_named(
+                    Span::new(annotation.at, end),
+                    names::UNSUPPORTED,
+                    "'EqualityBound' annotation is only supported for parameters of 'equals' operator.",
+                );
+            }
+            return None;
+        }
+        let argument = *arguments.first()?;
+        let receiver = self.equality_bound_class_literal(argument)?;
+        let bound = self.resolve_equality_bound_class_literal(scope, argument, receiver)?;
+        if let Some(owner) = equals_owner
+            .and_then(|owner| owner.obj_internal())
+            .filter(|_| {
+                check
+                    && self.file.language.strict_equality
+                    && !self.suppresses_diagnostic(
+                        names::EQUALITY_BOUND_NOT_SUPERTYPE_OF_CONTAINING_CLASS.as_str(),
+                    )
+            })
+        {
+            let owner_type = self.equality_bound_type(Ty::obj_name(owner));
+            let checked_bound = self.equality_bound_type(bound);
+            // The class literal of the exact owner always admits that owner, including an
+            // inner class that carries its enclosing classifier's type arguments.
+            if checked_bound.obj_internal() != Some(owner)
+                && !self.receiver_is_assignable(owner_type, checked_bound)
+            {
+                let types = [checked_bound, owner_type];
+                let bound_name = self.diagnostic_type_name(checked_bound, &types);
+                let owner_name = self.diagnostic_type_name(owner_type, &types);
+                self.diags.error_named(
+                    self.span(receiver),
+                    names::EQUALITY_BOUND_NOT_SUPERTYPE_OF_CONTAINING_CLASS,
+                    format!("Equality bound '{bound_name}' is not containing class '{owner_name}' or its supertype."),
+                );
+            }
+        }
+        Some(bound)
     }
 }

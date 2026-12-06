@@ -133,12 +133,10 @@ pub(super) fn sam_conflict(
         )
 }
 
-/// Whether a SAM conversion's lambda is one this pass realizes as a class: a plain lambda literal
-/// converted to a non-suspend interface, where the factory cannot build it (`indy` SAM
-/// conversions) or everywhere (`-Xsam-conversions=class`).
+/// Whether the conversion is a literal whose callable shape matches the interface method.
+/// The backend realizes suspend literals as classes before lowering their continuation ABI.
 pub(super) fn sam_candidate(target: &krusty::ir::IrSamTarget) -> bool {
-    !target.suspend
-        && !target.source_suspend
+    target.suspend == target.source_suspend
         && !target.function_adapter
         && !target.wraps_function_value
         && !target.nullable

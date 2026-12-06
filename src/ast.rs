@@ -30,7 +30,7 @@ mod operators;
 mod property_initializers;
 mod property_shape;
 mod type_refs;
-pub use language_policy::FileLanguagePolicy;
+pub use language_policy::{FeatureDeprecation, FileLanguagePolicy};
 pub use type_refs::{QualifierArgumentLists, QualifierSegmentArguments, TrFlags, TypeRef};
 mod use_site_annotations;
 mod value_class_syntax;
@@ -526,6 +526,8 @@ pub struct AnnotationRef {
     pub at: u32,
     /// The end of the written classifier, including all qualifier segments.
     pub name_end: u32,
+    /// The end of the application, including its argument list when written.
+    pub application_end: u32,
     /// The leading classifier token; resolved identities are keyed by this occurrence.
     pub span: Span,
     /// An explicit property use-site target retained with the semantic annotation occurrence.
@@ -547,6 +549,8 @@ pub struct AnnotatedTypeParameter {
 #[derive(Clone, Debug)]
 pub struct Param {
     pub name: String,
+    /// The token naming this parameter, when written.
+    pub name_span: Option<Span>,
     pub ty: TypeRef,
     /// The whole parameter as written: its annotations and modifiers, name, type and default. This
     /// is the range kotlinc gives the parameter's IR.
@@ -1125,6 +1129,8 @@ pub struct CompanionBlockMember {
     /// The member's own `private` modifier: kotlinc reports there a private member its classifier
     /// cannot declare.
     pub private_modifier: Option<Span>,
+    /// The property modifier rejected on interface companion block members.
+    pub lateinit_modifier: Option<Span>,
 }
 
 #[derive(Clone, Debug)]
@@ -1586,6 +1592,8 @@ pub struct File {
     /// The language-feature decisions the parser derives for this file.
     pub language: FileLanguagePolicy,
     pub package: Option<String>,
+    /// The package directive's keyword, when the file writes a package.
+    pub package_keyword_span: Option<Span>,
     pub is_script: bool,
     /// Common-source role supplied by the source-set driver, not parsed from Kotlin syntax.
     pub is_common: bool,
@@ -1914,6 +1922,9 @@ pub struct File {
     /// segment, keyed by that reference's type span. Diagnostics about the written arguments report
     /// at the list itself, which the reference's span does not cover.
     pub type_argument_list_spans: crate::fx_hash::HashMap<Span, Span>,
+    /// The full source range of a written type, keyed by its shorter classifier anchor.
+    /// A type whose anchor already covers the full range needs no entry.
+    pub written_type_spans: crate::fx_hash::HashMap<Span, Span>,
     /// Every `typealias Name<T…> = Target`: the alias name, its declared type-parameter names, and
     /// the complete source target shape. Resolution binds this once for semantic use and metadata.
     pub type_alias_fun: Vec<(String, Vec<String>, TypeRef)>,

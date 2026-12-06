@@ -390,6 +390,7 @@ pub(crate) struct PassTwoSymbols {
     plugin_runtime: PluginRuntimeInventory,
     char_sequence_protocol: Option<crate::fir::CharSequenceProtocol>,
     enum_entries_factory: Option<crate::fir::EnumEntriesFactory>,
+    floating_point_text: Option<floating_point_text::SelectedFloatingPointText>,
     pub(super) native_plugins: crate::plugins::registry::NativePlugins,
     session: crate::features::Session,
 }
@@ -431,6 +432,13 @@ impl PassTwoSymbols {
         self.enum_entries_factory
     }
 
+    /// The Wasm standard library conversions selected while the provider is available to resolution.
+    pub(crate) fn floating_point_text(
+        &self,
+    ) -> Option<&floating_point_text::SelectedFloatingPointText> {
+        self.floating_point_text.as_ref()
+    }
+
     pub(crate) fn native_plugins(&self) -> &crate::plugins::registry::NativePlugins {
         &self.native_plugins
     }
@@ -447,6 +455,10 @@ impl PassTwoSymbols {
 }
 
 impl SymbolTable {
+    pub(crate) fn native_plugins(&self) -> &crate::plugins::registry::NativePlugins {
+        &self.native_plugins
+    }
+
     /// What this compilation reproduces of kotlinc.
     pub(crate) fn reference(&self) -> crate::kotlin_version::ReferenceProfile {
         self.session.reference()
@@ -465,7 +477,45 @@ impl SymbolTable {
         range_runtime::selected(&*self.libraries)
     }
 
-    pub(crate) fn into_pass_two_symbols(self) -> PassTwoSymbols {
+    pub(crate) fn libraries_for_source(
+        &self,
+        source: crate::fir::SourceFileId,
+    ) -> &dyn SemanticPlatform {
+        self.source_fragments
+            .libraries(source.raw(), self.libraries.as_ref())
+    }
+
+    /// The syntactic builtin fallback is available only in a source's own library session.
+    pub(super) fn source_type_leaf(
+        &self,
+        source: crate::fir::SourceFileId,
+        reference: &TypeRef,
+        recurse: &mut dyn FnMut(&TypeRef) -> Ty,
+        annotations: Vec<crate::types::FnAnnotation>,
+    ) -> Option<Ty> {
+        if reference.is_function_type_syntax()
+            || self.source_fragments.has_library_provider(source.raw())
+        {
+            super::typeref_leaf(reference, recurse, annotations)
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn into_pass_two_symbols(
+        self,
+        target: crate::compilation_target::CompilationTarget,
+    ) -> PassTwoSymbols {
+        use crate::compilation_target::CompilationTarget::{WasmJs, WasmWasi};
+        let floating_point_text = if matches!(target, WasmJs | WasmWasi)
+            && self
+                .reference()
+                .at_least(crate::kotlin_version::KotlinVersion::V2_5_0)
+        {
+            floating_point_text::selected(&*self.libraries)
+        } else {
+            None
+        };
         let coroutine_runtime = coroutine_runtime::selected(&*self.libraries);
         let range_runtime = range_runtime::selected(&*self.libraries);
         let plugin_runtime = PluginRuntimeInventory::freeze(
@@ -484,6 +534,7 @@ impl SymbolTable {
             plugin_runtime,
             char_sequence_protocol,
             enum_entries_factory,
+            floating_point_text,
             native_plugins: self.native_plugins,
             session: self.session,
         }

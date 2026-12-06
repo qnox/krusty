@@ -17,9 +17,10 @@ use krusty::fir::{
     ResolvedPropertyOverrideTarget,
 };
 use krusty::ir::{
-    Callee, ClassId, CtorDelegateTarget, FunId, IrFile, IrLocalPropertyLayout, IrSuperCallKind,
-    IrTypeOp, IrVirtualTarget,
+    Callee, ClassId, CtorDelegateTarget, FunId, IrExpr, IrFile, IrLocalPropertyLayout,
+    IrSuperCallKind, IrTypeOp, IrVirtualTarget,
 };
+use krusty::kotlin_version::{KotlincPlatform, Quirk};
 use krusty::types::{Ty, TyKind, TypeName};
 
 use super::super::super::encode::{
@@ -38,6 +39,7 @@ use super::{carrier, Body, FileContext, Unsupported, STRING};
 /// The heap type of the runtime's `String`, type 1 (see `STRING`).
 pub(super) const STRING_HEAP: HeapType = HeapType::Concrete(1);
 
+mod annotation_members;
 mod override_bridges;
 mod root_any;
 mod unrealized_members;
@@ -124,6 +126,36 @@ impl Body<'_> {
         self.field_read(receiver, class, field)
     }
 
+    /// Whether `id` is a declaration's own initializer store of the value its freshly allocated
+    /// field already holds ([`krusty::ir::IrFile::holds_fresh_value`]), which kotlinc omits from
+    /// 2.5 ([`krusty::kotlin_version::Quirk::WasmKeepsDefaultFieldInitializers`]). Allocation fills
+    /// every field with its default, so the store changes nothing but a value a superclass
+    /// constructor wrote through an override first.
+    pub(super) fn is_elided_initializer_store(&mut self, id: u32) -> Result<bool, Unsupported> {
+        if self
+            .ir
+            .reference
+            .has(krusty::kotlin_version::Quirk::WasmKeepsDefaultFieldInitializers)
+            || !self.ir.property_initializer_stores.contains(&id)
+        {
+            return Ok(false);
+        }
+        let IrExpr::SetField {
+            class,
+            index,
+            value,
+            ..
+        } = self.ir.expr(id)
+        else {
+            return Ok(false);
+        };
+        let (class, index, value) = (*class, *index, *value);
+        let carrier = super::super::classes::field_carrier(self.module, self.ir, class, index)?;
+        Ok(self
+            .ir
+            .holds_fresh_value(!matches!(carrier, ValType::Ref { .. }), value))
+    }
+
     pub(super) fn field_write(
         &mut self,
         receiver: u32,
@@ -161,6 +193,9 @@ impl Body<'_> {
         selected: Option<&[Ty]>,
     ) -> Result<(), Unsupported> {
         if let Some(constructed) = self.scalar_value_construction(internal, args, selected) {
+            return constructed;
+        }
+        if let Some(constructed) = self.array_storage_construction(internal, args) {
             return constructed;
         }
         let Some(class) = self.classes.and(self.ir.class_id_by_name(internal)) else {
@@ -1564,16 +1599,7 @@ impl Body<'_> {
             .referenced_module_properties
             .get(&target)
             .ok_or_else(|| "a cross-file property with no module record".to_string())?;
-        // A `companion { }` block property's checked receiver is the class that declared the
-        // block, which names its storage's owner rather than an operand of the access.
-        let block_member = matches!(
-            reference.placement,
-            krusty::ir::IrStaticPlacement::CompanionBlock { .. }
-        );
-        if reference.owner.is_some()
-            || (reference.extension_receiver.is_some() && !block_member)
-            || !reference.context_parameters.is_empty()
-        {
+        if !super::super::property_registry::receiverless_storage(reference) {
             return Err("a cross-file property storage with a receiver".to_string());
         }
         if reference.ty != storage.ty || reference.mutable != storage.mutable {
@@ -2020,6 +2046,11 @@ pub(super) fn define_class_functions(
                     ))
                 }
             };
+            let started = (!ir.reference.has_on(
+                Quirk::WasmReentersSingletonConstruction,
+                KotlincPlatform::WasmJs,
+            ))
+            .then(|| module.global(ValType::I32));
             let mut body = Body::new(
                 context,
                 module,
@@ -2028,10 +2059,6 @@ pub(super) fn define_class_functions(
                 krusty::fx_hash::HashMap::default(),
                 Ty::Unit,
             );
-            body.code
-                .global_get(singleton.global)
-                .ref_is_null()
-                .if_(BlockType::Empty);
             // A companion's getter is its owner's initialization: the owner's superclasses
             // initialize first, then the companion's own superclasses, then the companion. The
             // owner itself is in progress here, so the companion's chain does not re-enter it.
@@ -2044,6 +2071,29 @@ pub(super) fn define_class_functions(
                 })
                 .flatten()
                 .map(|owner| owner as ClassId);
+            if let Some(owner) = owner {
+                body.return_current_companion_during_statics(owner, singleton.global);
+            }
+            // A direct use of an enum's companion first runs the enum's guarded initializer.
+            // That initializer reaches this getter again after constructing the constants.
+            let owner = match owner {
+                Some(owner) if body.run_enum_initializer(owner)? => None,
+                owner => owner,
+            };
+            // A recursive getter returns the same slot. Mark activation before it can call a
+            // superclass or superinterface, while that slot is still unpublished.
+            if let Some(started) = started {
+                body.code
+                    .global_get(started)
+                    .op(EQZ32)
+                    .if_(BlockType::Empty);
+                body.code.i32_const(1).global_set(started);
+            } else {
+                body.code
+                    .global_get(singleton.global)
+                    .ref_is_null()
+                    .if_(BlockType::Empty);
+            }
             for activated in owner.into_iter().chain([id]) {
                 body.activate_class_fully(activated, owner)?;
             }
@@ -2086,6 +2136,7 @@ pub(super) fn define_class_functions(
             },
         );
     }
+    annotation_members::define_annotation_members(context, classes, module, runtime)?;
     override_bridges::define_override_bridges(context, classes, module, runtime)
 }
 

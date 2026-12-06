@@ -1,7 +1,10 @@
 //! Script definitions: the template class a Kotlin script compiles against and the parameters its
 //! constructor takes.
 
-use crate::types::TypeName;
+use crate::{
+    kotlin_version::{KotlinVersion, Quirk, ReferenceProfile},
+    types::TypeName,
+};
 
 /// One script definition.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -32,12 +35,20 @@ pub struct ScriptParameter {
 }
 
 impl ScriptDefinition {
-    /// kotlinc's definition for a `.kts` file that no other definition claims: the script extends
-    /// `kotlin.script.templates.standard.ScriptTemplateWithArgs` and takes the command-line
-    /// arguments.
+    /// The newest supported kotlinc's default definition for a `.kts` file.
     pub fn standard() -> Self {
+        Self::standard_for(ReferenceProfile::of_release(KotlinVersion::newest()))
+    }
+
+    /// The default script definition of the selected reference release.
+    pub fn standard_for(reference: ReferenceProfile) -> Self {
+        let template = if reference.has(Quirk::ScriptUsesExperimentalTemplate) {
+            "kotlin.script.experimental.templates.ScriptWithArgs"
+        } else {
+            "kotlin.script.templates.standard.ScriptTemplateWithArgs"
+        };
         Self {
-            template: Some("kotlin.script.templates.standard.ScriptTemplateWithArgs".to_string()),
+            template: Some(template.to_string()),
             constructor_parameters: vec![ScriptParameter {
                 name: "args".to_string(),
                 classifier: "kotlin.Array".to_string(),

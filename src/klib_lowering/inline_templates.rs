@@ -12,8 +12,8 @@
 //! dependency function is the same external call a source call of that function is, through the
 //! identity the calling compilation's provider gives the exact serialized callee, a member's with
 //! its dispatch receiver, which the target dispatches as it dispatches that source call. A call of
-//! another inline function declines, as does every form body lowering declines. A declined
-//! template leaves the file as it was.
+//! another inline function uses the target's authenticated operation or expands the selected
+//! declaration. A declined template leaves the file as it was.
 
 use super::body_lowering::{
     publish_parameter_defaults, BodyLowering, CallLinker, LinkedAccessorCall,
@@ -22,12 +22,14 @@ use super::body_lowering::{
 use super::decline::{KlibBodyDecline, KlibBodyDeclineReason};
 use super::function_lowering::function_header;
 use super::function_lowering::{
-    declare_function, prepared_inline_header, selected_function_header, HeaderPurpose,
+    declare_function, prepared_inline_header, selected_function_header, FunctionHeader,
+    HeaderPurpose,
 };
 use super::ir_builtins::IrBuiltinOperators;
 use super::klib_types::{member_owner, semantic_type, KlibTypeParameters};
 use super::lowering_checkpoint::LoweringCheckpoint;
 use crate::fir::ExternalCallableId;
+use crate::fx_hash::{HashMap, HashSet};
 use crate::ir::{Callee, FunId, IrFile};
 use crate::klib_libraries::{
     KlibDeclarationBodies, KlibReferenceBinding, KlibReferenceBindings, KlibReferenceDispatch,
@@ -110,13 +112,62 @@ impl TemplateCallees<'_> {
 
 /// Lower the prepared-inline body of the dependency function `selected`, from `prepared`, into
 /// `ir` as an inline-only template function. `None` when `selected` is not a KLIB declaration.
-pub fn lower_inline_template(
+pub fn lower_inline_template<'a>(
     ir: &mut IrFile,
     selected: &ExternalCallableRealization,
-    prepared: &KlibDeclarationBodies,
-    callees: TemplateCallees<'_>,
+    prepared: &'a KlibDeclarationBodies,
+    callees: TemplateCallees<'a>,
 ) -> Option<Result<KlibInlineTemplate, KlibBodyDecline>> {
     let callable = selected.klib_body_callable()?;
+    let mut dependencies = InlineDependencies::default();
+    dependencies.active.insert(callable.identity().clone());
+    lower_template(ir, selected, prepared, callees, Some(&mut dependencies))
+}
+
+/// A producer's first-stage body is serialized as published. Extra consumer-side expansion
+/// would remove its dependency call identities from the written body.
+pub(crate) fn lower_serialized_inline_template<'a>(
+    ir: &mut IrFile,
+    selected: &ExternalCallableRealization,
+    prepared: &'a KlibDeclarationBodies,
+    callees: TemplateCallees<'a>,
+) -> Option<Result<KlibInlineTemplate, KlibBodyDecline>> {
+    lower_template(ir, selected, prepared, callees, None)
+}
+
+fn lower_template<'a>(
+    ir: &mut IrFile,
+    selected: &ExternalCallableRealization,
+    prepared: &'a KlibDeclarationBodies,
+    callees: TemplateCallees<'a>,
+    dependencies: Option<&mut InlineDependencies>,
+) -> Option<Result<KlibInlineTemplate, KlibBodyDecline>> {
+    let callable = selected.klib_body_callable()?;
+    let first = ir.exprs.len();
+    let checkpoint = LoweringCheckpoint::of(ir);
+    let expand = dependencies.is_some();
+    let result = lower_selected(ir, selected, callable, prepared, callees, dependencies)
+        .and_then(|template| {
+            if expand {
+                super::body_unit::inline_functions::expand_calls_from(ir, first)?;
+            }
+            Ok(template)
+        })
+        .map_err(|reason| {
+            checkpoint.restore(ir);
+            KlibBodyDecline::new(callable.signature().clone(), reason)
+        });
+    Some(result)
+}
+
+fn lower_selected<'a>(
+    ir: &mut IrFile,
+    selected: &ExternalCallableRealization,
+    callable: KlibBodyCallable<'_>,
+    prepared: &'a KlibDeclarationBodies,
+    callees: TemplateCallees<'a>,
+    dependencies: Option<&mut InlineDependencies>,
+) -> Result<KlibInlineTemplate, KlibBodyDeclineReason> {
     let (type_parameters, formals) = match selected.callable.generic_sig.as_deref() {
         None => (Vec::new(), Vec::new()),
         Some(generic) => (
@@ -140,19 +191,13 @@ pub fn lower_inline_template(
         reified: &selected.callable.reified_type_parameter_ordinals,
         inline_modifiers: &selected.callable.inline_modifiers,
     };
-    let checkpoint = LoweringCheckpoint::of(ir);
-    Some(
-        lower(ir, declaration, prepared, callees)
-            .map(|(function, class_type_parameters)| KlibInlineTemplate {
-                function,
-                type_parameters,
-                class_type_parameters,
-            })
-            .map_err(|reason| {
-                checkpoint.restore(ir);
-                KlibBodyDecline::new(callable.signature().clone(), reason)
-            }),
-    )
+    let (function, class_type_parameters) =
+        lower(ir, declaration, prepared, callees, dependencies)?;
+    Ok(KlibInlineTemplate {
+        function,
+        type_parameters,
+        class_type_parameters,
+    })
 }
 
 /// The provider record of the function a template is lowered for.
@@ -170,17 +215,19 @@ struct Declaration<'a> {
     inline_modifiers: &'a [InlineParameterModifier],
 }
 
-fn lower(
+fn lower<'a>(
     ir: &mut IrFile,
     declaration: Declaration<'_>,
-    bodies: &KlibDeclarationBodies,
-    callees: TemplateCallees<'_>,
+    prepared_bodies: &'a KlibDeclarationBodies,
+    callees: TemplateCallees<'a>,
+    dependencies: Option<&mut InlineDependencies>,
 ) -> Result<(FunId, Vec<crate::types::TyParamName>), KlibBodyDeclineReason> {
     let callable = declaration.callable;
     // A call expands from the copy its library prepared and, when the library prepared none (every
     // producer before Kotlin 2.4.20), from the serialized declaration itself, as kotlinc does.
-    let (bodies, prepared, (arena, function)) = match bodies.function(callable.identity()) {
-        Some(found) => (bodies, true, found),
+    let (bodies, prepared, (arena, function)) = match prepared_bodies.function(callable.identity())
+    {
+        Some(found) => (prepared_bodies, true, found),
         None => (
             callees.declarations,
             false,
@@ -195,6 +242,8 @@ fn lower(
         module: &callable.identity().module,
         callees,
         bodies,
+        prepared_bodies,
+        dependencies,
     };
     let statements = match &function.body {
         None => return Err(KlibBodyDeclineReason::NoBody),
@@ -286,6 +335,7 @@ fn lower(
         &builtins,
         ir,
         &mut calls,
+        None,
     )?;
     ir.inline_fns.insert(template);
     ir.inline_only_fns.insert(template);
@@ -310,15 +360,22 @@ fn lower_constructor(
     arena: &crate::metadata::klib_ir::tree::KlibIrArena,
     function: &crate::metadata::klib_ir::tree::KlibIrFunction,
     statements: &[crate::metadata::klib_ir::tree::KlibIrStatement],
-    mut calls: TemplateCalls<'_>,
+    mut calls: TemplateCalls<'_, '_>,
 ) -> Result<FunId, KlibBodyDeclineReason> {
     let callable = declaration.callable;
-    if statements.len() < 2 {
+    let represents = |classifier| ir.target_represents(classifier);
+    let target = super::class_initialization::ConstructorExpansionTarget {
+        represents: &represents,
+        inlining: ir.same_module_inlining(),
+    };
+    let Some(delegation) =
+        super::class_initialization::expanded_constructor(callable, calls.bodies, target)?
+    else {
         return Err(KlibBodyDeclineReason::UnsupportedDeclaration(
-            "a constructor that only delegates",
+            "a constructor its callers leave to the target",
         ));
-    }
-    let class = super::class_headers::authenticate(callable, calls.bodies)?;
+    };
+    let class = delegation.header;
     let this = class
         .class
         .this_receiver
@@ -332,14 +389,7 @@ fn lower_constructor(
         .symbol
         .clone();
     let header = super::function_lowering::constructor_template_header(&class)?;
-    let template = declare_function(ir, &header);
-    let info = ir
-        .fn_params
-        .get_mut(&template)
-        .expect("a declared function publishes its parameters");
-    info.inline_modifiers = vec![InlineParameterModifier::None; header.params().len()];
-    // A constructor's parameters are all values: its lambda arguments are passed, never spliced.
-    info.expansion_modes = vec![InlineExpansionMode::Materialize; header.params().len()];
+    let template = declare_constructor_template(ir, &header);
     let builtins = IrBuiltinOperators::new();
     let lowered = LoweredFunction {
         symbol: &function.base.symbol,
@@ -348,10 +398,25 @@ fn lower_constructor(
     let body = BodyLowering::new(arena, lowered, &header, &builtins, ir, &mut calls)
         .constructor_template_body(&this, statements)?;
     ir.functions[template as usize].body = Some(body);
-    publish_parameter_defaults(arena, lowered, &header, &builtins, ir, &mut calls)?;
+    publish_parameter_defaults(arena, lowered, &header, &builtins, ir, &mut calls, None)?;
+    Ok(template)
+}
+
+/// Declare the template of a constructor of a class the target lays out itself, which every
+/// caller expands as it expands an inline function: the template builds the instance its
+/// delegation names and runs the constructor's own statements on it.
+pub(super) fn declare_constructor_template(ir: &mut IrFile, header: &FunctionHeader) -> FunId {
+    let template = declare_function(ir, header);
+    let info = ir
+        .fn_params
+        .get_mut(&template)
+        .expect("a declared function publishes its parameters");
+    info.inline_modifiers = vec![InlineParameterModifier::None; header.params().len()];
+    // A constructor's parameters are all values: its lambda arguments are passed, never spliced.
+    info.expansion_modes = vec![InlineExpansionMode::Materialize; header.params().len()];
     ir.inline_fns.insert(template);
     ir.inline_only_fns.insert(template);
-    Ok(template)
+    template
 }
 
 /// Record the template's own type parameters, as checked FIR records a source declaration's.
@@ -364,7 +429,7 @@ fn sign_template(
     template: FunId,
     declaration: Declaration<'_>,
     function: &crate::metadata::klib_ir::tree::KlibIrFunction,
-    calls: &TemplateCalls<'_>,
+    calls: &TemplateCalls<'_, '_>,
 ) -> Result<(), KlibBodyDeclineReason> {
     if declaration.formals.is_empty() {
         return Ok(());
@@ -471,7 +536,15 @@ pub(super) fn modifiers_with_receiver(
 /// A template's calls. The template is copied into its callers rather than emitted, so each call
 /// is linked as its caller would link it: an external call of the provider's identity for the
 /// exact serialized callee.
-struct TemplateCalls<'a> {
+/// Templates share the caller's file and rollback boundary. Cache completed declarations and
+/// reject cycles before allocating another copy of an active declaration.
+#[derive(Default)]
+struct InlineDependencies {
+    active: HashSet<KlibDependencyCallable>,
+    lowered: HashMap<KlibDependencyCallable, FunId>,
+}
+
+struct TemplateCalls<'a, 'expansion> {
     /// The template's own declaration, whose site names the local classes its body declares.
     identity: &'a KlibDependencyCallable,
     /// The template's declaring module, whose producer graph resolves its calls.
@@ -479,9 +552,13 @@ struct TemplateCalls<'a> {
     callees: TemplateCallees<'a>,
     /// The prepared bodies of the template's library, which name its file-local classes.
     bodies: &'a KlibDeclarationBodies,
+    /// The prepared templates available across the producer graph, including when this body
+    /// came from the ordinary declaration rather than from a prepared copy.
+    prepared_bodies: &'a KlibDeclarationBodies,
+    dependencies: Option<&'expansion mut InlineDependencies>,
 }
 
-impl TemplateCalls<'_> {
+impl TemplateCalls<'_, '_> {
     /// The declaration a call of `callee` in the template's module names.
     fn identity(
         &self,
@@ -535,7 +612,7 @@ impl TemplateCalls<'_> {
     }
 }
 
-impl CallLinker for TemplateCalls<'_> {
+impl CallLinker for TemplateCalls<'_, '_> {
     fn sam_declaration(
         &self,
         classifier: &KlibPublicIdSignature,
@@ -750,6 +827,7 @@ impl CallLinker for TemplateCalls<'_> {
             target,
             declaration,
             materialized: None,
+            body: None,
         })
     }
 
@@ -927,6 +1005,24 @@ impl CallLinker for TemplateCalls<'_> {
         Ok(false)
     }
 
+    fn common_primitive(
+        &self,
+        signature: &KlibDeclarationSignature,
+    ) -> Result<Option<super::primitive_calls::CommonPrimitiveCall>, KlibBodyDeclineReason> {
+        let KlibDeclarationSignature::Public(callee) = signature else {
+            return Ok(None);
+        };
+        // A prepared body can retain a numeric conversion even on a builtin whose physical
+        // declaration is virtual. Its exact scalar contract is the same as in an ordinary KLIB.
+        self.provider_fact(signature, callee, |callable| {
+            (callable.compiler_intrinsic()
+                == Some(crate::libraries::CompilerIntrinsic::NumericConversion))
+            .then(|| super::primitive_calls::authenticate(callable, self.callees.declarations))
+        })?
+        .transpose()
+        .map(Option::flatten)
+    }
+
     /// A template counts a `for` loop over a range literal as the loop's caller would: the
     /// callee building the progression is never called, so its body never becomes target code.
     fn range_literal(
@@ -966,85 +1062,10 @@ impl CallLinker for TemplateCalls<'_> {
 
     fn link(
         &mut self,
-        _ir: &mut IrFile,
+        ir: &mut IrFile,
         callee: &KlibPublicIdSignature,
     ) -> Result<LinkedCallee, KlibBodyDeclineReason> {
-        let signature = KlibDeclarationSignature::Public(callee.clone());
-        let binding = self.binding(&signature, callee)?;
-        let identity = &binding.declaration;
-        let callee_declined = |reason| {
-            KlibBodyDeclineReason::CalleeDeclined(Box::new(KlibBodyDecline::new(
-                signature.clone(),
-                reason,
-            )))
-        };
-        let (arena, declaration) = self
-            .callees
-            .declarations
-            .function(identity)
-            .ok_or_else(|| callee_declined(KlibBodyDeclineReason::Unjoined))?;
-        let Some((target, realization)) = self
-            .callees
-            .source
-            .external_callable_by_dependency(identity)
-        else {
-            return Err(callee_declined(KlibBodyDeclineReason::SignatureMismatch(
-                "the provider realizes no declaration of the exact serialized callee".to_owned(),
-            )));
-        };
-        if realization.callable.inline.can_inline() {
-            return Err(KlibBodyDeclineReason::UnsupportedOperation(
-                "a call of an inline dependency function from an inline template",
-            ));
-        }
-        if let Some(receiver) = &declaration.dispatch_receiver {
-            let KlibDeclarationSignature::Public(canonical) = &identity.declaration else {
-                return Err(callee_declined(KlibBodyDeclineReason::Unjoined));
-            };
-            let member = MemberDeclaration {
-                callee: canonical,
-                arena,
-                declaration,
-                receiver,
-                reference_dispatch: binding.dispatch.as_ref(),
-            };
-            return member_call(self.callees.source, member, target, &realization)
-                .map_err(callee_declined);
-        }
-        let formals = realization
-            .callable
-            .generic_sig
-            .as_deref()
-            .map(|generic| generic.formals.clone())
-            .unwrap_or_default();
-        if !formals.is_empty() || !declaration.type_parameters.is_empty() {
-            return generic_call(declaration, target, &realization, formals)
-                .map_err(callee_declined);
-        }
-        let header = function_header(None, arena, declaration).map_err(callee_declined)?;
-        let (params, ret, context_count, extension_receiver, receiver) = header.linked_signature();
-        Ok(LinkedCallee {
-            callee: Callee::External {
-                target,
-                default_provider: None,
-                params: params.to_vec(),
-                ret,
-                substitutions: Vec::new(),
-                defaults: Vec::new(),
-                extension_receiver_parameter: extension_receiver.then_some(context_count as u32),
-                operator: None,
-            },
-            receiver,
-            params: params.to_vec(),
-            ret,
-            context_count,
-            singleton_dispatch: None,
-            type_parameters: Vec::new(),
-            type_parameter_bounds: Some(Vec::new()),
-            class_type_parameters: Vec::new(),
-            parameter_defaults: Vec::new(),
-            edge: Default::default(),
-        })
+        self.link_function(ir, callee, true)
     }
 
     fn link_reference(
@@ -1064,7 +1085,7 @@ impl CallLinker for TemplateCalls<'_> {
                 "a callable reference provider changed its exact declaration".to_owned(),
             ));
         }
-        let call = self.link(ir, callee)?;
+        let call = self.link_function(ir, callee, false)?;
         if !matches!(&call.callee, Callee::External { target, .. } if *target == declaration) {
             return Err(KlibBodyDeclineReason::SignatureMismatch(
                 "a callable reference changed its provider handle while linking".to_owned(),
@@ -1074,6 +1095,166 @@ impl CallLinker for TemplateCalls<'_> {
             .klib_body_callable()
             .ok_or(KlibBodyDeclineReason::Unjoined)?;
         Ok(LinkedCallableReference::new(declaration, callable, call))
+    }
+}
+
+impl TemplateCalls<'_, '_> {
+    fn link_function(
+        &mut self,
+        ir: &mut IrFile,
+        callee: &KlibPublicIdSignature,
+        expand: bool,
+    ) -> Result<LinkedCallee, KlibBodyDeclineReason> {
+        let signature = KlibDeclarationSignature::Public(callee.clone());
+        let binding = self.binding(&signature, callee)?;
+        let identity = &binding.declaration;
+        let callee_declined = |reason| {
+            KlibBodyDeclineReason::CalleeDeclined(Box::new(KlibBodyDecline::new(
+                identity.declaration.clone(),
+                reason,
+            )))
+        };
+        let (arena, declaration) = self
+            .callees
+            .declarations
+            .function(identity)
+            .ok_or_else(|| callee_declined(KlibBodyDeclineReason::Unjoined))?;
+        let Some((target, realization)) = self
+            .callees
+            .source
+            .external_callable_by_dependency(identity)
+        else {
+            return Err(callee_declined(KlibBodyDeclineReason::SignatureMismatch(
+                "the provider realizes no declaration of the exact serialized callee".to_owned(),
+            )));
+        };
+        // A provider-authenticated primitive operator already has a target implementation.
+        let primitive_operator = realization
+            .callable
+            .compiler_intrinsic
+            .and_then(crate::ir::IrBinOp::of_primitive_operator);
+        let needs_template =
+            realization.callable.inline.can_inline() && primitive_operator.is_none();
+        if needs_template && (!expand || self.dependencies.is_none()) {
+            return Err(KlibBodyDeclineReason::UnsupportedOperation(
+                "a call of an inline dependency function from an inline template",
+            ));
+        }
+        let mut linked = if let Some(receiver) = &declaration.dispatch_receiver {
+            let KlibDeclarationSignature::Public(canonical) = &identity.declaration else {
+                return Err(callee_declined(KlibBodyDeclineReason::Unjoined));
+            };
+            let member = MemberDeclaration {
+                callee: canonical,
+                arena,
+                declaration,
+                receiver,
+                reference_dispatch: binding.dispatch.as_ref(),
+            };
+            member_call(self.callees.source, member, target, &realization)
+                .map_err(callee_declined)?
+        } else {
+            let formals = realization
+                .callable
+                .generic_sig
+                .as_deref()
+                .map(|generic| generic.formals.clone())
+                .unwrap_or_default();
+            if !formals.is_empty() || !declaration.type_parameters.is_empty() {
+                generic_call(declaration, target, &realization, formals).map_err(callee_declined)?
+            } else {
+                let header = function_header(None, arena, declaration).map_err(callee_declined)?;
+                let (params, ret, context_count, extension_receiver, receiver) =
+                    header.linked_signature();
+                LinkedCallee {
+                    callee: Callee::External {
+                        target,
+                        default_provider: None,
+                        params: params.to_vec(),
+                        ret,
+                        substitutions: Vec::new(),
+                        defaults: Vec::new(),
+                        extension_receiver_parameter: extension_receiver
+                            .then_some(context_count as u32),
+                        operator: None,
+                    },
+                    receiver,
+                    params: params.to_vec(),
+                    ret,
+                    context_count,
+                    singleton_dispatch: None,
+                    type_parameters: Vec::new(),
+                    type_parameter_bounds: Some(Vec::new()),
+                    class_type_parameters: Vec::new(),
+                    parameter_defaults: Vec::new(),
+                    edge: Default::default(),
+                }
+            }
+        };
+        if needs_template {
+            linked.callee = Callee::Local(
+                self.dependency_template(ir, identity, &realization)
+                    .map_err(callee_declined)?,
+            );
+        }
+        Ok(linked)
+    }
+
+    fn dependency_template(
+        &mut self,
+        ir: &mut IrFile,
+        identity: &KlibDependencyCallable,
+        realization: &ExternalCallableRealization,
+    ) -> Result<FunId, KlibBodyDeclineReason> {
+        let dependencies = self
+            .dependencies
+            .as_deref_mut()
+            .expect("consumer-side expansion");
+        if let Some(&function) = dependencies.lowered.get(identity) {
+            return Ok(function);
+        }
+        let callable = realization
+            .klib_body_callable()
+            .ok_or(KlibBodyDeclineReason::Unjoined)?;
+        if callable.identity() != identity {
+            return Err(KlibBodyDeclineReason::SignatureMismatch(
+                "a nested inline call selected another declaration".to_owned(),
+            ));
+        }
+        if !dependencies.active.insert(identity.clone()) {
+            return Err(KlibBodyDeclineReason::UnsupportedOperation(
+                "a recursive inline function",
+            ));
+        }
+        let template = lower_selected(
+            ir,
+            realization,
+            callable,
+            self.prepared_bodies,
+            self.callees,
+            Some(dependencies),
+        );
+        dependencies.active.remove(identity);
+        let template = template?;
+        // This expansion takes place before the outer caller supplies its inline operands.
+        // A function-typed parameter may need to forward such an operand without materializing it.
+        if ir
+            .inline_expansion_modes(template.function)
+            .is_some_and(|modes| modes.contains(&InlineExpansionMode::Splice))
+        {
+            return Err(KlibBodyDeclineReason::UnsupportedOperation(
+                "a nested inline call that splices a function parameter",
+            ));
+        }
+        if !template.class_type_parameters.is_empty() {
+            return Err(KlibBodyDeclineReason::UnsupportedOperation(
+                "a nested inline call that binds class type parameters",
+            ));
+        }
+        dependencies
+            .lowered
+            .insert(identity.clone(), template.function);
+        Ok(template.function)
     }
 }
 
