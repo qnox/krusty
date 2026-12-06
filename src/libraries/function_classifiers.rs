@@ -315,10 +315,6 @@ fn ensure_invoke(
         // an override inherits the status of the declaration it overrides.
         member.return_value_status = Some(crate::types::ReturnValueStatus::MustUse);
         if suspend {
-            // The descriptor is the logical one, as every provider-normalized suspend member
-            // publishes it; the backend's CPS lowering appends the continuation slot.
-            member.descriptor =
-                crate::jvm::names::method_descriptor(&member.physical_params, member.physical_ret);
             // A suspend member publishes its CPS continuation as its final physical parameter.
             member
                 .physical_params
