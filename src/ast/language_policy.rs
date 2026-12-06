@@ -64,6 +64,8 @@ pub struct FileLanguagePolicy {
     /// `+PrioritizedEnumEntries`: the synthetic enum property wins over a same-named companion
     /// declaration. With the legacy feature disabled, the companion rung is considered first.
     pub prioritized_enum_entries: bool,
+    /// `+LateinitVals` permits a read-only lateinit property with a default accessor.
+    pub lateinit_vals: bool,
     /// Whether signed integer constant expressions may adapt to unsigned parameters explicitly
     /// marked with `kotlin.internal.ImplicitIntegerCoercion`.
     pub implicit_signed_to_unsigned_integer_conversion: bool,
