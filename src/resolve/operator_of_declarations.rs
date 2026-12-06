@@ -8,21 +8,27 @@
 
 use super::*;
 use crate::diag::names;
-use crate::fir::{DeclarationFlags, DeclarationId};
+use crate::fir::{
+    DeclarationFlags, DeclarationId, ResolvedModuleIndex, ResolvedTypeParameterHeader,
+};
+use crate::types::{ty_canonicalize_params, TyParamName};
 
 /// One companion `operator fun of`, as its declaration was checked.
 pub(super) struct OperatorOfOverload {
     companion: DeclarationId,
+    declaration: DeclarationId,
+    declaration_span: Span,
+    type_parameter_span: Option<Span>,
+    type_parameter_count: usize,
+    context_count: usize,
+    value_parameter_spans: Box<[Span]>,
     /// The function name, where kotlinc reports a fact about an inferred result.
     name_span: Span,
     /// The written result type, where kotlinc reports a fact about an explicit result.
     result_span: Option<Span>,
     result: Ty,
-    /// The overload whose only parameter is a `vararg`: the one every other overload must agree with.
-    vararg: bool,
-    /// Declares type parameters of its own, so its result is not comparable to another overload's
-    /// by identity: each overload's `T` is a distinct parameter.
-    generic: bool,
+    /// The value-parameter ordinal of the vararg, when this is a principal overload.
+    vararg: Option<usize>,
 }
 
 impl OperatorOfOverload {
@@ -31,8 +37,8 @@ impl OperatorOfOverload {
     }
 }
 
-/// Whether two results are the same type, a platform type standing for either nullability.
-fn same_result(a: Ty, b: Ty) -> bool {
+/// Whether two types agree, with a Java platform type standing for either nullability.
+fn same_type(a: Ty, b: Ty) -> bool {
     a == b
         || (matches!(a.kind(), TyKind::PlatformNullable(_))
             || matches!(b.kind(), TyKind::PlatformNullable(_)))
@@ -58,8 +64,12 @@ impl Checker<'_> {
         let Some(index) = self.resolved_index else {
             return;
         };
-        let Some(companion) = declaration
-            .and_then(|declaration| index.declaration_header(declaration)?.owner)
+        let Some(declaration) = declaration else {
+            return;
+        };
+        let Some(companion) = index
+            .declaration_header(declaration)
+            .and_then(|header| header.owner)
             .filter(|&owner| {
                 index
                     .declaration_header(owner)
@@ -68,14 +78,23 @@ impl Checker<'_> {
         else {
             return;
         };
+        let parameters = &function.params[function.context_count..];
         let record = OperatorOfOverload {
             companion,
+            declaration,
+            declaration_span: function.declaration_span,
+            type_parameter_span: function.type_parameter_list_span,
+            type_parameter_count: function.type_params.len(),
+            context_count: function.context_count,
+            value_parameter_spans: parameters.iter().map(|parameter| parameter.span).collect(),
             name_span: function.name_span,
             result_span: function.ret.as_ref().map(|written| written.span),
             result,
-            vararg: function.receiver.is_none()
-                && matches!(function.params.as_slice(), [only] if only.is_vararg),
-            generic: !function.type_params.is_empty(),
+            vararg: function
+                .receiver
+                .is_none()
+                .then(|| parameters.iter().position(|parameter| parameter.is_vararg))
+                .flatten(),
         };
         match self
             .operator_of_overloads
@@ -92,26 +111,10 @@ impl Checker<'_> {
         for overload in &overloads {
             let mut siblings = overloads
                 .iter()
-                .filter(|other| other.companion == overload.companion && other.vararg);
-            let (Some(vararg), None) = (siblings.next(), siblings.next()) else {
-                continue;
-            };
-            if overload.vararg
-                || overload.generic
-                || vararg.generic
-                || same_result(overload.result, vararg.result)
-            {
-                continue;
+                .filter(|other| other.companion == overload.companion && other.vararg.is_some());
+            if let (Some(principal), None) = (siblings.next(), siblings.next()) {
+                self.check_operator_of_overload(principal, overload);
             }
-            self.diags.error_named(
-                overload.report_span(),
-                names::INCONSISTENT_RETURN_TYPES_IN_OF_OVERLOADS,
-                format!(
-                    "return type of operator 'of' must match return type of overload with \
-                     'vararg' parameter: '{}' expected.",
-                    vararg.result.source_name()
-                ),
-            );
         }
         for overload in &overloads {
             let span = overload.report_span();
@@ -133,4 +136,117 @@ impl Checker<'_> {
             }
         }
     }
+
+    fn check_operator_of_overload(
+        &mut self,
+        principal: &OperatorOfOverload,
+        overload: &OperatorOfOverload,
+    ) {
+        let Some(index) = self.resolved_index else {
+            return;
+        };
+        let Some((main_formals, main_headers)) = operator_formals(index, principal) else {
+            return;
+        };
+        let Some((formals, headers)) = operator_formals(index, overload) else {
+            return;
+        };
+        if !matching_formals(&main_formals, &main_headers, &formals, &headers) {
+            self.diags.error_named(
+                overload.type_parameter_span.unwrap_or(overload.declaration_span),
+                names::INCONSISTENT_TYPE_PARAMETERS_IN_OF_OVERLOADS,
+                "type parameters of operator 'of' must match the overload with a 'vararg' parameter.",
+            );
+            return;
+        }
+        let vararg = principal
+            .vararg
+            .expect("the principal overload has a vararg");
+        if let Some((main_signature, signature)) = index
+            .signature(principal.declaration)
+            .zip(index.signature(overload.declaration))
+        {
+            let main_type = main_signature
+                .parameters
+                .get(principal.context_count + vararg);
+            if let Some(element) = main_type
+                .and_then(|ty| ty.get().array_read_elem())
+                .filter(|ty| !ty.mentions_error())
+            {
+                let expected = ty_canonicalize_params(element, &main_formals);
+                for (ordinal, (parameter, &span)) in signature
+                    .parameters
+                    .iter()
+                    .skip(overload.context_count)
+                    .zip(&overload.value_parameter_spans)
+                    .enumerate()
+                {
+                    if (principal.declaration == overload.declaration && ordinal == vararg)
+                        || parameter.get().mentions_error()
+                        || same_type(ty_canonicalize_params(parameter.get(), &formals), expected)
+                    {
+                        continue;
+                    }
+                    self.diags.error_named(
+                        span,
+                        names::INCONSISTENT_PARAMETER_TYPES_IN_OF_OVERLOADS,
+                        format!("parameter type of operator 'of' must match the 'vararg' element                          type: '{}' expected.",
+                        element.source_name(),),
+                    );
+                }
+            }
+        }
+        if principal.declaration != overload.declaration
+            && !same_type(
+                ty_canonicalize_params(overload.result, &formals),
+                ty_canonicalize_params(principal.result, &main_formals),
+            )
+        {
+            self.diags.error_named(
+                overload.report_span(),
+                names::INCONSISTENT_RETURN_TYPES_IN_OF_OVERLOADS,
+                format!(
+                    "return type of operator 'of' must match return type of overload with \
+                     'vararg' parameter: '{}' expected.",
+                    principal.result.source_name()
+                ),
+            );
+        }
+    }
+}
+
+fn operator_formals<'a>(
+    index: &'a ResolvedModuleIndex,
+    overload: &OperatorOfOverload,
+) -> Option<(Vec<TyParamName>, Vec<&'a ResolvedTypeParameterHeader>)> {
+    (0..overload.type_parameter_count as u32)
+        .map(|ordinal| {
+            let id = index.type_parameter(overload.declaration, ordinal)?;
+            Some((
+                TyParamName::from(index.type_parameter_semantic_name(id)?),
+                index.type_parameter_header(id)?,
+            ))
+        })
+        .collect::<Option<Vec<_>>>()
+        .map(|parameters| parameters.into_iter().unzip())
+}
+
+fn matching_formals(
+    main_names: &[TyParamName],
+    main_headers: &[&ResolvedTypeParameterHeader],
+    names: &[TyParamName],
+    headers: &[&ResolvedTypeParameterHeader],
+) -> bool {
+    main_headers.len() == headers.len()
+        && main_headers.iter().zip(headers).all(|(main, other)| {
+            main.flags.is_reified() == other.flags.is_reified()
+                && main.flags.is_non_null() == other.flags.is_non_null()
+                && main.bounds.len() == other.bounds.len()
+                && main.bounds.iter().all(|bound| {
+                    let expected = ty_canonicalize_params(bound.ty.get(), main_names);
+                    other.bounds.iter().any(|bound| {
+                        same_type(expected, ty_canonicalize_params(bound.ty.get(), names))
+                    })
+                })
+        })
 }
