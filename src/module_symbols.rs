@@ -1345,6 +1345,10 @@ impl SymbolSource for ModuleSymbols<'_> {
             .map(|alias| alias.target)
     }
 
+    fn classifier_for_hierarchy(&self, internal: TypeName) -> Option<std::sync::Arc<LibraryType>> {
+        self.classifier_record(internal)
+    }
+
     fn sees_function(&self, function: &FunctionInfo) -> bool {
         self.syms.source_fragments.sees(
             self.source_file,
