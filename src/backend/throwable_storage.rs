@@ -21,20 +21,9 @@ pub fn suppression_list_type() -> Ty {
 /// receiver, parameters and result. Dependency planning also authenticates its raw KLIB header.
 impl SuppressionAccessor {
     pub fn from_declaration(signature: DependencyCallableSignature<'_>) -> Option<Self> {
-        let Some(KlibDeclarationSignature::Accessor(accessor)) = signature.declaration else {
-            return None;
-        };
-        let property = accessor.property();
-        if signature.owner != SemanticCallableOwner::Classifier(type_name("kotlin/Throwable"))
-            || signature.kind != ExternalCallableKind::Member
-            || property.package().segments() != ["kotlin"]
-            || property.declaration().segments() != ["Throwable", "suppressedExceptionsList"]
-            || accessor.name() != signature.name
-        {
-            return None;
-        }
+        let name = throwable_accessor_name(signature, "suppressedExceptionsList")?;
         let list = suppression_list_type();
-        match (signature.name, signature.parameters, signature.result) {
+        match (name, signature.parameters, signature.result) {
             ("<get-suppressedExceptionsList>", [], result) if result == list => Some(Self::Getter),
             ("<set-suppressedExceptionsList>", [value], Ty::Unit) if *value == list => {
                 Some(Self::Setter)
@@ -42,4 +31,27 @@ impl SuppressionAccessor {
             _ => None,
         }
     }
+}
+
+/// The Wasm stdlib's internal getter of the host stack captured with a Throwable.
+pub fn is_stack_getter(signature: DependencyCallableSignature<'_>) -> bool {
+    throwable_accessor_name(signature, "stack") == Some("<get-stack>")
+        && signature.parameters.is_empty()
+        && signature.result == Ty::String
+}
+
+fn throwable_accessor_name<'a>(
+    signature: DependencyCallableSignature<'a>,
+    property_name: &str,
+) -> Option<&'a str> {
+    let Some(KlibDeclarationSignature::Accessor(accessor)) = signature.declaration else {
+        return None;
+    };
+    let property = accessor.property();
+    (signature.owner == SemanticCallableOwner::Classifier(type_name("kotlin/Throwable"))
+        && signature.kind == ExternalCallableKind::Member
+        && property.package().segments() == ["kotlin"]
+        && property.declaration().segments() == ["Throwable", property_name]
+        && accessor.name() == signature.name)
+        .then_some(signature.name)
 }

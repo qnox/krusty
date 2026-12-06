@@ -346,6 +346,7 @@ impl Body<'_> {
                         self.runtime.string,
                         None,
                         None,
+                        None,
                     );
                 }
             }
@@ -2703,9 +2704,6 @@ impl Body<'_> {
                     "a delegation to a runtime exception constructor it did not select (`{name}`)"
                 )
             })?;
-        if operands == super::exceptions::ThrowableOperands::Nothing && args.is_empty() {
-            return Ok(());
-        }
         let (message_local, cause_local) = self.throwable_fields(operands, args)?;
         self.runtime
             .exceptions

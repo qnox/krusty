@@ -11,7 +11,8 @@
 //! the messages of an integer division or remainder by zero,
 //! `WasmFloatingPointTextIsNotConstantFolded` (a body template prints `1e-5` as `0.00001`), and
 //! `LinkBindsASignatureToTheFirstLibraryDeclaringIt` (a program links each signature several of its
-//! libraries serialize to the first of them).
+//! libraries serialize to the first of them). `wasmThrowableCapturesJavaScriptHostFrames`
+//! observes JavaScript host frames on `wasm-js`.
 //! `tests/kotlinc_defects_e2e.rs` pins kotlinc's answer on every platform and krusty's on the JVM
 //! and Native, through krusty's CLI. krusty compiles Kotlin/Wasm in process only, so this owning
 //! test runs the same programs under each target's exact kotlinc-wasm and requires the product
@@ -42,6 +43,12 @@ struct WasmDefect {
 const BOTH: &[WasmTarget] = &[WasmTarget::Js, WasmTarget::Wasi];
 
 const DEFECTS: &[WasmDefect] = &[
+    WasmDefect {
+        stem: "wasmThrowableCapturesJavaScriptHostFrames",
+        source: include_str!("wasm_regressions/throwableCapturesJavaScriptHostFrames.kt"),
+        observed: Observed::Answer("OK"),
+        targets: &[WasmTarget::Js],
+    },
     WasmDefect {
         stem: "wasmInvokeCallOnEqualExtensionProperties",
         source: include_str!("box_regressions/invokeCallOnEqualExtensionProperties.kt"),

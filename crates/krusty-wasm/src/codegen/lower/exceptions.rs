@@ -6,7 +6,9 @@ use krusty::ir::IrCatch;
 use krusty::types::TypeName;
 
 use super::*;
-use krusty::backend::throwable_storage::{suppression_list_type, SuppressionAccessor};
+use krusty::backend::throwable_storage::{
+    is_stack_getter, suppression_list_type, SuppressionAccessor,
+};
 use krusty::libraries::RuntimeExceptionKind;
 
 /// Whether `classifier` is one of the exception classes the runtime lays out itself.
@@ -97,6 +99,7 @@ impl ThrowableOperands {
 pub(super) enum ThrowableField {
     Message,
     Cause,
+    Stack,
     Suppressed,
 }
 
@@ -465,6 +468,9 @@ impl Body<'_> {
     /// Which `Throwable` field the authenticated getter reads.
     pub(super) fn throwable_field(&self, target: ExternalCallableId) -> Option<ThrowableField> {
         let callable = self.callables.callable(target)?;
+        if callable.declared_signature().is_some_and(is_stack_getter) {
+            return Some(ThrowableField::Stack);
+        }
         if callable
             .declared_signature()
             .and_then(SuppressionAccessor::from_declaration)
@@ -503,6 +509,7 @@ impl Body<'_> {
         let declared = match field {
             ThrowableField::Message => Ty::nullable(Ty::String),
             ThrowableField::Cause => Ty::nullable(throwable),
+            ThrowableField::Stack => Ty::String,
             ThrowableField::Suppressed => suppression_list_type(),
         };
         if result != declared {
@@ -512,6 +519,11 @@ impl Body<'_> {
         match field {
             ThrowableField::Message => self.runtime.exceptions.message(&mut self.code),
             ThrowableField::Cause => self.runtime.exceptions.cause(&mut self.code),
+            ThrowableField::Stack => {
+                if !self.runtime.exceptions.stack(&mut self.code) {
+                    self.string_constant("");
+                }
+            }
             ThrowableField::Suppressed => self.runtime.exceptions.suppressed(&mut self.code),
         }
         Ok(())
