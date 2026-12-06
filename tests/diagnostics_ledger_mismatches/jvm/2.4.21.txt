@@ -5596,14 +5596,10 @@ compiler/testData/diagnostics/tests/variance/Visibility.kt
 compiler/testData/diagnostics/tests/variance/privateToThis/FunctionCall.kt
 compiler/testData/diagnostics/tests/variance/privateToThis/GetVal.kt
 compiler/testData/diagnostics/tests/variance/privateToThis/SetVar.kt
-compiler/testData/diagnostics/tests/versionOverload/inlineDefaultLambdaCapture.kt
 compiler/testData/diagnostics/tests/versionOverload/locals.kt
-compiler/testData/diagnostics/tests/versionOverload/nonAscendingVersion.kt
-compiler/testData/diagnostics/tests/versionOverload/nonOptionalParameter.kt
 compiler/testData/diagnostics/tests/versionOverload/optInRequred.kt
 compiler/testData/diagnostics/tests/versionOverload/overrideMember.kt
 compiler/testData/diagnostics/tests/versionOverload/tooComplexDefault.kt
-compiler/testData/diagnostics/tests/versionOverload/vararg.kt
 compiler/testData/diagnostics/tests/visibility/abstractInvisibleMemberFromJava.kt
 compiler/testData/diagnostics/tests/visibility/abstractInvisibleMemberFromKotlin.kt
 compiler/testData/diagnostics/tests/visibility/checkCastToInaccessibleInterface.kt
@@ -6426,8 +6422,6 @@ compiler/testData/diagnostics/testsWithStdLib/versionOverloads/complexArguments.
 compiler/testData/diagnostics/testsWithStdLib/versionOverloads/invalid.kt
 compiler/testData/diagnostics/testsWithStdLib/versionOverloads/multiplatformAnnotations.kt
 compiler/testData/diagnostics/testsWithStdLib/versionOverloads/multiplatformDefaults.kt
-compiler/testData/diagnostics/testsWithStdLib/versionOverloads/noDefaultExpression.kt
-compiler/testData/diagnostics/testsWithStdLib/versionOverloads/nonAscending.kt
 compiler/testData/diagnostics/testsWithStdLib/versionOverloads/withJvmOverloads.kt
 compiler/testData/diagnostics/testsWithStdLib/when/kt10192.kt
 compiler/testData/diagnostics/testsWithStdLib/when/kt10807.kt
