@@ -713,22 +713,26 @@ impl<'a> BodyLowering<'a> {
                 receiver,
             }));
         }
-        if let Some(local) = self.locals.get(symbol) {
+        let ty = if let Some(local) = self.locals.get(symbol) {
             if local.mutable {
                 return unsupported("an object literal capturing a mutable local");
             }
-            return Ok(Some(Capture {
-                symbol: (*symbol).clone(),
-                name: self
-                    .locals
-                    .name(symbol)
-                    .unwrap_or_else(|| "capture".to_owned()),
-                ty: local.ty,
-                crossinline: None,
-                receiver: None,
-            }));
-        }
-        Ok(None)
+            local.ty
+        } else if let Some(ty) = self.compiler_alias_type(symbol)? {
+            ty
+        } else {
+            return Ok(None);
+        };
+        Ok(Some(Capture {
+            symbol: symbol.clone(),
+            name: self
+                .locals
+                .name(symbol)
+                .unwrap_or_else(|| "capture".to_owned()),
+            ty,
+            crossinline: None,
+            receiver: None,
+        }))
     }
 
     fn crossinline_parameter(&self, slot: u32) -> Option<u32> {
