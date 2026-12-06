@@ -25,24 +25,27 @@ use super::type_checks::ErasureOwner;
 use super::*;
 use krusty::fir::FirPropertyReferenceTarget;
 
-/// Where the three members live: right after `kotlin.Any`'s three.
+/// Where the reflection members live, following the `kotlin.Any` members.
 #[derive(Clone, Copy)]
 pub(super) struct ReferenceSlots {
     pub(super) get: u32,
     pub(super) set: u32,
     pub(super) name: u32,
+    pub(super) return_type: u32,
 }
 
 impl ReferenceSlots {
     const GET: u32 = krusty::backend::class_tables::ANY_SLOTS;
     const SET: u32 = Self::GET + 1;
-    const NAME: u32 = Self::GET + 2;
+    const NAME: u32 = Self::SET + 1;
+    const RETURN_TYPE: u32 = Self::NAME + 1;
 
     pub(super) fn new() -> Self {
         Self {
             get: Self::GET,
             set: Self::SET,
             name: Self::NAME,
+            return_type: Self::RETURN_TYPE,
         }
     }
 }
@@ -437,7 +440,8 @@ impl<'a> FileLowering<'a> {
             let items = match emitted.get(&declaration) {
                 Some(items) => *items,
                 None => {
-                    let items = self.define_local_reference(emitted.len(), &name)?;
+                    let items =
+                        self.define_local_reference(emitted.len(), &name, reference.property_type)?;
                     emitted.insert(declaration, items);
                     items
                 }
@@ -459,6 +463,7 @@ impl<'a> FileLowering<'a> {
         &mut self,
         ordinal: usize,
         property: &str,
+        property_type: Ty,
     ) -> Result<ReferenceItems, Unsupported> {
         let base = format!("kt_local_prop_{ordinal}");
         let instance_size = model::HEADER_SIZE.next_multiple_of(8);
@@ -471,8 +476,8 @@ impl<'a> FileLowering<'a> {
         let mut vtable = self.any_vtable()?;
         vtable[0] = equals;
         // `get` and `set`: nothing can call either on a local property.
-        vtable.extend([unreachable, unreachable]);
-        vtable.push(name);
+        vtable.extend([unreachable, unreachable, name]);
+        vtable.push(self.reference_return_type(&base, property_type)?);
         let any_type = self.import_data("kt_type_any")?;
         // A local delegated property's metadata is a KProperty, but not a KProperty0: Kotlin does
         // not expose a callable `get()` for a local declaration. Keep the exact common reflection
@@ -709,7 +714,8 @@ impl<'a> FileLowering<'a> {
             None => getter,
         });
         vtable.push(name);
-        debug_assert_eq!(vtable.len() as u32, ReferenceSlots::NAME + 1);
+        vtable.push(self.reference_return_type(&base, site.ty)?);
+        debug_assert_eq!(vtable.len() as u32, ReferenceSlots::RETURN_TYPE + 1);
 
         let descriptor = self.declare_local_data(&format!("kt_type_{base}"), false)?;
         let any_type = self.import_data("kt_type_any")?;
@@ -1053,6 +1059,34 @@ impl<'a> FileLowering<'a> {
                 Ok(())
             },
         )
+    }
+
+    pub(super) fn reference_return_type(
+        &mut self,
+        base: &str,
+        result: Ty,
+    ) -> Result<FuncId, Unsupported> {
+        // A reference remains callable even when this target cannot yet realize its KType, for
+        // example a signature that retains a type parameter. Keep its reflection slot callable
+        // with the right frame and report that limitation only on a read.
+        let reflected = self.type_of_object(result).ok();
+        let name = format!("{base}_return_type");
+        let signature = self.signature_of(&[any()], any())?;
+        let getter = self.declare_local_function(&name, &[any()], any())?;
+        self.emit_function(getter, signature, any(), &name, &mut |body, _| {
+            if let Some(reflected) = reflected {
+                let value = body.data_address(reflected);
+                body.builder.ins().return_(&[value]);
+                body.terminate();
+                Ok(())
+            } else {
+                body.runtime_call_unchecked("kt_abstract_method_called", &[], Ty::Unit, &[])?;
+                body.builder.ins().trap(TrapCode::unwrap_user(1));
+                body.terminate();
+                Ok(())
+            }
+        })?;
+        Ok(getter)
     }
 
     pub(super) fn define_reference_name(
@@ -1403,7 +1437,11 @@ impl BodyLowering<'_, '_, '_> {
         // `get()` on a BOUND reference passes no receiver and the body ignores the slot anyway; a
         // null keeps one signature for both shapes.
         let slots = ReferenceSlots::new();
-        let expected = usize::from(slot == slots.set) + 1;
+        let expected = if slot == slots.set {
+            2
+        } else {
+            usize::from(slot == slots.get)
+        };
         while arguments.len() < expected {
             arguments.insert(0, self.builder.ins().iconst(types::I64, 0));
         }
@@ -1434,6 +1472,9 @@ fn reference_slot(
     use krusty::types::SemanticCallRole;
     match role? {
         SemanticCallRole::KotlinCallableReferenceName if operands == 0 => Some(slots.name),
+        SemanticCallRole::KotlinCallableReferenceReturnType if operands == 0 => {
+            Some(slots.return_type)
+        }
         SemanticCallRole::KotlinPropertyReferenceGet(arity) if operands == usize::from(arity) => {
             Some(slots.get)
         }

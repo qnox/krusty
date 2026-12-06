@@ -626,6 +626,12 @@ impl<'a> FileLowering<'a> {
                         vtable.push(thunk);
                         vtable.push(name);
                         self.define_reference_name(name, &base, declared)?;
+                        let IrExpr::CallableReference(reference) = self.ir.expr(index as u32)
+                        else {
+                            return Err("a callable name without its checked reference".into());
+                        };
+                        vtable
+                            .push(self.reference_return_type(&base, reference.declaration_result)?);
                     }
                     // `toString` on a function value prints this name, as `Function1` would on the
                     // JVM.

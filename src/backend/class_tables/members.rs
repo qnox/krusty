@@ -20,6 +20,7 @@ pub(crate) fn any_slot(role: Option<crate::types::SemanticCallRole>) -> Option<u
             crate::types::SemanticCallRole::KotlinArrayAllocation
             | crate::types::SemanticCallRole::KotlinFunctionInvoke
             | crate::types::SemanticCallRole::KotlinCallableReferenceName
+            | crate::types::SemanticCallRole::KotlinCallableReferenceReturnType
             | crate::types::SemanticCallRole::KotlinStringLength
             | crate::types::SemanticCallRole::KotlinStringCompareTo
             | crate::types::SemanticCallRole::KotlinUnsignedCompareTo

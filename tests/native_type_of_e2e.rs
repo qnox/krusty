@@ -295,3 +295,27 @@ fn an_iterator_type_is_not_a_mutable_iterator_type() {
     }
     expect_native_box(read_only, "TypeOfIterator", expected);
 }
+
+#[test]
+fn callable_references_report_their_declared_return_types_without_invocation() {
+    let source = r#"
+        import kotlin.reflect.KCallable
+        import kotlin.reflect.typeOf
+
+        fun compute(input: Int): List<String?>? = error("function ran: $input")
+        val stored: Int?
+            get() = error("property ran")
+
+        fun box(): String {
+            val function: KCallable<*> = ::compute
+            val property: KCallable<*> = ::stored
+            if (function.returnType != typeOf<List<String?>?>()) return "function return type"
+            if (property.returnType != typeOf<Int?>()) return "property return type"
+            return "OK"
+        }
+    "#;
+    if let Some(answer) = kotlin_native_box(source) {
+        assert_eq!(answer, "OK");
+    }
+    expect_native_box(source, "CallableReferenceReturnTypes", "OK");
+}
