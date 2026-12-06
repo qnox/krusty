@@ -171,11 +171,13 @@ fn sam_parameter_view(
         };
     };
     // A nullable argument is still flexible for the check (`String` fits `T = String?`) and is
-    // rendered as that argument. A non-null argument is the platform type (`Int!`).
+    // rendered as that argument. A non-null argument is the platform type (`Int!`). The specialized
+    // parameter may be an enhanced flexible type, which spells as `Int`; re-wrapping that spelling
+    // stays `Int`, so the mismatch is named from the plain platform type.
     let diagnostic = if argument.is_nullable() {
         argument
     } else {
-        Ty::platform_nullable(parameter)
+        Ty::platform_nullable(parameter.non_null())
     };
     SamParameterView {
         check: Ty::platform_nullable(parameter),
