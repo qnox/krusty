@@ -114,16 +114,18 @@ impl Checker<'_> {
             // A stable local that holds the safe call carries the same non-null proof.
             // `val parent = anchor?.parent` then `parent is File` proves `anchor` non-null,
             // so a when guard `is File if anchor.prev is Table` can read `anchor.prev`.
-            // Nullable tests (`is T?`) do not: `null is T?` holds without the receiver.
-            if !nullable {
+            // The resolved target must exclude null, not merely lack a written `?`:
+            // `null is T?` holds, and so does `null is T` when `T`'s upper bound admits null.
+            let excludes_null = !nullable && !tt.admits_null() && !tt.upper_bound_admits_null();
+            if excludes_null {
                 self.implied_non_null_narrowings(scope, &path, out, declined, site);
             }
             out.push((path, narrowed));
             // A non-null type test can succeed on a safe-call chain only when every guarded
             // receiver was non-null. Publish those prefix facts as part of the same proof:
-            // `holder?.value is T` permits an ordinary `holder.value` read in the guarded branch.
-            // Nullable tests (`is T?`) deliberately do not imply this because `null is T?` holds.
-            if !nullable && matches!(self.file.expr(operand), Expr::SafeCall { .. }) {
+            // `holder?.value is String` permits an ordinary `holder.value` read in the guarded
+            // branch. A target that admits null does not, because `null is T` can hold.
+            if excludes_null && matches!(self.file.expr(operand), Expr::SafeCall { .. }) {
                 self.null_check_narrowings(scope, operand, out, declined);
             }
         } else {

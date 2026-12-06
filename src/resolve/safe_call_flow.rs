@@ -55,7 +55,8 @@ impl Checker<'_> {
 
     /// What proving the stable value at `path` non-null proves through its recorded
     /// implications: the receiver of a safe call the value holds, or a `returnsNotNull()`
-    /// effect. A non-null type test (`value is T`) is that proof, the same as `value != null`.
+    /// effect. A type test is that proof when its resolved target excludes null, and a
+    /// non-null `as?` result is that proof even when the target bound admits null.
     pub(super) fn implied_non_null_narrowings(
         &self,
         scope: &CheckerScope<'_>,
