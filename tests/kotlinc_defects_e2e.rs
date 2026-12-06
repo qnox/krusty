@@ -814,14 +814,16 @@ fn every_fixable_quirk_and_only_one_has_a_program() {
     }
 }
 
-/// kotlinc gives the defect's outcome where the table says the release has it, and the fixed one
-/// elsewhere.
+/// JVM kotlinc reads a null erased scalar result through the null-cast profile the Wasm defect
+/// program pins separately.
 #[test]
 fn jvm_oracle_for_null_erased_scalar_results() {
     let source = include_str!("kotlinc_defects/nullErasedPrimitiveResult.kt");
     assert_eq!(common::kotlinc_box_result(source), "NPE/NPE/CCE");
 }
 
+/// kotlinc gives the defect's outcome where the table says the release has it, and the fixed one
+/// elsewhere.
 #[test]
 fn kotlinc_has_each_defect_in_the_releases_the_table_names() {
     let release = ReferenceProfile::of_release(environment_release());

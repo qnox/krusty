@@ -65,3 +65,30 @@ fn generic_call_result_boundary_keeps_declared_and_selected_types() {
         Some(Ty::obj("SelectedResult"))
     );
 }
+
+#[test]
+fn property_field_read_keeps_the_declared_result_of_its_getter() {
+    let ir = lower_single_source(
+        "private class Box<T>(val value: T)\n\
+         fun read(box: Box<Int>): Int = box.value\n",
+        "GenericFieldResultBoundary",
+    );
+    let declared = ir
+        .declaration_result_coercions
+        .iter()
+        .filter_map(|&coercion| match ir.expr(coercion) {
+            IrExpr::TypeOp { arg, .. }
+                if matches!(ir.expr(*arg), IrExpr::Checked(operation)
+                    if matches!(**operation, crate::ir::IrCheckedOperation::PropertyRead { .. })) =>
+            {
+                Some(ir.call_declared_ret.get(arg).copied())
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(declared.len(), 1, "{declared:?}");
+    assert!(matches!(
+        declared[0].map(Ty::kind),
+        Some(TyKind::TyParam(_, _))
+    ));
+}

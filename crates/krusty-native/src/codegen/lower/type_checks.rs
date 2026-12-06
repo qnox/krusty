@@ -526,8 +526,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         function_interface: Option<TypeCheckRole>,
     ) -> Result<Option<Value>, Unsupported> {
         // This coercion converts a declaration result to its selected use-site type. A getter
-        // can lower to a field read that carries its declaration type in storage instead of the
-        // call-result table. A bare type parameter returns a reference, but
+        // read records its declaration type like a call does. A bare type parameter returns a reference, but
         // the operation that reads it depends on the selected result. Kotlin discards a `Unit`
         // result, reads a non-null number through `Number.toX`, and checks every other concrete
         // result against its own runtime type before adapting the representation. A nullable
@@ -540,7 +539,6 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             && op == IrTypeOp::ImplicitCoercion
             && self
                 .declared_call_result(arg)
-                .or_else(|| self.physical_type(arg))
                 .is_some_and(|declared| declared.non_null().is_ty_param())
         {
             if type_operand == Ty::Unit {
@@ -731,13 +729,21 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         }
     }
 
-    /// The declaration result attached to the terminal call beneath a result-boundary wrapper.
+    /// The declaration result attached to the terminal call or property read beneath a result-boundary wrapper.
     /// Blocks are transparent because argument ordering may have wrapped a checked call in its
-    /// evaluation statements; no other shape is reinterpreted as a call.
+    /// evaluation statements; no other shape is reinterpreted as a call or property read.
     fn declared_call_result(&self, mut expression: u32) -> Option<Ty> {
         loop {
             match self.file.ir.expr(expression) {
-                IrExpr::Call { .. } | IrExpr::MethodCall { .. } => {
+                IrExpr::Call { .. }
+                | IrExpr::MethodCall { .. }
+                | IrExpr::GetField { .. }
+                | IrExpr::PropertyRead { .. } => {
+                    return self.file.ir.call_declared_ret.get(&expression).copied();
+                }
+                IrExpr::Checked(operation)
+                    if matches!(**operation, IrCheckedOperation::PropertyRead { .. }) =>
+                {
                     return self.file.ir.call_declared_ret.get(&expression).copied();
                 }
                 IrExpr::Block {
