@@ -1221,8 +1221,14 @@ mod tests {
         let java = Ty::mutability_flexible(g("kotlin/Array", &[element]));
         let covariant = g("kotlin/Array", &[Ty::out_projection(Ty::String)]);
         let invariant = g("kotlin/Array", &[Ty::String]);
-        assert!(ok(covariant, java), "Array<out String> overrides the Java array");
-        assert!(ok(invariant, java), "Array<String> is the invariant lower bound");
+        assert!(
+            ok(covariant, java),
+            "Array<out String> overrides the Java array"
+        );
+        assert!(
+            ok(invariant, java),
+            "Array<String> is the invariant lower bound"
+        );
         assert!(
             ok(java, covariant),
             "the Java array is usable as Array<out String>"

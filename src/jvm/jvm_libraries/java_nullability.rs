@@ -376,10 +376,7 @@ mod tests {
         let base = Ty::obj("fixtures/Base");
         assert_eq!(
             java_type_nullability(Ty::array(base), Some(JavaNullability::NotNull)),
-            Ty::mutability_flexible(Ty::obj_args(
-                "kotlin/Array",
-                &[Ty::platform_nullable(base)],
-            )),
+            Ty::mutability_flexible(Ty::obj_args("kotlin/Array", &[Ty::platform_nullable(base)],)),
         );
         assert_eq!(
             java_type_nullability(Ty::obj("kotlin/IntArray"), Some(JavaNullability::NotNull)),
