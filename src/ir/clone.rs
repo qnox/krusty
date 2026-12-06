@@ -766,6 +766,23 @@ pub(crate) fn clone_class_method(
     target
 }
 
+/// The positions of `parameters` declared as a type variable that `bindings` replace.
+fn replaced_type_variable_positions(
+    parameters: &[Ty],
+    bindings: &HashMap<String, Ty>,
+) -> Vec<usize> {
+    parameters
+        .iter()
+        .enumerate()
+        .filter(|(_, parameter)| {
+            parameter
+                .ty_param_name()
+                .is_some_and(|name| bindings.contains_key(name))
+        })
+        .map(|(position, _)| position)
+        .collect()
+}
+
 fn copy_function_implementation_facts(
     ir: &mut IrFile,
     source: FunId,
@@ -824,36 +841,16 @@ fn copy_function_implementation_facts(
     copy_map!(signatures);
     // A parameter declared as a type variable that these bindings replace with a scalar is generic
     // in the template; record it before the substitution erases that.
-    let generic_scalars = ir.signatures.get(&target).map(|signature| {
-        signature
-            .params
-            .iter()
-            .enumerate()
-            .filter(|(_, parameter)| {
-                parameter
-                    .ty_param_name()
-                    .and_then(|name| bindings.get(name))
-                    .is_some_and(|replacement| replacement.jvm_boxed_ref().is_some())
-            })
-            .map(|(position, _)| position)
-            .collect::<Vec<_>>()
-    });
-    // A copy of a specialized copy keeps the positions its source already recorded.
-    let mut positions = generic_scalars.unwrap_or_default();
+    let mut positions = ir
+        .signatures
+        .get(&target)
+        .map(|signature| replaced_type_variable_positions(&signature.params, bindings))
+        .unwrap_or_default();
     // A suspend member keeps its declared parameters in the semantic table, not a generic one.
-    positions.extend(
-        ir.member_semantic_sigs
-            .get(&source)
-            .into_iter()
-            .flat_map(|(parameters, _)| parameters.iter().enumerate())
-            .filter(|(_, parameter)| {
-                parameter
-                    .ty_param_name()
-                    .and_then(|name| bindings.get(name))
-                    .is_some_and(|replacement| replacement.jvm_boxed_ref().is_some())
-            })
-            .map(|(position, _)| position),
-    );
+    if let Some((parameters, _)) = ir.member_semantic_sigs.get(&source) {
+        positions.extend(replaced_type_variable_positions(parameters, bindings));
+    }
+    // A copy of a specialized copy keeps the positions its source already recorded.
     positions.extend(
         ir.type_variable_parameters
             .get(&source)
