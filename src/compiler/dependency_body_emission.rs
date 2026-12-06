@@ -1319,20 +1319,25 @@ fn prepare_bodyless_externals(
         // A target-owned constructor is normally a declaration edge. Its exact serialized
         // expansion, when admitted, still has the outgoing edges of its delegated allocation
         // and post-delegation statements.
-        let represented_constructor = bodies.function(&identity).is_some_and(|(_, function)| {
-            matches!(
-                function.base.symbol.kind,
-                crate::metadata::klib_ir::KlibIrSymbolKind::Constructor
-            )
-        }) && platform
-            .external_callable_by_dependency(&identity)
-            .is_some_and(|(_, realization)| {
-                realization.klib_body_callable().is_some_and(|selected| {
-                    selected.kind() == crate::libraries::ExternalCallableKind::Constructor
-                        && selected.class_contract().is_some_and(|class| {
-                            (capabilities.target_represents_classifier)(class.classifier)
-                        })
-                })
+        let constructor_realization = bodies
+            .function(&identity)
+            .filter(|(_, function)| {
+                matches!(
+                    function.base.symbol.kind,
+                    crate::metadata::klib_ir::KlibIrSymbolKind::Constructor
+                )
+            })
+            .and_then(|_| platform.external_callable_by_dependency(&identity))
+            .map(|(_, realization)| realization);
+        let represented_constructor = constructor_realization
+            .as_ref()
+            .and_then(|realization| realization.klib_body_callable())
+            .filter(|selected| {
+                selected.identity() == &identity
+                    && selected.kind() == crate::libraries::ExternalCallableKind::Constructor
+                    && selected.class_contract().is_some_and(|class| {
+                        (capabilities.target_represents_classifier)(class.classifier)
+                    })
             });
         let constructor = match capabilities
             .callees
@@ -1347,9 +1352,12 @@ fn prepare_bodyless_externals(
                 return false;
             }
         };
-        let edges = if represented_constructor {
+        let edges = if let Some(declaration) = represented_constructor {
+            // Edges discovered in an emitted body may reach a constructor not selected in
+            // source. Authenticate its exact provider before walking its serialized initializer.
             match capabilities
                 .callees
+                .with_declaration(declaration)
                 .target_class_constructor_callees(&identity, bodies)
             {
                 Ok(Some(edges)) => edges,
@@ -1408,7 +1416,7 @@ fn prepare_bodyless_externals(
             bodies,
             capabilities.callees,
             &identity,
-            constructor && !represented_constructor,
+            constructor && represented_constructor.is_none(),
         ) {
             Ok(initializations) => edges.extend(initializations),
             Err(error) => {
