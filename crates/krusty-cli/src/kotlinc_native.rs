@@ -32,6 +32,7 @@ const SHARED_ARGUMENTS: &[&str] = &[
     "-Xfragment-dependency",
     "-Xfragment-friend-dependency",
     "-Xexpect-actual-classes",
+    "-Xallow-kotlin-package",
     "-opt-in",
     "-Xopt-in",
 ];
