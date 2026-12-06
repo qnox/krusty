@@ -53,6 +53,20 @@ impl Checker<'_> {
         self.implied_null_check_facts(scope, path, false, out, declined, site);
     }
 
+    /// What proving the stable value at `path` non-null proves through its recorded
+    /// implications: the receiver of a safe call the value holds, or a `returnsNotNull()`
+    /// effect. A non-null type test (`value is T`) is that proof, the same as `value != null`.
+    pub(super) fn implied_non_null_narrowings(
+        &self,
+        scope: &CheckerScope<'_>,
+        path: &NarrowPath,
+        out: &mut Vec<(NarrowPath, Ty)>,
+        declined: &mut Vec<(String, Ty)>,
+        site: Span,
+    ) {
+        self.implied_null_check_facts(scope, path, true, out, declined, site);
+    }
+
     /// Narrow what `path`'s implications prove on a branch that has already proven `path`
     /// non-null itself: the selector of a `?.` whose receiver is `path`.
     pub(super) fn apply_implied_non_null_narrowing(

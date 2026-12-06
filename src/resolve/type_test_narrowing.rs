@@ -111,6 +111,13 @@ impl Checker<'_> {
                 "type test operand={} path={path:?} target={narrowed:?}",
                 operand.0,
             );
+            // A stable local that holds the safe call carries the same non-null proof.
+            // `val parent = anchor?.parent` then `parent is File` proves `anchor` non-null,
+            // so a when guard `is File if anchor.prev is Table` can read `anchor.prev`.
+            // Nullable tests (`is T?`) do not: `null is T?` holds without the receiver.
+            if !nullable {
+                self.implied_non_null_narrowings(scope, &path, out, declined, site);
+            }
             out.push((path, narrowed));
             // A non-null type test can succeed on a safe-call chain only when every guarded
             // receiver was non-null. Publish those prefix facts as part of the same proof:
