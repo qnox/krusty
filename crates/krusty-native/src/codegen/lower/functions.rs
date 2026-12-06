@@ -542,7 +542,7 @@ impl<'a> FileLowering<'a> {
                         Some(name) => {
                             let marker = self.scoped_reference_identity_marker(name)?;
                             vtable[0] = self.runtime_member_import("kt_reference_equals")?;
-                            vtable[1] = self.runtime_member_import("kt_reference_hash_code")?;
+                            vtable[1] = self.reference_hash_member()?;
                             Some(super::objects::ReferenceTarget {
                                 marker,
                                 receiver_offset,
@@ -601,7 +601,7 @@ impl<'a> FileLowering<'a> {
                             // `any_vtable` builds the three `kotlin.Any` slots in order, so these
                             // two are `equals` and `hashCode` (`KT_SLOT_*` in `krusty_rt.h`).
                             vtable[0] = self.runtime_member_import("kt_reference_equals")?;
-                            vtable[1] = self.runtime_member_import("kt_reference_hash_code")?;
+                            vtable[1] = self.reference_hash_member()?;
                             Some(super::objects::ReferenceTarget {
                                 marker,
                                 receiver_offset,

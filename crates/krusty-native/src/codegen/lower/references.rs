@@ -697,7 +697,7 @@ impl<'a> FileLowering<'a> {
         // same exact declaration marker and use the common callable-reference equality and hash.
         let marker = self.reference_identity_marker(identity)?;
         vtable[0] = self.runtime_member_import("kt_reference_equals")?;
-        vtable[1] = self.runtime_member_import("kt_reference_hash_code")?;
+        vtable[1] = self.reference_hash_member()?;
         vtable[2] = to_string;
         // A property reference is also the function `(R) -> V` it reads through, which the function
         // protocol reaches by the descriptor's record of the getter below.
@@ -1053,6 +1053,18 @@ impl<'a> FileLowering<'a> {
                 Ok(())
             },
         )
+    }
+
+    pub(super) fn reference_hash_member(&mut self) -> Result<FuncId, Unsupported> {
+        let hashes_bound_values = self
+            .ir
+            .reference
+            .has(krusty::kotlin_version::Quirk::KlibBoundReferenceHashIncludesBoundValues);
+        self.runtime_member_import(if hashes_bound_values {
+            "kt_reference_hash_code"
+        } else {
+            "kt_reference_declaration_hash_code"
+        })
     }
 
     pub(super) fn define_reference_name(

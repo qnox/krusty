@@ -894,12 +894,20 @@ kt_boolean kt_reference_equals(KRef self, KRef other) {
     return kt_equals(kt_reference_receiver(self), kt_reference_receiver(other));
 }
 
+static uint32_t reference_declaration_hash(KRef self) {
+    return (uint32_t)(uintptr_t)self->header.type->reference_target;
+}
+
+kt_int kt_reference_declaration_hash_code(KRef self) {
+    return (kt_int)reference_declaration_hash(self);
+}
+
 kt_int kt_reference_hash_code(KRef self) {
     /* Equal references must hash alike, so the hash is built from exactly what equality reads. The
        arithmetic is on the unsigned ring, where it wraps as Kotlin's `Int` does: a code address
        times 31 leaves the signed range for nearly every address, and signed overflow is undefined
        in C, which would leave two equal references free to hash differently. */
-    uint32_t hash = (uint32_t)(uintptr_t)self->header.type->reference_target;
+    uint32_t hash = reference_declaration_hash(self);
     const KType *type = self->header.type;
     for (uint32_t index = 0; index < type->reference_context_count; index++) {
         KRef context = *(KRef *)((uint8_t *)self + type->reference_context_offsets[index]);
