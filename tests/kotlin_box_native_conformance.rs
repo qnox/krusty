@@ -957,13 +957,13 @@ fn native_a_declined_required_inline_body_rejects_the_caller() {
     );
 }
 
-/// A required stdlib inline function whose template declines rejects its caller.
-// PLATFORM-SPECIFIC: this tests the Native KLIB template-decline contract, not Kotlin behavior.
+/// A required stdlib inline template must run with its receiver and caller's continuation.
+// PLATFORM-SPECIFIC: this tests the Native KLIB inline entry and its continuation ABI.
 #[test]
-fn native_a_declined_required_stdlib_template_rejects_the_caller() {
-    super::dependency_template_rejections::verify_declined_stdlib_source_with_kotlinc();
-    let src = super::dependency_template_rejections::DECLINED_STDLIB_INLINE_BODY;
-    let stem = "declinedRequiredStdlibTemplate";
+fn native_starts_a_suspend_extension_through_the_required_stdlib_template() {
+    super::dependency_template_rejections::verify_stdlib_suspend_extension_with_kotlinc();
+    let src = super::dependency_template_rejections::STDLIB_SUSPEND_EXTENSION;
+    let stem = "stdlibSuspendExtension";
     let Some(target) = host() else {
         if std::env::var_os("KRUSTY_REQUIRE_NATIVE_CONFORMANCE").is_some() {
             panic!("{stem}: required Native target/KLIB setup is unavailable");
@@ -979,11 +979,7 @@ fn native_a_declined_required_stdlib_template_rejects_the_caller() {
         &[(format!("{stem}.kt"), src.to_string())],
         src,
     );
-    super::dependency_template_rejections::assert_required_inline_rejection(
-        stem,
-        &outcome,
-        &super::dependency_template_rejections::declined_start_coroutine("stdlib"),
-    );
+    assert_eq!(outcome, Outcome::Pass, "{stem}");
 }
 
 #[test]

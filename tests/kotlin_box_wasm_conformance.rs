@@ -987,15 +987,15 @@ fn wasm_a_declined_required_inline_body_rejects_the_caller() {
     }
 }
 
-/// A required stdlib inline function whose template declines rejects its caller.
-// PLATFORM-SPECIFIC: this tests the Wasm KLIB template-decline contract, not Kotlin behavior.
+/// A required stdlib inline template must run with its receiver and caller's continuation.
+// PLATFORM-SPECIFIC: this tests the Wasm KLIB inline entry and its continuation ABI.
 #[test]
-fn wasm_a_declined_required_stdlib_template_rejects_the_caller() {
-    super::dependency_template_rejections::verify_declined_stdlib_source_with_kotlinc();
-    let src = super::dependency_template_rejections::DECLINED_STDLIB_INLINE_BODY;
+fn wasm_starts_a_suspend_extension_through_the_required_stdlib_template() {
+    super::dependency_template_rejections::verify_stdlib_suspend_extension_with_kotlinc();
+    let src = super::dependency_template_rejections::STDLIB_SUSPEND_EXTENSION;
     for target in WasmTarget::ALL {
         let lane = WasmLane { target };
-        let stem = format!("{}-declinedRequiredStdlibTemplate", target.name());
+        let stem = format!("{}-stdlibSuspendExtension", target.name());
         if !focused_wasm_lane_available(&lane, &stem) {
             return;
         }
@@ -1005,11 +1005,7 @@ fn wasm_a_declined_required_stdlib_template_rejects_the_caller() {
             &[(format!("{stem}.kt"), src.to_string())],
             src,
         );
-        super::dependency_template_rejections::assert_required_inline_rejection(
-            &stem,
-            &outcome,
-            &super::dependency_template_rejections::declined_start_coroutine("kotlin"),
-        );
+        assert_eq!(outcome, Outcome::Pass, "{stem}");
     }
 }
 
