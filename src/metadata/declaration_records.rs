@@ -175,6 +175,7 @@ pub fn package_alias(alias: &crate::ir::IrTypeAlias) -> TypeAliasMeta {
         visibility: alias.visibility,
         expansion_spelling: alias.expansion_spelling.clone(),
         decl_order: alias.source_order as usize,
+        nested: false,
     }
 }
 

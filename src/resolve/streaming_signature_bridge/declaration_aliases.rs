@@ -75,13 +75,8 @@ pub(in crate::resolve) fn publish_compact_nested_aliases(
                 .next()
                 .unwrap_or(&source_name)
                 .to_owned();
-            match names.get_class(&simple) {
-                Some(previous) if previous != identity => names.mark_ambiguous(simple),
-                Some(_) => {}
-                None => {
-                    names.insert_name(simple, identity);
-                }
-            }
+            // This declaring scope is nearer than the file's classifier inventory.
+            names.insert_name(simple, identity);
         }
         if let Some(context) = context {
             for (source_name, identity) in context.sibling_classifiers(headers, *owner) {
