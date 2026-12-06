@@ -145,7 +145,9 @@ pub(crate) struct ExpectStandIn {
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct SourceFragments {
     fragments: Vec<Option<SourceFragment>>,
-    expect_sources: crate::fx_hash::HashMap<crate::fir::DeclarationId, u32>,
+    /// Each `actual` and the sources of every `expect` it actualizes: a refined hierarchy can
+    /// declare the same `expect` in several fragments (`ExpectRefinement`).
+    expect_sources: crate::fx_hash::HashMap<crate::fir::DeclarationId, Vec<u32>>,
     alias_sources: crate::fx_hash::HashMap<crate::types::TypeName, u32>,
     /// The identities an `expect` classifier shares with the `actual typealias` actualizing it.
     aliased_expects: crate::fx_hash::HashSet<crate::types::TypeName>,
@@ -214,12 +216,16 @@ impl SourceFragments {
     ) {
         self.aliased_expects.extend(aliased_expects);
         if self.fragments.iter().any(Option::is_some) {
-            self.expect_sources.extend(expect_sources.into_iter().map(
-                |ExpectStandIn {
-                     actual,
-                     expect_source,
-                 }| (actual, expect_source),
-            ));
+            for ExpectStandIn {
+                actual,
+                expect_source,
+            } in expect_sources
+            {
+                let sources = self.expect_sources.entry(actual).or_default();
+                if !sources.contains(&expect_source) {
+                    sources.push(expect_source);
+                }
+            }
         }
     }
 
@@ -291,12 +297,15 @@ impl SourceFragments {
                 return false;
             }
         }
-        let declared_in = declaration
-            .and_then(|declaration| self.expect_sources.get(&declaration).copied())
-            .or(declared_in);
         let fragment =
             |source: Option<u32>| self.fragments.get(source? as usize).copied().flatten();
-        SourceFragment::sees(fragment(from), fragment(declared_in))
+        match declaration.and_then(|declaration| self.expect_sources.get(&declaration)) {
+            // An `actual` is seen wherever any of the `expect`s it actualizes is.
+            Some(expect_sources) => expect_sources
+                .iter()
+                .any(|&source| SourceFragment::sees(fragment(from), fragment(Some(source)))),
+            None => SourceFragment::sees(fragment(from), fragment(declared_in)),
+        }
     }
 }
 
