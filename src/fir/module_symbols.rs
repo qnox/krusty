@@ -1953,6 +1953,14 @@ impl SymbolSource for StreamedModuleSymbols<'_> {
             .map(|alias| alias.target)
     }
 
+    fn fragment_hidden_classifier(
+        &self,
+        internal: TypeName,
+    ) -> Option<std::sync::Arc<crate::libraries::LibraryType>> {
+        let classifier = self.stable_classifier(internal)?;
+        (!self.sees_declaration(classifier.stable_declaration)).then_some(classifier)
+    }
+
     fn sees_function(&self, function: &FunctionInfo) -> bool {
         self.sees_declaration(function.stable_declaration)
     }

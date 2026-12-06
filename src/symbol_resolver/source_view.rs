@@ -157,6 +157,16 @@ impl SymbolSource for ResolverSource<'_> {
         }
     }
 
+    fn fragment_hidden_classifier(
+        &self,
+        internal: TypeName,
+    ) -> Option<std::sync::Arc<crate::libraries::LibraryType>> {
+        match self {
+            Self::Direct(source) => source.fragment_hidden_classifier(internal),
+            Self::Memoized(source) => source.fragment_hidden_classifier(internal),
+        }
+    }
+
     fn sees_function(&self, function: &crate::libraries::FunctionInfo) -> bool {
         match self {
             Self::Direct(source) => source.sees_function(function),

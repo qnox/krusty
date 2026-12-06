@@ -108,6 +108,16 @@ impl SymbolSource for CheckerModuleSymbols<'_> {
         }
     }
 
+    fn fragment_hidden_classifier(
+        &self,
+        internal: TypeName,
+    ) -> Option<std::sync::Arc<crate::libraries::LibraryType>> {
+        match self {
+            Self::Legacy(source) => source.fragment_hidden_classifier(internal),
+            Self::Streamed(source) => source.fragment_hidden_classifier(internal),
+        }
+    }
+
     fn sees_function(&self, function: &crate::libraries::FunctionInfo) -> bool {
         match self {
             Self::Legacy(source) => source.sees_function(function),

@@ -3,6 +3,7 @@ use crate::features::Session;
 use crate::types::TyKind;
 
 mod actualized_expect_defaults;
+mod fragmented_actual_members;
 mod fragmented_expect_properties;
 mod inferred_member_extension;
 mod local_class_provenance;
@@ -1184,7 +1185,6 @@ fn actualization_keeps_a_distinct_common_overload_after_body_compaction() {
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
-
 
 #[test]
 fn inferred_common_result_keeps_exact_actual_overload_identity() {

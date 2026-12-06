@@ -1345,6 +1345,19 @@ impl SymbolSource for ModuleSymbols<'_> {
             .map(|alias| alias.target)
     }
 
+    fn fragment_hidden_classifier(
+        &self,
+        internal: TypeName,
+    ) -> Option<std::sync::Arc<LibraryType>> {
+        let classifier = self.classifier_record(internal)?;
+        (!self.syms.source_fragments.sees(
+            self.source_file,
+            classifier.source_file,
+            classifier.stable_declaration,
+        ))
+        .then_some(classifier)
+    }
+
     fn sees_function(&self, function: &FunctionInfo) -> bool {
         self.syms.source_fragments.sees(
             self.source_file,
