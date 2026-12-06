@@ -169,8 +169,7 @@ impl Backend for AtomicFieldProbe {
             }
             let IrCheckedOperation::AtomicField {
                 operation,
-                class,
-                index,
+                storage: krusty::ir::IrAtomicFieldStorage::Instance { class, index, .. },
                 ..
             } = &**checked
             else {

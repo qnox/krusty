@@ -159,7 +159,12 @@ fn record_callable(
                     native_runtime_symbols().contains(function.symbol())
                 }
             },
-        ) || has_operation(callable),
+        ) || has_operation(callable)
+            || libraries
+                .inventory
+                .intrinsic_facts()
+                .atomic_field(&identity)
+                .is_some(),
     };
     assert_eq!(
         facts.insert(identity.clone(), fact),
