@@ -145,7 +145,10 @@ fn access_through_owners(
         next = declaring_class(class.declaration_name.as_ref());
         access.add(class.access, next);
         if access.privacy > previous_privacy
-            || (access.privacy.is_none() && !previous_internal && access.internal)
+            || (access.privacy.is_none()
+                && !previous_internal
+                && previous_protected == 0
+                && access.internal)
             || (access.privacy.is_none()
                 && !previous_internal
                 && previous_protected == 0
