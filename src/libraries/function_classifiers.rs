@@ -315,10 +315,9 @@ fn ensure_invoke(
         // an override inherits the status of the declaration it overrides.
         member.return_value_status = Some(crate::types::ReturnValueStatus::MustUse);
         if suspend {
-            // A suspend member publishes its CPS continuation as its final physical parameter.
-            member
-                .physical_params
-                .push(Ty::obj("kotlin/coroutines/Continuation"));
+            // A suspend member publishes its CPS continuation as its final physical parameter;
+            // `FunctionN.invoke` takes it as an `Object`.
+            member.physical_params.push(Ty::obj("kotlin/Any"));
             member.physical_ret = Ty::obj("kotlin/Any");
             member.physical_parameter_plan = Some(
                 crate::libraries::physical_parameter_plan::parameter_plan(

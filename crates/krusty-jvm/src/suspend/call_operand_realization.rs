@@ -38,21 +38,6 @@ pub(super) fn append_continuation(
         "append continuation call={call} continuation={continuation} node={:?}",
         ir.exprs.get(call as usize),
     );
-    // The continuation slot of a function-type `invoke` is an `Object`: the continuation reaches it
-    // as it is, with no narrowing to `Continuation`.
-    let continuation = if is_function_invoke_slot(ir, call) {
-        match ir.exprs[continuation as usize] {
-            IrExpr::TypeOp {
-                op: krusty::ir::IrTypeOp::Cast,
-                arg,
-                ..
-            } => arg,
-            _ => continuation,
-        }
-    } else {
-        continuation
-    };
-    let function_invoke = is_function_invoke_slot(ir, call);
     let planned_index = match operand_provenance.insert_continuation(call, continuation) {
         Ok(index) => index,
         Err(()) => {
@@ -63,6 +48,7 @@ pub(super) fn append_continuation(
             return false;
         }
     };
+    let continuation_slot = continuation_parameter_type(ir, call);
     let continuation_position = match &mut ir.exprs[call as usize] {
         IrExpr::Call {
             args,
@@ -138,11 +124,6 @@ pub(super) fn append_continuation(
                 // `FunctionN.invoke` of a suspend function type takes its continuation as an
                 // `Object`, so the erased invocation of a function value and of an object that is
                 // one name the same method.
-                let continuation_slot = if function_invoke {
-                    object_ty()
-                } else {
-                    continuation_ty()
-                };
                 if let Some((params, ret)) = params {
                     params.push(continuation_slot);
                     *ret = object_ty();
@@ -208,13 +189,10 @@ pub(super) fn append_continuation(
     operand_provenance.record_continuation(call, continuation_position)
 }
 
-/// Whether `call` is a virtual call of a function type's `invoke`, whose continuation slot is typed
-/// `Object`.
-fn is_function_invoke_slot(ir: &IrFile, call: ExprId) -> bool {
-    ir.semantic_call_roles.get(&call)
-        == Some(&krusty::types::SemanticCallRole::KotlinFunctionInvoke)
-        && matches!(
-            ir.exprs.get(call as usize),
-            Some(IrExpr::Call { callee, .. }) if matches!(**callee, Callee::Virtual { .. })
-        )
+/// The type the selected suspend declaration gives its physical continuation parameter.
+pub(super) fn continuation_parameter_type(ir: &IrFile, call: ExprId) -> krusty::types::Ty {
+    ir.continuation_parameter_types
+        .get(&call)
+        .copied()
+        .unwrap_or_else(continuation_ty)
 }
