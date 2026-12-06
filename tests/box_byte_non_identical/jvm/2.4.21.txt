@@ -932,13 +932,10 @@ inference/pcla/issues/kt60291b.kt
 inference/pcla/issues/kt60291c.kt
 inference/pcla/issues/kt63840b.kt
 inference/pcla/issues/kt63840c.kt
-inference/pcla/issues/kt65300i.kt
-inference/pcla/issues/kt65300j.kt
 inference/pcla/issues/kt66272.kt
 inference/pcla/issues/kt74819e.kt
 inference/pcla/issues/kt76058.kt
 inference/pcla/memberScope.kt
-inference/pcla/oneParameter/oneTypeVariable/oneTypeInfoOrigin/sourceSinkFeedContexts/InsideAnonymousObject.kt
 inference/pcla/oneParameter/oneTypeVariable/oneTypeInfoOrigin/sourceSinkFeedContexts/InsideLocalClass.kt
 inference/pcla/oneParameter/oneTypeVariable/oneTypeInfoOrigin/sourceSinkFeedContexts/ThroughDelegatedLocalVariableMaterializeCase.kt
 inference/pcla/oneParameter/oneTypeVariable/oneTypeInfoOrigin/targetTypes/EnclosingEnumerationEntryType.kt
@@ -1376,7 +1373,6 @@ objects/compoundAssignmentToArrayAccessToExtensionPropertyImportedFromObject.kt
 objects/compoundAssignmentToArrayAccessToPropertyImportedFromObject.kt
 objects/flist.kt
 objects/interfaceCompanionObjectReference.kt
-objects/kt11117.kt
 objects/kt2663.kt
 objects/kt2663_3.kt
 objects/localFunctionInObjectInitializer_kt4516.kt
@@ -1385,7 +1381,6 @@ objects/objectInitialization_kt5523.kt
 objects/objectLiteral.kt
 objects/objectVsClassInitialization_kt5291.kt
 objects/privateFunctionFromClosureInInitializer_kt5582.kt
-objects/receiverInConstructor.kt
 objects/selfReferenceToCompanionObjectInInlineLambdaInSuperConstructorCall.kt
 objects/selfReferenceToInterfaceCompanionObjectInAnonymousObjectInSuperConstructorCall.kt
 objects/selfReferenceToInterfaceCompanionObjectInInlineLambdaInSuperConstructorCall.kt
@@ -1466,7 +1461,6 @@ properties/privateAccessorOfOverriddenProperty.kt
 ranges/contains/evaluationOrderForCollection.kt
 ranges/contains/evaluationOrderForComparableRange.kt
 ranges/contains/evaluationOrderForNullableArgument.kt
-ranges/contains/inComparableRange.kt
 ranges/contains/inCustomObjectRange.kt
 ranges/contains/inPrimitiveRange.kt
 ranges/contains/smartCastOnBothEnds.kt
@@ -1481,9 +1475,7 @@ ranges/evaluationOrder/stepped/forInRangeLiteral/forInRangeLiteralStepStep.kt
 ranges/expression/openRangeUntil.kt
 ranges/expression/overflowZeroToMinValue.kt
 ranges/forInCharSequenceWithCustomIterator.kt
-ranges/forInDoubleRangeWithCustomIterator.kt
 ranges/forInDownTo/forNullableIntInDownTo.kt
-ranges/forInFloatRangeWithCustomIterator.kt
 ranges/forInIndices/forInArrayListIndices.kt
 ranges/forInIndices/forNullableIntInArrayIndices.kt
 ranges/forInIndices/forNullableIntInCollectionIndices.kt
