@@ -10,11 +10,14 @@
 
 use super::*;
 use crate::codegen::property_registry::ClassEntry;
-use krusty::backend::class_statics::{ClassStaticPlan, ClassStaticTarget};
+use krusty::backend::class_statics::{
+    remembers_class_initialization_failure, ClassStaticPlan, ClassStaticTarget,
+};
 use krusty::ir::IrClassActivationStep;
 
 const STATICS_STARTED: i32 = 1;
 const STATICS_COMPLETE: i32 = 2;
+const STATICS_FAILED: i32 = 3;
 
 /// The emitted pieces of one class's static initialization.
 struct ClassInitializer {
@@ -111,7 +114,8 @@ impl ClassInitializers {
                         (owner, ClassEntry::OwnStaticsAfterCompanion)
                     }
                     IrClassActivationStep::Companion(owner) => (owner, ClassEntry::Companion),
-                    IrClassActivationStep::Dependency(_) => continue,
+                    IrClassActivationStep::Dependency(_)
+                    | IrClassActivationStep::CheckFailure(_) => continue,
                 };
                 if ir.class_id_by_name(owner).is_none() {
                     let function = properties.class_entry(owner, entry, || module.declare());
@@ -324,6 +328,7 @@ impl ClassInitializers {
                     .collect();
                 let ty = module.func_type(Vec::new(), Vec::new());
                 let mut body = Body::new(context, module, runtime, &[], declared, Ty::Unit);
+                body.check_failed_class_initialization(group.class)?;
                 body.code.global_get(initializer.flag);
                 if let Some(before_flag) = before_flag {
                     // A read during the first phase can re-enter the activation sequence. Leave
@@ -338,13 +343,16 @@ impl ClassInitializers {
                 body.code.end();
                 body.code.i32_const(STATICS_STARTED);
                 body.code.global_set(initializer.flag);
-                for &index in statics.iter() {
-                    let property = &ir.statics[index as usize];
-                    if let Some(init) = property.init {
-                        body.value(init, property.ty)?;
-                        body.code.global_set(context.globals[index as usize]);
+                body.guard_class_initialization(Some(group.class), None, |body| {
+                    for &index in statics.iter() {
+                        let property = &ir.statics[index as usize];
+                        if let Some(init) = property.init {
+                            body.value(init, property.ty)?;
+                            body.code.global_set(context.globals[index as usize]);
+                        }
                     }
-                }
+                    Ok(())
+                })?;
                 body.code.i32_const(STATICS_COMPLETE);
                 body.code.global_set(initializer.flag);
                 let Body { code, locals, .. } = body;
@@ -371,6 +379,73 @@ impl ClassInitializers {
 }
 
 impl Body<'_> {
+    fn class_initialization_failure_flag(&self, class: ClassId) -> Option<u32> {
+        if !remembers_class_initialization_failure(self.ir) {
+            return None;
+        }
+        self.class_initializers
+            .classes
+            .get(&class)
+            .map(|initializer| initializer.flag)
+    }
+
+    pub(super) fn check_failed_class_initialization(
+        &mut self,
+        class: ClassId,
+    ) -> Result<(), Unsupported> {
+        let Some(flag) = self.class_initialization_failure_flag(class) else {
+            return Ok(());
+        };
+        self.code
+            .global_get(flag)
+            .i32_const(STATICS_FAILED)
+            .op(EQ32)
+            .if_(BlockType::Empty);
+        let owner = self.ir.classes[class as usize].fq_name().replace('/', ".");
+        self.throw_failed_class_initialization(&owner)?;
+        self.code.end();
+        Ok(())
+    }
+
+    pub(super) fn guard_class_initialization(
+        &mut self,
+        class: Option<ClassId>,
+        singleton: Option<u32>,
+        initialize: impl FnOnce(&mut Self) -> Result<(), Unsupported>,
+    ) -> Result<(), Unsupported> {
+        let Some(flag) = class.and_then(|owner| self.class_initialization_failure_flag(owner))
+        else {
+            return initialize(self);
+        };
+        self.code.block(BlockType::Empty);
+        let done = self.open();
+        self.code.block(BlockType::Value(REFERENCE));
+        let handler = self.open();
+        self.code.try_table(
+            BlockType::Empty,
+            self.runtime.exceptions.tag,
+            self.relative(handler),
+        );
+        self.open();
+        initialize(self)?;
+        self.code.br(self.relative(done));
+        self.close();
+        self.code.unreachable();
+        self.close();
+
+        let caught = self.local(REFERENCE);
+        self.code
+            .local_set(caught)
+            .i32_const(STATICS_FAILED)
+            .global_set(flag);
+        if let Some(singleton) = singleton {
+            self.code.ref_null(HeapType::Eq).global_set(singleton);
+        }
+        self.throw_class_initializer_cause(caught)?;
+        self.close();
+        Ok(())
+    }
+
     /// Initialize `class` for a use of it: the steps its recorded activation runs for that use
     /// on Kotlin/Wasm ([`krusty::ir::IrActivationTriggers`]).
     ///
@@ -489,6 +564,11 @@ impl Body<'_> {
                     Some(owner) => self.initialize_companion(owner)?,
                     None => self.call_external(owner, ClassEntry::Companion)?,
                 },
+                IrClassActivationStep::CheckFailure(owner) => {
+                    if let Some(class) = self.ir.class_id_by_name(owner) {
+                        self.check_failed_class_initialization(class)?;
+                    }
+                }
                 IrClassActivationStep::Dependency(superclass) => {
                     self.activate_dependency_superclass(superclass)?;
                 }

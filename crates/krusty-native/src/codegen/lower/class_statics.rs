@@ -13,6 +13,7 @@ use krusty::ir::IrClassActivationStep;
 const STATICS_ROOTED: i64 = 1;
 const STATICS_STARTED: i64 = 2;
 const STATICS_COMPLETE: i64 = 3;
+const STATICS_FAILED: i64 = 4;
 
 /// A file's class static plan, and the emitted initializer of each class it gives statics.
 pub(super) struct FileClassStatics {
@@ -142,6 +143,7 @@ impl<'a> FileLowering<'a> {
             };
             let signature = self.signature_of(&[], Ty::Unit)?;
             self.emit_function(function, signature, Ty::Unit, &name, &mut |body, _| {
+                body.check_failed_class_initialization(class)?;
                 let flag_address = body.data_address(flag);
                 let state = body
                     .builder
@@ -178,23 +180,26 @@ impl<'a> FileLowering<'a> {
                 body.builder
                     .ins()
                     .store(trusted(), started, flag_address, 0);
-                for &(slot, ty, init) in &declarations {
-                    let Some(init) = init else {
-                        continue;
-                    };
-                    if body.terminated {
-                        break;
+                body.guard_class_initialization(class, &mut |body| {
+                    for &(slot, ty, init) in &declarations {
+                        let Some(init) = init else {
+                            continue;
+                        };
+                        if body.terminated {
+                            break;
+                        }
+                        let value = body.coerce(init, ty)?;
+                        if body.terminated {
+                            break;
+                        }
+                        let Some(value) = value else {
+                            return Err("a class property initialized from a `Unit` value".into());
+                        };
+                        let address = body.data_address(slot);
+                        body.builder.ins().store(trusted(), value, address, 0);
                     }
-                    let value = body.coerce(init, ty)?;
-                    if body.terminated {
-                        break;
-                    }
-                    let Some(value) = value else {
-                        return Err("a class property initialized from a `Unit` value".into());
-                    };
-                    let address = body.data_address(slot);
-                    body.builder.ins().store(trusted(), value, address, 0);
-                }
+                    Ok(())
+                })?;
                 if !body.terminated {
                     let complete = body.builder.ins().iconst(types::I8, STATICS_COMPLETE);
                     body.builder
@@ -345,6 +350,86 @@ impl BodyLowering<'_, '_, '_> {
         Ok(())
     }
 
+    pub(super) fn class_initialization_failure_flag(&self, class: ClassId) -> Option<DataId> {
+        self.file
+            .class_statics
+            .initializers
+            .get(&(class, StaticsPhase::BeforeCompanion))
+            .map(|initializer| initializer.flag)
+    }
+
+    pub(super) fn check_failed_class_initialization(
+        &mut self,
+        class: ClassId,
+    ) -> Result<(), Unsupported> {
+        let Some(flag) = self.class_initialization_failure_flag(class) else {
+            return Ok(());
+        };
+        let address = self.data_address(flag);
+        let state = self.builder.ins().load(types::I8, trusted(), address, 0);
+        self.check_failed_initializer(class, state, STATICS_FAILED)
+    }
+
+    pub(super) fn check_failed_initializer(
+        &mut self,
+        class: ClassId,
+        state: Value,
+        failed_state: i64,
+    ) -> Result<(), Unsupported> {
+        let failed = self
+            .builder
+            .ins()
+            .icmp_imm_s(IntCC::Equal, state, failed_state);
+        let fail = self.builder.create_block();
+        let proceed = self.builder.create_block();
+        self.builder.ins().brif(failed, fail, &[], proceed, &[]);
+
+        self.continue_in(fail);
+        let owner = self.file.ir.classes[class as usize]
+            .fq_name()
+            .replace('/', ".");
+        self.throw_failed_class_initialization(&owner)?;
+        self.continue_in(proceed);
+        Ok(())
+    }
+
+    fn guard_class_initialization(
+        &mut self,
+        class: ClassId,
+        initialize: &mut dyn FnMut(&mut Self) -> Result<(), Unsupported>,
+    ) -> Result<(), Unsupported> {
+        if self.class_initialization_failure_flag(class).is_none() {
+            return initialize(self);
+        }
+        self.undone_on_failure(initialize, &mut |body| {
+            body.record_class_initialization_failure(class)
+        })
+    }
+
+    pub(super) fn record_class_initialization_failure(
+        &mut self,
+        class: ClassId,
+    ) -> Result<(), Unsupported> {
+        if let Some(flag) = self.class_initialization_failure_flag(class) {
+            let address = self.data_address(flag);
+            let state = self.builder.ins().load(types::I8, trusted(), address, 0);
+            let recorded = self
+                .builder
+                .ins()
+                .icmp_imm_s(IntCC::Equal, state, STATICS_FAILED);
+            let record = self.builder.create_block();
+            let done = self.builder.create_block();
+            self.builder.ins().brif(recorded, done, &[], record, &[]);
+            self.continue_in(record);
+            let failed = self.builder.ins().iconst(types::I8, STATICS_FAILED);
+            self.builder.ins().store(trusted(), failed, address, 0);
+            self.wrap_pending_class_initialization_failure()?;
+            self.builder.ins().jump(done, &[]);
+            self.continue_in(done);
+        }
+        Ok(())
+    }
+
     /// Initialize `class` for a use of it: the steps its recorded activation runs for that use
     /// on Kotlin/Native ([`krusty::ir::IrActivationTriggers`]).
     ///
@@ -380,6 +465,11 @@ impl BodyLowering<'_, '_, '_> {
                     self.run_class_statics(owner, StaticsPhase::AfterCompanion)?
                 }
                 IrClassActivationStep::Companion(owner) => self.initialize_companion(owner)?,
+                IrClassActivationStep::CheckFailure(owner) => {
+                    if let Some(class) = self.file.ir.class_id_by_name(owner) {
+                        self.check_failed_class_initialization(class)?;
+                    }
+                }
                 IrClassActivationStep::Dependency(superclass) => {
                     self.activate_dependency_superclass(superclass)?;
                 }
