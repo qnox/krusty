@@ -27,3 +27,23 @@ fn a_nested_object_built_in_an_initializer_takes_the_constructor_parameter() {
         .unwrap_or_else(|diff| panic!("{class} differs from kotlinc: {diff}"));
     }
 }
+
+#[test]
+fn an_initializer_forwards_a_capture_that_members_also_store() {
+    const SOURCE: &str = r#"
+fun wrap(value: String): String {
+    class Stored { fun read() = value }
+    val holder = object {
+        val stored = Stored()
+        val loaded: String get() = value
+    }
+    return holder.stored.read() + holder.loaded
+}
+"#;
+    const CLASS: &str = "RetainedCaptureKt$wrap$holder$1";
+    let pair = common::ModuleClassPair::compile(&[("RetainedCapture.kt", SOURCE)], CLASS);
+    for method in [CLASS, "getLoaded"] {
+        let (reference, emitted) = pair.method_code(CLASS, method);
+        assert_eq!(emitted, reference, "{method}");
+    }
+}
