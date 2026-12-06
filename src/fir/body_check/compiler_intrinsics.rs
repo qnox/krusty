@@ -80,6 +80,7 @@ pub(super) fn binary_operation(intrinsic: CompilerIntrinsic) -> Option<FirBinary
         | CompilerIntrinsic::Println
         | CompilerIntrinsic::StartCoroutine
         | CompilerIntrinsic::CoroutineContext
+        | CompilerIntrinsic::LateinitIsInitialized
         | CompilerIntrinsic::CoroutineSuspended
         | CompilerIntrinsic::SuspendCoroutineUninterceptedOrReturn
         | CompilerIntrinsic::StartCoroutineUninterceptedOrReturn

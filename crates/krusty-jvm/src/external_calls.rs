@@ -1246,6 +1246,7 @@ fn realize_expressions(
                 | krusty::libraries::CompilerIntrinsic::Println
                 | krusty::libraries::CompilerIntrinsic::StartCoroutine
                 | krusty::libraries::CompilerIntrinsic::CoroutineContext
+                | krusty::libraries::CompilerIntrinsic::LateinitIsInitialized
                 | krusty::libraries::CompilerIntrinsic::CoroutineSuspended
                 | krusty::libraries::CompilerIntrinsic::SuspendCoroutineUninterceptedOrReturn
                 | krusty::libraries::CompilerIntrinsic::EnumName

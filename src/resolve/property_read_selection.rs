@@ -141,15 +141,8 @@ impl Checker<'_> {
         let PropertyReadSelection::Extension(access, _) = selection else {
             return;
         };
-        let getter = &access.property.getter;
-        if access.property.name != "isInitialized"
-            || getter.origin != Origin::Library
-            || !matches!(getter.declaration_owner, Some(crate::types::SemanticCallableOwner::Package(owner)) if owner.matches("kotlin"))
-            || !access
-                .property
-                .receiver
-                .and_then(Ty::obj_internal)
-                .is_some_and(|owner| owner.matches("kotlin/reflect/KProperty0"))
+        if access.property.getter.compiler_intrinsic
+            != Some(crate::libraries::CompilerIntrinsic::LateinitIsInitialized)
         {
             return;
         }
