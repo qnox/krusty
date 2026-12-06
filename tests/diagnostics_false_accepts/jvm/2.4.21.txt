@@ -15,7 +15,6 @@ compiler/testData/diagnostics/tests/PrimaryConstructors.kt
 compiler/testData/diagnostics/tests/PrivateSetterForOverridden.kt
 compiler/testData/diagnostics/tests/ProjectionOnFunctionArgumentErrror.kt
 compiler/testData/diagnostics/tests/ReserveYieldNoMore2.kt
-compiler/testData/diagnostics/tests/SetterVisibility.kt
 compiler/testData/diagnostics/tests/SyntaxErrorInTestHighlighting.kt
 compiler/testData/diagnostics/tests/UnderscoreUsageInAnnotation.kt
 compiler/testData/diagnostics/tests/UnderscoreUsageInCallableRefTypeLHS.kt

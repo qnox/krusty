@@ -1397,10 +1397,7 @@ fn publish_checked_local_signatures_selected(
                             .context_params
                             .iter()
                             .map(|parameter| (parameter.name.as_str(), parameter.context_kind)),
-                        property
-                            .setter
-                            .as_ref()
-                            .and_then(|setter| setter.param.as_deref()),
+                        property.legal_setter_parameter(),
                     );
                 }
                 DeclarationKind::Accessor => {
@@ -2133,9 +2130,7 @@ fn publish_checked_local_signatures_selected(
                                 .iter()
                                 .map(|parameter| (parameter.name.as_str(), parameter.context_kind))
                         }),
-                        property
-                            .and_then(|property| property.setter.as_ref())
-                            .and_then(|setter| setter.param.as_deref()),
+                        property.and_then(crate::ast::PropDecl::legal_setter_parameter),
                     );
                 }
             }

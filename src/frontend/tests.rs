@@ -168,3 +168,59 @@ fn continuation_positions_are_keyed_by_exact_declarations_in_source_order() {
         Some(&2)
     );
 }
+
+#[test]
+fn invalid_written_setters_keep_diagnostics_without_publishing_a_setter_parameter() {
+    let source = r#"
+class Properties {
+    val immutable: String = ""
+        set(value) {}
+    protected var member: String = ""
+        internal set
+    lateinit var initializedLater: String
+        set(value) { field = value }
+}
+"#;
+    let mut diagnostics = DiagSink::new();
+    analyze_source_standalone(source, &mut diagnostics);
+    let observed = diagnostics
+        .diags
+        .iter()
+        .map(|diagnostic| {
+            (
+                diagnostic.severity,
+                diagnostic.name,
+                diagnostic.span,
+                diagnostic.msg.as_str(),
+            )
+        })
+        .collect::<Vec<_>>();
+    let range = |text: &str| {
+        let start = source.find(text).expect("a diagnostic range in the fixture");
+        Span::new(start as u32, (start + text.len()) as u32)
+    };
+    use crate::diag::{names, Severity};
+    assert_eq!(
+        observed,
+        [
+            (
+                Severity::Error,
+                Some(names::VAL_WITH_SETTER),
+                range("set(value) {}"),
+                "A 'val' property cannot have a setter.",
+            ),
+            (
+                Severity::Error,
+                Some(names::SETTER_VISIBILITY_INCONSISTENT_WITH_PROPERTY_VISIBILITY),
+                range("internal"),
+                "Setter visibility cannot be more permissive than property visibility.",
+            ),
+            (
+                Severity::Error,
+                Some(names::INAPPLICABLE_LATEINIT_MODIFIER),
+                range("lateinit"),
+                "'lateinit' modifier is not allowed on properties with a custom getter or setter.",
+            ),
+        ]
+    );
+}

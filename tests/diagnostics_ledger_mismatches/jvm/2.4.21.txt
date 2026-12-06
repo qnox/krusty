@@ -83,7 +83,6 @@ compiler/testData/diagnostics/tests/SafeCallNonNullReceiver2.kt
 compiler/testData/diagnostics/tests/SafeCallNonNullReceiverReturnNull.kt
 compiler/testData/diagnostics/tests/SafeCallOnFakePackage.kt
 compiler/testData/diagnostics/tests/SafeCallOnSuperReceiver.kt
-compiler/testData/diagnostics/tests/SetterVisibility.kt
 compiler/testData/diagnostics/tests/StarsInFunctionCalls.kt
 compiler/testData/diagnostics/tests/StringPrefixAndSuffix.kt
 compiler/testData/diagnostics/tests/StringTemplates.kt

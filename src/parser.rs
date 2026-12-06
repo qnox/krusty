@@ -1112,7 +1112,7 @@ impl<'a> Parser<'a> {
                     // An `expect val/var` is a HEADER — legally initializer- and accessor-less
                     // (the matched actual supplies them; expect/actual stripping removes it).
                     let mut d = self.parse_top_property_c(
-                        mods.iter().any(|m| m == "lateinit"),
+                        &mods,
                         is_expect,
                         mods.iter().any(|m| m == "const"),
                         false,
@@ -2952,7 +2952,7 @@ impl<'a> Parser<'a> {
                         let explicit_abstract = imods.iter().any(|m| m == "abstract");
                         let override_span = declaration_modifiers::span(self, &imods, "override");
                         let mut p = self.parse_top_property_c(
-                            false,
+                            &[],
                             true,
                             imods.iter().any(|m| m == "const"),
                             explicit_abstract,

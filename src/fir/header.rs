@@ -2047,9 +2047,7 @@ pub fn extract_file_header_syntax(
         );
         let annotations = annotation_types(headers, names, &property.annotations);
         let setter_parameter_name = property
-            .setter
-            .as_ref()
-            .and_then(|setter| setter.param.as_deref())
+            .legal_setter_parameter()
             .map(|name| names.intern(name));
         let declared_type = property.ty.as_ref().map(|ty| headers.add_type(ty, names));
         let getter_type = property
