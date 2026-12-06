@@ -117,6 +117,16 @@ impl Checker<'_> {
             self.unnarrowed_read_type(scope, operand, (actual, any), true)
         });
         let actual = operands.map(|(_, actual)| actual);
+        if self.file.language.strict_equality {
+            let original = [0, 1].map(|side| declared[side].unwrap_or(actual[side]));
+            // Compatibility uses every type proved for a stable operand. Its emitted read still
+            // uses the ordinary representation selected below.
+            let narrowed = operands.map(|(operand, actual)| {
+                self.receiver_intersection_view(scope, operand)
+                    .unwrap_or(actual)
+            });
+            self.check_equality_bound_comparison(scope, equality, original, narrowed);
+        }
         let numeric = |ty: Ty| {
             let ty = ty.canonical_semantic();
             ty.nullable_primitive().unwrap_or(ty)

@@ -1,5 +1,7 @@
 //! The compiler-known equality bound a receiver's `equals` declaration carries.
 
+mod use_site;
+
 use super::{Checker, CheckerScope, Ty};
 use crate::ast::{AnnotationRef, Expr, ExprId, Param};
 use crate::diag::{names, Span};
