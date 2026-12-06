@@ -451,7 +451,7 @@ impl Body<'_> {
             entry,
         )?;
         if let Some(writer) = property.writer {
-            let write = self.function_value_entry(writer, &layout, false)?;
+            let write = self.function_value_entry(writer, &layout)?;
             self.runtime.property_reference_accessor(
                 self.module,
                 class,
