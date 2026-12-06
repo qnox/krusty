@@ -416,7 +416,6 @@ mod source_type_resolution;
 mod standalone_qualifier_type_arguments;
 mod static_access_type_arguments;
 mod symbol_display;
-mod type_test_planning;
 mod type_use_annotation_publication;
 use source_fragment::SourceFragmentMode;
 use source_generic_signatures::{
@@ -2671,6 +2670,7 @@ pub enum ExprLowering {
     /// checks when `T` is a type parameter.
     RuntimeCast {
         erased: Option<Ty>,
+        same_erased_upper_bound: bool,
     },
     /// `receiver.(callable)` after the callable has been proven to have an extension-function type.
     /// `target` is the complete unbound function shape (context parameters, extension receiver, value
@@ -33576,12 +33576,24 @@ impl<'a> Checker<'a> {
                             })
                         });
                     }
+                    // An override of a final member is reported even when the frozen plan records
+                    // an edge to an open declaration further up the hierarchy: the final member
+                    // is the one the override replaces.
+                    let declarations = candidates
+                        .iter()
+                        .filter(|candidate| candidate.visibility != Visibility::Private)
+                        .collect::<Vec<_>>();
+                    let final_owner = (!overrides_super)
+                        .then(|| {
+                            self.final_overridden_owner(implementation.as_ref(), &declarations)
+                        })
+                        .flatten();
                     // A body group may be checked again after publishing a local classifier's
                     // inherited visibility. Its frozen override plan is then authoritative: do
                     // not try to rediscover the same edge from the transient local scope, whose
                     // providers were consumed by the first traversal. Bind this parser method to
                     // its stable declaration and consume the exact recorded implementation edge.
-                    if !overrides_super {
+                    if !overrides_super && final_owner.is_none() {
                         overrides_super = self
                             .resolved_index
                             .zip(self.active_declarations)
@@ -33592,23 +33604,6 @@ impl<'a> Checker<'a> {
                             });
                     }
                     if !overrides_super {
-                        let declarations = candidates
-                            .iter()
-                            .filter(|candidate| candidate.visibility != Visibility::Private)
-                            .collect::<Vec<_>>();
-                        let final_owner = implementation.as_ref().and_then(|implementation| {
-                            declarations
-                                .iter()
-                                .find(|candidate| {
-                                    candidate.flags.is_final
-                                        && crate::symbol_resolver::function_input_shapes_match(
-                                            &source,
-                                            candidate,
-                                            implementation,
-                                        )
-                                })
-                                .map(|candidate| candidate.callable.owner)
-                        });
                         self.report_unmatched_function_override(cl, m, final_owner, &declarations);
                     }
                 }
@@ -40068,7 +40063,7 @@ impl<'a> Checker<'a> {
             }
             let source = self.fed_source();
             let same_erased_upper_bound =
-                type_test_planning::same_erased_upper_bound(&source, ot, runtime_type);
+                crate::erased_upper_bound::same_erased_upper_bound(&source, ot, runtime_type);
             self.expr_lowers.insert(
                 e,
                 ExprLowering::RuntimeTypeTest {
@@ -40165,9 +40160,7 @@ impl<'a> Checker<'a> {
             // A safe cast `x as? T` has type `T?` — `null` on a runtime mismatch. For a primitive `T`
             // (`as? Int`) that nullable form is the boxed wrapper (`Int?`). A plain `x as T` keeps `T`.
             let tt = self.cast_target_with_operand_arguments(operand_ty, tt);
-            let erased = self.runtime_cast_erasure(scope, tt, nullable);
-            self.expr_lowers
-                .insert(e, ExprLowering::RuntimeCast { erased });
+            self.plan_runtime_cast(scope, e, operand_ty, tt, nullable);
             if nullable {
                 Ty::nullable(tt)
             } else {

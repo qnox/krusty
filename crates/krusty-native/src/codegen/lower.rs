@@ -51,6 +51,7 @@ pub(super) use lists::realizes_dependency_getter;
 mod local_delegates;
 mod maps;
 mod module_abi;
+mod native_pointers;
 mod nominal_descriptors;
 mod object_entries;
 mod objects;
@@ -62,6 +63,7 @@ mod scope;
 mod statics;
 mod strings;
 mod type_checks;
+use type_checks::CastFacts;
 mod type_of;
 mod unsigned;
 
@@ -1979,6 +1981,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 arg,
                 type_operand,
                 erased,
+                same_erased_upper_bound,
                 klib,
                 ..
             } => {
@@ -2001,7 +2004,10 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                         op,
                         arg,
                         type_operand,
-                        erased,
+                        CastFacts {
+                            erased,
+                            same_erased_upper_bound,
+                        },
                         self.file.ir.declaration_result_coercions.contains(&id),
                         klib.native.function_interface,
                     )
@@ -2020,6 +2026,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 internal,
                 args,
                 ctor_params,
+                declared_params,
                 external_target,
                 defaults,
                 default_prefix_count,
@@ -2051,7 +2058,10 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                     id,
                     internal,
                     &args,
-                    ctor_params.as_deref(),
+                    objects::ConstructorParams {
+                        selected: ctor_params.as_deref(),
+                        declared: declared_params.as_deref(),
+                    },
                     (!omitted.is_empty()).then_some(omitted.as_slice()),
                     placement,
                 )
@@ -2224,6 +2234,19 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 self.realized_operation_call(id, getter, Some(*receiver), &[], None, *result)
                     .expect("the guard selected a getter with an exact operation")
             }
+            IrExpr::Checked(ref checked_op)
+                if let IrCheckedOperation::ExternalPropertyWrite {
+                    target,
+                    receiver: Some(receiver),
+                    arguments,
+                    result,
+                    ..
+                } = &**checked_op
+                    && let Some(setter) = self.throwable_suppression_setter(*target) =>
+            {
+                self.realized_operation_call(id, setter, Some(*receiver), arguments, None, *result)
+                    .expect("the guard selected the Throwable suppression setter")
+            }
             // `array.size` read through its getter, as an expanded library body reads it.
             IrExpr::Checked(ref checked_op)
                 if let IrCheckedOperation::ExternalPropertyRead {
@@ -2235,6 +2258,17 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                     && self.is_array_size(*target) =>
             {
                 self.intrinsic(IrIntrinsic::ArraySize, *result, Some(*receiver), &[])
+            }
+            IrExpr::Checked(ref checked_op)
+                if let IrCheckedOperation::ExternalPropertyRead {
+                    target,
+                    receiver: Some(receiver),
+                    result,
+                    ..
+                } = &**checked_op
+                    && self.is_address_value_read(*target) =>
+            {
+                self.address_value_read(*receiver, *result)
             }
             IrExpr::Checked(ref checked_op)
                 if let IrCheckedOperation::ExternalPropertyRead {

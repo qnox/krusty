@@ -4,8 +4,12 @@
 //! declaration, and every call of a target-stdlib intrinsic such as a bit reinterpretation, arrives
 //! as an external call instead, retaining the provider's exact compiler-intrinsic fact. This
 //! boundary consumes that identity; it never reconstructs one from an owner or callable spelling.
+//! The one exception is the raw pointer operations (`native_pointers`), which the platform stdlib
+//! declares as bodyless externals without a provider fact: Native recognizes each by the complete
+//! declaration signature of its callee.
 
 use super::*;
+use krusty::backend::throwable_storage::{suppression_list_type, SuppressionAccessor};
 
 impl<'a> BodyLowering<'a, '_, '_> {
     /// The provider's bit reinterpretation of `operand`, a `from` scalar, as the equal-width `to`.
@@ -158,10 +162,31 @@ impl<'a> BodyLowering<'a, '_, '_> {
         extension_receiver_parameter: Option<u32>,
         ret: Ty,
     ) -> Option<Result<Option<Value>, Unsupported>> {
+        if let Some(accessor) = realization
+            .declared_signature()
+            .and_then(SuppressionAccessor::from_declaration)
+        {
+            return Some(self.throwable_suppression_access(
+                dispatch_receiver,
+                args,
+                extension_receiver_parameter,
+                accessor,
+                ret,
+            ));
+        }
         let intrinsic = realization
             .compiler_intrinsic
             .or(realization.member_realization.compiler_intrinsic())
             .or_else(|| self.unsigned_array_carrier_access(realization));
+        if let Some(operation) = super::native_pointers::pointer_operation(
+            realization.declaration_owner,
+            &realization.name,
+            realization.source_receiver,
+            &realization.params,
+            realization.ret,
+        ) {
+            return Some(self.native_pointer(operation, dispatch_receiver, args, ret));
+        }
         self.compiler_intrinsic_call(
             site,
             intrinsic,
@@ -193,11 +218,74 @@ impl<'a> BodyLowering<'a, '_, '_> {
     ) -> Option<&'a krusty::backend::BackendCallableFact> {
         let callables = self.file.callables;
         let getter = callables.callable(callables.property(target)?.getter)?;
+        if getter
+            .declared_signature()
+            .and_then(SuppressionAccessor::from_declaration)
+            == Some(SuppressionAccessor::Getter)
+        {
+            return Some(getter);
+        }
         let intrinsic = getter
             .compiler_intrinsic
             .or(getter.member_realization.compiler_intrinsic());
         super::super::dependency_intrinsics::declaration_operation(intrinsic, getter.semantic_role)
             .map(|_| getter)
+    }
+
+    pub(super) fn throwable_suppression_setter(
+        &self,
+        target: krusty::fir::ExternalPropertyId,
+    ) -> Option<&'a krusty::backend::BackendCallableFact> {
+        let callables = self.file.callables;
+        let setter = callables.callable(callables.property(target)?.setter?)?;
+        (setter
+            .declared_signature()
+            .and_then(SuppressionAccessor::from_declaration)
+            == Some(SuppressionAccessor::Setter))
+        .then_some(setter)
+    }
+
+    fn throwable_suppression_access(
+        &mut self,
+        receiver: Option<u32>,
+        args: &[u32],
+        extension: Option<u32>,
+        accessor: SuppressionAccessor,
+        result: Ty,
+    ) -> Result<Option<Value>, Unsupported> {
+        let list = suppression_list_type();
+        let (Some(receiver), None) = (receiver, extension) else {
+            return Err("a Throwable suppression accessor without an ordinary receiver".into());
+        };
+        let offset = crate::classes::THROWABLE_SUPPRESSED_OFFSET as i32;
+        let object = self.reference(receiver)?;
+        if self.terminated {
+            return Ok(None);
+        }
+        match (accessor, args) {
+            (SuppressionAccessor::Getter, []) if result == list => {
+                self.null_check(object)?;
+                let pointer = self
+                    .carrier(list)
+                    .clif()
+                    .expect("a nullable list is a reference");
+                Ok(Some(self.builder.ins().load(
+                    pointer,
+                    trusted(),
+                    object,
+                    offset,
+                )))
+            }
+            (SuppressionAccessor::Setter, [source]) if result == Ty::Unit => {
+                let value = self.reference(*source)?;
+                if !self.terminated {
+                    self.null_check(object)?;
+                    self.builder.ins().store(trusted(), value, object, offset);
+                }
+                Ok(None)
+            }
+            _ => Err("a Throwable suppression accessor with malformed operands".into()),
+        }
     }
 
     /// Realize an exact provider operation reached through an ordinary member call.

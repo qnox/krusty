@@ -341,11 +341,13 @@ impl Body<'_> {
             None => {
                 self.enum_base_fields(class)?;
                 if exception_rooted {
-                    // A runtime exception's message and cause, which its constructor's delegation
-                    // to the runtime class writes.
-                    self.code
-                        .ref_null(HeapType::Concrete(self.runtime.string))
-                        .ref_null(HeapType::Eq);
+                    crate::exception_transport::ExceptionTransport::push_base_fields(
+                        &mut self.code,
+                        self.runtime.string,
+                        None,
+                        None,
+                        None,
+                    );
                 }
             }
         }
@@ -2702,9 +2704,6 @@ impl Body<'_> {
                     "a delegation to a runtime exception constructor it did not select (`{name}`)"
                 )
             })?;
-        if operands == super::exceptions::ThrowableOperands::Nothing && args.is_empty() {
-            return Ok(());
-        }
         let (message_local, cause_local) = self.throwable_fields(operands, args)?;
         self.runtime
             .exceptions
