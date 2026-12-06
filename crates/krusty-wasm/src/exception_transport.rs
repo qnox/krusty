@@ -122,11 +122,11 @@ impl ExceptionTransport {
         &self,
         code: &mut Code,
         structure: u32,
-        message: u32,
+        message: Option<u32>,
         cause: u32,
         string: u32,
     ) -> Result<(), String> {
-        self.construct(code, structure, Some(message), Some(cause), string)
+        self.construct(code, structure, message, Some(cause), string)
     }
 
     fn construct(

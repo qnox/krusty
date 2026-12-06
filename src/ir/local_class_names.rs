@@ -695,7 +695,8 @@ fn remap_expression(expression: &mut IrExpr, names: &IdentityRemap<'_>) {
                     IrClassActivationStep::OwnStatics(classifier)
                     | IrClassActivationStep::OwnStaticsAfterCompanion(classifier)
                     | IrClassActivationStep::Companion(classifier)
-                    | IrClassActivationStep::Dependency(classifier) => classifier,
+                    | IrClassActivationStep::Dependency(classifier)
+                    | IrClassActivationStep::CheckFailure(classifier) => classifier,
                 };
                 name(classifier, names);
             }
