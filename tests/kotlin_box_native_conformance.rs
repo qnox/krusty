@@ -93,23 +93,35 @@ fn native_applicability_uses_native_directives_not_jvm_mutes() {
 
 /// Why an applicable case cannot yet be constructed by this runner.
 fn harness_limitation(src: &str) -> Option<&'static str> {
-    // JVM/JS runner switches (`KJS_WITH_FULL_RUNTIME`, `JVM_DEFAULT_MODE`, `LAMBDAS`, …) do not
-    // configure a Native compilation. This option does change this target's semantics, but the
-    // missing option model is our failure and therefore stays in the denominator.
-    if src
-        .lines()
-        .any(|line| line.starts_with("// FREE_COMPILER_ARGS:") && line.contains("genericSafeCasts"))
-    {
-        return Some("Native compiler options are not modeled by the harness");
-    }
-    None
+    // Both supported Native compilers enable generic safe casts by default, as krusty does.
+    // Turning them off changes the result of reading an erased generic declaration.
+    let configuration =
+        krusty::conformance::platform_compiler_configuration(src, TestTarget::Native).ok()?;
+    configuration
+        .arguments
+        .iter()
+        .any(|arg| {
+            arg == "-XgenericSafeCasts"
+                || arg == "-Xbinary=genericSafeCasts"
+                || arg
+                    .strip_prefix("-Xbinary=genericSafeCasts=")
+                    .is_some_and(|value| value != "true")
+        })
+        .then_some("Native compiler options are not modeled by the harness")
 }
 
 #[test]
 fn applicable_harness_gaps_are_expected_failures() {
+    for argument in ["-XgenericSafeCasts", "-Xbinary=genericSafeCasts=false"] {
+        let source = format!("// FREE_COMPILER_ARGS: {argument}\nfun box() = \"OK\"");
+        assert_eq!(
+            harness_limitation(&source),
+            Some("Native compiler options are not modeled by the harness")
+        );
+    }
     assert_eq!(
-        harness_limitation("// FREE_COMPILER_ARGS: -XgenericSafeCasts\nfun box() = \"OK\""),
-        Some("Native compiler options are not modeled by the harness")
+        harness_limitation("// FREE_COMPILER_ARGS: -Xbinary=genericSafeCasts=true"),
+        None
     );
 }
 

@@ -20,11 +20,8 @@ basics/superSetterCall.kt
 basics/unchecked_cast11.kt
 basics/unchecked_cast12.kt
 basics/unchecked_cast13.kt
-basics/unchecked_cast2.kt
 basics/unchecked_cast5.kt
 basics/unchecked_cast6x.kt
-basics/unchecked_cast7.kt
-basics/unchecked_cast9.kt
 binaryOp/eqNullableDoublesWithTP.kt
 binaryOp/kt44402.kt
 boxing/kt53100_casts.kt
@@ -40,7 +37,6 @@ bridges/propertyDiamondFakeOverride.kt
 bridges/specialGeneric.kt
 bridges/test15.kt
 bridges/test19.kt
-bridges/test20.kt
 bridges/test22.kt
 bridges/test23.kt
 bridges/test24.kt
@@ -59,7 +55,6 @@ callableReference/generticReferences.kt
 casts/asForConstants.kt
 casts/asToNothing.kt
 casts/kt65197.kt
-casts/kt73931.kt
 casts/kt89267.kt
 casts/mutableCollections/asWithMutable.kt
 casts/mutableCollections/isWithMutable.kt
