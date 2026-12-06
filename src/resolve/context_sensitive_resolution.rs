@@ -36,10 +36,11 @@ pub(super) fn contextual_test_classifier(
     source: &dyn SymbolSource,
     expected: Ty,
     name: &str,
+    has_extra_bounds: impl Fn(Ty) -> bool,
 ) -> Option<TypeName> {
     use crate::types::{type_name_nested_child, ClassifierDeclarationName};
 
-    let expected = definite_contextual_type(source, expected)?;
+    let expected = definite_contextual_type(source, expected, &has_extra_bounds)?;
     let mut scope = expected.obj_internal()?;
     let mut visited = crate::fx_hash::HashSet::default();
     while visited.insert(scope) {
@@ -71,7 +72,11 @@ fn classifier_subtype(source: &dyn SymbolSource, ty: TypeName, supertype: TypeNa
         )
 }
 
-fn definite_contextual_type(source: &dyn SymbolSource, expected: Ty) -> Option<Ty> {
+fn definite_contextual_type(
+    source: &dyn SymbolSource,
+    expected: Ty,
+    has_extra_bounds: &impl Fn(Ty) -> bool,
+) -> Option<Ty> {
     use crate::types::TyKind;
 
     match expected.kind() {
@@ -79,15 +84,19 @@ fn definite_contextual_type(source: &dyn SymbolSource, expected: Ty) -> Option<T
         TyKind::Nullable(inner)
         | TyKind::PlatformNullable(inner)
         | TyKind::DefinitelyNotNull(inner)
-        | TyKind::OutProjection(inner) => definite_contextual_type(source, inner),
-        TyKind::TyParam(_, bound) if !matches!(bound.kind(), TyKind::Intersection(_)) => {
-            definite_contextual_type(source, bound)
+        | TyKind::OutProjection(inner) => definite_contextual_type(source, inner, has_extra_bounds),
+        TyKind::TyParam(identity, bound)
+            if !matches!(bound.kind(), TyKind::Intersection(_))
+                && !has_extra_bounds(expected)
+                && source.type_variable_bounds(identity).len() <= 1 =>
+        {
+            definite_contextual_type(source, bound, has_extra_bounds)
         }
         TyKind::Intersection(parts) => {
             let ctx = crate::assignable::TyCtx::new();
             let oracle = crate::symbol_resolver::SourceOracle(source);
             parts.iter().copied().find_map(|part| {
-                let root = definite_contextual_type(source, part)?;
+                let root = definite_contextual_type(source, part, has_extra_bounds)?;
                 if parts.iter().all(|other| {
                     part == *other || crate::assignable::is_subtype(&ctx, &oracle, part, *other)
                 }) {

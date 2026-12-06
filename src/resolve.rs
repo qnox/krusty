@@ -39980,9 +39980,12 @@ impl<'a> Checker<'a> {
                 && !ty.name.contains(['.', '/', '$'])
             {
                 let source = self.fed_source();
-                if let Some(classifier) =
-                    context_sensitive_resolution::contextual_test_classifier(&source, ot, &ty.name)
-                {
+                if let Some(classifier) = context_sensitive_resolution::contextual_test_classifier(
+                    &source,
+                    ot,
+                    &ty.name,
+                    |ty| !self.semantic_tparam_extra_bounds(scope, ty).is_empty(),
+                ) {
                     tt = self.with_unchecked_outermost_bounds(&ty, |checker| {
                         checker.obj_with_targs_name(scope, classifier, &ty)
                     });

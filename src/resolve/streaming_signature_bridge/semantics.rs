@@ -842,12 +842,16 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
         }
         let module = crate::module_symbols::ModuleSymbols::for_file(self.table, scope.source.raw());
         let source = self.source_over(&module);
-        let classifier = super::super::context_sensitive_resolution::contextual_test_classifier(
-            &source,
-            expected.get(),
-            &reference.name,
-        )
-        .ok_or_else(Self::failure)?;
+        let classifier = self
+            .with_signature_type_scope(scope, |lexical| {
+                super::super::context_sensitive_resolution::contextual_test_classifier(
+                    &source,
+                    expected.get(),
+                    &reference.name,
+                    |ty| !lexical.tparam_extra_bounds(ty).is_empty(),
+                )
+            })?
+            .ok_or_else(Self::failure)?;
         let contextual = crate::symbol_resolver::apply_subtype_arguments_from_supertype(
             &source,
             Ty::obj_name(classifier),
