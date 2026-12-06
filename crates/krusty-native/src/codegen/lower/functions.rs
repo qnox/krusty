@@ -630,8 +630,17 @@ impl<'a> FileLowering<'a> {
                         else {
                             return Err("a callable name without its checked reference".into());
                         };
-                        vtable
-                            .push(self.reference_return_type(&base, reference.declaration_result)?);
+                        let result = match &reference.target {
+                            krusty::ir::IrCallableReferenceTarget::Module(callable) => {
+                                self.ir
+                                    .referenced_module_callables
+                                    .get(callable)
+                                    .ok_or("a callable return type without its module declaration")?
+                                    .result
+                            }
+                            _ => reference.declaration_result,
+                        };
+                        vtable.push(self.reference_return_type(&base, result)?);
                     }
                     // `toString` on a function value prints this name, as `Function1` would on the
                     // JVM.
