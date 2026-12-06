@@ -17,13 +17,14 @@ use crate::metadata::klib_ir::{KlibIrSignature, KlibIrSymbolKind};
 use crate::metadata::semantic::{
     AnnotationApplication, AnnotationArgument, KotlinFunction, KotlinFunctionTypeShape, KotlinType,
 };
-use crate::types::{type_name, Ty, TypeName};
+use crate::types::{Ty, TypeName, type_name};
 
 use super::declaration_signatures::SignedFunction;
 
 mod atomic_array_elements;
 mod char_array_text;
 mod ir_annotation_arguments;
+mod native_generic_functions;
 mod unchecked_array_elements;
 mod wasm_imports;
 mod wasm_operations;
@@ -673,7 +674,7 @@ pub(super) fn authenticate(
     declaration: &KotlinFunction,
 ) -> Option<KlibIntrinsicShape> {
     if platform == Some(TargetIntrinsicPlatform::Native) {
-        if let Some(shape) = native_continuation(placement, declaration) {
+        if let Some(shape) = native_generic_functions::authenticate(placement, declaration) {
             return Some(shape);
         }
     }
@@ -709,95 +710,6 @@ pub(super) fn authenticate(
             .or_else(|| wasm_intercepted_continuation(placement, declaration)),
         (TargetIntrinsicPlatform::Native, false) => None,
     }
-}
-
-/// Native's two continuation intrinsics in `kotlin.native.internal`, which kotlinc's
-/// pre-serialization inliner leaves in a KLIB body that expanded
-/// `suspendCoroutineUninterceptedOrReturn<T>`: the external `getContinuation<T>(): Continuation<T>`
-/// and the external suspend `returnIfSuspended<T>(argument: Any?): T`. Each has exactly one type
-/// parameter, which its result states.
-fn native_continuation(
-    placement: crate::libraries::CallablePlacement,
-    declaration: &KotlinFunction,
-) -> Option<KlibIntrinsicShape> {
-    if placement
-        != crate::libraries::CallablePlacement::Package(type_name("kotlin/native/internal"))
-        || !declaration.is_external
-        || declaration.is_inline
-        || declaration.is_expect
-        || declaration.receiver.is_some()
-        || declaration.context_count != 0
-        || !declaration.context_kinds.is_empty()
-        || declaration.vararg.is_some()
-        || declaration
-            .param_defaults
-            .iter()
-            .any(|defaulted| *defaulted)
-    {
-        return None;
-    }
-    let [formal] = declaration.formals.as_slice() else {
-        return None;
-    };
-    if formal.reified {
-        return None;
-    }
-    let names_formal = |ty: &KotlinType| matches!(ty, KotlinType::Param { id, nullable: false, .. } if *id == formal.id);
-    let entry = string_annotation(
-        &declaration.annotation_applications,
-        type_name("kotlin/native/internal/TypedIntrinsic"),
-        "kind",
-    )?;
-    let any = Ty::nullable(Ty::obj_name(crate::types::wk::any()));
-    let (operation, params) = match entry {
-        "GET_CONTINUATION"
-            if !declaration.is_suspend
-                && declaration.params.is_empty()
-                && matches!(
-                    &declaration.ret,
-                    KotlinType::Class {
-                        internal,
-                        args,
-                        nullable: false,
-                        shape: KotlinFunctionTypeShape {
-                            receiver: false,
-                            context_count: 0,
-                            suspend: false,
-                        },
-                    } if internal == "kotlin/coroutines/Continuation"
-                        && matches!(args.as_slice(), [argument] if names_formal(argument))
-                ) =>
-        {
-            (CompilerIntrinsic::CurrentContinuation, Vec::new())
-        }
-        "RETURN_IF_SUSPENDED"
-            if declaration.is_suspend
-                && matches!(
-                    declaration.params.as_slice(),
-                    [KotlinType::Class { internal, args, nullable: true, .. }]
-                        if internal == "kotlin/Any" && args.is_empty()
-                )
-                && names_formal(&declaration.ret) =>
-        {
-            (CompilerIntrinsic::ReturnIfSuspended, vec![any])
-        }
-        _ => return None,
-    };
-    // The result names the declaration's own type parameter, which each call binds: the shape
-    // records it as the erased reference a call's type argument substitutes.
-    let ret = match operation {
-        CompilerIntrinsic::CurrentContinuation => {
-            Ty::obj_args("kotlin/coroutines/Continuation", &[any])
-        }
-        _ => any,
-    };
-    Some(KlibIntrinsicShape {
-        operation,
-        kind: ExternalCallableKind::TopLevel,
-        receiver: None,
-        params,
-        ret,
-    })
 }
 
 fn is_nullable_any(ty: &KotlinType) -> bool {
@@ -1195,10 +1107,15 @@ fn native(
                 Ty::Double,
             ),
             "Kotlin_math_Float_nextUp" => {
-                return adjacent_floating(placement, declaration, Ty::Float, AdjacentDirection::Up)
+                return adjacent_floating(placement, declaration, Ty::Float, AdjacentDirection::Up);
             }
             "Kotlin_math_Double_nextUp" => {
-                return adjacent_floating(placement, declaration, Ty::Double, AdjacentDirection::Up)
+                return adjacent_floating(
+                    placement,
+                    declaration,
+                    Ty::Double,
+                    AdjacentDirection::Up,
+                );
             }
             "Kotlin_math_Float_nextDown" => {
                 return adjacent_floating(
@@ -1206,7 +1123,7 @@ fn native(
                     declaration,
                     Ty::Float,
                     AdjacentDirection::Down,
-                )
+                );
             }
             "Kotlin_math_Double_nextDown" => {
                 return adjacent_floating(
@@ -1214,19 +1131,19 @@ fn native(
                     declaration,
                     Ty::Double,
                     AdjacentDirection::Down,
-                )
+                );
             }
             "Kotlin_Int_countLeadingZeroBits" => {
-                return count_leading_zero_bits(placement, declaration, Ty::Int)
+                return count_leading_zero_bits(placement, declaration, Ty::Int);
             }
             "Kotlin_Long_countLeadingZeroBits" => {
-                return count_leading_zero_bits(placement, declaration, Ty::Long)
+                return count_leading_zero_bits(placement, declaration, Ty::Long);
             }
             "Kotlin_Char_isHighSurrogate" => {
-                return char_is_surrogate(placement, declaration, SurrogateHalf::High)
+                return char_is_surrogate(placement, declaration, SurrogateHalf::High);
             }
             "Kotlin_Char_isLowSurrogate" => {
-                return char_is_surrogate(placement, declaration, SurrogateHalf::Low)
+                return char_is_surrogate(placement, declaration, SurrogateHalf::Low);
             }
             "Kotlin_Array_copyImpl" => {
                 let any = Ty::nullable(Ty::obj_name(crate::types::wk::any()));
@@ -1253,7 +1170,7 @@ fn native(
                     declaration,
                     Ty::Boolean,
                     KotlinType::class("kotlin/BooleanArray"),
-                )
+                );
             }
             "Kotlin_ByteArray_copyImpl" => {
                 return array_copy(
@@ -1261,7 +1178,7 @@ fn native(
                     declaration,
                     Ty::Byte,
                     KotlinType::class("kotlin/ByteArray"),
-                )
+                );
             }
             "Kotlin_CharArray_copyImpl" => {
                 return array_copy(
@@ -1269,7 +1186,7 @@ fn native(
                     declaration,
                     Ty::Char,
                     KotlinType::class("kotlin/CharArray"),
-                )
+                );
             }
             "Kotlin_ShortArray_copyImpl" => {
                 return array_copy(
@@ -1277,7 +1194,7 @@ fn native(
                     declaration,
                     Ty::Short,
                     KotlinType::class("kotlin/ShortArray"),
-                )
+                );
             }
             "Kotlin_IntArray_copyImpl" => {
                 return array_copy(
@@ -1285,7 +1202,7 @@ fn native(
                     declaration,
                     Ty::Int,
                     KotlinType::class("kotlin/IntArray"),
-                )
+                );
             }
             "Kotlin_LongArray_copyImpl" => {
                 return array_copy(
@@ -1293,7 +1210,7 @@ fn native(
                     declaration,
                     Ty::Long,
                     KotlinType::class("kotlin/LongArray"),
-                )
+                );
             }
             "Kotlin_FloatArray_copyImpl" => {
                 return array_copy(
@@ -1301,7 +1218,7 @@ fn native(
                     declaration,
                     Ty::Float,
                     KotlinType::class("kotlin/FloatArray"),
-                )
+                );
             }
             "Kotlin_DoubleArray_copyImpl" => {
                 return array_copy(
@@ -1309,17 +1226,17 @@ fn native(
                     declaration,
                     Ty::Double,
                     KotlinType::class("kotlin/DoubleArray"),
-                )
+                );
             }
             entry if unchecked_array_elements::is_entry(entry) => {
-                return unchecked_array_elements::authenticate(entry, placement, declaration)
+                return unchecked_array_elements::authenticate(entry, placement, declaration);
             }
             "Kotlin_Int_toStringRadix" => return radix_to_string(placement, declaration, Ty::Int),
             "Kotlin_Long_toStringRadix" => {
-                return radix_to_string(placement, declaration, Ty::Long)
+                return radix_to_string(placement, declaration, Ty::Long);
             }
             "Kotlin_String_unsafeRangeEquals" => {
-                return string_range_equals(placement, declaration)
+                return string_range_equals(placement, declaration);
             }
             "Kotlin_String_indexOfString" => {
                 return string_index_of(
@@ -1328,13 +1245,13 @@ fn native(
                     Ty::obj("kotlin/String"),
                     "kotlin/String",
                     false,
-                )
+                );
             }
             "Kotlin_String_indexOfChar" => {
-                return string_index_of(placement, declaration, Ty::Char, "kotlin/Char", false)
+                return string_index_of(placement, declaration, Ty::Char, "kotlin/Char", false);
             }
             "Kotlin_String_lastIndexOfChar" => {
-                return string_index_of(placement, declaration, Ty::Char, "kotlin/Char", true)
+                return string_index_of(placement, declaration, Ty::Char, "kotlin/Char", true);
             }
             _ => return None,
         };
@@ -1699,24 +1616,28 @@ mod tests {
             "kotlin/Int",
             wasm_annotation("I32_REINTERPRET_F32"),
         );
-        assert!(authenticate(
-            Some(TargetIntrinsicPlatform::Wasm),
-            placement,
-            &wrong_signature
-        )
-        .is_none());
+        assert!(
+            authenticate(
+                Some(TargetIntrinsicPlatform::Wasm),
+                placement,
+                &wrong_signature
+            )
+            .is_none()
+        );
         let wrong_payload = declaration(
             "wasm_i32_reinterpret_f32",
             &["kotlin/Float"],
             "kotlin/Int",
             wasm_annotation("I32_ADD"),
         );
-        assert!(authenticate(
-            Some(TargetIntrinsicPlatform::Wasm),
-            placement,
-            &wrong_payload
-        )
-        .is_none());
+        assert!(
+            authenticate(
+                Some(TargetIntrinsicPlatform::Wasm),
+                placement,
+                &wrong_payload
+            )
+            .is_none()
+        );
         let mut bodyful = declaration(
             "wasm_i32_reinterpret_f32",
             &["kotlin/Float"],
@@ -1766,12 +1687,14 @@ mod tests {
             )
         );
         assert!(authenticate(None, internal, &divide).is_none());
-        assert!(authenticate(
-            wasm,
-            crate::libraries::CallablePlacement::Package(type_name("spoof")),
-            &divide
-        )
-        .is_none());
+        assert!(
+            authenticate(
+                wasm,
+                crate::libraries::CallablePlacement::Package(type_name("spoof")),
+                &divide
+            )
+            .is_none()
+        );
         let unsigned = instruction(
             "uintDivide",
             &["kotlin/UInt", "kotlin/UInt"],
@@ -1979,12 +1902,14 @@ mod tests {
             native_annotation("REINTERPRET"),
         );
         bodyful_native.is_external = false;
-        assert!(authenticate(
-            Some(TargetIntrinsicPlatform::Native),
-            crate::libraries::CallablePlacement::Package(type_name("kotlin")),
-            &bodyful_native,
-        )
-        .is_none());
+        assert!(
+            authenticate(
+                Some(TargetIntrinsicPlatform::Native),
+                crate::libraries::CallablePlacement::Package(type_name("kotlin")),
+                &bodyful_native,
+            )
+            .is_none()
+        );
 
         let enum_payload = AnnotationApplication {
             identity: type_name("kotlin/native/internal/TypedIntrinsic"),
@@ -1996,12 +1921,14 @@ mod tests {
                 },
             )],
         };
-        assert!(authenticate(
-            Some(TargetIntrinsicPlatform::Native),
-            crate::libraries::CallablePlacement::Package(type_name("kotlin")),
-            &declaration("fromBits", &["kotlin/Int"], "kotlin/Float", enum_payload),
-        )
-        .is_none());
+        assert!(
+            authenticate(
+                Some(TargetIntrinsicPlatform::Native),
+                crate::libraries::CallablePlacement::Package(type_name("kotlin")),
+                &declaration("fromBits", &["kotlin/Int"], "kotlin/Float", enum_payload),
+            )
+            .is_none()
+        );
 
         let wrong_enum_class = AnnotationApplication {
             identity: type_name("kotlin/native/internal/TypedIntrinsic"),
@@ -2013,17 +1940,19 @@ mod tests {
                 },
             )],
         };
-        assert!(authenticate(
-            Some(TargetIntrinsicPlatform::Native),
-            crate::libraries::CallablePlacement::Package(type_name("kotlin")),
-            &declaration(
-                "fromBits",
-                &["kotlin/Int"],
-                "kotlin/Float",
-                wrong_enum_class,
-            ),
-        )
-        .is_none());
+        assert!(
+            authenticate(
+                Some(TargetIntrinsicPlatform::Native),
+                crate::libraries::CallablePlacement::Package(type_name("kotlin")),
+                &declaration(
+                    "fromBits",
+                    &["kotlin/Int"],
+                    "kotlin/Float",
+                    wrong_enum_class,
+                ),
+            )
+            .is_none()
+        );
     }
 
     #[test]
@@ -2198,12 +2127,14 @@ mod tests {
             gc_unsafe("User_Float_isNaN"),
         );
         spoofed_entry.receiver = Some(KotlinType::class("kotlin/Float"));
-        assert!(authenticate(
-            Some(TargetIntrinsicPlatform::Native),
-            crate::libraries::CallablePlacement::Package(type_name("kotlin")),
-            &spoofed_entry,
-        )
-        .is_none());
+        assert!(
+            authenticate(
+                Some(TargetIntrinsicPlatform::Native),
+                crate::libraries::CallablePlacement::Package(type_name("kotlin")),
+                &spoofed_entry,
+            )
+            .is_none()
+        );
 
         let mut wrong_receiver = declaration(
             "isNaN",
@@ -2212,19 +2143,23 @@ mod tests {
             gc_unsafe("Kotlin_Float_isNaN"),
         );
         wrong_receiver.receiver = Some(KotlinType::class("kotlin/Double"));
-        assert!(authenticate(
-            Some(TargetIntrinsicPlatform::Native),
-            crate::libraries::CallablePlacement::Package(type_name("kotlin")),
-            &wrong_receiver,
-        )
-        .is_none());
+        assert!(
+            authenticate(
+                Some(TargetIntrinsicPlatform::Native),
+                crate::libraries::CallablePlacement::Package(type_name("kotlin")),
+                &wrong_receiver,
+            )
+            .is_none()
+        );
 
-        assert!(authenticate(
-            Some(TargetIntrinsicPlatform::Native),
-            crate::libraries::CallablePlacement::Package(type_name("spoof")),
-            &exact,
-        )
-        .is_none());
+        assert!(
+            authenticate(
+                Some(TargetIntrinsicPlatform::Native),
+                crate::libraries::CallablePlacement::Package(type_name("spoof")),
+                &exact,
+            )
+            .is_none()
+        );
     }
 
     #[test]
@@ -2263,12 +2198,14 @@ mod tests {
         }
 
         let exact = switch("isAssertionThrowingErrorEnabled");
-        assert!(authenticate(
-            native,
-            crate::libraries::CallablePlacement::Package(type_name("spoof")),
-            &exact,
-        )
-        .is_none());
+        assert!(
+            authenticate(
+                native,
+                crate::libraries::CallablePlacement::Package(type_name("spoof")),
+                &exact,
+            )
+            .is_none()
+        );
         assert!(authenticate(Some(TargetIntrinsicPlatform::Wasm), kotlin, &exact).is_none());
         assert!(authenticate(None, kotlin, &exact).is_none());
         let mut public = switch("isAssertionThrowingErrorEnabled");
@@ -2549,12 +2486,14 @@ mod tests {
                 "{entry}"
             );
             assert!(authenticate(None, text, &exact).is_none(), "{entry}");
-            assert!(authenticate(
-                native,
-                crate::libraries::CallablePlacement::Package(type_name("spoof")),
-                &exact
-            )
-            .is_none());
+            assert!(
+                authenticate(
+                    native,
+                    crate::libraries::CallablePlacement::Package(type_name("spoof")),
+                    &exact
+                )
+                .is_none()
+            );
             let mut bodyful = declaration(
                 name,
                 &[operand_class, "kotlin/Int"],
@@ -2662,21 +2601,25 @@ mod tests {
             })
         );
         assert!(authenticate(Some(TargetIntrinsicPlatform::Native), internal, &exact).is_none());
-        assert!(authenticate(
-            wasm,
-            crate::libraries::CallablePlacement::Package(type_name("kotlin")),
-            &exact
-        )
-        .is_none());
+        assert!(
+            authenticate(
+                wasm,
+                crate::libraries::CallablePlacement::Package(type_name("kotlin")),
+                &exact
+            )
+            .is_none()
+        );
         assert!(
             authenticate(wasm, internal, &generic("wasm_array_new", excluded.clone())).is_none()
         );
-        assert!(authenticate(
-            wasm,
-            internal,
-            &generic("wasm_array_copy", wasm_annotation("ARRAY_COPY"))
-        )
-        .is_none());
+        assert!(
+            authenticate(
+                wasm,
+                internal,
+                &generic("wasm_array_copy", wasm_annotation("ARRAY_COPY"))
+            )
+            .is_none()
+        );
         let mut nullable = generic("wasm_array_copy", excluded.clone());
         nullable.params[2] = KotlinType::Param {
             name: "T".to_owned(),
@@ -2754,12 +2697,14 @@ mod tests {
             })
         );
         assert!(authenticate(Some(TargetIntrinsicPlatform::Native), internal, &exact).is_none());
-        assert!(authenticate(
-            wasm,
-            crate::libraries::CallablePlacement::Package(type_name("kotlin/coroutines")),
-            &exact
-        )
-        .is_none());
+        assert!(
+            authenticate(
+                wasm,
+                crate::libraries::CallablePlacement::Package(type_name("kotlin/coroutines")),
+                &exact
+            )
+            .is_none()
+        );
         assert!(authenticate(wasm, internal, &generic("intercepted", excluded.clone())).is_none());
         let mut included = generic("interceptedIntrinsic", excluded.clone());
         included.annotation_applications.clear();
@@ -2815,12 +2760,14 @@ mod tests {
             })
         );
         assert!(authenticate(None, text, &exact).is_none());
-        assert!(authenticate(
-            native,
-            crate::libraries::CallablePlacement::Package(type_name("spoof")),
-            &exact
-        )
-        .is_none());
+        assert!(
+            authenticate(
+                native,
+                crate::libraries::CallablePlacement::Package(type_name("spoof")),
+                &exact
+            )
+            .is_none()
+        );
         let mut bodyful =
             range_equals(&params, "kotlin/Boolean", "Kotlin_String_unsafeRangeEquals");
         bodyful.is_external = false;
@@ -2940,24 +2887,28 @@ mod tests {
             );
         }
         // An entry names the one array kind it copies.
-        assert!(authenticate(
-            native,
-            collections,
-            &copy(
-                KotlinType::class("kotlin/LongArray"),
-                "Kotlin_IntArray_copyImpl"
+        assert!(
+            authenticate(
+                native,
+                collections,
+                &copy(
+                    KotlinType::class("kotlin/LongArray"),
+                    "Kotlin_IntArray_copyImpl"
+                )
             )
-        )
-        .is_none());
-        assert!(authenticate(
-            native,
-            collections,
-            &copy(
-                KotlinType::class("kotlin/IntArray"),
-                "Kotlin_Array_copyImpl"
+            .is_none()
+        );
+        assert!(
+            authenticate(
+                native,
+                collections,
+                &copy(
+                    KotlinType::class("kotlin/IntArray"),
+                    "Kotlin_Array_copyImpl"
+                )
             )
-        )
-        .is_none());
+            .is_none()
+        );
         assert!(
             authenticate(native, collections, &copy(any_array, "User_Array_copyImpl")).is_none()
         );

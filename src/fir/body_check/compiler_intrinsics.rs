@@ -41,6 +41,7 @@ pub(super) fn binary_operation(intrinsic: CompilerIntrinsic) -> Option<FirBinary
         | CompilerIntrinsic::ClassName(_)
         | CompilerIntrinsic::ClassIsInstance
         | CompilerIntrinsic::ReinterpretBits
+        | CompilerIntrinsic::NativeIntegerConversion { .. }
         | CompilerIntrinsic::ScalarInstruction(_)
         | CompilerIntrinsic::LinearMemory(_)
         | CompilerIntrinsic::FloatingIsNaN { .. }

@@ -202,6 +202,11 @@ pub enum CompilerIntrinsic {
     /// Reinterpret one scalar's bits as the equal-width floating or integral scalar selected by
     /// the authenticated declaration. Checked FIR/IR records both semantic endpoint types.
     ReinterpretBits,
+    /// Kotlin/Native's C integer conversion. The extension's declared receiver determines the
+    /// input width and signedness, and its reified result sets the destination width.
+    NativeIntegerConversion {
+        operand: crate::types::Ty,
+    },
     /// One scalar instruction the target stdlib declares as the callable's implementation. The
     /// authenticated declaration fixes its operand and result types. Checked FIR and common IR
     /// keep its call an ordinary call; only the target emitter replaces it with the instruction.
