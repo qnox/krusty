@@ -240,9 +240,12 @@ fn install_lexical_type_aliases(
                 settled[index] = true;
                 continue;
             }
+            // An unresolved target is already bound to the error marker, so it is not still
+            // waiting to be seeded. A name with no binding and no expansion may be.
             let pending = aliases.iter().any(|(_, _, other)| {
                 other.name == alias.target.name
                     && class_names.alias_expansion(&other.name).is_none()
+                    && class_names.get(&other.name).is_none()
             });
             let declared = SourceAliasDeclaration {
                 identity: crate::types::type_name_child(*owner, &alias.name),
@@ -267,6 +270,13 @@ fn install_lexical_type_aliases(
                     progressed = true;
                 }
                 SourceAliasSeed::Skip => settled[index] = true,
+                SourceAliasSeed::Unresolved => {
+                    // The right-hand side failed. Bind the name to the error marker so a use
+                    // expands to that error, the same way a top-level alias does.
+                    class_names.insert(alias.name.clone(), "__ty/Error");
+                    settled[index] = true;
+                    progressed = true;
+                }
                 SourceAliasSeed::Wait => {}
             }
         }
