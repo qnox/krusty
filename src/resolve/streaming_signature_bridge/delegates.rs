@@ -598,6 +598,8 @@ impl ProductionSignatureSemantics<'_> {
             is_var: site.mutable,
             written_property_type: None,
             failed_property_display: None,
+            written_extension_receiver: None,
+            failed_extension_display: None,
         }
     }
 

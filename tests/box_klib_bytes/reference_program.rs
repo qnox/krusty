@@ -290,6 +290,13 @@ fn native_program(
         arguments.push(library.into());
     }
     arguments.extend(settings.arguments.iter().map(OsString::from));
+    arguments.extend(
+        krusty::conformance::reference_jvm_properties(
+            settings.arguments.iter().map(String::as_str),
+        )
+        .into_iter()
+        .map(OsString::from),
+    );
     arguments.push(runner.into());
     let compile = super::super::common::kotlin_native_server::kotlinc_native(&root, &arguments);
     if compile.status != 0 {

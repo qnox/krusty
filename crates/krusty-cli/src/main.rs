@@ -767,8 +767,15 @@ pub fn compile(opts: &cli::Options) -> Result<usize, CompileError> {
     ));
     // Construction is fallible: a corrupt selected dependency remains a terminal frontend
     // diagnostic and never becomes a queryable provider with an empty symbol index.
-    let libraries = JvmLibraries::new(cp.clone())
-        .map(|libraries| libraries.with_api_version(opts.language_settings.api_version));
+    let libraries = JvmLibraries::new(cp.clone()).map(|libraries| {
+        libraries
+            .with_api_version(opts.language_settings.api_version)
+            .with_concurrent_map_purely_implemented(
+                opts.language_settings
+                    .features
+                    .has("ConcurrentMapPurelyImplemented"),
+            )
+    });
     let platform =
         krusty::frontend::PlatformProvider::jvm(libraries).with_native_plugins(plugins.native);
     let source_inputs = opts

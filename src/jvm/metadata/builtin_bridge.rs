@@ -132,6 +132,7 @@ fn package_from_common(package: common::KotlinPackage) -> BuiltinPackage {
                                 param_defaults: member.param_defaults,
                                 vararg: member.vararg,
                                 annotations: member.annotations,
+                                annotation_applications: member.annotation_applications,
                             })
                             .collect(),
                         constructors: class

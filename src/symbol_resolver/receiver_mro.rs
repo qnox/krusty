@@ -63,6 +63,11 @@ fn receiver_type_args_match(
     }
     let erased_top = |t: Ty| {
         let t = t.projection_inner().unwrap_or(t);
+        // A capture of a projection reads as the projection: its bound decides.
+        let t = match t.kind() {
+            TyKind::Captured(_, bounds) => bounds.upper,
+            _ => t,
+        };
         matches!(t.non_null().kind(), TyKind::Obj(n, _)
             if crate::types::same(n, crate::types::wk::any())
                 || crate::types::same(n, crate::types::wk::java_object()))

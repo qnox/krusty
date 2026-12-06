@@ -185,6 +185,14 @@ pub(super) fn synth_value_members(
     // `-impl` members take this erased type (matching kotlinc), so their hardcoded delegation descriptors
     // must use it too, or the operand-stack type won't match the actual method signature (a VerifyError).
     let eu = erase(&u_ir, under);
+    // A carrier declared as a type parameter bounded by another value class (`A<T : Inner>(val x: T)`)
+    // is a generic value to kotlinc's synthesized members: they box it and use `Object` equality and
+    // rendering, instead of the nested class's own `-impl` members.
+    let generic_nested = ir.classes[class_id as usize].fields[0].type_param.is_some()
+        && !u_ir.is_nullable()
+        && u_ir
+            .obj_internal()
+            .is_some_and(|nested| under.contains_key(&nested));
     // The underlying JVM descriptor (`Ljava/lang/String;`, `I`, `LZ;`, …) — the argument type of the
     // static `-impl` members, which the instance methods delegate to (matching kotlinc's value-class shape).
     let udesc = type_descriptor(ir_ty_to_jvm(&eu));
@@ -530,6 +538,8 @@ pub(super) fn synth_value_members(
                 dispatch_receiver: Some(left),
                 args: vec![right],
             })
+        } else if generic_nested {
+            boxed_are_equal(ir, a, b, u_ir)
         } else if let Some(nested) = nested_value_equals(ir, a, b, u_ir, eu, under) {
             nested
         } else {
@@ -572,8 +582,12 @@ pub(super) fn synth_value_members(
         if custom_to_string.is_none() {
             // A nested value class held as its carrier is named through its own `toString-impl`
             // (`Outer(i=Inner(x=20))`); the concat then appends that String.
-            let rendered =
-                nested_value_text(ir, u_ir, under, 0, &mut realized.rendered_value_class_text);
+            let rendered = if generic_nested {
+                let value = ir.add_expr(IrExpr::GetValue(0));
+                boxed_nested(ir, value, u_ir)
+            } else {
+                nested_value_text(ir, u_ir, under, 0, &mut realized.rendered_value_class_text)
+            };
             // ONE `StringConcat` (not nested `+`): kotlinc builds a single `StringBuilder` and appends the
             // 1-char closing paren via `append(C)` — a nested concat would emit a second builder.
             let prefix = str_const(ir, format!("{simple}({fname}="));
@@ -701,7 +715,11 @@ pub(super) fn synth_value_members(
                 && u_ir
                     .obj_internal()
                     .is_some_and(|nested| under.contains_key(&nested));
-            let not_eq = if is_ref_under || nested_value_class {
+            let not_eq = if generic_nested {
+                let eq = boxed_are_equal(ir, v, tmp, u_ir);
+                let zero = ir.add_expr(IrExpr::Const(krusty::ir::IrConst::Int(0)));
+                ir.add_expr(IrExpr::primitive_bin_op(krusty::ir::IrBinOp::Eq, eq, zero))
+            } else if is_ref_under || nested_value_class {
                 // The declared type's own equality, as a data class compares a property: a nested
                 // value class's `equals-impl0`, otherwise `Intrinsics.areEqual`.
                 let eq = ir.add_expr(IrExpr::Call {
@@ -1094,6 +1112,29 @@ fn nested_value_equals(
         dispatch_receiver: None,
         args: vec![a, b],
     }))
+}
+
+/// `nested`'s box over the carrier `value` holds, typed as that class so a `StringBuilder` appends it
+/// as an object.
+fn boxed_nested(ir: &mut IrFile, value: ExprId, nested: Ty) -> ExprId {
+    let owner = nested
+        .obj_internal()
+        .expect("a generic nested carrier names a value class");
+    ir.add_expr(IrExpr::Call {
+        callee: Box::new(Callee::ValueClassAdapter {
+            adapter: ValueClassAdapter::Box,
+            owner,
+        }),
+        dispatch_receiver: None,
+        args: vec![value],
+    })
+}
+
+/// `Intrinsics.areEqual(box(a), box(b))` over two carriers of the value class `nested`.
+fn boxed_are_equal(ir: &mut IrFile, a: ExprId, b: ExprId, nested: Ty) -> ExprId {
+    let left = boxed_nested(ir, a, nested);
+    let right = boxed_nested(ir, b, nested);
+    vc_underlying_eq(ir, left, right, true, nested)
 }
 
 /// `if (cond) return false`.

@@ -7,9 +7,9 @@
 use crate::ast::{File, TypeRef};
 use crate::diag::DiagSink;
 use crate::diagnostic_wording::unresolved_reference;
-use crate::types::{type_name, Ty, TyKind, TypeName};
+use crate::types::{type_name, FnAnnotation, FnAnnotationSite, Ty, TyKind, TypeName};
 
-use super::{ClassNames, ClassifierBindingError, SymbolTable, TParams};
+use super::{Checker, CheckerScope, ClassNames, ClassifierBindingError, SymbolTable, TParams};
 
 fn default_classifier_internal(name: &str) -> Option<TypeName> {
     let name = name.strip_prefix("kotlin.").unwrap_or(name);
@@ -93,6 +93,86 @@ pub(super) fn function_type_ref_shape(ty: &TypeRef) -> Option<FunctionTypeRefSha
     None
 }
 
+/// The type-use annotations a written function type carries, from `annotations_at`: the
+/// resolved annotation classifiers filed under a type occurrence. Empty for any other type.
+///
+/// A type's annotations are filed under its first token, which an annotated function type shares
+/// with its extension receiver: `@Ann A.() -> Unit` annotates the function type, while
+/// `(@Ann A).() -> Unit` annotates the receiver.
+pub(crate) fn function_type_annotations(
+    reference: &TypeRef,
+    annotations_at: &mut dyn FnMut(&TypeRef) -> Vec<TypeName>,
+) -> Vec<FnAnnotation> {
+    let Some(shape) = function_type_ref_shape(reference) else {
+        return Vec::new();
+    };
+    let mut written = annotations_at(reference)
+        .into_iter()
+        .map(|annotation| FnAnnotation {
+            site: FnAnnotationSite::Type,
+            annotation,
+        })
+        .collect::<Vec<_>>();
+    for (index, component) in shape.params.iter().enumerate() {
+        if component.span.lo == reference.span.lo {
+            continue;
+        }
+        written.extend(
+            annotations_at(component)
+                .into_iter()
+                .map(|annotation| FnAnnotation {
+                    site: FnAnnotationSite::Parameter(index as u32),
+                    annotation,
+                }),
+        );
+    }
+    if let Some(component) = shape.ret {
+        written.extend(
+            annotations_at(component)
+                .into_iter()
+                .map(|annotation| FnAnnotation {
+                    site: FnAnnotationSite::Result,
+                    annotation,
+                }),
+        );
+    }
+    written
+}
+
+/// The type-use annotations a function type written in a file's declarations carries, resolved by
+/// that file's name universe.
+fn declared_function_annotations(reference: &TypeRef, classes: &ClassNames) -> Vec<FnAnnotation> {
+    function_type_annotations(reference, &mut |occurrence| {
+        classes.type_use_annotations(occurrence.span.lo).to_vec()
+    })
+}
+
+/// The type-use annotations a header-streamed function type writes, as bound by Pass 1.
+pub(crate) fn bound_function_type_annotations(
+    headers: &crate::fir::StreamedHeaderModule,
+    table: &SymbolTable,
+    source: crate::fir::SourceFileId,
+    reference: &TypeRef,
+) -> Vec<FnAnnotation> {
+    function_type_annotations(reference, &mut |occurrence| {
+        headers
+            .type_use_annotations
+            .at(source, occurrence.span.lo)
+            .iter()
+            .filter_map(|&span| {
+                let annotation = crate::ast::AnnotationRef {
+                    name: String::new(),
+                    at: span.lo,
+                    name_end: span.hi,
+                    span,
+                    property_site: None,
+                };
+                table.resolved_annotation(source.raw(), &annotation)
+            })
+            .collect()
+    })
+}
+
 /// The phase-independent leaf of a `TypeRef`, resolved identically by signature collection, the
 /// checker, and lowering: a function type, builtin scalar/`String`/`Unit`, or primitive array.
 /// Classifiers, `Array<T>`, and type parameters remain the caller's name-lookup responsibility;
@@ -100,6 +180,7 @@ pub(super) fn function_type_ref_shape(ty: &TypeRef) -> Option<FunctionTypeRefSha
 pub(crate) fn typeref_leaf(
     reference: &TypeRef,
     recurse: &mut dyn FnMut(&TypeRef) -> Ty,
+    annotations: Vec<FnAnnotation>,
 ) -> Option<Ty> {
     if let Some(shape) = function_type_ref_shape(reference) {
         let mut resolve_component = |component: &TypeRef| {
@@ -111,12 +192,13 @@ pub(crate) fn typeref_leaf(
         };
         let params = shape.params.iter().map(&mut resolve_component).collect();
         let ret = shape.ret.map(&mut resolve_component).unwrap_or(Ty::Unit);
-        return Some(Ty::fun_with_shape(
+        return Some(Ty::fun_annotated(
             params,
             ret,
             shape.context_count,
             shape.has_receiver,
             shape.suspend,
+            annotations,
         ));
     }
     if let Some(ty) = Ty::from_name(&reference.name) {
@@ -338,15 +420,19 @@ pub(super) fn ty_of_ref_with(
     // that name must not replace the arrow's receiver/context/suspend shape.
     let function_syntax = !reference.fun_params.is_empty() || reference.name == "<fun>";
     let base = if function_syntax {
-        typeref_leaf(reference, &mut |nested| {
-            ty_of_ref_with(nested, classes, tparams, diags)
-        })
+        typeref_leaf(
+            reference,
+            &mut |nested| ty_of_ref_with(nested, classes, tparams, diags),
+            declared_function_annotations(reference, classes),
+        )
         .expect("function syntax must produce a semantic function type")
     } else if let Some(ty) = scoped {
         ty
-    } else if let Some(ty) = typeref_leaf(reference, &mut |nested| {
-        ty_of_ref_with(nested, classes, tparams, diags)
-    }) {
+    } else if let Some(ty) = typeref_leaf(
+        reference,
+        &mut |nested| ty_of_ref_with(nested, classes, tparams, diags),
+        declared_function_annotations(reference, classes),
+    ) {
         ty
     } else if let Some(internal) = resolved_classifier.or_else(|| classes.get(&reference.name)) {
         if let Some(primitive) = internal.strip_prefix("__ty/") {
@@ -403,4 +489,51 @@ pub(super) fn ty_of_ref_with(
         return Ty::nullable(base);
     }
     base
+}
+
+impl Checker<'_> {
+    /// A written function type, with its components resolved in `scope` and the type-use
+    /// annotations it carries bound by the normal scope and import rules.
+    pub(super) fn written_function_type(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        reference: &TypeRef,
+    ) -> Option<Ty> {
+        let annotations = self.written_function_annotations(scope, reference);
+        typeref_leaf(
+            reference,
+            &mut |component| self.type_ref_ty(scope, component),
+            annotations,
+        )
+    }
+
+    /// [`Self::written_function_type`] for a speculative resolution that reports nothing.
+    pub(super) fn written_function_type_silent(
+        &self,
+        scope: &CheckerScope<'_>,
+        reference: &TypeRef,
+    ) -> Option<Ty> {
+        let annotations = self.written_function_annotations(scope, reference);
+        typeref_leaf(
+            reference,
+            &mut |component| self.type_ref_ty_silent(scope, component),
+            annotations,
+        )
+    }
+
+    fn written_function_annotations(
+        &self,
+        scope: &CheckerScope<'_>,
+        reference: &TypeRef,
+    ) -> Vec<FnAnnotation> {
+        function_type_annotations(reference, &mut |occurrence| {
+            self.file
+                .type_annotations
+                .get(&occurrence.span.lo)
+                .into_iter()
+                .flatten()
+                .filter_map(|annotation| self.annotation_identity_in_scope(scope, annotation))
+                .collect()
+        })
+    }
 }

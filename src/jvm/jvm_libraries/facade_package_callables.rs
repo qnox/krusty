@@ -276,6 +276,7 @@ impl JvmLibraries {
                     inherited_by_delegation: false,
                     signature_polymorphic: false,
                     return_value_status: Some(mf.return_value_status),
+                    realizes_kotlin_property: false,
                 },
                 call_sig,
                 ..FunctionInfo::plain(FnKind::Extension, Some(receiver), callable)

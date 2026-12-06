@@ -383,6 +383,44 @@ impl IrFile {
             arity,
         ))
     }
+
+    /// Make the reference's adapter the implementation of a lambda: the reference's captures and
+    /// bound receiver are the lambda's captured values, and a capture-free adapter gets the
+    /// generated parameter frame and adapter provenance a SAM-converted source lambda's class
+    /// realization reads. Returns the implementation, its captures and its arity, as
+    /// [`Self::callable_reference_inline_template`] does.
+    pub fn reference_as_lambda_implementation(
+        &mut self,
+        expression: ExprId,
+    ) -> Option<(FunId, Vec<ExprId>, usize)> {
+        let (implementation, captures, _, arity) =
+            self.callable_reference_inline_template(expression)?;
+        let parameters = u8::try_from(arity).ok()?;
+        // A capture-free reference has a complete generated parameter frame; it can use the
+        // same typed SAM-class realization as a source lambda without inventing capture names.
+        if captures.is_empty() {
+            let identities = (0..parameters)
+                .map(|ordinal| {
+                    crate::ir::IrParameterIdentity::generated(
+                        crate::ir::IrGeneratedParameterRole::ReferenceInvokeValue {
+                            ordinal: u32::from(ordinal),
+                        },
+                        None,
+                    )
+                })
+                .collect();
+            self.fn_params.insert(
+                implementation,
+                crate::ir::FnParamInfo::identities(identities),
+            );
+            self.lambda_own_params_from.insert(implementation, 0);
+            self.record_lambda_class_provenance(
+                implementation,
+                crate::ir::type_reflection::LambdaClassProvenance::SynthesizedAdapter,
+            );
+        }
+        Some((implementation, captures, arity))
+    }
 }
 
 /// A synthesized function-reference subclass of `kotlin/jvm/internal/FunctionReferenceImpl`. See

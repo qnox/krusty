@@ -408,7 +408,7 @@ fn a_lambda_parameter_the_inline_body_keeps_as_a_value_declines() {
 }
 
 #[test]
-fn a_call_of_a_suspend_inline_function_without_a_prepared_copy_declines() {
+fn a_call_of_a_suspend_inline_function_without_a_prepared_copy_expands_its_serialized_body() {
     let demo = demo_suspend_inlining(
         &[
             ("suspends", &[T::Int], T::Int),
@@ -425,21 +425,14 @@ fn a_call_of_a_suspend_inline_function_without_a_prepared_copy_declines() {
         },
     );
     let mut unit = DependencyBodyUnit::default();
-    let decline = demo
-        .lower(&mut unit, "caller", &["caller", "suspends"])
-        .expect_err("the unlowered suspension would be expanded");
-    let crate::klib_lowering::KlibBodyDeclineReason::CalleeDeclined(callee) = decline.reason()
-    else {
-        panic!("the callee declines: {decline:?}");
-    };
-    assert_eq!(
-        callee.reason(),
-        &crate::klib_lowering::KlibBodyDeclineReason::UnsupportedOperation(
-            "a call of a suspend inline function without a prepared copy"
-        )
-    );
-    assert!(unit.ir().inline_fns.is_empty());
-    assert!(unit.ir().suspend_funs.is_empty());
+    demo.lower(&mut unit, "caller", &["caller", "suspends"])
+        .expect("the call expands from the serialized body");
+    let ir = unit.ir();
+    validated(ir);
+    let suspends = function_named(ir, "suspends");
+    assert!(ir.inline_only_fns.contains(&suspends));
+    assert_eq!(ir.suspend_funs, vec![suspends]);
+    assert_eq!(callers(ir, suspends), Vec::<FunId>::new());
 }
 
 #[test]

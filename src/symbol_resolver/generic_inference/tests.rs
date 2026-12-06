@@ -1131,6 +1131,30 @@ fn nullable_input_fixes_a_root_flexible_variable_before_expected_result_inferenc
 }
 
 #[test]
+fn a_null_literal_does_not_freeze_a_root_flexible_variable() {
+    let any = Ty::platform_nullable(Ty::obj("kotlin/Any"));
+    let variable = Ty::ty_param("T", any);
+    let signature = GenericSig {
+        formals: vec![crate::types::TyParamName::new("T")],
+        formal_bounds: vec![vec![any]],
+        receiver: None,
+        params: vec![Ty::platform_nullable(variable)],
+        ret: Ty::platform_nullable(Ty::obj_args("kotlin/collections/MutableList", &[variable])),
+        return_policy: crate::libraries::GenericReturnPolicy::Exact,
+    };
+
+    let inferred = infer_generic_call_constraints_from_symbols(
+        &crate::libraries::EmptySymbolSource,
+        &signature,
+        [(0, Ty::Null, false)],
+        None,
+    );
+
+    assert_eq!(inferred.bindings.get("T"), Some(&Ty::nullable(Ty::Nothing)));
+    assert!(inferred.nullable_flexible_roots.is_empty());
+}
+
+#[test]
 fn a_structural_argument_owns_the_binding_before_a_nullable_flexible_slot() {
     let any = Ty::platform_nullable(Ty::obj("kotlin/Any"));
     let variable = Ty::ty_param("T", any);

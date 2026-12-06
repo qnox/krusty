@@ -65,6 +65,7 @@ impl CallSig {
             required: self.required.saturating_sub(start),
             vararg: self.vararg,
             vararg_index: self.vararg_index.and_then(|index| index.checked_sub(start)),
+            result_is_own_type_parameter: self.result_is_own_type_parameter,
             vararg_element_mapped_whole: self.vararg_element_mapped_whole,
             non_stable_parameter_names: self.non_stable_parameter_names,
         }
@@ -105,6 +106,7 @@ impl CallSig {
             param_defaults: param_defaults.into(),
             vararg: vararg_index.is_some(),
             vararg_index,
+            result_is_own_type_parameter: self.result_is_own_type_parameter,
             vararg_element_mapped_whole: self.vararg_element_mapped_whole,
             non_stable_parameter_names: self.non_stable_parameter_names,
         }

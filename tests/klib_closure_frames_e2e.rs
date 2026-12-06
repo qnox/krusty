@@ -59,6 +59,9 @@ mod top_level_properties;
 #[path = "klib_closure_frames_e2e/reference_array_literals.rs"]
 mod reference_array_literals;
 
+#[path = "klib_closure_frames_e2e/string_templates.rs"]
+mod string_templates;
+
 const LIBRARY: &str = include_str!("fixtures/klib_closure_frames/Library.kt");
 
 const CONSUMER: &str = include_str!("fixtures/klib_closure_frames/Consumer.kt");

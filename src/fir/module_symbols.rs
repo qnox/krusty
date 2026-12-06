@@ -741,6 +741,7 @@ impl<'a> StreamedModuleSymbols<'a> {
             deprecation: None,
             external_identity: None,
             annotations: Vec::new(),
+            annotation_applications: Vec::new(),
             signature_polymorphic: false,
             external_default_provider: None,
             external_property_identity: None,
@@ -946,6 +947,7 @@ impl<'a> StreamedModuleSymbols<'a> {
             inherited_by_delegation: false,
             signature_polymorphic: false,
             return_value_status: None,
+            realizes_kotlin_property: false,
         };
         function.visibility = header.visibility;
         function.overload_rank = self.index.source_order(declaration).unwrap_or(u32::MAX);
@@ -1241,6 +1243,7 @@ impl<'a> StreamedModuleSymbols<'a> {
                 inherited_by_delegation: false,
                 signature_polymorphic: false,
                 return_value_status: None,
+                realizes_kotlin_property: false,
             };
             function.visibility = header.visibility;
             function.overload_rank = self.index.source_order(declaration).unwrap_or(u32::MAX);
@@ -1715,6 +1718,7 @@ impl<'a> StreamedModuleSymbols<'a> {
                 inherited_by_delegation: false,
                 signature_polymorphic: false,
                 return_value_status: None,
+                realizes_kotlin_property: false,
             };
             function.visibility = header.visibility;
             function.receiver_rank = receiver_rank;

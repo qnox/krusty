@@ -169,6 +169,7 @@ impl BodyFirChecker<'_> {
                     self.failure(span, BodyCheckFailureKind::UnpublishableType(error))
                 })?,
                 declaration: self.super_declaration(span, target, kind)?,
+                overridden_declarations: target.overridden_declarations.clone(),
                 source_member: target.source_member,
                 suspend: target.suspend,
             },

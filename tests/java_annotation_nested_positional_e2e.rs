@@ -98,3 +98,126 @@ fn a_positional_argument_of_a_top_level_java_annotation_is_an_error_without_the_
     assert_eq!(krusty_warnings, kotlinc_warnings);
     assert_eq!(kotlinc_warnings, Vec::<String>::new());
 }
+
+/// A release that does not know `EnforceMissingNamedArgumentsOnJavaAnnotation` leaves the nested
+/// argument alone even when the feature is enabled by name.
+#[test]
+fn enabling_the_unknown_feature_leaves_a_nested_positional_argument_alone() {
+    let result = common::compiler_diagnostics_with_shared_args(
+        &[("Use.kt", NESTED)],
+        &[library()],
+        &[
+            "-no-reflect".to_string(),
+            "-XXLanguage:+EnforceMissingNamedArgumentsOnJavaAnnotation".to_string(),
+        ],
+    );
+    let [(krusty_errors, kotlinc_errors), (krusty_warnings, kotlinc_warnings)] = reports(&result);
+    assert_eq!(krusty_errors, kotlinc_errors);
+    assert_eq!(krusty_warnings, kotlinc_warnings);
+}
+
+/// The release that introduced the diagnostic. The command line does not list it yet, so krusty
+/// compiles in process under that release's features while kotlinc is run for it.
+const RC: krusty::kotlin_version::KotlinVersion = krusty::kotlin_version::KotlinVersion::V2_5_0_RC2;
+
+/// Compile `NESTED` with kotlinc `arguments` and with krusty under `RC`'s language 2.5 plus
+/// `features`; both must report the same errors and warnings at the same positions in the same
+/// order, and krusty must report `expected_errors` errors and `expected_warnings` warnings.
+fn assert_nested_like_kotlinc_rc(
+    arguments: &[&str],
+    features: &[krusty::features::FeatureSetting],
+    expected_errors: usize,
+    expected_warnings: usize,
+) {
+    let work = common::scratch_dir().expect("allocate a scratch directory");
+    let library = library();
+    let consumer = work.join("Use.kt");
+    std::fs::write(&consumer, NESTED).expect("write the consumer");
+    let mut command_line = vec![
+        consumer.to_string_lossy().into_owned(),
+        "-cp".to_string(),
+        library.to_string_lossy().into_owned(),
+        "-d".to_string(),
+        work.join("kotlinc").to_string_lossy().into_owned(),
+        "-no-reflect".to_string(),
+    ];
+    command_line.extend(arguments.iter().map(|argument| argument.to_string()));
+    let (_, kotlinc_stderr) =
+        common::kotlinc_server::kotlinc_compile_for_release(&RC.to_string(), &command_line)
+            .expect("the reference kotlinc of the release is available");
+
+    let settings = krusty::language_settings::LanguageSettings::for_release(
+        RC,
+        krusty::language_version::LanguageVersion::V2_5,
+        None,
+        features,
+    )
+    .expect("language settings of the release");
+    let classpath_entries = vec![library, common::stdlib_jar()];
+    let jdk = common::jdk_modules();
+    let cp = common::cached_classpath(&classpath_entries, Some(jdk.as_path()));
+    let platform = Box::new(
+        krusty::jvm::jvm_libraries::JvmLibraries::new(cp).expect("JVM provider initialization"),
+    );
+    let inputs = [krusty::source::SourceInput::kotlin(NESTED).with_file_stem("Use")];
+    let mut diags = krusty::diag::DiagSink::new();
+    let analysis = krusty::frontend::analyze_source_set_in_and_prepare(
+        &inputs,
+        common::with_native_plugins(krusty::compilation_target::CompilationTarget::Jvm, platform),
+        &krusty::features::Session::from(settings.features.clone()),
+        |_, _| {},
+        &mut diags,
+    );
+    let _ = krusty::compiler::check_frontend_only(analysis, &mut diags);
+    let rendered: String = diags
+        .diags
+        .iter()
+        .map(|diagnostic| {
+            let (line, column) = krusty::diag::line_col(NESTED, diagnostic.span.lo);
+            let severity = match diagnostic.severity {
+                krusty::diag::Severity::Error => "error",
+                krusty::diag::Severity::Warning => "warning",
+            };
+            format!(
+                "Use.kt:{line}:{column}: {severity}: {}\n",
+                diagnostic.message(krusty::diag::DiagnosticNames::Hidden)
+            )
+        })
+        .collect();
+    let reported = |stderr: &str| {
+        (
+            common::compiler_errors(stderr),
+            common::compiler_warnings(stderr),
+        )
+    };
+    let (errors, warnings) = reported(&rendered);
+    assert_eq!(
+        (&errors, &warnings),
+        (&reported(&kotlinc_stderr).0, &reported(&kotlinc_stderr).1),
+        "krusty: {rendered}\nkotlinc: {kotlinc_stderr}"
+    );
+    assert_eq!(
+        (errors.len(), warnings.len()),
+        (expected_errors, expected_warnings),
+        "krusty: {rendered}\nkotlinc: {kotlinc_stderr}"
+    );
+    let _ = std::fs::remove_dir_all(work);
+}
+
+#[test]
+fn a_nested_positional_argument_warns_under_kotlinc_2_5() {
+    assert_nested_like_kotlinc_rc(&[], &[], 0, 2);
+}
+
+#[test]
+fn progressive_makes_a_nested_positional_argument_an_error_under_kotlinc_2_5() {
+    let table = krusty::features::FeatureTable::for_version(RC).expect("the release's features");
+    let progressive: Vec<_> = table
+        .progressive()
+        .map(|feature| krusty::features::FeatureSetting {
+            feature: feature.name.clone(),
+            enabled: true,
+        })
+        .collect();
+    assert_nested_like_kotlinc_rc(&["-progressive"], &progressive, 2, 0);
+}

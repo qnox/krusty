@@ -95,7 +95,6 @@ pub(super) fn binary_operation(intrinsic: CompilerIntrinsic) -> Option<FirBinary
         | CompilerIntrinsic::CollectionSizeOrDefault
         | CompilerIntrinsic::FloatingRangeMembership
         | CompilerIntrinsic::ClosedRangeContains
-        | CompilerIntrinsic::ComparableRangeTo
         | CompilerIntrinsic::RangeDownTo
         | CompilerIntrinsic::RangeUntil
         | CompilerIntrinsic::ProgressionStep

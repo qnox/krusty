@@ -6,6 +6,10 @@
 //! label no jump, switch, line number, protected range or local variable names does not separate
 //! the three here, and labels standing together count as one.
 //!
+//! A label a jump, line number, protected range or local variable named when the method arrived
+//! stays a node of kotlinc's list however its references change, so `retained` labels keep
+//! separating the three even once the `goto` passes have redirected every jump away from them.
+//!
 //! A jump or `goto` to a `pinned` label is left alone (see `redundant_gotos`).
 
 use std::collections::BTreeSet;
@@ -31,6 +35,7 @@ fn negatable(
     method: &MethodNode,
     at: usize,
     pinned: &BTreeSet<LabelId>,
+    retained: &BTreeSet<LabelId>,
 ) -> Option<(LabelId, usize)> {
     let nodes = &method.nodes;
     let Node::Insn(Insn::Jump { op, target: over }) = nodes[at] else {
@@ -59,7 +64,7 @@ fn negatable(
         let referenced = method.referenced_labels();
         let separated = nodes[at + 1..goto]
             .iter()
-            .any(|node| matches!(node, Node::Label(label) if referenced.contains(label)));
+            .any(|node| matches!(node, Node::Label(label) if referenced.contains(label) || retained.contains(label)));
         if separated {
             return None;
         }
@@ -73,12 +78,16 @@ fn negatable(
 }
 
 /// Negate every conditional jump over a `goto` in `method`, leaving jumps to a `pinned` label
-/// alone; `true` when anything changed.
-pub(crate) fn negate(method: &mut MethodNode, pinned: &BTreeSet<LabelId>) -> bool {
+/// alone and treating `retained` labels as nodes in the way; `true` when anything changed.
+pub(crate) fn negate(
+    method: &mut MethodNode,
+    pinned: &BTreeSet<LabelId>,
+    retained: &BTreeSet<LabelId>,
+) -> bool {
     let mut changed = false;
     let mut at = 0;
     while at + 1 < method.nodes.len() {
-        if let Some((to, goto)) = negatable(method, at, pinned) {
+        if let Some((to, goto)) = negatable(method, at, pinned, retained) {
             let Node::Insn(Insn::Jump { op, .. }) = method.nodes[at] else {
                 unreachable!("negatable returns only for a jump");
             };
@@ -135,7 +144,7 @@ mod tests {
     #[test]
     fn a_null_check_over_a_goto_becomes_its_negation() {
         let (mut method, labels) = null_check();
-        assert!(negate(&mut method, &BTreeSet::new()));
+        assert!(negate(&mut method, &BTreeSet::new(), &BTreeSet::new()));
         let insns: Vec<Insn> = method.instructions().cloned().collect();
         assert_eq!(
             insns,
@@ -167,22 +176,42 @@ mod tests {
                 start: labels[2],
             },
         );
-        assert!(!negate(&mut method, &BTreeSet::new()));
+        assert!(!negate(&mut method, &BTreeSet::new(), &BTreeSet::new()));
     }
 
     #[test]
     fn an_unreferenced_label_between_them_does_not_separate_them() {
         // The `goto`'s own label is named by nothing, as ASM would not have created it.
         let (mut method, _) = null_check();
-        assert!(negate(&mut method, &BTreeSet::new()));
+        assert!(negate(&mut method, &BTreeSet::new(), &BTreeSet::new()));
+    }
+
+    #[test]
+    fn a_label_the_method_arrived_with_still_separates_them() {
+        // The `goto`'s own label was named by an earlier jump the `goto` passes have since
+        // redirected, but kotlinc's list still holds its node between the jump and the `goto`.
+        let (mut method, labels) = null_check();
+        assert!(!negate(
+            &mut method,
+            &BTreeSet::new(),
+            &BTreeSet::from([labels[2]])
+        ));
     }
 
     #[test]
     fn a_jump_over_a_goto_to_a_pinned_label_is_kept() {
         let (mut method, labels) = null_check();
-        assert!(!negate(&mut method, &BTreeSet::from([labels[5]])));
+        assert!(!negate(
+            &mut method,
+            &BTreeSet::from([labels[5]]),
+            &BTreeSet::new()
+        ));
         let (mut method, labels) = null_check();
-        assert!(!negate(&mut method, &BTreeSet::from([labels[3]])));
+        assert!(!negate(
+            &mut method,
+            &BTreeSet::from([labels[3]]),
+            &BTreeSet::new()
+        ));
     }
 
     #[test]
@@ -195,6 +224,6 @@ mod tests {
             Ok(0xac),
             Ok(0xb1),
         ]);
-        assert!(!negate(&mut method, &BTreeSet::new()));
+        assert!(!negate(&mut method, &BTreeSet::new(), &BTreeSet::new()));
     }
 }

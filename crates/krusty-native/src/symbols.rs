@@ -198,7 +198,7 @@ pub(super) struct Symbols {
     pub cross_file: Vec<bool>,
 }
 
-fn class_symbol_family(base: &str) -> [String; 8] {
+fn class_symbol_family(base: &str) -> [String; 9] {
     [
         format!("kt_type_{base}"),
         format!("kt_vtable_{base}"),
@@ -208,14 +208,17 @@ fn class_symbol_family(base: &str) -> [String; 8] {
         format!("kt_singleton_{base}_get"),
         format!("kt_{base}__statics"),
         format!("kt_{base}__companion"),
+        format!("kt_{base}__statics_after_companion"),
     ]
 }
 
 /// One step of initializing a class, as another file of the module reaches it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ClassActivationEntry {
-    /// Runs the class's own statics.
+    /// Runs the class's own statics written before its companion object.
     Statics,
+    /// Runs the class's own statics written after its companion object.
+    StaticsAfterCompanion,
     /// Initializes the class's companion object.
     Companion,
 }
@@ -234,6 +237,9 @@ pub(super) fn module_class_activation_symbol(
     match entry {
         ClassActivationEntry::Statics => format!("kt_{base}__statics"),
         ClassActivationEntry::Companion => format!("kt_{base}__companion"),
+        ClassActivationEntry::StaticsAfterCompanion => {
+            format!("kt_{base}__statics_after_companion")
+        }
     }
 }
 

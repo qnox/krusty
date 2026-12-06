@@ -110,3 +110,11 @@ fn an_enables_argument_that_changes_no_default_is_redundant() {
         "-Xname-based-destructuring=only-syntax",
     ]);
 }
+
+/// A feature only another platform's checkers consult changes nothing on the JVM, so selecting it
+/// either way compiles like kotlinc instead of being refused as unmodeled.
+#[test]
+fn a_feature_only_other_platforms_consult_is_accepted() {
+    assert_like_kotlinc(&["-XXLanguage:+JsEnableExtensionFunctionInExternals"]);
+    assert_like_kotlinc(&["-XXLanguage:-JsAllowInvalidCharsIdentifiersEscaping"]);
+}

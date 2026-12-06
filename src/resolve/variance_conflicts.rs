@@ -751,13 +751,7 @@ impl Checker<'_> {
                     })
                     .collect::<Vec<_>>();
                 let ret = components.pop().unwrap_or(signature.ret);
-                Ty::fun_with_shape(
-                    components,
-                    ret,
-                    signature.context_count,
-                    signature.has_receiver,
-                    signature.suspend,
-                )
+                signature.with_components(components, ret)
             }
             _ => ty,
         }

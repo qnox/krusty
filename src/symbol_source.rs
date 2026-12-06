@@ -107,6 +107,12 @@ pub enum CompanionMemberDeclaration<'a> {
 /// A provider of declarations — a module's AST or a compiled library. The arg-independent metadata
 /// surface that federates across sources; arg-dependent selection/binding lives above (the resolver).
 pub trait SymbolSource {
+    /// `+PreciseSimplificationToFlexibleLowerConstraint` for the file this source is checking.
+    /// A library or module source has no file, so the constraint keeps its ordinary shape.
+    fn precise_flexible_lower_constraint(&self) -> bool {
+        false
+    }
+
     /// The selected declaration record's own name, addressed by an already-bound declaration key.
     /// `None` means this source has no such declaration; `Some(None)` means its selected record
     /// has unknown name evidence and must shadow later sources. This projects the same normalized
@@ -577,6 +583,7 @@ pub(crate) struct SymbolQueryCache {
 pub(crate) struct CachedCompositeSource<'a> {
     source: CompositeSource<'a>,
     cache: &'a SymbolQueryCache,
+    precise_flexible_lower: bool,
 }
 
 impl<'a> CachedCompositeSource<'a> {
@@ -585,11 +592,24 @@ impl<'a> CachedCompositeSource<'a> {
     }
 
     pub(crate) fn from_composite(source: CompositeSource<'a>, cache: &'a SymbolQueryCache) -> Self {
-        Self { source, cache }
+        Self {
+            source,
+            cache,
+            precise_flexible_lower: false,
+        }
+    }
+
+    pub(crate) fn with_precise_flexible_lower(mut self, enabled: bool) -> Self {
+        self.precise_flexible_lower = enabled;
+        self
     }
 }
 
 impl SymbolSource for CachedCompositeSource<'_> {
+    fn precise_flexible_lower_constraint(&self) -> bool {
+        self.precise_flexible_lower
+    }
+
     fn classifier_declaration_name(
         &self,
         declaration: crate::libraries::ClassifierDeclarationKey,

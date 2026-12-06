@@ -272,13 +272,7 @@ impl CallArgKind {
         let TyKind::Fun(signature) = ty.kind() else {
             return self.clone();
         };
-        Self::LambdaLiteral(Ty::fun_with_shape(
-            signature.params.clone(),
-            Ty::Error,
-            signature.context_count,
-            signature.has_receiver,
-            signature.suspend,
-        ))
+        Self::LambdaLiteral(signature.with_components(signature.params.clone(), Ty::Error))
     }
 
     pub(crate) fn is_integer_literal(&self) -> bool {

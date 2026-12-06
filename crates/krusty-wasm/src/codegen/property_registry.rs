@@ -91,8 +91,10 @@ pub(super) enum ClassEntry {
     /// The class's activation for a use of its statics, as an access in its own file runs it. A
     /// file reading a `companion { }` block property another file declares calls it first.
     StaticUse,
-    /// The class's own statics, at most once.
+    /// The class's own statics written before its companion object, at most once.
     OwnStatics,
+    /// The class's own statics written after its companion object, at most once.
+    OwnStaticsAfterCompanion,
     /// The class's companion object.
     Companion,
 }

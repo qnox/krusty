@@ -1682,7 +1682,6 @@ fn uniform_open_end_double_membership_calls_contains() {
         .resolved_operator_call(in_range, "rangeUntil")
         .is_some());
     assert!(info.resolved_operator_call(in_range, "contains").is_some());
-    assert!(!info.resolved_in_range_comparisons.contains_key(&in_range));
 
     let function = file
         .decls
@@ -1753,7 +1752,6 @@ fn uniform_open_end_double_range_until_can_be_shadowed() {
         .is_some());
     assert!(info.resolved_operator_call(in_range, "rangeTo").is_none());
     assert!(info.resolved_operator_call(in_range, "contains").is_some());
-    assert!(!info.resolved_in_range_comparisons.contains_key(&in_range));
 
     let function = file
         .decls
@@ -1841,7 +1839,7 @@ fn membership_uses_the_operator_named_by_range_syntax() {
 }
 
 #[test]
-fn exact_selected_floating_range_role_carries_its_checked_comparison_type() {
+fn exact_selected_floating_range_membership_is_its_contains_call() {
     let (Some(stdlib), Some(jdk)) = (
         crate::toolchain::stdlib_jar(),
         crate::toolchain::jdk_modules(),
@@ -1904,7 +1902,7 @@ fn exact_selected_floating_range_role_carries_its_checked_comparison_type() {
     };
     assert!(matches!(
         &body.expr(root).unwrap().kind,
-        FirExprKind::InRange { comparison, .. } if comparison.get() == Ty::Double
+        FirExprKind::ContainmentCall { negated: false, .. }
     ));
 }
 

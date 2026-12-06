@@ -221,7 +221,7 @@ fn official_sam_dispatch_families_preserve_headers_frames_and_copy_without_body_
                     substitutions: vec![],
                     defaults: vec![],
                     extension_receiver_parameter: None,
-                    relational_operator: false,
+                    operator: None,
                 }),
                 dispatch_receiver: Some(expression),
                 args: vec![],

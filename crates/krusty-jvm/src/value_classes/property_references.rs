@@ -589,6 +589,7 @@ mod tests {
                 getter_bridge_owner: None,
                 setter_bridge_owner: None,
                 reflection_getter: None,
+                object_static: Default::default(),
                 protected_bridge: None,
                 protected_getter_bridge: None,
                 protected_setter_bridge: None,

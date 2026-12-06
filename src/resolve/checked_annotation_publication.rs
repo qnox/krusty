@@ -18,6 +18,14 @@ pub(crate) fn publish_checked_declaration_annotations(
 ) {
     let mut constructor_properties = Vec::new();
     let mut application_retentions = Vec::new();
+    // The header default is published once, here, before a declared `@Retention` replaces it.
+    // This pass runs for every header that finalized, including when signature finalization
+    // returned early.
+    for (&classifier, &retention) in &table.annotation_retentions {
+        if index.classifier_declaration(classifier).is_some() {
+            index.publish_annotation_policy(classifier, retention);
+        }
+    }
     for (file_index, file) in files.iter().enumerate() {
         let declarations = table
             .classes

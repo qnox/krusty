@@ -4,8 +4,8 @@
 
 use super::metadata_policy::finish_local_synthetic_class;
 use super::{
-    constructor_defaults, emit_return, finish_code, jvm_declared_ty, load, new_writer, slot_words,
-    EmitEnv, EmitOptions,
+    constructor_defaults, emit_return, finish_code, finish_code_sig, jvm_declared_ty, load,
+    new_writer, slot_words, EmitEnv, EmitOptions,
 };
 use krusty::ir::IrFile;
 use krusty::jvm::classfile::{ClassWriter, CodeBuilder};
@@ -27,6 +27,49 @@ pub(super) fn annotation_interface_member(
         (result != type_descriptor(stored)).then(|| format!("(){result}"))
     });
     (descriptor, signature)
+}
+
+/// Generic `Signature` of the impl constructor, when a parameter carries a type argument the
+/// descriptor erases. kotlinc writes `(Lkotlin/reflect/KClass<*>;)V` for a `KClass<*>` member and
+/// omits the attribute when it would only repeat the descriptor.
+fn annotation_impl_constructor_signature(
+    ir: &IrFile,
+    env: &EmitEnv<'_>,
+    members: &[(String, Ty)],
+    descriptor: &str,
+) -> Option<String> {
+    let formatter = super::signature_formatter::JvmSignatureFormatter::new(ir, env);
+    let mut signature = String::from("(");
+    for (_, ty) in members {
+        signature.push_str(&constructor_parameter_signature(&formatter, *ty)?);
+    }
+    signature.push_str(")V");
+    (signature != descriptor).then_some(signature)
+}
+
+/// One constructor parameter. A `KClass` member keeps its type argument (`Lkotlin/reflect/KClass<*>;`);
+/// every other parameter is already the descriptor, which carries no type argument of its own.
+fn constructor_parameter_signature(
+    formatter: &super::signature_formatter::JvmSignatureFormatter<'_>,
+    ty: Ty,
+) -> Option<String> {
+    use crate::annotation_kclass::{
+        is_annotation_kclass, is_annotation_kclass_array, kclass_argument, KClassArgument,
+    };
+    let (prefix, owner) = if is_annotation_kclass(ty) {
+        ("Lkotlin/reflect/KClass<", ty)
+    } else if is_annotation_kclass_array(ty) {
+        ("[Lkotlin/reflect/KClass<", ty.non_null().array_elem()?)
+    } else {
+        return Some(type_descriptor(ty));
+    };
+    let rendered = match kclass_argument(owner)? {
+        KClassArgument::Star => "*".to_string(),
+        KClassArgument::Projected(argument) => {
+            formatter.ty_at(&argument, super::signature_formatter::Wildcards::Generic)?
+        }
+    };
+    Some(format!("{prefix}{rendered}>;"))
 }
 
 /// The generic `Signature` of the field that stores a `KClass` member: `Class<*>` (`Class<*>[]` for
@@ -183,7 +226,8 @@ pub(super) fn emit_annotation_impl_class(
                 .map(|(_, jt)| type_descriptor(*jt))
                 .collect::<String>()
         );
-        cw.reserve_method_pool("<init>", &desc, None, &[]);
+        let signature = annotation_impl_constructor_signature(ir, env, &members, &desc);
+        cw.reserve_method_pool("<init>", &desc, signature.as_deref(), &[]);
         let mut ctor = CodeBuilder::new(1 + params_words);
         // Every REFERENCE member is guarded at entry, before `super()` — kotlinc's shape, and the
         // same `Intrinsics.checkNotNullParameter` any non-null parameter gets. An annotation member
@@ -245,9 +289,23 @@ pub(super) fn emit_annotation_impl_class(
         // A member typed as a value class hides the constructor like any other constructor taking
         // one: private here, with the `DefaultConstructorMarker` overload emitted after the members.
         if hides_constructor {
-            finish_code::<0x0002>(&mut cw, "<init>", &desc, &mut ctor, ctor_locals);
+            finish_code_sig::<0x0002>(
+                &mut cw,
+                "<init>",
+                &desc,
+                &mut ctor,
+                ctor_locals,
+                signature.as_deref(),
+            );
         } else {
-            finish_code::<0x0001>(&mut cw, "<init>", &desc, &mut ctor, ctor_locals);
+            finish_code_sig::<0x0001>(
+                &mut cw,
+                "<init>",
+                &desc,
+                &mut ctor,
+                ctor_locals,
+                signature.as_deref(),
+            );
         }
         let mut locals = vec![("this".to_string(), format!("L{fq};"), 0)];
         let mut debug_slot = 1u16;

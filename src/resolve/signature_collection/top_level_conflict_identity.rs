@@ -105,7 +105,12 @@ impl TopLevelFunctionConflictKey {
         }
         // Canonicalize only declaration-owned type-parameter names so alpha-equivalent
         // declarations still conflict.
-        let normalize = |ty| crate::types::ty_canonicalize_params(ty, formals);
+        // Type-use annotations do not distinguish overloads.
+        let normalize = |ty| {
+            crate::types::ty_without_type_use_annotations(crate::types::ty_canonicalize_params(
+                ty, formals,
+            ))
+        };
         let formal_bounds = formal_bounds
             .iter()
             .enumerate()

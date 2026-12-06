@@ -49,6 +49,7 @@ pub(super) use lists::realizes_dependency_getter;
 mod local_delegates;
 mod maps;
 mod module_abi;
+mod nominal_descriptors;
 mod object_entries;
 mod objects;
 mod ranges;
@@ -374,6 +375,7 @@ pub fn lower_file(
         type_of_objects: HashMap::default(),
         static_classes: HashMap::default(),
         comdat_objects: Vec::new(),
+        nominal_descriptors: HashMap::default(),
         strings: HashMap::default(),
         string_objects: HashMap::default(),
         classes: Vec::new(),
@@ -612,6 +614,8 @@ struct FileLowering<'a> {
     static_classes: HashMap<DataId, DataId>,
     /// The program-wide static objects this file emits, each the COMDAT group of its own section.
     comdat_objects: Vec<DataId>,
+    /// The nominal descriptors of dependency classes this file asked about, by symbol.
+    nominal_descriptors: HashMap<String, DataId>,
     /// String literal data, deduplicated by content.
     strings: HashMap<Vec<u8>, DataId>,
     /// The interned string OBJECT for each distinct literal text — one slot per text, filled on
@@ -821,10 +825,10 @@ impl<'a> FileLowering<'a> {
                         Linkage::Hidden
                     }
                     krusty::backend::CheckedIrUnitKind::DependencySupport => Linkage::Local,
-                    // A member of a local or anonymous class is reachable from no other file, and
-                    // an inline function that declares the class realizes it again in each file
-                    // it is expanded into, under the same class name. Like the class's
-                    // descriptor, its members stay inside the file.
+                    // A local function, or a member of a local or anonymous class (including an
+                    // inline expansion's specialized copy), is reachable from no other file, and
+                    // an inline function that declares it realizes it again in each file it is
+                    // expanded into, under the same name. It stays inside the file.
                     krusty::backend::CheckedIrUnitKind::Source
                         if function
                             .dispatch_receiver
@@ -1594,6 +1598,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 update,
                 post_test,
                 label,
+                inline_return_frame: _,
             } => self.loop_statement(cond, body, update, post_test, label)?,
             IrExpr::BottomValue {
                 producer,
