@@ -619,6 +619,17 @@ impl<'a> BodyLowering<'a> {
                 receiver: None,
             }));
         }
+        if let Some(initializer) = self.compiler_aliases.get(symbol) {
+            // Inline argument aliases have no slot in this body. Give the object its own
+            // capture field, initialized through the same alias an ordinary read resolves.
+            return Ok(Some(Capture {
+                symbol: symbol.clone(),
+                name: "capture".to_owned(),
+                ty: self.ty(self.arena.expr(*initializer), "capture")?,
+                crossinline: None,
+                receiver: None,
+            }));
+        }
         Ok(None)
     }
 
