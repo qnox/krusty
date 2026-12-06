@@ -259,6 +259,47 @@ fn a_null_test_that_leaves_the_block_proves_the_rest_of_it() {
     );
 }
 
+/// In `if (c) {} else if (a == null) return false` the path where `c` holds never tests `a`, so
+/// the rest of the block has no proof: only the leading branches that leave prove their conditions.
+#[test]
+fn a_null_test_after_a_branch_that_falls_through_proves_nothing() {
+    let late = demo(
+        &[("f", &[T::NullableBoolean, T::Boolean], T::Boolean)],
+        |_, body| {
+            let first = body.param(1);
+            let nothing = body.block(vec![], T::Unit);
+            let read = body.param(0);
+            let null = body.constant(T::NullableNothing, KlibIrConstant::Null);
+            let second = body.builtin(eqeq(), vec![read, null], Some("EQEQ"));
+            let absent = body.boolean(false);
+            let leave = body.return_(absent);
+            let exit = body.expr(
+                T::Unit,
+                KlibIrExprKind::When {
+                    branches: vec![
+                        KlibIrBranch {
+                            condition: first,
+                            result: nothing,
+                        },
+                        KlibIrBranch {
+                            condition: second,
+                            result: leave,
+                        },
+                    ],
+                    origin: Some("IF".to_owned()),
+                },
+            );
+            let read = body.param(0);
+            let negated = body.builtin(not(), vec![read], None);
+            Some(vec![KlibIrStatement::Expression(exit), body.ret(negated)])
+        },
+    );
+    assert_eq!(
+        late.declined("f", &[]),
+        "the KLIB body of `demo.f` (it converts a value implicitly)"
+    );
+}
+
 #[test]
 fn a_malformed_safe_call_declines_by_its_exact_boundary() {
     let mismatch = "its serialized declaration disagrees with the selected one: ";

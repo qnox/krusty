@@ -118,7 +118,7 @@ impl BodyLowering<'_> {
     }
 
     /// The reads that `statement` proves non-null for the rest of its block: the conditions of the
-    /// branches of an `if` that leave the block are false once control gets past it.
+    /// leading branches of an `if` that leave the block are false once control gets past it.
     pub(super) fn exit_guard_proofs(&self, statement: &KlibIrStatement) -> Vec<NullProvenRead> {
         let KlibIrStatement::Expression(mut id) = *statement else {
             return Vec::new();
@@ -141,9 +141,12 @@ impl BodyLowering<'_> {
         if origin != "IF" {
             return Vec::new();
         }
+        // Control reaches the code after the `if` through a branch that does not leave the block,
+        // so a condition is false there only when every branch before it also leaves: the proofs
+        // stop at the first branch that falls through.
         branches
             .iter()
-            .filter(|branch| {
+            .take_while(|branch| {
                 !matches!(
                     self.arena.expr(branch.condition).kind,
                     KlibIrExprKind::Const(KlibIrConstant::Boolean(true))
