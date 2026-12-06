@@ -137,6 +137,16 @@ impl SymbolSource for ResolverSource<'_> {
         }
     }
 
+    fn classifier_for_hierarchy(
+        &self,
+        internal: TypeName,
+    ) -> Option<std::sync::Arc<crate::libraries::LibraryType>> {
+        match self {
+            Self::Direct(source) => source.classifier_for_hierarchy(internal),
+            Self::Memoized(source) => source.classifier_for_hierarchy(internal),
+        }
+    }
+
     fn sees_function(&self, function: &crate::libraries::FunctionInfo) -> bool {
         match self {
             Self::Direct(source) => source.sees_function(function),
