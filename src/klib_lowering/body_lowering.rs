@@ -1161,7 +1161,7 @@ impl<'a> BodyLowering<'a> {
         // Prepared inline bodies can pass one of their generic function values to a call
         // serialized with the same function shape at the declaration's erasures. This is a
         // representation boundary, not a Kotlin function subtype conversion.
-        if matches!(actual.non_null().kind(), TyKind::Fun(_))
+        if matches!(actual.non_null().kind(), crate::types::TyKind::Fun(_))
             && self.header.erased(actual) == expected
         {
             let erased = self.coercion(lowered, expected);
