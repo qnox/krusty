@@ -603,7 +603,9 @@ impl Checker<'_> {
                  module sources."
                     .to_string(),
             );
-            return Some(FoldedApplication::OptionalExpectationOutsideCommon(internal));
+            return Some(FoldedApplication::OptionalExpectationOutsideCommon(
+                internal,
+            ));
         }
         let Some(shape) = self.applied_annotation_shape(owner) else {
             self.diags.error(
