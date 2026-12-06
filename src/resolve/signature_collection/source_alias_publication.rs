@@ -47,7 +47,7 @@ pub(in crate::resolve) fn publish_source_alias(
     );
     let expansion = ty_of_ref(&expanded_target, scope.names, &symbolic, diags);
     if expansion.mentions_error() {
-        publish_error_alias(table, alias, expansion);
+        publish_error_alias(table, alias);
         return;
     }
     let spellings = crate::spelling::SourceSpellings {
@@ -86,14 +86,47 @@ pub(in crate::resolve) fn publish_source_alias(
         .insert(alias.identity, (spelling, formals, expansion));
 }
 
-/// Keep a typealias whose expansion mentions an error as a name-resolution edge. No spelling
+/// An unresolved alias, carried by the ordinary alias tables: its own qualified identity, the
+/// formals it declares, and a [`Ty::Error`](Ty::Error) expansion. Application of that template
+/// propagates the error. The right-hand side already reported it.
+pub(in crate::resolve) fn unresolved_alias_expansion(
+    identity: TypeName,
+    declaration_name: crate::types::ClassifierDeclarationName,
+    formals: &[String],
+) -> crate::libraries::AliasExpansion {
+    crate::libraries::AliasExpansion {
+        identity,
+        declaration_name: Some(std::sync::Arc::new(declaration_name)),
+        target: identity,
+        formals: formals.to_vec(),
+        expansion: Ty::Error,
+        expansion_spelling: Default::default(),
+    }
+}
+
+impl crate::resolve::streaming_signature_bridge::ProductionSignatureSemantics<'_> {
+    /// Whether `reference` names a typealias whose recorded expansion is already an error. The
+    /// alias declaration reported that error; applying the template must not add another name.
+    pub(in crate::resolve) fn diagnosed_alias_expansion(
+        &self,
+        scope: crate::fir::SignatureScope,
+        reference: &crate::ast::TypeRef,
+    ) -> bool {
+        self.signature_source_alias_expansion(scope, &reference.name)
+            .is_some_and(|(_, _, expansion)| expansion.mentions_error())
+    }
+}
+
+/// Keep a typealias whose expansion mentions an error in the source alias tables. No spelling
 /// template is recorded: metadata is not emitted for a failed expansion, and a resolved type
-/// rejects the error. The target classifier is the expansion's classifier when it has one
-/// (`List<Missing>` still names `List`) and the alias's own identity otherwise.
-fn publish_error_alias(table: &mut SymbolTable, alias: SourceAlias<'_>, expansion: Ty) {
-    let target =
-        crate::libraries::type_alias_target_classifier(expansion).unwrap_or(alias.identity);
-    table.source_alias_fqns.insert(alias.identity, target);
+/// rejects the error. The recorded expansion is [`Ty::Error`](Ty::Error), under the alias's own
+/// identity, with the formals the alias declares.
+fn publish_error_alias(table: &mut SymbolTable, alias: SourceAlias<'_>) {
+    let recorded =
+        unresolved_alias_expansion(alias.identity, alias.declaration_name, alias.formals);
+    table
+        .source_alias_fqns
+        .insert(alias.identity, recorded.target);
     if let Some((owner, name)) = alias.nested_in {
         table
             .nested_type_aliases
@@ -102,9 +135,9 @@ fn publish_error_alias(table: &mut SymbolTable, alias: SourceAlias<'_>, expansio
     table.source_alias_expansions.insert(
         alias.identity,
         crate::libraries::TypeAliasTemplate {
-            declaration_name: Some(alias.declaration_name),
-            formals: alias.formals.to_vec(),
-            expansion,
+            declaration_name: recorded.declaration_name.as_deref().cloned(),
+            formals: recorded.formals,
+            expansion: recorded.expansion,
         },
     );
 }

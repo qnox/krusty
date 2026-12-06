@@ -149,80 +149,7 @@ impl<'a> StreamedModuleSymbols<'a> {
         &self,
         identity: TypeName,
     ) -> Option<crate::libraries::AliasExpansion> {
-        if let Some(header) = self.index.type_alias_by_identity(identity) {
-            return Some(crate::libraries::AliasExpansion {
-                identity: header.identity,
-                declaration_name: header.declaration_name.clone().map(std::sync::Arc::new),
-                target: header.target,
-                formals: self
-                    .index
-                    .type_alias_substitution_formals(header.declaration)?,
-                expansion: header.expansion.get(),
-                expansion_spelling: header.expansion_spelling.clone(),
-            });
-        }
-        self.error_alias_expansion(self.index.error_type_alias(identity)?)
-    }
-
-    /// The type-alias declaration occupying one provider key. Top-level aliases use the package's
-    /// ordinary semantic child identity; nested aliases are declarations in their owner's Kotlin
-    /// type namespace and deliberately do not use the backend `$` nested-class identity.
-    fn type_alias_at(
-        &self,
-        namespace: SymbolNamespace,
-        name: &str,
-    ) -> Option<crate::libraries::AliasExpansion> {
-        if let Some(failed) = match namespace {
-            SymbolNamespace::Package(package) => {
-                let identity = crate::types::existing_type_name_child(package, name)?;
-                if let Some(header) = self.index.type_alias_by_identity(identity) {
-                    return self.published_alias_visible(header);
-                }
-                self.index.error_type_alias(identity)
-            }
-            SymbolNamespace::Classifier(owner) => {
-                if let Some(header) = self.index.type_alias_in_classifier(owner, name) {
-                    return self.published_alias(header);
-                }
-                self.index.error_type_alias_in_classifier(owner, name)
-            }
-        } {
-            let declared_in = self
-                .index
-                .declaration_anchor(failed.declaration)
-                .map(|anchor| anchor.source.raw());
-            if !self
-                .index
-                .source_sees(self.source_file, declared_in, Some(failed.declaration))
-            {
-                return None;
-            }
-            return self.error_alias_expansion(failed);
-        }
-        None
-    }
-
-    fn published_alias_visible(
-        &self,
-        header: &crate::fir::ResolvedTypeAliasHeader,
-    ) -> Option<crate::libraries::AliasExpansion> {
-        let declared_in = self
-            .index
-            .declaration_anchor(header.declaration)
-            .map(|anchor| anchor.source.raw());
-        if !self
-            .index
-            .source_sees(self.source_file, declared_in, Some(header.declaration))
-        {
-            return None;
-        }
-        self.published_alias(header)
-    }
-
-    fn published_alias(
-        &self,
-        header: &crate::fir::ResolvedTypeAliasHeader,
-    ) -> Option<crate::libraries::AliasExpansion> {
+        let header = self.index.type_alias_by_identity(identity)?;
         Some(crate::libraries::AliasExpansion {
             identity: header.identity,
             declaration_name: header.declaration_name.clone().map(std::sync::Arc::new),
@@ -235,20 +162,43 @@ impl<'a> StreamedModuleSymbols<'a> {
         })
     }
 
-    fn error_alias_expansion(
+    /// The type-alias declaration occupying one provider key. Top-level aliases use the package's
+    /// ordinary semantic child identity; nested aliases are declarations in their owner's Kotlin
+    /// type namespace and deliberately do not use the backend `$` nested-class identity.
+    fn type_alias_at(
         &self,
-        alias: &crate::fir::ErrorTypeAlias,
+        namespace: SymbolNamespace,
+        name: &str,
     ) -> Option<crate::libraries::AliasExpansion> {
+        let header = match namespace {
+            SymbolNamespace::Package(package) => {
+                let identity = crate::types::existing_type_name_child(package, name)?;
+                let header = self.index.type_alias_by_identity(identity)?;
+                let declared_in = self
+                    .index
+                    .declaration_anchor(header.declaration)
+                    .map(|anchor| anchor.source.raw());
+                if !self
+                    .index
+                    .source_sees(self.source_file, declared_in, Some(header.declaration))
+                {
+                    return None;
+                }
+                header
+            }
+            SymbolNamespace::Classifier(owner) => {
+                self.index.type_alias_in_classifier(owner, name)?
+            }
+        };
         Some(crate::libraries::AliasExpansion {
-            identity: alias.identity,
-            declaration_name: alias.declaration_name.clone().map(std::sync::Arc::new),
-            target: alias.target,
+            identity: header.identity,
+            declaration_name: header.declaration_name.clone().map(std::sync::Arc::new),
+            target: header.target,
             formals: self
                 .index
-                .type_alias_substitution_formals(alias.declaration)
-                .unwrap_or_default(),
-            expansion: alias.expansion,
-            expansion_spelling: Default::default(),
+                .type_alias_substitution_formals(header.declaration)?,
+            expansion: header.expansion.get(),
+            expansion_spelling: header.expansion_spelling.clone(),
         })
     }
 

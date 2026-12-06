@@ -21,7 +21,6 @@ mod call_result_constraints;
 mod cycle_decision;
 mod declaration_type_sites;
 mod demand_resolution;
-pub(crate) mod error_type_aliases;
 mod expressions;
 mod local_type_aliases;
 mod postponed_argument_transaction;
@@ -1405,7 +1404,8 @@ pub struct ResolvedModuleIndex {
     pub(super) override_relations: super::OverrideRelations,
     /// The dispatch shape of the dependency classes the module's classes extend.
     pub(super) dependency_superclasses: Box<[super::ResolvedDependencySuperclass]>,
-    /// Interface defaults and dependency superclass members each source classifier inherits.
+    /// The interface defaults and dependency superclass members each source classifier inherits
+    /// without overriding, selected while the hierarchy provider is live; backends read them.
     pub(super) inherited: super::InheritedMembers,
     /// The function names of each source classifier that hold more than one member slot.
     pub(super) function_slot_families:
@@ -1416,9 +1416,9 @@ pub struct ResolvedModuleIndex {
     /// Callables with a function-typed value parameter or extension receiver (checker-classified).
     pub(super) function_typed_parameter_callables: crate::fx_hash::HashSet<CallableId>,
     type_aliases: HashMap<DeclarationId, ResolvedTypeAliasHeader>,
-    error_type_aliases: HashMap<TypeName, error_type_aliases::ErrorTypeAlias>,
     signatures: HashMap<DeclarationId, ResolvedSignature>,
-    /// Pass-1 contract effects. No source type reference, pending type, or error type enters Pass 2.
+    /// Pass-1-resolved contract effects keyed by their stable callable declaration. The wrapper
+    /// guarantees that no source `TypeRef`, pending type, or error type crosses into Pass 2.
     contracts: HashMap<DeclarationId, crate::contracts::ResolvedContract>,
     /// Source type spellings required for declaration metadata, keyed by stable identity. These are
     /// serialization sidecars for already-resolved types; they are never lookup input in Pass 2.

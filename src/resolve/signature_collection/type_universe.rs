@@ -752,9 +752,6 @@ pub(in crate::resolve) enum SourceAliasSeed {
     Wait,
     /// The target cannot form a semantic alias expansion.
     Skip,
-    /// The right-hand side mentions an error. The alias name stays bound so a use expands to that
-    /// error instead of a second unresolved reference or the alias's own identity.
-    Unresolved,
 }
 
 /// The identity a selected alias publishes. Top-level and nested aliases share one expansion; only
@@ -834,13 +831,11 @@ fn seed_source_alias_expansions(
         .iter()
         .map(|aliases| vec![false; aliases.len()])
         .collect();
-    let mut unresolved = Vec::new();
     loop {
         let mut progressed = false;
         for file_index in 0..file_type_aliases.len() {
             let mut names = file_class_names[file_index].clone();
             module.install_selected(&mut names, file_index, &seeded);
-            module.install_unresolved(&mut names, file_index, &unresolved);
             for alias_index in 0..file_type_aliases[file_index].len() {
                 if seeded[file_index][alias_index].is_some() || skipped[file_index][alias_index] {
                     continue;
@@ -867,14 +862,6 @@ fn seed_source_alias_expansions(
                         progressed = true;
                     }
                     SourceAliasSeed::Skip => skipped[file_index][alias_index] = true,
-                    SourceAliasSeed::Unresolved => {
-                        skipped[file_index][alias_index] = true;
-                        let identity =
-                            crate::types::type_name_child(source_package_ids[file_index], alias);
-                        if !unresolved.contains(&identity) {
-                            unresolved.push(identity);
-                        }
-                    }
                     SourceAliasSeed::Wait => {}
                 }
             }
@@ -885,7 +872,6 @@ fn seed_source_alias_expansions(
     }
     for (file_index, class_names) in file_class_names.iter_mut().enumerate() {
         module.install_selected(class_names, file_index, &seeded);
-        module.install_unresolved(class_names, file_index, &unresolved);
     }
 }
 
@@ -940,23 +926,6 @@ impl SourceAliasModule<'_> {
             }
         }
     }
-
-    /// A failed expansion must not stay in the name map as the alias's own identity. That identity
-    /// is not a class; overlaying the error marker makes a use type as `Ty::Error` without a
-    /// second unresolved-reference diagnostic. `get_class` ignores the `__ty/` marker, and
-    /// `ty_of_ref` turns `__ty/Error` into [`Ty::Error`](crate::types::Ty::Error).
-    fn install_unresolved(
-        &self,
-        names: &mut ClassNames,
-        file_index: usize,
-        unresolved: &[TypeName],
-    ) {
-        for (spelling, &identity) in &self.selected[file_index] {
-            if unresolved.contains(&identity) {
-                names.insert(spelling.clone(), "__ty/Error");
-            }
-        }
-    }
 }
 
 pub(in crate::resolve) fn source_alias_expansion(
@@ -974,16 +943,23 @@ pub(in crate::resolve) fn source_alias_expansion(
         && names.get_class(&target.name).is_none()
         && Ty::from_name(&target.name).is_none()
     {
-        return SourceAliasSeed::Unresolved;
+        return unresolved_alias_seed(declaration, formals);
     }
     let mut diags = DiagSink::new();
     let symbolic = TParams::symbolic_from_decl_with(formals, &[], &|_| None);
     let expansion = ty_of_ref(target, names, &symbolic, &mut diags);
     if expansion.mentions_error() {
-        return if function_syntax || chained || target_may_be_pending_alias {
+        // A target that is already an unresolved alias has its error expansion. This alias is
+        // unresolved too. A target that is merely not seeded yet is still waiting.
+        let target_is_unresolved = names
+            .alias_expansion(&target.name)
+            .is_some_and(|alias| alias.expansion.mentions_error());
+        return if target_is_unresolved {
+            unresolved_alias_seed(declaration, formals)
+        } else if function_syntax || chained || target_may_be_pending_alias {
             SourceAliasSeed::Wait
         } else {
-            SourceAliasSeed::Unresolved
+            unresolved_alias_seed(declaration, formals)
         };
     }
     let Some(target_classifier) = crate::libraries::type_alias_target_classifier(expansion) else {
@@ -997,6 +973,20 @@ pub(in crate::resolve) fn source_alias_expansion(
         expansion,
         expansion_spelling: Spelled::default(),
     })
+}
+
+/// An unresolved right-hand side is still a seeded expansion: the alias's own identity, its
+/// declared formals, and [`Ty::Error`](crate::types::Ty::Error). Callers install that `Ready`
+/// template through the same path as a resolved alias.
+fn unresolved_alias_seed(
+    declaration: SourceAliasDeclaration,
+    formals: &[String],
+) -> SourceAliasSeed {
+    SourceAliasSeed::Ready(unresolved_alias_expansion(
+        declaration.identity,
+        declaration.declaration_name,
+        formals,
+    ))
 }
 
 #[cfg(test)]
