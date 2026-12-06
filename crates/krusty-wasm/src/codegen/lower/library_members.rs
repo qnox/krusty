@@ -274,15 +274,13 @@ impl Body<'_> {
             fact,
             role,
             application,
+            (self.ir, id),
             self.classifiers,
             self.laid_out_classes,
             self.module,
         ) {
-            let fact = fact.clone();
             return Some(
-                member.and_then(|member| {
-                    self.published_class_call(id, &fact, member, receiver, args)
-                }),
+                member.and_then(|member| self.published_class_call(id, member, receiver, args)),
             );
         }
         let published = self.calls.external(target).is_some();
@@ -325,23 +323,21 @@ impl Body<'_> {
     fn published_class_call(
         &mut self,
         id: u32,
-        fact: &BackendCallableFact,
         member: published_class::PublishedMember,
         receiver: u32,
         args: &[u32],
     ) -> Result<(), Unsupported> {
-        let params = fact.declared_params.as_deref().unwrap_or(&fact.params);
-        let result = fact.declared_ret.unwrap_or(fact.ret);
+        let frame = member.frame;
+        let params = &frame.declared_parameters;
+        let result = frame.declared_result;
         if params.len() != args.len() {
             return Err("a class member call whose arguments do not match its parameters".into());
         }
         let this = self.local(REFERENCE);
         self.value(receiver, objects::any())?;
         self.code.local_tee(this);
-        for ((&argument, &applied), &parameter) in args
-            .iter()
-            .zip(member.applied_parameters.iter())
-            .zip(params)
+        for ((&argument, &applied), &parameter) in
+            args.iter().zip(frame.applied_parameters.iter()).zip(params.iter())
         {
             self.value(argument, applied)?;
             self.coerce_emitted_value(applied, parameter)?;
@@ -353,9 +349,9 @@ impl Body<'_> {
             .ref_cast(false, HeapType::Concrete(member.table))
             .struct_get(member.table, slot_field(member.slot))
             .call_ref(member.signature);
-        self.coerce_emitted_value(result, member.applied_result)?;
+        self.coerce_emitted_value(result, frame.applied_result)?;
         match self.type_of(id)? {
-            Some(ty) => self.coerce_emitted_value(member.applied_result, ty),
+            Some(ty) => self.coerce_emitted_value(frame.applied_result, ty),
             None => {
                 self.code.unreachable();
                 Ok(())

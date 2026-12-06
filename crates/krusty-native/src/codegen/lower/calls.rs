@@ -449,6 +449,7 @@ impl BodyLowering<'_, '_, '_> {
                 }
                 if let Some(result) =
                     self.published_dependency_member_call(dispatch::PublishedDependencyCall {
+                        site,
                         target: *target,
                         key: PlanKey::DependencyCallable(*target),
                         slot_identity: *target,

@@ -1,11 +1,11 @@
 //! Physical dispatch through a class already emitted by a dependency module.
 
 use krusty::backend::{
-    instantiate_dependency_signature, BackendCallableFact, BackendClassifierSource,
+    published_dependency_member_frame, BackendCallableFact, BackendClassifierSource,
+    PublishedDependencyMemberFrame,
 };
-use krusty::ir::Callee;
+use krusty::ir::{Callee, ExprId, IrFile};
 use krusty::libraries::{ExternalCallableKind, MemberRealization};
-use krusty::types::Ty;
 
 use super::super::super::super::encode::{Module, ValType};
 use super::super::super::super::objects::REFERENCE;
@@ -17,8 +17,7 @@ pub(in crate::codegen) struct PublishedMember {
     pub(in crate::codegen) table: u32,
     pub(in crate::codegen) slot: u32,
     pub(in crate::codegen) signature: u32,
-    pub(in crate::codegen) applied_parameters: Box<[Ty]>,
-    pub(in crate::codegen) applied_result: Ty,
+    pub(in crate::codegen) frame: PublishedDependencyMemberFrame,
 }
 
 /// The same selected declaration controls both dependency prewalking and body emission.
@@ -27,6 +26,7 @@ pub(in crate::codegen) fn select(
     fact: &BackendCallableFact,
     role: MemberRole,
     application: impl FnOnce() -> Result<Callee, Unsupported>,
+    origin: (&IrFile, ExprId),
     classifiers: &dyn BackendClassifierSource,
     layouts: &LaidOutClasses,
     module: &mut Module,
@@ -69,38 +69,9 @@ pub(in crate::codegen) fn select(
         Err(reason) => return Some(Err(reason)),
     };
     Some((|| {
-        if fact
-            .klib_body_declaration_modifiers
-            .is_some_and(|modifiers| modifiers.is_suspend())
-        {
-            return Err(
-                "a suspend class member requires its authenticated continuation frame".into(),
-            );
-        }
         let callee = application()?;
-        let applied = instantiate_dependency_signature(fact, &callee).map_err(str::to_owned)?;
-        let Callee::External {
-            params,
-            ret,
-            extension_receiver_parameter,
-            ..
-        } = &callee
-        else {
-            return Err("a published member without its checked external call".into());
-        };
-        let receiver_matches = match (*extension_receiver_parameter, applied.receiver) {
-            (None, None) => true,
-            (Some(position), Some(ty)) if position as usize == fact.context_count => {
-                params.get(position as usize) == Some(&ty)
-            }
-            _ => false,
-        };
-        if applied.parameters.as_ref() != params.as_slice()
-            || applied.result != *ret
-            || !receiver_matches
-        {
-            return Err("a published class member disagrees with its checked application".into());
-        }
+        let frame = published_dependency_member_frame(origin.0, origin.1, fact, &callee)
+            .map_err(str::to_owned)?;
         let identity = library_member_identity(fact, role)
             .ok_or("a published class member without its exact declaration identity")?;
         let slot = *layout
@@ -120,22 +91,19 @@ pub(in crate::codegen) fn select(
             .copied()
             .flatten()
             .ok_or("a published class member slot without its physical signature")?;
-        let params = fact.declared_params.as_deref().unwrap_or(&fact.params);
-        let result = fact.declared_ret.unwrap_or(fact.ret);
-        let mut frame = vec![REFERENCE];
-        for &parameter in params {
-            frame.push(super::super::parameter_carrier_of(parameter)?);
+        let mut carriers = vec![REFERENCE];
+        for &parameter in frame.declared_parameters.iter() {
+            carriers.push(super::super::parameter_carrier_of(parameter)?);
         }
-        let results: Vec<ValType> = carrier(result)?.into_iter().collect();
-        if module.func_type(frame, results) != signature {
+        let results: Vec<ValType> = carrier(frame.declared_result)?.into_iter().collect();
+        if module.func_type(carriers, results) != signature {
             return Err("a selected class member frame differing from its producer slot".into());
         }
         Ok(PublishedMember {
             table: layout.table_type,
             slot,
             signature,
-            applied_parameters: applied.parameters,
-            applied_result: applied.result,
+            frame,
         })
     })())
 }

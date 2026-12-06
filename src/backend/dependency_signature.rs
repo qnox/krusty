@@ -122,6 +122,17 @@ pub fn authenticate_dependency_coroutine_call(
     logical_result: Ty,
     export: &DependencyFunctionSignature,
 ) -> Result<(), &'static str> {
+    if !export.has_coroutine_abi() {
+        return Err("a dependency coroutine call whose export has no CPS signature");
+    }
+    authenticate_dependency_coroutine_operands(source, physical, logical_result)
+}
+
+fn authenticate_dependency_coroutine_operands(
+    source: &Callee,
+    physical: &Callee,
+    logical_result: Ty,
+) -> Result<(), &'static str> {
     let Callee::External {
         target: source_target,
         default_provider: source_default_provider,
@@ -160,13 +171,78 @@ pub fn authenticate_dependency_coroutine_call(
         || *params != expected_params
         || *ret != completed
         || !defaults.is_empty()
-        || !export.has_coroutine_abi()
     {
         return Err(
             "a dependency coroutine call whose selected source and exported CPS signatures disagree",
         );
     }
     Ok(())
+}
+
+/// The fixed ABI of a published virtual member and the checked operands that call it.
+pub struct PublishedDependencyMemberFrame {
+    pub declared_parameters: Box<[Ty]>,
+    pub declared_result: Ty,
+    pub applied_parameters: Box<[Ty]>,
+    pub applied_result: Ty,
+    pub suspend: bool,
+}
+
+/// Instantiate the original source call before checking the continuation-passing call produced
+/// by common lowering. A published slot still has a declaration-owned ABI when it is abstract
+/// and has no direct export.
+pub fn published_dependency_member_frame(
+    ir: &IrFile,
+    site: crate::ir::ExprId,
+    fact: &BackendCallableFact,
+    physical: &Callee,
+) -> Result<PublishedDependencyMemberFrame, &'static str> {
+    let source = ir.suspend_call_declarations.get(&site);
+    let suspend = fact
+        .klib_body_declaration_modifiers
+        .is_some_and(|modifiers| modifiers.is_suspend());
+    match (suspend, source) {
+        (true, Some(source)) => {
+            let result = ir
+                .suspend_calls
+                .get(&site)
+                .copied()
+                .ok_or("a CPS member call without a logical result")?;
+            authenticate_dependency_coroutine_operands(source, physical, result)?;
+        }
+        (false, None) => {}
+        _ => return Err("a class member disagrees with its authenticated continuation frame"),
+    }
+    let semantic = source.unwrap_or(physical);
+    let checked = CheckedDependencyApplication::of(semantic)?;
+    let applied = instantiate_dependency_signature(fact, semantic)?;
+    let receiver_matches = match (checked.extension_receiver_parameter, applied.receiver) {
+        (None, None) => true,
+        (Some(position), Some(ty)) if position as usize == fact.context_count => {
+            checked.parameters.get(position as usize) == Some(&ty)
+        }
+        _ => false,
+    };
+    if applied.parameters.as_ref() != checked.parameters
+        || applied.result != checked.result
+        || !receiver_matches
+    {
+        return Err("a published class member disagrees with its checked application");
+    }
+    let (declared_parameters, declared_result) = super::class_tables::module_slots::carried(
+        fact.declared_params.as_deref().unwrap_or(&fact.params),
+        fact.declared_ret.unwrap_or(fact.ret),
+        suspend,
+    );
+    let (applied_parameters, applied_result) =
+        super::class_tables::module_slots::carried(&applied.parameters, applied.result, suspend);
+    Ok(PublishedDependencyMemberFrame {
+        declared_parameters,
+        declared_result,
+        applied_parameters,
+        applied_result,
+        suspend,
+    })
 }
 
 /// The provider declaration instantiated by this exact checked call. This validates source
