@@ -25,6 +25,30 @@ impl Checker<'_> {
                 .chain(statements.values_mut());
             for call in selected {
                 if let ResolvedCall::Member(selected) = call {
+                    let actual = selected.member.stable_declaration.and_then(|declaration| {
+                        self.resolved_index?
+                            .source_fragments()
+                            .actualized_alias_function(declaration)
+                    });
+                    if let Some(actual) = actual {
+                        if let Some(declaration) = self.libraries.external_callable(actual.external)
+                        {
+                            let mut implementation = ResolvedMember::from_callable(
+                                actual.receiver,
+                                declaration.callable,
+                                selected.projected_return_hazard,
+                            );
+                            implementation.declaring_receiver =
+                                declaring_receiver(&source, &implementation);
+                            implementation.actualized_expect_member = true;
+                            implementation.ret = selected.ret;
+                            implementation.member.params =
+                                std::mem::take(&mut selected.member.params);
+                            implementation.member.call_sig = selected.member.call_sig.clone();
+                            *selected = implementation;
+                            continue;
+                        }
+                    }
                     selected.declaring_receiver = declaring_receiver(&source, selected);
                 }
             }
