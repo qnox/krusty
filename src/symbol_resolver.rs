@@ -700,9 +700,9 @@ pub struct SymbolResolver<'a> {
     /// Current source file, for top-level `private` declarations in this compilation module.
     access_file: Option<u32>,
     /// The access site's lexical `@Suppress("INVISIBLE_REFERENCE")`/`("INVISIBLE_MEMBER")` policy.
-    /// Every access predicate of this resolver consumes it, so candidate collection, overload
-    /// applicability, and classifier access diagnostics read one decision.
     visibility_suppressed: bool,
+    /// Whether the reference release lets subclasses use a superclass's protected block members.
+    inherits_protected_companion_block_access: bool,
     /// Type variables of the enclosing postponed calls; extension receivers match over them.
     type_variables: &'a [TyParamName],
     /// `+EagerLambdaAnalysis` in the calling file: a lambda's checked result decides applicability.

@@ -54,6 +54,7 @@ impl ProductionSignatureSemantics<'_> {
         .with_access_context(package, scope.source.raw(), lexical_classes)
         .with_visibility_suppression(self.scope_suppresses_visibility(scope))
         .with_type_variables(&type_variables)
+        .with_reference_visibility(self.table.reference())
         .with_file_features(file.eager_lambda_analysis, file.companion_extensions);
         select(&resolver).ok_or_else(Self::failure)
     }
