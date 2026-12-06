@@ -13,7 +13,7 @@ use super::interpreter::BoxingInterpreter;
 use super::recognizers::{self, ValueClasses};
 use super::values::{unboxed_primitive, BoxId, BoxingValue, Candidates};
 use crate::jvm::bytecode_passes::analysis::{node_opcode, opcode};
-use crate::jvm::method_node::{Insn, LabelId, LabelPositions, LocalVariable, MethodNode, Node};
+use crate::jvm::method_node::{Insn, LabelPositions, LocalVariable, MethodNode, Node};
 
 /// Removes the boxes of `method`, a member of `owner`, that are only ever unboxed again; `true`
 /// when any went.
@@ -506,69 +506,10 @@ fn is_same_wrapper_unbox(
         )
 }
 
-/// The unbox's receiver is a reference this wrapper already is: an array element, or a call that
-/// returns the wrapper. A `checkcast` keeps that reference. A null constant and a load of a local
-/// are not: unboxing those is what throws.
-fn produced_as_this_wrapper(method: &MethodNode, unbox: usize, wrapper: &str) -> bool {
-    let Some(at) = previous_produced(method, unbox) else {
-        return false;
-    };
-    match &method.nodes[at] {
-        Node::Insn(Insn::Op(AALOAD)) => true,
-        Node::Insn(Insn::Method { desc, .. }) => desc
-            .rsplit_once(')')
-            .is_some_and(|(_, returned)| returned == format!("L{wrapper};")),
-        _ => false,
-    }
-}
-
-/// The instruction that produced the unbox's receiver, stepping over casts, line numbers and
-/// `nop`s. A label something can branch to stops the walk.
-fn previous_produced(method: &MethodNode, index: usize) -> Option<usize> {
-    let branches = branch_labels(method);
-    let mut at = index;
-    loop {
-        at = previous_plain(&method.nodes, at, &branches)?;
-        if matches!(
-            &method.nodes[at],
-            Node::Insn(Insn::Type { op: CHECKCAST, .. })
-        ) {
-            continue;
-        }
-        return Some(at);
-    }
-}
-
-fn branch_labels(method: &MethodNode) -> BTreeSet<LabelId> {
-    let mut labels = BTreeSet::new();
-    for node in &method.nodes {
-        if let Node::Insn(insn) = node {
-            labels.extend(insn.jump_targets());
-        }
-    }
-    for block in &method.try_catch_blocks {
-        labels.insert(block.handler);
-    }
-    labels
-}
-
-fn previous_plain(nodes: &[Node], index: usize, branches: &BTreeSet<LabelId>) -> Option<usize> {
-    let mut at = index;
-    while at > 0 {
-        at -= 1;
-        match &nodes[at] {
-            Node::Line { .. } | Node::Insn(Insn::Op(NOP)) => {}
-            Node::Label(label) if !branches.contains(label) => {}
-            Node::Insn(_) => return Some(at),
-            Node::Label(_) => return None,
-        }
-    }
-    None
-}
-
-/// Replace `wrapper.xValue; wrapper.valueOf` with `nop`s when the unboxed value is not null, or
-/// when it is already this wrapper. A label between them stays: a branch could land on the box.
-/// Line numbers and `nop`s do not.
+/// Replace `wrapper.xValue; wrapper.valueOf` with `nop`s when the unboxed value is not null.
+/// A label between them stays: a branch could land on the box. Line numbers and `nop`s do not.
+/// An array load or a call that already returned the wrapper is not a non-null proof; emission
+/// leaves that reference with the consumer that wants it.
 fn remove_identity_unbox_rebox(
     method: &mut MethodNode,
     owner: &str,
@@ -600,8 +541,7 @@ fn remove_identity_unbox_rebox(
                 Node::Line { .. } | Node::Insn(Insn::Op(NOP)) => None,
                 Node::Insn(insn)
                     if is_same_wrapper_unbox(insn, &wrapper, &unbox_desc, value_classes)
-                        && (non_null.get(before).copied().unwrap_or(false)
-                            || produced_as_this_wrapper(method, before, &wrapper)) =>
+                        && non_null.get(before).copied().unwrap_or(false) =>
                 {
                     Some(Some(before))
                 }

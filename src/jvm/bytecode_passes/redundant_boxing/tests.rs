@@ -584,7 +584,7 @@ fn a_fresh_box_unboxed_and_reboxed_is_the_same_reference() {
 }
 
 #[test]
-fn an_array_element_unboxed_and_reboxed_is_that_element() {
+fn an_array_element_unboxed_and_reboxed_keeps_the_throw() {
     let mut method = MethodNode::new(0x0009, "m", "([Ljava/lang/Integer;)Ljava/lang/Integer;");
     method.max_locals = 1;
     method.nodes = vec![
@@ -595,18 +595,25 @@ fn an_array_element_unboxed_and_reboxed_is_that_element() {
         Node::Insn(int_value_of()),
         Node::Insn(op(ARETURN)),
     ];
-    assert!(eliminate(&mut method, "A", &NoValueClasses).expect("the analysis completes"));
-    assert_eq!(
-        method.instructions().cloned().collect::<Vec<_>>(),
-        vec![
-            var(ALOAD, 0),
-            op(ICONST_0),
-            op(AALOAD),
-            op(NOP),
-            op(NOP),
-            op(ARETURN),
-        ]
-    );
+    let before = method.instructions().cloned().collect::<Vec<_>>();
+    assert!(!eliminate(&mut method, "A", &NoValueClasses).expect("the analysis completes"));
+    assert_eq!(method.instructions().cloned().collect::<Vec<_>>(), before);
+}
+
+#[test]
+fn a_null_array_element_unboxed_and_reboxed_as_a_primitive_keeps_the_throw() {
+    let mut method = MethodNode::new(0x0009, "m", "([Ljava/lang/Integer;)I");
+    method.max_locals = 1;
+    method.nodes = vec![
+        Node::Insn(var(ALOAD, 0)),
+        Node::Insn(op(ICONST_0)),
+        Node::Insn(op(AALOAD)),
+        Node::Insn(call(INVOKEVIRTUAL, "java/lang/Integer", "intValue", "()I")),
+        Node::Insn(op(IRETURN)),
+    ];
+    let before = method.instructions().cloned().collect::<Vec<_>>();
+    assert!(!eliminate(&mut method, "A", &NoValueClasses).expect("the analysis completes"));
+    assert_eq!(method.instructions().cloned().collect::<Vec<_>>(), before);
 }
 
 #[test]
