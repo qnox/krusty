@@ -397,11 +397,10 @@ impl Checker<'_> {
             let context_args = if property.context_count == 0 {
                 Vec::new()
             } else {
-                let start = usize::from(property.receiver.is_some());
                 let context_types = property
                     .getter
                     .params
-                    .get(start..start + property.context_count)
+                    .get(..property.context_count)
                     .ok_or(PropertyReadAmbiguity::MissingContext)?;
                 self.select_context_arguments(scope, context_types)
                     .ok_or(PropertyReadAmbiguity::MissingContext)?

@@ -823,12 +823,7 @@ impl<'a> StreamedModuleSymbols<'a> {
         let mutable = header.flags.has(DeclarationFlags::MUTABLE);
         let mut parameters = vec![Ty::Error; context_count];
         if receiver.is_some() {
-            let receiver_index = if matches!(kind, PropKind::MemberExtension) {
-                context_count
-            } else {
-                0
-            };
-            parameters.insert(receiver_index, Ty::Error);
+            parameters.insert(context_count, Ty::Error);
         }
         let mut getter = Self::semantic_callable(
             &projected_getter_name(name, owner_is_annotation),
@@ -1826,8 +1821,10 @@ impl<'a> StreamedModuleSymbols<'a> {
             // providers publish. Selection carries this spelling with the stable PropertyId; a
             // backend may realize target-specific mangling, but must not rebuild `get`/`set` from
             // the property spelling after selection.
-            let mut getter_parameters = receiver.into_iter().collect::<Vec<_>>();
-            getter_parameters.extend(context_parameters.iter().copied());
+            let mut getter_parameters = context_parameters.clone();
+            if let Some(receiver) = receiver {
+                getter_parameters.insert(context_count, receiver);
+            }
             let getter_name = crate::names::property_getter_name(name);
             let mut getter = Self::semantic_callable(
                 &getter_name,

@@ -820,11 +820,7 @@ impl BodyFirChecker<'_> {
                 };
                 if let Some(declaration) = property.stable_declaration {
                     let target_is_extension = property.extension_facade.is_some();
-                    let receiver_type = if target_is_extension {
-                        property.getter.params.first().copied()
-                    } else {
-                        Some(property.reflection_owner)
-                    };
+                    let receiver_type = Some(property.reflection_owner);
                     let substitutions = self.selected_getter_substitutions(
                         expression,
                         declaration,

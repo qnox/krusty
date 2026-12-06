@@ -43184,11 +43184,7 @@ impl<'a> Checker<'a> {
                     let unbound = matches!(binding, CallableReferenceBinding::Unbound);
                     let extension = property.extension_facade.is_some();
                     let params = if unbound {
-                        vec![if property.extension_facade.is_some() {
-                            *property.getter.params.first()?
-                        } else {
-                            property.reflection_owner
-                        }]
+                        vec![property.reflection_owner]
                     } else {
                         Vec::new()
                     };

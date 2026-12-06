@@ -448,7 +448,7 @@ impl Checker<'_> {
             let Some(context_args) = property
                 .getter
                 .params
-                .get(1..1 + property.context_count)
+                .get(..property.context_count)
                 .and_then(|context_types| self.select_context_arguments(scope, context_types))
             else {
                 self.diags.error(
