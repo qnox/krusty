@@ -3,7 +3,7 @@
 use crate::fx_hash::{HashMap, HashSet};
 use std::cell::RefCell;
 
-use crate::ast::{BinOp, Expr, ExprId, File, Stmt, StmtId};
+use crate::ast::{BinOp, ClassDecl, ClassInit, Expr, ExprId, File, FunBody, Stmt, StmtId};
 
 use crate::types::Ty;
 
@@ -412,6 +412,119 @@ pub(super) fn collect_all_reassigned(file: &File, expression: ExprId, out: &mut 
     *out = cell.into_inner();
 }
 
+/// Whether `body` contains a `break` that leaves the loop labeled `label` (or the unlabeled loop,
+/// when `label` is absent).
+///
+/// An unlabeled `break` inside a nested loop leaves that loop. A `while` or `for` condition is
+/// still outside the loop it heads, so a `break` there leaves the enclosing one; a `do`/`while`
+/// condition is inside its loop. A `continue` or `return` does not leave to the code after the
+/// loop. The break counts even when it is not reachable and even from a lambda or local declaration:
+/// kotlinc does not smart-cast past it.
+fn body_breaks_this_loop(file: &File, body: ExprId, label: Option<&str>) -> bool {
+    expression_breaks_loop(file, body, label, 0)
+}
+
+fn function_body(body: &FunBody) -> Option<ExprId> {
+    match body {
+        FunBody::Expr(body) | FunBody::Block(body) => Some(*body),
+        FunBody::None => None,
+    }
+}
+
+fn break_leaves_this_loop(break_label: Option<&str>, label: Option<&str>, nested: u32) -> bool {
+    match break_label {
+        Some(target) => label == Some(target),
+        None => nested == 0,
+    }
+}
+
+fn expression_breaks_loop(
+    file: &File,
+    expression: ExprId,
+    label: Option<&str>,
+    nested: u32,
+) -> bool {
+    if let Expr::Break { label: break_label } = file.expr(expression) {
+        return break_leaves_this_loop(break_label.as_deref(), label, nested);
+    }
+    file.any_child_expr(
+        expression,
+        &mut |child| expression_breaks_loop(file, child, label, nested),
+        &mut |statement| statement_breaks_loop(file, statement, label, nested),
+    )
+}
+
+fn statement_breaks_loop(file: &File, statement: StmtId, label: Option<&str>, nested: u32) -> bool {
+    match file.stmt(statement) {
+        Stmt::Break(break_label) => break_leaves_this_loop(break_label.as_deref(), label, nested),
+        Stmt::While { cond, body, .. } => {
+            let (cond, body) = (*cond, *body);
+            expression_breaks_loop(file, cond, label, nested)
+                || expression_breaks_loop(file, body, label, nested.saturating_add(1))
+        }
+        Stmt::DoWhile { body, cond, .. } => {
+            let (body, cond) = (*body, *cond);
+            let nested = nested.saturating_add(1);
+            expression_breaks_loop(file, body, label, nested)
+                || expression_breaks_loop(file, cond, label, nested)
+        }
+        Stmt::For { range, body, .. } => {
+            let (start, end, body) = (range.start, range.end, *body);
+            expression_breaks_loop(file, start, label, nested)
+                || expression_breaks_loop(file, end, label, nested)
+                || expression_breaks_loop(file, body, label, nested.saturating_add(1))
+        }
+        Stmt::ForEach { iterable, body, .. } => {
+            let (iterable, body) = (*iterable, *body);
+            expression_breaks_loop(file, iterable, label, nested)
+                || expression_breaks_loop(file, body, label, nested.saturating_add(1))
+        }
+        Stmt::LocalFun(function) => function_body(&function.body)
+            .is_some_and(|body| expression_breaks_loop(file, body, label, nested)),
+        Stmt::LocalClass(class) => class_member_breaks_loop(file, class, label, nested),
+        _ => {
+            let mut exits = false;
+            file.any_child_stmt(statement, &mut |child| {
+                exits |= expression_breaks_loop(file, child, label, nested);
+                false
+            });
+            exits
+        }
+    }
+}
+
+fn class_member_breaks_loop(
+    file: &File,
+    class: &ClassDecl,
+    label: Option<&str>,
+    nested: u32,
+) -> bool {
+    class.methods.iter().any(|method| {
+        function_body(&method.body)
+            .is_some_and(|body| expression_breaks_loop(file, body, label, nested))
+    }) || class.body_props.iter().any(|property| {
+        property
+            .init
+            .is_some_and(|init| expression_breaks_loop(file, init, label, nested))
+            || property.getter.as_ref().is_some_and(|getter| {
+                function_body(getter)
+                    .is_some_and(|body| expression_breaks_loop(file, body, label, nested))
+            })
+            || property.setter.as_ref().is_some_and(|setter| {
+                setter.body.as_ref().is_some_and(|body| {
+                    function_body(body)
+                        .is_some_and(|body| expression_breaks_loop(file, body, label, nested))
+                })
+            })
+    }) || class.init_order.iter().any(|step| {
+        matches!(step, ClassInit::Block(body) if expression_breaks_loop(file, *body, label, nested))
+    }) || class.secondary_ctors.iter().any(|constructor| {
+        constructor
+            .body
+            .is_some_and(|body| expression_breaks_loop(file, body, label, nested))
+    })
+}
+
 impl Checker<'_> {
     pub(super) fn stmt_while(
         &mut self,
@@ -435,6 +548,18 @@ impl Checker<'_> {
                 checker.check_loop_body(scope, body, &label);
             }
         });
+        // The code after the loop runs only when the condition is false, on the value that
+        // condition just read. A `var` the body assigned still has that fact: exiting
+        // `while (e != null && e !is Header)` leaves `e` as `Header?`. The exit clear above
+        // drops proofs the assignment invalidated, so this publication follows it.
+        // A `break` that targets this loop leaves on the value the body had, so the condition
+        // was not false: `while (x !is String) { break }` does not make `x` a `String`.
+        if !body_breaks_this_loop(self.file, body, label.as_deref()) {
+            let (casts, declined) = self.condition_narrowings(scope, cond, false);
+            let compound = matches!(self.file.expr(cond), Expr::Binary { op: BinOp::Or, .. });
+            self.apply_narrowings(scope, &casts, &declined, compound);
+            self.apply_condition_exclusions(scope, cond, false);
+        }
     }
 
     pub(super) fn stmt_do_while(
