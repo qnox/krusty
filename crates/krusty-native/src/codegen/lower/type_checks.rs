@@ -402,6 +402,55 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         else {
             return Ok(value);
         };
+        self.checked_reference(value, ty, descriptor)
+    }
+
+    /// Check the argument a boxed function invocation gives to its typed body. The argument
+    /// stays boxed here so that the ordinary carrier conversion can also read a primitive.
+    pub(super) fn check_function_argument(
+        &mut self,
+        value: Value,
+        function: u32,
+        parameter: Ty,
+    ) -> Result<Value, Unsupported> {
+        let Some(tested) = krusty::backend::instance_links::function_bridge_test_type(
+            self.file.ir,
+            function,
+            parameter,
+        ) else {
+            return Ok(value);
+        };
+        self.check_function_argument_type(value, tested)
+    }
+
+    fn check_function_argument_type(
+        &mut self,
+        value: Value,
+        tested: Ty,
+    ) -> Result<Value, Unsupported> {
+        if let TyKind::Intersection(parts) = tested.non_null().kind() {
+            for &part in parts.iter() {
+                let part = if tested.is_nullable() {
+                    Ty::nullable(part)
+                } else {
+                    part
+                };
+                self.check_function_argument_type(value, part)?;
+            }
+            return Ok(value);
+        }
+        let Some(descriptor) = self.instance_check_descriptor(tested)? else {
+            return Ok(value);
+        };
+        self.checked_reference(value, tested, descriptor)
+    }
+
+    fn checked_reference(
+        &mut self,
+        value: Value,
+        ty: Ty,
+        descriptor: DataId,
+    ) -> Result<Value, Unsupported> {
         // The bound of a type parameter keeps its own nullability: `T : CharSequence?` admits null
         // although the bare `T` does not say so.
         let helper = if ty.is_nullable() {

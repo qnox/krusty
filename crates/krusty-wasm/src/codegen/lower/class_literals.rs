@@ -80,22 +80,10 @@ impl Body<'_> {
         if self.runtime.class_tokens.has_test(info) {
             return;
         }
-        let saved = (
-            std::mem::take(&mut self.code),
-            std::mem::take(&mut self.locals),
-            self.next_local,
-            self.depth,
-        );
-        self.next_local = 1;
-        self.depth = 0;
-        self.code.local_get(0);
-        let tested = self.reference_type_test(tested, false);
-        let (code, locals) = (
-            std::mem::replace(&mut self.code, saved.0),
-            std::mem::replace(&mut self.locals, saved.1),
-        );
-        self.next_local = saved.2;
-        self.depth = saved.3;
+        let (tested, code, locals) = self.synthetic_code(1, |body| {
+            body.code.local_get(0);
+            body.reference_type_test(tested, false)
+        });
         if tested.is_err() {
             return;
         }
