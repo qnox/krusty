@@ -280,6 +280,11 @@ fn walk<'a>(
         conversion_scopes: vec![0],
     };
     let file_chain = Chain::classifier(None, "file".to_string());
+    for (_, arguments) in &file.file_annotations {
+        for &argument in arguments {
+            inventor.expr(argument, &file_chain);
+        }
+    }
     let anonymous = file
         .anonymous_object_classes
         .values()
@@ -381,14 +386,26 @@ impl Inventor<'_> {
                 self.names.continuations.insert(identity, ordinal);
             }
         }
-        for default in function
-            .params
-            .iter()
-            .filter_map(|parameter| parameter.default)
-        {
-            self.expr(default, &chain);
-        }
+        self.annotation_arguments(&function.annotation_args, &chain);
+        self.parameters(&function.params, &chain);
         self.body(&function.body, &chain);
+    }
+
+    /// Annotation arguments are checked expressions and can contain classifiers even when they
+    /// fail constness checking. Record their lexical ownership before signature publication.
+    fn annotation_arguments(&mut self, annotations: &[Vec<ExprId>], chain: &Chain) {
+        for &argument in annotations.iter().flatten() {
+            self.expr(argument, chain);
+        }
+    }
+
+    fn parameters(&mut self, parameters: &[crate::ast::Param], chain: &Chain) {
+        for parameter in parameters {
+            self.annotation_arguments(&parameter.annotation_args, chain);
+            if let Some(default) = parameter.default {
+                self.expr(default, chain);
+            }
+        }
     }
 
     fn body(&mut self, body: &FunBody, chain: &Chain) {
@@ -408,6 +425,8 @@ impl Inventor<'_> {
         }
         let initializer_chain = chain.clone().inside(initializer);
         self.in_callable(|inventor| {
+            inventor.annotation_arguments(&property.annotation_args, &initializer_chain);
+            inventor.parameters(&property.context_params, &initializer_chain);
             for initializer in property.init.iter().chain(property.delegate.iter()) {
                 inventor.expr(*initializer, &initializer_chain);
             }
@@ -419,17 +438,36 @@ impl Inventor<'_> {
                 self.next(&chain);
             }
         }
-        if let Some(getter) = &property.getter {
+        if property.getter.is_some() || !property.getter_annotations.is_empty() {
             let getter_chain = chain.clone().inside(Getter(property.name.clone()));
-            self.in_callable(|inventor| inventor.body(getter, &getter_chain));
+            self.in_callable(|inventor| {
+                for argument in property
+                    .getter_annotations
+                    .iter()
+                    .flat_map(|it| &it.arguments)
+                {
+                    inventor.expr(*argument, &getter_chain);
+                }
+                if let Some(getter) = &property.getter {
+                    inventor.body(getter, &getter_chain);
+                }
+            });
         }
-        if let Some(body) = property
-            .setter
-            .as_ref()
-            .and_then(|setter| setter.body.as_ref())
-        {
+        if let Some(setter) = &property.setter {
             let setter_chain = chain.clone().inside(Setter(property.name.clone()));
-            self.in_callable(|inventor| inventor.body(body, &setter_chain));
+            self.in_callable(|inventor| {
+                for argument in setter
+                    .annotations
+                    .iter()
+                    .chain(&setter.param_annotations)
+                    .flat_map(|it| &it.arguments)
+                {
+                    inventor.expr(*argument, &setter_chain);
+                }
+                if let Some(body) = &setter.body {
+                    inventor.body(body, &setter_chain);
+                }
+            });
         }
     }
 
@@ -458,9 +496,15 @@ impl Inventor<'_> {
     ) {
         // The constructor contributes no name: its parameters' defaults, the superclass arguments
         // and every `init` block are numbered in the class's own chain.
+        self.annotation_arguments(&class.annotation_args, chain);
         let constructor = chain.clone().inside(InstanceInitializer);
-        for default in class.props.iter().filter_map(|parameter| parameter.default) {
-            self.expr(default, &constructor);
+        self.annotation_arguments(&class.primary_ctor_annotation_args, &constructor);
+        self.parameters(&class.context_params, &constructor);
+        for parameter in &class.props {
+            self.annotation_arguments(&parameter.annotation_args, &constructor);
+            if let Some(default) = parameter.default {
+                self.expr(default, &constructor);
+            }
         }
         if !anonymous {
             for argument in &class.base_args {
@@ -492,6 +536,7 @@ impl Inventor<'_> {
             };
             // The enum's static initializer constructs every entry.
             let arguments = entry_chain.clone().inside(StaticInitializer);
+            self.annotation_arguments(&entry.annotation_args, &arguments);
             for argument in &entry.args {
                 self.expr(*argument, &arguments);
             }
@@ -568,13 +613,7 @@ impl Inventor<'_> {
         outer: &Chain,
     ) {
         let chain = &outer.clone().inside(InstanceInitializer);
-        for default in constructor
-            .params
-            .iter()
-            .filter_map(|parameter| parameter.default)
-        {
-            self.expr(default, chain);
-        }
+        self.parameters(&constructor.params, chain);
         match &constructor.delegation {
             CtorDelegation::This(call) | CtorDelegation::Super(call) => {
                 for argument in &call.args {

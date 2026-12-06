@@ -332,6 +332,10 @@ impl<'a> Checker<'a> {
                 .iter()
                 .find_map(|&argument| self.first_non_constant_annotation_argument(argument)),
             Expr::Call { .. } => (self.resolved_constructors.contains_key(&expression)
+                || matches!(
+                    self.expr_lowers.get(&expression),
+                    Some(ExprLowering::Invoke { .. } | ExprLowering::ReceiverFnInvoke { .. })
+                )
                 || self
                     .resolved_calls
                     .get(&expression)
