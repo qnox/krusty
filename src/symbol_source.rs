@@ -151,6 +151,18 @@ pub trait SymbolSource {
         (record.classifier_name == Some(internal))
             .then(|| record.classifier.clone())
             .flatten()
+            .or_else(|| self.fragment_hidden_classifier(internal))
+    }
+
+    /// The classifier `internal` of a fragment that refines the one this source resolves for. A
+    /// name reference there does not bind it ([`Self::symbols`] carries no such classifier), yet a
+    /// classifier it does see, an `actual` class, reaches it as a supertype, and member lookup
+    /// walks that rung by identity.
+    fn fragment_hidden_classifier(
+        &self,
+        _internal: TypeName,
+    ) -> Option<std::sync::Arc<LibraryType>> {
+        None
     }
 
     /// The classifier an `expect` classifier `internal` stands for in the source this provider
@@ -386,6 +398,15 @@ impl SymbolSource for CompositeSource<'_> {
         self.children
             .iter()
             .find_map(|child| child.actualized_expect(internal))
+    }
+
+    fn fragment_hidden_classifier(
+        &self,
+        internal: TypeName,
+    ) -> Option<std::sync::Arc<LibraryType>> {
+        self.children
+            .iter()
+            .find_map(|child| child.fragment_hidden_classifier(internal))
     }
 
     fn sees_function(&self, function: &crate::libraries::FunctionInfo) -> bool {
@@ -652,6 +673,13 @@ impl SymbolSource for CachedCompositeSource<'_> {
 
     fn actualized_expect(&self, internal: TypeName) -> Option<TypeName> {
         self.source.actualized_expect(internal)
+    }
+
+    fn fragment_hidden_classifier(
+        &self,
+        internal: TypeName,
+    ) -> Option<std::sync::Arc<LibraryType>> {
+        self.source.fragment_hidden_classifier(internal)
     }
 
     fn sees_function(&self, function: &crate::libraries::FunctionInfo) -> bool {
