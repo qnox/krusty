@@ -74,6 +74,10 @@ pub(super) struct FunctionHeader {
 }
 
 impl FunctionHeader {
+    pub(super) fn diagnostic_name(&self) -> &str {
+        &self.name
+    }
+
     /// Whether `ty` is a formal this function declares `reified`.
     pub(super) fn is_reified(&self, ty: Ty) -> bool {
         self.type_parameters.is_reified(ty)

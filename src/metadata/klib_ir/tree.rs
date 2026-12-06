@@ -80,6 +80,12 @@ impl KlibIrArena {
         &self.classes[id.index()]
     }
 
+    pub(crate) fn diagnose_local_symbol(&self, symbol: &KlibIrSymbol) -> Option<&KlibIrVariable> {
+        self.variables
+            .iter()
+            .find(|variable| variable.base.symbol == *symbol)
+    }
+
     pub fn variable(&self, id: KlibIrVariableId) -> &KlibIrVariable {
         &self.variables[id.index()]
     }

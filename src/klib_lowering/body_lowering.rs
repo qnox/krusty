@@ -1276,7 +1276,12 @@ impl<'a> BodyLowering<'a> {
             (local.index, Some(local.stability()), None)
         } else {
             let parameter = self.header.value(symbol).ok_or_else(|| {
-                eprintln!("KLIB read outside frame: {symbol:?}");
+                eprintln!(
+                    "KLIB read outside frame: {:?} {symbol:?} declaration {:?}\n{}",
+                    self.header.diagnostic_name(),
+                    self.arena.diagnose_local_symbol(symbol),
+                    std::backtrace::Backtrace::force_capture(),
+                );
                 KlibBodyDeclineReason::ForeignValue
             })?;
             let stability = parameter.stable_read.then_some(IrBindingStability::Stable);
