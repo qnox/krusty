@@ -2017,6 +2017,7 @@ pub struct CodeBuilder {
     line_binds: std::collections::BTreeMap<u16, u32>,
     /// kotlinc's `LineNumberMapper` state for this body (see [`line_numbers::LineNumberMapper`]).
     lines: line_numbers::LineNumberMapper,
+    dead_line: line_numbers::DeadLine,
     /// This method expanded an inline body. kotlinc sorts that method's whole exception table by
     /// handler pc, then start pc, only after inlining. A method that was not inlined keeps
     /// emission order (the inner handler of a nested `try` stays ahead of the outer one).
@@ -2050,28 +2051,9 @@ impl CodeBuilder {
             next_bind: 0,
             line_binds: std::collections::BTreeMap::new(),
             lines: Default::default(),
+            dead_line: Default::default(),
             inlined_bytecode: false,
         }
-    }
-
-    /// Whether `label` was bound inside a dropped dead region (see `dead_bound`).
-    fn is_dead_bound(&self, label: u32) -> bool {
-        self.dead_bound
-            .get(label as usize)
-            .copied()
-            .unwrap_or(false)
-    }
-
-    pub fn owns_label(&self, label: Label) -> bool {
-        label.builder == self.id
-    }
-
-    fn label_index(&self, label: Label) -> usize {
-        assert_eq!(
-            label.builder, self.id,
-            "a label can only be bound by its owning bytecode builder"
-        );
-        label.index as usize
     }
 
     /// Record a local; a missing length extends to method end.

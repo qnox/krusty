@@ -560,14 +560,17 @@ impl MethodNode {
                 ))
             })
             .collect::<Result<_, AssembleError>>()?;
+        // A line number whose label no longer stands in the method is written at offset 0, as
+        // ASM writes an unresolved label's: kotlinc's dead-code pass leaves such line numbers (see
+        // `CodeBuilder::mark_line`).
         let line_numbers = self
             .nodes
             .iter()
             .filter_map(|node| match node {
-                Node::Line { line, start } => Some(offset_of(*start).map(|pc| (pc as u16, *line))),
+                Node::Line { line, start } => Some((offset_of(*start).unwrap_or(0) as u16, *line)),
                 _ => None,
             })
-            .collect::<Result<_, _>>()?;
+            .collect();
         let local_variables = self
             .local_variables
             .iter()
