@@ -105,7 +105,7 @@ impl SymbolResolver<'_> {
             if !seen.insert(current) {
                 continue;
             }
-            let Some(shape) = self.src.classifier(internal) else {
+            let Some(shape) = self.src.classifier_for_hierarchy(internal) else {
                 continue;
             };
             let (_, mut local_properties) =
@@ -221,7 +221,7 @@ impl SymbolResolver<'_> {
                     property.owner,
                     property.visibility,
                 );
-                let declaration = self.src.classifier(property.owner);
+                let declaration = self.src.classifier_for_hierarchy(property.owner);
                 let interface = declaration
                     .as_ref()
                     .is_some_and(|owner| owner.is_interface());

@@ -323,12 +323,19 @@ impl BodyLowering<'_> {
             .ok_or_else(|| mismatch("a compiler temporary has no initializer"))?;
         let symbol = variable.base.symbol.clone();
         if variable.base.flags & LOCAL_IS_VAR == 0 && self.reads_immutable_value(initializer) {
-            if self.compiler_aliases.insert(symbol, initializer).is_some() {
+            if self.compiler_aliases.insert(symbol, id).is_some() {
                 return Err(mismatch("a compiler temporary repeats another's identity"));
             }
             return Ok(None);
         }
         self.unnamed_variable(id).map(Some)
+    }
+
+    /// The serialized declaration and immutable initializer of a compiler temporary that's
+    /// represented as a read of its input.
+    pub(super) fn compiler_alias(&self, symbol: &KlibIrSymbol) -> Option<(&str, KlibIrExprId)> {
+        let variable = self.arena.variable(*self.compiler_aliases.get(symbol)?);
+        Some((variable.name.as_str(), variable.initializer?))
     }
 
     /// The compiler temporary `id` as an unnamed immutable local holding its initializer's value.

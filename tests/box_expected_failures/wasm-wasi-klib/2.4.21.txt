@@ -120,7 +120,6 @@ coroutines/kt28844.kt
 coroutines/kt45377.kt
 coroutines/kt51530.kt
 coroutines/longRangeInSuspendCall.kt
-coroutines/multiModule/inheritFromAnotherModule.kt
 coroutines/multiModule/inlineMultiModuleOverride.kt
 coroutines/nestedTryCatch.kt
 coroutines/returnsNothing1.kt
@@ -317,7 +316,6 @@ regressions/kt5056.kt
 regressions/kt6434.kt
 reified/callableReferenceInlinedFun.kt
 reified/callableReferenceInlinedFunFromOtherModule.kt
-reified/catchParameter/nestedReifiedCatch.kt
 reified/reifiedIntersectionTypeArgumentCrossModule.kt
 safeCall/kt3430.kt
 safeCall/primitive.kt

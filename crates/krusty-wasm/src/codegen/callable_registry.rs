@@ -367,6 +367,7 @@ impl CallableRegistry {
                             access.callable,
                             role,
                             || access.callee().map_err(str::to_owned),
+                            (ir, expression),
                             classifiers,
                             classes,
                             wasm,
@@ -491,6 +492,7 @@ impl CallableRegistry {
                             callable,
                             super::lower::library_members::MemberRole::Function,
                             || Ok(callee.clone()),
+                            (ir, expression),
                             classifiers,
                             classes,
                             wasm,
@@ -1037,6 +1039,7 @@ mod tests {
             declares_parameter_defaults: false,
             default_parameters: Default::default(),
             composable_parameters: Default::default(),
+            target_scheme: None,
             annotations: Box::new([]),
             signature_polymorphic: false,
         }
