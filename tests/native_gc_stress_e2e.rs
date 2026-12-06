@@ -42,9 +42,10 @@ impl Drop for Scratch {
 
 fn host() -> Option<NativeTarget> {
     let target = NativeTarget::host()?;
+    // The programs build against the Native stdlib KLIB, so that is the availability that gates
+    // them; a missing one panics instead when the environment requires Native.
     (krusty_native::can_link(target)
-        && krusty::toolchain::stdlib_jar().is_some()
-        && krusty::toolchain::jdk_modules().is_some())
+        && common::native_backend::native_library_inputs(&[]).is_some())
     .then_some(target)
 }
 
