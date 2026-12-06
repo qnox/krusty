@@ -535,8 +535,11 @@ pub(super) fn splice_lifted_body(
     if let Some(end) = ir.end_line(lambda.expression) {
         ir.set_end_line(invocation, end);
     }
-    // The call now ends an inlined body, after which kotlinc forgets the line it ran under.
-    if let Some(origin) = ir.fir_origins.get(&invocation).copied() {
+    // The call now ends an inlined body, after which kotlinc forgets the line it ran under. A
+    // suspend lambda's frame closes on its resumption line and the after-inline-suspend marker,
+    // which already restore the caller's line: there is none left to forget.
+    let origin = ir.fir_origins.get(&invocation).copied();
+    if let Some(origin) = origin.filter(|_| !suspends) {
         ir.fir_origins.insert(
             invocation,
             crate::ir::IrNodeOrigin::Synthetic {

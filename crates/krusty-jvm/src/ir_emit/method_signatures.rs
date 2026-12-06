@@ -115,7 +115,13 @@ pub(super) fn method_signature_parts(
         ir.member_semantic_sigs.get(&fid),
         ir.suspend_declared_sigs.get(&fid),
     ) {
-        return suspend_method_sig(formatter, params, ret, vararg);
+        let mut params = params.clone();
+        for &position in ir.type_variable_parameters.get(&fid).into_iter().flatten() {
+            if let Some(wrapper) = params.get(position).and_then(|ty| ty.jvm_boxed_ref()) {
+                params[position] = wrapper;
+            }
+        }
+        return suspend_method_sig(formatter, &params, ret, vararg);
     }
     if let Some((params, ret)) = value_class_signatures::physical_member_signature(ir, fid) {
         // A member using ENCLOSING-CLASS type parameters declares none: they belong to the class

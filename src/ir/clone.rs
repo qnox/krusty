@@ -838,7 +838,31 @@ fn copy_function_implementation_facts(
             .map(|(position, _)| position)
             .collect::<Vec<_>>()
     });
-    if let Some(positions) = generic_scalars.filter(|positions| !positions.is_empty()) {
+    // A copy of a specialized copy keeps the positions its source already recorded.
+    let mut positions = generic_scalars.unwrap_or_default();
+    // A suspend member keeps its declared parameters in the semantic table, not a generic one.
+    positions.extend(
+        ir.member_semantic_sigs
+            .get(&source)
+            .into_iter()
+            .flat_map(|(parameters, _)| parameters.iter().enumerate())
+            .filter(|(_, parameter)| {
+                parameter
+                    .ty_param_name()
+                    .and_then(|name| bindings.get(name))
+                    .is_some_and(|replacement| replacement.jvm_boxed_ref().is_some())
+            })
+            .map(|(position, _)| position),
+    );
+    positions.extend(
+        ir.type_variable_parameters
+            .get(&source)
+            .into_iter()
+            .flatten(),
+    );
+    positions.sort_unstable();
+    positions.dedup();
+    if !positions.is_empty() {
         ir.type_variable_parameters.insert(target, positions);
     }
     if let Some(signature) = ir.signatures.get_mut(&target) {
