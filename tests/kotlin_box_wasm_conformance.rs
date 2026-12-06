@@ -1938,24 +1938,20 @@ fn wasm_js_kotlin_js_declarations_resolve_without_an_import() {
     assert_eq!(outcome, Outcome::Pass, "{stem} on {}", lane.target.name());
 }
 
-// PLATFORM-SPECIFIC: the Wasm JS stdlib initializes Random.Default from JavaScript's Math.random.
+// PLATFORM-SPECIFIC: the two Wasm stdlibs initialize Random.Default through different host calls.
 #[test]
-fn wasm_js_initializes_linked_default_random_before_use() {
+fn wasm_initializes_linked_default_random_before_use() {
     let stem = "defaultRandomUsesPlatformInitialization";
     let source = include_str!("wasm_regressions/defaultRandomUsesPlatformInitialization.kt");
-    let lane = WasmLane {
-        target: WasmTarget::Js,
-    };
-    if !focused_wasm_lane_available(&lane, stem) {
-        return;
+    let files = [(format!("{stem}.kt"), source.to_owned())];
+    for target in WasmTarget::ALL {
+        let lane = WasmLane { target };
+        if !focused_wasm_lane_available(&lane, stem) {
+            continue;
+        }
+        let outcome = lane.compile_and_run(&std::env::temp_dir(), stem, &files, source);
+        assert_eq!(outcome, Outcome::Pass, "{stem} on {}", lane.target.name());
     }
-    let outcome = lane.compile_and_run(
-        &std::env::temp_dir(),
-        stem,
-        &[(format!("{stem}.kt"), source.to_owned())],
-        source,
-    );
-    assert_eq!(outcome, Outcome::Pass, "{stem} on {}", lane.target.name());
 }
 
 // PLATFORM-SPECIFIC: this links a stdlib body shared by the two Wasm targets. Its dependency on
