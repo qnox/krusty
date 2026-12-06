@@ -2285,7 +2285,15 @@ impl<'a> Body<'a> {
             IrExpr::LocalPropertyReference(reference) => {
                 self.local_property_reference(&reference)?
             }
-            IrExpr::Call { callee, .. } => {
+            IrExpr::Call { callee, dispatch_receiver, args } => {
+                if let Callee::External { target, params, extension_receiver_parameter, .. } = &*callee {
+                    let callable = self.callables.callable(*target);
+                    krusty::trace_compiler!(
+                        "lower",
+                        "unlowered Wasm call to {:?}; receiver={dispatch_receiver:?}, extension={extension_receiver_parameter:?}, params={params:?}, args={args:?}",
+                        callable.map(|call| (&call.name, call.declaration_owner, &call.params, call.ret))
+                    );
+                }
                 return Err(format!("a call to {}", callee_kind(&callee)));
             }
             IrExpr::Checked(operation) => {

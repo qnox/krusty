@@ -1274,7 +1274,12 @@ impl<'a> BodyLowering<'a> {
             (local.index, Some(local.stability()), None)
         } else {
             let parameter = self.header.value(symbol).ok_or_else(|| {
-                crate::trace_compiler!("lower", "unknown KLIB value read: {symbol:?}");
+                crate::trace_compiler!(
+                    "lower",
+                    "unknown KLIB value read: {symbol:?}; function {:?}, arena variable {:?}",
+                    self.function.symbol,
+                    self.arena.trace_local_variable(symbol)
+                );
                 KlibBodyDeclineReason::ForeignValue
             })?;
             let stability = parameter.stable_read.then_some(IrBindingStability::Stable);

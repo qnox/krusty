@@ -80,6 +80,13 @@ impl KlibIrArena {
         &self.classes[id.index()]
     }
 
+    pub(crate) fn trace_local_variable(&self, symbol: &KlibIrSymbol) -> Option<(&str, &str)> {
+        self.variables
+            .iter()
+            .find(|var| &var.base.symbol == symbol)
+            .map(|var| (var.name.as_str(), var.base.origin.as_str()))
+    }
+
     pub fn variable(&self, id: KlibIrVariableId) -> &KlibIrVariable {
         &self.variables[id.index()]
     }
