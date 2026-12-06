@@ -1400,6 +1400,7 @@ fn publish_checked_local_signatures_selected(
                         property
                             .setter
                             .as_ref()
+                            .filter(|_| property.is_var)
                             .and_then(|setter| setter.param.as_deref()),
                     );
                 }
@@ -2134,6 +2135,7 @@ fn publish_checked_local_signatures_selected(
                                 .map(|parameter| (parameter.name.as_str(), parameter.context_kind))
                         }),
                         property
+                            .filter(|property| property.is_var)
                             .and_then(|property| property.setter.as_ref())
                             .and_then(|setter| setter.param.as_deref()),
                     );

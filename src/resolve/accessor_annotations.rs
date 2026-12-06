@@ -22,12 +22,20 @@ impl Checker<'_> {
             &property.annotations,
             &property.annotation_args,
         );
+        self.check_lateinit_accessor_applicability(property);
         self.check_accessor_annotation_site(
             scope,
             &property.getter_annotations,
             KotlinTarget::PropertyGetter,
         );
         if let Some(setter) = &property.setter {
+            let setter_depth = self.push_accessor_policies(
+                scope,
+                property,
+                crate::types::PropertyAnnotationSite::Setter,
+            );
+            self.check_written_setter(property, setter);
+            self.active_lexical_policies.truncate(setter_depth);
             self.check_accessor_annotation_site(
                 scope,
                 &setter.annotations,
@@ -40,6 +48,64 @@ impl Checker<'_> {
             );
         }
         self.active_lexical_policies.truncate(policy_depth);
+    }
+
+    fn check_lateinit_accessor_applicability(&mut self, property: &PropDecl) {
+        let Some(span) = property.lateinit_span else {
+            return;
+        };
+        let diagnostic = crate::diag::names::INAPPLICABLE_LATEINIT_MODIFIER;
+        if self.suppresses_diagnostic(diagnostic.as_str()) {
+            return;
+        }
+        if !property.is_var && !self.file.language.lateinit_vals {
+            self.diags.error_named(
+                span,
+                diagnostic,
+                "'lateinit' modifier is allowed only on mutable properties.",
+            );
+        }
+        if property.getter.is_some()
+            || property
+                .setter
+                .as_ref()
+                .is_some_and(|setter| setter.body.is_some())
+        {
+            self.diags.error_named(
+                span,
+                diagnostic,
+                "'lateinit' modifier is not allowed on properties with a custom getter or setter.",
+            );
+        }
+    }
+
+    fn check_written_setter(&mut self, property: &PropDecl, setter: &crate::ast::PropAccessor) {
+        let diagnostic = crate::diag::names::VAL_WITH_SETTER;
+        if !property.is_var
+            && !(property.is_lateinit && self.file.language.lateinit_vals)
+            && !self.suppresses_diagnostic(diagnostic.as_str())
+        {
+            self.diags.error_named(
+                setter.declaration_span,
+                diagnostic,
+                "A 'val' property cannot have a setter.",
+            );
+        }
+        if let (Some(visibility), Some(span)) = (setter.visibility, setter.visibility_span) {
+            let diagnostic =
+                crate::diag::names::SETTER_VISIBILITY_INCONSISTENT_WITH_PROPERTY_VISIBILITY;
+            if visibility != property.visibility
+                && !visibility.is_private()
+                && !property.visibility.is_public()
+                && !self.suppresses_diagnostic(diagnostic.as_str())
+            {
+                self.diags.error_named(
+                    span,
+                    diagnostic,
+                    "Setter visibility cannot be more permissive than property visibility.",
+                );
+            }
+        }
     }
 
     fn check_accessor_annotation_site(

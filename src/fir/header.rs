@@ -2049,6 +2049,7 @@ pub fn extract_file_header_syntax(
         let setter_parameter_name = property
             .setter
             .as_ref()
+            .filter(|_| property.is_var)
             .and_then(|setter| setter.param.as_deref())
             .map(|name| names.intern(name));
         let declared_type = property.ty.as_ref().map(|ty| headers.add_type(ty, names));

@@ -168,3 +168,43 @@ fn continuation_positions_are_keyed_by_exact_declarations_in_source_order() {
         Some(&2)
     );
 }
+
+#[test]
+fn invalid_written_setters_keep_diagnostics_without_publishing_a_setter_parameter() {
+    let source = r#"
+class Properties {
+    val immutable: String = ""
+        set(value) {}
+    protected var member: String = ""
+        internal set
+    lateinit var initializedLater: String
+        set(value) { field = value }
+}
+"#;
+    let mut diagnostics = DiagSink::new();
+    analyze_source_standalone(source, &mut diagnostics);
+    let observed = diagnostics
+        .diags
+        .iter()
+        .filter_map(|diagnostic| {
+            let name = diagnostic.name?.as_str();
+            let source = &source[diagnostic.span.lo as usize..diagnostic.span.hi as usize];
+            Some((name, source))
+        })
+        .collect::<Vec<_>>();
+    assert!(
+        observed.contains(&("VAL_WITH_SETTER", "set(value) {}")),
+        "{observed:?}"
+    );
+    assert!(
+        observed.contains(&(
+            "SETTER_VISIBILITY_INCONSISTENT_WITH_PROPERTY_VISIBILITY",
+            "internal"
+        )),
+        "{observed:?}"
+    );
+    assert!(
+        observed.contains(&("INAPPLICABLE_LATEINIT_MODIFIER", "lateinit")),
+        "{observed:?}"
+    );
+}
