@@ -49,6 +49,16 @@ fn property_read_stability(
     )
 }
 
+/// Whether a member property declaration cannot be overridden. The one finality rule for source
+/// properties, shared by the provider-published member and the body-local read.
+fn member_property_is_final(flags: DeclarationFlags, is_interface: bool) -> bool {
+    flags.has(DeclarationFlags::FINAL)
+        || (!is_interface
+            && !flags.has(DeclarationFlags::OPEN)
+            && !flags.has(DeclarationFlags::ABSTRACT)
+            && !flags.has(DeclarationFlags::OVERRIDE))
+}
+
 /// The stability of a member property read from its declaration header: an overridable default
 /// getter is stable only through a final receiver, exactly as for a provider-published member.
 pub(crate) fn member_property_read_stability(
@@ -56,12 +66,11 @@ pub(crate) fn member_property_read_stability(
     is_interface: bool,
     contextual: bool,
 ) -> crate::libraries::PropertyReadStability {
-    let is_final = flags.has(DeclarationFlags::FINAL)
-        || (!is_interface
-            && !flags.has(DeclarationFlags::OPEN)
-            && !flags.has(DeclarationFlags::ABSTRACT)
-            && !flags.has(DeclarationFlags::OVERRIDE));
-    property_read_stability(flags, !is_final, contextual)
+    property_read_stability(
+        flags,
+        !member_property_is_final(flags, is_interface),
+        contextual,
+    )
 }
 
 /// Pass-2 current-module provider. Its type deliberately cannot retain the Pass-1 symbol table.
@@ -1144,11 +1153,7 @@ impl<'a> StreamedModuleSymbols<'a> {
             let deprecated_hidden = self.declaration_is_hidden_at_use(declaration);
             // Kotlin members are final by default. An override stays open unless it writes
             // `final`; interface declarations are likewise overridable without an `open` token.
-            let is_final = header.flags.has(DeclarationFlags::FINAL)
-                || (!is_interface
-                    && !header.flags.has(DeclarationFlags::OPEN)
-                    && !header.flags.has(DeclarationFlags::ABSTRACT)
-                    && !header.flags.has(DeclarationFlags::OVERRIDE));
+            let is_final = member_property_is_final(header.flags, is_interface);
             let Some(callable_header) = self.index.callable_for_declaration(declaration) else {
                 continue;
             };
@@ -1474,11 +1479,7 @@ impl<'a> StreamedModuleSymbols<'a> {
                 .owned_declaration(declaration, DeclarationKind::Accessor, 1)
                 .and_then(|setter| self.index.declaration_header(setter))
                 .map_or(header.visibility, |setter| setter.visibility);
-            let is_final = header.flags.has(DeclarationFlags::FINAL)
-                || (!is_interface
-                    && !header.flags.has(DeclarationFlags::OPEN)
-                    && !header.flags.has(DeclarationFlags::ABSTRACT)
-                    && !header.flags.has(DeclarationFlags::OVERRIDE));
+            let is_final = member_property_is_final(header.flags, is_interface);
             properties.push(PropertyInfo {
                 stores_backing_field: crate::fir::property_stores_field(
                     DeclarationFlags::default().with(DeclarationFlags::INTERFACE, is_interface),
