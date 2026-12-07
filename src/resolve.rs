@@ -31252,11 +31252,11 @@ impl<'a> Checker<'a> {
         // Source alias parameters cannot declare bounds, so their star-projected readable upper
         // bound is `Any?`, exactly as for an explicit `Alias<*>` application.
         let star = Ty::star_projection(Ty::nullable(Ty::obj("kotlin/Any")));
-        let bindings = formals
-            .into_iter()
-            .map(|formal| (crate::types::TyParamName::from(formal), star))
-            .collect::<crate::symbol_resolver::GSigBinds>();
-        let mut resolved = crate::types::ty_subst_alias_expansion(expansion, &bindings);
+        let mut resolved = alias_projection::apply_alias_arguments(
+            &formals,
+            expansion,
+            std::iter::repeat_n(star, formals.len()),
+        );
         if reference.definitely_non_null() {
             resolved = definitely_non_null_ty(resolved);
         }
