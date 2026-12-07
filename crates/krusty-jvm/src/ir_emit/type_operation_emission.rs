@@ -911,7 +911,62 @@ impl Emitter<'_> {
             }
             _ => false,
         };
+        if reference_target && op == IrTypeOp::ImplicitCoercion {
+            if let Some(boxed) = self.reboxed_smart_cast_operand(expression, arg) {
+                return Some(boxed);
+            }
+        }
         (reference_target && implicit && !self.value_ty(arg).is_jvm_scalar()).then_some(arg)
+    }
+
+    /// The box beneath `boxing`, the coercion of `unboxed` back to a reference, when `unboxed` is a
+    /// smart cast of that box to a primitive type (see [`Self::smart_cast_box`]).
+    fn reboxed_smart_cast_operand(&self, boxing: ExprId, unboxed: ExprId) -> Option<ExprId> {
+        self.plain_coercion(boxing)
+            .then(|| self.smart_cast_box(unboxed))
+            .flatten()
+    }
+
+    /// The box a reference consumer reads in place of `expression` when `expression` is a smart
+    /// cast of that box to a primitive type (possibly coerced to the same primitive again). Each
+    /// is kotlinc's `IMPLICIT_CAST`, which its codegen emits as the operand itself, so a consumer
+    /// at a reference slot reads the box it already has rather than unboxing and boxing it again
+    /// (`x` passed to a `T`, or to a function value's `invoke`, once `x is Int`). An erased generic
+    /// result narrowed to the primitive is the same: the consumer reads the box the callee
+    /// returned.
+    pub(super) fn smart_cast_box(&self, expression: ExprId) -> Option<ExprId> {
+        let mut current = expression;
+        loop {
+            let IrExpr::TypeOp {
+                op: IrTypeOp::ImplicitCoercion,
+                arg,
+                type_operand,
+                ..
+            } = *self.ir.expr(current)
+            else {
+                return None;
+            };
+            if !self.value_ty(current).is_jvm_scalar()
+                || self.is_carried_value(type_operand)
+                || !self.plain_coercion(current)
+            {
+                return None;
+            }
+            if !self.value_ty(arg).is_jvm_scalar() {
+                let source = self
+                    .ir
+                    .logical_type(arg)
+                    .unwrap_or_else(|| self.value_ty(arg));
+                return (!self.is_carried_value(source)).then_some(arg);
+            }
+            current = arg;
+        }
+    }
+
+    /// A coercion that neither adapts a JVM storage slot nor a declaration's own result.
+    fn plain_coercion(&self, coercion: ExprId) -> bool {
+        !self.ir.jvm_storage_coercions.contains(&coercion)
+            && !self.ir.declaration_result_coercions.contains(&coercion)
     }
 
     /// The value a consumer that materializes it at its own slot reads in place of `expression`:

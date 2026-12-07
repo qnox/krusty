@@ -977,7 +977,6 @@ inline/multipleInheritanceClash.kt
 inline/nestedLabelsInlinedClashingAtFunctionsWithClosure.kt
 inline/privateProperty.kt
 inline/redundantCoercionsCleaner.kt
-inline/safeCall.kt
 inline/severalClosures.kt
 inlineArgsInPlace/arrayDequeRemoveAll.kt
 inlineArgsInPlace/kotlinReflect.kt
@@ -1812,13 +1811,11 @@ regressions/ordinaryAndSecondaryConstructorRoles.kt
 regressions/ordinaryClassCompanionBlockValueResult.kt
 regressions/overloadedExtensionReferenceArgument.kt
 regressions/primitiveArrayStorage.kt
-regressions/primitiveTypeTests.kt
 regressions/propertyInitializedByFunctionOfSameName.kt
 regressions/propertyReferenceIdentityAcrossModules.kt
 regressions/rangeEqualityThroughProgression.kt
 regressions/referenceArrayStoreEvaluatesValueBeforeBoundsCheck.kt
 regressions/safeCallLambdaImplicitLabel.kt
-regressions/scalarTypeTests.kt
 regressions/sizedArrayAllocation.kt
 regressions/sourceExceptionSubclasses.kt
 regressions/sourceKCallableNameAcrossFiles.kt
