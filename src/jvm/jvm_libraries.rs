@@ -84,7 +84,9 @@ use generic_signatures::{
 pub use generic_signatures::{parse_class_gsig, parse_method_gsig};
 use inline_capability::{metadata_inline, property_accessor_inline, property_getter_inline};
 use java_field_types::parse_declared_concrete_field_gsig;
-use java_nullability::{java_type_nullability, supertype_template_nullability};
+use java_nullability::{
+    java_qualified_type, java_type_nullability, supertype_template_nullability,
+};
 use mapped_builtin_member_status::{
     mapped_builtin_member_status, retain_joined_mapped_members, MappedBuiltinMemberStatus,
 };
@@ -1293,15 +1295,23 @@ impl JvmLibraries {
                         None => self.java_raw_occurrences(ty),
                     };
                     for (index, parameter) in params.iter_mut().enumerate() {
-                        *parameter = raw(java_type_nullability(
+                        let qualifiers = m
+                            .type_argument_nullability
+                            .parameters
+                            .get(index)
+                            .map(Vec::as_slice)
+                            .unwrap_or(&[]);
+                        *parameter = raw(java_qualified_type(
                             java_collection_return_lower_bound(*parameter),
                             m.parameter_nullability.get(index).copied().flatten(),
+                            qualifiers,
                         ));
                     }
                     params.drain(..constructor_enclosing_prefix);
-                    ret = raw(java_type_nullability(
+                    ret = raw(java_qualified_type(
                         java_collection_return_lower_bound(ret),
                         m.return_nullability,
+                        &m.type_argument_nullability.result,
                     ));
                 }
                 // Kotlin metadata defines the SOURCE declarations. The class file only realizes
