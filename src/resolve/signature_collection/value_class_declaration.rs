@@ -76,6 +76,52 @@ impl ValueClassDeclaration {
         })
     }
 
+    /// Constructorless expect declarations are omitted after matching, but their required
+    /// source constructor must still be checked in language modes without full value classes.
+    pub(super) fn check_excluded_primary_constructor(
+        file: &File,
+        parser: crate::ast::DeclId,
+        diags: &mut DiagSink,
+    ) {
+        let crate::ast::Decl::Class(class) = file.decl(parser) else {
+            return;
+        };
+        let Some(declaration) = Self::of(
+            class,
+            file,
+            class.props.len(),
+            false,
+            (crate::resolve::source_class_flags(class), None),
+        ) else {
+            return;
+        };
+        let _ = declaration.required_primary_constructor(
+            file.language.unsupported_full_value_classes.is_none(),
+            diags,
+        );
+    }
+
+    fn required_primary_constructor(
+        &self,
+        full_value_classes: bool,
+        diags: &mut DiagSink,
+    ) -> Option<ValueClassRepresentation> {
+        if self.parameters.is_some() {
+            return None;
+        }
+        if self.constructor_optional {
+            return Some(ValueClassRepresentation::Expected);
+        }
+        if full_value_classes {
+            return None;
+        }
+        diags.error(
+            self.keyword.span,
+            "primary constructor is required for value classes.",
+        );
+        Some(ValueClassRepresentation::Rejected)
+    }
+
     pub(super) fn representation(
         &self,
         target: CompilationTarget,
@@ -83,17 +129,15 @@ impl ValueClassDeclaration {
         diags: &mut DiagSink,
     ) -> ValueClassRepresentation {
         let full_value_classes = unsupported_full_value_classes.is_none();
+        if let Some(representation) = self.required_primary_constructor(full_value_classes, diags) {
+            return representation;
+        }
         let annotation_required = target.inline_value_classes_require_jvm_inline();
         // Only the JVM reads the annotation; elsewhere it is not part of the representation. An
         // `inline` modifier declares the class inline on every target.
         let jvm_inline = self.keyword.declares_inline || (annotation_required && self.jvm_inline);
         let Some(parameters) = self.parameters else {
-            if self.constructor_optional {
-                return ValueClassRepresentation::Expected;
-            }
-            let missing = if !full_value_classes {
-                "primary constructor is required for value classes."
-            } else if self.singleton {
+            let missing = if self.singleton {
                 return ValueClassRepresentation::Full;
             } else if jvm_inline {
                 "primary constructor is required for @JvmInline value classes."
