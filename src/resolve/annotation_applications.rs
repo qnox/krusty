@@ -19,6 +19,9 @@ pub(super) use deprecation::{emit_annotation_deprecations, CheckedAnnotationUse}
 #[derive(Default)]
 pub(super) struct CheckedAnnotationApplications {
     checked: HashMap<(u32, u32), crate::types::AppliedAnnotation>,
+    /// Annotations published by source classifier checks in this body, including local classes
+    /// that do not have a finalized header in the module provider.
+    classifier_annotations: HashMap<TypeName, Vec<TypeName>>,
     discarded: crate::fx_hash::HashSet<(u32, u32)>,
     suppressed_source_property_applications: crate::fx_hash::HashSet<(u32, u32)>,
     /// The folded default of each element of a source annotation class that declares one, by
@@ -28,6 +31,12 @@ pub(super) struct CheckedAnnotationApplications {
 }
 
 impl CheckedAnnotationApplications {
+    pub(super) fn classifier_has_annotation(&self, classifier: TypeName, marker: TypeName) -> bool {
+        self.classifier_annotations
+            .get(&classifier)
+            .is_some_and(|annotations| annotations.contains(&marker))
+    }
+
     pub(super) fn retention_facts(
         &self,
     ) -> impl Iterator<Item = (TypeName, crate::types::AnnotationRetention)> + '_ {
@@ -1015,6 +1024,22 @@ impl Checker<'_> {
         }
         if let Some(java_target) = java_target {
             self.check_java_annotation_targets(java_target, kotlin_target);
+        }
+        if let Some(owner) = owner {
+            let annotations = class
+                .annotations
+                .iter()
+                .filter_map(|annotation| {
+                    self.applied_annotations
+                        .get(&(annotation.span.lo, annotation.span.hi))
+                        .map(|application| application.internal)
+                })
+                .collect::<Vec<_>>();
+            if !annotations.is_empty() {
+                self.applied_annotations
+                    .classifier_annotations
+                    .insert(owner, annotations);
+            }
         }
         self.annotated_classifier = annotated;
         self.exit_annotation_class_rung(container);
