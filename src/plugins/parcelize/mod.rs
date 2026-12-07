@@ -37,6 +37,13 @@ fn is_runtime_annotation(annotation: crate::types::TypeName) -> bool {
         .any(|&package| annotation.parent() == Some(crate::types::type_name(package)))
 }
 
+/// The `@Parcelize` annotation itself, current or deprecated.
+fn is_parcelize_annotation(annotation: crate::types::TypeName) -> bool {
+    PARCELIZE_ANNOTATIONS
+        .iter()
+        .any(|parcelize| annotation.matches(parcelize))
+}
+
 /// `android.os.Parcel`, which the generated members write to and read from.
 const PARCEL: &str = "android/os/Parcel";
 const PARCELABLE: &str = "android/os/Parcelable";
