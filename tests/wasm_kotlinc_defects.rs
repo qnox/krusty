@@ -192,6 +192,24 @@ fn wasi_throwable_names_follow_the_release() {
     );
 }
 
+#[test]
+fn legacy_contextual_extension_receiver_runs_on_wasm() {
+    use krusty::kotlin_version::{environment_release, Quirk, ReferenceProfile};
+
+    let quirk = Quirk::ContextSensitiveResolutionAcceptsUnrelatedExtensionReceiver;
+    if ReferenceProfile::of_release(environment_release()).has(quirk) {
+        let defect = WasmDefect {
+            stem: "contextSensitiveCompanionExtensionReceiver",
+            source: include_str!("kotlinc_defects/contextSensitiveCompanionExtensionReceiver.kt"),
+            observed: Observed::Answer("OK"),
+            targets: BOTH,
+        };
+        for &target in defect.targets {
+            reproduces(&defect, target);
+        }
+    }
+}
+
 fn reproduces(defect: &WasmDefect, target: WasmTarget) {
     let stem = defect.stem;
     let lane = WasmLane { target };

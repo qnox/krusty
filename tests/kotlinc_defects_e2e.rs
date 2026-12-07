@@ -295,6 +295,16 @@ const INTERFACE_BLOCK_STORED_PROPERTY: &str = "// LANGUAGE: +CompanionBlocksAndE
 /// new one has to say here which program shows it, unless it is an output detail.
 fn defect(quirk: Quirk) -> Option<Defect> {
     match quirk {
+        Quirk::ContextSensitiveResolutionAcceptsUnrelatedExtensionReceiver => Some(Defect {
+            fixed_on: &[],
+            source: include_str!("kotlinc_defects/contextSensitiveCompanionExtensionReceiver.kt"),
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Answer("OK".to_string()),
+            fixed: Outcome::Rejected,
+            wasm: None,
+            otherwise: &[],
+        }),
         Quirk::WasmWasiThrowableUsesSimpleName => Some(Defect {
             fixed_on: &[],
             source: include_str!("wasm_regressions/wasiThrowableNames.kt"),
@@ -1019,6 +1029,18 @@ fn kotlinc_outcome(platform: KotlincPlatform, defect: &Defect) -> Option<Outcome
         }
         KotlincPlatform::Native => {
             let arguments = common::language_directives::kotlinc_args(source);
+            if defect.fixed == Outcome::Rejected || defect.with_defect == Outcome::Rejected {
+                let mut compiler_arguments = common::kotlin_native_directive_arguments(source);
+                compiler_arguments.extend(arguments.iter().cloned());
+                let compilation = common::reference_outcome(
+                    CompilationTarget::Native,
+                    &[("box.kt", source)],
+                    &compiler_arguments,
+                )?;
+                if !compilation.accepted {
+                    return Some(Outcome::Rejected);
+                }
+            }
             common::kotlin_native_box_run_with(source, &arguments).map(|run| match run {
                 common::NativeBoxRun::Answer(answer) => Outcome::Answer(answer),
                 common::NativeBoxRun::Signal(signal) => Outcome::Signal(signal),
@@ -1156,6 +1178,108 @@ fn krusty_jvm_outcome(defect: &Defect, arguments: &[&str]) -> Outcome {
     let mut classpath = vec![common::stdlib_jar()];
     classpath.extend(java);
     Outcome::Answer(common::run_box(&classes, &box_class, &classpath).expect("box() answers"))
+}
+
+#[test]
+fn contextual_extension_receiver_reports_the_reference_diagnostics_on_each_target() {
+    use krusty::features::LangFeatures;
+    use krusty::klib_libraries::{KlibLibraries, KlibLibraryInput, KlibStdlibSemantics};
+    use krusty::kotlin_version::QuirkFixes;
+
+    const SOURCE: &str =
+        include_str!("kotlinc_defects/contextSensitiveCompanionExtensionReceiver.kt");
+    const FILE: &str = "ContextualReceiver.kt";
+    const ERROR: &str = "unresolved reference 'unrelatedColor'.";
+
+    let release = ReferenceProfile::of_release(environment_release());
+    let quirk = Quirk::ContextSensitiveResolutionAcceptsUnrelatedExtensionReceiver;
+    let has_defect = release.has(quirk);
+    let flag = format!("-Xfix-kotlinc-defects={}", quirk.name());
+    let fixes = QuirkFixes::from_argument(&flag).unwrap().unwrap();
+    let default = LangFeatures::from_source_in_environment(SOURCE);
+    let fixed = default.clone().with_fixes(fixes);
+
+    for (target, semantics) in [
+        (CompilationTarget::Jvm, None),
+        (CompilationTarget::Native, Some(KlibStdlibSemantics::Native)),
+        (CompilationTarget::WasmJs, Some(KlibStdlibSemantics::Wasm)),
+        (CompilationTarget::WasmWasi, Some(KlibStdlibSemantics::Wasm)),
+    ] {
+        let mut arguments = common::language_directives::kotlinc_args(SOURCE);
+        if target == CompilationTarget::Native {
+            arguments.extend(common::kotlin_native_directive_arguments(SOURCE));
+        }
+        let reference = common::reference_outcome(target, &[(FILE, SOURCE)], &arguments)
+            .unwrap_or_else(|| panic!("{target:?} reference is required"));
+        assert_eq!(reference.accepted, has_defect, "{target:?} reference");
+        let reference_errors = if has_defect {
+            Vec::new()
+        } else {
+            vec![format!("{FILE}:12:28: {ERROR}")]
+        };
+        assert_eq!(reference.errors, reference_errors, "{target:?} reference");
+
+        let klib = semantics.map(|semantics| {
+            let stdlib = krusty::toolchain::kotlin_stdlib_klib(target)
+                .unwrap_or_else(|| panic!("{target:?} stdlib is required"));
+            KlibLibraries::open(&[KlibLibraryInput::platform_stdlib(stdlib, semantics)])
+                .unwrap_or_else(|error| panic!("{target:?} stdlib: {error}"))
+        });
+        let diagnostics = |features: &LangFeatures| {
+            let records = if let Some(libraries) = &klib {
+                common::front_end_diagnostic_records_with_provider(
+                    SOURCE,
+                    krusty::frontend::PlatformProvider::new(
+                        target,
+                        Box::new(libraries.for_compilation()),
+                    ),
+                    features,
+                )
+            } else {
+                common::front_end_diagnostic_records_with_features_for(
+                    target,
+                    SOURCE,
+                    &[common::stdlib_jar()],
+                    Some(&common::jdk_modules()),
+                    features,
+                )
+            };
+            common::diagnostic_locations(SOURCE, &records)
+        };
+
+        let expected = [format!("12:28: error: {ERROR}")];
+        let expected_default: &[String] = if has_defect { &[] } else { &expected };
+        assert_eq!(
+            diagnostics(&default),
+            expected_default,
+            "{target:?} default"
+        );
+        assert_eq!(diagnostics(&fixed), expected, "{target:?} with {flag}");
+    }
+}
+
+#[test]
+fn contextual_associated_properties_require_a_unique_applicable_declaration() {
+    const SOURCE: &str = include_str!("kotlinc_defects/contextualAssociatedPropertySelection.kt");
+    const FILE: &str = "ContextualAssociated.kt";
+    let args = common::language_directives::kotlinc_args(SOURCE);
+    let diagnostics =
+        common::compiler_diagnostics_with_reference_args(&[(FILE, SOURCE)], &[], &args);
+    common::expect_identical_rejection(&diagnostics, "contextual associated properties");
+    assert_eq!(
+        common::compiler_errors(&diagnostics.reference_stderr),
+        [
+            (10, 26, "unresolved reference 'required'."),
+            (11, 13, "unresolved reference 'required'."),
+            (12, 10, "no context argument for 'label: String' found."),
+        ]
+        .map(|(line, column, message)| common::CompilerError {
+            file: FILE.to_owned(),
+            line,
+            column,
+            message: message.to_owned(),
+        })
+    );
 }
 
 /// Under `-Xfix-kotlinc-defects`, the two reads of the equal extension properties are ambiguous,
