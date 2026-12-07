@@ -1990,7 +1990,6 @@ unsignedTypes/varargsOfUnsignedTypes.kt
 unsignedTypes/whenByUnsigned.kt
 vararg/doNotCopyImmediatelyCreatedArrays.kt
 vararg/evaluationOrder.kt
-vararg/referenceToContainsFromVarargParameter.kt
 vararg/varargInTailrec.kt
 wasmStringSwitch/typeOperatorSafeCast.kt
 when/emptyWhen.kt
