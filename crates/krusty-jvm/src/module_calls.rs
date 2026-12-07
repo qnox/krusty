@@ -362,9 +362,21 @@ pub(super) fn realize_default_arguments(
             let produced = primitive_bounds[parameter as usize]
                 .map(|(primitive, _)| primitive)
                 .unwrap_or(ty);
-            let placeholder = ir.add_expr(IrExpr::Const(krusty::ir::IrConst::zero_for_value_type(
+            let stub = stub_boxed
+                .iter()
+                .find_map(|&(index, stub)| (index == parameter as usize).then_some(stub))
+                .unwrap_or(ty);
+            let placeholder = super::default_parameter_representation::boxed_scalar_zero(
+                ir,
                 produced,
-            )));
+                stub,
+                super::value_classes::box_callee,
+            )
+            .unwrap_or_else(|| {
+                ir.add_expr(IrExpr::Const(krusty::ir::IrConst::zero_for_value_type(
+                    produced,
+                )))
+            });
             physical.push(placeholder);
             plan.push(DefaultCallOperand::synthesized_default(
                 placeholder,
@@ -523,16 +535,23 @@ pub(super) fn realize_default_calls(
                     None => call_owner(provider.placement, provider.source, file_classes)
                         .ok_or(failure)?,
                 };
-                let mut stub_boxed =
-                    super::default_parameter_representation::defaulted_primitive_bounds(
-                        params,
-                        &provider.default_parameters,
-                    );
-                stub_boxed.extend(provider.default_parameters.iter().filter_map(|&parameter| {
-                    let declared = *provider.parameters.get(parameter)?;
-                    super::default_parameter_representation::default_stub_takes_box(ir, declared)
-                        .then_some((parameter, declared))
-                }));
+                let stub_boxed = provider
+                    .default_parameters
+                    .iter()
+                    .filter_map(|&parameter| {
+                        let declared = *provider.parameters.get(parameter)?;
+                        let boxed =
+                            super::value_classes::provider_default_stub_value_class_box(ir, declared)
+                                .or_else(|| {
+                                    let physical = *params.get(parameter)?;
+                                    super::default_parameter_representation::primitive_bounded_type_parameter(
+                                        physical,
+                                    )
+                                    .map(|(_, boxed)| boxed)
+                                })?;
+                        Some((parameter, boxed))
+                    })
+                    .collect::<Vec<_>>();
                 let (mut params, mut args, mut plan) = realize_default_arguments(
                     ir,
                     params.to_vec(),
