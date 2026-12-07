@@ -20,6 +20,7 @@ pub(super) struct ValueClassDeclaration {
     pub(super) parameters: Option<Span>,
     pub(super) parameter_count: usize,
     pub(super) jvm_inline: bool,
+    pub(super) is_expect: bool,
     pub(super) final_class: bool,
     /// `value object`: a singleton has no primary constructor and is a full value class.
     pub(super) singleton: bool,
@@ -60,6 +61,7 @@ impl ValueClassDeclaration {
             parameters: declaration.primary_constructor_parameters_span,
             parameter_count,
             jvm_inline,
+            is_expect,
             final_class: classifier_flags.has(ClassFlags::FINAL),
             singleton,
             constructor_optional: declaration.defers_value_representation(file, is_expect),
@@ -101,7 +103,9 @@ impl ValueClassDeclaration {
             "value class must have exactly one primary constructor parameter."
         };
         match self.parameter_count {
-            1 if annotation_required && !jvm_inline && !full_value_classes => {
+            // A common expect class has no JVM representation of its own. Its actual
+            // declaration is checked for @JvmInline when the JVM implementation is collected.
+            1 if annotation_required && !self.is_expect && !jvm_inline && !full_value_classes => {
                 diags.error(
                     self.keyword.span,
                     "value classes without '@JvmInline' annotation are not yet supported.",
