@@ -824,6 +824,15 @@ fn remove_obsolete_inherited_cli_expectations(
     outcomes: &BTreeMap<String, Outcome>,
     expected: &mut BTreeSet<String>,
 ) {
+    let corpus = Path::new("compiler/testData/cli/jvm");
+    box_ratchet::restrict_inherited_paths(
+        expected,
+        inventory,
+        toolchain.reference,
+        &toolchain.root,
+        &[corpus],
+        |key| vec![corpus.join(key)],
+    );
     let Some(previous) =
         box_ratchet::pinned_inventory_predecessor(&toolchain.root, inventory, toolchain.reference)
     else {
@@ -833,7 +842,7 @@ fn remove_obsolete_inherited_cli_expectations(
         if !matches!(outcomes.get(key), Some(Outcome::Pass)) {
             return true;
         }
-        let args = Path::new("compiler/testData/cli/jvm").join(key);
+        let args = corpus.join(key);
         let output = args.with_extension("out");
         let check = |file| box_ratchet::pinned_input_change(&previous, &toolchain.root, file);
         !matches!(

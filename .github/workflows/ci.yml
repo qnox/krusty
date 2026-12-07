@@ -182,3 +182,52 @@ jobs:
   # The product e2e suite, uninstrumented, from build-tool-bins' binary. The binary reads its fixtures
   # through the checkout path it was built in, which every runner of this pool shares, so it runs on
   # the pool that built it. Coverage runs it instrumented every night (.github/workflows/coverage.yml).
+  cli-corpus:
+    needs: build-tool-bins
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ['2.4.21', '2.5.0']
+    env:
+      KRUSTY_LANGUAGE_VERSION: ${{ matrix.version }}
+      RUST_MIN_STACK: '134217728'
+      KRUSTY_CLASS_DUMP_COMPILE_MISSING: '1'
+      KRUSTY_CLASS_DUMP_WRITE: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a
+        with:
+          tool: just
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
+        with:
+          distribution: zulu
+          java-version: |
+            8.0.512+9
+            11.0.33+10
+            17.0.21+0.3.1
+            21.0.13+0.3.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: '*-bin*'
+          merge-multiple: true
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: target/cache/kotlinc/${{ matrix.version }}
+          key: kotlinc-${{ matrix.version }}
+      - name: provision the pinned Kotlin corpus and compiler
+        run: |
+          echo "KRUSTY_KOTLINC=$(just kotlinc "$KRUSTY_LANGUAGE_VERSION")" >> "$GITHUB_ENV"
+          if [[ "$KRUSTY_LANGUAGE_VERSION" == 2.5.0 ]]; then
+            just box-corpus 2.4.21
+          fi
+          just box-corpus "$KRUSTY_LANGUAGE_VERSION"
+          echo "KRUSTY_KOTLIN_BOX_DIR=$PWD/target/cache/box-corpus/$KRUSTY_LANGUAGE_VERSION/compiler/testData/codegen/box" >> "$GITHUB_ENV"
+          chmod +x conformance-bin krusty
+          echo "KRUSTY_BIN=$PWD/krusty" >> "$GITHUB_ENV"
+      - name: compare Krusty CLI with the complete corpus
+        run: ./conformance-bin --exact --nocapture kotlin_cli_jvm_conformance::krusty_reproduces_kotlincs_cli_test_corpus
+      - name: compare stock Kotlin with the complete corpus
+        if: always() && env.KRUSTY_BIN != ''
+        run: ./conformance-bin --ignored --exact --nocapture kotlin_cli_jvm_conformance::the_reference_compiler_reproduces_every_applicable_cli_case
