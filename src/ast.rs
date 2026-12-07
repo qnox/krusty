@@ -477,6 +477,8 @@ pub struct DestructureEntry {
 #[derive(Clone, Debug)]
 pub struct TypeAliasDecl {
     pub name: String,
+    pub annotations: Vec<AnnotationRef>,
+    pub annotation_args: Vec<Vec<ExprId>>,
     pub type_params: Vec<String>,
     /// The span of each upper bound written on a type parameter, which a type alias may not have.
     pub type_param_bound_spans: Vec<Span>,

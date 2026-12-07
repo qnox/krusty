@@ -377,6 +377,21 @@ fn collect_pass_one_roots(file: &File) -> Reachable {
             }
         }
     }
+    retained.roots(
+        file,
+        file.type_alias_decls
+            .iter()
+            .chain(
+                file.decl_arena
+                    .iter()
+                    .filter_map(|declaration| match declaration {
+                        Decl::Class(class) => Some(class.type_aliases.iter()),
+                        _ => None,
+                    })
+                    .flatten(),
+            )
+            .flat_map(|alias| alias.annotation_args.iter().flatten().copied()),
+    );
     // File, declaration-type-parameter, type-use, and initializer annotations are header syntax. Inline
     // checking may still consult their suppression/contract arguments, and stable type-use
     // annotation publication folds the type-use ones, so retain these bounded roots as well.
@@ -627,7 +642,16 @@ fn remap_property(property: &mut PropDecl, expressions: &HashMap<ExprId, ExprId>
     }
 }
 
+fn remap_type_alias(alias: &mut crate::ast::TypeAliasDecl, expressions: &HashMap<ExprId, ExprId>) {
+    for argument in alias.annotation_args.iter_mut().flatten() {
+        *argument = mapped_expr(expressions, *argument);
+    }
+}
+
 fn remap_class(class: &mut ClassDecl, expressions: &HashMap<ExprId, ExprId>) {
+    for alias in &mut class.type_aliases {
+        remap_type_alias(alias, expressions);
+    }
     for arguments in &mut class.annotation_args {
         for argument in arguments {
             *argument = mapped_expr(expressions, *argument);
@@ -704,6 +728,9 @@ fn remap_class(class: &mut ClassDecl, expressions: &HashMap<ExprId, ExprId>) {
 }
 
 fn remap_declarations(file: &mut File, expressions: &HashMap<ExprId, ExprId>) {
+    for alias in &mut file.type_alias_decls {
+        remap_type_alias(alias, expressions);
+    }
     for declaration in &mut file.decl_arena {
         match declaration {
             Decl::Fun(function) => remap_function(function, expressions),

@@ -1515,6 +1515,8 @@ impl<'a> Parser<'a> {
 
     /// Parse a type alias through its target. Each scope registers the declaration itself.
     fn parse_type_alias_syntax(&mut self, visibility: Visibility) -> crate::ast::TypeAliasDecl {
+        let annotations = self.take_pending_annotations();
+        let annotation_args = self.take_pending_annotation_args();
         let start = self.tok().span;
         self.bump(); // `typealias`
         let name = self.ident_or_error("typealias name");
@@ -1535,6 +1537,8 @@ impl<'a> Parser<'a> {
             .map_or(start.lo, |prefix| prefix.declaration_start);
         crate::ast::TypeAliasDecl {
             name,
+            annotations,
+            annotation_args,
             type_params,
             type_param_bound_spans,
             target,

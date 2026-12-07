@@ -85,6 +85,7 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
 
     // Pass 2: resolve signatures/properties against the now-complete type universe.
     let mut table = SymbolTable {
+        compilation_target: target,
         source_fragments: crate::source::SourceFragments::new(
             files.iter().map(|file| file.fragment),
         ),

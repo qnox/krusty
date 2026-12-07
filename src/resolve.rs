@@ -23109,6 +23109,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         native_plugins: syms.native_plugins(),
         session: syms.session(),
         compilation_id: syms.compilation_id(),
+        compilation_target: syms.compilation_target(),
         demand_name: None,
         demand_call: None,
         demand_member: None,
@@ -24998,6 +24999,7 @@ struct Checker<'a> {
     session: &'a crate::features::Session,
     /// Compilation-scoped identity used only to intern declaration-owned generic variables.
     compilation_id: u64,
+    compilation_target: crate::compilation_target::CompilationTarget,
     /// This compilation's declarations as a [`SymbolSource`], federated OVER the classpath by the resolver
     /// so a user function/type shadows a library one of the same name.
     module: CheckerModuleSymbols<'a>,
@@ -32150,7 +32152,7 @@ impl<'a> Checker<'a> {
             {
                 self.failed_local_declaration_bindings.insert(declaration);
             }
-            self.check_stable_nested_type_alias_bounds(cl, declaration);
+            self.check_stable_nested_type_alias_bounds(scope, cl, declaration);
         }
         if !body_local_class && self.active_declarations.is_none() {
             // The retained inspection pipeline keeps the original declaration AST so editor

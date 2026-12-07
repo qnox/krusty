@@ -15,7 +15,14 @@ const SECOND: &str = "package p\nfun useA() = A(1).f()\n";
 fn aliases_inherit_the_restrictions_of_their_resolved_annotation() {
     let source = "package p\ntypealias Direct = kotlin.Deprecated\ntypealias Chain = Direct\ntypealias JvmOnly = kotlin.jvm.JvmName\ntypealias Ordinary = kotlin.Suppress\n";
     for (language, severity, exit) in [("2.3", "WARNING", 0), ("2.4", "ERROR", 1)] {
-        let compiled = compile_sources(source, "package other\n", |_, _| {
+        let source = if language == "2.3" {
+            format!(
+                "{source}@Suppress(\"TYPEALIAS_EXPANDS_TO_COMPILER_REQUIRED_ANNOTATION_WARNING\")\ntypealias Suppressed = kotlin.Deprecated\n"
+            )
+        } else {
+            source.to_owned()
+        };
+        let compiled = compile_sources(&source, "package other\n", |_, _| {
             vec![
                 "-language-version".to_string(),
                 language.to_string(),
