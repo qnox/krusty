@@ -355,14 +355,14 @@ impl BodyFirChecker<'_> {
             })?;
         // A zero-parameter expect annotation constructor can match an actual whose
         // members all have defaults. Publish the omissions against the realized signature.
-        if parameters.is_empty()
-            && arguments.is_empty()
-            && let Some((actual, actual_parameters)) =
+        if parameters.is_empty() && arguments.is_empty() {
+            if let Some((actual, actual_parameters)) =
                 self.actual_annotation_parameters(declaration)
-        {
-            declaration = actual;
-            parameters = actual_parameters;
-            omitted = (0..parameters.len()).collect();
+            {
+                declaration = actual;
+                parameters = actual_parameters;
+                omitted = (0..parameters.len()).collect();
+            }
         }
         let target = self
             .index
