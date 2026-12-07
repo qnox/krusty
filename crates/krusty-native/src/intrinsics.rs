@@ -1701,6 +1701,7 @@ pub(super) fn boxed_step(owner: DeclarationOwner, name: &str, params: &[Ty]) -> 
 /// descriptor, which names the `KType` marker.
 pub(super) fn reflection_type_descriptor(owner: krusty::types::TypeName) -> Option<&'static str> {
     [
+        ("kotlin/reflect/KFunction", "kt_type_kfunction"),
         ("kotlin/reflect/KCallable", "kt_type_kcallable"),
         ("kotlin/reflect/KType", "kt_type_ktype"),
         ("kotlin/reflect/KProperty", "kt_type_kproperty"),

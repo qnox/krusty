@@ -156,6 +156,19 @@ impl<'a> FileLowering<'a> {
         {
             return self.import_data(symbol).map(Some);
         }
+        if let Some(classifier) = target
+            .obj_internal()
+            .and_then(krusty::libraries::function_classifiers::classifier)
+            .filter(|classifier| classifier.is_reflective())
+        {
+            return match super::classifier_shapes::reflective_function_symbol(
+                classifier.arity(),
+                classifier.is_suspend(),
+            ) {
+                Some(symbol) => self.import_data(&symbol).map(Some),
+                None => Ok(None),
+            };
+        }
         let symbol = match target {
             Ty::String => "kt_type_string",
             Ty::Boolean => "kt_type_boolean",
