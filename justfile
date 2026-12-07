@@ -660,7 +660,7 @@ conformance-bin:
 tool-test-bin TARGET:
     #!/usr/bin/env bash
     set -euo pipefail
-    scripts/cargo-test-binary.sh --build "{{TARGET}}" -p krusty-cli -p krusty --test conformance --test e2e --bin krusty
+    scripts/cargo-test-binary.sh --build "{{TARGET}}" -p krusty-cli -p krusty --features krusty/trace --test conformance --test e2e --bin krusty
 
 # Run the codegen/box conformance suite and print the case report "<pct> <passed> <applicable>":
 # applicable cases whose box() returns "OK". The same run's JVM byte report "<pct> <matched> <total>",
