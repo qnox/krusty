@@ -150,13 +150,12 @@ impl BodyLowering<'_> {
             .get_mut(&implementation)
             .expect("a closure publishes its parameters")
             .captured_receivers = receivers;
-        // The body may return from this declaration when the closure is inlined into it. An
-        // inline function's own body is expanded before the closures it passes, so a return from
-        // it stays unsupported; so does one from an object literal's member, or from a body whose
-        // result is not its declared one.
+        // The body may return from this declaration when the closure is inlined into it, an
+        // inline function included: its own inline calls are expanded in its body before any call
+        // of it is. A return from an object literal's member, or from a body whose result is not
+        // its declared one, stays unsupported.
         let mut enclosing_returns = self.enclosing_returns.clone();
         if self.member_return.is_none()
-            && !self.ir.inline_only_fns.contains(&self.function.function)
             && !self.header.erases_result()
             && self.header.body_result() == self.header.result()
         {

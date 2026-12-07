@@ -297,7 +297,19 @@ pub(in super::super) fn expand_calls_from(
         stack: HashSet::default(),
         lambdas: HashMap::default(),
         blocks: HashSet::default(),
+        prepared: HashSet::default(),
+        passed_on: HashSet::default(),
     };
+    // An inline function's own calls are expanded in its body before any call of it is.
+    let mut functions = sites
+        .iter()
+        .filter_map(|site| inline_callee(ir, *site).ok().flatten())
+        .collect::<Vec<_>>();
+    functions.sort_unstable();
+    functions.dedup();
+    for function in functions {
+        expansion.prepare(ir, function)?;
+    }
     for site in sites {
         expansion.call(ir, site)?;
     }
@@ -355,6 +367,12 @@ struct Expansion {
     lambdas: HashMap<u32, InlinedLambda>,
     /// The unintercepted suspension blocks expanded into the bodies that suspend through them.
     blocks: HashSet<FunId>,
+    /// The inline functions whose own calls are expanded in their bodies.
+    prepared: HashSet<FunId>,
+    /// While an inline function's body is prepared, its parameters that a call passes a lambda
+    /// for. One passed on to another inline call keeps standing in for that lambda, and each
+    /// invocation of it is expanded once the function is.
+    passed_on: HashSet<u32>,
 }
 
 impl Expansion {
@@ -407,7 +425,11 @@ impl Expansion {
         let expanded = self.splice(ir, site, function, operands, statements)?;
         // Only an invocation of an inlined parameter is expanded; any other use would need the
         // lambda as an object, which the call never creates.
-        if lambdas.iter().any(|slot| reads(ir, expanded, *slot)) {
+        if lambdas
+            .iter()
+            .filter(|slot| !self.passed_on.contains(slot))
+            .any(|slot| reads(ir, expanded, *slot))
+        {
             return Err(KlibBodyDeclineReason::UnsupportedOperation(
                 "an inline function's lambda parameter used other than by invoking it",
             ));
@@ -425,7 +447,11 @@ impl Expansion {
     ) -> Result<Option<u32>, KlibBodyDeclineReason> {
         let lambda = match ir.expr(argument).clone() {
             // A parameter of an enclosing expansion passed on keeps standing in its lambda.
-            IrExpr::GetValue(slot) if self.lambdas.contains_key(&slot) => return Ok(Some(slot)),
+            IrExpr::GetValue(slot)
+                if self.lambdas.contains_key(&slot) || self.passed_on.contains(&slot) =>
+            {
+                return Ok(Some(slot))
+            }
             IrExpr::Lambda {
                 impl_fn,
                 captures,
@@ -435,6 +461,16 @@ impl Expansion {
                 let types = ir.functions[impl_fn as usize].params.clone();
                 let mut slots = Vec::with_capacity(captures.len());
                 for (capture, ty) in captures.into_iter().zip(types) {
+                    // A captured parameter that stands in for a lambda keeps standing in for it,
+                    // so that the lambda's invocations of it are expanded too.
+                    if let IrExpr::GetValue(captured) = *ir.expr(capture) {
+                        if self.lambdas.contains_key(&captured)
+                            || self.passed_on.contains(&captured)
+                        {
+                            slots.push(captured);
+                            continue;
+                        }
+                    }
                     let slot = self.temporary()?;
                     statements.push(ir.add_expr(IrExpr::Variable {
                         index: slot,
@@ -516,6 +552,9 @@ impl Expansion {
                 "a recursive inline function",
             ));
         }
+        if ir.inline_expansion_modes(function).is_some() {
+            self.prepare(ir, function)?;
+        }
         let body = Self::body(ir, function)?;
         let spliced = crate::inline_expansion::splice_inline_body(
             ir,
@@ -561,6 +600,53 @@ impl Expansion {
         }
         self.stack.remove(&function);
         Ok(site)
+    }
+
+    /// Expand the calls the inline `function` makes in its own body, once, so that a call of it
+    /// copies a body whose inline calls are already expanded. A lambda the body passes to one of
+    /// them is then expanded inside the function, and a `return` from the function in that lambda
+    /// is the function's own return, which leaves each expansion of the function. kotlinc inlines
+    /// an inline function's body before it inlines the function into its callers likewise.
+    fn prepare(&mut self, ir: &mut IrFile, function: FunId) -> Result<(), KlibBodyDeclineReason> {
+        if !self.prepared.insert(function) {
+            return Ok(());
+        }
+        let modes = ir
+            .inline_expansion_modes(function)
+            .map(<[_]>::to_vec)
+            .unwrap_or_default();
+        let receiver = u32::from(ir.functions[function as usize].dispatch_receiver.is_some());
+        let parameters = (receiver..)
+            .zip(modes)
+            .filter(|(_, mode)| *mode == InlineExpansionMode::Splice)
+            .map(|(slot, _)| slot)
+            .collect::<HashSet<_>>();
+        let mut sites = Vec::new();
+        let mut pending = vec![Self::body(ir, function)?];
+        let mut seen = HashSet::default();
+        while let Some(expression) = pending.pop() {
+            if !seen.insert(expression) {
+                continue;
+            }
+            if inline_callee(ir, expression)?.is_some() {
+                sites.push(expression);
+            }
+            crate::ir::for_each_child(&ir.exprs, expression, &mut |child| pending.push(child));
+        }
+        if sites.is_empty() {
+            return Ok(());
+        }
+        sites.sort_unstable();
+        let enclosing = std::mem::replace(&mut self.passed_on, parameters);
+        // A call of the function in its own body is recursive whether or not one of its
+        // expansions is in progress.
+        let entered = self.stack.insert(function);
+        let prepared = sites.into_iter().try_for_each(|site| self.call(ir, site));
+        if entered {
+            self.stack.remove(&function);
+        }
+        self.passed_on = enclosing;
+        prepared
     }
 
     /// Expand the copied `suspendCoroutineUninterceptedOrReturn` block invocation `site` from the
