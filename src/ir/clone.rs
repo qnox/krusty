@@ -839,8 +839,8 @@ fn copy_function_implementation_facts(
         *result = ty_subst_keep_unbound(*result, bindings);
     }
     copy_map!(signatures);
-    // A parameter declared as a type variable that these bindings replace with a scalar is generic
-    // in the template; record it before the substitution erases that.
+    // A parameter declared as a type variable that these bindings replace is generic in the
+    // template; record it before the substitution erases that.
     let mut positions = ir
         .signatures
         .get(&target)
