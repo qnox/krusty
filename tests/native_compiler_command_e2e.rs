@@ -459,12 +459,13 @@ fn native_fragments_use_builtin_members_of_the_actual_typealias() {
         return;
     }
     let source = include_str!("fixtures/actualAliasBuiltinCrossWidthMembers.kt");
-    // kotlinc-native's own answer for the fragment graph is the oracle, and it must exist.
+    let jvm_answer = super::fragment_arguments_e2e::builtin_alias_fragment_jvm_answer(source);
+    assert_eq!(jvm_answer, "OK");
     let reference = common::kotlin_native_multimodule_outcome(source)
         .expect("the kotlinc-native oracle runs the fixture");
     assert!(
-        matches!(reference, common::NativeModulesOutcome::Answer(answer) if answer == "OK"),
-        "kotlinc-native must answer OK"
+        matches!(reference, common::NativeModulesOutcome::Answer(answer) if answer == jvm_answer),
+        "kotlinc-native must give the JVM kotlinc answer"
     );
     let modules =
         krusty::conformance::split_modules(source).expect("the fixture declares its fragments");
@@ -472,7 +473,7 @@ fn native_fragments_use_builtin_members_of_the_actual_typealias() {
         panic!("the fixture has one common and one platform fragment");
     };
     let platform = format!("{}\nfun main() {{ println(box()) }}", platform.files[0].1);
-    assert_native_fragments(&common.files[0].1, &platform, "OK\n");
+    assert_native_fragments(&common.files[0].1, &platform, &format!("{jvm_answer}\n"));
 }
 
 fn assert_native_fragments(common_text: &str, native_text: &str, expected: &str) {
