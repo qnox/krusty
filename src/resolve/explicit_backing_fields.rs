@@ -187,8 +187,9 @@ impl Checker<'_> {
 
     /// A qualified read sees an explicit backing field's type when a lexical binding of this
     /// property carries that field and the receiver's static type is exactly the declaring class.
-    /// The field is loaded only when this expression is compiled into that class (`other.a` and
-    /// `this.a` are `getfield`; a local function and a lambda are too). A nested or inner class
+    /// The field is loaded only when this expression is compiled into that class and the property
+    /// does not dispatch (`other.a` and `this.a` are `getfield`; a local function and a lambda are
+    /// too). An open `override` calls the getter even inside the class. A nested or inner class
     /// keeps the field's type but calls the getter, which returns the public type and is then
     /// checked back. A subclass value and an inherited property stay on the public type and getter.
     pub(super) fn qualified_owner_storage_type(
@@ -218,24 +219,66 @@ impl Checker<'_> {
         else {
             return None;
         };
-        let Some(ExprLowering::MemberPropertyRead {
-            owner,
-            owner_storage,
-            ..
-        }) = self.expr_lowers.get_mut(&expression)
-        else {
-            return None;
+        let declared_owner = match self.expr_lowers.get(&expression) {
+            Some(ExprLowering::MemberPropertyRead { owner, .. }) => *owner,
+            _ => return None,
         };
-        if *owner != binding_owner {
+        if declared_owner != binding_owner {
             return None;
         }
-        let compiled_into_owner = scope
-            .innermost_class_receiver_identity()
-            .is_none_or(|class_identity| class_identity == receiver_identity);
-        if compiled_into_owner {
-            *owner_storage = true;
+        if self.direct_backing_field_load(scope, expression, true, true, receiver_identity) {
+            if let Some(ExprLowering::MemberPropertyRead { owner_storage, .. }) =
+                self.expr_lowers.get_mut(&expression)
+            {
+                *owner_storage = true;
+            }
         }
         (binding.ty != declared_ty).then_some(binding.ty)
+    }
+
+    /// Load the explicit backing field only for a dispatch binding compiled into its declaring
+    /// class when the property itself does not dispatch. A nested class calls the getter. An
+    /// `override` that is not `final` is open, so it calls the getter even in the declaring class
+    /// and the field type is a cast of the public result.
+    pub(super) fn direct_backing_field_load(
+        &self,
+        scope: &CheckerScope<'_>,
+        expression: ExprId,
+        selected_dispatch_property: bool,
+        owner_storage: bool,
+        receiver_identity: (usize, usize),
+    ) -> bool {
+        if !selected_dispatch_property || !owner_storage {
+            return false;
+        }
+        let compiled_into_declaring_class = scope
+            .innermost_class_receiver_identity()
+            .is_none_or(|class_identity| class_identity == receiver_identity);
+        compiled_into_declaring_class && self.backing_field_property_loads_directly(expression)
+    }
+
+    /// Whether the selected property's access is a field load rather than a dispatched getter.
+    /// Missing declaration facts keep the field load: that is the final-property path already
+    /// matched to kotlinc.
+    fn backing_field_property_loads_directly(&self, expression: ExprId) -> bool {
+        let (declaration, owner) = match self.expr_lowers.get(&expression) {
+            Some(ExprLowering::MemberPropertyRead {
+                stable_declaration: Some(declaration),
+                owner,
+                ..
+            }) => (*declaration, *owner),
+            _ => return true,
+        };
+        let Some(header) = self
+            .resolved_index
+            .and_then(|index| index.declaration_header(declaration))
+        else {
+            return true;
+        };
+        let in_interface = self.classifier_is_interface(owner).unwrap_or(false);
+        let value_class = self.ty_is_value_class(Ty::obj_name(owner));
+        !crate::ir::IrPropertyModifiers::from_declaration_flags(header.flags, in_interface)
+            .dispatches(value_class, header.visibility)
     }
 
     /// The narrower backing-field type visible at the declaration site, if this scope belongs to

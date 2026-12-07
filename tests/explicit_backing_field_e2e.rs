@@ -323,29 +323,27 @@ fn located_diagnostics(output: &str) -> Vec<common::CompilerError> {
 /// A member inner class is compiled outside the declaring class, so it calls the getter.
 /// kotlinc 2.4.21 still types that read as the explicit backing field: `offset.value =`
 /// selects `MutableFlow`'s `var value`, and a use that only needs the public type does not
-/// insert a cast. The declaring class keeps its own field read.
+/// insert a cast. `offset` is an open `override`, so the declaring class calls that getter
+/// and casts the result too; a final property in the same position would load the field.
 const INNER_BACKING_FIELD_SRC: &str =
     include_str!("box_regressions/InnerClassExplicitBackingField.kt");
 
-fn assert_inner_backing_instructions(member: &str) {
+fn assert_inner_backing_instructions(class: &str, member: &str) {
     let built = common::compare_with_kotlinc_plugin(
         "InnerBackingField",
         INNER_BACKING_FIELD_SRC,
-        "Outer$Listener",
+        class,
         &[common::stdlib_jar()],
         "25",
         &[],
     )
     .expect("reference kotlinc is provisioned");
     let reference = common::method_instructions(&built.reference, member);
-    assert!(
-        !reference.is_empty(),
-        "kotlinc writes Outer$Listener.{member}"
-    );
+    assert!(!reference.is_empty(), "kotlinc writes {class}.{member}");
     assert_eq!(
         common::method_instructions(&built.krusty, member),
         reference,
-        "Outer$Listener.{member}"
+        "{class}.{member}"
     );
 }
 
@@ -367,8 +365,9 @@ fn inner_class_uses_an_explicit_backing_field_as_kotlinc_does() {
         result.reference_stderr
     );
     assert_eq!(result.reference_code, 0, "{}", result.reference_stderr);
-    assert_inner_backing_instructions("void moved(java.lang.Integer)");
-    assert_inner_backing_instructions("Flow<java.lang.Integer> published()");
+    assert_inner_backing_instructions("Outer$Listener", "void moved(java.lang.Integer)");
+    assert_inner_backing_instructions("Outer$Listener", "Flow<java.lang.Integer> published()");
+    assert_inner_backing_instructions("Outer", "void clear()");
     common::expect_box_ok_with_stdlib(INNER_BACKING_FIELD_SRC, "inner explicit backing field");
 }
 

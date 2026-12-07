@@ -41215,16 +41215,16 @@ impl<'a> Checker<'a> {
                             // receiver before it was already offered by the scope tower, so the first
                             // receiver at its rung is the exact dispatch instance carrying this flow.
                             let selected_dispatch_property = receiver.identity == receiver_identity;
-                            // The field is visible only in the class that declares it. A nested
-                            // class still sees the outer binding, but its innermost class is
-                            // itself, so the read stays a getter.
-                            let compiled_into_declaring_class = scope
-                                .innermost_class_receiver_identity()
-                                .is_none_or(|class_identity| class_identity == receiver_identity);
-                            if selected_dispatch_property
-                                && owner_storage
-                                && compiled_into_declaring_class
-                            {
+                            // The field is visible only in the class that declares it, and only
+                            // when the property does not dispatch. A nested class, and an open
+                            // override, call the getter.
+                            if self.direct_backing_field_load(
+                                scope,
+                                e,
+                                selected_dispatch_property,
+                                owner_storage,
+                                receiver_identity,
+                            ) {
                                 if let Some(ExprLowering::MemberPropertyRead {
                                     owner_storage,
                                     ..
