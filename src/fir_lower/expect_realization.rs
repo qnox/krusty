@@ -1,7 +1,8 @@
 //! Realization of the `expect` declarations a common source binds.
 //!
 //! In a refined fragment hierarchy a common source binds a top-level `expect` function or property
-//! by its own declaration and signature, as kotlinc does. Every target realizes the `actual` that
+//! by its own declaration and signature, as kotlinc does. The same applies to the constructor of
+//! an expected classifier actualized by a source class alias. Every target realizes the `actual` that
 //! replaces it, so a selection of the `expect` is lowered as that `actual`: the published
 //! actualization pair decides it, never a lookup.
 

@@ -512,6 +512,7 @@ fn actualize_headers_and_collect_inherited_defaults(
                         headers.stub(expect)?.kind,
                         crate::fir::DeclarationKind::Function
                             | crate::fir::DeclarationKind::Property
+                            | crate::fir::DeclarationKind::Constructor
                     ) {
                         return None;
                     }
