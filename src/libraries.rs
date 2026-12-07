@@ -2077,6 +2077,8 @@ pub struct LibraryType {
     pub is_kotlin: bool,
     /// A Kotlin `data class`, from its declaration or its metadata `IS_DATA` flag.
     pub is_data: bool,
+    /// A boxed Kotlin value class, including boxed value objects.
+    pub is_full_value: bool,
     /// Source file that declares this classifier in the current compilation module. Dependency and
     /// platform classifiers leave it unset. Core accessibility uses this for top-level `private`.
     pub source_file: Option<u32>,
@@ -2301,6 +2303,7 @@ impl LibraryType {
             // declaration facts, this one included.
             is_kotlin: false,
             is_data: false,
+            is_full_value: false,
             access: ClassifierAccess::Public,
             source_file: None,
             stable_declaration: None,
@@ -2658,6 +2661,7 @@ mod tests {
             declaration_name: None,
             is_kotlin: true,
             is_data: false,
+            is_full_value: false,
             access: super::ClassifierAccess::Public,
             source_file: None,
             stable_declaration: None,

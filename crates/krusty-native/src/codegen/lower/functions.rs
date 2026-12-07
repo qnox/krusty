@@ -197,14 +197,9 @@ fn declaration_reference_identity(
         // its getter's published identity, in its own module as in every other.
         Target::Property(property) => match property.referenced_property() {
             Some(krusty::ir::IrReferencedProperty::Module(property)) => {
-                // A property this module exports is named by its published identity, which its
-                // importers' references share; any other module property by its declaration.
-                let declaration = match file.dependency_signatures.property_declaration(property) {
-                    Some(identity) => ReferenceDeclaration::dependency(identity),
-                    None => ReferenceDeclaration::property(file.module_name, property),
-                };
-                return Ok(ReferenceIdentity::Program(
-                    declaration.marker(reference.bound_receiver.is_some()),
+                return Ok(file.module_property_reference_identity(
+                    property,
+                    reference.bound_receiver.is_some(),
                 ));
             }
             // A dependency property is named by its getter's own provider identity, which every
@@ -338,15 +333,7 @@ fn layout(
 }
 
 impl<'a> FileLowering<'a> {
-    /// A file-local marker for a reference whose declaration identity has file scope.
-    ///
-    /// Its ADDRESS is the identity; nothing ever reads its contents. One byte, because a symbol
-    /// needs storage to have an address at all.
-    pub(super) fn reference_identity_marker(&mut self, name: &str) -> Result<DataId, Unsupported> {
-        self.scoped_reference_identity_marker(&ReferenceIdentity::Local(name.to_owned()))
-    }
-
-    fn scoped_reference_identity_marker(
+    pub(super) fn scoped_reference_identity_marker(
         &mut self,
         identity: &ReferenceIdentity,
     ) -> Result<DataId, Unsupported> {
@@ -970,6 +957,8 @@ impl<'a> FileLowering<'a> {
             }
             for (index, ty) in declared[captures.offsets.len()..].iter().enumerate() {
                 // A `Unit` parameter is passed as the `Unit` instance, in a reference slot.
+                // The checked SAM entry supplies its declared carrier, which can already be an
+                // unboxed value-class payload. The erased FunctionN entry checks boxed arguments.
                 let Some(value) = body.convert(
                     params[index + 1],
                     Some(parameter_slot(incoming[index])),
@@ -1049,9 +1038,16 @@ impl<'a> FileLowering<'a> {
             }
             for (index, ty) in parameters[captures.offsets.len()..].iter().enumerate() {
                 // A `Unit` parameter is passed as the `Unit` instance, in a reference slot.
-                let Some(value) =
-                    body.convert(params[index + 1], Some(any()), parameter_slot(*ty))?
-                else {
+                let mut value = params[index + 1];
+                if let Some(&Some(tested)) = body
+                    .file
+                    .ir
+                    .function_bridge_parameters(impl_fn)
+                    .get(captures.offsets.len() + index)
+                {
+                    value = body.check_function_argument(value, tested)?;
+                }
+                let Some(value) = body.convert(value, Some(any()), parameter_slot(*ty))? else {
                     return Err("a `Unit` lambda parameter".into());
                 };
                 arguments.push(value);

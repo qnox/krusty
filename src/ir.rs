@@ -74,6 +74,7 @@ mod fresh_values;
 mod host_imports;
 pub use host_imports::IrHostImport;
 mod expect_actualization;
+pub(crate) use expect_actualization::actualized_classifier_identities;
 mod expression_copy;
 pub(crate) use expression_copy::{
     rebind_declaration_argument_boundaries, truncate_expression_facts,
@@ -102,7 +103,7 @@ pub use suspension_points::{IrIntrinsicSuspensionPoint, IrValueClassSuspendResul
 mod body_constant_folding;
 mod intrinsic;
 mod klib_checks;
-pub use klib_checks::{IrKlibChecks, IrTypeCheck};
+pub use klib_checks::{IrKlibChecks, IrTypeCheck, NullablePrimitiveUnbox};
 mod jvm_accessor_names;
 pub use jvm_accessor_names::{JvmAccessorNames, JvmAccessorSide};
 mod jvm_delegate_realization;
@@ -111,6 +112,7 @@ mod lambda_classes;
 pub(crate) mod lambda_exits;
 mod lifting_sequences;
 mod local_class_names;
+pub(crate) use local_class_names::IdentityRemap;
 mod local_delegates;
 mod loop_exits;
 mod site_class_names;
@@ -118,6 +120,7 @@ pub use local_delegates::IrLocalDelegateAccess;
 pub use local_delegates::{IrInlineDeclaration, IrLocalDelegateAccessorPlan, IrLocalDelegatePlan};
 mod declared_parameters;
 pub use declared_parameters::IrDeclaredParameters;
+mod function_bridge_parameters;
 mod function_positions;
 pub use function_positions::IrFunctionPosition;
 pub mod local_property_references;
@@ -1526,6 +1529,8 @@ pub struct IrFile {
     /// Guards the active-unit metadata handoff when a source is checked in several body groups.
     pub(crate) file_annotations_attached: bool,
     pub functions: Vec<IrFunction>,
+    /// Per-parameter runtime types checked at the erased entry to a function-value adapter.
+    pub(crate) function_bridge_parameters: crate::fx_hash::HashMap<FunId, Box<[Option<Ty>]>>,
     /// Target-neutral selected-call templates for local delegated properties. These are semantic
     /// plans, not function declarations: a backend may realize them without repeating resolution.
     pub local_delegate_plans: Vec<IrLocalDelegatePlan>,

@@ -1416,9 +1416,12 @@ fn assign_defaults(
         .zip(&facts.parameters)
         .filter_map(|(index, parameter)| Some((index, parameter.default?)))
         .collect::<Vec<_>>();
-    if defaulted
-        .iter()
-        .all(|(_, argument)| argument.kind == DefaultKind::Static)
+    // A non-restartable function always executes its body, so it evaluates omitted defaults
+    // before tracing without using a defaults group or a dirty mask.
+    if !facts.restartable
+        || defaulted
+            .iter()
+            .all(|(_, argument)| argument.kind == DefaultKind::Static)
     {
         return defaulted
             .into_iter()
@@ -1705,6 +1708,7 @@ fn traced_result(ir: &mut IrFile, runtime: &ComposeRuntime, facts: &RestartableF
         ir.set_source_line(start, facts.opening_line);
         statements.push(start);
     }
+    statements.extend(assign_defaults(ir, runtime, facts, slots));
     if let Some(trace) = facts.trace.as_deref() {
         let key = ir.add_expr(IrExpr::Const(IrConst::Int(facts.key)));
         let changed = ir.add_expr(IrExpr::GetValue(slots.changed));

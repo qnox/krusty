@@ -15,9 +15,8 @@
 //! descriptor, so the program and the collector cannot disagree about where a reference is.
 //!
 //! **Refusals.** [`check_supported`] declines, by name, the two class kinds this model does not lay
-//! out — an annotation's implementation class and a callable reference's class — and the shared
-//! tables decline a superclass declared in a later file and an override of a method declared
-//! outside it, so the file declines with a diagnostic instead of emitting something unverified.
+//! out — an annotation's implementation class and a callable reference's class. Shared class
+//! tables require the superclass layout. The emitter orders source files to supply it first.
 //!
 //! **A superclass an earlier file laid out** is read from its record
 //! ([`crate::laid_out_classes`]): its fields end where a subclass's begin, its reference offsets
