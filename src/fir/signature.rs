@@ -1478,7 +1478,7 @@ pub struct ResolvedModuleIndex {
     pub(super) declaration_type_parameter_counts: HashMap<DeclarationId, u32>,
     pub(super) type_parameter_owners: Vec<(DeclarationId, u32)>,
     pub(super) type_parameter_headers: Vec<super::ResolvedTypeParameterHeader>,
-    pub(super) package_function_origins: super::source_coordinates::PackageFunctionSourceOrigins,
+    pub(super) callable_origins: super::source_coordinates::CallableSourceOrigins,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -2867,7 +2867,7 @@ impl ResolvedModuleIndex {
                 .map(|declarations| declarations.len() * std::mem::size_of::<DeclarationId>())
                 .sum::<usize>()
             + self.source_orders.storage_payload_bytes()
-            + self.package_function_origins.storage_payload_bytes()
+            + self.callable_origins.storage_payload_bytes()
             + self.declaration_headers.storage_payload_bytes()
             + self.local_class_declarations.len() * std::mem::size_of::<DeclarationId>()
             + self.body_local_ownership.storage_payload_bytes()
