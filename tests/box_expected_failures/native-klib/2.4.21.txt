@@ -148,9 +148,6 @@ funInterface/multimodule.kt
 functions/bigArity/instanceOfCallableReference.kt
 functions/bigArity/subclass.kt
 inference/overrideDefaultProperty.kt
-inference/pcla/issues/kt47052.kt
-inference/pcla/issues/kt64066.kt
-inference/pcla/issues/kt66229.kt
 inline/crossModuleTypeOf.kt
 inline/crossinlineLambdaAllocation.kt
 inline/inline5.kt
