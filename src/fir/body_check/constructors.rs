@@ -451,8 +451,9 @@ impl BodyFirChecker<'_> {
         &self,
         expect: DeclarationId,
     ) -> Option<(DeclarationId, Vec<Ty>)> {
-        let actual = self.index.source_fragments().replacing_actual(expect)?;
-        let target = self.index.callable_for_declaration(actual)?.id;
+        let target = self.index.actual_callable_for_expect(expect)?;
+        let actual = target.declaration;
+        let target = target.id;
         let parameters = &self.index.signature(actual)?.parameters;
         let defaults = self.index.annotation_constructor_defaults(target)?;
         if parameters.is_empty()
@@ -635,7 +636,7 @@ impl BodyFirChecker<'_> {
         let defaults = self
             .index
             .annotation_constructor_defaults(target)
-            .unwrap_or_default();
+            .ok_or_else(|| self.failure(Some(span), BodyCheckFailureKind::UnsupportedCallShape))?;
         if defaults.len() != signature.parameters.len() {
             return Err(self.failure(Some(span), BodyCheckFailureKind::UnsupportedCallShape));
         }
