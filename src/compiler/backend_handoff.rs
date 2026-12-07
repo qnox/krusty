@@ -179,7 +179,13 @@ pub(super) fn checked_ir_file<'a>(
         "fir",
         "realizing checked classifiers {expects:?} and nested {nested_expects:?}"
     );
+    if std::env::var_os("KRUSTY_EVIDENCE_ACTUALIZATION").is_some() {
+        eprintln!("checked file {file_name} actuals: {expects:?}/{nested_expects:?}; before: {:?}", ir.dispatch_classes);
+    }
     ir.actualize_expects(expects, nested_expects);
+    if std::env::var_os("KRUSTY_EVIDENCE_ACTUALIZATION").is_some() {
+        eprintln!("checked file {file_name} after: {:?}", ir.dispatch_classes);
+    }
     Some(CheckedIrFile {
         ir,
         kind: CheckedIrUnitKind::Source,
