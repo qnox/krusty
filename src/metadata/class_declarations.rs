@@ -1231,8 +1231,7 @@ fn describe_function(ir: &IrFile, fid: u32) -> Option<FnMeta> {
     let name = ir
         .facts(fid)
         .source_name
-        .as_ref()
-        .map(String::as_str)
+        .as_deref()
         .expect("a source metadata function retains its declaration name");
     let semantic_signature = ir.signatures.get(&fid);
     // A member mentioning an ENCLOSING-CLASS type parameter records its semantic shape separately

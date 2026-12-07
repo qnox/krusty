@@ -574,7 +574,7 @@ pub(super) fn emitted_roots(ir: &IrFile, every_emitted_root: bool) -> Vec<ExprId
     for (function, declaration) in ir.functions.iter().enumerate() {
         roots.extend(declaration.body);
         if let Some(defaults) = ir
-            .facts((function as FunId))
+            .facts(function as FunId)
             .params
             .as_ref()
             .and_then(|parameters| parameters.defaults.as_ref())

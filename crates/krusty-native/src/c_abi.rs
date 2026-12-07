@@ -70,7 +70,7 @@ pub(super) fn file_records(ir: &IrFile, symbols: &mut HashSet<String>) -> Vec<Re
         .filter(|index| is_file_level(ir, *index))
         .collect();
     indexes.sort_by_key(|index| {
-        ir.facts((*index as u32))
+        ir.facts(*index as u32)
             .source_order
             .as_ref()
             .copied()
