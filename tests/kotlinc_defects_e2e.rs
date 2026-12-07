@@ -293,10 +293,18 @@ fun afterInner(x: Any): String {\n\
     fun inner(): String = (x as? String) ?: \"kept\"\n\
     return inner()\n\
 }\n\
+fun afterClosure(x: Any): String {\n\
+    var y: Any = x\n\
+    while (y !is String) break\n\
+    val g = { y = 2 }\n\
+    g()\n\
+    return (y as? String) ?: \"kept\"\n\
+}\n\
 fun box(): String {\n\
     if (afterReassign(1) != \"kept\") return \"reassign\"\n\
     if (afterJoin(1) != \"kept\") return \"join\"\n\
     if (afterInner(1) != \"kept\") return \"inner\"\n\
+    if (afterClosure(1) != \"kept\") return \"closure\"\n\
     return afterBreak(1)\n\
 }\n";
 

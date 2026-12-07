@@ -5,7 +5,8 @@
 //
 // kotlinc-native 2.4.21 still answers `(x as? String)` with the value, so `afterBreak(1)` is
 // `"1"`. The defect line above makes this compilation give the JVM answer `"kept"`. An assignment,
-// a branch join, and a nested function drop that fact: each of those answers `"kept"` there too.
+// a branch join, a nested function, and a closure that writes the variable drop that fact: each
+// of those answers `"kept"` there too.
 
 fun lengthAfterContinue(x: Any): Int {
     while (x !is String) {
@@ -64,6 +65,14 @@ fun afterInner(x: Any): String {
     return inner()
 }
 
+fun afterClosure(x: Any): String {
+    var y: Any = x
+    while (y !is String) break
+    val g = { y = 2 }
+    g()
+    return (y as? String) ?: "kept"
+}
+
 fun box(): String {
     if (lengthAfterContinue("ab") != 2) return "continue"
     if (lengthAfterInnerBreak("ab") != 2) return "inner"
@@ -75,6 +84,7 @@ fun box(): String {
     if (afterReassign(1) != "kept") return "reassign"
     if (afterJoin(1) != "kept") return "join"
     if (afterInner(1) != "kept") return "inner-fun"
+    if (afterClosure(1) != "kept") return "closure"
     if (afterBreak(1) != "kept") return "break-other"
     if (afterBreak("hi") != "hi") return "break-string"
     return "OK"

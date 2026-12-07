@@ -98,8 +98,8 @@ fun lengthAfterContinue(x: Any): Int {\n\
         &rejected,
     );
     common::expect_box_ok_with_stdlib(source, "whileBreakSkipsNegatedTypeCheck");
-    // kotlinc-native answers `"kept"` for the reassignment, the join, and the nested function,
-    // then `"1"` for `afterBreak(1)`, so `box()` is `"break-other"`.
+    // kotlinc-native answers `"kept"` for the reassignment, the join, the nested function, and
+    // the closure write, then `"1"` for `afterBreak(1)`, so `box()` is `"break-other"`.
     if let Some(answer) = common::kotlin_native_box(source) {
         assert_eq!(answer, "break-other");
     }

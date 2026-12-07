@@ -604,7 +604,8 @@ impl Checker<'_> {
     /// `as? T` after `while (x !is T) break` on Kotlin/Native. The scope is not narrowed, so the
     /// operand is still its declared type; the cast plan carries the unpublished fact. A value
     /// class keeps its unboxing check. The fact lives in the scope's flow, so a write, a join,
-    /// and a function boundary drop it the way a narrowing does.
+    /// a function boundary, and a capturing closure that can change the value drop it the way a
+    /// narrowing does.
     fn trusts_while_break_cast(
         &self,
         scope: &CheckerScope<'_>,
@@ -622,6 +623,15 @@ impl Checker<'_> {
         let Some(path) = self.expr_access_path(operand) else {
             return false;
         };
+        // The fact was recorded when the loop's value was stable. A capturing write that exists
+        // by this read can change it in between, so the use rechecks stability the way a
+        // smart-cast read does (`stable_path_ty`, including `closure_reassigned_before`).
+        if self
+            .stable_path_ty(scope, &path, self.span(operand))
+            .is_none()
+        {
+            return false;
+        }
         scope.defect_cast(&path).is_some_and(|proved| {
             proved.non_null().canonical_semantic() == target.canonical_semantic()
         })
