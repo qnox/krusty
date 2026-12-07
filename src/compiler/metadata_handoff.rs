@@ -137,7 +137,12 @@ pub(super) fn accept_active_debug_metadata(
                     .at(classifier.span.lo)
                     .map(|prefix| crate::diag::Span::new(prefix.start.lo, classifier.span.hi))
                     .unwrap_or(classifier.span);
-                ir.record_class_diagnostic_spans(class, declaration_span, classifier.name_span);
+                ir.record_class_diagnostic_spans(
+                    class,
+                    declaration_span,
+                    classifier.name_span,
+                    classifier.primary_constructor_signature_span,
+                );
                 for (entry, source) in ir.classes[class as usize]
                     .enum_entries
                     .iter_mut()
@@ -209,6 +214,7 @@ pub(super) fn accept_active_debug_metadata(
                         decl_line: secondary.decl_line,
                         delegation_line: secondary.delegation_line,
                         decl_end_line: secondary.decl_end_line,
+                        signature_span: Some(secondary.signature_span),
                     },
                 );
             }

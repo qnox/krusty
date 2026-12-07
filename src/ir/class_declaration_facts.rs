@@ -20,6 +20,7 @@ pub enum IrDeclarationlessVisibility {
 pub(super) struct ClassDiagnosticSpans {
     declaration: Span,
     name: Span,
+    primary_constructor: Option<Span>,
 }
 
 impl IrFile {
@@ -73,8 +74,13 @@ impl IrFile {
         class: ClassId,
         declaration: Span,
         name: Span,
+        primary_constructor: Option<Span>,
     ) {
-        let spans = ClassDiagnosticSpans { declaration, name };
+        let spans = ClassDiagnosticSpans {
+            declaration,
+            name,
+            primary_constructor,
+        };
         if let Some(recorded) = self.class_diagnostic_spans.get(&class) {
             assert_eq!(
                 *recorded, spans,
@@ -89,6 +95,10 @@ impl IrFile {
         self.class_diagnostic_spans
             .get(&class)
             .map(|spans| spans.declaration)
+    }
+
+    pub fn primary_constructor_diagnostic_span(&self, class: ClassId) -> Option<Span> {
+        self.class_diagnostic_spans.get(&class)?.primary_constructor
     }
 
     pub fn class_name_span(&self, class: ClassId) -> Option<Span> {

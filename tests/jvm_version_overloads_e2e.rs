@@ -124,6 +124,53 @@ fn version_wrappers_match_kotlinc() {
     );
 }
 
+#[test]
+fn versioned_primary_constructors_match_kotlinc() {
+    let source = r#"@file:OptIn(ExperimentalVersionOverloading::class)
+package p
+
+private fun suffixDefault(): String = "K"
+
+class VersionedPrimary(
+    val prefix: String,
+    @IntroducedAt("1") val suffix: String = suffixDefault(),
+) {
+    val result = prefix + suffix
+}
+
+class AllVersioned(@IntroducedAt("1") val value: String = "OK")
+"#;
+    assert_classes_identical_on_2_5(
+        "VersionedPrimaryConstructors",
+        source,
+        &[
+            "p/VersionedPrimaryConstructorsKt",
+            "p/VersionedPrimary",
+            "p/AllVersioned",
+        ],
+    );
+}
+
+#[test]
+fn jvm_overloads_and_versioned_primary_constructors_report_their_clash() {
+    let source = r#"@file:OptIn(ExperimentalVersionOverloading::class)
+class Combined @JvmOverloads constructor(val value: String = "OK", @IntroducedAt("1") val ignored: Int = 0)
+class All @JvmOverloads constructor(@IntroducedAt("1") x: Int = 0, @IntroducedAt("2") y: Int = 0)
+class Only @JvmOverloads constructor(@IntroducedAt("1") val value: Int = 0)
+"#;
+    common::assert_named_error_blocks_match_kotlinc(&[("Combined.kt", source)]);
+}
+
+#[test]
+fn secondary_constructor_and_versioned_primary_report_both_clashing_declarations() {
+    let source = r#"@file:OptIn(ExperimentalVersionOverloading::class)
+class Secondary(value: Int, @IntroducedAt("1") suffix: String = "") {
+    constructor(value: Int) : this(value, "")
+}
+"#;
+    common::assert_named_error_blocks_match_kotlinc(&[("Secondary.kt", source)]);
+}
+
 const SINGLETON: &str = r#"@file:OptIn(ExperimentalVersionOverloading::class)
 package p
 
