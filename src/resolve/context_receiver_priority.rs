@@ -27,7 +27,6 @@ impl Checker<'_> {
         expression: ExprId,
         name: &str,
         receiver: ImplicitReceiver,
-        expected: Option<Ty>,
     ) -> Option<Ty> {
         // A member read through an IMPLICIT receiver — a companion's property named unqualified
         // from the class body or a nested class — resolves straight out of the member records, so
@@ -57,14 +56,11 @@ impl Checker<'_> {
                         }) {
                             return None;
                         }
-                        let selected =
-                            self.record_property_read(scope, Some(expression), selection);
-                        return Some(self.refine_nested_backing_field_read(
+                        return Some(self.refined_property_read(
                             scope,
                             Some(expression),
                             receiver.ty,
-                            selected,
-                            expected,
+                            selection,
                         ));
                     }
                     Err(PropertyReadAmbiguity::MissingContext) => {
@@ -114,7 +110,6 @@ impl Checker<'_> {
             name,
             self.span(expression),
             Some(expression),
-            expected,
         )
     }
 
@@ -127,8 +122,7 @@ impl Checker<'_> {
         receivers: &[ImplicitReceiver],
     ) -> Option<Ty> {
         for receiver in receivers.iter().copied() {
-            let Some(ty) =
-                self.read_implicit_receiver_name(scope, expression, name, receiver, None)
+            let Some(ty) = self.read_implicit_receiver_name(scope, expression, name, receiver)
             else {
                 continue;
             };

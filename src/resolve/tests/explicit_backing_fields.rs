@@ -98,3 +98,37 @@ fn inner_class_uses_members_of_an_explicit_backing_field() {
     );
     assert!(errors.is_empty(), "{errors:?}");
 }
+
+/// The field type is visible in the declaring class, including a nested class. A top-level
+/// extension and a receiver lambda outside that class read the public type. kotlinc 2.4.21
+/// reports `length` unresolved on `Any` there.
+#[test]
+fn an_extension_or_outside_lambda_does_not_see_an_explicit_backing_field() {
+    let errors = check_with_detected_features(
+        "// LANGUAGE: +ExplicitBackingFields\n\
+         class Holder {\n\
+             val value: Any\n\
+                 field: String = \"OK\"\n\
+             fun inside(): Int = value.length\n\
+             fun insideLambda(): Int {\n\
+                 val block: Holder.() -> Int = { value.length }\n\
+                 return block()\n\
+             }\n\
+             private inner class Listener {\n\
+                 fun read(): Int = value.length\n\
+             }\n\
+         }\n\
+         fun Holder.topExtension(): Int = value.length\n\
+         fun outside(holder: Holder): Int {\n\
+             val block: Holder.() -> Int = { value.length }\n\
+             return holder.block()\n\
+         }\n",
+    );
+    assert_eq!(
+        errors,
+        [
+            "Unresolved reference 'length' on receiver of type 'Any'.",
+            "Unresolved reference 'length' on receiver of type 'Any'.",
+        ]
+    );
+}

@@ -9,6 +9,40 @@
 use super::*;
 
 impl Checker<'_> {
+    /// Check a name with its expected type visible to an explicit-backing-field read.
+    /// [`Checker::expr`] takes `expected` before the name is resolved, so the refinement
+    /// would otherwise see no expected type and cast a getter the public type already satisfies.
+    pub(super) fn name_expr(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        expression: ExprId,
+        name: String,
+        expected: Option<Ty>,
+    ) -> Ty {
+        let saved = std::mem::replace(&mut self.expected, expected);
+        let ty = self.expr_inner_name(scope, expression, name, expected);
+        self.expected = saved;
+        ty
+    }
+
+    /// Record the property read, then type a nested use of an explicit backing field.
+    pub(super) fn refined_property_read(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        expression: Option<ExprId>,
+        receiver_ty: Ty,
+        selection: PropertyReadSelection,
+    ) -> Ty {
+        let selected = self.record_property_read(scope, expression, selection);
+        self.refine_nested_backing_field_read(
+            scope,
+            expression,
+            receiver_ty,
+            selected,
+            self.expected,
+        )
+    }
+
     /// Check explicit backing-field initializer bodies and publish the storage type visible to
     /// subsequent member bodies. A non-local property's storage type is a finalized Pass-1 fact;
     /// this pass uses its stable declaration identity and never derives that fact from body syntax.
@@ -280,21 +314,16 @@ impl Checker<'_> {
     /// A nested or inner class calls the getter, which returns the public type, and is still
     /// typed as the explicit backing field. Member selection (`offset.value =`) therefore sees
     /// the field type. The declaring class itself keeps the dispatch binding's field load, and a
-    /// value that is merely of that class — or a subclass — stays on the public type.
+    /// value that is merely of that class — or a subclass — stays on the public type. An
+    /// extension receiver or a receiver lambda sees the field type only inside the declaring
+    /// class; outside it, the public type is what the getter returns.
     pub(super) fn nested_explicit_backing_field_read_type(
         &self,
-        scope: &CheckerScope<'_>,
+        _scope: &CheckerScope<'_>,
         expression: ExprId,
         receiver_ty: Ty,
     ) -> Option<Ty> {
         let owner = receiver_ty.non_null().obj_internal()?;
-        let enclosed = self
-            .implicit_receiver_types(scope)
-            .into_iter()
-            .any(|ty| ty.non_null().obj_internal() == Some(owner));
-        if !enclosed || self.compiled_into_classifier(scope, owner) {
-            return None;
-        }
         let ExprLowering::MemberPropertyRead {
             owner: declared_owner,
             stable_declaration,
@@ -309,18 +338,15 @@ impl Checker<'_> {
             return None;
         }
         let storage = self.stable_property_storage_type(*stable_declaration)?;
-        (storage != *declaration_ty && !storage.mentions_error() && !storage.mentions_pending())
+        if storage == *declaration_ty || storage.mentions_error() || storage.mentions_pending() {
+            return None;
+        }
+        // The receiver of this read is implicit, so its type alone does not prove the read is
+        // inside the class: a top-level extension and a receiver lambda outside the class are
+        // also implicit receivers of `owner`. The field type stays with a lexically enclosing
+        // classifier.
+        self.lexical_source_class_names()
+            .contains(&owner)
             .then_some(storage)
-    }
-
-    /// Whether the innermost class receiver is exactly `owner`, so a read there is compiled into
-    /// that class. A nested or inner class has its own innermost receiver.
-    fn compiled_into_classifier(&self, scope: &CheckerScope<'_>, owner: TypeName) -> bool {
-        let Some(identity) = scope.innermost_class_receiver_identity() else {
-            return false;
-        };
-        self.implicit_receivers(scope).into_iter().any(|receiver| {
-            receiver.identity == identity && receiver.ty.non_null().obj_internal() == Some(owner)
-        })
     }
 }
