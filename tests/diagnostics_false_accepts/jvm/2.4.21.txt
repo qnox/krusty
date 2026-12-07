@@ -69,7 +69,6 @@ compiler/testData/diagnostics/tests/annotations/repeatable/javaUnrepeatable.kt
 compiler/testData/diagnostics/tests/annotations/repeatable/nestedClassContainer.kt
 compiler/testData/diagnostics/tests/annotations/repeatable/onExpressionWithAlias.kt
 compiler/testData/diagnostics/tests/annotations/repeatable/onExpressionWithAliasWithCorrectMultiplatformCheck.kt
-compiler/testData/diagnostics/tests/annotations/requiredAnnotationWithTypealiasedImportedArgument.kt
 compiler/testData/diagnostics/tests/annotations/typeUse/kt8325.kt
 compiler/testData/diagnostics/tests/annotations/withUseSiteTarget/FileAnnotations.kt
 compiler/testData/diagnostics/tests/annotations/withUseSiteTarget/ReceiverAnnotations.kt
