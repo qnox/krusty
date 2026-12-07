@@ -93,9 +93,9 @@ impl Checker<'_> {
         ) {
             return Some(ret);
         }
-        if let Some(ret) = self
-            .check_member_extension_function_call(scope, call_args, receiver, name, result, None)
-        {
+        if let Some(ret) = self.check_member_extension_function_call(
+            scope, call_args, receiver, name, result, None, None,
+        ) {
             return Some(ret);
         }
         if function_values == FunctionValueRungs::AlreadyTried {

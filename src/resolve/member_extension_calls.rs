@@ -4,7 +4,7 @@
 
 use super::member_extension_selection::{
     MemberExtensionFunctionSelection, MemberExtensionSearch, MemberExtensionSelection,
-    RejectedMemberExtensions,
+    RejectedMemberExtensions, RetainedMemberExtensionRejection,
 };
 use super::*;
 
@@ -17,6 +17,7 @@ impl Checker<'_> {
         name: &str,
         result: CallResultConstraint,
         inference_bindings: Option<&crate::symbol_resolver::GSigBinds>,
+        retain_rejected: Option<&mut Option<RetainedMemberExtensionRejection>>,
     ) -> Option<Ty> {
         self.check_member_extension_function_call_mode(
             scope,
@@ -29,6 +30,7 @@ impl Checker<'_> {
                 rejections: RejectedMemberExtensions::YieldToApplicableExtension,
                 result,
                 inference_bindings,
+                retain_rejected,
             },
         )
     }
@@ -53,6 +55,7 @@ impl Checker<'_> {
             rejections: rejected,
             result: result_constraint,
             inference_bindings,
+            retain_rejected,
         } = search;
         let CallArgs {
             call,
@@ -157,20 +160,49 @@ impl Checker<'_> {
             }
             MemberExtensionFunctionSelection::None(rejections)
                 if rejected == RejectedMemberExtensions::YieldToApplicableExtension
-                    && !rejections.call_candidates.is_empty()
-                    && self
-                        .select_extension_rung(
-                            scope,
-                            call_args,
-                            extension_receiver,
-                            &explicit_type_args,
-                            result_constraint.expected(),
-                            &self.stable_receiver_callables(extension_receiver, name),
-                        )
-                        .selection
-                        .is_some() =>
+                    && !rejections.call_candidates.is_empty() =>
             {
-                None
+                let extension_answers = self
+                    .select_extension_rung(
+                        scope,
+                        call_args,
+                        extension_receiver,
+                        &explicit_type_args,
+                        result_constraint.expected(),
+                        &self.stable_receiver_callables(extension_receiver, name),
+                    )
+                    .selection
+                    .is_some();
+                if extension_answers {
+                    None
+                } else if let Some(slot) = retain_rejected {
+                    // An inapplicable extension on this receiver must not hide an applicable
+                    // member on an enclosing receiver. Keep the nearest family and report it
+                    // only after the rest of the tower declines.
+                    if slot.is_none() {
+                        *slot = Some(RetainedMemberExtensionRejection {
+                            receiver: extension_receiver,
+                            candidates: rejections.call_candidates,
+                        });
+                    }
+                    None
+                } else {
+                    self.report_single_mapped_candidate_type_errors(
+                        scope,
+                        CallArgs {
+                            call,
+                            args,
+                            arg_tys,
+                        },
+                        name,
+                        CallConstraints {
+                            type_args: &explicit_type_args,
+                            receiver: extension_receiver,
+                            expected: result_constraint.expected(),
+                        },
+                        &rejections.call_candidates,
+                    )
+                }
             }
             MemberExtensionFunctionSelection::None(rejections) => self
                 .report_single_mapped_candidate_type_errors(
@@ -196,5 +228,87 @@ impl Checker<'_> {
                 Some(Ty::Error)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::diag::DiagSink;
+    use crate::frontend::analyze_source_standalone;
+
+    fn messages(src: &str) -> Vec<String> {
+        let mut diagnostics = DiagSink::new();
+        analyze_source_standalone(src, &mut diagnostics);
+        diagnostics
+            .diags
+            .iter()
+            .map(|diagnostic| diagnostic.msg.clone())
+            .collect()
+    }
+
+    #[test]
+    fn applicable_member_is_not_hidden_by_inapplicable_extension() {
+        let errors = messages(
+            r#"
+            object Utils {
+                class Updater
+                interface Session
+                interface Scope
+                private fun search(updater: Updater, block: () -> String): String = block()
+                fun Scope.search(session: Session, block: () -> String): String = block()
+                fun Scope.go(updater: Updater): String = search(updater) { "ok" }
+            }
+            "#,
+        );
+        assert!(
+            errors.is_empty(),
+            "an applicable member must win over an inapplicable extension on the inner receiver: {errors:?}"
+        );
+    }
+
+    #[test]
+    fn applicable_inner_extension_still_wins() {
+        let errors = messages(
+            r#"
+            object Utils {
+                class Updater
+                interface Session
+                interface Scope
+                private fun search(updater: Updater): String = "member"
+                fun Scope.search(session: Session): String = "ext"
+                fun Scope.go(session: Session): String = search(session)
+            }
+            "#,
+        );
+        assert!(
+            errors.is_empty(),
+            "an applicable extension on the inner receiver stays selected: {errors:?}"
+        );
+    }
+
+    #[test]
+    fn inapplicable_member_extension_keeps_its_argument_mismatch() {
+        let errors = messages(
+            r#"
+            object Utils {
+                interface Session
+                interface Scope
+                fun Scope.search(session: Session): String = "s"
+                fun Scope.go(x: String): String = search(x)
+            }
+            "#,
+        );
+        assert!(
+            errors
+                .iter()
+                .any(|message| message.contains("Argument type mismatch")),
+            "the inapplicable member extension must keep its argument diagnostic: {errors:?}"
+        );
+        assert!(
+            errors
+                .iter()
+                .all(|message| !message.contains("unresolved reference")),
+            "a present member extension is not an unresolved name: {errors:?}"
+        );
     }
 }

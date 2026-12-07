@@ -1517,6 +1517,7 @@ impl Checker<'_> {
                         rejections: RejectedMemberExtensions::Report,
                         result: result_constraint,
                         inference_bindings: None,
+                        retain_rejected: None,
                     },
                 ) {
                     // A member EXTENSION `operator fun Recv.invoke(...)` on an implicit receiver
