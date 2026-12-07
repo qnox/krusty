@@ -2,6 +2,8 @@
 class Message(val text: String)
 
 // FILE: Main.kt
+import kotlin.reflect.KFunction0
+
 @Suppress("UNCHECKED_CAST")
 private fun <T> readErased(value: Any?): T = value as T
 
@@ -29,7 +31,32 @@ private fun rejectsWrongStoredClass(): Boolean = try {
     true
 }
 
+private inline fun <T> evaluate(operation: () -> T): T = operation()
+
+private fun localAndCapturedReferences(): String {
+    val direct: KFunction0<String> = evaluate {
+        fun local(): String = "O"
+        ::local
+    }
+    val prefix = direct()
+    val captured: KFunction0<String> = evaluate {
+        fun local(): String = prefix + "K"
+        ::local
+    }
+    return captured()
+}
+
+private fun rejectsPlainLambda(): Boolean = try {
+    val operation: () -> String = { "ordinary lambda" }
+    val reference: KFunction0<String> = readErased(operation)
+    reference.name == "unexpected"
+} catch (_: ClassCastException) {
+    true
+}
+
 fun box(): String {
+    if (localAndCapturedReferences() != "OK") return "callable reference rejected"
+    if (!rejectsPlainLambda()) return "ordinary lambda accepted as KFunction0"
     if (!rejectsWrongStoredClass()) return "missing stored class check"
     if (!rejectsWrongClass()) return "missing class check"
     if (!rejectsWrongNullableScalar()) return "missing nullable scalar check"
