@@ -21,7 +21,7 @@ mod executable_owners;
 mod flags;
 mod inventory_args;
 mod nested_classifiers;
-mod property_flags;
+pub(crate) mod property_flags;
 mod source_classifiers;
 mod type_use_annotations;
 mod visibility_suppressions;

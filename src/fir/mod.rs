@@ -22,7 +22,7 @@ mod enum_entries;
 mod enum_entries_factory;
 mod field_layout;
 pub(crate) use field_layout::property_stores_field;
-mod header;
+pub(crate) mod header;
 mod identities;
 mod inherited_defaults;
 mod inherited_superclass_members;
