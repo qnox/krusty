@@ -978,7 +978,7 @@ impl SymbolTable {
         from: Option<u32>,
     ) -> Option<&ClassSig> {
         let from = from?;
-        let mut visible = self
+        let visible = self
             .expected_classes
             .get(&internal)?
             .iter()
@@ -989,8 +989,16 @@ impl SymbolTable {
                     class.stable_declaration,
                 )
             });
-        let expect = visible.next()?;
-        visible.next().is_none().then_some(expect)
+        let sees = |from, declaration| self.source_fragments.sees(Some(from), Some(declaration), None);
+        // A refined expect wins over the base contract in any source that sees both.
+        // Independent visible contracts remain ambiguous.
+        visible.clone().find(|candidate| {
+            visible.clone().all(|other| {
+                candidate.stable_declaration == other.stable_declaration
+                    || (sees(candidate.source_file, other.source_file)
+                        && !sees(other.source_file, candidate.source_file))
+            })
+        })
     }
 
     /// The exact retained class for a compact declaration header.
@@ -1006,7 +1014,10 @@ impl SymbolTable {
                     .iter()
                     .find(|class| class.stable_declaration == Some(declaration))
             })
-            .or_else(|| self.class_by_type_name(internal))
+            .or_else(|| {
+                self.class_by_type_name(internal)
+                    .filter(|class| class.stable_declaration == Some(declaration))
+            })
     }
 
     /// Resolve one source file's alias spelling to its target module class. The returned class still
