@@ -8,6 +8,7 @@
 use super::*;
 
 mod dependency_members;
+mod retained_classifiers;
 
 pub use dependency_members::{
     AnnotationConstructorDefaults, IncompatibilityReason, IncompatibleCandidate,
@@ -104,6 +105,7 @@ pub struct ActualizedDeclarationPair {
 /// What one module's `expect` headers were matched with.
 #[derive(Clone, Debug, Default)]
 pub struct Actualization {
+    pub(crate) lexical_classifiers: crate::fx_hash::HashSet<DeclarationId>,
     pub pairs: Vec<ActualizedDeclarationPair>,
     /// The provider declarations that implement expect callables of actual typealiases.
     pub(crate) alias_callables:
@@ -1764,6 +1766,12 @@ pub fn actualization(
         .map(|pair| pair.actual)
         .collect::<Vec<_>>();
     Actualization {
+        lexical_classifiers: retained_classifiers::with_nominal_aliases(
+            headers,
+            bindings,
+            &pairs,
+            actualized_aliases.iter().map(|(name, ..)| *name),
+        ),
         pairs,
         alias_callables,
         unmarked,

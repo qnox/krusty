@@ -447,6 +447,7 @@ fn actualize_headers_and_collect_inherited_defaults(
 ) -> ActualizedHeaders {
     let crate::fir::Actualization {
         pairs,
+        lexical_classifiers,
         alias_callables,
         unmarked,
         incompatible,
@@ -494,8 +495,7 @@ fn actualize_headers_and_collect_inherited_defaults(
                         stub.kind,
                         crate::fir::DeclarationKind::Function
                             | crate::fir::DeclarationKind::Property
-                            | crate::fir::DeclarationKind::Classifier
-                    )
+                    ) || lexical_classifiers.contains(&pair.expect)
                 })
         })
         .filter(|pair| !aliased.contains_key(&pair.expect))

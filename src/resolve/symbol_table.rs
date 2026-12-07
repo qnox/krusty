@@ -223,7 +223,7 @@ pub struct SymbolTable {
     pub classes: HashMap<TypeName, ClassSig>,
     /// Retained expect signatures keyed by nominal classifier and declaration. The leaf's actual
     /// owns the ordinary class table; a common use selects the visible expect here.
-    retained_expect_classes: HashMap<TypeName, Vec<ClassSig>>,
+    pub(super) retained_expect_classes: HashMap<TypeName, Vec<ClassSig>>,
     /// Authoritative package namespace declared by the source files, including ancestor packages.
     /// Signature collection seeds the complete set before it queries provisional declarations, so
     /// package lookup stays O(1) while the class/callable tables continue to mutate.
