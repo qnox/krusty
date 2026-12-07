@@ -1945,7 +1945,7 @@ where
         );
         // Declarations that finalized stay candidates, so their declaration annotations are
         // published here too. A `DeprecationLevel.HIDDEN` fact is what removes that overload
-        // from candidate collection.
+        // from candidate collection. File annotation policies also apply during recovery.
         crate::resolve::publish_checked_declaration_annotations(
             &files[..inferred_end],
             target,
