@@ -91,6 +91,76 @@ fn value_class_parameter_shapes_match_kotlinc() {
 }
 
 #[test]
+fn value_class_properties_report_instance_storage_and_delegates() {
+    let source = r#"@JvmInline
+value class V(val carrier: Int) {
+    companion {
+        val storage = 1
+        val deferred by lazy { 2 }
+    }
+    companion object {
+        val storage = 1
+        val deferred by lazy { 2 }
+    }
+
+    val stored = 1
+    val computed get() = 2
+    private var custom: Int = 0
+        get() = field
+        set(value) { field = value }
+    val delegated by lazy { 3 }
+    lateinit var initializedLater: String
+    val String.extension get() = length
+    @Suppress("PROPERTY_WITH_BACKING_FIELD_INSIDE_VALUE_CLASS")
+    val suppressed = 1
+}
+"#;
+    let mut errors = Vec::new();
+    if environment_release() < KotlinVersion::V2_5_0 {
+        errors.extend([
+            "4:9: value class cannot have properties with backing fields.",
+            "5:25: value class cannot have delegated properties.",
+        ]);
+    }
+    errors.extend([
+        "12:5: value class cannot have properties with backing fields.",
+        "14:13: value class cannot have properties with backing fields.",
+        "17:22: value class cannot have delegated properties.",
+        "18:14: value class cannot have properties with backing fields.",
+    ]);
+    assert_matches_kotlinc(source, &["-Xcompanion-blocks-and-extensions"], &errors, &[]);
+}
+
+#[test]
+fn full_value_classes_check_property_storage_on_every_target() {
+    let source = r#"// LANGUAGE: +FullValueClasses
+value class V(val carrier: Int) {
+    val stored = 1
+    val computed get() = 2
+    val delegated by lazy { 3 }
+}
+"#;
+    let expected = vec![
+        "3:5: error: value class cannot have properties with backing fields.",
+        "5:22: error: value class cannot have delegated properties.",
+    ];
+    for target in [
+        CompilationTarget::Jvm,
+        CompilationTarget::Native,
+        CompilationTarget::WasmJs,
+        CompilationTarget::WasmWasi,
+    ] {
+        let diagnostics = common::front_end_diagnostics_located_for(
+            target,
+            source,
+            &[common::stdlib_jar()],
+            None,
+        );
+        assert_eq!(diagnostics, expected, "{target:?}");
+    }
+}
+
+#[test]
 fn unresolved_value_class_parameter_keeps_the_unresolved_diagnostic() {
     assert_matches_kotlinc(
         "@JvmInline\nvalue class Box(val item: Missing)\nfun use(box: Box) = box.item\n",
