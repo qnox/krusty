@@ -1,5 +1,4 @@
-//! The constructors a `this(...)` delegation can name: its class's primary and secondary constructors,
-//! the delegating one included, as kotlinc lists them.
+//! The visible primary and secondary constructors a `this(...)` delegation can name.
 
 use super::*;
 
@@ -8,6 +7,7 @@ impl Checker<'_> {
         &self,
         scope: &CheckerScope<'_>,
         class: &ClassDecl,
+        owner: Option<crate::fir::DeclarationId>,
         primary_params: &[Ty],
         secondary_params: &[Vec<Ty>],
         supports_default_abi: bool,
@@ -17,7 +17,27 @@ impl Checker<'_> {
             .context_params
             .len()
             .min(primary_params.len().saturating_sub(class.props.len()));
-        if class.primary_ctor_annotations.is_some() {
+        let hidden = |secondary, annotations: &[crate::ast::AnnotationRef]| {
+            self.default_constructor_declaration(owner, secondary)
+                .zip(self.resolved_index)
+                .is_some_and(|(declaration, index)| {
+                    index
+                        .declaration_applied_annotations(declaration)
+                        .iter()
+                        .any(crate::types::ResolvedAnnotation::is_deprecated_hidden)
+                })
+                || annotations.iter().any(|annotation| {
+                    let key = (annotation.span.lo, annotation.span.hi);
+                    self.applied_annotations
+                        .get(&key)
+                        .is_some_and(|application| application.facts.deprecated_hidden)
+                })
+        };
+        if let Some(annotations) = class
+            .primary_ctor_annotations
+            .as_ref()
+            .filter(|annotations| !hidden(None, annotations))
+        {
             candidates.push(CtorDelegationCandidate {
                 target: ResolvedCtorDelegationTarget::ThisPrimary {
                     params: primary_params.to_vec(),
@@ -44,12 +64,7 @@ impl Checker<'_> {
                     .position(|parameter| parameter.is_vararg)
                     .map(|ordinal| ordinal + context_count),
                 supports_default_abi,
-                low_priority: class
-                    .primary_ctor_annotations
-                    .as_ref()
-                    .is_some_and(|annotations| {
-                        self.has_low_priority_annotation(scope, annotations)
-                    }),
+                low_priority: self.has_low_priority_annotation(scope, annotations),
                 parameter_constraints: primary_params
                     .iter()
                     .copied()
@@ -64,6 +79,9 @@ impl Checker<'_> {
             });
         }
         for (index, constructor) in class.secondary_ctors.iter().enumerate() {
+            if hidden(Some(index), &constructor.annotations) {
+                continue;
+            }
             let params = &secondary_params[index];
             let secondary_context_count = class
                 .context_params
