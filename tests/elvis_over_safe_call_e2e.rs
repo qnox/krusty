@@ -29,3 +29,17 @@ fn an_elvis_over_a_safe_call_keeps_its_null_check_like_kotlinc() {
     .expect("reference kotlinc is provisioned")
     .unwrap_or_else(|diff| panic!("store/ElvisOverSafeCallKt differs from kotlinc: {diff}"));
 }
+
+#[test]
+fn a_safe_call_elvis_fallback_line_starts_after_the_null_pop() {
+    let source = r#"
+class Input(val name: String?)
+fun endpoints(input: Input): List<String> =
+    input.name?.trim()?.let { name ->
+        listOf("https://$name")
+    } ?: emptyList()
+"#;
+    let classes = common::classes_against_kotlinc_module(&[("Elvis.kt", source)]);
+    let differences = classes.differences();
+    assert!(differences.is_empty(), "{}", differences.join("\n\n"));
+}
