@@ -161,6 +161,9 @@ pub struct SourceFragments {
         crate::fx_hash::HashMap<crate::fir::DeclarationId, ActualizedAliasFunction>,
     /// The identities an `expect` classifier shares with the `actual typealias` actualizing it.
     aliased_expects: crate::fx_hash::HashSet<crate::types::TypeName>,
+    /// Source properties that implement properties of an alias-actualized expect classifier.
+    actualized_member_properties:
+        crate::fx_hash::HashMap<crate::fir::DeclarationId, crate::fir::DeclarationId>,
     /// Each top-level `expect` function or property a common source binds by its own signature,
     /// with the source of the `actual` replacing it. A source that sees that `actual` sees it in
     /// the `expect`'s place.
@@ -188,6 +191,7 @@ impl SourceFragments {
             alias_sources: Default::default(),
             actualized_alias_functions: Default::default(),
             aliased_expects: Default::default(),
+            actualized_member_properties: Default::default(),
             replaced_expects: Default::default(),
         }
     }
@@ -314,6 +318,23 @@ impl SourceFragments {
     /// checking keeps its own fragment; generated declarations can use the leaf's actual surface.
     pub(crate) fn compiled_leaf_source(&self) -> Option<u32> {
         self.compiled_leaf_source
+    }
+
+    pub(crate) fn publish_actualized_member_properties(
+        &mut self,
+        properties: crate::fx_hash::HashMap<crate::fir::DeclarationId, crate::fir::DeclarationId>,
+    ) {
+        self.actualized_member_properties = properties;
+    }
+
+    /// The physical declaration a checked property access uses. A common fragment still
+    /// type-checks against its expect declaration.
+    pub(crate) fn realizing_property(
+        &self,
+        expected: crate::fir::DeclarationId,
+    ) -> Option<crate::fir::DeclarationId> {
+        self.replacing_actual(expected)
+            .or_else(|| self.actualized_member_properties.get(&expected).copied())
     }
 
     /// Whether a reference in source `from` sees the `typealias` `identity`.

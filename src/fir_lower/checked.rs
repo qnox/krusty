@@ -652,10 +652,15 @@ impl BodyLowering<'_> {
 
     pub(super) fn checked_property_reference(
         &mut self,
-        reference: super::property_references::CheckedPropertyReference<'_>,
+        mut reference: super::property_references::CheckedPropertyReference<'_>,
         receivers: CheckedPropertyReceivers<'_>,
         reflective: bool,
     ) -> Result<ExprId, FirLoweringFailure> {
+        let realized =
+            super::expect_realization::realized_property_reference(self.index, reference.target);
+        if let Some(realized) = realized.as_ref() {
+            reference.target = realized;
+        }
         match reference.target {
             FirPropertyReferenceTarget::Module(target) => {
                 self.index
