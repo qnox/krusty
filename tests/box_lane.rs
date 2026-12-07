@@ -586,12 +586,17 @@ pub fn analyze_module(
             "the {target:?} corpus lane received a {backend_target:?} backend"
         )));
     }
+    let memberships = unit.source_memberships().map_err(Outcome::Harness)?;
     let inputs = unit
         .files
         .iter()
         .enumerate()
         .map(|(index, (stem, source))| {
             let input = SourceInput::kotlin(source).with_file_stem(stem);
+            let input = match memberships.get(index) {
+                Some(fragment) => input.with_fragment(*fragment),
+                None => input,
+            };
             if index < unit.common_file_count {
                 input.common()
             } else {
