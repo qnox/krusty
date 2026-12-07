@@ -751,6 +751,48 @@ fn unsupported_parcelized_classes_are_refused() {
     );
 }
 
+const CLASS_TYPE_PARCELER: &str = r#"package demo
+
+import android.os.Parcel
+import android.os.Parcelable
+import kotlinx.parcelize.Parceler
+import kotlinx.parcelize.Parcelize
+import kotlinx.parcelize.TypeParceler
+
+object PairParceler : Parceler<Pair<Int, Int>> {
+    override fun create(parcel: Parcel): Pair<Int, Int> = parcel.readInt() to parcel.readInt()
+    override fun Pair<Int, Int>.write(parcel: Parcel, flags: Int) {
+        parcel.writeInt(first)
+        parcel.writeInt(second)
+    }
+}
+
+@Parcelize
+@TypeParceler<Pair<Int, Int>, PairParceler>
+class Holder(val pair: Pair<Int, Int>) : Parcelable
+"#;
+
+/// A class-level `@TypeParceler` replaces the serializer of a property type, which the port does
+/// not implement, so the class is refused instead of written as the `Serializable` pair.
+#[test]
+fn a_class_level_type_parceler_is_refused() {
+    let fixture = PluginFixture::new("parcelize-type-parceler");
+    let sources = [("Holder.kt", CLASS_TYPE_PARCELER)];
+    assert_eq!(
+        fixture.krusty_refuses(
+            "main",
+            &sources,
+            &android_classpath(),
+            &parcelize_switches()
+        ),
+        "<fixture>/main/src/Holder.kt:19:7: error: krusty's Parcelize compiler plugin does not \
+         support a parcelized class with a Parcelize annotation other than @Parcelize yet; \
+         compile this module with kotlinc\n\
+         class Holder(val pair: Pair<Int, Int>) : Parcelable\n\
+         \x20     ^^^^^^\n"
+    );
+}
+
 const CUSTOM_PARCELER: &str = r#"package demo
 
 import android.os.Parcel

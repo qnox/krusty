@@ -78,6 +78,7 @@ mod tests {
         missing_initializers(&FrontendClassCheckContext {
             kind,
             annotations: &annotations,
+            name_span: crate::diag::Span::new(0, 0),
             annotation_class_arguments: class_arguments,
             properties,
         })

@@ -312,11 +312,6 @@ fn parcelized_class(
     if !class.type_params.is_empty() {
         return Err("a generic parcelized class");
     }
-    if class.applied_annotations.applications().any(|annotation| {
-        super::is_runtime_annotation(annotation.internal) && !is_parcelize(annotation.internal)
-    }) {
-        return Err("a parcelized class with a Parcelize annotation other than @Parcelize");
-    }
     let owner = class.fq_name_id();
     let generated = |operation| {
         ir.plugin_declaration_functions
@@ -384,12 +379,6 @@ fn parcelized_class(
         write_to_parcel,
         properties,
     })
-}
-
-fn is_parcelize(annotation: TypeName) -> bool {
-    super::PARCELIZE_ANNOTATIONS
-        .iter()
-        .any(|parcelize| annotation.matches(parcelize))
 }
 
 fn rejection(
