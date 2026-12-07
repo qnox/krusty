@@ -1212,6 +1212,32 @@ pub(super) fn publish_forwarding_surface(
     Ok(())
 }
 
+/// The checked interface can name an actual classifier through its expect declaration. Its
+/// platform-only members are visible to generated forwarders on the leaf, not to source lookups.
+fn actual_interface_surface_source(
+    symbols: &dyn SymbolSource,
+    index: &ResolvedModuleIndex,
+    source_file: u32,
+    interface: Ty,
+) -> Option<u32> {
+    let fragments = index.source_fragments();
+    let source = Some(source_file);
+    let uses_actual_surface = crate::symbol_resolver::applied_hierarchy(symbols, interface)
+        .into_iter()
+        .filter_map(|(classifier, _, _)| index.classifier_declaration(classifier))
+        .any(|declaration| {
+            let Some(anchor) = index.declaration_anchor(declaration) else {
+                return false;
+            };
+            let declared = Some(anchor.source.raw());
+            fragments.sees(source, declared, Some(declaration))
+                && !fragments.sees(source, declared, None)
+        });
+    uses_actual_surface
+        .then(|| fragments.compiled_leaf_source())
+        .flatten()
+}
+
 pub(super) fn resolve_interface_delegation(
     table: &SymbolTable,
     index: &ResolvedModuleIndex,
@@ -1225,10 +1251,23 @@ pub(super) fn resolve_interface_delegation(
         &module as &dyn SymbolSource,
         table.libraries.as_ref() as &dyn SymbolSource,
     ]);
-    let plan = delegation_members(&symbols, index, delegating_classifier, interface)?;
+    let actual_surface_source =
+        actual_interface_surface_source(&symbols, index, source_file, interface);
+    let actual = actual_surface_source
+        .map(|file| crate::module_symbols::ModuleSymbols::for_file(table, file));
+    let actual_symbols = actual
+        .as_ref()
+        .map(|actual| CompositeSource::new(vec![actual, table.libraries.as_ref()]));
+    let plan = delegation_members(
+        actual_symbols.as_ref().unwrap_or(&symbols),
+        index,
+        delegating_classifier,
+        interface,
+    )?;
     Some(ResolvedInterfaceDelegation {
         interface: ResolvedTy::new(interface).ok()?,
         source,
+        actual_surface_source,
         members: plan.members,
         error_signature_declarations: plan.error_signature_declarations,
     })
@@ -1247,10 +1286,23 @@ pub(super) fn resolve_streamed_interface_delegation(
         &module as &dyn SymbolSource,
         platform as &dyn SymbolSource,
     ]);
-    let plan = delegation_members(&symbols, index, delegating_classifier, interface)?;
+    let actual_surface_source =
+        actual_interface_surface_source(&symbols, index, source_file, interface);
+    let actual =
+        actual_surface_source.map(|file| crate::fir::StreamedModuleSymbols::for_file(index, file));
+    let actual_symbols = actual
+        .as_ref()
+        .map(|actual| CompositeSource::new(vec![actual, platform]));
+    let plan = delegation_members(
+        actual_symbols.as_ref().unwrap_or(&symbols),
+        index,
+        delegating_classifier,
+        interface,
+    )?;
     Some(ResolvedInterfaceDelegation {
         interface: ResolvedTy::new(interface).ok()?,
         source,
+        actual_surface_source,
         members: plan.members,
         error_signature_declarations: plan.error_signature_declarations,
     })

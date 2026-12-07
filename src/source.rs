@@ -297,6 +297,22 @@ impl SourceFragments {
             .map(|&(actual, _)| actual)
     }
 
+    /// A source of the compiled leaf sees every fragment of this compilation. Source-level
+    /// checking keeps its own fragment; generated declarations can use the leaf's actual surface.
+    pub(crate) fn compiled_leaf_source(&self) -> Option<u32> {
+        let members = self
+            .fragments
+            .iter()
+            .flatten()
+            .fold(0, |members, fragment| members | fragment.member);
+        self.fragments
+            .iter()
+            .position(|fragment| {
+                fragment.is_some_and(|fragment| fragment.visible & members == members)
+            })
+            .map(|index| u32::try_from(index).expect("too many source files"))
+    }
+
     /// Whether a reference in source `from` sees the `typealias` `identity`.
     pub(crate) fn sees_alias(&self, from: Option<u32>, identity: crate::types::TypeName) -> bool {
         self.sees(from, self.alias_sources.get(&identity).copied(), None)
