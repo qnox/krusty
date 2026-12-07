@@ -5,9 +5,7 @@
 import kotlin.reflect.KMutableProperty0
 import kotlin.reflect.KMutableProperty1
 
-class User : Holder() {
-    val viaDelegate: String by this::label
-}
+class User : Holder()
 
 fun box(): String {
     val holder = Holder()
@@ -17,7 +15,8 @@ fun box(): String {
     val unbound: KMutableProperty1<Holder, String> = Holder::label
     unbound.set(holder, "O")
     if (unbound.get(holder) != "O" || unbound.name != "label") return "Fail unbound"
-    if (User().viaDelegate != "base") return "Fail inherited: ${User().viaDelegate}"
+    val inherited: KMutableProperty0<String> = User()::label
+    if (inherited.get() != "base") return "Fail inherited: ${inherited.get()}"
     val global: KMutableProperty0<Int> = ::counter
     global.set(global.get() + 2)
     if (counter != 2) return "Fail package: $counter"
