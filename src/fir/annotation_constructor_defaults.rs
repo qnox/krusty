@@ -17,6 +17,7 @@ pub(crate) fn publish_checked_annotation_defaults(
     index: &mut ResolvedModuleIndex,
     store: &DefaultArgumentStore,
 ) {
+    publish_empty_parameterless_defaults(index);
     let callables = index.annotation_constructor_callables();
     let mut folder = Folder {
         index,
@@ -31,6 +32,34 @@ pub(crate) fn publish_checked_annotation_defaults(
         .collect::<Vec<_>>();
     for (callable, defaults) in folded {
         index.replace_annotation_constructor_defaults(callable, defaults);
+    }
+}
+
+/// A retained expect annotation may share its classifier identity with its actual. Its own
+/// zero-parameter constructor still owns an empty defaults record.
+fn publish_empty_parameterless_defaults(index: &mut ResolvedModuleIndex) {
+    use crate::fir::{DeclarationFlags, DeclarationKind};
+
+    let missing = index
+        .callable_headers()
+        .filter(|callable| {
+            index.annotation_constructor_defaults(callable.id).is_none()
+                && index
+                    .declaration_header(callable.declaration)
+                    .is_some_and(|header| header.kind == DeclarationKind::Constructor)
+                && index
+                    .signature(callable.declaration)
+                    .is_some_and(|signature| signature.parameters.is_empty())
+                && index
+                    .declaration_anchor(callable.declaration)
+                    .and_then(|anchor| anchor.owner)
+                    .and_then(|owner| index.declaration_header(owner))
+                    .is_some_and(|owner| owner.flags.has(DeclarationFlags::ANNOTATION_CLASS))
+        })
+        .map(|callable| callable.id)
+        .collect::<Vec<_>>();
+    for callable in missing {
+        index.publish_annotation_constructor_defaults(callable, []);
     }
 }
 

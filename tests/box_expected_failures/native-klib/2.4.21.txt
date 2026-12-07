@@ -7,7 +7,6 @@ annotations/instances/AnnotationInstantiationWithArray.kt
 annotations/instances/annotationFromStdlib.kt
 annotations/instances/annotationInstancesEmptyDefaultLowered.kt
 annotations/instances/inInlineFunction.kt
-annotations/instances/multifileEqHc.kt
 annotations/instances/multimoduleTypeParams.kt
 associatedObjects/associatedObjectNested.kt
 associatedObjects/findAssociatedObject.kt
@@ -211,7 +210,6 @@ multiplatform/k2/basic/nameBasedDestructuringShortForm.kt
 multiplatform/k2/basic/overridesOfExpectMembers.kt
 multiplatform/k2/basic/substitutionOverrideInCommonModule.kt
 multiplatform/k2/basic/widerVisibilityInActualClassifier.kt
-multiplatform/k2/defaultArguments/kt67488.kt
 multiplatform/k2/delegation/delegationToExpectInterface_noNewMembers.kt
 multiplatform/k2/hmpp/defaultImplsMultiInheritance.kt
 multiplatform/k2/hmpp/defaultImplsMultiInheritanceConflictDefaults.kt

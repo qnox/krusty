@@ -60,6 +60,7 @@ impl Body<'_> {
                 }
                 let classifier = target
                     .kotlin_class_internal()
+                    .or_else(|| (target == Ty::Unit).then(wk::unit))
                     .ok_or_else(|| format!("a class literal of `{}`", describe(target)))?;
                 let info = self.type_info(classifier)?;
                 self.register_class_test(info, target);
