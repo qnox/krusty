@@ -418,7 +418,6 @@ mod source_type_resolution;
 mod standalone_qualifier_type_arguments;
 mod static_access_type_arguments;
 mod symbol_display;
-mod type_test_planning;
 mod type_use_annotation_publication;
 use source_fragment::SourceFragmentMode;
 use source_generic_signatures::{
@@ -2670,6 +2669,7 @@ pub enum ExprLowering {
     /// checks when `T` is a type parameter.
     RuntimeCast {
         erased: Option<Ty>,
+        same_erased_upper_bound: bool,
     },
     /// `receiver.(callable)` after the callable has been proven to have an extension-function type.
     /// `target` is the complete unbound function shape (context parameters, extension receiver, value
@@ -27893,75 +27893,6 @@ impl<'a> Checker<'a> {
         self.implicit_receiver_types(scope)
     }
 
-    /// Preserve the receiver selected for a bare member access, including a receiver-lambda capture.
-    /// Lowering must not repeat this lookup.
-    fn mark_implicit_receiver_selection(&mut self, expression: ExprId, receiver: ImplicitReceiver) {
-        if receiver.ty != receiver.declared_ty {
-            if let Some(owner) = receiver.ty.non_null().obj_internal() {
-                self.narrowed_this_member.insert(expression, owner);
-            }
-        }
-        if self.is_script_receiver(receiver.declared_ty) {
-            self.script_receiver_members.insert(expression);
-        }
-        let selection = self.implicit_receiver_selection(receiver);
-        let current = selection.current;
-        let receiver_depth = selection.receiver_depth;
-        self.implicit_receiver_selections
-            .insert(expression, selection);
-        self.implicit_receiver_identities
-            .insert(expression, receiver.identity);
-        self.anonymous_super_read_provenance.insert(
-            expression,
-            AnonymousSuperReadProvenance::ImplicitReceiver {
-                identity: receiver.identity,
-                current,
-                receiver_depth,
-            },
-        );
-        self.record_dsl_scope_use(expression, receiver);
-        self.mark_extension_receiver_used(expression, receiver);
-    }
-
-    fn implicit_receiver_selection(&self, receiver: ImplicitReceiver) -> ImplicitReceiverSelection {
-        // A flow intersection is a semantic view of the receiver value, not a type it can be
-        // loaded as: the value keeps its declared type, and a member owned by one constituent
-        // reaches it through the smart cast recorded in `narrowed_this_member`.
-        let ty = if matches!(receiver.ty.non_null().kind(), TyKind::Intersection(_)) {
-            receiver.declared_ty
-        } else {
-            receiver.ty
-        };
-        ImplicitReceiverSelection {
-            ty,
-            current: receiver.current,
-            receiver_depth: receiver.receiver_depth,
-            classifier: receiver
-                .class_receiver
-                .then(|| {
-                    self.resolved_index?
-                        .classifier_declaration(receiver.ty.non_null().kotlin_class_internal()?)
-                })
-                .flatten(),
-            context_binding: None,
-            singleton: self.implicit_singleton_value(
-                receiver.ty,
-                receiver.current || self.object_method_dispatch_this(&receiver),
-            ),
-            context_parameter: receiver
-                .receiver_role
-                .is_some_and(ReceiverDeclarationRole::is_context_parameter),
-            context_receiver_role: receiver
-                .receiver_role
-                .filter(|role| role.is_context_parameter()),
-            construction_sites: self
-                .constructor_receiver_frames
-                .iter()
-                .filter_map(|frame| frame.selected(receiver))
-                .collect(),
-        }
-    }
-
     /// Account for a semantic receiver selection that has no source receiver expression.
     ///
     /// An `inner` superclass constructor receives its enclosing instance as an implicit constructor
@@ -39005,7 +38936,8 @@ impl<'a> Checker<'a> {
                         self.read_flow_roots
                             .insert(e, scope::PathRoot::Receiver(receiver.identity));
                         receiver.ty = ty;
-                        self.mark_implicit_receiver_selection(e, receiver);
+                        let selection = self.implicit_receiver_selection(receiver);
+                        self.record_implicit_receiver_selection(e, receiver, selection);
                     }
                 }
                 ty
@@ -39792,7 +39724,7 @@ impl<'a> Checker<'a> {
             }
             let source = self.fed_source();
             let same_erased_upper_bound =
-                type_test_planning::same_erased_upper_bound(&source, ot, runtime_type);
+                crate::erased_upper_bound::same_erased_upper_bound(&source, ot, runtime_type);
             self.expr_lowers.insert(
                 e,
                 ExprLowering::RuntimeTypeTest {
@@ -39889,9 +39821,7 @@ impl<'a> Checker<'a> {
             // A safe cast `x as? T` has type `T?` — `null` on a runtime mismatch. For a primitive `T`
             // (`as? Int`) that nullable form is the boxed wrapper (`Int?`). A plain `x as T` keeps `T`.
             let tt = self.cast_target_with_operand_arguments(operand_ty, tt);
-            let erased = self.runtime_cast_erasure(scope, tt, nullable);
-            self.expr_lowers
-                .insert(e, ExprLowering::RuntimeCast { erased });
+            self.plan_runtime_cast(scope, e, operand_ty, tt, nullable);
             if nullable {
                 Ty::nullable(tt)
             } else {

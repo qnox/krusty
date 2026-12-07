@@ -3,6 +3,49 @@
 use super::*;
 use krusty::types::TypeName;
 
+/// The runtime ABI of a box whose descriptor is owned by Native's runtime.
+pub(super) enum RuntimeValueBoxAbi {
+    Reference {
+        allocate: &'static str,
+        read: &'static str,
+    },
+    Address,
+}
+
+pub(super) struct RuntimeValueBox {
+    pub(super) abi: RuntimeValueBoxAbi,
+    pub(super) descriptor: &'static str,
+}
+
+pub(super) fn runtime_value_box(
+    classifiers: &dyn krusty::backend::BackendClassifierSource,
+    classifier: TypeName,
+) -> Option<RuntimeValueBox> {
+    if classifier.matches("kotlin/Result") {
+        return Some(RuntimeValueBox {
+            abi: RuntimeValueBoxAbi::Reference {
+                allocate: "kt_result_box",
+                read: "kt_result_unbox",
+            },
+            descriptor: "kt_type_result",
+        });
+    }
+    if !krusty::backend::address_carriers::is_declared_address_class(classifiers, classifier) {
+        return None;
+    }
+    let descriptor = if classifier.matches("kotlin/native/internal/NativePtr") {
+        "kt_type_native_ptr"
+    } else if classifier.matches("kotlinx/cinterop/CPointer") {
+        "kt_type_c_pointer"
+    } else {
+        return None;
+    };
+    Some(RuntimeValueBox {
+        abi: RuntimeValueBoxAbi::Address,
+        descriptor,
+    })
+}
+
 impl BodyLowering<'_, '_, '_> {
     /// An expression coerced to the carrier of `target`.
     pub(super) fn coerce(&mut self, arg: u32, target: Ty) -> Result<Option<Value>, Unsupported> {
@@ -59,7 +102,13 @@ impl BodyLowering<'_, '_, '_> {
         internal: TypeName,
         args: &[u32],
     ) -> Option<Result<Option<Value>, Unsupported>> {
-        if !super::super::super::intrinsics::constructs_as_its_value(internal) {
+        // The pointer classes hold only the address they wrap
+        // ([`krusty::backend::address_carriers`]).
+        let address = krusty::backend::address_carriers::is_declared_address_class(
+            self.file.classifiers,
+            internal,
+        ) && !internal.matches("kotlin/native/internal/NonNullNativePtr");
+        if !address && !super::super::super::intrinsics::constructs_as_its_value(internal) {
             return None;
         }
         let [argument] = args else {
@@ -92,8 +141,22 @@ impl BodyLowering<'_, '_, '_> {
         value: Value,
         classifier: TypeName,
     ) -> Result<Value, Unsupported> {
-        if let Some(runtime) = super::super::super::intrinsics::runtime_value_box(classifier) {
-            let boxed = self.runtime_call(runtime.allocate, &[any()], any(), &[value])?;
+        if let Some(runtime) = runtime_value_box(self.file.classifiers, classifier) {
+            let boxed = match runtime.abi {
+                RuntimeValueBoxAbi::Reference { allocate, .. } => {
+                    self.runtime_call(allocate, &[any()], any(), &[value])?
+                }
+                RuntimeValueBoxAbi::Address => {
+                    let descriptor = self.file.import_data(runtime.descriptor)?;
+                    let descriptor = self.data_address(descriptor);
+                    self.runtime_call(
+                        "kt_address_box",
+                        &[Ty::Long, any()],
+                        any(),
+                        &[value, descriptor],
+                    )?
+                }
+            };
             return Ok(boxed.expect("a runtime box answers a reference"));
         }
         let class = match self.value_class(classifier)? {
@@ -116,9 +179,23 @@ impl BodyLowering<'_, '_, '_> {
         object: Value,
         classifier: TypeName,
     ) -> Result<Value, Unsupported> {
-        if let Some(runtime) = super::super::super::intrinsics::runtime_value_box(classifier) {
-            let value = self.runtime_call(runtime.read, &[any()], any(), &[object])?;
-            return Ok(value.expect("a runtime unbox answers a reference"));
+        if let Some(runtime) = runtime_value_box(self.file.classifiers, classifier) {
+            let value = match runtime.abi {
+                RuntimeValueBoxAbi::Reference { read, .. } => {
+                    self.runtime_call(read, &[any()], any(), &[object])?
+                }
+                RuntimeValueBoxAbi::Address => {
+                    let descriptor = self.file.import_data(runtime.descriptor)?;
+                    let descriptor = self.data_address(descriptor);
+                    self.runtime_call(
+                        "kt_address_unbox",
+                        &[any(), any()],
+                        Ty::Long,
+                        &[object, descriptor],
+                    )?
+                }
+            };
+            return Ok(value.expect("a runtime unbox answers its underlying value"));
         }
         let class = match self.value_class(classifier)? {
             ValueClassHome::Here(class) => class,
