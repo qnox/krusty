@@ -684,6 +684,12 @@ impl Emitter<'_> {
                     }
                     None => {
                         let arg = self.unboxed_reference_source(arg, type_operand);
+                        if let Some(wrapper) = self.emit_retained_wrapper(arg, code) {
+                            return (wrapper, wrapper);
+                        }
+                        if let Some(wrapper) = self.emit_retained_array_element(arg, code) {
+                            return (wrapper, wrapper);
+                        }
                         self.emit_type_op_operand(arg, code)
                     }
                 },
@@ -852,6 +858,13 @@ impl Emitter<'_> {
             return None;
         };
         let (arg, type_operand) = (*arg, *type_operand);
+        // A reference consumer of an array element or a call that already returned this wrapper
+        // keeps that reference. Stripping the coercion would unbox it and box a new one.
+        if self.retained_array_element(arg).is_some()
+            || self.retained_wrapper_producer(arg).is_some()
+        {
+            return None;
+        }
         let logical = self
             .ir
             .logical_type(arg)

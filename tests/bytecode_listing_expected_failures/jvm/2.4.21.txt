@@ -121,8 +121,6 @@ sam/reusedSamWrapperClasses.kt
 sam/samWithContravariantProjection.kt
 sam/severalProxyFunsInInit.kt
 sam/wrapperInlinedFromAnotherClass.kt
-sealed/annotationsOnSealedConstructor.kt
-sealed/permittedSubclasses_1_7.kt
 specialBridges/abstractIterables.kt
 specialBridges/abstractMutableCollectionOfPrimitive.kt
 specialBridges/abstractMutableListOfPrimitive.kt
