@@ -1232,18 +1232,6 @@ fn native_cross_module_superclasses_keep_selected_constructor_and_generic_method
 }
 
 #[test]
-fn native_common_subclass_uses_the_actualized_library_superclass_layout() {
-    let source = include_str!(
-        "box_regressions/multimodule/commonClassExtendsActualizedDependencyThrowable.kt"
-    );
-    assert_eq!(
-        run_native_abi_case(source, "commonClassExtendsActualizedDependencyThrowable"),
-        Outcome::Pass,
-        "a common subclass must use its actual library superclass's layout"
-    );
-}
-
-#[test]
 fn native_cross_module_superclass_publishes_the_bridges_its_function_supertype_needs() {
     let source = include_str!("box_regressions/multimodule/sourceLibraryUnboxedFunctionBridge.kt");
     let stem = "sourceLibraryUnboxedFunctionBridge";

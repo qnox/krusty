@@ -46,28 +46,8 @@ pub(super) fn dependency_superclasses(
             .unwrap_or_default()
             .iter()
             .filter(|ancestor| ancestor.depth != 0)
-            .flat_map(move |ancestor| {
-                let name = ancestor.classifier;
-                let realized = crate::symbol_source::realized_classifier(name, &|classifier| {
-                    source.actualized_expect(classifier)
-                });
-                // The module's checked common hierarchy names the expect. The dispatch plan
-                // also needs the actual alias target and its own possibly different ancestors.
-                let realized_hierarchy = realized
-                    .and_then(|target| {
-                        let declaration = source.classifier(target)?;
-                        Some(crate::symbol_resolver::applied_hierarchy(
-                            source,
-                            declaration.declared_self_type(target),
-                        ))
-                    })
-                    .unwrap_or_default();
-                std::iter::once(name).chain(
-                    realized_hierarchy
-                        .into_iter()
-                        .map(|(classifier, _, _)| classifier),
-                )
-            })
+            .map(|ancestor| ancestor.classifier)
+            .collect::<Vec<_>>()
     });
     let template_ancestors = template_superclasses.iter().flat_map(|&classifier| {
         source
