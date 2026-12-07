@@ -21,6 +21,7 @@ mod callable_access;
 pub mod compilation_target;
 pub mod compiler;
 pub mod conformance;
+pub(crate) mod erased_upper_bound;
 pub(crate) use krusty_core::context_parameters;
 pub mod contracts;
 mod declaration_validation;

@@ -4,6 +4,7 @@
 
 use super::common;
 use super::diagnostics_parity_support::errors;
+use super::diagnostics_parity_support::expected_unsafe_call;
 
 #[test]
 fn java_sam_accepts_a_non_null_explicit_parameter() {
@@ -188,7 +189,7 @@ fn nullable_java_sam_parameter_rejects_a_non_null_lambda() {
 }
 
 /// An explicit `String?` on a Java constructor's functional parameter stays `String?`. The
-/// inferred lambda parameter rejects a bare call the way kotlinc 2.4.21 does.
+/// inferred lambda parameter rejects a bare call with kotlinc's diagnostic for the selected release.
 #[test]
 fn explicit_nullable_java_type_argument_rejects_an_unsafe_call() {
     const FACE: &str = "public class J<T> {\n\
@@ -243,12 +244,7 @@ fn explicit_nullable_java_type_argument_rejects_an_unsafe_call() {
                 error.message.as_str()
             ))
             .collect::<Vec<_>>(),
-        [(
-            "main.kt",
-            3,
-            10,
-            "only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'String?'."
-        )]
+        [("main.kt", 3, 10, expected_unsafe_call("String?").as_str())]
     );
 }
 
@@ -304,12 +300,7 @@ fn explicit_nullable_java_type_argument_rejects_an_unsafe_call_on_a_member_retur
                 error.message.as_str()
             ))
             .collect::<Vec<_>>(),
-        [(
-            "Return.kt",
-            2,
-            23,
-            "only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'String?'."
-        )]
+        [("Return.kt", 2, 23, expected_unsafe_call("String?").as_str())]
     );
 }
 
@@ -372,7 +363,7 @@ fn explicit_nullable_java_type_argument_rejects_an_unsafe_call_on_a_nested_list(
             "NestedSam.kt",
             3,
             14,
-            "only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'String?'."
+            expected_unsafe_call("String?").as_str()
         )]
     );
 }

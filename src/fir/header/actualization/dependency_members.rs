@@ -19,6 +19,7 @@ use crate::types::{Ty, TyKind};
 pub struct InheritedDependencyMember {
     pub(crate) kind: DeclarationKind,
     pub(crate) name: String,
+    pub(crate) actual_target: Option<crate::source::ActualizedAliasFunction>,
     /// The value parameters of a function; empty for a property.
     pub(crate) parameters: Box<[Ty]>,
     /// The names of those parameters, as the declaring class wrote them. Empty when the provider
@@ -56,10 +57,10 @@ impl AnnotationConstructorDefaults {
 }
 
 /// What the inherited members of one name prove about an `expect` member.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Discharge {
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Discharge<'a> {
     /// Exactly one inherited member implements it.
-    Implemented,
+    Implemented(&'a InheritedDependencyMember),
     /// No inherited member implements it, and every one was compared in full.
     Owed,
     /// No inherited member implements it, but one of them states a shape the record cannot
@@ -221,19 +222,23 @@ pub(super) fn implementations<'a>(
     expect: &DeclarationStub,
     name: &str,
     members: impl Iterator<Item = &'a InheritedDependencyMember>,
-) -> Discharge {
-    let mut implementing = 0;
+) -> Discharge<'a> {
+    let mut implementing = None;
     let mut unprovable = false;
     for member in members {
         match implements(headers, bindings, actualized_aliases, expect, name, member) {
-            Some(true) => implementing += 1,
+            Some(true) => {
+                if implementing.replace(member).is_some() {
+                    return Discharge::Owed;
+                }
+            }
             Some(false) => {}
             None => unprovable = true,
         }
     }
     match (implementing, unprovable) {
-        (1, _) => Discharge::Implemented,
-        (0, true) => Discharge::Unprovable,
+        (Some(member), _) => Discharge::Implemented(member),
+        (None, true) => Discharge::Unprovable,
         _ => Discharge::Owed,
     }
 }

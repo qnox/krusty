@@ -86,3 +86,57 @@ fn a_class_token_is_a_kclass_to_an_erased_test() {
         .expect("kotlinc must run the KClass type-check fixture");
     super::expect_wasm_box(source, "kClassTypeChecks");
 }
+
+#[test]
+fn type_of_with_recursive_bounds_declines_on_both_hosts() {
+    use krusty::compilation_target::CompilationTarget;
+
+    // Enable the common frontend's recursive-type support to exercise the Wasm backend rejection.
+    const FEATURE: &str = "JvmSupportRecursiveTypeOf";
+    let reference_options = [format!("-XXLanguage:+{FEATURE}")];
+    for (stem, declaration, arguments) in [
+        ("directBound", "<T : Comparable<T>>", "<Int>"),
+        ("reachableBound", "<T : U, U : Comparable<U>>", "<Int, Int>"),
+    ] {
+        let source = format!(
+            "// LANGUAGE: +{FEATURE}\n\
+             import kotlin.reflect.typeOf\n\
+             fun {declaration} describe(): String = typeOf<List<T>>().toString()\n\
+             fun box(): String = describe{arguments}()\n"
+        );
+        for (target, reference_target) in [
+            (WasmTarget::Js, CompilationTarget::WasmJs),
+            (WasmTarget::Wasi, CompilationTarget::WasmWasi),
+        ] {
+            let lane = WasmLane { target };
+            assert!(focused_wasm_lane_available(&lane, stem));
+            let work = crate::common::scratch_dir().expect("Wasm reference directory");
+            let name = format!("{stem}.kt");
+            let path = work.join(&name);
+            std::fs::write(&path, format!("{source}fun main() {{ print(box()) }}\n"))
+                .expect("write Wasm reference program");
+            let error = crate::reference_wasm_program::run_wasm_reference_program_with(
+                reference_target,
+                &work,
+                &[path],
+                &reference_options,
+            )
+            .expect("the exact Kotlin/Wasm compiler is provisioned")
+            .expect_err("kotlinc was expected to reject the recursive bounds");
+            assert!(
+                error.starts_with("reference program:")
+                    && error.contains(
+                        "Non-reified type parameters with recursive bounds are not supported yet"
+                    ),
+                "{reference_target:?} {stem}: {error}"
+            );
+            let outcome = lane.compile_and_run(&work, stem, &[(name, source.clone())], &source);
+            assert!(
+                matches!(&outcome, Outcome::Declined(reason)
+                    if reason.contains("type parameter with recursive bounds")),
+                "{target:?} {stem}: {outcome:?}"
+            );
+            std::fs::remove_dir_all(&work).expect("remove Wasm reference directory");
+        }
+    }
+}
