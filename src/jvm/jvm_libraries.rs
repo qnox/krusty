@@ -2359,6 +2359,7 @@ impl JvmLibraries {
                 },
                 is_kotlin: has_kotlin_metadata,
                 is_data: ci.meta.is_data,
+                is_full_value: ci.meta.is_value && ci.meta.inline.is_none(),
                 access: classifier_facts::classifier_access(&ci),
                 source_file: None,
                 stable_declaration: None,
