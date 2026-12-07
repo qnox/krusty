@@ -85,6 +85,7 @@ impl Checker<'_> {
             }
             let realized = match &actual {
                 Some((actual_owner, target)) => {
+                    crate::trace_compiler!("fir", "dependency super constructor lookup {owner} {actual_owner} {:?} {:?}", constructor.stable_declaration, constructor.stable_declaration.and_then(|id| self.module.actualized_alias_callable(id)));
                     let Some(paired) = constructor
                         .stable_declaration
                         .and_then(|expect| self.module.actualized_alias_callable(expect))

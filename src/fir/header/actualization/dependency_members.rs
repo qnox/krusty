@@ -226,7 +226,11 @@ pub(super) fn implementations<'a>(
     let mut implementing = None;
     let mut unprovable = false;
     for member in members {
-        match implements(headers, bindings, actualized_aliases, expect, name, member) {
+        let comparison = implements(headers, bindings, actualized_aliases, expect, name, member);
+        if expect.kind == DeclarationKind::Constructor && member.kind == DeclarationKind::Constructor {
+            crate::trace_compiler!("fir", "dependency constructor comparison {:?} {:?} => {:?}", expect.id, member, comparison);
+        }
+        match comparison {
             Some(true) => {
                 if implementing.replace(member).is_some() {
                     return Discharge::Owed;

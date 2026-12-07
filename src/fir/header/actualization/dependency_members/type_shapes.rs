@@ -69,6 +69,7 @@ impl<'a> DependencyTypes<'a> {
     /// Some(false) is conclusive incompatibility. Unknown provider shapes propagate as None.
     pub(super) fn matches(&self, written: HeaderTypeId, mut actual: Ty) -> Option<bool> {
         let header = self.headers.syntax.ty(written)?;
+        crate::trace_compiler!("fir", "dependency shape comparison {written:?} {actual:?} {:?} {:?} {:?}", header.kind, self.expect_formals, self.actual_formals);
         let flags = header.flags;
         if flags.star_projection() || matches!(actual.kind(), TyKind::StarProjection(_)) {
             return Some(
