@@ -37,6 +37,13 @@ impl<'a> CheckerModuleSymbols<'a> {
         }
     }
 
+    pub(super) fn expect_actual_target(&self, internal: TypeName) -> Option<TypeName> {
+        match self {
+            Self::Legacy(source) => source.expect_actual_target(internal),
+            Self::Streamed(source) => source.expect_actual_target(internal),
+        }
+    }
+
     pub(super) fn type_parameter_extra_bounds(&self, identity: &str) -> Vec<Ty> {
         match self {
             Self::Legacy(source) => source.type_parameter_extra_bounds(identity),

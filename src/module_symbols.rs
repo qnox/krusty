@@ -49,6 +49,18 @@ impl<'a> ModuleSymbols<'a> {
         }
     }
 
+    /// The classifier the `actual typealias` of the `expect` classifier `internal` names, whichever
+    /// source sees the alias: a common source types the `expect` classifier as its own, yet every
+    /// target realizes what the alias names.
+    pub(crate) fn expect_actual_target(&self, internal: TypeName) -> Option<TypeName> {
+        self.syms
+            .source_fragments
+            .is_aliased_expect(internal)
+            .then(|| self.type_alias_binding(internal))
+            .flatten()
+            .map(|alias| alias.target)
+    }
+
     pub(crate) fn type_alias_binding(
         &self,
         identity: TypeName,

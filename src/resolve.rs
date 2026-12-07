@@ -30074,6 +30074,15 @@ impl<'a> Checker<'a> {
             return Vec::new();
         };
         let bindings = crate::symbol_resolver::classifier_bindings(&base, applied_supertype);
+        // A common source selects among the constructors of an `expect` class, yet every target
+        // realizes the `actual typealias` that actualizes it. When that alias names a library
+        // class, the pairing of each constructor is declaration evidence the common selection
+        // cannot see, so it is made here against the alias target's own constructors.
+        let actual = self
+            .module
+            .expect_actual_target(owner)
+            .and_then(|target| self.resolved_type_name(target).map(|base| (target, base)))
+            .filter(|(_, target)| target.source_file.is_none());
         let mut candidates = Vec::new();
         for constructor in &base.constructors {
             if !self.callable_accessible(
@@ -30083,6 +30092,21 @@ impl<'a> Checker<'a> {
             ) {
                 continue;
             }
+            let realized = match &actual {
+                Some((target, base)) => {
+                    let paired = base.constructors.iter().find(|actual| {
+                        actual.context_count == constructor.context_count
+                            && actual.constructor_declaration_params()
+                                == constructor.constructor_declaration_params()
+                    });
+                    let Some(paired) = paired.filter(|paired| paired.external_identity.is_some())
+                    else {
+                        continue;
+                    };
+                    Some((*target, paired))
+                }
+                None => None,
+            };
             let params = constructor
                 .params
                 .iter()
@@ -30102,22 +30126,25 @@ impl<'a> Checker<'a> {
                 call_sig.param_defaults,
                 call_sig.vararg_index,
             );
-            let supports_default_abi = constructor.default_realization.is_some();
+            let supports_default_abi = realized
+                .map_or(constructor, |(_, paired)| paired)
+                .default_realization
+                .is_some();
+            let (owner, selected) = realized.unwrap_or((owner, constructor));
             candidates.push(CtorDelegationCandidate {
                 target: ResolvedCtorDelegationTarget::Super {
                     owner,
                     params: params.clone(),
-                    declaration_params: constructor.constructor_declaration_params().to_vec(),
+                    declaration_params: selected.constructor_declaration_params().to_vec(),
                     implicit_outer: base.outer_instance,
-                    stable_declaration: constructor.stable_declaration,
-                    external_identity: constructor.external_identity,
+                    stable_declaration: selected.stable_declaration,
+                    external_identity: selected.external_identity,
                 },
                 context_count: constructor.context_count,
                 param_names: call_sig.param_names,
                 defaults: call_sig.param_defaults.to_vec(),
                 vararg: call_sig.vararg_index,
-                supports_default_abi: constructor.stable_declaration.is_some()
-                    || supports_default_abi,
+                supports_default_abi: selected.stable_declaration.is_some() || supports_default_abi,
                 low_priority: constructor.annotations.contains(&crate::types::type_name(
                     "kotlin/internal/LowPriorityInOverloadResolution",
                 )),
