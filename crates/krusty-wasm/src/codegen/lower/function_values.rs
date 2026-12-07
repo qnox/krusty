@@ -166,7 +166,8 @@ impl Body<'_> {
             FunctionEquality::Identity => self.runtime.identity.hash_code,
             FunctionEquality::Declaration { .. } => self.runtime.callable_references.hash_code,
         };
-        let to_string = match function_value_names::named_shape(self.ir.expr(site), instance) {
+        let named_shape = function_value_names::named_shape(self.ir.expr(site), instance);
+        let to_string = match named_shape {
             Some(shape) => {
                 let codes: Vec<String> = params[..captures.len()]
                     .iter()
@@ -411,6 +412,22 @@ impl Body<'_> {
             },
             None,
         )?;
+        // The reference's reflective classifiers were recorded on the node. Map each identity,
+        // and the classifiers above it, onto this object's interface set.
+        for identity in reference
+            .reflective_classifiers
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .copied()
+        {
+            for classifier in classifier_and_supertypes(self.classifiers, identity) {
+                self.runtime
+                    .objects
+                    .interfaces
+                    .instance_of(class, classifier);
+            }
+        }
         // A reference answers `KCallable.name` with its declaration's name, whatever type the
         // program reads it through. One that cannot say its name gets no `name` member.
         if let Some(name) = krusty::backend::reference_names::callable_reference_name(
