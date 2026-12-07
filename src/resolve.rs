@@ -8186,7 +8186,7 @@ impl<'a> Checker<'a> {
                     let searched = declared_supertypes
                         .iter()
                         .copied()
-                        .filter(|ty| ty.obj_internal().is_none_or(&matches_qual))
+                        .filter(|ty| ty.obj_internal().is_none_or(matches_qual))
                         .collect::<Vec<_>>();
                     self.report_failed_super_call(
                         scope,
