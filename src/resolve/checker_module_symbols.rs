@@ -37,10 +37,13 @@ impl<'a> CheckerModuleSymbols<'a> {
         }
     }
 
-    pub(super) fn expect_actual_target(&self, internal: TypeName) -> Option<TypeName> {
+    pub(super) fn expect_actual_alias(
+        &self,
+        internal: TypeName,
+    ) -> Option<crate::libraries::AliasExpansion> {
         match self {
-            Self::Legacy(source) => source.expect_actual_target(internal),
-            Self::Streamed(source) => source.expect_actual_target(internal),
+            Self::Legacy(source) => source.expect_actual_alias(internal),
+            Self::Streamed(source) => source.expect_actual_alias(internal),
         }
     }
 

@@ -30008,6 +30008,48 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Whether `actual`, a constructor of the class the `actual typealias` `alias` names, realizes
+    /// `expect`, a constructor of the `expect` class `expect_class`: both take the same parameters
+    /// once the formals of each class are written as the alias's own, so a generic `expect` class
+    /// pairs through the arguments its alias applies to its target.
+    fn actual_constructor_realizes(
+        expect_class: &crate::libraries::LibraryType,
+        expect: &crate::libraries::LibraryMember,
+        alias: &crate::libraries::AliasExpansion,
+        actual_class: &crate::libraries::LibraryType,
+        actual: &crate::libraries::LibraryMember,
+    ) -> bool {
+        use crate::types::{TyParamBindings, TyParamName};
+        if actual.context_count != expect.context_count
+            || (actual.external_identity.is_none() && actual.stable_declaration.is_none())
+        {
+            return false;
+        }
+        // An `actual typealias` applies its target to its own formals, in order, so each formal
+        // is read off the expansion and both classes' parameters are written in them.
+        let arguments = alias.expansion.type_args();
+        if arguments.len() != alias.formals.len() || arguments.iter().any(|a| !a.is_ty_param()) {
+            return false;
+        }
+        let expect_bindings: TyParamBindings = expect_class
+            .type_params
+            .iter()
+            .map(TyParamName::from)
+            .zip(arguments.iter().copied())
+            .collect();
+        let actual_bindings =
+            crate::symbol_resolver::classifier_bindings(actual_class, alias.expansion);
+        let shapes = |parameters: &[Ty], bindings: &TyParamBindings| {
+            parameters
+                .iter()
+                .map(|&parameter| parameter.substitute_erased(bindings))
+                .collect::<Vec<_>>()
+        };
+        let expected = shapes(expect.constructor_declaration_params(), &expect_bindings);
+        let realized = shapes(actual.constructor_declaration_params(), &actual_bindings);
+        expected == realized
+    }
+
     fn super_ctor_delegation_candidates(
         &mut self,
         current: Option<TypeName>,
@@ -30078,11 +30120,10 @@ impl<'a> Checker<'a> {
         // realizes the `actual typealias` that actualizes it. When that alias names a library
         // class, the pairing of each constructor is declaration evidence the common selection
         // cannot see, so it is made here against the alias target's own constructors.
-        let actual = self
-            .module
-            .expect_actual_target(owner)
-            .and_then(|target| self.resolved_type_name(target).map(|base| (target, base)))
-            .filter(|(_, target)| target.source_file.is_none());
+        let actual = self.module.expect_actual_alias(owner).and_then(|alias| {
+            self.resolved_type_name(alias.target)
+                .map(|target| (alias, target))
+        });
         let mut candidates = Vec::new();
         for constructor in &base.constructors {
             if !self.callable_accessible(
@@ -30093,17 +30134,14 @@ impl<'a> Checker<'a> {
                 continue;
             }
             let realized = match &actual {
-                Some((target, base)) => {
-                    let paired = base.constructors.iter().find(|actual| {
-                        actual.context_count == constructor.context_count
-                            && actual.constructor_declaration_params()
-                                == constructor.constructor_declaration_params()
+                Some((alias, target)) => {
+                    let paired = target.constructors.iter().find(|actual| {
+                        Self::actual_constructor_realizes(&base, constructor, alias, target, actual)
                     });
-                    let Some(paired) = paired.filter(|paired| paired.external_identity.is_some())
-                    else {
+                    let Some(paired) = paired else {
                         continue;
                     };
-                    Some((*target, paired))
+                    Some((alias.target, paired))
                 }
                 None => None,
             };

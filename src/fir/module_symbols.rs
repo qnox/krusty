@@ -162,16 +162,18 @@ impl<'a> StreamedModuleSymbols<'a> {
         })
     }
 
-    /// The classifier the `actual typealias` of the `expect` classifier `internal` names, whichever
-    /// source sees the alias: a common source types the `expect` classifier as its own, yet every
-    /// target realizes what the alias names.
-    pub(crate) fn expect_actual_target(&self, internal: TypeName) -> Option<TypeName> {
+    /// The `actual typealias` of the `expect` classifier `internal`, whichever source sees the
+    /// alias: a common source types the `expect` classifier as its own, yet every target realizes
+    /// what the alias names.
+    pub(crate) fn expect_actual_alias(
+        &self,
+        internal: TypeName,
+    ) -> Option<crate::libraries::AliasExpansion> {
         self.index
             .source_fragments()
             .is_aliased_expect(internal)
-            .then(|| self.index.type_alias_by_identity(internal))
+            .then(|| self.type_alias_binding(internal))
             .flatten()
-            .map(|alias| alias.target)
     }
 
     /// The type-alias declaration occupying one provider key. Top-level aliases use the package's
