@@ -47,7 +47,7 @@ impl IrFile {
         let declared_here = self
             .referenced_module_properties
             .iter()
-            .filter(|(_, property)| property.source.source == source)
+            .filter(|(_, property)| property.source.source == source && !property.actualized_expect)
             .map(|(property, _)| *property);
         for property in self.checked_properties.keys().copied().chain(declared_here) {
             if !self.local_property_layouts.contains_key(&property) {
@@ -81,7 +81,9 @@ impl IrFile {
             let elsewhere = self
                 .referenced_module_properties
                 .get(&referenced)
-                .is_some_and(|property| property.source.source != source);
+                .is_some_and(|property| {
+                    property.source.source != source || property.actualized_expect
+                });
             if !elsewhere && !self.local_property_layouts.contains_key(&referenced) {
                 return Err(IncompleteIrFact::PropertyLayout(referenced));
             }
