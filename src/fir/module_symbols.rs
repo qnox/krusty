@@ -176,6 +176,15 @@ impl<'a> StreamedModuleSymbols<'a> {
             .flatten()
     }
 
+    pub(crate) fn actualized_alias_callable(
+        &self,
+        declaration: DeclarationId,
+    ) -> Option<crate::source::ActualizedAliasCallable> {
+        self.index
+            .source_fragments()
+            .actualized_alias_callable(declaration)
+    }
+
     /// The type-alias declaration occupying one provider key. Top-level aliases use the package's
     /// ordinary semantic child identity; nested aliases are declarations in their owner's Kotlin
     /// type namespace and deliberately do not use the backend `$` nested-class identity.

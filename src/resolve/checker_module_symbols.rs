@@ -47,6 +47,19 @@ impl<'a> CheckerModuleSymbols<'a> {
         }
     }
 
+    pub(super) fn actualized_alias_callable(
+        &self,
+        declaration: crate::fir::DeclarationId,
+    ) -> Option<crate::source::ActualizedAliasCallable> {
+        match self {
+            Self::Legacy(source) => source
+                .pass_one_symbols()
+                .source_fragments
+                .actualized_alias_callable(declaration),
+            Self::Streamed(source) => source.actualized_alias_callable(declaration),
+        }
+    }
+
     pub(super) fn type_parameter_extra_bounds(&self, identity: &str) -> Vec<Ty> {
         match self {
             Self::Legacy(source) => source.type_parameter_extra_bounds(identity),

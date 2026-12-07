@@ -13,13 +13,16 @@
 use super::super::*;
 use crate::types::{Ty, TyKind};
 
+mod type_shapes;
+use type_shapes::DependencyTypes;
+
 /// One member function or property the shared member hierarchy selects for a classifier's
 /// dependency supertypes.
 #[derive(Clone, Debug)]
 pub struct InheritedDependencyMember {
     pub(crate) kind: DeclarationKind,
     pub(crate) name: String,
-    pub(crate) actual_target: Option<crate::source::ActualizedAliasFunction>,
+    pub(crate) actual_target: Option<crate::source::ActualizedAliasCallable>,
     /// The value parameters of a function; empty for a property.
     pub(crate) parameters: Box<[Ty]>,
     /// The names of those parameters, as the declaring class wrote them. Empty when the provider
@@ -41,6 +44,9 @@ pub struct InheritedDependencyMember {
     /// default (a Java annotation's elements, each with or without a `default`). kotlinc lets such
     /// a constructor implement an `expect` annotation's constructor that declares no parameters.
     pub(crate) annotation_constructor: Option<AnnotationConstructorDefaults>,
+    /// A dependency constructor's declared class parameters and value vararg position.
+    pub(crate) constructor_class_formals: Box<[String]>,
+    pub(crate) constructor_vararg: Option<usize>,
 }
 
 /// Which value parameters of a dependency annotation's constructor have a default.
@@ -189,14 +195,8 @@ fn reason(
                     if parameter.flags.is_vararg() {
                         return None;
                     }
-                    type_matches(
-                        headers,
-                        bindings,
-                        actualized_aliases,
-                        expect.source,
-                        parameter.ty,
-                        *inherited,
-                    )
+                    DependencyTypes::new(headers, bindings, actualized_aliases, expect, member)
+                        .matches(parameter.ty, *inherited)
                 })
                 .collect::<Option<Vec<_>>>();
             match compared {
@@ -264,16 +264,8 @@ fn implements(
     if !states_expected_modifiers(expect, member) {
         return Some(false);
     }
-    let types = |written: HeaderTypeId, inherited: Ty| {
-        type_matches(
-            headers,
-            bindings,
-            actualized_aliases,
-            expect.source,
-            written,
-            inherited,
-        )
-    };
+    let shape = DependencyTypes::new(headers, bindings, actualized_aliases, expect, member);
+    let types = |written: HeaderTypeId, inherited: Ty| shape.matches(written, inherited);
     let all = |answers: &mut dyn Iterator<Item = Option<bool>>| {
         let mut unprovable = false;
         for answer in answers {
@@ -351,7 +343,33 @@ fn implements(
             if !headers.syntax.parameters(context_parameters).is_empty() {
                 return None;
             }
-            parameters_match(headers.syntax.parameters(parameters))
+            super::constructor_parameters_match(
+                headers.syntax.parameters(parameters),
+                super::annotation_constructor(headers, expect.id),
+                super::ActualParameterCount {
+                    count: member.parameters.len(),
+                    annotation_constructor: member.annotation_constructor.is_some(),
+                    every_parameter_defaulted: member
+                        .annotation_constructor
+                        .as_ref()
+                        .is_some_and(AnnotationConstructorDefaults::every_parameter_defaulted),
+                },
+                |index, parameter| {
+                    let vararg = member.constructor_vararg == Some(index);
+                    if parameter.flags.is_vararg() != vararg {
+                        return Some(false);
+                    }
+                    let actual = member.parameters[index];
+                    types(
+                        parameter.ty,
+                        if vararg {
+                            actual.array_read_elem()?
+                        } else {
+                            actual
+                        },
+                    )
+                },
+            )
         }
         Some(HeaderDeclarationKind::Property {
             receiver: None,
@@ -401,53 +419,4 @@ fn carries_unprojected_modifier(expect: &DeclarationStub) -> bool {
     ]
     .into_iter()
     .any(|flag| expect.flags.has(flag))
-}
-
-/// Whether the written `expect` type names the same classifier, with the same nullability and no
-/// type arguments, as `inherited`: `None` when either side has a shape this comparison does not
-/// state (type arguments, a type parameter, a definitely-non-null type, an unbound classifier). A
-/// Java platform type `T!` agrees with either nullability. An `expect` classifier an `actual
-/// typealias` actualizes is the alias's target.
-fn type_matches(
-    headers: &StreamedHeaderModule,
-    bindings: &ActualizationTypeBindings,
-    actualized_aliases: &[(crate::types::TypeName, HeaderTypeId, SourceFileId)],
-    source: SourceFileId,
-    expect: HeaderTypeId,
-    inherited: Ty,
-) -> Option<bool> {
-    let ty = headers.syntax.ty(expect)?;
-    let HeaderTypeKind::Classifier { detail, .. } = ty.kind else {
-        return None;
-    };
-    let detail = headers.syntax.classifier_type(detail)?;
-    if !headers.syntax.type_operands(detail.arguments).is_empty() || ty.flags.definitely_non_null()
-    {
-        return None;
-    }
-    let mut classifier = bindings.type_classifier(source, expect)?;
-    let mut aliases = actualized_aliases
-        .iter()
-        .filter(|(name, _, _)| *name == classifier);
-    if let (Some((_, target, alias_source)), None) = (aliases.next(), aliases.next()) {
-        classifier = bindings.type_classifier(*alias_source, *target)?;
-    }
-    let (inherited, nullability_agrees) = match inherited.kind() {
-        TyKind::PlatformNullable(inner) => (inner, true),
-        _ => (inherited, ty.flags.nullable() == inherited.is_nullable()),
-    };
-    let inherited = inherited.non_null();
-    match inherited.kind() {
-        TyKind::Unit => Some(nullability_agrees && classifier == crate::types::KOTLIN_UNIT),
-        TyKind::Obj(inherited, arguments) if arguments.is_empty() => {
-            Some(nullability_agrees && classifier == inherited)
-        }
-        // A builtin scalar (a Java `int`, Kotlin's `Int`) is the classifier it canonically is.
-        _ if inherited.is_builtin_scalar() => Some(
-            nullability_agrees
-                && crate::types::Ty::obj_name(classifier).canonical_semantic()
-                    == inherited.canonical_semantic(),
-        ),
-        _ => None,
-    }
 }

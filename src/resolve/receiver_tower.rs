@@ -477,6 +477,92 @@ impl ImplicitReceiverSelection {
     }
 }
 
+impl Checker<'_> {
+    /// Preserve the receiver selected for a bare member access, including a receiver-lambda capture.
+    /// Lowering must not repeat this lookup.
+    pub(super) fn mark_implicit_receiver_selection(
+        &mut self,
+        expression: ExprId,
+        receiver: ImplicitReceiver,
+    ) {
+        let mut selection = self.implicit_receiver_selection(receiver);
+        if receiver.ty != receiver.declared_ty {
+            if let Some(owner) = receiver.ty.non_null().obj_internal() {
+                self.narrowed_this_member.insert(expression, owner);
+                selection.ty = receiver.declared_ty;
+            }
+        }
+        self.record_implicit_receiver_selection(expression, receiver, selection);
+    }
+
+    /// Preserve the chosen coordinate and type of a receiver used as a value or by a member.
+    pub(super) fn record_implicit_receiver_selection(
+        &mut self,
+        expression: ExprId,
+        receiver: ImplicitReceiver,
+        selection: ImplicitReceiverSelection,
+    ) {
+        if self.is_script_receiver(receiver.declared_ty) {
+            self.script_receiver_members.insert(expression);
+        }
+        let current = selection.current;
+        let receiver_depth = selection.receiver_depth;
+        self.implicit_receiver_selections
+            .insert(expression, selection);
+        self.implicit_receiver_identities
+            .insert(expression, receiver.identity);
+        self.anonymous_super_read_provenance.insert(
+            expression,
+            AnonymousSuperReadProvenance::ImplicitReceiver {
+                identity: receiver.identity,
+                current,
+                receiver_depth,
+            },
+        );
+        self.record_dsl_scope_use(expression, receiver);
+        self.mark_extension_receiver_used(expression, receiver);
+    }
+
+    pub(super) fn implicit_receiver_selection(
+        &self,
+        receiver: ImplicitReceiver,
+    ) -> ImplicitReceiverSelection {
+        // A flow intersection is a semantic view of the receiver value, not a type it can be
+        // loaded as: the value keeps its declared type, and a member owned by one constituent
+        // reaches it through the smart cast recorded in `narrowed_this_member`.
+        let ty = if matches!(receiver.ty.non_null().kind(), TyKind::Intersection(_)) {
+            receiver.declared_ty
+        } else {
+            receiver.ty
+        };
+        ImplicitReceiverSelection {
+            ty,
+            current: receiver.current,
+            receiver_depth: receiver.receiver_depth,
+            classifier: receiver
+                .class_receiver
+                .then(|| {
+                    self.resolved_index?
+                        .classifier_declaration(receiver.ty.non_null().kotlin_class_internal()?)
+                })
+                .flatten(),
+            context_binding: None,
+            singleton: self.implicit_singleton_value(receiver.ty, receiver.current),
+            context_parameter: receiver
+                .receiver_role
+                .is_some_and(ReceiverDeclarationRole::is_context_parameter),
+            context_receiver_role: receiver
+                .receiver_role
+                .filter(|role| role.is_context_parameter()),
+            construction_sites: self
+                .constructor_receiver_frames
+                .iter()
+                .filter_map(|frame| frame.selected(receiver))
+                .collect(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
