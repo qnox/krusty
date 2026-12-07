@@ -4,7 +4,7 @@ use crate::ast::{ModifierKeyword, TypeAliasDecl};
 use crate::diag::{names, Span};
 use crate::features::DeprecationMigration;
 use crate::resolve::{Checker, DeprecationNames};
-use crate::types::{Ty, TypeName};
+use crate::types::Ty;
 
 impl Checker<'_> {
     pub(in crate::resolve) fn check_type_alias_annotation_target(
