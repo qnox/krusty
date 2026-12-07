@@ -1358,6 +1358,9 @@ pub struct Classpath {
     meta_fns: MetaFnsCache,
     /// Cache of each class's `@Metadata` Kotlin-name → `@JvmName` overloads (see [`MetaOverloadCache`]).
     meta_overloads: MetaOverloadCache,
+    /// Each class's method annotation table, read once per class for this classpath; see
+    /// [`declaration_annotations`].
+    method_annotation_tables: declaration_annotations::MethodAnnotationTables,
     /// Cache of resolved `LibraryType`s by global internal-name id. Kept on the reused-per-thread
     /// `Classpath` (NOT the per-compile `JvmLibraries`) so repeated classifier metadata reads — which
     /// asks for the same stdlib types across thousands of snippets — warms across compiles instead of
@@ -1606,6 +1609,7 @@ impl Classpath {
             inline_plans: RefCell::new(PlanMemo::new(META_CAP)),
             meta_fns: RefCell::new(crate::lru::LruCache::new(META_CAP)),
             meta_overloads: RefCell::new(crate::lru::LruCache::new(META_CAP)),
+            method_annotation_tables: RefCell::new(crate::lru::LruCache::new(META_CAP)),
             resolved_types: RefCell::new(HashMap::default()),
             builtins: RefCell::new(HashMap::default()),
             builtins_validated: Cell::new(false),

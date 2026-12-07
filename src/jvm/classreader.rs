@@ -19,7 +19,7 @@ mod method_annotations;
 pub use field_annotations::{field_annotations, FieldAnnotations};
 
 pub use method_annotations::{
-    method_annotations, read_method_annotation_applications, read_method_annotations,
+    method_annotations, read_method_annotation_applications, MethodAnnotationTable,
     MethodAnnotations,
 };
 
