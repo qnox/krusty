@@ -26243,53 +26243,6 @@ impl<'a> Checker<'a> {
         .is_some()
     }
 
-    fn implicit_integer_coercion_applies(
-        &self,
-        argument: ExprId,
-        expected: Ty,
-        marked_parameter: bool,
-    ) -> bool {
-        if !self
-            .file
-            .language
-            .implicit_signed_to_unsigned_integer_conversion
-            || !marked_parameter
-            || !expected.non_null().is_unsigned()
-        {
-            return false;
-        }
-        if call_arg_kind(self.file, argument, self.expr_types[argument.0 as usize])
-            .adapts_signed_integer_literal_to_unsigned(expected)
-        {
-            return true;
-        }
-        if self.constant_integer_coercion_reads.contains(&argument) {
-            return true;
-        }
-        let Some(ExprLowering::TopLevelPropertyGet(access)) = self.expr_lowers.get(&argument)
-        else {
-            return false;
-        };
-        access.property.is_const && access.property.implicit_integer_coercion
-    }
-
-    /// The selected argument is a signed literal or annotated constant that the unsigned parameter
-    /// accepts. Checked FIR reads this record and lowers it as a carrier conversion (`i2l`, `i2b`,
-    /// `i2s`); probing must keep using [`Self::implicit_integer_coercion_applies`] so a rejected
-    /// overload does not publish a conversion.
-    fn commit_implicit_integer_coercion(
-        &mut self,
-        argument: ExprId,
-        expected: Ty,
-        marked_parameter: bool,
-    ) -> bool {
-        if !self.implicit_integer_coercion_applies(argument, expected, marked_parameter) {
-            return false;
-        }
-        self.selected_numeric_conversions.insert(argument, expected);
-        true
-    }
-
     /// Declaration shape shared by semantic member-property reads and writes. The federated source
     /// covers this file, sibling source files, and the classpath, so call sites do not need origin-specific
     /// interface probes merely to preserve the dispatch shape selected during resolution.
