@@ -1986,7 +1986,9 @@ impl BodyScope<'_> {
                 ArgumentState::Uncertain
             });
         }
-        arguments.push(argument_state(ir, receiver, values)?);
+        // A computed dispatch receiver has no state bits to forward. The callee observes it
+        // normally, just as when the caller's receiver comes from an untracked local.
+        arguments.push(argument_state(ir, receiver, values).unwrap_or(ArgumentState::Uncertain));
         Some(arguments)
     }
 

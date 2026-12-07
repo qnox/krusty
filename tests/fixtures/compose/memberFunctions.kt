@@ -51,6 +51,19 @@ class Counter(var count: Int) {
     }
 }
 
+class Label(val text: String) {
+    @Composable
+    fun Read(): String = text
+}
+
+@Composable
+fun ShowLocal() {
+    val label = Label("local")
+    val first = label.Read()
+    val second = Label("direct").Read()
+    Leaf(first + second)
+}
+
 // FILE: box.kt
 package screens
 
@@ -85,5 +98,10 @@ fun box(): String {
     Holder::class.java.getMethod("Twice", Composer::class.java, Integer.TYPE)
         .invoke(Holder(), composer, 0)
     if (log.toString() != "start;start;start;end;end;start;start;end;end;end;") return log.toString()
+    log.setLength(0)
+    Class.forName("screens.MemberFunctionsKt")
+        .getMethod("ShowLocal", Composer::class.java, Integer.TYPE)
+        .invoke(null, composer, 0)
+    if (log.toString() != "start;start;end;end;") return log.toString()
     return "OK"
 }
