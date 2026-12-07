@@ -2013,7 +2013,6 @@ unsignedTypes/whenByUnsigned.kt
 vararg/boxingArgumentsForVararg.kt
 vararg/doNotCopyImmediatelyCreatedArrays.kt
 vararg/evaluationOrder.kt
-vararg/referenceToContainsFromVarargParameter.kt
 vararg/varargInTailrec.kt
 wasmStringSwitch/typeOperatorSafeCast.kt
 when/emptyWhen.kt
