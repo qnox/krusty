@@ -1038,6 +1038,26 @@ fn an_unindexed_middle_fragment_dependency_is_unresolved_as_in_kotlinc() {
 }
 
 #[test]
+fn a_context_property_expect_has_no_default_accessor_storage() {
+    let compiled = compile_sources(
+        "context(value: String)\nexpect val text: String\nfun read() = with(\"O\"){ text }\n",
+        "context(value: String)\nactual val text: String get() = value\nfun box() = read() + with(\"K\"){ text }\n",
+        |common, platform| {
+            vec![
+                "-Xmulti-platform".to_string(),
+                "-Xfragments=common,jvm".to_string(),
+                format!("-Xfragment-sources=common:{common}"),
+                format!("-Xfragment-sources=jvm:{platform}"),
+                "-Xfragment-refines=jvm:common".to_string(),
+            ]
+        },
+    );
+    assert_eq!(compiled.kotlinc.0, 0, "kotlinc: {}", compiled.kotlinc.1);
+    assert_eq!(compiled.krusty.0, 0, "krusty: {}", compiled.krusty.1);
+    assert_eq!(compiled.krusty.2, compiled.kotlinc.2);
+}
+
+#[test]
 fn a_common_subclass_cannot_name_an_actual_only_nested_class() {
     let compiled = compile_sources(
         "package p\nexpect open class A()\nclass C : A() { fun leaked(): PlatformOnly? = null }\n",
