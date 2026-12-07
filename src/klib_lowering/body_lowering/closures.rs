@@ -33,13 +33,20 @@ impl BodyLowering<'_> {
         let mut operands = Vec::new();
         let mut receivers = Vec::new();
         let mut seen = HashSet::default();
+        // The captures that hold a shared cell, by ordinal, with the cell's element type.
+        let mut cells = Vec::new();
         for symbol in self.arena.lexical_value_symbols(function) {
             if !seen.insert(symbol.clone()) {
                 continue;
             }
             let ordinal = u32::try_from(captures.len()).expect("a capture list fits u32");
+            let cell = match self.locals.get(symbol) {
+                Some(local) if local.shared => Some((local.index, local.ty)),
+                Some(_) => None,
+                None => self.captured_cell(symbol),
+            };
             let mut capture = if let Some(local) = self.locals.get(symbol) {
-                if local.mutable {
+                if local.mutable && !local.shared {
                     return unsupported("a mutable closure capture");
                 }
                 CaptureParameter {
@@ -97,12 +104,18 @@ impl BodyLowering<'_> {
                 );
                 receivers.push(receiver);
             }
-            let read = self.read(symbol)?;
-            // A prepared enclosing body may read an erased carrier. The closure stores the
-            // declaration's value, using the ordinary conversion back to that declared type.
-            let read = match self.header.value(symbol) {
-                Some(value) if value.erased.is_some() => self.coercion(read, capture.ty),
-                _ => read,
+            let read = if let Some((index, element)) = cell {
+                // The closure captures the cell itself, which it reads and writes through.
+                cells.push((ordinal, element));
+                self.ir.add_expr(IrExpr::GetValue(index))
+            } else {
+                let read = self.read(symbol)?;
+                // A prepared enclosing body may read an erased carrier. The closure stores the
+                // declaration's value, using the ordinary conversion back to that declared type.
+                match self.header.value(symbol) {
+                    Some(value) if value.erased.is_some() => self.coercion(read, capture.ty),
+                    _ => read,
+                }
             };
             operands.push(self.typed(read, capture.ty));
             captures.push(capture);
@@ -138,6 +151,11 @@ impl BodyLowering<'_> {
             .record_lambda_type_parameters(implementation, type_parameters);
         if signature.suspend {
             self.ir.suspend_funs.push(implementation);
+        }
+        for (ordinal, element) in cells {
+            self.ir
+                .shared_capture_parameters
+                .insert((implementation, ordinal), element);
         }
         self.ir.lambda_own_params_from.insert(
             implementation,
