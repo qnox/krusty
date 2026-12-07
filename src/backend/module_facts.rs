@@ -311,22 +311,6 @@ pub struct BackendModuleFacts {
     actualized_nested_expects: HashMap<TypeName, TypeName>,
 }
 
-/// The classifier an `expect` classifier stands for: the target of the `actual typealias` naming
-/// it, or, for one nested in such a class, the same-named classifier nested in that target.
-fn actualized_expect_target(
-    index: &crate::fir::ResolvedModuleIndex,
-    classifier: TypeName,
-) -> Option<TypeName> {
-    if let Some(alias) = index.type_alias_by_identity(classifier) {
-        return Some(alias.target);
-    }
-    let target = actualized_expect_target(index, classifier.nested_owner()?)?;
-    Some(crate::types::type_name_nested_child(
-        target,
-        classifier.nested_segment_ref(),
-    ))
-}
-
 impl BackendModuleFacts {
     /// Build the complete current-module backend view from stable, pending-free declaration
     /// headers. No resolver/provider record or Pass-1 parser coordinate participates.
@@ -408,7 +392,11 @@ impl BackendModuleFacts {
             if let Some(target) = declaration_header
                 .flags
                 .has(crate::fir::DeclarationFlags::EXPECT)
-                .then(|| actualized_expect_target(index, classifier.classifier))
+                .then(|| {
+                    crate::symbol_source::realized_classifier(classifier.classifier, &|name| {
+                        index.type_alias_by_identity(name).map(|alias| alias.target)
+                    })
+                })
                 .flatten()
             {
                 match index.type_alias_by_identity(classifier.classifier) {
@@ -639,6 +627,25 @@ impl BackendModuleFacts {
                 ),
             );
             classifiers.insert(classifier.classifier, Arc::new(fact));
+        }
+        if !actualized_expects.is_empty() || !actualized_nested_expects.is_empty() {
+            let names = crate::ir::actualized_classifier_identities(
+                &actualized_expects,
+                &actualized_nested_expects,
+            );
+            let realizes = crate::ir::IdentityRemap::classifiers(&names);
+            for fact in classifiers.values_mut() {
+                if fact.supertypes.iter().any(|name| names.contains_key(name)) {
+                    for supertype in &mut Arc::make_mut(fact).supertypes {
+                        *supertype = realizes.classifier(*supertype);
+                    }
+                }
+            }
+            for (_, supertypes) in source_supertypes.values_mut() {
+                for supertype in supertypes {
+                    *supertype = realizes.classifier(*supertype);
+                }
+            }
         }
         Ok(Self {
             classifiers,
@@ -1421,10 +1428,10 @@ fn visit_inline_plan(plan: &InlineBodyPlan, visit: &mut impl FnMut(Ty)) {
     }
 }
 
-/// Whether `constructor` is a constructor of an ordinary class that another file builds an
-/// instance through its declaring file's entry: a non-private constructor without context
-/// parameters of a class that is not abstract, `sealed`, an `enum`, an object, an annotation or an
-/// interface. An `inner` class's entry takes its enclosing instance first.
+/// Whether `constructor` is published so another file can construct the class through its
+/// declaring file's entry: a non-private constructor without context
+/// parameters of a class that is not abstract, `sealed`, an `enum`, an object, or an interface.
+/// An `inner` class entry takes its enclosing instance first.
 fn constructible_from_another_file(
     index: &crate::fir::ResolvedModuleIndex,
     constructor: crate::fir::DeclarationId,
@@ -1453,7 +1460,6 @@ fn constructible_from_another_file(
     };
     ![
         Flag::INTERFACE,
-        Flag::ANNOTATION_CLASS,
         Flag::ENUM,
         Flag::SINGLETON,
         Flag::ABSTRACT,

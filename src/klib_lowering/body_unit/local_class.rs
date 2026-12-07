@@ -32,10 +32,11 @@ impl<'s> Linker<'_, 's> {
         // constructor parameters its delegation names.
         let superclass = match &prepared.superclass {
             Some(superclass) => {
-                let declaration = match superclass.constructor {
-                    super::super::same_library_class::SuperclassConstructor::Local(signature) => {
-                        self.link_local_constructor(ir, signature)?.declaration
-                    }
+                let (declaration, target) = match superclass.constructor {
+                    super::super::same_library_class::SuperclassConstructor::Local(signature) => (
+                        self.link_local_constructor(ir, signature)?.declaration,
+                        None,
+                    ),
                     super::super::same_library_class::SuperclassConstructor::Library {
                         signature,
                         classifier,
@@ -56,7 +57,7 @@ impl<'s> Linker<'_, 's> {
                                 "a superclass this unit does not materialize",
                             ));
                         }
-                        linked.declaration
+                        (linked.declaration, linked.materialized)
                     }
                 };
                 let params = declaration.declared_parameters().to_vec();
@@ -65,7 +66,7 @@ impl<'s> Linker<'_, 's> {
                         "a superclass delegation passes another number of arguments".to_owned(),
                     ));
                 }
-                Some((declaration.classifier, params))
+                Some((declaration.classifier, params, target))
             }
             None => None,
         };
@@ -76,9 +77,21 @@ impl<'s> Linker<'_, 's> {
         }
         let mut class = super::super::same_library_class::installed_class(&prepared);
         // The initializer lowers the arguments the constructor passes, as its body reads them.
-        if let Some((name, params)) = superclass {
+        if let Some((name, params, target)) = superclass {
             class.superclass = name;
             class.super_ctor_params = params;
+            if let Some(target) = target {
+                class.super_ctor = target;
+            } else if ir
+                .class_id_by_name(name)
+                .is_some_and(|id| !ir.classes[id as usize].has_primary_ctor)
+            {
+                return Err(KlibBodyDeclineReason::SignatureMismatch(
+                    "a delegation to a superclass without a primary constructor names no selected \
+                     constructor"
+                        .to_owned(),
+                ));
+            }
         }
         if prepared
             .members
@@ -220,28 +233,37 @@ impl<'s> Linker<'_, 's> {
                     formals: member.formals.clone(),
                 },
             );
-            self.pending.push_back(PendingBody {
-                identity: identity.clone(),
-                arena: prepared.arena,
-                symbol: member.symbol,
-                statements: member.statements,
-                header: member.header,
-                function,
-                initialization: None,
-                value_member: None,
-                local_body: Some(super::super::same_library_class::LocalBody::Member(
-                    super::super::same_library_class::LocalMemberFields {
-                        class: class_id,
-                        declaring: prepared.declaring,
-                        receiver: prepared.self_type,
-                        fields: prepared.stored.clone(),
-                        properties: prepared.properties.clone(),
-                        outer: prepared.outer,
-                    },
-                )),
-                static_initialization: None,
-                constructor_instance: None,
-            });
+            if let Some(binding) = &member.runtime_binding {
+                ir.runtime_bindings.insert(function, binding.clone());
+            }
+            let bodyless = matches!(
+                member.runtime_binding,
+                Some(crate::ir::RuntimeBinding::Entry(_))
+            );
+            if !bodyless {
+                self.pending.push_back(PendingBody {
+                    identity: identity.clone(),
+                    arena: prepared.arena,
+                    symbol: member.symbol,
+                    statements: member.statements,
+                    header: member.header,
+                    function,
+                    initialization: None,
+                    value_member: None,
+                    local_body: Some(super::super::same_library_class::LocalBody::Member(
+                        super::super::same_library_class::LocalMemberFields {
+                            class: class_id,
+                            declaring: prepared.declaring,
+                            receiver: prepared.self_type,
+                            fields: prepared.stored.clone(),
+                            properties: prepared.properties.clone(),
+                            outer: prepared.outer,
+                        },
+                    )),
+                    static_initialization: None,
+                    constructor_instance: None,
+                });
+            }
             publish_overrides(
                 ir,
                 prepared.classifier,

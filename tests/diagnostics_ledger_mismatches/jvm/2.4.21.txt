@@ -236,7 +236,6 @@ compiler/testData/diagnostics/tests/annotations/options/targets/init.kt
 compiler/testData/diagnostics/tests/annotations/options/targets/java.kt
 compiler/testData/diagnostics/tests/annotations/options/targets/local.kt
 compiler/testData/diagnostics/tests/annotations/options/targets/mixedTargeting.kt
-compiler/testData/diagnostics/tests/annotations/options/targets/nested.kt
 compiler/testData/diagnostics/tests/annotations/options/targets/returntype.kt
 compiler/testData/diagnostics/tests/annotations/options/targets/type.kt
 compiler/testData/diagnostics/tests/annotations/options/targets/typeargs.kt
@@ -287,7 +286,6 @@ compiler/testData/diagnostics/tests/annotations/replaceWithIncorrectImports.kt
 compiler/testData/diagnostics/tests/annotations/requireKotlin.kt
 compiler/testData/diagnostics/tests/annotations/requiredAnnotationWithStarFakeOverrideAsImportedArgument.kt
 compiler/testData/diagnostics/tests/annotations/requiredAnnotationWithStarIncorrectImportedObjectArgument.kt
-compiler/testData/diagnostics/tests/annotations/requiredAnnotationWithTypealiasedImportedArgument.kt
 compiler/testData/diagnostics/tests/annotations/suppressInAnnotation.kt
 compiler/testData/diagnostics/tests/annotations/typeAnnotations.kt
 compiler/testData/diagnostics/tests/annotations/typeParameterAnnotationsInLocalClass.kt
@@ -4360,7 +4358,6 @@ compiler/testData/diagnostics/tests/problems/kt43907.kt
 compiler/testData/diagnostics/tests/problems/kt4597.kt
 compiler/testData/diagnostics/tests/problems/kt49700.kt
 compiler/testData/diagnostics/tests/problems/kt52219.kt
-compiler/testData/diagnostics/tests/problems/kt52355.kt
 compiler/testData/diagnostics/tests/problems/kt53910.kt
 compiler/testData/diagnostics/tests/problems/kt54290.kt
 compiler/testData/diagnostics/tests/problems/kt59574.kt

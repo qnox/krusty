@@ -13,7 +13,10 @@ use crate::diag::{DiagSink, Span};
 use crate::fir::SourceFileId;
 use crate::resolve::PassTwoSymbols;
 
+mod annotation_defaults;
 mod plugin_handoff;
+
+pub(super) use annotation_defaults::SourceAnnotationDefaults;
 
 /// The module-wide facts every file of one emission hands its backend alongside its own IR.
 pub(super) struct ModuleEmission<'a> {
@@ -24,6 +27,7 @@ pub(super) struct ModuleEmission<'a> {
     pub stems: &'a [String],
     /// Where each checked node came from, for a backend to place what it reports.
     pub origins: &'a crate::fir::OriginStore,
+    pub source_annotation_defaults: Option<&'a SourceAnnotationDefaults>,
     /// The backend's common-IR preparation policy includes the shared coroutine passes.
     pub common_ir_coroutines: bool,
     /// The dependency classes whose supertype members the backend dispatches itself
@@ -46,6 +50,9 @@ pub(super) fn checked_ir_file<'a>(
     diags: &mut DiagSink,
 ) -> Option<CheckedIrFile<'a>> {
     let mut ir = completed.ir;
+    if let Some(defaults) = module.source_annotation_defaults {
+        defaults.place_copied_defaults(&mut ir, source, module.text);
+    }
     let classifiers = CheckedBackendClassifiers::new(module_facts, symbols.semantic_platform());
     // Plugin-generated declarations are part of the file every target receives.
     crate::plugins::declare_enabled(

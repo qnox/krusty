@@ -203,7 +203,6 @@ module=6:stdlib public package=2[7:kotlinx,8:cinterop] declaration=1[15:staticCF
 module=6:stdlib public package=2[7:kotlinx,8:cinterop] declaration=1[17:getMessengerStret] member=1737283994901462987 mask=0
 module=6:stdlib public package=2[7:kotlinx,8:cinterop] declaration=1[17:interpretCPointer] member=10274728333636721539 mask=0
 module=6:stdlib public package=2[7:kotlinx,8:cinterop] declaration=1[21:createObjCSuperStruct] member=690260300691367206 mask=0
-module=6:stdlib public package=2[7:kotlinx,8:cinterop] declaration=1[21:toKStringFromUtf8Impl] member=103817598773415396 mask=0
 module=6:stdlib public package=2[7:kotlinx,8:cinterop] declaration=1[22:createObjCObjectHolder] member=13032361058574906567 mask=0
 module=6:stdlib public package=2[7:kotlinx,8:cinterop] declaration=1[23:objc_autoreleasePoolPop] member=414885294599955402 mask=0
 module=6:stdlib public package=2[7:kotlinx,8:cinterop] declaration=1[24:createKotlinObjectHolder] member=6745754811313283914 mask=0

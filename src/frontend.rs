@@ -30,6 +30,7 @@ mod no_expect_for_actual;
 mod published_declarations;
 mod published_overrides;
 mod reserved_declaration_names;
+mod type_alias_annotation_defaults;
 pub use declaration_outline::{DeclarationOutline, OutlineKind, OutlineNode};
 pub use published_overrides::OverriddenMember;
 mod retained_syntax;
@@ -417,6 +418,8 @@ struct ActualizedHeaders {
     common_expects: crate::fx_hash::HashMap<crate::fir::DeclarationId, crate::fir::DeclarationId>,
     /// [`Self::common_expects`], each with the source of its `actual`.
     replaced_expects: Vec<crate::source::ReplacedExpect>,
+    alias_functions:
+        crate::fx_hash::HashMap<crate::fir::DeclarationId, crate::source::ActualizedAliasFunction>,
     /// The `actual` declarations that actualized something.
     targets: crate::fx_hash::HashSet<crate::fir::DeclarationId>,
     /// Each `actual`, members included, and the source of the `expect` it stands for.
@@ -443,6 +446,7 @@ fn actualize_headers_and_collect_inherited_defaults(
 ) -> ActualizedHeaders {
     let crate::fir::Actualization {
         pairs,
+        alias_functions,
         unmarked,
         incompatible,
         unactualized_members,
@@ -593,6 +597,7 @@ fn actualize_headers_and_collect_inherited_defaults(
         aliased,
         common_expects,
         replaced_expects,
+        alias_functions,
         targets: actualized_targets,
         expect_sources,
         defaults: work,
@@ -1539,11 +1544,12 @@ where
         diags.set_file(error.source as u32);
         diags.error(Span::new(0, 0), error.message);
     }
+    let mut aliased_annotation_defaults = Vec::new();
     let (
         mut signature_default_work_items,
         matched_expect_declarations,
         actualized_targets,
-        (actual_expect_sources, aliased_expects, replaced_expects),
+        (actual_expect_sources, aliased_expects, replaced_expects, alias_functions),
         incompatible_expects,
         unactualized_members,
         incompatible_members,
@@ -1552,11 +1558,14 @@ where
         let bindings =
             crate::resolve::actualization_type_bindings(&pass1_headers, platform.as_ref());
         let actualization = crate::fir::actualization(&pass1_headers, &bindings);
+        aliased_annotation_defaults =
+            type_alias_annotation_defaults::collect(&actualization.pairs, &pass1_headers, &files);
         let ActualizedHeaders {
             matched,
             aliased,
             common_expects,
             replaced_expects,
+            alias_functions,
             targets: actualized_targets,
             expect_sources,
             defaults,
@@ -1618,6 +1627,7 @@ where
                     .filter_map(|alias| pass1_headers.type_alias_identity(alias))
                     .collect::<Vec<_>>(),
                 replaced_expects,
+                alias_functions,
             ),
             incompatible,
             unactualized_members,
@@ -1629,7 +1639,7 @@ where
             signature_default_work(&pass1_headers, &[]),
             crate::fx_hash::HashSet::default(),
             crate::fx_hash::HashSet::default(),
-            (Vec::new(), Vec::new(), Vec::new()),
+            (Vec::new(), Vec::new(), Vec::new(), Default::default()),
             crate::fx_hash::HashSet::default(),
             Vec::new(),
             crate::fx_hash::HashMap::default(),
@@ -1681,6 +1691,9 @@ where
     symbols
         .source_fragments
         .publish_expect_sources(actual_expect_sources, aliased_expects);
+    symbols
+        .source_fragments
+        .publish_actualized_alias_functions(alias_functions);
     if multiplatform {
         report_unmatched_expect_roots(
             UnmatchedExpectRoots {
@@ -1770,6 +1783,7 @@ where
         );
         crate::resolve::publish_checked_declaration_annotations(
             &files[..inferred_end],
+            target,
             &mut index,
             &mut symbols,
             diags,
@@ -1817,13 +1831,6 @@ where
             diags,
         );
         crate::resolve::publish_stable_declaration_metadata(&mut index, &symbols);
-        crate::resolve::publish_file_annotations(
-            &files[..inferred_end],
-            &symbols,
-            target,
-            &mut index,
-            diags,
-        );
         crate::resolve::check_import_deprecations(
             &files[..inferred_end],
             &bound_imports,
@@ -1875,6 +1882,14 @@ where
         match default_arguments {
             Some(default_arguments) => {
                 crate::fir::publish_checked_annotation_defaults(&mut index, &default_arguments);
+                if !diags.has_errors() {
+                    type_alias_annotation_defaults::check(
+                        &aliased_annotation_defaults,
+                        &index,
+                        symbols.libraries.as_ref(),
+                        diags,
+                    );
+                }
                 let (index, sources, body_work) = pass1_headers.finish(index);
                 let bodies = body_work.partition_by_inline(&index);
                 let module = crate::fir::FrontendModule::new(
@@ -1920,6 +1935,7 @@ where
         // from candidate collection.
         crate::resolve::publish_checked_declaration_annotations(
             &files[..inferred_end],
+            target,
             &mut index,
             &mut symbols,
             diags,
@@ -1928,13 +1944,6 @@ where
         // Pass 2 checks each finalized declaration type against the spelling it was written with.
         crate::resolve::publish_declared_spellings(&mut index, &symbols);
         // File-level policies (`@file:Suppress`, opt-ins) govern the recovery diagnostics too.
-        crate::resolve::publish_file_annotations(
-            &files[..inferred_end],
-            &symbols,
-            target,
-            &mut index,
-            diags,
-        );
         crate::resolve::check_finalized_top_level_type_alias_bounds(
             &files[..inferred_end],
             &index,

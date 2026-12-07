@@ -20,6 +20,8 @@ pub struct FileLanguagePolicy {
     pub callable_references_to_contextual: bool,
     /// The experimental opt-in diagnostic for releases with an explicit compiler argument.
     pub contextual_reference_requires_opt_in: Option<String>,
+    /// Reject callable imports whose immediate qualifier was written as a type alias.
+    pub prohibit_typealias_callable_imports: bool,
     /// `+ReferencesToSyntheticJavaProperties`: a callable reference may select a property derived
     /// from a Java getter. Without it kotlinc reports the selected reference as unsupported.
     pub references_to_synthetic_java_properties: bool,
@@ -79,6 +81,10 @@ pub struct FileLanguagePolicy {
     /// `+UnitConversionsOnArbitraryExpressions`: a call argument whose function value returns
     /// non-`Unit` may be converted to a function type returning `Unit`.
     pub unit_conversions_on_arbitrary_expressions: bool,
+    /// A `@kotlin.NumericClass` class converts to and from the builtin integers its annotation
+    /// names (KT-87284). The annotation has no language feature: kotlinc gives it this meaning
+    /// from release 2.5.0, so this is the release's, not the language version's, policy.
+    pub numeric_class_conversions: bool,
     /// `-ImprovedCapturedTypeApproximationInInference`: the capture a supertype walk introduces
     /// (a capture read through its bound at another class) is approximated to its projections
     /// before it is related, so it is no longer the capture the rest of the call mentions.
@@ -163,11 +169,9 @@ pub struct FileLanguagePolicy {
     /// `equals` of a data or value class is bound to its own class, so an equality that holds
     /// proves the other operand has that class.
     pub structural_equality_bound: bool,
-    /// The release declares `CompanionBlocks` apart from `CompanionExtensions`: a `companion { … }`
-    /// block member of an interface is a static of that interface, so an initialized `private`
-    /// block property is an ordinary private static. A release that only has the combined
-    /// `CompanionBlocksAndExtensions` treats it as an abstract interface member instead.
-    pub interface_companion_block_members_are_static: bool,
+    /// The separate `CompanionBlocks` feature checks properties of a companion block as static.
+    /// The earlier combined feature checks them as members of the surrounding classifier.
+    pub companion_blocks_use_static_members: bool,
     /// `+CompanionExtensions` (or the combined `+CompanionBlocksAndExtensions`): a written
     /// `companion fun/val C.name` is named through `C`. A file that turned the feature off cannot
     /// name one, whichever file or dependency declared it.
