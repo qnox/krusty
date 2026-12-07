@@ -341,7 +341,7 @@ pub(super) fn realize(
                 &declaration,
                 property,
                 mutable,
-                receiver,
+                DelegatedReference::Site(receiver),
             )?;
             // A getter this file declares publishes its final name once naming has run; another
             // declaration's default getter is already named as the lowering selected it.
@@ -369,8 +369,15 @@ pub(super) fn realize(
             let getter = declared_accessors(ir, target)
                 .getter
                 .ok_or(PropertyReferenceRealizationTarget::Module(target))?;
-            let (owner, element, signature) =
-                synthesize_delegated(ir, facades, target, &declaration, property, mutable, None)?;
+            let (owner, element, signature) = synthesize_delegated(
+                ir,
+                facades,
+                target,
+                &declaration,
+                property,
+                mutable,
+                DelegatedReference::Metadata,
+            )?;
             realizations.record_delegated_getter_signature(signature, getter);
             delegated_operands.push(delegated_arrays::DelegatedOperand {
                 operand: raw as u32,
@@ -471,6 +478,13 @@ pub(crate) fn place_delegated_arrays(
     realizations.delegated_arrays = delegated_arrays::place(ir, pending);
 }
 
+enum DelegatedReference {
+    /// A declaration's metadata, passed to a delegate convention.
+    Metadata,
+    /// The reference returned by an optimized get-delegate method, with its bound receiver.
+    Site(Option<krusty::ir::ExprId>),
+}
+
 /// Realize the compiler-generated metadata value passed to a delegate convention. Unlike a
 /// source-written `::property`, this value needs no generated implementation class: Kotlin's JVM
 /// runtime provides concrete `PropertyReferenceNImpl` classes for precisely this declaration-only
@@ -483,9 +497,13 @@ fn synthesize_delegated(
     declaration: &IrModuleProperty,
     property: PropRef,
     mutable: bool,
-    bound: Option<krusty::ir::ExprId>,
+    reference: DelegatedReference,
 ) -> Result<(TypeName, IrExpr, krusty::ir::ExprId), PropertyReferenceRealizationTarget> {
     let failure = PropertyReferenceRealizationTarget::Module(target);
+    let bound = match reference {
+        DelegatedReference::Metadata => None,
+        DelegatedReference::Site(receiver) => receiver,
+    };
     if !declaration.context_parameters.is_empty() {
         return Err(failure);
     }
@@ -521,8 +539,19 @@ fn synthesize_delegated(
         Some(owner) => owner,
         None => super::module_calls::facade_for(declaration.source, facades).ok_or(failure)?,
     };
+    // Metadata belongs to the property declaration. A source reference to an inherited
+    // instance member names the class on which that reference selected the member.
+    let reflected_owner = if matches!(reference, DelegatedReference::Site(_))
+        && declaration.owner.is_some()
+        && declaration.extension_receiver.is_none()
+        && !declaration.companion_associated
+    {
+        property.owner_internal.unwrap_or(container)
+    } else {
+        container
+    };
     let owner = ir.add_expr(IrExpr::ClassConst {
-        internal: Some(container),
+        internal: Some(reflected_owner),
     });
     let name = ir.add_expr(IrExpr::Const(krusty::ir::IrConst::String(
         declaration.name.clone().into(),

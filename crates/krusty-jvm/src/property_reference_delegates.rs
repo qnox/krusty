@@ -117,6 +117,7 @@ struct Reference {
     unbound_slot: ReceiverSlot,
     property_type: Ty,
     receiver_type: Option<Ty>,
+    dispatch_class: Option<TypeName>,
     operation: IrCheckedOperation,
 }
 
@@ -556,6 +557,7 @@ fn delegate_reference(
         },
         property_type: property_type.get(),
         receiver_type: receiver.map(krusty::fir::ResolvedTy::get),
+        dispatch_class: ir.dispatch_classes.get(&delegate).copied(),
         operation: (**operation).clone(),
     })
 }
@@ -707,13 +709,20 @@ fn lower_candidate(
     let method_receiver = receiver.map(|receiver| receiver_read(ir, receiver));
     let mut operation = reference.operation.clone();
     if let IrCheckedOperation::PropertyReference {
+        target:
+            FirPropertyReferenceTarget::SpecializedModule {
+                reflection_owner, ..
+            },
         dispatch_receiver,
         extension_receiver,
         ..
     } = &mut operation
     {
         match reference.bound.map(|(_, slot)| slot) {
-            Some(ReceiverSlot::Dispatch) => *dispatch_receiver = method_receiver,
+            Some(ReceiverSlot::Dispatch) => {
+                *dispatch_receiver = method_receiver;
+                *reflection_owner = reference.dispatch_class.or(*reflection_owner);
+            }
             Some(ReceiverSlot::Extension) => *extension_receiver = method_receiver,
             None => {}
         }
@@ -876,7 +885,7 @@ fn accessor_value(
         .referenced_module_properties
         .get(&reference.target)
         .and_then(|declaration| declaration.compile_time_constant.clone());
-    match value {
+    let access = match value {
         // A constant is its value, whatever reads it (KT-63580).
         None if let Some(constant) = constant => {
             let read = ir.add_expr(IrExpr::Const(constant));
@@ -890,7 +899,7 @@ fn accessor_value(
             {
                 ir.set_source_line(read, line);
             }
-            coerce(ir, read, reference.property_type, result)
+            return coerce(ir, read, reference.property_type, result);
         }
         None => {
             let read = ir.add_expr(IrExpr::Checked(Box::new(
@@ -903,7 +912,7 @@ fn accessor_value(
                 },
             )));
             ir.set_logical_type(read, reference.property_type);
-            coerce(ir, read, reference.property_type, result)
+            read
         }
         Some(value) => {
             let value = copy_operand(ir, value);
@@ -924,6 +933,14 @@ fn accessor_value(
                 },
             )))
         }
+    };
+    if let Some(classifier) = reference.dispatch_class {
+        ir.dispatch_classes.insert(access, classifier);
+    }
+    if value.is_none() {
+        coerce(ir, access, reference.property_type, result)
+    } else {
+        access
     }
 }
 
