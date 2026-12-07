@@ -23230,6 +23230,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         reflective_callable_references: crate::fx_hash::HashSet::default(),
         misfit_callable_references: crate::fx_hash::HashSet::default(),
         checked_calls: Vec::new(),
+        retained_member_extensions: Default::default(),
         checked_call_argument: None,
         exhaustive_whens: when_exhaustiveness::ExhaustiveWhens::default(),
         when_subject_plans: when_flow::WhenSubjectPlans::default(),
@@ -25160,10 +25161,9 @@ struct Checker<'a> {
     /// nearest candidate for the enclosing check (see `misfit_callable_references`). Selection
     /// records one and the same visit consumes it, so a later fitting revisit is unaffected.
     misfit_callable_references: crate::fx_hash::HashSet<ExprId>,
-    /// The calls whose value arguments are being checked and the argument
-    /// [`Self::check_argument_expected`] is committing to its parameter, so a misfit reference
-    /// knows whether it is postponed into a call.
+    /// The calls whose value arguments are being checked, and the argument [`Self::check_argument_expected`] is committing to its parameter, so a misfit reference knows whether it is postponed into a call.
     checked_calls: Vec<ExprId>,
+    retained_member_extensions: member_extension_calls::RetainedMemberExtensions,
     checked_call_argument: Option<ExprId>,
     exhaustive_whens: when_exhaustiveness::ExhaustiveWhens,
     /// See [`TypeInfo::when_subject_plans`].
@@ -28503,6 +28503,7 @@ impl<'a> Checker<'a> {
             arg_tys,
             argument_names,
         } = arguments;
+        self.clear_retained_member_extension_rejection(call);
         let SelectedCallable {
             info: mut selected,
             call_site_params,
@@ -44641,9 +44642,8 @@ impl<'a> Checker<'a> {
         )
     }
 
-    /// Commit the exact extension candidate chosen by the shared contextual overload pass.
-    /// This validates/records arguments and materializes its origin-specific emit handoff, but never
-    /// performs name lookup or overload selection again.
+    /// Commit the chosen extension candidate: validate its arguments and record its emit handoff,
+    /// without another lookup or overload pass.
     fn record_selected_extension_call(
         &mut self,
         scope: &CheckerScope<'_>,

@@ -315,6 +315,7 @@ impl Checker<'_> {
             context_args,
         } = selected;
         let context_count = signature.context_count.min(signature.params.len());
+        self.clear_retained_member_extension_rejection(call);
         self.expect_call_args(
             scope,
             &signature.params[context_count..],

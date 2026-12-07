@@ -162,8 +162,8 @@ impl Checker<'_> {
             };
         }
         // The member-extension level yielded. This is the first point at which every later tower
-        // level has declined and the call's scope is still live, so the retained family is
-        // reported here without a facade-local.
+        // level has declined and the call's scope is still live, so the family the checker kept
+        // is reported here.
         self.report_retained_member_extension_rejection(scope, call_args, site.name, site.expected)
     }
 

@@ -10,19 +10,18 @@ use super::*;
 
 /// The nearest inapplicable member-extension family for one call.
 ///
-/// It lives with this level, not on the checker: the facade's tower is unchanged, and the family
-/// is reported from the existing "every later level declined" boundary. The key includes the
-/// file because expression ids restart in every file of one compilation.
-struct RetainedMemberExtensionRejection {
+/// The checker owns it for the walk that is resolving that call. A later tower level that selects
+/// the call drops the family before it re-checks arguments, and [`Checker::checking_call`] drops
+/// it again when the walk ends. It is reported from the existing "every later level declined"
+/// boundary, the same point that finishes a deferred lexical invoke.
+pub(super) struct RetainedMemberExtensionRejection {
     receiver: Ty,
     candidates: Vec<crate::libraries::FunctionInfo>,
 }
 
-thread_local! {
-    static RETAINED_MEMBER_EXTENSIONS: std::cell::RefCell<
-        crate::fx_hash::HashMap<(u64, u32, u32), RetainedMemberExtensionRejection>,
-    > = std::cell::RefCell::new(crate::fx_hash::HashMap::default());
-}
+/// Inapplicable member extensions retained while their calls are still in the tower, keyed by call.
+pub(super) type RetainedMemberExtensions =
+    crate::fx_hash::HashMap<ExprId, RetainedMemberExtensionRejection>;
 
 impl Checker<'_> {
     pub(super) fn check_member_extension_function_call(
@@ -275,46 +274,35 @@ impl Checker<'_> {
         )
     }
 
-    fn member_extension_rejection_key(&self, call: ExprId) -> (u64, u32, u32) {
-        (self.compilation_id, self.file_index, call.0)
-    }
-
     fn member_extension_rejection_is_deferred(&self, call: ExprId) -> bool {
-        let key = self.member_extension_rejection_key(call);
-        RETAINED_MEMBER_EXTENSIONS.with(|retained| retained.borrow().contains_key(&key))
+        self.retained_member_extensions.contains_key(&call)
     }
 
     fn retain_nearest_member_extension_rejection(
-        &self,
+        &mut self,
         call: ExprId,
         receiver: Ty,
         candidates: Vec<crate::libraries::FunctionInfo>,
     ) {
-        let key = self.member_extension_rejection_key(call);
-        RETAINED_MEMBER_EXTENSIONS.with(|retained| {
-            let mut retained = retained.borrow_mut();
-            retained.retain(|existing, _| existing.0 == key.0);
-            retained
-                .entry(key)
-                .or_insert(RetainedMemberExtensionRejection {
-                    receiver,
-                    candidates,
-                });
-        });
+        // The nearest inapplicable family. A later receiver's family does not replace it.
+        self.retained_member_extensions
+            .entry(call)
+            .or_insert(RetainedMemberExtensionRejection {
+                receiver,
+                candidates,
+            });
     }
 
-    fn clear_retained_member_extension_rejection(&self, call: ExprId) {
-        let key = self.member_extension_rejection_key(call);
-        RETAINED_MEMBER_EXTENSIONS.with(|retained| {
-            retained.borrow_mut().remove(&key);
-        });
+    /// The call has an answer, or its walk has ended. A later re-check must not treat the yielded
+    /// family as still deferred.
+    pub(super) fn clear_retained_member_extension_rejection(&mut self, call: ExprId) {
+        self.retained_member_extensions.remove(&call);
     }
 
     fn take_retained_member_extension_rejection(
-        &self,
+        &mut self,
         call: ExprId,
     ) -> Option<RetainedMemberExtensionRejection> {
-        let key = self.member_extension_rejection_key(call);
-        RETAINED_MEMBER_EXTENSIONS.with(|retained| retained.borrow_mut().remove(&key))
+        self.retained_member_extensions.remove(&call)
     }
 }
