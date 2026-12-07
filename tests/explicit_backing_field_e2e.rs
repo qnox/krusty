@@ -320,6 +320,112 @@ fn located_diagnostics(output: &str) -> Vec<common::CompilerError> {
     diagnostics
 }
 
+/// A member inner class is compiled outside the declaring class, so it calls the getter.
+/// kotlinc 2.4.21 still types that read as the explicit backing field: `offset.value =`
+/// selects `MutableFlow`'s `var value`, and a use that only needs the public type does not
+/// insert a cast. `offset` is an open `override`, so the declaring class calls that getter
+/// and casts the result too; a final property in the same position would load the field.
+/// The same source also reads an explicit backing field from a function-local class, an
+/// anonymous object, and a class inside a local function.
+const INNER_BACKING_FIELD_SRC: &str =
+    include_str!("box_regressions/InnerClassExplicitBackingField.kt");
+
+fn assert_inner_backing_instructions(class: &str, member: &str) {
+    let built = common::compare_with_kotlinc_plugin(
+        "InnerBackingField",
+        INNER_BACKING_FIELD_SRC,
+        class,
+        &[common::stdlib_jar()],
+        "25",
+        &[],
+    )
+    .expect("reference kotlinc is provisioned");
+    let reference = common::method_instructions(&built.reference, member);
+    assert!(!reference.is_empty(), "kotlinc writes {class}.{member}");
+    assert_eq!(
+        common::method_instructions(&built.krusty, member),
+        reference,
+        "{class}.{member}"
+    );
+}
+
+#[test]
+fn inner_class_uses_an_explicit_backing_field_as_kotlinc_does() {
+    let result = common::compiler_diagnostics(
+        &[("InnerBackingField.kt", INNER_BACKING_FIELD_SRC)],
+        &[common::stdlib_jar()],
+    );
+    let mut krusty = located_diagnostics(&result.krusty_stderr);
+    krusty.extend(located_diagnostics(&result.krusty_stdout));
+    let kotlinc = located_diagnostics(&result.reference_stderr);
+    assert_eq!(
+        (krusty.len(), krusty, result.krusty_code),
+        (kotlinc.len(), kotlinc, result.reference_code),
+        "stdout={}\nstderr={}\nreference={}",
+        result.krusty_stdout,
+        result.krusty_stderr,
+        result.reference_stderr
+    );
+    assert_eq!(result.reference_code, 0, "{}", result.reference_stderr);
+    assert_inner_backing_instructions("Outer$Listener", "void moved(java.lang.Integer)");
+    assert_inner_backing_instructions("Outer$Listener", "Flow<java.lang.Integer> published()");
+    assert_inner_backing_instructions("Outer", "void clear()");
+    common::expect_box_ok_with_stdlib(INNER_BACKING_FIELD_SRC, "inner explicit backing field");
+}
+
+/// `implicit_receiver_types` also holds an extension receiver and a `with` receiver. Neither is a
+/// lexically enclosing classifier, so `offset.value =` stays on `Flow`'s `val` and kotlinc 2.4.21
+/// rejects both writes. The same write inside `Outer` and its inner class stays on the field.
+#[test]
+fn an_extension_or_outside_with_does_not_see_an_explicit_backing_field() {
+    const SOURCE: &str = "\
+interface Flow<T> { val value: T }\n\
+class MutableFlow<T>(override var value: T) : Flow<T>\n\
+class Outer {\n\
+    val offset: Flow<Int>\n\
+        field = MutableFlow(0)\n\
+    fun inside() { offset.value = 1 }\n\
+    private inner class Inner {\n\
+        fun moved() { offset.value = 1 }\n\
+    }\n\
+}\n\
+fun Outer.f() { offset.value = 1 }\n\
+fun withOutside(outer: Outer) {\n\
+    with(outer) { offset.value = 1 }\n\
+}\n";
+    let result = common::compiler_diagnostics(
+        &[("OutsideBackingField.kt", SOURCE)],
+        &[common::stdlib_jar()],
+    );
+    let mut krusty = located_diagnostics(&result.krusty_stderr);
+    krusty.extend(located_diagnostics(&result.krusty_stdout));
+    let kotlinc = located_diagnostics(&result.reference_stderr);
+    let rejected = |line, column| common::CompilerError {
+        file: "OutsideBackingField.kt".to_string(),
+        line,
+        column,
+        message: "'val' cannot be reassigned.".to_string(),
+    };
+    assert_eq!(
+        kotlinc,
+        vec![rejected(11, 24), rejected(13, 22)],
+        "reference=\n{}",
+        result.reference_stderr
+    );
+    assert_eq!(
+        (krusty, result.krusty_code),
+        (
+            vec![rejected(11, 24), rejected(13, 22)],
+            result.reference_code
+        ),
+        "stdout={}\nstderr={}\nreference={}",
+        result.krusty_stdout,
+        result.krusty_stderr,
+        result.reference_stderr
+    );
+    assert_ne!(result.reference_code, 0);
+}
+
 /// The accessors of an explicit backing field return the property's type, not the field's narrower
 /// one: `getX()` returns `Object` and is `@Nullable`, has a line table, and its metadata signature
 /// names that descriptor.

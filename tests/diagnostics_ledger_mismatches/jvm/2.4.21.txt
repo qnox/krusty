@@ -449,7 +449,6 @@ compiler/testData/diagnostics/tests/callableReference/function/ambiguityTopLevel
 compiler/testData/diagnostics/tests/callableReference/function/annotationClassConstructor.kt
 compiler/testData/diagnostics/tests/callableReference/function/empty.kt
 compiler/testData/diagnostics/tests/callableReference/function/extensionInClassDisallowed.kt
-compiler/testData/diagnostics/tests/callableReference/function/extensionToSupertype.kt
 compiler/testData/diagnostics/tests/callableReference/function/importedInnerConstructor.kt
 compiler/testData/diagnostics/tests/callableReference/function/innerConstructorFromClass.kt
 compiler/testData/diagnostics/tests/callableReference/function/innerConstructorFromExtension.kt
@@ -1676,7 +1675,6 @@ compiler/testData/diagnostics/tests/deparenthesize/ParenthesizedVariable.kt
 compiler/testData/diagnostics/tests/deparenthesize/checkDeparenthesizedType.kt
 compiler/testData/diagnostics/tests/dependentContext.kt
 compiler/testData/diagnostics/tests/dependentContextLegacy.kt
-compiler/testData/diagnostics/tests/deprecated/annotationUsage.kt
 compiler/testData/diagnostics/tests/deprecated/candidateBehindHiddenPropertyAccessors.kt
 compiler/testData/diagnostics/tests/deprecated/companionObjectUsage.kt
 compiler/testData/diagnostics/tests/deprecated/componentUsage.kt
@@ -4360,7 +4358,6 @@ compiler/testData/diagnostics/tests/problems/kt43907.kt
 compiler/testData/diagnostics/tests/problems/kt4597.kt
 compiler/testData/diagnostics/tests/problems/kt49700.kt
 compiler/testData/diagnostics/tests/problems/kt52219.kt
-compiler/testData/diagnostics/tests/problems/kt52355.kt
 compiler/testData/diagnostics/tests/problems/kt53910.kt
 compiler/testData/diagnostics/tests/problems/kt54290.kt
 compiler/testData/diagnostics/tests/problems/kt59574.kt
@@ -6087,7 +6084,6 @@ compiler/testData/diagnostics/testsWithStdLib/experimental/staticImportOfObjectM
 compiler/testData/diagnostics/testsWithStdLib/experimental/topLevel.kt
 compiler/testData/diagnostics/testsWithStdLib/experimental/typealias.kt
 compiler/testData/diagnostics/testsWithStdLib/experimental/usageNotAsAnnotation.kt
-compiler/testData/diagnostics/testsWithStdLib/experimental/useExperimentalOnFileWithVeryExperimentalMarker.kt
 compiler/testData/diagnostics/testsWithStdLib/experimental/wasExperimental.kt
 compiler/testData/diagnostics/testsWithStdLib/experimental/wasExperimentalCombined.kt
 compiler/testData/diagnostics/testsWithStdLib/experimental/wrongTargetsWithoutExplicitTarget.kt

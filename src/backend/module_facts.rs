@@ -640,29 +640,24 @@ impl BackendModuleFacts {
             );
             classifiers.insert(classifier.classifier, Arc::new(fact));
         }
-        // A supertype that is an actualized expect is the classifier its alias names; every
-        // class's declaration is final only once the whole module has been read.
-        let actualized = |classifier: &mut TypeName| {
-            if let Some(&target) = actualized_expects
-                .get(classifier)
-                .or_else(|| actualized_nested_expects.get(classifier))
-            {
-                *classifier = target;
+        if !actualized_expects.is_empty() || !actualized_nested_expects.is_empty() {
+            let names = crate::ir::actualized_classifier_identities(
+                &actualized_expects,
+                &actualized_nested_expects,
+            );
+            let realizes = crate::ir::IdentityRemap::classifiers(&names);
+            for fact in classifiers.values_mut() {
+                if fact.supertypes.iter().any(|name| names.contains_key(name)) {
+                    for supertype in &mut Arc::make_mut(fact).supertypes {
+                        *supertype = realizes.classifier(*supertype);
+                    }
+                }
             }
-        };
-        for fact in classifiers.values_mut() {
-            if fact.supertypes.iter().any(|supertype| {
-                actualized_expects.contains_key(supertype)
-                    || actualized_nested_expects.contains_key(supertype)
-            }) {
-                Arc::make_mut(fact)
-                    .supertypes
-                    .iter_mut()
-                    .for_each(actualized);
+            for (_, supertypes) in source_supertypes.values_mut() {
+                for supertype in supertypes {
+                    *supertype = realizes.classifier(*supertype);
+                }
             }
-        }
-        for (_, supertypes) in source_supertypes.values_mut() {
-            supertypes.iter_mut().for_each(actualized);
         }
         Ok(Self {
             classifiers,
@@ -811,8 +806,15 @@ impl BackendModuleFacts {
         index: &crate::fir::ResolvedModuleIndex,
         represents: &dyn Fn(TypeName) -> bool,
     ) -> Self {
+        let names = crate::ir::actualized_classifier_identities(
+            &self.actualized_expects,
+            &self.actualized_nested_expects,
+        );
+        let realizes = crate::ir::IdentityRemap::classifiers(&names);
         self.classes = super::class_tables::module_classes::ModuleClasses::from_resolved_index(
-            index, represents,
+            index,
+            represents,
+            &|classifier| realizes.classifier(classifier),
         );
         self
     }
@@ -1493,6 +1495,9 @@ fn constructible_from_another_file(
             .is_some_and(|callable| callable.shape.context_parameter_count == 0)
         && !index.is_body_local_declaration(owner)
 }
+
+#[cfg(test)]
+mod actualized_dispatch_tests;
 
 #[cfg(test)]
 mod tests {
