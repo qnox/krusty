@@ -1704,6 +1704,8 @@ pub(super) fn reflection_type_descriptor(owner: krusty::types::TypeName) -> Opti
         ("kotlin/reflect/KFunction", "kt_type_kfunction"),
         ("kotlin/reflect/KCallable", "kt_type_kcallable"),
         ("kotlin/reflect/KType", "kt_type_ktype"),
+        ("kotlin/reflect/KClassifier", "kt_type_kclassifier"),
+        ("kotlin/reflect/KTypeParameter", "kt_type_ktype_parameter"),
         ("kotlin/reflect/KProperty", "kt_type_kproperty"),
         ("kotlin/reflect/KProperty0", "kt_type_kproperty0"),
         ("kotlin/reflect/KProperty1", "kt_type_kproperty1"),
