@@ -339,6 +339,7 @@ pub(super) fn prepare_common_ir(
     // The continuation is now part of every suspend adapter, so a suspend reference's physical
     // reflective arity counts it. The identities are recorded here, once, for every backend.
     crate::ir::record_reflective_classifiers(&mut file.ir);
+    file.ir.record_function_bridge_parameters(&file.classifiers);
 
     let plugin_runtime = file.callables.plugin_runtime_bindings();
     let char_sequence_protocol = file.callables.char_sequence_protocol();
