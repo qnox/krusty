@@ -1,8 +1,50 @@
 //! Semantic-to-physical value representation at the Native lowering boundary.
 
 use super::*;
-use crate::intrinsics::{runtime_value_box, RuntimeValueBoxAbi};
 use krusty::types::TypeName;
+
+/// The runtime ABI of a box whose descriptor is owned by Native's runtime.
+pub(super) enum RuntimeValueBoxAbi {
+    Reference {
+        allocate: &'static str,
+        read: &'static str,
+    },
+    Address,
+}
+
+pub(super) struct RuntimeValueBox {
+    pub(super) abi: RuntimeValueBoxAbi,
+    pub(super) descriptor: &'static str,
+}
+
+pub(super) fn runtime_value_box(
+    classifiers: &dyn krusty::backend::BackendClassifierSource,
+    classifier: TypeName,
+) -> Option<RuntimeValueBox> {
+    if classifier.matches("kotlin/Result") {
+        return Some(RuntimeValueBox {
+            abi: RuntimeValueBoxAbi::Reference {
+                allocate: "kt_result_box",
+                read: "kt_result_unbox",
+            },
+            descriptor: "kt_type_result",
+        });
+    }
+    if !krusty::backend::address_carriers::is_declared_address_class(classifiers, classifier) {
+        return None;
+    }
+    let descriptor = if classifier.matches("kotlin/native/internal/NativePtr") {
+        "kt_type_native_ptr"
+    } else if classifier.matches("kotlinx/cinterop/CPointer") {
+        "kt_type_c_pointer"
+    } else {
+        return None;
+    };
+    Some(RuntimeValueBox {
+        abi: RuntimeValueBoxAbi::Address,
+        descriptor,
+    })
+}
 
 impl BodyLowering<'_, '_, '_> {
     /// An expression coerced to the carrier of `target`.

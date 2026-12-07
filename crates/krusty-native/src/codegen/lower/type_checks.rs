@@ -136,7 +136,7 @@ impl<'a> FileLowering<'a> {
         // the runtime. Type checks must name the descriptor the runtime put on the object.
         if let Some(runtime) = target
             .obj_internal()
-            .and_then(|name| crate::intrinsics::runtime_value_box(self.classifiers, name))
+            .and_then(|name| super::representation::runtime_value_box(self.classifiers, name))
         {
             return self.import_data(runtime.descriptor).map(Some);
         }
