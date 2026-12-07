@@ -5,7 +5,7 @@
 //! column rather than a field of [`IrFunction`](super::IrFunction) keeps every site that builds a
 //! function unchanged (`docs/PHASE_FACTS.md`, step 5). A function without a fact has none.
 
-use super::{FnParamInfo, FunId, IrFile};
+use super::{ExprId, FnParamInfo, FunId, IrFile};
 use crate::contracts::ResolvedContract;
 use crate::spelling::DeclaredSpellings;
 
@@ -97,6 +97,11 @@ impl FunctionFactColumn {
                 .resize_with(index + 1, FunctionFacts::default);
         }
         &mut self.functions[index]
+    }
+
+    /// The default-value expressions registered for `function`'s parameters.
+    pub fn param_defaults(&self, function: FunId) -> Option<&Vec<Option<ExprId>>> {
+        self.get(function).params.as_ref()?.defaults.as_ref()
     }
 
     /// Whether no function has a recorded fact.

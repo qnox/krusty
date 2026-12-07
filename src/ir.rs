@@ -2851,7 +2851,7 @@ impl IrFile {
     }
 
     pub fn param_defaults(&self, fid: u32) -> Option<&Vec<Option<ExprId>>> {
-        self.facts(fid).params.as_ref()?.defaults.as_ref()
+        self.function_facts.param_defaults(fid)
     }
     pub fn has_param_defaults(&self, fid: u32) -> bool {
         self.param_defaults(fid).is_some()
