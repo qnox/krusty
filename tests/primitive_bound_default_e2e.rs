@@ -165,11 +165,15 @@ fn only_defaulted_primitive_bound_parameters_are_boxed_like_kotlinc() {
     let members: [(&str, &[&str]); 3] = [
         (
             "mixedbounds/LibraryKt",
-            &["java.lang.String pick$default(char, int, java.lang.Character, java.lang.Integer, int, java.lang.Object);"],
+            &[
+                "java.lang.String pick$default(char, int, java.lang.Character, java.lang.Integer, int, java.lang.Object);",
+            ],
         ),
         (
             "mixedbounds/Host",
-            &["java.lang.String member$default(mixedbounds.Host, long, java.lang.Long, int, java.lang.Object);"],
+            &[
+                "java.lang.String member$default(mixedbounds.Host, long, java.lang.Long, int, java.lang.Object);",
+            ],
         ),
         (
             "mixedbounds/UseKt",
@@ -203,6 +207,65 @@ fn only_defaulted_primitive_bound_parameters_are_boxed_and_run() {
         common::kotlinc_box_files_result(&sources, "mixedbounds.UseKt"),
         "OK",
         "kotlinc reference for defaulted and plain primitive bounds",
+    );
+}
+
+const VALUE_CLASS_LIBRARY: &str = r#"
+package valueclassbounds
+
+@JvmInline value class Digit(val value: Int)
+@JvmInline value class Text(val value: String)
+
+fun <T : Digit> pick(first: T, second: T = first, suffix: String = ""): String =
+    "${first.value}:${second.value}$suffix"
+
+@Suppress("UNCHECKED_CAST")
+fun <T : Text> text(value: T = Text("OK") as T): String = value.value
+
+fun localCall(): String = pick(Digit(1)) + pick(Digit(2), Digit(3))
+"#;
+
+const VALUE_CLASS_USE: &str = r#"
+package valueclassbounds
+
+fun box(): String {
+    val result = localCall() + pick(Digit(4)) + pick(Digit(5), Digit(6)) + text<Text>()
+    return if (result == "1:12:34:45:6OK") "OK" else result
+}
+"#;
+
+#[test]
+fn scalar_value_class_bounds_use_the_value_class_box_in_default_stubs() {
+    let sources = [
+        ("Library.kt", VALUE_CLASS_LIBRARY),
+        ("Use.kt", VALUE_CLASS_USE),
+    ];
+    let classes = common::classes_against_kotlinc_module(&sources);
+    for outputs in [&classes.reference, &classes.krusty] {
+        let library = disassemble(outputs, "valueclassbounds/LibraryKt");
+        let digit_stub = library
+            .lines()
+            .find(|line| line.contains(" pick-") && line.contains("$default("))
+            .expect("Digit-bounded default stub");
+        assert!(
+            digit_stub.ends_with(
+                "$default(int, valueclassbounds.Digit, java.lang.String, int, java.lang.Object);"
+            ),
+            "{digit_stub}"
+        );
+        let text_stub = library
+            .lines()
+            .find(|line| line.contains(" text-") && line.contains("$default("))
+            .expect("Text-bounded default stub");
+        assert!(
+            text_stub.ends_with("$default(java.lang.String, int, java.lang.Object);"),
+            "{text_stub}"
+        );
+    }
+    common::expect_box_ok_files_with_stdlib(&sources, "value-class bounds in JVM default stubs");
+    assert_eq!(
+        common::kotlinc_box_files_result(&sources, "valueclassbounds.UseKt"),
+        "OK"
     );
 }
 

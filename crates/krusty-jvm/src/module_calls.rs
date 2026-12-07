@@ -523,16 +523,23 @@ pub(super) fn realize_default_calls(
                     None => call_owner(provider.placement, provider.source, file_classes)
                         .ok_or(failure)?,
                 };
-                let mut stub_boxed =
-                    super::default_parameter_representation::defaulted_primitive_bounds(
-                        params,
-                        &provider.default_parameters,
-                    );
-                stub_boxed.extend(provider.default_parameters.iter().filter_map(|&parameter| {
-                    let declared = *provider.parameters.get(parameter)?;
-                    super::default_parameter_representation::default_stub_takes_box(ir, declared)
-                        .then_some((parameter, declared))
-                }));
+                let stub_boxed = provider
+                    .default_parameters
+                    .iter()
+                    .filter_map(|&parameter| {
+                        let declared = *provider.parameters.get(parameter)?;
+                        let boxed =
+                            super::value_classes::provider_default_stub_value_class_box(ir, declared)
+                                .or_else(|| {
+                                    let physical = *params.get(parameter)?;
+                                    super::default_parameter_representation::primitive_bounded_type_parameter(
+                                        physical,
+                                    )
+                                    .map(|(_, boxed)| boxed)
+                                })?;
+                        Some((parameter, boxed))
+                    })
+                    .collect::<Vec<_>>();
                 let (mut params, mut args, mut plan) = realize_default_arguments(
                     ir,
                     params.to_vec(),

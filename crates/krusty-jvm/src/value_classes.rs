@@ -87,9 +87,10 @@ use operand_nullness::operand_null_only;
 pub(crate) use realization_facts::RealizationFacts;
 pub(crate) use representation::{
     boxed_value_class_carrier, boxed_value_class_underlying, instance_representation,
-    is_boxed_value_class, type_operation_internal_name,
+    is_boxed_value_class, provider_default_stub_value_class_box, type_operation_internal_name,
 };
-use representation::{boxed_vc, erase, is_ref, nullable_is_boxed};
+use representation::{boxed_vc, erase, is_ref, nullable_is_boxed, scalar_value_class_bound_box};
+
 use result_tail_boxing::box_vc_tail;
 use suspend_results::{record_suspend_results, suspend_result_representation};
 use unboxing_rewrites::{narrow_wrap, unbox_call, unbox_wrap, unbox_wrap_nullable};
@@ -683,8 +684,8 @@ pub(crate) fn lower_value_classes(
     // annotation markers and override bridges that name their own target method.
     let mut mangle_map: HashMap<(TypeName, String, usize), String> = HashMap::default();
     let property_annotation_markers = ir.jvm_property_annotation_markers().collect::<HashSet<_>>();
-    // `(fid, param idx, boxed value-class Ty)` for DEFAULTED nullable-underlying value-class params —
-    // the base method unboxes them (below), but its `$default` stub + call site keep them boxed.
+    // A real method uses the carrier of a nullable-underlying value class or a scalar value-class
+    // bound. Its `$default` stub takes the box for defaulted parameters.
     let mut default_boxed: Vec<(u32, usize, Ty)> = Vec::new();
     // `(fid, declared name, params, ret)`, moved into `ir.vc_declared_sigs` after the loop below.
     let mut declared_sigs: Vec<(u32, String, Vec<Ty>, Ty)> = Vec::new();
@@ -866,8 +867,15 @@ pub(crate) fn lower_value_classes(
                 let defaulted = idx
                     .checked_sub(receivers)
                     .and_then(|i| defaults?.get(i)?.as_ref());
-                if defaulted.is_some() && vc_underlying_nullable(p, &under) {
-                    default_boxed.push((fid as u32, idx, *p));
+                if defaulted.is_some() {
+                    let boxed = if vc_underlying_nullable(p, &under) {
+                        Some(*p)
+                    } else {
+                        scalar_value_class_bound_box(*p, &under)
+                    };
+                    if let Some(boxed) = boxed {
+                        default_boxed.push((fid as u32, idx, boxed));
+                    }
                 }
                 *p = erase(p, &under);
             }
@@ -1698,25 +1706,25 @@ pub(crate) fn lower_value_classes(
             if let Callee::Virtual { owner, name, .. } = &**call_callee {
                 if name == "equals" {
                     krusty::trace_compiler!(
-                    "value_classes",
-                    "equals candidate {id} owner={owner} known={} receiver={receiver} repr={} unboxed={:?} semantic={:?} physical={:?} args={:?}",
-                    callable_under.contains_key(owner),
-                    match repr_ctx.repr(*receiver) {
-                        Repr::NotVc => "plain",
-                        Repr::Unboxed(_) => "unboxed",
-                        Repr::Boxed(_) => "boxed",
-                    },
-                    repr_ctx.unboxed_value_class(*receiver, &callable_under),
-                    repr_ctx.types.get(receiver),
-                    repr_ctx.physical.physical(*receiver),
-                    args.iter()
-                        .map(|argument| (
-                            *argument,
-                            repr_ctx.types.get(argument),
-                            repr_ctx.physical.physical(*argument)
-                        ))
-                        .collect::<Vec<_>>()
-                );
+                        "value_classes",
+                        "equals candidate {id} owner={owner} known={} receiver={receiver} repr={} unboxed={:?} semantic={:?} physical={:?} args={:?}",
+                        callable_under.contains_key(owner),
+                        match repr_ctx.repr(*receiver) {
+                            Repr::NotVc => "plain",
+                            Repr::Unboxed(_) => "unboxed",
+                            Repr::Boxed(_) => "boxed",
+                        },
+                        repr_ctx.unboxed_value_class(*receiver, &callable_under),
+                        repr_ctx.types.get(receiver),
+                        repr_ctx.physical.physical(*receiver),
+                        args.iter()
+                            .map(|argument| (
+                                *argument,
+                                repr_ctx.types.get(argument),
+                                repr_ctx.physical.physical(*argument)
+                            ))
+                            .collect::<Vec<_>>()
+                    );
                 }
             }
         }

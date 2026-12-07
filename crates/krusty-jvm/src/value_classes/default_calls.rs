@@ -45,12 +45,14 @@ pub(super) fn supplied_provider_parameters<'a>(
         .enumerate()
         .filter_map(move |(ordinal, &ty)| {
             // The `$default` stub takes this parameter boxed, supplied or not.
-            let boxed = callable.default_parameters.contains(&ordinal)
-                && crate::default_parameter_representation::default_stub_takes_box(ir, ty);
-            (!omitted.contains(&(ordinal as u32))).then_some(if boxed {
-                Ty::nullable(ty)
-            } else {
-                ty
-            })
+            if omitted.contains(&(ordinal as u32)) {
+                return None;
+            }
+            let boxed = callable
+                .default_parameters
+                .contains(&ordinal)
+                .then(|| super::provider_default_stub_value_class_box(ir, ty))
+                .flatten();
+            Some(boxed.map_or(ty, Ty::nullable))
         })
 }

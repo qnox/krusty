@@ -35,10 +35,10 @@ pub(super) fn record_defaulted_primitive_bounds(ir: &mut IrFile) {
         }
     }
     for (function, index, wrapper) in boxed {
-        ir.default_stub_boxed_params
-            .entry(function)
-            .or_default()
-            .push((index, wrapper));
+        let parameters = ir.default_stub_boxed_params.entry(function).or_default();
+        if !parameters.iter().any(|&(parameter, _)| parameter == index) {
+            parameters.push((index, wrapper));
+        }
     }
 }
 
@@ -55,17 +55,6 @@ pub(super) fn defaulted_primitive_bounds(
             Some((index, wrapper))
         })
         .collect()
-}
-
-/// Whether a `$default` stub takes a defaulted parameter of type `parameter` as its box: a non-null
-/// value class whose carrier can hold `null`, so the stub's placeholder stays distinct from a
-/// supplied value. A sibling-file or dependency declaration follows the rule a same-file one records.
-pub(super) fn default_stub_takes_box(ir: &IrFile, parameter: Ty) -> bool {
-    let TyKind::Obj(classifier, _) = parameter.kind() else {
-        return false;
-    };
-    crate::value_classes::boxed_value_class_carrier(ir, classifier)
-        .is_some_and(|carrier| carrier.is_nullable())
 }
 
 /// `(primitive, JDK wrapper)` when `declared` is a non-null type parameter bounded by a JVM
