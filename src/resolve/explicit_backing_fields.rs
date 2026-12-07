@@ -259,10 +259,10 @@ impl Checker<'_> {
     }
 
     /// Whether the selected property's access is a field load rather than a dispatched getter.
-    /// Only a declaration whose modifiers say it does not dispatch takes the field load. A read
-    /// with no selected declaration, no published header, or no known owner kind is a frontend
-    /// error and stays a getter. A body-local class may have no stable declaration; its source
-    /// property is the declaration the read already recorded, and that read is not an error.
+    /// The read's record chooses one declaration. A body-local class property uses that source
+    /// property. Any other stable declaration uses its published header. A miss on the chosen
+    /// path is a frontend error and stays a getter. Only modifiers that do not dispatch take
+    /// the field load.
     fn backing_field_property_loads_directly(&mut self, expression: ExprId) -> bool {
         let selected = match self.expr_lowers.get(&expression) {
             Some(ExprLowering::MemberPropertyRead {
@@ -274,44 +274,36 @@ impl Checker<'_> {
             _ => None,
         };
         let Some((stable_declaration, source_member, owner)) = selected else {
-            self.diags.error(
-                self.span(expression),
+            return self.reject_backing_field_load(
+                expression,
                 "explicit backing field read has no selected property declaration.",
             );
-            return false;
         };
-        let published = stable_declaration
-            .map(|declaration| self.published_backing_field_load(declaration, owner));
-        if let Some(PublishedBackingFieldLoad::Loads(loads_directly)) = published {
-            return loads_directly;
+        if self.is_body_local_class_property(source_member) {
+            return self.body_local_source_property_load(expression, source_member, owner);
         }
-        if let Some(loads_directly) = self.body_local_source_property_load(source_member, owner) {
-            return loads_directly;
+        let Some(declaration) = stable_declaration else {
+            return self.reject_backing_field_load(
+                expression,
+                "explicit backing field read has no selected property declaration.",
+            );
+        };
+        match self.published_backing_field_load(declaration, owner) {
+            PublishedBackingFieldLoad::Loads(loads_directly) => loads_directly,
+            PublishedBackingFieldLoad::UnknownOwner => self.reject_backing_field_load(
+                expression,
+                "explicit backing field owner is neither a class nor an interface.",
+            ),
+            PublishedBackingFieldLoad::NoHeader => self.reject_backing_field_load(
+                expression,
+                "explicit backing field property has no declaration header.",
+            ),
         }
-        match published {
-            Some(PublishedBackingFieldLoad::UnknownOwner) => {
-                self.diags.error(
-                    self.span(expression),
-                    "explicit backing field owner is neither a class nor an interface.",
-                );
-                false
-            }
-            Some(PublishedBackingFieldLoad::NoHeader) => {
-                self.diags.error(
-                    self.span(expression),
-                    "explicit backing field property has no declaration header.",
-                );
-                false
-            }
-            None => {
-                self.diags.error(
-                    self.span(expression),
-                    "explicit backing field read has no selected property declaration.",
-                );
-                false
-            }
-            Some(PublishedBackingFieldLoad::Loads(loads_directly)) => loads_directly,
-        }
+    }
+
+    fn reject_backing_field_load(&mut self, expression: ExprId, message: &str) -> bool {
+        self.diags.error(self.span(expression), message);
+        false
     }
 
     /// The published header's field-load decision, or why it cannot be made.
@@ -336,47 +328,69 @@ impl Checker<'_> {
         )
     }
 
-    /// The field-load decision for a body-local property recorded only as a source member.
-    /// `None` means this read is not that known case.
-    fn body_local_source_property_load(
+    /// Whether this read recorded a class property declared in a function or an anonymous object.
+    fn is_body_local_class_property(
         &self,
         source_member: Option<crate::libraries::SourceMember>,
-        owner: TypeName,
-    ) -> Option<bool> {
-        let crate::libraries::SourceMember::ClassProperty {
-            file,
-            owner: class,
-            property,
-        } = source_member?
+    ) -> bool {
+        let Some(crate::libraries::SourceMember::ClassProperty {
+            file, owner: class, ..
+        }) = source_member
         else {
-            return None;
+            return false;
         };
         if file != self.file_index {
-            return None;
+            return false;
         }
         let class_id = DeclId(class);
-        let body_local = self.file.is_local_declaration(class_id)
+        self.file.is_local_declaration(class_id)
             || self
                 .anonymous_lexical_scope
-                .belongs_to_anonymous_subtree(class_id);
-        if !body_local {
-            return None;
-        }
-        let Decl::Class(class) = self.file.decl(class_id) else {
-            return Some(false);
+                .belongs_to_anonymous_subtree(class_id)
+    }
+
+    /// The field-load decision for a body-local class property the read already recorded.
+    /// A property that record cannot resolve is a frontend error and stays a getter.
+    fn body_local_source_property_load(
+        &mut self,
+        expression: ExprId,
+        source_member: Option<crate::libraries::SourceMember>,
+        owner: TypeName,
+    ) -> bool {
+        let Some(crate::libraries::SourceMember::ClassProperty {
+            owner: class,
+            property,
+            ..
+        }) = source_member
+        else {
+            return self.reject_backing_field_load(
+                expression,
+                "explicit backing field property has no declaration header.",
+            );
         };
-        let Some(index) = (property as usize).checked_sub(class.props.len()) else {
-            return Some(false);
+        let class_id = DeclId(class);
+        let decided = match self.file.decl(class_id) {
+            Decl::Class(class) => (property as usize)
+                .checked_sub(class.props.len())
+                .and_then(|index| class.body_props.get(index))
+                .map(|property| {
+                    (
+                        crate::fir::from_property(&self.file, property, None),
+                        class.is_interface(),
+                        property.visibility,
+                    )
+                }),
+            _ => None,
         };
-        let Some(property) = class.body_props.get(index) else {
-            return Some(false);
+        let Some((flags, in_interface, visibility)) = decided else {
+            return self.reject_backing_field_load(
+                expression,
+                "explicit backing field property has no declaration header.",
+            );
         };
-        let flags = crate::fir::from_property(&self.file, property, None);
         let value_class = self.ty_is_value_class(Ty::obj_name(owner));
-        Some(
-            !crate::ir::IrPropertyModifiers::from_declaration_flags(flags, class.is_interface())
-                .dispatches(value_class, property.visibility),
-        )
+        !crate::ir::IrPropertyModifiers::from_declaration_flags(flags, in_interface)
+            .dispatches(value_class, visibility)
     }
 
     /// The narrower backing-field type visible at the declaration site, if this scope belongs to
