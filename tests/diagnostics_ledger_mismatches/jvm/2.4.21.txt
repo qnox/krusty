@@ -4359,7 +4359,6 @@ compiler/testData/diagnostics/tests/problems/kt43907.kt
 compiler/testData/diagnostics/tests/problems/kt4597.kt
 compiler/testData/diagnostics/tests/problems/kt49700.kt
 compiler/testData/diagnostics/tests/problems/kt52219.kt
-compiler/testData/diagnostics/tests/problems/kt52355.kt
 compiler/testData/diagnostics/tests/problems/kt53910.kt
 compiler/testData/diagnostics/tests/problems/kt54290.kt
 compiler/testData/diagnostics/tests/problems/kt59574.kt
