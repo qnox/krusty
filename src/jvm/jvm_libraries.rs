@@ -3598,18 +3598,6 @@ impl JvmLibraries {
 }
 
 impl crate::libraries::SemanticPlatform for JvmLibraries {
-    fn requires_platform_annotation(&self, classifier: TypeName) -> bool {
-        [
-            "java/lang/Deprecated",
-            "java/lang/annotation/Target",
-            "kotlin/jvm/JvmName",
-            "kotlin/jvm/JvmRecord",
-            "kotlin/jvm/JvmInline",
-        ]
-        .into_iter()
-        .any(|name| classifier.matches(name))
-    }
-
     fn declaration_header(
         &self,
         classifier: TypeName,
