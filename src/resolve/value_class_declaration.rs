@@ -37,12 +37,28 @@ impl Checker<'_> {
         if self.selected_value_class(owner, &record).is_none() {
             return;
         }
-        for property in &class.body_props {
-            if property.is_companion_block_member
-                && self.file.language.companion_blocks_use_static_members
-            {
-                continue;
-            }
+        use std::borrow::Cow;
+
+        let legacy_block_properties = class
+            .companion_block_members
+            .iter()
+            .filter(|_| !self.file.language.companion_blocks_use_static_members)
+            .filter_map(|member| match self.file.decl(member.declaration) {
+                Decl::Property(property) => {
+                    // The parser hoists these beside the class with a synthetic extension
+                    // receiver. The legacy feature still checks their storage as a member.
+                    let mut property = property.clone();
+                    property.receiver = None;
+                    Some(Cow::Owned(property))
+                }
+                _ => None,
+            });
+        let properties = class
+            .body_props
+            .iter()
+            .map(Cow::Borrowed)
+            .chain(legacy_block_properties);
+        for property in properties {
             let (span, name, message) = if let Some(delegate) = property.delegate {
                 (
                     self.span(delegate),
@@ -51,7 +67,7 @@ impl Checker<'_> {
                 )
             } else if !property.is_external
                 && !property.is_expect
-                && (crate::ast::has_instance_backing_field(property)
+                && (crate::ast::has_instance_backing_field(&property)
                     || property.explicit_backing_field.is_some())
             {
                 (

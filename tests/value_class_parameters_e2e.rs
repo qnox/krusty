@@ -115,20 +115,40 @@ value class V(val carrier: Int) {
     val suppressed = 1
 }
 "#;
+    let legacy = environment_release() < KotlinVersion::V2_5_0;
+    let feature = if legacy {
+        "CompanionBlocksAndExtensions"
+    } else {
+        "CompanionBlocks"
+    };
+    let source = format!("// LANGUAGE: +{feature}\n{source}");
     let mut errors = Vec::new();
-    if environment_release() < KotlinVersion::V2_5_0 {
+    if legacy {
         errors.extend([
-            "4:9: value class cannot have properties with backing fields.",
-            "5:25: value class cannot have delegated properties.",
+            "5:9: value class cannot have properties with backing fields.",
+            "6:25: value class cannot have delegated properties.",
         ]);
     }
     errors.extend([
-        "12:5: value class cannot have properties with backing fields.",
-        "14:13: value class cannot have properties with backing fields.",
-        "17:22: value class cannot have delegated properties.",
-        "18:14: value class cannot have properties with backing fields.",
+        "13:5: value class cannot have properties with backing fields.",
+        "15:13: value class cannot have properties with backing fields.",
+        "18:22: value class cannot have delegated properties.",
+        "19:14: value class cannot have properties with backing fields.",
     ]);
-    assert_matches_kotlinc(source, &["-Xcompanion-blocks-and-extensions"], &errors, &[]);
+    let args = ["-Xcompanion-blocks-and-extensions".to_string()];
+    let result = common::compiler_diagnostics_with_reference_args(
+        &[("ValueClasses.kt", &source)],
+        &[common::stdlib_jar()],
+        &args,
+    );
+    let kotlin = common::compiler_errors(&result.reference_stderr);
+    let krusty = common::compiler_errors(&result.krusty_stderr);
+    assert_eq!(krusty, kotlin, "{}", result.krusty_stderr);
+    let located: Vec<_> = kotlin
+        .iter()
+        .map(|report| format!("{}:{}: {}", report.line, report.column, report.message))
+        .collect();
+    assert_eq!(located, errors);
 }
 
 #[test]
