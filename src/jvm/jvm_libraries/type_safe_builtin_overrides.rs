@@ -67,10 +67,13 @@ impl JvmLibraries {
                 .into_iter()
                 .enumerate()
                 .map(|(index, parameter)| {
-                    java_type_nullability(
-                        ty_subst(parameter, &bindings),
-                        method.parameter_nullability.get(index).copied().flatten(),
-                    )
+                    let parameter = ty_subst(parameter, &bindings);
+                    // An unqualified Java parameter is flexible, but the Kotlin declaration it
+                    // overrides states the type exactly (`remove(key: K, value: V)`).
+                    match method.parameter_nullability.get(index).copied().flatten() {
+                        Some(nullability) => java_type_nullability(parameter, Some(nullability)),
+                        None => parameter,
+                    }
                 })
                 .collect(),
         )
@@ -108,7 +111,9 @@ impl JvmLibraries {
         None
     }
 
-    /// The nearest declaration in `face`'s builtins hierarchy that carries a type-safe policy row.
+    /// The nearest declaration in `face`'s builtins hierarchy that is type-safe: it carries a bridge
+    /// policy row, or it is `@PlatformDependent` (`MutableMap.remove(key, value)`, which only the
+    /// JDK's own `remove(Object, Object)` realizes and which has no bridge).
     fn builtin_type_safe_declaration(
         &self,
         face: TypeName,
@@ -131,14 +136,15 @@ impl JvmLibraries {
                         && member.physical_name == name
                         && member.descriptor == descriptor
                 });
-            if let Some(declaration) = declaration.filter(|_| {
-                collection_bridge_policy_for_declaration(
-                    current,
-                    name,
-                    descriptor,
-                    MappedBuiltinMemberKind::Function,
-                )
-                .is_some()
+            if let Some(declaration) = declaration.filter(|declaration| {
+                declaration.platform_dependent
+                    || collection_bridge_policy_for_declaration(
+                        current,
+                        name,
+                        descriptor,
+                        MappedBuiltinMemberKind::Function,
+                    )
+                    .is_some()
             }) {
                 return Some((current, declaration.generic_sig.params));
             }
