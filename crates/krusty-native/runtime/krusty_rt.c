@@ -86,7 +86,9 @@ static const KType *const kt_range_interfaces[] = {&kt_type_closed_range};
    function arity, so the set is complete rather than open-ended. */
 KT_MARKER_TYPE(kt_type_function, "kotlin.", "Function")
 
-#define KT_FUNCTION_TYPE(arity) KT_MARKER_TYPE(kt_type_function##arity, "kotlin.", "Function" #arity)
+#define KT_FUNCTION_TYPE(arity) \
+    KT_MARKER_TYPE(kt_type_function##arity, "kotlin.", "Function" #arity) \
+    KT_MARKER_TYPE(kt_type_kfunction##arity, "kotlin.reflect.", "KFunction" #arity)
 
 KT_FUNCTION_TYPE(0)
 KT_FUNCTION_TYPE(1)
@@ -115,7 +117,8 @@ KT_FUNCTION_TYPE(22)
 /* Suspend function markers use source arity. Their values also wear the ordinary FunctionN marker
    for the physical invoke signature, which includes the continuation parameter. */
 #define KT_SUSPEND_FUNCTION_TYPE(arity) \
-    KT_MARKER_TYPE(kt_type_suspend_function##arity, "kotlin.coroutines.", "SuspendFunction" #arity)
+    KT_MARKER_TYPE(kt_type_suspend_function##arity, "kotlin.coroutines.", "SuspendFunction" #arity) \
+    KT_MARKER_TYPE(kt_type_ksuspend_function##arity, "kotlin.reflect.", "KSuspendFunction" #arity)
 
 KT_SUSPEND_FUNCTION_TYPE(0)
 KT_SUSPEND_FUNCTION_TYPE(1)

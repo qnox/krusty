@@ -624,8 +624,8 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             source: include_str!("kotlinc_defects/suspendConversionIdentity.kt"),
             java: &[],
             separate_fragments: false,
-            with_defect: Outcome::Answer("false/null/value".to_string()),
-            fixed: Outcome::Answer("true/suspendConversion0/value".to_string()),
+            with_defect: Outcome::Answer("false/null/false/value".to_string()),
+            fixed: Outcome::Answer("true/suspendConversion0/true/value".to_string()),
             wasm: None,
             otherwise: &[],
         }),
@@ -822,6 +822,14 @@ fn every_fixable_quirk_and_only_one_has_a_program() {
             "{quirk:?}"
         );
     }
+}
+
+/// JVM kotlinc reads a null erased scalar result through the null-cast profile the Wasm defect
+/// program pins separately.
+#[test]
+fn jvm_oracle_for_null_erased_scalar_results() {
+    let source = include_str!("kotlinc_defects/nullErasedPrimitiveResult.kt");
+    assert_eq!(common::kotlinc_box_result(source), "NPE/NPE/CCE");
 }
 
 /// kotlinc gives the defect's outcome where the table says the release has it, and the fixed one

@@ -114,7 +114,7 @@ const DEFECTS: &[WasmDefect] = &[
     WasmDefect {
         stem: "wasmSuspendConversionIdentity",
         source: include_str!("kotlinc_defects/suspendConversionIdentity.kt"),
-        observed: Observed::Answer("false/null/value"),
+        observed: Observed::Answer("false/null/false/value"),
         targets: BOTH,
     },
     WasmDefect {
@@ -622,4 +622,57 @@ fn equal_signatures_of_two_libraries_link_to_the_first_library() {
             std::fs::remove_dir_all(work).unwrap();
         }
     }
+}
+
+#[test]
+fn erased_scalar_result_reads_obey_the_null_cast_profile() {
+    use krusty::features::LangFeatures;
+    use krusty::kotlin_version::{Quirk, QuirkFixes};
+
+    let source = include_str!("kotlinc_defects/nullErasedPrimitiveResult.kt");
+    let default = WasmDefect {
+        stem: "wasmNullErasedPrimitiveResult",
+        source,
+        observed: Observed::Answer("CCE/CCE/CCE"),
+        targets: BOTH,
+    };
+    // The pinned JVM oracle for this outcome lives in kotlinc_defects_e2e.
+    let expected = "NPE/NPE/CCE";
+
+    let source = source.replacen("fun box()", "fun observed()", 1);
+    let stem = default.stem;
+    let quirk = Quirk::NullCastToNonNullTypeIsClassCast;
+    let switch = format!("-Xjvm-platform-behavior={}", quirk.name());
+    let fixes = QuirkFixes::from_argument(&switch).unwrap().unwrap();
+    let work = std::env::temp_dir().join(format!("{stem}-{}", std::process::id()));
+    std::fs::create_dir_all(&work).unwrap();
+
+    let program = format!(
+        "{source}\nfun box(): String {{ val seen = observed(); \
+         return if (seen == {expected:?}) \"OK\" else seen }}\n"
+    );
+    let inputs = [(stem.to_owned(), program.clone())];
+    let features = LangFeatures::from_environment().with_fixes(fixes);
+    for &target in default.targets {
+        reproduces(&default, target);
+        let lane = WasmLane { target };
+        let backend = lane.backend("").unwrap();
+        let compiled = super::box_lane::compile_with_features(
+            &inputs,
+            &program,
+            lane.test_target(),
+            &backend,
+            "box",
+            super::DECLINE_PREFIX,
+            &features,
+        )
+        .unwrap();
+        assert_eq!(
+            lane.run_artifacts(&work, stem, "jvm", &program, compiled),
+            Outcome::Pass,
+            "{} JVM-profile cast exceptions",
+            target.name()
+        );
+    }
+    std::fs::remove_dir_all(work).unwrap();
 }
