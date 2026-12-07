@@ -21,6 +21,8 @@
 //! fields of the object after its receiver; its descriptor lists their offsets, which equality and
 //! hashing read.
 
+use super::super::ReferenceDeclaration;
+use super::functions::ReferenceIdentity;
 use super::type_checks::ErasureOwner;
 use super::*;
 use krusty::fir::FirPropertyReferenceTarget;
@@ -81,6 +83,13 @@ enum Access {
     TopLevel {
         /// Exact checked declaration whose backend layout selects storage or an accessor.
         property: krusty::fir::PropertyId,
+    },
+    /// A property another file owns, reached through its module accessors.
+    ModuleProperty {
+        property: krusty::fir::PropertyId,
+        owner: Option<TypeName>,
+        extension: bool,
+        contexts: usize,
     },
     /// A member of a class of this file, read and written through the receiver.
     Member { class: ClassId, index: usize },
@@ -189,6 +198,19 @@ fn reference_site(expr: &IrExpr) -> Option<(&krusty::fir::PropertyId, Option<u32
 }
 
 impl<'a> FileLowering<'a> {
+    /// Source and function-typed references share the declaration's marker across files.
+    pub(super) fn module_property_reference_identity(
+        &self,
+        property: krusty::fir::PropertyId,
+        bound: bool,
+    ) -> ReferenceIdentity {
+        let declaration = match self.dependency_signatures.property_declaration(property) {
+            Some(identity) => ReferenceDeclaration::dependency(identity),
+            None => ReferenceDeclaration::property(self.module_name, property),
+        };
+        ReferenceIdentity::Program(declaration.marker(bound))
+    }
+
     pub(super) fn reference_hash_member(&mut self) -> Result<FuncId, Unsupported> {
         let hashes_bound_values = self
             .ir
@@ -279,6 +301,12 @@ impl<'a> FileLowering<'a> {
                 )
             }
         };
+        if self.is_imported_property(property) {
+            return match self.imported_property(property) {
+                Ok(_) => "a cross-file property reference with a different accessor frame".into(),
+                Err(error) => error.to_string(),
+            };
+        }
         let Some(checked) = self.ir.checked_properties.get(property) else {
             return "a reference to a property this file does not declare".to_string();
         };
@@ -325,11 +353,7 @@ impl<'a> FileLowering<'a> {
             let items = match emitted.get(&key) {
                 Some(items) => *items,
                 None => {
-                    let identity = format!(
-                        "kt_refid_prop_{}_m{}",
-                        if is_bound { "b" } else { "u" },
-                        property.raw()
-                    );
+                    let identity = self.module_property_reference_identity(property, is_bound);
                     let items = self.define_reference(emitted.len(), site, &identity)?;
                     emitted.insert(key, items);
                     items
@@ -406,11 +430,11 @@ impl<'a> FileLowering<'a> {
                     // The ordinal only names the emitted symbols, and the two passes share the
                     // namespace — so this one counts on from where a property of this file would.
                     let ordinal = self.references.len() + emitted.len();
-                    let identity = format!(
+                    let identity = ReferenceIdentity::Local(format!(
                         "kt_refid_prop_{}_e{}",
                         if is_bound { "b" } else { "u" },
                         realized.property.raw()
-                    );
+                    ));
                     let items = self.define_reference(ordinal, site, &identity)?;
                     emitted.insert(key, items);
                     items
@@ -548,6 +572,34 @@ impl<'a> FileLowering<'a> {
         contexts: usize,
         arity: usize,
     ) -> Option<Site> {
+        if self.is_imported_property(property) {
+            let record = self.ir.referenced_module_properties.get(property)?;
+            let abi = self.imported_property(property).ok()?;
+            let owner = abi.receiver().and_then(Ty::obj_internal);
+            let extension = record.extension_receiver.is_some();
+            let receivers = usize::from(owner.is_some()) + usize::from(extension);
+            if contexts != record.context_parameters.len()
+                || arity + usize::from(bound.is_some()) != receivers
+                || (bound.is_some() && receivers != 1)
+                || (mutable && !abi.writable)
+            {
+                return None;
+            }
+            return Some(Site {
+                name: record.name.clone(),
+                access: Access::ModuleProperty {
+                    property: *property,
+                    owner,
+                    extension,
+                    contexts,
+                },
+                ty: abi.ty,
+                mutable,
+                bound,
+                contexts,
+                arity,
+            });
+        }
         let checked = self.ir.checked_properties.get(property)?;
         let access = match self.ir.local_property_layouts.get(property) {
             // A top-level extension property: one receiver, which this object carries or is handed.
@@ -671,7 +723,7 @@ impl<'a> FileLowering<'a> {
         &mut self,
         ordinal: usize,
         site: Site,
-        identity: &str,
+        identity: &ReferenceIdentity,
     ) -> Result<ReferenceItems, Unsupported> {
         let base = format!("kt_prop_{ordinal}");
         // The bound receiver is the object's one field, and the one reference the collector traces.
@@ -708,7 +760,7 @@ impl<'a> FileLowering<'a> {
         // Kotlin compares two references by the declaration they name and the receiver they bind.
         // Effective setter access can give that declaration two emitted types, so both publish the
         // same exact declaration marker and use the common callable-reference equality and hash.
-        let marker = self.reference_identity_marker(identity)?;
+        let marker = self.scoped_reference_identity_marker(identity)?;
         vtable[0] = self.runtime_member_import("kt_reference_equals")?;
         vtable[1] = self.reference_hash_member()?;
         vtable[2] = to_string;
@@ -895,6 +947,18 @@ impl<'a> FileLowering<'a> {
             &mut |body, params| {
                 let value = match access {
                     Access::TopLevel { property } => body.top_level_read(&property)?,
+                    Access::ModuleProperty {
+                        property,
+                        owner,
+                        extension,
+                        contexts,
+                    } => {
+                        let receivers =
+                            accessor_receivers(body, params, receiver_offset, owner, extension);
+                        let contexts = bound_contexts(body, params[0], context_offset, contexts);
+                        let operands = module_accessor_operands(receivers, contexts);
+                        body.call_module_property_reference(&property, &operands, false)?
+                    }
                     Access::Static { index } => body.static_read(index)?,
                     Access::Member { class, index } => {
                         let object = receiver(body, params, receiver_offset);
@@ -962,6 +1026,19 @@ impl<'a> FileLowering<'a> {
                     // quietly.
                     Access::Static { .. } => {
                         return Err(declined!("a write to the constant `{name}`"));
+                    }
+                    Access::ModuleProperty {
+                        property,
+                        owner,
+                        extension,
+                        contexts,
+                    } => {
+                        let receivers =
+                            accessor_receivers(body, params, receiver_offset, owner, extension);
+                        let contexts = bound_contexts(body, params[0], context_offset, contexts);
+                        let mut operands = module_accessor_operands(receivers, contexts);
+                        operands.push(*params.last().expect("`set` is handed the written value"));
+                        body.call_module_property_reference(&property, &operands, true)?;
                     }
                     Access::TopLevel { property } => {
                         let ty = body.top_level_written_ty(&property)?;
@@ -1127,6 +1204,19 @@ fn accessor_receivers(
         (None, true) => (None, Some(receiver(body, params, offset))),
         (None, false) => (None, None),
     }
+}
+
+/// A module accessor takes the dispatch receiver, bound contexts, and extension receiver.
+fn module_accessor_operands(
+    (dispatch, extension): (Option<(TypeName, Value)>, Option<Value>),
+    contexts: Vec<Value>,
+) -> Vec<Value> {
+    dispatch
+        .map(|(_, value)| value)
+        .into_iter()
+        .chain(contexts)
+        .chain(extension)
+        .collect()
 }
 
 /// The values a reference object holds for its property's context parameters, read out of its

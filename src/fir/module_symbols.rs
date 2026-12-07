@@ -383,6 +383,7 @@ impl<'a> StreamedModuleSymbols<'a> {
             !flags.has(DeclarationFlags::INTERFACE) && !flags.has(DeclarationFlags::FINAL);
         projected.sam_eligible = flags.has(DeclarationFlags::FUN_INTERFACE);
         projected.is_data = flags.has(DeclarationFlags::DATA);
+        projected.is_full_value = flags.has(DeclarationFlags::FULL_VALUE);
         projected.annotations = self
             .index
             .declaration_annotations(owner)
