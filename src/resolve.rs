@@ -23982,6 +23982,15 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
     let scope = &root;
     c.discover_anonymous_captures = capture_discovery;
 
+    if let Some(index) = resolved_index {
+        // Every checking unit of a source opens the file annotations' policies that Pass 1
+        // resolved once for it, whether or not this unit still holds the annotations' syntax.
+        let policies = index
+            .file_lexical_policies(crate::fir::SourceFileId::from_raw(file_index))
+            .to_vec();
+        c.push_file_policies(&policies);
+    }
+
     // File annotations belong to the active source unit, not to any one declaration body. Pass 2
     // reparses them alongside every bounded declaration unit, so validate and fold them in the
     // same checked sidecar that will immediately hand this unit's declaration metadata to common
@@ -23996,13 +24005,7 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
             c.check_annotation_application(scope, &annotation, &arguments);
         }
     }
-    if let Some(index) = resolved_index {
-        // Every checking unit of a source opens the file annotations' policies that Pass 1
-        // resolved once for it, whether or not this unit still holds the annotations' syntax.
-        let policies = index
-            .file_lexical_policies(crate::fir::SourceFileId::from_raw(file_index))
-            .to_vec();
-        c.push_file_policies(&policies);
+    if resolved_index.is_some() {
         c.report_unresolved_command_line_opt_ins();
     }
 

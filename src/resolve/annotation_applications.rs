@@ -670,10 +670,10 @@ impl Checker<'_> {
                 }
                 FoldedApplication::Arguments(internal, applied) => (internal, applied),
             };
-        self.check_annotation_deprecation(annotation.span, internal);
         self.report_java_annotation_replacement(annotation, internal, applied.as_ref());
         self.check_ignorability_annotation(annotation, internal);
         self.check_equality_bound_feature(annotation, internal);
+        self.check_annotation_deprecation(annotation.span, internal);
         // Argument failures precede host-contract failures, while a property contract precedes
         // the target diagnostic for the same annotation (kotlinc's diagnostic ledger order).
         let contract_valid = self.validate_property_annotation_contract(annotation, internal, host);

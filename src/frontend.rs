@@ -1770,6 +1770,7 @@ where
         );
         crate::resolve::publish_checked_declaration_annotations(
             &files[..inferred_end],
+            target,
             &mut index,
             &mut symbols,
             diags,
@@ -1817,13 +1818,6 @@ where
             diags,
         );
         crate::resolve::publish_stable_declaration_metadata(&mut index, &symbols);
-        crate::resolve::publish_file_annotations(
-            &files[..inferred_end],
-            &symbols,
-            target,
-            &mut index,
-            diags,
-        );
         crate::resolve::check_import_deprecations(
             &files[..inferred_end],
             &bound_imports,
@@ -1920,6 +1914,7 @@ where
         // from candidate collection.
         crate::resolve::publish_checked_declaration_annotations(
             &files[..inferred_end],
+            target,
             &mut index,
             &mut symbols,
             diags,
@@ -1928,13 +1923,6 @@ where
         // Pass 2 checks each finalized declaration type against the spelling it was written with.
         crate::resolve::publish_declared_spellings(&mut index, &symbols);
         // File-level policies (`@file:Suppress`, opt-ins) govern the recovery diagnostics too.
-        crate::resolve::publish_file_annotations(
-            &files[..inferred_end],
-            &symbols,
-            target,
-            &mut index,
-            diags,
-        );
         crate::resolve::check_finalized_top_level_type_alias_bounds(
             &files[..inferred_end],
             &index,

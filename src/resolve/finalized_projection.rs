@@ -423,10 +423,6 @@ pub(crate) fn publish_stable_declaration_metadata(
     publish_declared_spellings(index, table);
     for class in table.classes.values() {
         if let Some(declaration) = class.stable_declaration {
-            index.publish_declaration_applied_annotations(
-                declaration,
-                class.applied_annotations.iter().cloned(),
-            );
             if class.is_annotation() {
                 let constructor = class
                     .primary_constructor_declaration

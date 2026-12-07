@@ -1,10 +1,10 @@
 //! Report deprecation using the selected annotation classifier and the application's lexical scope.
 
 use super::*;
+use crate::diag::names;
 use crate::resolve::deprecation_usage::{
-    classifier_deprecated_use_by_identity, emit_deprecated_use, DeprecatedUse,
+    classifier_deprecated_use_by_identity, emit_deprecated_use,
 };
-use crate::resolve::symbol_display::source_declaration_display;
 
 pub(in crate::resolve) struct CheckedAnnotationUse {
     classifier: TypeName,
@@ -18,9 +18,12 @@ impl Checker<'_> {
             return;
         }
         if self.fragment.publishes_annotation_metadata() {
-            let policies = self.active_lexical_policies.iter().filter(|policy| {
-                matches!(policy, LexicalPolicy::Suppress(name) if matches!(name.as_str(), "DEPRECATION" | "DEPRECATION_ERROR"))
-            }).cloned().collect();
+            let policies = self
+                .active_lexical_policies
+                .iter()
+                .filter(|policy| deprecation_suppression(policy))
+                .cloned()
+                .collect();
             self.applied_annotations
                 .deprecation_uses
                 .push(CheckedAnnotationUse {
@@ -46,36 +49,39 @@ pub(in crate::resolve) fn emit_annotation_deprecations(
     diags: &mut DiagSink,
 ) {
     diags.set_file(file_index);
-    let selected = |classifier| -> Option<DeprecatedUse> {
-        if let Some(class) = table.classes.get(&classifier) {
-            let declaration = class.stable_declaration?;
-            if index.binds_expectation(crate::fir::SourceFileId::from_raw(file_index), declaration)
-            {
-                return None;
-            }
-            return Some(DeprecatedUse {
-                symbol: source_declaration_display(index, declaration)?,
-                deprecation: class
-                    .applied_annotations
-                    .iter()
-                    .find_map(crate::types::ResolvedAnnotation::deprecation)?,
-            });
-        }
-        classifier_deprecated_use_by_identity(
+    let file_policies = index
+        .file_lexical_policies(crate::fir::SourceFileId::from_raw(file_index))
+        .iter()
+        .filter(|policy| deprecation_suppression(policy));
+    for use_site in uses {
+        let used = classifier_deprecated_use_by_identity(
             index,
             table.libraries.as_ref(),
             file_index,
-            classifier,
-        )
-    };
-    for use_site in uses {
+            use_site.classifier,
+        );
+        let Some(used) = used else {
+            continue;
+        };
+        let mut policies = use_site.policies;
+        policies.extend(file_policies.clone().cloned());
         emit_deprecated_use(
             diags,
             &file.language.deprecation_migrations,
-            &use_site.policies,
+            &policies,
             use_site.span,
-            selected(use_site.classifier),
+            Some(used),
             None,
         );
     }
+}
+
+fn deprecation_suppression(policy: &LexicalPolicy) -> bool {
+    matches!(
+        policy,
+        LexicalPolicy::Suppress(name)
+            if [names::DEPRECATION, names::DEPRECATION_ERROR]
+                .iter()
+                .any(|diagnostic| name == diagnostic.as_str())
+    )
 }
