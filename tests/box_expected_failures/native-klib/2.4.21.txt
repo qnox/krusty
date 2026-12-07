@@ -323,10 +323,6 @@ syntheticAccessors/kt9958.kt
 syntheticAccessors/kt9958Interface.kt
 syntheticAccessors/protectedMemberReferenceAccessor/kt46597_property.kt
 topLevelInitializtion/concurrent.kt
-topLevelInitializtion/failInInitializer1.kt
-topLevelInitializtion/failInInitializer2.kt
-topLevelInitializtion/failInInitializer3.kt
-topLevelInitializtion/failInInitializer4.kt
 traits/kt5393_property.kt
 typeErasure/funWithReifiedTypeParameterInlinesFunWithThreeTypeParameters.kt
 typeErasure/funWithReifiedTypeParameterInlinesFunWithTwoTypeParameters.kt
