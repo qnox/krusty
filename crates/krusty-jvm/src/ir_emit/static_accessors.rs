@@ -82,6 +82,7 @@ pub(super) enum StaticAccessor {
 #[derive(Default)]
 pub(super) struct StaticAccessorPlan {
     by_owner: HashMap<StaticOwner, Vec<StaticAccessor>>,
+    companion_initializer_bridges: HashSet<(StaticOwner, StaticAccessor)>,
     protected: Vec<ProtectedMemberAccessBridge>,
     /// The field each planned companion accessor reads, by (holder, companion), as the holder's
     /// classifier record declares it.
@@ -552,6 +553,33 @@ pub(super) fn plan(
     );
     // Uses that lead the other uses of their line: a continuation's, placed at its function's start.
     let mut leading = HashSet::default();
+    let mut companion_initializer_uses = HashSet::default();
+    let mut companion_initializers = HashMap::default();
+    for class in &ir.classes {
+        if let (Some(companion), Some(body)) = (
+            class.companion_class,
+            ir.companion_clinit_body(class.fq_name),
+        ) {
+            companion_initializers.insert(body, companion);
+        }
+        if !class.is_companion {
+            continue;
+        }
+        for (index, _) in class.properties.iter().enumerate() {
+            let index = index as u32;
+            for storage in [
+                ir.jvm_companion_property_static(class.fq_name, index),
+                ir.jvm_companion_delegate_static(class.fq_name, index),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                if let Some(init) = ir.statics[storage as usize].init {
+                    companion_initializers.insert(init, class.fq_name);
+                }
+            }
+        }
+    }
     // Where each lifted function's continuation use falls among the others at the end of the
     // container: kotlinc lifts local functions in postfix order, deepest first.
     let mut lifted_rank: HashMap<usize, usize> = HashMap::default();
@@ -619,6 +647,15 @@ pub(super) fn plan(
                             found.line = line;
                         }
                     }
+                    if let Some(&companion) = companion_initializers.get(&root) {
+                        companion_initializer_uses.extend((first_use..uses.len()).filter(
+                            |&index| {
+                                let found = &uses[index];
+                                found.owner == StaticOwner::Class(companion)
+                                    && matches!(found.accessor, StaticAccessor::PrivateMember(_))
+                            },
+                        ));
+                    }
                     if context.initializer_roots.contains(&root) {
                         initializer_uses.extend(first_use..uses.len());
                     }
@@ -649,7 +686,14 @@ pub(super) fn plan(
             lifted_rank.get(index).copied(),
         )
     });
-    let uses = uses.into_iter().map(|(_, found)| found);
+    let early_bridges = uses
+        .iter()
+        .filter(|(index, found)| {
+            matches!(found.accessor, StaticAccessor::PrivateMember(_))
+                && !companion_initializer_uses.contains(index)
+        })
+        .map(|(_, found)| (found.owner, found.accessor))
+        .collect::<HashSet<_>>();
     let mut plan = StaticAccessorPlan {
         protected: walk.protected.into_inner(),
         companion_fields: walk.companion_fields.into_inner(),
@@ -658,10 +702,17 @@ pub(super) fn plan(
         ..StaticAccessorPlan::default()
     };
     let mut seen = HashSet::default();
-    for Use {
-        owner, accessor, ..
-    } in uses
+    for (
+        index,
+        Use {
+            owner, accessor, ..
+        },
+    ) in uses
     {
+        let from_companion_initializer = companion_initializer_uses.contains(&index);
+        if from_companion_initializer && early_bridges.contains(&(owner, accessor)) {
+            continue;
+        }
         // A source-declared getter or setter already has one `access$get<X>` / `access$set<X>`
         // from private-member bridge emission (`invokespecial` of that accessor). Planning the
         // same method here emits a second copy and the JVM rejects the class.
@@ -677,6 +728,9 @@ pub(super) fn plan(
         }
         if seen.insert((owner, accessor)) {
             plan.by_owner.entry(owner).or_default().push(accessor);
+            if from_companion_initializer {
+                plan.companion_initializer_bridges.insert((owner, accessor));
+            }
         }
     }
     plan
@@ -1417,8 +1471,8 @@ pub(super) fn emit_before_companion_marker(
     );
 }
 
-/// Companion-instance field accessors follow the marker constructor; property/static accessors do
-/// not. Keeping the category split here prevents an emitter caller from reconstructing it by name.
+/// Companion-instance field accessors and private bridges first needed by the companion
+/// initializer follow the marker constructor.
 pub(super) fn emit_after_companion_marker(
     ir: &IrFile,
     run: &EmitRun,
@@ -1459,7 +1513,7 @@ fn emit_selected(
     }: AccessorPlacement,
     facade: &str,
     cw: &mut ClassWriter,
-    companion_instances: Option<bool>,
+    after_companion_marker: Option<bool>,
 ) {
     let accessor = Accessor {
         ir,
@@ -1474,8 +1528,12 @@ fn emit_selected(
         },
     };
     for planned in plan.accessors_of(owner) {
-        if companion_instances.is_some_and(|selected| {
-            matches!(planned, StaticAccessor::CompanionInstance { .. }) != selected
+        if after_companion_marker.is_some_and(|after| {
+            (matches!(planned, StaticAccessor::CompanionInstance { .. })
+                || plan
+                    .companion_initializer_bridges
+                    .contains(&(owner, *planned)))
+                != after
         }) {
             continue;
         }
