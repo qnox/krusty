@@ -21,6 +21,8 @@ pub(super) struct ValueClassDeclaration {
     pub(super) parameter_count: usize,
     pub(super) jvm_inline: bool,
     pub(super) is_expect: bool,
+    /// The actual declaration supplies the representation for this constructorless expect.
+    pub(super) constructor_optional: bool,
     pub(super) final_class: bool,
     /// `value object`: a singleton has no primary constructor and is a full value class.
     pub(super) singleton: bool,
@@ -33,6 +35,8 @@ pub(super) enum ValueClassRepresentation {
     Inline,
     /// A boxed full value class with structural `equals`/`hashCode`/`toString`.
     Full,
+    /// The common declaration leaves its representation to the actual.
+    Expected,
     /// Rejected with a diagnostic; collected as an ordinary class.
     Rejected,
 }
@@ -63,6 +67,10 @@ impl ValueClassDeclaration {
             parameter_count,
             jvm_inline,
             is_expect,
+            constructor_optional: is_expect
+                && file
+                    .language
+                    .expect_value_classes_without_primary_constructor,
             final_class: classifier_flags.has(ClassFlags::FINAL),
             singleton: declaration.is_singleton(),
         })
@@ -80,6 +88,9 @@ impl ValueClassDeclaration {
         // `inline` modifier declares the class inline on every target.
         let jvm_inline = self.keyword.declares_inline || (annotation_required && self.jvm_inline);
         let Some(parameters) = self.parameters else {
+            if self.constructor_optional {
+                return ValueClassRepresentation::Expected;
+            }
             let missing = if !full_value_classes {
                 "primary constructor is required for value classes."
             } else if self.singleton {
