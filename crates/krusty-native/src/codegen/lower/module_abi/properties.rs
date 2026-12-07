@@ -78,7 +78,7 @@ pub(in super::super) struct PropertyAbi {
 }
 
 impl PropertyAbi {
-    fn receiver(&self) -> Option<Ty> {
+    pub(in super::super) fn receiver(&self) -> Option<Ty> {
         match self.placement {
             PropertyPlacement::Package | PropertyPlacement::CompanionBlock => None,
             PropertyPlacement::Member { owner } => Some(Ty::obj_name(owner)),
@@ -579,14 +579,7 @@ impl BodyLowering<'_, '_, '_> {
         let Some(arguments) = self.module_property_operands(&abi, receiver, declared)? else {
             return Ok(None);
         };
-        let id = self.file.import(
-            &abi.getter_symbol(self.file.module_name),
-            &abi.getter_parameters(),
-            abi.ty,
-        )?;
-        let func_ref = self.func_ref(id);
-        let call = self.emit_call(func_ref, &arguments)?;
-        Ok(self.builder.inst_results(call).first().copied())
+        self.call_module_property(&abi, &arguments, false)
     }
 
     /// Assign a property another file of this module declares, through its setter entry point.
@@ -620,14 +613,60 @@ impl BodyLowering<'_, '_, '_> {
                 .into());
         };
         arguments.push(value);
-        let id = self.file.import(
-            &abi.setter_symbol(self.file.module_name),
-            &abi.setter_parameters(),
-            Ty::Unit,
-        )?;
-        let func_ref = self.func_ref(id);
-        self.emit_call(func_ref, &arguments)?;
+        self.call_module_property(&abi, &arguments, true)?;
         Ok(())
+    }
+
+    /// Apply the same checked module ABI to the boxed operands of a reflective property reference.
+    pub(in super::super) fn call_module_property_reference(
+        &mut self,
+        property: &PropertyId,
+        operands: &[Value],
+        write: bool,
+    ) -> Result<Option<Value>, Unsupported> {
+        let abi = self.file.imported_property(property)?;
+        if write && !abi.writable {
+            return Err(declined!("a write through a read-only cross-file property reference"));
+        }
+        let parameters = if write {
+            abi.setter_parameters()
+        } else {
+            abi.getter_parameters()
+        };
+        if operands.len() != parameters.len() {
+            return Err(declined!("a cross-file property reference with a different accessor frame"));
+        }
+        let owner = super::super::type_checks::ErasureOwner {
+            function: None,
+            class: abi.receiver().and_then(Ty::obj_internal),
+        };
+        let arguments = operands
+            .iter()
+            .zip(parameters)
+            .map(|(&operand, ty)| {
+                let operand = self.check_erased_value(operand, ty, owner)?;
+                self.convert(operand, Some(any()), ty)?
+                    .ok_or_else(|| declined!("a `Unit` operand of a cross-file property reference"))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        self.call_module_property(&abi, &arguments, write)
+    }
+
+    fn call_module_property(
+        &mut self,
+        abi: &PropertyAbi,
+        arguments: &[Value],
+        write: bool,
+    ) -> Result<Option<Value>, Unsupported> {
+        let (symbol, parameters, result) = if write {
+            (abi.setter_symbol(self.file.module_name), abi.setter_parameters(), Ty::Unit)
+        } else {
+            (abi.getter_symbol(self.file.module_name), abi.getter_parameters(), abi.ty)
+        };
+        let id = self.file.import(&symbol, &parameters, result)?;
+        let func_ref = self.func_ref(id);
+        let call = self.emit_call(func_ref, arguments)?;
+        Ok(self.builder.inst_results(call).first().copied())
     }
 
     /// The operands of an entry point before a setter's value: the receiver at the declaring
