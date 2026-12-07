@@ -155,6 +155,8 @@ pub struct FileLanguagePolicy {
     pub return_value_checker_is_stable: bool,
     /// `+StrictEquals`: recognize a declared equality bound in this source's checker.
     pub strict_equality: bool,
+    /// `+StrictEqualsForStructuralClasses`: warn about incompatible structural operands.
+    pub strict_equality_for_structural_classes: bool,
     /// The reference's feature diagnostic for using `@EqualityBound` without `StrictEquals`.
     pub unsupported_strict_equality: Option<crate::diag::NamedMessage>,
     /// `+StrictEquals` on a release with strict equality for structural classes: the generated
