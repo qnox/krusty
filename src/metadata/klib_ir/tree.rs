@@ -1283,6 +1283,7 @@ mod tests {
                         folded_calls: |_, _| Vec::new(),
                         implied_callee: |_, _| None,
                         converted_closure: |_, _| None,
+                        reflected_accessors: |_, _| Vec::new(),
                     }
                 )
                 .into_iter()
@@ -1299,6 +1300,7 @@ mod tests {
                         folded_calls: |_, _| Vec::new(),
                         implied_callee: |_, _| None,
                         converted_closure: |_, _| None,
+                        reflected_accessors: |_, _| Vec::new(),
                     }
                 )
                 .into_iter()
