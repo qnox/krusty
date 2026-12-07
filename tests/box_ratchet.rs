@@ -216,6 +216,39 @@ fn pinned_checkout(checkout: &Path, release: &str) -> bool {
             .is_some_and(|(head, tagged)| head == tagged)
 }
 
+/// The source checkout that recorded an inherited inventory, when both inputs are pinned.
+pub(super) fn pinned_inventory_predecessor(
+    checkout: &Path,
+    inventory: &Path,
+    version: KotlinVersion,
+) -> Option<PathBuf> {
+    let release = version.to_string();
+    let previous_release = inventory.file_stem()?.to_str()?;
+    if previous_release == release {
+        return None;
+    }
+    let previous = checkout.parent()?.join(previous_release);
+    (pinned_checkout(checkout, &release) && pinned_checkout(&previous, previous_release))
+        .then_some(previous)
+}
+
+/// The exact upstream file changed and the runner read the bytes of the current pin.
+pub(super) fn pinned_input_change(
+    previous: &Path,
+    current: &Path,
+    relative: &Path,
+) -> Option<bool> {
+    if !relative
+        .components()
+        .all(|part| matches!(part, Component::Normal(_)))
+    {
+        return None;
+    }
+    let before = pinned_source(previous, relative)?;
+    let after = pinned_source(current, relative)?;
+    (std::fs::read_to_string(current.join(relative)).ok()? == after).then_some(before != after)
+}
+
 /// An inherited applicability expectation describes the input in the release that recorded it.
 /// Project it only where the pinned upstream input changes its own lane requirements, or where
 /// the newer release adds an upstream case that its source explicitly excludes from the lane.
@@ -229,22 +262,14 @@ pub fn compare_box_sources(
     source_outside_lane: impl Fn(&str) -> bool,
 ) -> Mismatches {
     let release = version.to_string();
-    let applicability_list = not_applicable_path(platform, version);
-    let previous_release = applicability_list
-        .file_stem()
-        .and_then(|stem| stem.to_str());
-    let Some(previous_release) = previous_release.filter(|previous| *previous != release) else {
-        return compare(expected, outcomes, corpus_cases);
-    };
     let Ok(checkout) = super::box_inventory::checkout(corpus) else {
         return compare(expected, outcomes, corpus_cases);
     };
-    let Some(previous) = checkout.parent().map(|root| root.join(previous_release)) else {
+    let Some(previous) =
+        pinned_inventory_predecessor(checkout, &not_applicable_path(platform, version), version)
+    else {
         return compare(expected, outcomes, corpus_cases);
     };
-    if !pinned_checkout(checkout, &release) || !pinned_checkout(&previous, previous_release) {
-        return compare(expected, outcomes, corpus_cases);
-    }
     let failure_list = failure_path(platform, version);
     let failures_owned_here =
         failure_list.file_stem().and_then(|stem| stem.to_str()) == Some(release.as_str());
