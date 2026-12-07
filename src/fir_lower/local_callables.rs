@@ -1243,6 +1243,7 @@ impl BodyLowering<'_> {
                         }
                     },
                     explicit_suspend: source_lambda.explicit_suspend(),
+                    restricted_receiver: source_lambda.restricted_receiver(),
                     class_provenance: None,
                 },
             );

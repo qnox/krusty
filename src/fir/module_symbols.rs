@@ -162,6 +162,20 @@ impl<'a> StreamedModuleSymbols<'a> {
         })
     }
 
+    /// The `actual typealias` of the `expect` classifier `internal`, whichever source sees the
+    /// alias: a common source types the `expect` classifier as its own, yet every target realizes
+    /// what the alias names.
+    pub(crate) fn expect_actual_alias(
+        &self,
+        internal: TypeName,
+    ) -> Option<crate::libraries::AliasExpansion> {
+        self.index
+            .source_fragments()
+            .is_aliased_expect(internal)
+            .then(|| self.type_alias_binding(internal))
+            .flatten()
+    }
+
     /// The type-alias declaration occupying one provider key. Top-level aliases use the package's
     /// ordinary semantic child identity; nested aliases are declarations in their owner's Kotlin
     /// type namespace and deliberately do not use the backend `$` nested-class identity.
@@ -383,6 +397,7 @@ impl<'a> StreamedModuleSymbols<'a> {
             !flags.has(DeclarationFlags::INTERFACE) && !flags.has(DeclarationFlags::FINAL);
         projected.sam_eligible = flags.has(DeclarationFlags::FUN_INTERFACE);
         projected.is_data = flags.has(DeclarationFlags::DATA);
+        projected.is_full_value = flags.has(DeclarationFlags::FULL_VALUE);
         projected.annotations = self
             .index
             .declaration_annotations(owner)
@@ -1925,6 +1940,15 @@ impl<'a> StreamedModuleSymbols<'a> {
 }
 
 impl SymbolSource for StreamedModuleSymbols<'_> {
+    fn numeric_class_actualizations(&self, internal: TypeName) -> Option<Vec<Ty>> {
+        let classifier = self.classifier(internal)?;
+        let annotations = match classifier.stable_declaration {
+            Some(stable) => self.index.declaration_applied_annotations(stable),
+            None => &classifier.annotations,
+        };
+        crate::numeric_class::actualizations_of(annotations)
+    }
+
     fn classifier_declaration_name(
         &self,
         declaration: crate::libraries::ClassifierDeclarationKey,

@@ -488,6 +488,7 @@ fn dependency_constructors(platform: &dyn SemanticPlatform, target: TypeName) ->
                   defaults: crate::libraries::ParamFlags| {
         crate::fir::InheritedDependencyMember {
             kind: crate::fir::DeclarationKind::Constructor,
+            actual_target: None,
             name: String::new(),
             parameters: parameters.into(),
             parameter_names: names.into(),
@@ -630,6 +631,7 @@ fn inherited_members(
         if annotation_element {
             members.records.push(crate::fir::InheritedDependencyMember {
                 kind: crate::fir::DeclarationKind::Property,
+                actual_target: None,
                 name: name.to_owned(),
                 parameters: Box::default(),
                 parameter_names: Box::default(),
@@ -646,6 +648,10 @@ fn inherited_members(
         members.records.push(crate::fir::InheritedDependencyMember {
             kind: crate::fir::DeclarationKind::Function,
             name: name.to_owned(),
+            actual_target: function
+                .callable
+                .external_identity
+                .map(|external| crate::source::ActualizedAliasFunction { external, receiver }),
             parameters: function.callable.params.clone().into_boxed_slice(),
             parameter_names: source_parameter_names(&function.call_sig).into_boxed_slice(),
             result: function.callable.ret,
@@ -670,6 +676,7 @@ fn inherited_members(
         if property.producer == crate::libraries::PropertyProducer::Field {
             members.records.push(crate::fir::InheritedDependencyMember {
                 kind: crate::fir::DeclarationKind::Property,
+                actual_target: None,
                 name: name.to_owned(),
                 parameters: Box::default(),
                 parameter_names: Box::default(),
@@ -699,6 +706,7 @@ fn inherited_members(
         }
         members.records.push(crate::fir::InheritedDependencyMember {
             kind: crate::fir::DeclarationKind::Property,
+            actual_target: None,
             name: name.to_owned(),
             parameters: Box::default(),
             parameter_names: Box::default(),

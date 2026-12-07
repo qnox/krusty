@@ -186,6 +186,15 @@ impl ResolvedValueParameterHeader {
 }
 
 impl ResolvedModuleIndex {
+    /// A callable replacing the checked expect declaration, from the frontend's actualization pairs.
+    pub(crate) fn actual_callable_for_expect(
+        &self,
+        expect: crate::fir::DeclarationId,
+    ) -> Option<crate::fir::ResolvedCallableHeader> {
+        let actual = self.source_fragments().replacing_actual(expect)?;
+        self.callable_for_declaration(actual)
+    }
+
     pub(crate) fn publish_annotation_constructor_defaults(
         &mut self,
         callable: CallableId,

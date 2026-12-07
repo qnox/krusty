@@ -2314,10 +2314,7 @@ impl JvmLibraries {
                 .map_or(ci.access, |shape| shape.3);
             let inheritance =
                 builtin_classifier_shapes::classifier_inheritance(class_access, &constructors);
-            let members = members
-                .into_iter()
-                .chain(builtin_members)
-                .collect::<Vec<_>>();
+            let members: Vec<_> = members.into_iter().chain(builtin_members).collect();
             let callable_signature =
                 callable_signature.or_else(|| function_interface_signature(&supertypes, &members));
             if let Some(callable) = callable_signature {
@@ -2357,6 +2354,7 @@ impl JvmLibraries {
                 },
                 is_kotlin: has_kotlin_metadata,
                 is_data: ci.meta.is_data,
+                is_full_value: ci.meta.is_value && ci.meta.inline.is_none(),
                 access: classifier_facts::classifier_access(&ci),
                 source_file: None,
                 stable_declaration: None,
@@ -3600,6 +3598,18 @@ impl JvmLibraries {
 }
 
 impl crate::libraries::SemanticPlatform for JvmLibraries {
+    fn requires_platform_annotation(&self, classifier: TypeName) -> bool {
+        [
+            "java/lang/Deprecated",
+            "java/lang/annotation/Target",
+            "kotlin/jvm/JvmName",
+            "kotlin/jvm/JvmRecord",
+            "kotlin/jvm/JvmInline",
+        ]
+        .into_iter()
+        .any(|name| classifier.matches(name))
+    }
+
     fn declaration_header(
         &self,
         classifier: TypeName,

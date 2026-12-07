@@ -530,6 +530,10 @@ impl SymbolSource for DependencyPlatform {
 }
 
 impl SemanticPlatform for DependencyPlatform {
+    fn requires_platform_annotation(&self, classifier: TypeName) -> bool {
+        self.platform.requires_platform_annotation(classifier)
+    }
+
     fn klib_dependency_body_facts(&self) -> Option<crate::libraries::DependencyBodyFacts<'_>> {
         self.platform.klib_dependency_body_facts()
     }
@@ -750,6 +754,7 @@ mod tests {
             declaration_name: None,
             is_kotlin: true,
             is_data: false,
+            is_full_value: false,
             access: if is_public {
                 crate::libraries::ClassifierAccess::Public
             } else {

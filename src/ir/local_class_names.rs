@@ -100,19 +100,23 @@ pub struct IrLocalClassNameProvenance {
 /// The identities a backend-boundary rewrite replaces throughout common IR: semantic classifier
 /// identities become target physical ones, and a type-parameter occurrence takes the carrier bound
 /// its target selected from the declaration. Both maps are exact and declaration-produced.
-pub(super) struct IdentityRemap<'a> {
+pub(crate) struct IdentityRemap<'a> {
     classifiers: &'a HashMap<TypeName, TypeName>,
     /// Semantic type-parameter identity -> the bound its occurrences carry.
     carriers: &'a HashMap<String, Ty>,
 }
 
 impl<'a> IdentityRemap<'a> {
-    pub(super) fn classifiers(classifiers: &'a HashMap<TypeName, TypeName>) -> Self {
+    pub(crate) fn classifiers(classifiers: &'a HashMap<TypeName, TypeName>) -> Self {
         static NO_CARRIERS: std::sync::OnceLock<HashMap<String, Ty>> = std::sync::OnceLock::new();
         Self {
             classifiers,
             carriers: NO_CARRIERS.get_or_init(HashMap::default),
         }
+    }
+
+    pub(crate) fn classifier(&self, classifier: TypeName) -> TypeName {
+        remapped_name(classifier, self)
     }
 
     fn carriers(carriers: &'a HashMap<String, Ty>) -> Self {
@@ -2553,6 +2557,7 @@ mod tests {
                 label: None,
                 form: crate::ir::IrLambdaForm::Literal,
                 explicit_suspend: false,
+                restricted_receiver: false,
                 class_provenance: None,
             },
         );
@@ -2625,6 +2630,7 @@ mod tests {
                 label: None,
                 form: crate::ir::IrLambdaForm::Literal,
                 explicit_suspend: false,
+                restricted_receiver: false,
                 class_provenance: None,
             },
         );

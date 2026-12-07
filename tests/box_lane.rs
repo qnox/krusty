@@ -586,12 +586,17 @@ pub fn analyze_module(
             "the {target:?} corpus lane received a {backend_target:?} backend"
         )));
     }
+    let memberships = unit.source_memberships().map_err(Outcome::Harness)?;
     let inputs = unit
         .files
         .iter()
         .enumerate()
         .map(|(index, (stem, source))| {
             let input = SourceInput::kotlin(source).with_file_stem(stem);
+            let input = match memberships.get(index) {
+                Some(fragment) => input.with_fragment(*fragment),
+                None => input,
+            };
             if index < unit.common_file_count {
                 input.common()
             } else {
@@ -1588,6 +1593,25 @@ fn panic_outcome(panic: Box<dyn std::any::Any + Send>) -> Outcome {
     })
 }
 
+fn source_outside_lane(lane: &dyn Lane, source: &str) -> bool {
+    if lane.not_applicable(source).is_some() {
+        return true;
+    }
+    let target = lane.test_target();
+    if krusty::conformance::contains_directive(source, "MODULE") {
+        let prepared = krusty::conformance::prepare_test_source(source, target);
+        return krusty::conformance::split_modules(&prepared).is_some_and(|modules| {
+            krusty::conformance::module_units(&modules)
+                .iter()
+                .any(|unit| !unit.java_files.is_empty())
+        });
+    }
+    matches!(
+        prepare_sources(source, "Case", target),
+        Err(Outcome::NotApplicable(_))
+    )
+}
+
 /// Run the whole corpus through `lane` and hold it to the lane's committed ratchet.
 pub fn run(lane: &dyn Lane) {
     let env = |knob: &str| format!("KRUSTY_{}_{knob}", lane.env_infix());
@@ -1632,7 +1656,7 @@ pub fn run(lane: &dyn Lane) {
         std::env::var_os("CI").is_some(),
     )
     .unwrap_or_else(|error| panic!("{error}: {label}"));
-    let baseline = provisioned.then(|| box_ratchet::load(platform, version));
+    let baseline = provisioned.then(|| box_ratchet::load(platform, version, &corpus));
     let scratch = Scratch::new(platform.name());
     // Panics are recorded per case below; the default hook's backtrace spam would bury the
     // report. The hook keeps the panic's file so the case can be attributed.
@@ -1785,7 +1809,15 @@ pub fn run(lane: &dyn Lane) {
     let mut unexpected_failure_keys = BTreeSet::new();
     if !bless {
         if let Some(baseline) = &baseline {
-            let mismatches = box_ratchet::compare(baseline, &current, &corpus_cases);
+            let mismatches = box_ratchet::compare_box_sources(
+                baseline,
+                &current,
+                &corpus_cases,
+                &corpus,
+                platform,
+                version,
+                |source| source_outside_lane(lane, source),
+            );
             unexpected_failure_keys.extend(mismatches.unexpected_failures.iter().cloned());
             if !mismatches.is_empty() {
                 failed.push((

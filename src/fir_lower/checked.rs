@@ -856,6 +856,16 @@ impl BodyLowering<'_> {
                     dispatch_receiver.ok_or(FirLoweringFailure::UnsupportedCallableReference(
                         crate::fir::CallableId::from_raw(0),
                     ))?;
+                // A call selected in a common fragment enters the actual declaration the
+                // backend publishes for the module.
+                let realized_declaration = declaration.map(|target| match target {
+                    crate::fir::ResolvedFunctionOverrideTarget::Module(callable) => {
+                        crate::fir::ResolvedFunctionOverrideTarget::Module(
+                            super::expect_realization::realized_callable(self.index, callable),
+                        )
+                    }
+                    external => external,
+                });
                 // The semantic super target stays explicit through common lowering. A provider may
                 // already have fixed its physical descriptor; source declarations leave it empty.
                 let callee = crate::ir::Callee::Super {
@@ -880,7 +890,7 @@ impl BodyLowering<'_> {
                     interface: *interface,
                     realization: *realization,
                     descriptor: descriptor.clone(),
-                    declaration: *declaration,
+                    declaration: realized_declaration,
                     defaults,
                     source_member: *source_member,
                 };
@@ -1607,7 +1617,7 @@ pub(super) fn lower_fir_intrinsic(operation: &crate::fir::FirIntrinsic) -> crate
                 inline_dependency: *inline_dependency,
             }
         }
-        crate::fir::FirIntrinsic::PrimitiveCompare { operand } => {
+        crate::fir::FirIntrinsic::PrimitiveCompare { operand, .. } => {
             crate::ir::IrIntrinsic::PrimitiveCompare {
                 operand: operand.get(),
                 relational_operator: false,
