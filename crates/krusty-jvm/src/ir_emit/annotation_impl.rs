@@ -337,6 +337,7 @@ pub(super) fn emit_annotation_impl_class(
                     logical_prefix_count: 0,
                     real_params: &param_tys,
                     defaults,
+                    parameter_ordinals: None,
                     secondary_lines: None,
                     target_uses_marker_accessor: false,
                     deprecated: false,

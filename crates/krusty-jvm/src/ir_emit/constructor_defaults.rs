@@ -31,6 +31,8 @@ pub(super) struct ConstructorDefaultStub<'a> {
     pub(super) logical_prefix_count: usize,
     pub(super) real_params: &'a [Ty],
     pub(super) defaults: &'a [Option<u32>],
+    /// For a version overload, the full declaration's ordinals that its shorter stub keeps.
+    pub(super) parameter_ordinals: Option<&'a [usize]>,
     /// A secondary constructor's entry and closing lines for the stub's `LineNumberTable`. `None`
     /// is the primary constructor's.
     pub(super) secondary_lines: Option<(u32, u32)>,
@@ -58,6 +60,7 @@ pub(super) fn emit_ctor_default_stub_with_prefix(
         logical_prefix_count,
         real_params,
         defaults,
+        parameter_ordinals,
         secondary_lines,
         target_uses_marker_accessor,
         deprecated,
@@ -121,7 +124,8 @@ pub(super) fn emit_ctor_default_stub_with_prefix(
     }
     let mut param_slots: Vec<(u16, Ty)> = Vec::new();
     for (i, t) in real_params.iter().enumerate() {
-        let value = (logical_prefix_count + i + 1) as u32;
+        let ordinal = parameter_ordinals.map_or(i, |ordinals| ordinals[i]);
+        let value = (logical_prefix_count + ordinal + 1) as u32;
         let slot = e.frame.enter(FrameKey::Value(value), *t);
         e.slots.insert(value, (slot, *t));
         param_slots.push((slot, *t));
