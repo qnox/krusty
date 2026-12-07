@@ -485,6 +485,7 @@ mod streaming_signature_bridge;
 #[cfg(test)]
 mod streaming_signature_tests;
 mod super_calls;
+mod super_constructor_candidates;
 use lexical_receivers::{lexical_context_receiver, lexical_receiver_declaration};
 use super_calls::is_super_qualifier;
 pub use super_calls::ResolvedSuperCall;
@@ -29749,132 +29750,6 @@ impl<'a> Checker<'a> {
             source_constructors::equate_unresolved_constructor_scores(&mut scored);
         }
         self.choose_scored_source_constructor(arguments, candidates, scored, rejected)
-    }
-
-    fn super_ctor_delegation_candidates(
-        &mut self,
-        current: Option<TypeName>,
-    ) -> Vec<CtorDelegationCandidate> {
-        let Some(current) = current else {
-            return Vec::new();
-        };
-        let Some(applied_supertype) = self.applied_declared_supertype(current) else {
-            // A class with no declared base still delegates to `kotlin/Any`, and a SECONDARY
-            // constructor emits that call physically — so it needs the classpath constructor's
-            // external identity, exactly as any other classpath base does. Resolving it here rather
-            // than fabricating an identity-less candidate is what lets checked FIR name a target.
-            let any = type_name("kotlin/Any");
-            if let Some(identity) = self.resolved_type_name(any).and_then(|base| {
-                base.constructors
-                    .iter()
-                    .find(|constructor| constructor.params.is_empty())
-                    .and_then(|constructor| constructor.external_identity)
-            }) {
-                return vec![CtorDelegationCandidate {
-                    target: ResolvedCtorDelegationTarget::Super {
-                        owner: any,
-                        params: Vec::new(),
-                        declaration_params: Vec::new(),
-                        implicit_outer: None,
-                        stable_declaration: None,
-                        external_identity: Some(identity),
-                    },
-                    context_count: 0,
-                    param_names: Vec::new(),
-                    defaults: Vec::new(),
-                    vararg: None,
-                    supports_default_abi: false,
-                    low_priority: false,
-                    parameter_constraints: Vec::new(),
-                    implicit_integer_coercion: Vec::new(),
-                    lambda_receivers: Vec::new(),
-                }];
-            }
-            return vec![CtorDelegationCandidate {
-                target: ResolvedCtorDelegationTarget::Super {
-                    owner: any,
-                    params: Vec::new(),
-                    declaration_params: Vec::new(),
-                    implicit_outer: None,
-                    stable_declaration: None,
-                    external_identity: None,
-                },
-                context_count: 0,
-                param_names: Vec::new(),
-                defaults: Vec::new(),
-                vararg: None,
-                supports_default_abi: false,
-                low_priority: false,
-                parameter_constraints: Vec::new(),
-                implicit_integer_coercion: Vec::new(),
-                lambda_receivers: Vec::new(),
-            }];
-        };
-        let Some(owner) = applied_supertype.non_null().kotlin_class_internal() else {
-            return Vec::new();
-        };
-        let Some(base) = self.resolved_type_name(owner) else {
-            return Vec::new();
-        };
-        let bindings = crate::symbol_resolver::classifier_bindings(&base, applied_supertype);
-        let mut candidates = Vec::new();
-        for constructor in &base.constructors {
-            if !self.include_super_delegation_constructor(constructor, owner) {
-                continue;
-            }
-            let params = constructor
-                .params
-                .iter()
-                .copied()
-                .map(|parameter| {
-                    crate::symbol_resolver::ty_subst_keep_unbound(parameter, &bindings)
-                })
-                .collect::<Vec<_>>();
-            let parameter_count = params.len();
-            let call_sig = Self::normalized_constructor_call_sig(constructor);
-            crate::trace_compiler!(
-                "fir",
-                "provider constructor owner={owner} declaration={:?} params={:?} names={:?} defaults={:?} vararg={:?}",
-                constructor.stable_declaration,
-                constructor.params,
-                call_sig.param_names,
-                call_sig.param_defaults,
-                call_sig.vararg_index,
-            );
-            let supports_default_abi = constructor.default_realization.is_some();
-            candidates.push(CtorDelegationCandidate {
-                target: ResolvedCtorDelegationTarget::Super {
-                    owner,
-                    params: params.clone(),
-                    declaration_params: constructor.constructor_declaration_params().to_vec(),
-                    implicit_outer: base.outer_instance,
-                    stable_declaration: constructor.stable_declaration,
-                    external_identity: constructor.external_identity,
-                },
-                context_count: constructor.context_count,
-                param_names: call_sig.param_names,
-                defaults: call_sig.param_defaults.to_vec(),
-                vararg: call_sig.vararg_index,
-                supports_default_abi: constructor.stable_declaration.is_some()
-                    || supports_default_abi,
-                low_priority: constructor.annotations.contains(&crate::types::type_name(
-                    "kotlin/internal/LowPriorityInOverloadResolution",
-                )),
-                parameter_constraints: constructor
-                    .params
-                    .iter()
-                    .copied()
-                    .map(Self::constructor_shape_constraint)
-                    .collect(),
-                implicit_integer_coercion: call_sig.implicit_integer_coercion.to_vec(),
-                lambda_receivers: if call_sig.lambda_receiver_params.len() == parameter_count {
-                    call_sig.lambda_receiver_params.to_vec()
-                } else {
-                    Self::semantic_lambda_receiver_flags(&params)
-                },
-            });
-        }
-        candidates
     }
 
     fn select_ctor_delegation(
