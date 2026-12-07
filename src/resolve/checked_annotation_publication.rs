@@ -75,7 +75,7 @@ pub(crate) fn publish_checked_declaration_annotations(
             fragment: SourceFragmentMode::DeclarationAnnotations,
             streamed_cache: None,
         });
-        let uses = std::mem::take(&mut info.applied_annotations.deprecation_uses);
+        let uses = std::mem::take(&mut info.applied_annotations.annotation_uses);
         if !uses.is_empty() {
             annotation_uses.push((file_index as u32, uses));
         }
@@ -244,13 +244,8 @@ pub(crate) fn publish_checked_declaration_annotations(
     }
     super::lexical_policies::publish_file_annotations(files, table, target, index, diags);
     for (file_index, uses) in annotation_uses {
-        super::annotation_applications::emit_annotation_deprecations(
-            &files[file_index as usize],
-            file_index,
-            uses,
-            index,
-            table,
-            diags,
+        super::annotation_applications::emit_annotation_uses(
+            files, file_index, uses, index, table, diags,
         );
     }
 }

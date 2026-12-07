@@ -11,10 +11,10 @@ use super::annotation_host_kind::AnnotationHostKind;
 use super::*;
 use crate::types::PropertyAnnotationSite;
 
-mod deprecation;
 mod java_annotations;
+mod usage;
 
-pub(super) use deprecation::{emit_annotation_deprecations, CheckedAnnotationUse};
+pub(super) use usage::{emit_annotation_uses, CheckedAnnotationUse};
 
 #[derive(Default)]
 pub(super) struct CheckedAnnotationApplications {
@@ -27,7 +27,7 @@ pub(super) struct CheckedAnnotationApplications {
     /// The folded default of each element of a source annotation class that declares one, by
     /// class, in declaration order.
     element_defaults: HashMap<TypeName, Vec<(String, crate::types::AnnotationValue)>>,
-    pub(super) deprecation_uses: Vec<CheckedAnnotationUse>,
+    pub(super) annotation_uses: Vec<CheckedAnnotationUse>,
 }
 
 impl CheckedAnnotationApplications {
@@ -682,7 +682,7 @@ impl Checker<'_> {
         self.report_java_annotation_replacement(annotation, internal, applied.as_ref());
         self.check_ignorability_annotation(annotation, internal);
         self.check_equality_bound_feature(annotation, internal);
-        self.check_annotation_deprecation(annotation.span, internal);
+        self.check_annotation_usage(annotation.span, internal);
         // Argument failures precede host-contract failures, while a property contract precedes
         // the target diagnostic for the same annotation (kotlinc's diagnostic ledger order).
         let contract_valid = self.validate_property_annotation_contract(annotation, internal, host);
