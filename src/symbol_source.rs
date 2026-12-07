@@ -167,6 +167,13 @@ pub trait SymbolSource {
         None
     }
 
+    /// The builtin types the `@kotlin.NumericClass` classifier `internal` names as its
+    /// actualizations, or `None` when it is no such class. A provider that keeps classifier
+    /// annotations elsewhere than [`LibraryType::annotations`] overrides this.
+    fn numeric_class_actualizations(&self, internal: TypeName) -> Option<Vec<Ty>> {
+        crate::numeric_class::actualizations_of(&self.classifier(internal)?.annotations)
+    }
+
     /// Whether `name` is a package directly inside `parent` in this source.
     ///
     /// A Kotlin reference is resolved one segment at a time, and each prefix denotes a package, a
@@ -346,12 +353,22 @@ mod declaration_names_tests;
 #[derive(Default)]
 pub struct CompositeSource<'a> {
     children: Vec<&'a dyn SymbolSource>,
+    numeric_classes: bool,
 }
 
 impl<'a> CompositeSource<'a> {
     /// Build a composite from sources in PRECEDENCE order (first shadows later).
     pub fn new(children: Vec<&'a dyn SymbolSource>) -> Self {
-        CompositeSource { children }
+        CompositeSource {
+            children,
+            numeric_classes: false,
+        }
+    }
+
+    /// Report `@kotlin.NumericClass` classes: the release this view resolves for converts them.
+    pub fn with_numeric_classes(mut self, enabled: bool) -> Self {
+        self.numeric_classes = enabled;
+        self
     }
 
     /// Append a source at the lowest precedence (consulted last).
@@ -400,6 +417,15 @@ impl SymbolSource for CompositeSource<'_> {
         self.children
             .iter()
             .find_map(|child| child.classifier_for_hierarchy(internal))
+    }
+
+    fn numeric_class_actualizations(&self, internal: TypeName) -> Option<Vec<Ty>> {
+        if !self.numeric_classes {
+            return None;
+        }
+        self.children
+            .iter()
+            .find_map(|child| child.numeric_class_actualizations(internal))
     }
 
     fn sees_function(&self, function: &crate::libraries::FunctionInfo) -> bool {
@@ -630,6 +656,11 @@ impl<'a> CachedCompositeSource<'a> {
         self.precise_flexible_lower = enabled;
         self
     }
+
+    pub(crate) fn with_numeric_classes(mut self, enabled: bool) -> Self {
+        self.source = self.source.with_numeric_classes(enabled);
+        self
+    }
 }
 
 impl SymbolSource for CachedCompositeSource<'_> {
@@ -670,6 +701,10 @@ impl SymbolSource for CachedCompositeSource<'_> {
 
     fn classifier_for_hierarchy(&self, internal: TypeName) -> Option<std::sync::Arc<LibraryType>> {
         self.source.classifier_for_hierarchy(internal)
+    }
+
+    fn numeric_class_actualizations(&self, internal: TypeName) -> Option<Vec<Ty>> {
+        self.source.numeric_class_actualizations(internal)
     }
 
     fn sees_function(&self, function: &crate::libraries::FunctionInfo) -> bool {

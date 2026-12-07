@@ -895,6 +895,19 @@ fn realize_own_invoke(
         .func_ref
         .as_ref()
         .map_or(0, |reference| reference.bound_contexts as usize);
+    // kotlinc stages the bound contexts before a dispatch receiver or a second context operand.
+    let spill_contexts = bound_contexts > 1
+        || bound_contexts == 1
+            && expressions.iter().any(|&expression| {
+                matches!(
+                    ir.expr(expression),
+                    IrExpr::Call {
+                        dispatch_receiver: Some(_),
+                        ..
+                    }
+                )
+            });
+    let mut context_temps = vec![None; bound_contexts];
     let stored = bound_contexts + capture_fields.len() + usize::from(bound);
     let stored_reads = expressions
         .iter()
@@ -974,6 +987,10 @@ fn realize_own_invoke(
     let mut captured_reads = Vec::new();
     for (current, value) in stored_reads {
         if let (Some((array_field, array_ty)), true) = (context_array, value < bound_contexts) {
+            if let Some((_, slot)) = context_temps[value] {
+                ir.exprs[current as usize] = IrExpr::GetValue(slot);
+                continue;
+            }
             // `(T) this.boundContextArguments[value]`
             let this = ir.add_expr(IrExpr::GetValue(0));
             let array = ir.add_expr(IrExpr::GetField {
@@ -999,6 +1016,10 @@ fn realize_own_invoke(
                 context_types[value],
             );
             ir.jvm_storage_coercions.insert(current);
+            if spill_contexts {
+                context_temps[value] =
+                    Some(spill_adapter_operand(ir, current, context_types[value]));
+            }
             continue;
         }
         let (field, coerced) = fields[value - bound_contexts];
@@ -1023,6 +1044,15 @@ fn realize_own_invoke(
     }
     if let Some((receiver, ty)) = outer_receiver {
         spill_constructor_outer_receiver(ir, body, receiver, ty);
+    }
+    if spill_contexts {
+        let IrExpr::Block { stmts, .. } = &mut ir.exprs[body as usize] else {
+            unreachable!("a callable reference adapter has a block body");
+        };
+        stmts.splice(
+            0..0,
+            context_temps.into_iter().flatten().map(|(decl, _)| decl),
+        );
     }
     // kotlinc attributes the whole body to the reference's line, entered where the call's own
     // operands begin: at each parameter, temporary or captured value read, or at a constructed
@@ -1178,19 +1208,27 @@ fn realize_own_invoke(
 /// A bound inner constructor reads and casts its captured outer instance before allocation. The
 /// unnamed JVM temporary holds that value until the constructor consumes it.
 fn spill_constructor_outer_receiver(ir: &mut IrFile, body: ExprId, receiver: ExprId, ty: Ty) {
+    let (declaration, _) = spill_adapter_operand(ir, receiver, ty);
+    let IrExpr::Block { stmts, .. } = &mut ir.exprs[body as usize] else {
+        unreachable!("constructor reference adapter has a block body");
+    };
+    stmts.insert(0, declaration);
+}
+
+fn spill_adapter_operand(ir: &mut IrFile, operand: ExprId, ty: Ty) -> (ExprId, u32) {
     let slot = ir.next_value_slot();
-    let value = ir.add_expr(ir.expr(receiver).clone());
+    let value = ir.add_expr(ir.expr(operand).clone());
+    if ir.jvm_storage_coercions.remove(&operand) {
+        ir.jvm_storage_coercions.insert(value);
+    }
     let declaration = ir.add_expr(IrExpr::Variable {
         index: slot,
         ty,
         init: Some(value),
         named: false,
     });
-    ir.exprs[receiver as usize] = IrExpr::GetValue(slot);
-    let IrExpr::Block { stmts, .. } = &mut ir.exprs[body as usize] else {
-        unreachable!("constructor reference adapter has a block body");
-    };
-    stmts.insert(0, declaration);
+    ir.exprs[operand as usize] = IrExpr::GetValue(slot);
+    (declaration, slot)
 }
 
 pub(super) fn realize(
