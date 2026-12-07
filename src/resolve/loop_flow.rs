@@ -7,8 +7,34 @@ use crate::ast::{BinOp, ClassDecl, ClassInit, Expr, ExprId, File, FunBody, Stmt,
 
 use crate::types::Ty;
 
-use super::scope::{Ns, PathRoot, ScopeKind};
-use super::{local_class_capture_expressions, Checker, CheckerScope};
+use super::scope::{NarrowPath, Ns, PathRoot, ScopeKind};
+use super::{local_class_capture_expressions, Checker, CheckerScope, ExprLowering};
+
+/// Types a `while` that exits through `break` would have proved on its false edge, kept only so
+/// `x as? T` can repeat Kotlin/Native's `WhileBreakPublishesFalseEdge`. The facts are not
+/// published: `x.length` stays unresolved, as kotlinc-native, kotlinc-wasm, and kotlinc on the
+/// JVM all report.
+pub(super) struct DefectCastTargets {
+    proved: HashMap<NarrowPath, Ty>,
+}
+
+impl DefectCastTargets {
+    pub(super) fn new() -> Self {
+        Self {
+            proved: HashMap::default(),
+        }
+    }
+
+    fn note(&mut self, casts: &[(NarrowPath, Ty)]) {
+        for (path, ty) in casts {
+            self.proved.insert(path.clone(), *ty);
+        }
+    }
+
+    fn proved(&self, path: &NarrowPath) -> Option<Ty> {
+        self.proved.get(path).copied()
+    }
+}
 
 /// Resolve a loop's writes to the exact bindings visible at its entry. Definite replacements are
 /// separate from compound assignments: Kotlin retains saved Boolean implications across both the
@@ -554,23 +580,66 @@ impl Checker<'_> {
         // drops proofs the assignment invalidated, so this publication follows it.
         // A `break` that targets this loop leaves on the value the body had, so the condition
         // was not false: `while (x !is String) { break }` does not make `x` a `String`.
-        // Kotlin/Native still publishes that false edge (`WhileBreakPublishesFalseEdge`).
+        // Kotlin/Native still answers `(x as? String)` with that value
+        // (`WhileBreakPublishesFalseEdge`) and does not publish the fact, so `x.length` stays
+        // unresolved there as it does on the JVM and on Kotlin/Wasm.
         let break_exits = body_breaks_this_loop(self.file, body, label.as_deref());
-        let published_by_defect = break_exits && self.while_break_publishes_false_edge();
-        if !break_exits || published_by_defect {
-            let (casts, declined) = self.condition_narrowings(scope, cond, false);
-            let compound = matches!(self.file.expr(cond), Expr::Binary { op: BinOp::Or, .. });
-            if published_by_defect {
-                self.defect_published_paths
-                    .extend(casts.iter().map(|(path, _)| path.clone()));
+        if break_exits {
+            if self.while_break_publishes_false_edge() {
+                let (casts, _) = self.condition_narrowings(scope, cond, false);
+                self.defect_cast_targets.note(&casts);
             }
-            self.apply_narrowings(scope, &casts, &declined, compound);
-            self.apply_condition_exclusions(scope, cond, false);
+            return;
         }
+        let (casts, declined) = self.condition_narrowings(scope, cond, false);
+        let compound = matches!(self.file.expr(cond), Expr::Binary { op: BinOp::Or, .. });
+        self.apply_narrowings(scope, &casts, &declined, compound);
+        self.apply_condition_exclusions(scope, cond, false);
     }
 
-    /// Kotlin/Native's `WhileBreakPublishesFalseEdge`: the false edge of a `while` is a fact after
-    /// a `break` that leaves it, until `-Xfix-kotlinc-defects` turns that defect off.
+    /// Record `x as T` / `x as? T`. A safe cast whose target is exactly the type
+    /// `WhileBreakPublishesFalseEdge` would have proved trusts that fact and is not checked again.
+    pub(super) fn record_runtime_cast(
+        &mut self,
+        expr: ExprId,
+        operand: ExprId,
+        target: Ty,
+        nullable: bool,
+        erased: Option<Ty>,
+    ) {
+        let trusts_smart_cast = self.trusts_while_break_cast(operand, target, nullable);
+        self.expr_lowers.insert(
+            expr,
+            ExprLowering::RuntimeCast {
+                erased,
+                trusts_smart_cast,
+            },
+        );
+    }
+
+    /// `as? T` after `while (x !is T) break` on Kotlin/Native. The scope is not narrowed, so the
+    /// operand is still its declared type; the cast plan carries the unpublished fact. A value
+    /// class keeps its unboxing check.
+    fn trusts_while_break_cast(&self, operand: ExprId, target: Ty, nullable: bool) -> bool {
+        if !nullable {
+            return false;
+        }
+        let target = target.non_null();
+        if !target.is_reference() || target.is_ty_param() || self.ty_is_value_class(target) {
+            return false;
+        }
+        let Some(path) = self.expr_access_path(operand) else {
+            return false;
+        };
+        self.defect_cast_targets
+            .proved(&path)
+            .is_some_and(|proved| {
+                proved.non_null().canonical_semantic() == target.canonical_semantic()
+            })
+    }
+
+    /// Kotlin/Native's `WhileBreakPublishesFalseEdge`: `as?` after a `break` trusts the false
+    /// edge until `-Xfix-kotlinc-defects` turns that defect off. The scope does not.
     fn while_break_publishes_false_edge(&self) -> bool {
         self.session
             .reference()

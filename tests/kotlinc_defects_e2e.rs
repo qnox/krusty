@@ -732,7 +732,11 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             otherwise: &[],
         }),
         Quirk::WhileBreakPublishesFalseEdge => Some(Defect {
-            fixed_on: &[KotlincPlatform::Jvm],
+            fixed_on: &[
+                KotlincPlatform::Jvm,
+                KotlincPlatform::WasmJs,
+                KotlincPlatform::WasmWasi,
+            ],
             source: WHILE_BREAK_FALSE_EDGE,
             java: &[],
             separate_fragments: false,
