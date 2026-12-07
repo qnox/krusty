@@ -27945,11 +27945,8 @@ impl<'a> Checker<'a> {
         self.implicit_receiver_types(scope)
     }
 
-    /// Preserve the receiver selected while resolving a BARE member access and account for a
-    /// receiver-lambda capture in one operation. Lowering cannot safely repeat this lookup: an enclosing
-    /// class receiver may be represented by a synthetic field rather than a local `this` slot, and
-    /// provider-backed inheritance can make the declaration owner differ from the receiver's concrete
-    /// type.
+    /// Preserve the receiver selected for a bare member access, including a receiver-lambda capture.
+    /// Lowering must not repeat this lookup.
     fn mark_implicit_receiver_selection(&mut self, expression: ExprId, receiver: ImplicitReceiver) {
         if receiver.ty != receiver.declared_ty {
             if let Some(owner) = receiver.ty.non_null().obj_internal() {
@@ -27999,7 +27996,10 @@ impl<'a> Checker<'a> {
                 })
                 .flatten(),
             context_binding: None,
-            singleton: self.implicit_singleton_value(receiver.ty, receiver.current),
+            singleton: self.implicit_singleton_value(
+                receiver.ty,
+                receiver.current || self.object_method_dispatch_this(&receiver),
+            ),
             context_parameter: receiver
                 .receiver_role
                 .is_some_and(ReceiverDeclarationRole::is_context_parameter),

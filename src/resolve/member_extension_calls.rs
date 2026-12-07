@@ -195,13 +195,32 @@ impl Checker<'_> {
                             .is_some();
                         if extension_answers {
                             self.clear_retained_member_extension_rejection(call);
-                        } else {
+                        } else if self.member_extension_yield_reaches_enclosing_levels(call) {
                             // The nearest inapplicable family. A later receiver's family does not
                             // replace it; the tower reports this one only if nothing later applies.
                             self.retain_nearest_member_extension_rejection(
                                 call,
                                 extension_receiver,
                                 rejections.call_candidates,
+                            );
+                        } else {
+                            // `receiver.name(args)` already tried that receiver's members. An
+                            // inapplicable member must not replace this extension: kotlinc still
+                            // selects it and reports its argument or context error.
+                            return self.report_single_mapped_candidate_type_errors(
+                                scope,
+                                CallArgs {
+                                    call,
+                                    args,
+                                    arg_tys,
+                                },
+                                name,
+                                CallConstraints {
+                                    type_args: &explicit_type_args,
+                                    receiver: extension_receiver,
+                                    expected: result_constraint.expected(),
+                                },
+                                &rejections.call_candidates,
                             );
                         }
                     }
@@ -276,6 +295,16 @@ impl Checker<'_> {
 
     fn member_extension_rejection_is_deferred(&self, call: ExprId) -> bool {
         self.retained_member_extensions.contains_key(&call)
+    }
+
+    /// A bare `name(args)` keeps walking enclosing receivers after this level. An explicit
+    /// `receiver.name(args)` does not: its members were already tried, and this extension stays
+    /// the candidate kotlinc selects when no later extension applies.
+    fn member_extension_yield_reaches_enclosing_levels(&self, call: ExprId) -> bool {
+        let Expr::Call { callee, .. } = self.file.expr(call) else {
+            return false;
+        };
+        matches!(self.file.expr(*callee), Expr::Name(_))
     }
 
     fn retain_nearest_member_extension_rejection(

@@ -18,3 +18,20 @@ fn inapplicable_member_extension_keeps_its_argument_mismatch() {
         "inapplicable member extension keeps its argument mismatch",
     );
 }
+
+/// The enclosing member runs, and the classes are kotlinc's.
+#[test]
+fn applicable_enclosing_member_matches_kotlinc_class_bytes() {
+    let src = include_str!("box_regressions/memberOverInapplicableExtension.kt");
+    common::assert_classes_identical_to_kotlinc(
+        "memberOverInapplicableExtension",
+        src,
+        &[
+            "MemberOverInapplicableExtensionKt",
+            "Utils",
+            "Utils$Updater",
+            "Utils$Scope",
+            "Utils$Session",
+        ],
+    );
+}
