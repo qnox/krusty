@@ -274,6 +274,8 @@ impl<'a> JvmSignatureFormatter<'a> {
                     None
                 };
                 (variances, outer)
+            } else if crate::shared_captures::is_object_cell(current) {
+                (vec![TypeVariance::Invariant], None)
             } else {
                 let Some(classifier) = self.symbols.classifier(current) else {
                     self.run.set_emit_error(format!(
@@ -402,6 +404,9 @@ impl<'a> JvmSignatureFormatter<'a> {
                         && !classifier.is_abstract
                         && !classifier.is_open),
             );
+        }
+        if crate::shared_captures::is_object_cell(owner) {
+            return Some(true);
         }
         let Some(classifier) = self.symbols.classifier(owner) else {
             self.run.set_emit_error(format!(

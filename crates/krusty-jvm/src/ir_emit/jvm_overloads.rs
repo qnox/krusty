@@ -347,7 +347,7 @@ impl FunctionOverloads<'_> {
                     }
                     emit_primitive_box_if_needed(cw, *ty, stub_tys[index], &mut code);
                 }
-                None => emit_omitted_default_placeholder(cw, *ty, stub_tys[index], &mut code),
+                None => emit_omitted_default_placeholder(ir, cw, *ty, stub_tys[index], &mut code),
             }
         }
         let masks = omitted_masks(params.len(), receiver_prefix, kept);
