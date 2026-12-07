@@ -685,8 +685,7 @@ fn public(target: CallTarget) -> Option<KlibPublicIdSignature> {
     }
 }
 
-/// A property a primary-constructor parameter declares, with its backing field and default
-/// accessors.
+/// Prepare a stored class property with default accessors or a getter-only class property.
 fn prepared_property(
     ir: &IrFile,
     file_name: &str,
@@ -854,6 +853,14 @@ fn prepared_getter_only_property(
             } if *owner == class.fq_name && *at as usize == index => Some(*id),
             _ => None,
         })?;
+    // A bodyless getter can have a retained use-site annotation without a realized function.
+    if ir
+        .accessor_annotations
+        .get(&id)
+        .is_some_and(|annotations| annotations.getter.declares_metadata_annotations())
+    {
+        return None;
+    }
     let ty = property.ty;
     if !supported_type(ty, scope.type_parameters) {
         return None;
