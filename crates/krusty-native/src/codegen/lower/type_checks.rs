@@ -729,28 +729,46 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         }
     }
 
-    /// The declaration result attached to the terminal call or property read beneath a result-boundary wrapper.
-    /// Blocks are transparent because argument ordering may have wrapped a checked call in its
-    /// evaluation statements; no other shape is reinterpreted as a call or property read.
+    /// The declaration result a result-boundary wrapper has to check.
+    ///
+    /// A call or property read carries that type on itself. Blocks are transparent because
+    /// argument ordering may have wrapped the producer in its evaluation statements. An inlined
+    /// function whose result is an unreified type parameter records that parameter on the frame
+    /// instead: the copied body may already be the template's own result coercion, or a producer
+    /// whose recorded type was specialized, and neither of those still says the result is erased.
     fn declared_call_result(&self, mut expression: u32) -> Option<Ty> {
+        let mut erased_inline = None;
         loop {
+            if erased_inline.is_none() {
+                erased_inline = self.file.ir.erased_inline_declaration_type(expression);
+            }
             match self.file.ir.expr(expression) {
                 IrExpr::Call { .. }
                 | IrExpr::MethodCall { .. }
                 | IrExpr::GetField { .. }
                 | IrExpr::PropertyRead { .. } => {
-                    return self.file.ir.call_declared_ret.get(&expression).copied();
+                    return self.erased_or_recorded(expression, erased_inline);
                 }
                 IrExpr::Checked(operation)
                     if matches!(**operation, IrCheckedOperation::PropertyRead { .. }) =>
                 {
-                    return self.file.ir.call_declared_ret.get(&expression).copied();
+                    return self.erased_or_recorded(expression, erased_inline);
                 }
                 IrExpr::Block {
                     value: Some(value), ..
                 } => expression = *value,
-                _ => return None,
+                _ => return erased_inline,
             }
+        }
+    }
+
+    /// A recorded type parameter is the declaration result. Once specialization has replaced it
+    /// with the call's substitution, the frame's erased parameter is the one the check still uses.
+    fn erased_or_recorded(&self, expression: u32, erased_inline: Option<Ty>) -> Option<Ty> {
+        let recorded = self.file.ir.call_declared_ret.get(&expression).copied();
+        match recorded {
+            Some(recorded) if recorded.non_null().is_ty_param() => Some(recorded),
+            _ => erased_inline.or(recorded),
         }
     }
 
