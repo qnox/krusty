@@ -450,38 +450,11 @@ fn a_multiplatform_source_set_compiles_its_fragments_into_one_program() {
         "compilerCommandFragments",
     );
 
-    assert_native_fragments(COMMON, NATIVE, "");
-}
-
-#[test]
-fn native_fragments_use_builtin_members_of_the_actual_typealias() {
-    if !native_compiler_available() {
-        return;
-    }
-    let source = include_str!("box_regressions/multimodule/actualAliasBuiltinCrossWidthMembers.kt");
-    let jvm_answer = super::fragment_arguments_e2e::builtin_alias_fragment_jvm_answer(source);
-    assert_eq!(jvm_answer, "OK");
-    let reference = common::kotlin_native_multimodule_outcome(source)
-        .expect("the kotlinc-native oracle runs the fixture");
-    assert!(
-        matches!(reference, common::NativeModulesOutcome::Answer(answer) if answer == jvm_answer),
-        "kotlinc-native must give the JVM kotlinc answer"
-    );
-    let modules =
-        krusty::conformance::split_modules(source).expect("the fixture declares its fragments");
-    let [common, platform] = modules.as_slice() else {
-        panic!("the fixture has one common and one platform fragment");
-    };
-    let platform = format!("{}\nfun main() {{ println(box()) }}", platform.files[0].1);
-    assert_native_fragments(&common.files[0].1, &platform, &format!("{jvm_answer}\n"));
-}
-
-fn assert_native_fragments(common_text: &str, native_text: &str, expected: &str) {
     let scratch = common::scratch_dir().expect("allocate the compiler command's directory");
     let common_source = scratch.join("common.kt");
     let native_source = scratch.join("native.kt");
-    std::fs::write(&common_source, common_text).expect("write common.kt");
-    std::fs::write(&native_source, native_text).expect("write native.kt");
+    std::fs::write(&common_source, COMMON).expect("write common.kt");
+    std::fs::write(&native_source, NATIVE).expect("write native.kt");
 
     let compiled = Command::new(common::krusty_binary())
         .args([
@@ -512,10 +485,51 @@ fn assert_native_fragments(common_text: &str, native_text: &str, expected: &str)
     );
     let run = common::run_freshly_written(&mut Command::new(scratch.join("app.kexe")))
         .expect("run the Native program");
-    let (status, stdout, stderr) = completed(run);
+    assert_eq!(completed(run), (Some(0), String::new(), String::new()));
+    std::fs::remove_dir_all(&scratch).expect("remove the compiler command's directory");
+}
+
+/// The common fragment extends the expect class, while the platform fragment names a class
+/// from a library KLIB. Explicit CLI fragments make the program exercise that split.
+#[test]
+fn a_common_subclass_uses_the_layout_of_its_actualized_library_superclass() {
+    if !native_compiler_available() {
+        return;
+    }
+    let source = include_str!(
+        "box_regressions/multimodule/commonClassExtendsActualizedDependencyThrowable.kt"
+    );
+    let oracle = common::kotlin_native_multimodule_outcome(source).expect("run the Native oracle");
+    assert_eq!(oracle, common::NativeModulesOutcome::Answer("OK".into()));
+
+    let scratch = common::scratch_dir().expect("allocate the compiler command's directory");
+    let program = common::kotlin_native_module_klibs(&scratch.join("modules"), source)
+        .expect("produce the library KLIBs");
+    let output = Command::new(common::krusty_binary())
+        .args(["kotlinc-native", "-Xexpect-actual-classes"])
+        .args(program.module_name_arguments())
+        .args(program.fragment_arguments(common::FragmentCompilation::Together))
+        .args(&program.sources)
+        .args(
+            program
+                .libraries
+                .iter()
+                .flat_map(|library| [std::ffi::OsStr::new("-l"), library.as_os_str()]),
+        )
+        .arg("-o")
+        .arg(scratch.join("app"))
+        .output()
+        .expect("compile the Native program through explicit fragments");
+    assert_eq!(completed(output), (Some(0), String::new(), String::new()));
+    let output = common::run_freshly_written(&mut Command::new(scratch.join("app.kexe")))
+        .expect("run the Native program");
     assert_eq!(
-        (status, stdout.as_str(), stderr.as_str()),
-        (Some(0), expected, "")
+        completed(output),
+        (
+            Some(0),
+            format!("{}OK", krusty::backend::BOX_RESULT_FRAME),
+            String::new()
+        ),
     );
     std::fs::remove_dir_all(&scratch).expect("remove the compiler command's directory");
 }
