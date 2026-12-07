@@ -270,7 +270,6 @@ closures/captureOuterProperty/inPropertyFromSuperClass.kt
 closures/captureOuterProperty/inPropertyFromSuperSuperClass.kt
 closures/capturedVarsOptimization/capturedVarsOfSize2.kt
 closures/capturedVarsOptimization/kt45446.kt
-closures/capturedVarsOptimization/withCoroutines.kt
 closures/capturedVarsOptimization/withCoroutinesNoStdLib.kt
 closures/enclosingThis.kt
 closures/kt11634.kt
@@ -327,7 +326,6 @@ contextParameters/propertyCompoundAssignment.kt
 contextParameters/suspendContextParemetersWithExtension.kt
 contextParameters/suspendContextualWithExtension.kt
 contextParameters/unaryOperators.kt
-contextParameters/useFromAnotherModuleSuspending.kt
 contracts/contractOnContextParameter.kt
 contracts/kt45236.kt
 contracts/listAppend.kt
