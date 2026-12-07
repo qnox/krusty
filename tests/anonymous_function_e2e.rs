@@ -136,3 +136,12 @@ fn a_return_as_an_implicit_expression_body_is_rejected() {
     assert_eq!(common::compiler_errors(&result.reference_stderr).len(), 3);
     common::expect_identical_rejection(&result, "return in an implicit expression body");
 }
+
+#[test]
+fn names_in_function_expressions_report_the_reference_diagnostics() {
+    let source = include_str!("fixtures/NamedFunctionExpressions.kt");
+    common::assert_error_blocks_match_kotlinc(
+        &[("NamedFunctionExpressions.kt", source)],
+        &["-Xrender-internal-diagnostic-names".into()],
+    );
+}
