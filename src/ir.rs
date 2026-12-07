@@ -74,6 +74,7 @@ mod fresh_values;
 mod host_imports;
 pub use host_imports::IrHostImport;
 mod expect_actualization;
+pub(crate) use expect_actualization::actualized_classifier_identities;
 mod expression_copy;
 pub(crate) use expression_copy::{
     rebind_declaration_argument_boundaries, truncate_expression_facts,
@@ -111,6 +112,7 @@ mod lambda_classes;
 pub(crate) mod lambda_exits;
 mod lifting_sequences;
 mod local_class_names;
+pub(crate) use local_class_names::IdentityRemap;
 mod local_delegates;
 mod loop_exits;
 mod site_class_names;
