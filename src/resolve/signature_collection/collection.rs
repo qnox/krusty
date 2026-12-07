@@ -2054,7 +2054,9 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                                 flags.has(crate::fir::DeclarationFlags::CONST),
                                 flags.has(crate::fir::DeclarationFlags::GETTER_READS_BACKING_FIELD),
                                 owner_is_interface
-                                    || flags.has(crate::fir::DeclarationFlags::ABSTRACT),
+                                    || flags.has(crate::fir::DeclarationFlags::ABSTRACT)
+                                    || flags.has(crate::fir::DeclarationFlags::EXPECT)
+                                    || flags.has(crate::fir::DeclarationFlags::EXTERNAL),
                                 diags,
                             );
                             validate_explicit_backing_field_shape(
@@ -2079,7 +2081,10 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                             );
                             validate_context_property(
                                 bp,
-                                classifier_flags.has(ClassFlags::INTERFACE) || bp.is_abstract,
+                                classifier_flags.has(ClassFlags::INTERFACE)
+                                    || bp.is_abstract
+                                    || bp.is_expect
+                                    || bp.is_external,
                                 diags,
                             );
                             validate_explicit_backing_field(bp, classifier_flags, diags);
@@ -3543,12 +3548,16 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                             is_lateinit,
                             is_const,
                             getter_reads_field,
-                            false,
+                            is_abstract || is_expect || is_external,
                             diags,
                         );
                     } else {
                         validate_top_level_property(p, diags);
-                        validate_context_property(p, false, diags);
+                        validate_context_property(
+                            p,
+                            p.is_abstract || p.is_expect || p.is_external,
+                            diags,
+                        );
                     }
                     // Extension property `val Recv.name: T get() = …`: register by (erased receiver,
                     // name); emitted as a static `getName(Recv)`/`setName(Recv, T)`.
