@@ -14672,7 +14672,7 @@ impl<'a> Checker<'a> {
                 f.params.iter().map(DeclaredParameter::from),
                 &semantic_params,
                 None,
-                ParameterDefaultFlow::LocalFunction(f.name_span),
+                ParameterDefaultFlow::LocalFunction(f),
             );
         }
 
