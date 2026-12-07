@@ -251,3 +251,51 @@ fn explicit_target_before_retention_keeps_source_order() {
         "p/Mark",
     );
 }
+
+#[test]
+fn java_meta_annotation_diagnostics_match_the_reference_release() {
+    use krusty::kotlin_version::{environment_release, KotlinVersion};
+
+    let source = r#"import java.lang.Deprecated as JavaDeprecated
+import java.lang.annotation.ElementType
+import java.lang.annotation.Retention as JavaRetention
+import java.lang.annotation.RetentionPolicy
+import java.lang.annotation.Target as JavaTarget
+
+@JavaTarget(ElementType.ANNOTATION_TYPE)
+annotation class JavaTargetsOnly
+
+@kotlin.annotation.Target(AnnotationTarget.CLASS, AnnotationTarget.PROPERTY_GETTER, AnnotationTarget.PROPERTY, AnnotationTarget.FUNCTION)
+@JavaTarget(ElementType.FIELD)
+annotation class ConflictingTargets
+
+@java.lang.annotation.Documented
+@JavaRetention(RetentionPolicy.RUNTIME)
+annotation class BothMetaAnnotations
+
+@JavaDeprecated(forRemoval = false)
+fun explicitDefault() {}
+
+@JavaDeprecated(since = "")
+fun explicitEmptySince() {}
+
+@get:JavaDeprecated
+val property: Int get() = 0
+
+@Suppress("DEPRECATED_JAVA_ANNOTATION")
+@JavaDeprecated
+class Suppressed
+"#;
+    let result = common::compiler_diagnostics_with_shared_args(
+        &[("Replacements.kt", source)],
+        &[],
+        &["-Xrender-internal-diagnostic-names".to_string()],
+    );
+    let actual_output = format!("{}{}", result.krusty_stderr, result.krusty_stdout);
+    assert!(common::compiler_errors(&result.reference_stderr).is_empty());
+    assert!(common::compiler_errors(&actual_output).is_empty());
+    let reference = common::compiler_warnings(&result.reference_stderr);
+    let expected_count = if environment_release() >= KotlinVersion::V2_5_0 { 7 } else { 9 };
+    assert_eq!(reference.len(), expected_count, "{}", result.reference_stderr);
+    assert_eq!(common::compiler_warnings(&actual_output), reference);
+}
