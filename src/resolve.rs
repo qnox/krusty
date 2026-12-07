@@ -23180,6 +23180,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         file,
         source_package: source_package::identity(file.package.as_deref()),
         libraries,
+        platform_libraries: syms.libraries(),
         native_plugins: syms.native_plugins(),
         session: syms.session(),
         compilation_id: syms.compilation_id(),
@@ -25053,11 +25054,10 @@ struct Checker<'a> {
     file: &'a File,
     /// Interned source package of `file`, computed once from its dotted spelling.
     source_package: TypeName,
-    /// External declarations and platform semantics. This provider is independent of the
-    /// temporary current-module signature graph and remains valid after that graph is destroyed.
+    /// External declarations visible in the checked source, and in the full platform.
     libraries: &'a dyn SemanticPlatform,
-    /// The compilation's native plugins, whose frontend checkers see each source class
-    /// (`plugin_class_checks`).
+    platform_libraries: &'a dyn SemanticPlatform,
+    /// Native plugins whose frontend checkers see each source class.
     native_plugins: &'a crate::plugins::registry::NativePlugins,
     /// The compilation session: the module name the plugin hosts see.
     session: &'a crate::features::Session,
