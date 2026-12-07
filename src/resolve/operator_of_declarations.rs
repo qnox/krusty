@@ -12,48 +12,7 @@ use crate::diag::names;
 use crate::fir::{
     DeclarationFlags, DeclarationId, ResolvedModuleIndex, ResolvedTypeParameterHeader,
 };
-use crate::types::{ty_canonicalize_params, ty_rename_params, Ty, TyKind, TyParamName};
-
-/// Parameter types of `of` agree when their shapes do, including a Java platform type's flexible
-/// nullability. A definitely-not-null bound is part of that shape, so `K & Any` stays distinct
-/// from `K` and `Box<K & Any>` stays distinct from `Box<K>`.
-fn same_operator_parameter(left: Ty, right: Ty) -> bool {
-    let left = compact_definitely_not_null(left);
-    let right = compact_definitely_not_null(right);
-    match (left.kind(), right.kind()) {
-        (TyKind::Obj(left_name, left_args), TyKind::Obj(right_name, right_args)) => {
-            left_name == right_name
-                && left_args.len() == right_args.len()
-                && left_args
-                    .iter()
-                    .zip(right_args)
-                    .all(|(&left, &right)| same_operator_parameter(left, right))
-        }
-        (TyKind::Nullable(left), TyKind::Nullable(right))
-        | (TyKind::OutProjection(left), TyKind::OutProjection(right))
-        | (TyKind::InProjection(left), TyKind::InProjection(right)) => {
-            same_operator_parameter(left, right)
-        }
-        (TyKind::TyParam(..), TyKind::TyParam(..)) | (TyKind::Var(..), TyKind::Var(..)) => {
-            left == right
-        }
-        _ => same_flexible_type(left, right),
-    }
-}
-
-/// `T & Any` is either the provenance wrapper or the compact parameter whose bound excludes null.
-/// Both are the compact parameter, so the two spellings compare as one type.
-fn compact_definitely_not_null(ty: Ty) -> Ty {
-    match ty.kind() {
-        TyKind::DefinitelyNotNull(inner) => match inner.kind() {
-            TyKind::TyParam(_, bound) | TyKind::Var(_, bound) => {
-                inner.with_symbol_bound(bound.definitely_non_null())
-            }
-            _ => ty,
-        },
-        _ => ty,
-    }
-}
+use crate::types::{ty_canonicalize_params, ty_rename_params, TyKind, TyParamName};
 
 /// One companion `operator fun of`, as its declaration was checked.
 pub(super) struct OperatorOfOverload {
@@ -237,7 +196,7 @@ impl Checker<'_> {
                 {
                     if (principal.declaration == overload.declaration && ordinal == vararg)
                         || parameter.get().mentions_error()
-                        || same_operator_parameter(
+                        || same_flexible_type(
                             ty_canonicalize_params(parameter.get(), &formals),
                             expected,
                         )

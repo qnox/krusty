@@ -705,8 +705,13 @@ fn obj_assignable(cx: &TyCtx, oracle: &dyn TypeOracle, sub: Ty, sup: Ty) -> bool
 
 fn same_type_argument_with(oracle: &dyn TypeOracle, left: Ty, right: Ty) -> bool {
     match (left.kind(), right.kind()) {
-        (TyKind::TyParam(a, _), TyKind::TyParam(b, _)) | (TyKind::Var(a, _), TyKind::Var(b, _)) => {
-            a == b
+        // A parameter is one argument with another of the same name. A recursive bound such as
+        // `T : Comparable<T>` stays that parameter across declarations, so the bound's shape is
+        // not compared. An occurrence that excludes null is part of the identity: `T & Any` is a
+        // different argument from `T`.
+        (TyKind::TyParam(a, a_bound), TyKind::TyParam(b, b_bound))
+        | (TyKind::Var(a, a_bound), TyKind::Var(b, b_bound)) => {
+            a == b && a_bound.upper_bound_admits_null() == b_bound.upper_bound_admits_null()
         }
         // `T & Any` has two spellings: the provenance wrapper a nullable binding leaves and the
         // compact parameter whose occurrence bound excludes null. They are one argument.
@@ -1505,6 +1510,32 @@ mod tests {
         assert!(!same_flexible_type(
             Ty::ty_param("T", nullable_any),
             wrapped
+        ));
+        // Source `T & Any` is the compact parameter, not the provenance wrapper. It is still a
+        // different argument from `T`, including inside an invariant type argument.
+        assert!(!same_flexible_type(
+            compact,
+            Ty::ty_param("T", nullable_any)
+        ));
+        assert!(!same_flexible_type(
+            Ty::ty_param("T", nullable_any),
+            compact
+        ));
+        assert!(!same_flexible_type(
+            Ty::obj_args("app/Box", &[compact]),
+            Ty::obj_args("app/Box", &[Ty::ty_param("T", nullable_any)]),
+        ));
+
+        // Two declarations of `T : Comparable<T>` carry different bound types. They remain one
+        // parameter because both bounds exclude null.
+        let comparable_of_nullable =
+            Ty::obj_args("kotlin/Comparable", &[Ty::ty_param("T", nullable_any)]);
+        let comparable_of_non_null =
+            Ty::obj_args("kotlin/Comparable", &[Ty::ty_param("T", s("kotlin/Any"))]);
+        assert_ne!(comparable_of_nullable, comparable_of_non_null);
+        assert!(same_flexible_type(
+            Ty::ty_param("T", comparable_of_nullable),
+            Ty::ty_param("T", comparable_of_non_null),
         ));
     }
 }
