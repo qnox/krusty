@@ -141,7 +141,6 @@ pub fn record_in(
 
 pub fn load(platform: Platform, version: KotlinVersion, corpus: &Path) -> Baseline {
     let failure_list = failure_path(platform, version);
-    let release = version.to_string();
     let applicability_list = not_applicable_path(platform, version);
     let mut baseline = Baseline {
         // JVM has no failure ratchet: absence means exactly the required empty set. Every other
@@ -229,6 +228,7 @@ pub fn compare_box_sources(
     version: KotlinVersion,
     source_outside_lane: impl Fn(&str) -> bool,
 ) -> Mismatches {
+    let release = version.to_string();
     let applicability_list = not_applicable_path(platform, version);
     let previous_release = applicability_list
         .file_stem()

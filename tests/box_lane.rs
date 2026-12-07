@@ -25,13 +25,13 @@ use std::time::{Duration, Instant};
 
 use rayon::prelude::*;
 
-use krusty::backend::{Artifact, BOX_RESULT_FRAME, Backend};
+use krusty::backend::{Artifact, Backend, BOX_RESULT_FRAME};
 use krusty::conformance::TestTarget;
 use krusty::diag::{DiagSink, Severity};
 use krusty::source::SourceInput;
 
 use super::box_lane_klib_route::KlibRoute;
-use super::box_lane_profile::{Stage, timed};
+use super::box_lane_profile::{timed, Stage};
 use super::box_ratchet::{self, Platform};
 use krusty::features::Session;
 
@@ -277,7 +277,7 @@ fn directive_plugins(
     target: krusty::compilation_target::CompilationTarget,
 ) -> krusty::plugins::registry::NativePlugins {
     use krusty::compilation_target::CompilationTarget;
-    use krusty::plugins::cli::{ATOMICFU_PLUGIN_ID, PluginConfig, SERIALIZATION_PLUGIN_ID};
+    use krusty::plugins::cli::{PluginConfig, ATOMICFU_PLUGIN_ID, SERIALIZATION_PLUGIN_ID};
     use krusty::plugins::registry::{Activation, PluginRegistry};
     if matches!(target, CompilationTarget::Jvm | CompilationTarget::Js) {
         return krusty::plugins::registry::NativePlugins::none();
@@ -2144,11 +2144,9 @@ fn runner_bounds_output_while_retaining_the_verdict_tail() {
 
     assert!(captured.truncated);
     assert_eq!(captured.bytes.len(), 64);
-    assert!(
-        captured
-            .bytes
-            .ends_with(format!("{BOX_RESULT_FRAME}OK").as_bytes())
-    );
+    assert!(captured
+        .bytes
+        .ends_with(format!("{BOX_RESULT_FRAME}OK").as_bytes()));
     assert_eq!(captured.result_frames, 1);
 }
 
