@@ -158,6 +158,70 @@ impl FirBody {
         self.debug_lines.close_line = line;
     }
 
+    /// JVM default dispatchers use the destination file entry with the copied expression's
+    /// original offsets. Keep real source origins for diagnostics and change only emitted lines.
+    pub(crate) fn rebase_copied_debug_lines(
+        &mut self,
+        file: &crate::ast::File,
+        source: SourceFileId,
+        origins: &OriginStore,
+        line_at: &impl Fn(u32) -> u32,
+    ) {
+        let written_span = |origin| {
+            origins
+                .source_span(origin)
+                .and_then(|(owner, span)| (owner == source).then_some(span))
+        };
+        for (expression, lines) in self
+            .expressions
+            .iter_mut()
+            .zip(&mut self.debug_lines.expressions)
+        {
+            if let Some(span) = written_span(expression.origin) {
+                if lines.start != 0 {
+                    lines.start = line_at(span.lo);
+                }
+                if lines.source != 0 {
+                    let source_offset = file.expression_at_span(span).map_or(span.lo, |raw| {
+                        file.expression_source_span(crate::ast::ExprId(raw)).lo
+                    });
+                    lines.source = line_at(source_offset);
+                }
+                if lines.end != 0 {
+                    lines.end = line_at(span.hi);
+                }
+            }
+            if let FirExprKind::Lambda { body, .. } = &mut expression.kind {
+                body.rebase_copied_debug_lines(file, source, origins, line_at);
+            }
+        }
+        for (statement, lines) in self
+            .statements
+            .iter_mut()
+            .zip(&mut self.debug_lines.statements)
+        {
+            if let Some(span) = written_span(statement.origin) {
+                if lines.source != 0 {
+                    lines.source = line_at(span.lo);
+                }
+                if lines.target != 0 {
+                    if let Some(target) = file
+                        .statement_at_span(span)
+                        .and_then(|statement| file.assignment_target_spans.get(&statement))
+                    {
+                        lines.target = line_at(target.lo);
+                    }
+                }
+            }
+            if let FirStatementKind::LocalFunction { body, .. } = &mut statement.kind {
+                body.rebase_copied_debug_lines(file, source, origins, line_at);
+            }
+        }
+        for body in &mut self.inline_nested_declaration_bodies {
+            body.rebase_copied_debug_lines(file, source, origins, line_at);
+        }
+    }
+
     pub(crate) fn attach_debug_lines(
         &mut self,
         source: SourceFileId,

@@ -61,20 +61,32 @@ fn attach_inline_nested_bodies(
     true
 }
 
-struct DefaultArgumentSink<'a> {
-    index: &'a crate::fir::ResolvedModuleIndex,
-    store: &'a mut crate::fir::DefaultArgumentStore,
-    missing_owner: bool,
+#[derive(Default)]
+struct DefaultArgumentSink(Option<crate::fir::FirBody>);
+
+impl crate::fir::CheckedBodySink for DefaultArgumentSink {
+    fn accept_finalized(&mut self, _owner: crate::fir::BodyOwnerId, body: crate::fir::FirBody) {
+        assert!(
+            self.0.replace(body).is_none(),
+            "one body per default provider"
+        );
+    }
 }
 
-impl crate::fir::CheckedBodySink for DefaultArgumentSink<'_> {
-    fn accept_finalized(&mut self, owner: crate::fir::BodyOwnerId, body: crate::fir::FirBody) {
-        let declaration = crate::fir::DeclarationId::from_raw(owner.raw());
-        let Some(callable) = self.index.callable_for_declaration(declaration) else {
-            self.missing_owner = true;
-            return;
-        };
-        self.store.insert(callable, body);
+struct DefaultDebugSources<'a> {
+    texts: &'a [crate::source::SourceInput<'a>],
+    offsets: Vec<std::cell::OnceCell<crate::diag::kotlinc_offsets::Utf16Offsets>>,
+}
+
+impl DefaultDebugSources<'_> {
+    fn offsets(
+        &self,
+        source: crate::fir::SourceFileId,
+    ) -> &crate::diag::kotlinc_offsets::Utf16Offsets {
+        let source = source.raw() as usize;
+        self.offsets[source].get_or_init(|| {
+            crate::diag::kotlinc_offsets::Utf16Offsets::new(self.texts[source].text)
+        })
     }
 }
 
@@ -130,6 +142,7 @@ fn default_check_selection(
 /// transient stack state.
 pub(super) struct DefaultPreparationInputs<'a> {
     pub(super) files: &'a [File],
+    pub(super) jvm_sources: Option<&'a [crate::source::SourceInput<'a>]>,
     pub(super) local_contexts: &'a [crate::resolve::PassOneLocalClassContext],
     pub(super) skip: &'a [bool],
     pub(super) checked_count: usize,
@@ -149,6 +162,7 @@ pub(super) fn defaults(
 ) -> Option<crate::fir::DefaultArgumentStore> {
     let DefaultPreparationInputs {
         files,
+        jvm_sources,
         local_contexts,
         skip,
         checked_count,
@@ -176,6 +190,12 @@ pub(super) fn defaults(
     providers.dedup();
     let selection = default_check_selection(&providers, index, headers, files.len())?;
     let mut store = crate::fir::DefaultArgumentStore::default();
+    let debug_sources = jvm_sources.map(|texts| DefaultDebugSources {
+        texts,
+        offsets: (0..texts.len())
+            .map(|_| std::cell::OnceCell::new())
+            .collect(),
+    });
     let mut sessions = (0..files.len())
         .map(|_| crate::fir::BodyCheckSession::default())
         .collect::<Vec<_>>();
@@ -197,6 +217,7 @@ pub(super) fn defaults(
                 local_context: &local_contexts[raw_source],
                 raw_source,
                 selection: &selection,
+                debug_sources: debug_sources.as_ref(),
             },
             DefaultSourceState {
                 providers: &mut providers,
@@ -223,6 +244,7 @@ struct DefaultSourceInput<'a> {
     local_context: &'a crate::resolve::PassOneLocalClassContext,
     raw_source: usize,
     selection: &'a DefaultCheckSelection,
+    debug_sources: Option<&'a DefaultDebugSources<'a>>,
 }
 
 struct DefaultSourceState<'a> {
@@ -241,6 +263,7 @@ fn check_default_source(input: DefaultSourceInput<'_>, state: DefaultSourceState
         local_context,
         raw_source,
         selection,
+        debug_sources,
     } = input;
     let DefaultSourceState {
         providers,
@@ -380,11 +403,7 @@ fn check_default_source(input: DefaultSourceInput<'_>, state: DefaultSourceState
         return false;
     }
     for item in items {
-        let mut sink = DefaultArgumentSink {
-            index: &*index,
-            store,
-            missing_owner: false,
-        };
+        let mut sink = DefaultArgumentSink::default();
         if let Err(error) = crate::fir::check_and_dispatch_signature_defaults_in_session(
             crate::fir::BodyCheckUnit {
                 file,
@@ -410,14 +429,25 @@ fn check_default_source(input: DefaultSourceInput<'_>, state: DefaultSourceState
             );
             return false;
         }
-        if sink.missing_owner {
-            crate::trace_compiler!(
-                "fir",
-                "Pass 1 signature-default target has no surviving callable: {:?}",
-                item.target,
-            );
+        let (Some(mut body), Some(callable), Some(target)) = (
+            sink.0,
+            index.callable_for_declaration(item.target),
+            index.declaration_anchor(item.target),
+        ) else {
             return false;
+        };
+        if item.relation == crate::fir::DefaultArgumentRelation::ActualizedDeclaration
+            && source != target.source
+        {
+            if let Some(debug_sources) = debug_sources {
+                let from = debug_sources.offsets(source);
+                let to = debug_sources.offsets(target.source);
+                body.rebase_copied_debug_lines(file, source, sources.origins(), &|byte| {
+                    to.line_for_unit(from.unit(byte)) + 1
+                });
+            }
         }
+        store.insert(callable, body);
     }
     true
 }

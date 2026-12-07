@@ -1894,6 +1894,8 @@ where
         let default_arguments = inline_preparation::defaults(
             inline_preparation::DefaultPreparationInputs {
                 files: &files[..inferred_end],
+                jvm_sources: (target == crate::compilation_target::CompilationTarget::Jvm)
+                    .then_some(&sources[..inferred_end]),
                 local_contexts: &local_class_contexts[..inferred_end],
                 skip: &parse_errors,
                 checked_count,
