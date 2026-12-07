@@ -1278,7 +1278,7 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                         file,
                         classifier_header.primary_parameters.len(),
                         has_jvm_inline,
-                        classifier_flags.has(ClassFlags::FINAL),
+                        (classifier_flags, classifier_declaration_flags),
                     )
                     .map(|declaration| {
                         declaration.representation(

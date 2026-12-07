@@ -255,6 +255,42 @@ fn an_actual_in_the_platform_fragment_compiles_as_kotlinc_does() {
     assert_eq!(compiled.krusty, compiled.kotlinc);
 }
 
+#[test]
+fn the_actual_value_class_supplies_the_jvm_inline_annotation() {
+    let compiled = compile_sources(
+        r#"package shape
+expect value class Value(val number: Int)
+fun common(): Int = Value(42).number
+"#,
+        r#"package shape
+@JvmInline
+actual value class Value actual constructor(actual val number: Int)
+fun box(): String = if (common() == 42) "OK" else "wrong value"
+fun main() { check(box() == "OK") }
+"#,
+        |first, second| {
+            let mut arguments = common_and_jvm(first, second);
+            arguments.push("-Xexpect-actual-classes".to_string());
+            arguments
+        },
+    );
+    let (code, stderr, output) = &compiled.kotlinc;
+    assert_eq!((*code, stderr.as_str()), (0, ""));
+    assert_eq!(
+        output
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "META-INF/main.kotlin_module",
+            "shape/FirstKt.class",
+            "shape/SecondKt.class",
+            "shape/Value.class"
+        ],
+    );
+    assert_eq!(compiled.krusty, compiled.kotlinc);
+}
+
 /// kotlinc names the first fragment of its depth-first order whose refined fragment does not
 /// precede it.
 #[test]
