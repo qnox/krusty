@@ -62,7 +62,7 @@ pub use constant_operations::*;
 pub use declared_receiver::DeclaredReceiver;
 pub use delegate_calls::*;
 pub use dependency_superclasses::*;
-pub use entry_point::{MainEntryShape, ResolvedEntryPoint};
+pub use entry_point::{result_is_string_in_source, MainEntryShape, ResolvedEntryPoint};
 pub use enum_entries_factory::EnumEntriesFactory;
 pub use header::*;
 // The candidate facts an unactualized declaration's report lists, for the frontend's renderer.

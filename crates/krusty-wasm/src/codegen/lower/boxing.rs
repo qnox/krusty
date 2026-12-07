@@ -58,6 +58,10 @@ impl Body<'_> {
             .boxed_form(scalar)?
             .ok_or_else(|| format!("a reference cast to a `{}` value", describe(target)))?;
         self.value(arg, any())?;
+        // A nullable-primitive unbox that still reproduces the Wasm defect reads through null.
+        if null == NullOperand::Traps {
+            return self.unbox(scalar);
+        }
         if !nullable && null != NullOperand::ClassCast {
             self.require_nonnull_reference(REFERENCE)?;
         }
