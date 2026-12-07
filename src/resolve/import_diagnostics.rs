@@ -128,11 +128,8 @@ fn bind_import_path(
                     if let Some((alias, span)) =
                         alias_qualifier.filter(|_| prohibit_typealias_callable_imports)
                     {
-                        let owner_name = owner
-                            .segment()
-                            .rsplit('$')
-                            .next()
-                            .unwrap_or(owner.segment());
+                        let owner_name = owner.segment();
+                        let owner_name = owner_name.rsplit('$').next().unwrap_or(&owner_name);
                         return Err((
                             span,
                             Some(crate::diag::names::TYPEALIAS_AS_CALLABLE_QUALIFIER_IN_IMPORT_ERROR),
