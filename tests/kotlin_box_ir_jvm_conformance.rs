@@ -2225,13 +2225,21 @@ fn check_jvm_outcomes(
         );
         return;
     }
-    let expected = box_ratchet::load(Platform::Jvm, version);
+    let expected = box_ratchet::load(Platform::Jvm, version, box_dir);
     assert!(
         expected.failures.is_empty(),
         "JVM expected-failure inventories are obsolete; remove every entry from {}",
         box_ratchet::failure_path(Platform::Jvm, version).display()
     );
-    let mismatches = box_ratchet::compare(&expected, &outcomes, corpus);
+    let mismatches = box_ratchet::compare_box_sources(
+        &expected,
+        &outcomes,
+        corpus,
+        box_dir,
+        Platform::Jvm,
+        version,
+        |source| !gate_applicable(source, false),
+    );
     assert!(
         mismatches.is_empty(),
         "{}",

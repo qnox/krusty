@@ -10,7 +10,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::io::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
+use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use krusty::kotlin_version::KotlinVersion;
@@ -138,14 +139,286 @@ pub fn record_in(
     write_atomic(&own, rendered)
 }
 
-pub fn load(platform: Platform, version: KotlinVersion) -> Baseline {
-    Baseline {
+pub fn load(platform: Platform, version: KotlinVersion, corpus: &Path) -> Baseline {
+    let failure_list = failure_path(platform, version);
+    let applicability_list = not_applicable_path(platform, version);
+    let mut baseline = Baseline {
         // JVM has no failure ratchet: absence means exactly the required empty set. Every other
         // lane's failure inventory is part of its committed baseline and may never disappear
         // silently.
-        failures: load_path(&failure_path(platform, version), platform != Platform::Jvm),
-        not_applicable: load_path(&not_applicable_path(platform, version), true),
+        failures: load_path(&failure_list, platform != Platform::Jvm),
+        not_applicable: load_path(&applicability_list, true),
+    };
+    if platform != Platform::Jvm {
+        restrict_inherited_box_paths(&mut baseline.failures, &failure_list, version, corpus);
     }
+    restrict_inherited_box_paths(
+        &mut baseline.not_applicable,
+        &applicability_list,
+        version,
+        corpus,
+    );
+    baseline
+}
+
+/// Restrict a predecessor's box inventory to upstream sources present at `version`. Repository
+/// regressions always retain their rows, including when a regression is missing from discovery.
+pub fn restrict_inherited_box_paths(
+    keys: &mut BTreeSet<String>,
+    list: &Path,
+    version: KotlinVersion,
+    corpus: &Path,
+) {
+    let Ok(checkout) = super::box_inventory::checkout(corpus) else {
+        return;
+    };
+    let relative_box = corpus
+        .strip_prefix(checkout)
+        .expect("box lies under checkout");
+    let codegen = relative_box.parent().expect("box has a codegen parent");
+    restrict_inherited_paths(keys, list, version, checkout, &[codegen], |key| {
+        if key.starts_with("regressions/") {
+            Vec::new()
+        } else if krusty::conformance::is_modern_jdk_case(Path::new(key)) {
+            vec![codegen.join(key)]
+        } else {
+            vec![relative_box.join(key)]
+        }
+    });
+}
+
+fn corpus_git(checkout: &Path) -> Command {
+    let mut git = Command::new("git");
+    git.arg("-C")
+        .arg(checkout)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE");
+    git
+}
+
+fn pinned_checkout(checkout: &Path, release: &str) -> bool {
+    if !checkout.join(".git").exists() {
+        return false;
+    }
+    let tag = format!("refs/tags/v{release}^{{commit}}");
+    let Ok(result) = corpus_git(checkout)
+        .args(["rev-parse", "HEAD", &tag])
+        .output()
+    else {
+        return false;
+    };
+    let ids = String::from_utf8_lossy(&result.stdout);
+    let mut ids = ids.lines();
+    result.status.success()
+        && ids
+            .next()
+            .zip(ids.next())
+            .is_some_and(|(head, tagged)| head == tagged)
+}
+
+/// The source checkout that recorded an inherited inventory, when both inputs are pinned.
+pub(super) fn pinned_inventory_predecessor(
+    checkout: &Path,
+    inventory: &Path,
+    version: KotlinVersion,
+) -> Option<PathBuf> {
+    let release = version.to_string();
+    let previous_release = inventory.file_stem()?.to_str()?;
+    if previous_release == release {
+        return None;
+    }
+    let previous = checkout.parent()?.join(previous_release);
+    (pinned_checkout(checkout, &release) && pinned_checkout(&previous, previous_release))
+        .then_some(previous)
+}
+
+/// The exact upstream file changed and the runner read the bytes of the current pin.
+pub(super) fn pinned_input_change(
+    previous: &Path,
+    current: &Path,
+    relative: &Path,
+) -> Option<bool> {
+    if !relative
+        .components()
+        .all(|part| matches!(part, Component::Normal(_)))
+    {
+        return None;
+    }
+    let before = pinned_source(previous, relative)?;
+    let after = pinned_source(current, relative)?;
+    (std::fs::read_to_string(current.join(relative)).ok()? == after).then_some(before != after)
+}
+
+/// An inherited applicability expectation describes the input in the release that recorded it.
+/// Project it only where the pinned upstream input changes its own lane requirements, or where
+/// the newer release adds an upstream case that its source explicitly excludes from the lane.
+pub fn compare_box_sources(
+    expected: &Baseline,
+    outcomes: &BTreeMap<String, Outcome>,
+    corpus_cases: &BTreeSet<String>,
+    corpus: &Path,
+    platform: Platform,
+    version: KotlinVersion,
+    source_outside_lane: impl Fn(&str) -> bool,
+) -> Mismatches {
+    let release = version.to_string();
+    let Ok(checkout) = super::box_inventory::checkout(corpus) else {
+        return compare(expected, outcomes, corpus_cases);
+    };
+    let Some(previous) =
+        pinned_inventory_predecessor(checkout, &not_applicable_path(platform, version), version)
+    else {
+        return compare(expected, outcomes, corpus_cases);
+    };
+    let failure_list = failure_path(platform, version);
+    let failures_owned_here =
+        failure_list.file_stem().and_then(|stem| stem.to_str()) == Some(release.as_str());
+    let box_relative = corpus
+        .strip_prefix(checkout)
+        .expect("box lies under checkout");
+    let codegen = box_relative.parent().expect("box has a codegen parent");
+    let Ok(tree) = corpus_git(&previous)
+        .args(["ls-tree", "-r", "-z", "--name-only", "HEAD", "--"])
+        .arg(codegen)
+        .output()
+    else {
+        return compare(expected, outcomes, corpus_cases);
+    };
+    if !tree.status.success() || tree.stdout.is_empty() {
+        return compare(expected, outcomes, corpus_cases);
+    }
+    let old_paths: BTreeSet<_> = tree.stdout.split(|byte| *byte == 0).collect();
+    let mut projected = expected.clone();
+    for (key, &outcome) in outcomes {
+        let expected_outside = expected.not_applicable.contains(key);
+        let expected_failure = expected.failures.contains(key);
+        if outcome == Outcome::Fail
+            || (outcome == Outcome::NotApplicable) == expected_outside
+            || (expected_failure && (expected_outside || failures_owned_here))
+            || key.starts_with("regressions/")
+            || Path::new(key)
+                .components()
+                .any(|part| !matches!(part, Component::Normal(_)))
+        {
+            continue;
+        }
+        let relative = if krusty::conformance::is_modern_jdk_case(Path::new(key)) {
+            codegen.join(key)
+        } else {
+            box_relative.join(key)
+        };
+        let Some(current_source) = pinned_source(checkout, &relative) else {
+            continue;
+        };
+        if std::fs::read_to_string(checkout.join(&relative))
+            .as_deref()
+            .ok()
+            != Some(current_source.as_str())
+        {
+            continue;
+        }
+        let was_outside = if old_paths.contains(relative.as_os_str().as_encoded_bytes()) {
+            let Some(old_source) = pinned_source(&previous, &relative) else {
+                continue;
+            };
+            if old_source == current_source {
+                continue;
+            }
+            Some(source_outside_lane(&old_source))
+        } else {
+            None
+        };
+        if !scope_changed(
+            expected_outside,
+            expected_failure,
+            outcome,
+            was_outside,
+            source_outside_lane(&current_source),
+        ) {
+            continue;
+        }
+        if outcome == Outcome::NotApplicable {
+            projected.failures.remove(key);
+            projected.not_applicable.insert(key.clone());
+        } else {
+            projected.not_applicable.remove(key);
+        }
+    }
+    compare(&projected, outcomes, corpus_cases)
+}
+
+fn pinned_source(checkout: &Path, relative: &Path) -> Option<String> {
+    let target = format!("HEAD:{}", relative.to_str()?);
+    let output = corpus_git(checkout).args(["show", &target]).output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    String::from_utf8(output.stdout).ok()
+}
+
+fn scope_changed(
+    expected_outside: bool,
+    expected_failure: bool,
+    observed: Outcome,
+    old_outside: Option<bool>,
+    new_outside: bool,
+) -> bool {
+    match (observed, old_outside) {
+        (Outcome::NotApplicable, Some(false)) => !expected_outside && new_outside,
+        (Outcome::NotApplicable, None) => !expected_outside && !expected_failure && new_outside,
+        (Outcome::Pass, Some(true)) => expected_outside && !expected_failure && !new_outside,
+        _ => false,
+    }
+}
+
+/// A release without its own inventory inherits the predecessor's outcomes for cases its exact
+/// upstream tree still contains. Use the commit tree, so an incomplete sparse checkout or an
+/// incomplete lane selection cannot silently drop a tracked case. The owning release still
+/// checks all rows, and custom checkouts without a matching release tag keep the strict check.
+pub fn restrict_inherited_paths(
+    keys: &mut BTreeSet<String>,
+    list: &Path,
+    version: KotlinVersion,
+    checkout: &Path,
+    directories: &[&Path],
+    upstream_paths: impl Fn(&str) -> Vec<PathBuf>,
+) {
+    if keys.is_empty()
+        || list.file_stem().and_then(|stem| stem.to_str()) == Some(&version.to_string())
+    {
+        return;
+    }
+    if !checkout.join(".git").exists() {
+        return;
+    }
+    if !pinned_checkout(checkout, &version.to_string()) {
+        return;
+    }
+    let Ok(tree) = corpus_git(checkout)
+        .args(["ls-tree", "-r", "-z", "--name-only", "HEAD", "--"])
+        .args(directories)
+        .output()
+    else {
+        return;
+    };
+    if !tree.status.success() || tree.stdout.is_empty() {
+        return;
+    }
+    let tracked: BTreeSet<_> = tree.stdout.split(|byte| *byte == 0).collect();
+    keys.retain(|key| {
+        if Path::new(key)
+            .components()
+            .any(|part| !matches!(part, Component::Normal(_)))
+        {
+            return true;
+        }
+        let paths = upstream_paths(key);
+        paths.is_empty()
+            || paths.iter().any(|path| {
+                tracked.contains(path.as_os_str().as_encoded_bytes())
+                    || !matches!(checkout.join(path).try_exists(), Ok(false))
+            })
+    });
 }
 
 pub fn load_path(path: &Path, required: bool) -> BTreeSet<String> {
@@ -418,6 +691,114 @@ pub fn compare(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inherited_scope_changes_preserve_compiler_failures_and_exact_case_requirements() {
+        assert!(scope_changed(
+            false,
+            false,
+            Outcome::NotApplicable,
+            None,
+            true
+        ));
+        assert!(scope_changed(
+            false,
+            true,
+            Outcome::NotApplicable,
+            Some(false),
+            true
+        ));
+        assert!(scope_changed(true, false, Outcome::Pass, Some(true), false));
+        assert!(!scope_changed(
+            false,
+            true,
+            Outcome::NotApplicable,
+            None,
+            true
+        ));
+        assert!(!scope_changed(
+            false,
+            false,
+            Outcome::NotApplicable,
+            Some(false),
+            false
+        ));
+        assert!(!scope_changed(
+            true,
+            false,
+            Outcome::Pass,
+            Some(false),
+            false
+        ));
+        assert!(!scope_changed(
+            true,
+            false,
+            Outcome::Fail,
+            Some(true),
+            false
+        ));
+    }
+
+    #[test]
+    fn only_a_pinned_upstream_removal_can_disappear_from_an_inherited_inventory() {
+        let version = KotlinVersion::newest();
+        let checkout = std::env::temp_dir().join(format!(
+            "krusty-inherited-corpus-{}-{}",
+            std::process::id(),
+            TEMP_FILE_SEQUENCE.fetch_add(1, Ordering::Relaxed)
+        ));
+        let directory = Path::new("cases");
+        std::fs::create_dir_all(checkout.join(directory)).unwrap();
+        std::fs::write(checkout.join("cases/retained.kt"), "").unwrap();
+        let git = |args: &[&str]| {
+            let result = Command::new("git")
+                .arg("-C")
+                .arg(&checkout)
+                .env_remove("GIT_DIR")
+                .env_remove("GIT_WORK_TREE")
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+        };
+        git(&["init"]);
+        git(&["add", "cases"]);
+        git(&[
+            "-c",
+            "user.name=Tests",
+            "-c",
+            "user.email=tests@example.test",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-m",
+            "Pinned corpus",
+        ]);
+        git(&["tag", &format!("v{version}")]);
+        // A missing working-tree file is still in the pin and must reach the ordinary checks.
+        std::fs::remove_file(checkout.join("cases/retained.kt")).unwrap();
+        let expected = set(&["retained.kt", "removed.kt", "regressions/missing.kt"]);
+        let restrict = |keys: &mut BTreeSet<String>, list: &Path| {
+            restrict_inherited_paths(keys, list, version, &checkout, &[directory], |key| {
+                if key.starts_with("regressions/") {
+                    Vec::new()
+                } else {
+                    vec![directory.join(key)]
+                }
+            });
+        };
+        let mut own = expected.clone();
+        restrict(&mut own, Path::new(&format!("{version}.txt")));
+        assert_eq!(own, expected);
+        let mut inherited = expected;
+        restrict(&mut inherited, Path::new("previous.txt"));
+        assert_eq!(inherited, set(&["retained.kt", "regressions/missing.kt"]));
+        std::fs::remove_dir_all(checkout).unwrap();
+    }
 
     fn set(paths: &[&str]) -> BTreeSet<String> {
         paths.iter().map(|path| path.to_string()).collect()
