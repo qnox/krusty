@@ -186,6 +186,7 @@ impl BodyLowering<'_> {
                 // are not applied to arguments this method only forwards.
                 form: crate::ir::IrLambdaForm::Literal,
                 explicit_suspend: false,
+                restricted_receiver: false,
                 class_provenance: None,
             },
         );
