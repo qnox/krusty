@@ -1384,12 +1384,7 @@ impl<'s> CallLinker for Linker<'_, 's> {
         sub: Ty,
         sup: Ty,
     ) -> bool {
-        let callees = self.sources.callees;
-        let model = super::same_library_class::MaterializedClassModel {
-            classes: self.local_classes,
-            public: callees.class_type_oracle(),
-        };
-        model.is_subtype(parameters, sub, sup)
+        self.declared_classes().is_subtype(parameters, sub, sup)
             || super::callable_references::function_supertype(sub, sup)
     }
 
@@ -1441,15 +1436,7 @@ impl<'s> CallLinker for Linker<'_, 's> {
         argument: Ty,
         bound: Ty,
     ) -> bool {
-        let classes = super::same_library_class::ConstructorClassModel {
-            bodies: self.sources.bodies,
-            module: &self.active_module,
-            materialized: super::same_library_class::MaterializedClassModel {
-                classes: self.local_classes,
-                public: self.sources.callees.class_type_oracle(),
-            },
-        };
-        super::type_evidence::satisfies(Some(&classes), parameters, argument, bound)
+        super::type_evidence::satisfies(Some(&self.declared_classes()), parameters, argument, bound)
     }
 
     fn enum_entry(
@@ -2732,6 +2719,19 @@ fn parameter_defaults(declaration: &KlibIrFunction) -> Vec<bool> {
 }
 
 impl Linker<'_, '_> {
+    /// The calling compilation's class model, with the classes the active module keeps private
+    /// known by their serialized headers and the unit's materialized classes.
+    fn declared_classes(&self) -> super::same_library_class::DeclaredClassModel<'_> {
+        super::same_library_class::DeclaredClassModel {
+            bodies: self.sources.bodies,
+            module: &self.active_module,
+            materialized: super::same_library_class::MaterializedClassModel {
+                classes: self.local_classes,
+                public: self.sources.callees.class_type_oracle(),
+            },
+        }
+    }
+
     /// The exact declaration a call of `callee` from the active module links to, if one does.
     fn linked_identity(&self, callee: &KlibPublicIdSignature) -> Option<KlibDependencyCallable> {
         match self.sources.bodies.linked_origin(
