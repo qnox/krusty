@@ -1140,6 +1140,9 @@ impl ConstructorOverloads<'_> {
         code.ensure_locals(next);
         code.link();
         cw.add_method_sig(access, "<init>", &descriptor, &code, signature.as_deref());
+        if return_line.is_some() {
+            cw.keep_method_debug("<init>", &descriptor, &code);
+        }
         cw.set_method_debug("<init>", &descriptor, None, &locals);
         cw.set_method_parameters("<init>", &descriptor, &method_parameters);
         if nullability.iter().any(Option::is_some) {
