@@ -576,23 +576,6 @@ pub(super) fn assertion_call(
     Some((symbol, compared))
 }
 
-/// The runtime's box, unbox and descriptor symbols for a value class whose box it owns.
-pub(super) struct RuntimeValueBox {
-    pub(super) allocate: &'static str,
-    pub(super) read: &'static str,
-    pub(super) descriptor: &'static str,
-}
-
-pub(super) fn runtime_value_box(classifier: TypeName) -> Option<RuntimeValueBox> {
-    classifier
-        .matches("kotlin/Result")
-        .then_some(RuntimeValueBox {
-            allocate: "kt_result_box",
-            read: "kt_result_unbox",
-            descriptor: "kt_type_result",
-        })
-}
-
 /// Whether a construction of `classifier` is the value it is given: a value class this target
 /// carries as its value, whose declared constructor stores that value and does nothing else.
 pub(super) fn constructs_as_its_value(classifier: TypeName) -> bool {

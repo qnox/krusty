@@ -418,7 +418,6 @@ mod source_type_resolution;
 mod standalone_qualifier_type_arguments;
 mod static_access_type_arguments;
 mod symbol_display;
-mod type_test_planning;
 mod type_use_annotation_publication;
 use source_fragment::SourceFragmentMode;
 use source_generic_signatures::{
@@ -2670,6 +2669,7 @@ pub enum ExprLowering {
     /// checks when `T` is a type parameter.
     RuntimeCast {
         erased: Option<Ty>,
+        same_erased_upper_bound: bool,
     },
     /// `receiver.(callable)` after the callable has been proven to have an extension-function type.
     /// `target` is the complete unbound function shape (context parameters, extension receiver, value
@@ -27942,11 +27942,7 @@ impl<'a> Checker<'a> {
         self.implicit_receiver_types(scope)
     }
 
-    /// Preserve the receiver selected while resolving a BARE member access and account for a
-    /// receiver-lambda capture in one operation. Lowering cannot safely repeat this lookup: an enclosing
-    /// class receiver may be represented by a synthetic field rather than a local `this` slot, and
-    /// provider-backed inheritance can make the declaration owner differ from the receiver's concrete
-    /// type.
+    /// Publish the selected bare-member receiver and record its capture and DSL scope.
     fn mark_implicit_receiver_selection(&mut self, expression: ExprId, receiver: ImplicitReceiver) {
         if receiver.ty != receiver.declared_ty {
             if let Some(owner) = receiver.ty.non_null().obj_internal() {
@@ -27956,7 +27952,10 @@ impl<'a> Checker<'a> {
         if self.is_script_receiver(receiver.declared_ty) {
             self.script_receiver_members.insert(expression);
         }
-        let selection = self.implicit_receiver_selection(receiver);
+        let mut selection = self.implicit_receiver_selection(receiver);
+        if self.narrowed_this_member.contains_key(&expression) {
+            selection.ty = receiver.declared_ty;
+        }
         let current = selection.current;
         let receiver_depth = selection.receiver_depth;
         self.implicit_receiver_selections
@@ -39829,7 +39828,7 @@ impl<'a> Checker<'a> {
             }
             let source = self.fed_source();
             let same_erased_upper_bound =
-                type_test_planning::same_erased_upper_bound(&source, ot, runtime_type);
+                crate::erased_upper_bound::same_erased_upper_bound(&source, ot, runtime_type);
             self.expr_lowers.insert(
                 e,
                 ExprLowering::RuntimeTypeTest {
@@ -39926,9 +39925,7 @@ impl<'a> Checker<'a> {
             // A safe cast `x as? T` has type `T?` — `null` on a runtime mismatch. For a primitive `T`
             // (`as? Int`) that nullable form is the boxed wrapper (`Int?`). A plain `x as T` keeps `T`.
             let tt = self.cast_target_with_operand_arguments(operand_ty, tt);
-            let erased = self.runtime_cast_erasure(scope, tt, nullable);
-            self.expr_lowers
-                .insert(e, ExprLowering::RuntimeCast { erased });
+            self.plan_runtime_cast(scope, e, operand_ty, tt, nullable);
             if nullable {
                 Ty::nullable(tt)
             } else {
