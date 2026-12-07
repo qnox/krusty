@@ -193,6 +193,26 @@ impl SourceFragments {
         self.actualized_alias_functions.get(&id).copied()
     }
 
+    /// A source in the single leaf that emits this source's refined declarations.
+    /// Independent leaves have different implementations and furnish no shared view.
+    pub(crate) fn implementation_file(&self, source: u32) -> u32 {
+        let Some(fragment) = self.fragments.get(source as usize).copied().flatten() else {
+            return source;
+        };
+        let refined_by = self
+            .fragments
+            .iter()
+            .flatten()
+            .filter(|candidate| candidate.visible & fragment.member != 0)
+            .fold(0, |members, candidate| members | candidate.member);
+        self.fragments
+            .iter()
+            .position(|candidate| {
+                candidate.is_some_and(|candidate| candidate.visible & refined_by == refined_by)
+            })
+            .map_or(source, |file| file as u32)
+    }
+
     pub(crate) fn has_library_provider(&self, source: u32) -> bool {
         self.fragments
             .get(source as usize)
