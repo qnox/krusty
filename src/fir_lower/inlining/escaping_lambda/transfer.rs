@@ -1804,7 +1804,8 @@ fn remap_provenance(
                     depth,
                 },
             ),
-        crate::ir::IrDebugLocalProvenance::InlineValue { .. }
+        crate::ir::IrDebugLocalProvenance::DestructuredParameterComponent { .. }
+        | crate::ir::IrDebugLocalProvenance::InlineValue { .. }
         | crate::ir::IrDebugLocalProvenance::InlineLambdaParameter { .. }
         | crate::ir::IrDebugLocalProvenance::InlineLambdaContinuation { .. }
         | crate::ir::IrDebugLocalProvenance::InlineCallableReferenceParameter { .. }
