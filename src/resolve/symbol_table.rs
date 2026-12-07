@@ -284,6 +284,8 @@ pub struct SymbolTable {
     /// the parameter positions of the expansion (`typealias Boxed<T> = PBox<T, T>` used as
     /// `Boxed<Cargo>` abbreviates both expanded arguments as `Cargo`).
     pub alias_expansion_spellings: HashMap<TypeName, (crate::spelling::Spelled, Vec<String>, Ty)>,
+    /// Annotations bound on the alias declaration itself, distinct from its expanded type.
+    pub(super) source_alias_annotations: HashMap<TypeName, Vec<TypeName>>,
     pub(super) anonymous_object_types: HashMap<(u32, DeclId), TypeName>,
     pub(super) anonymous_object_captures: HashMap<(u32, DeclId), Vec<AnonymousObjectCapture>>,
     pub(super) anonymous_object_capture_discovered: crate::fx_hash::HashSet<(u32, DeclId)>,
@@ -583,6 +585,7 @@ impl Default for SymbolTable {
             stable_declared_spellings: HashMap::default(),
             type_use_annotation_spans: HashMap::default(),
             alias_expansion_spellings: HashMap::default(),
+            source_alias_annotations: HashMap::default(),
             anonymous_object_types: HashMap::default(),
             anonymous_object_captures: HashMap::default(),
             anonymous_object_capture_discovered: crate::fx_hash::HashSet::default(),

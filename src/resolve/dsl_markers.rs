@@ -201,3 +201,65 @@ pub(super) fn lambda_receiver_annotations(
         .chain(signature.type_annotations())
         .collect()
 }
+
+/// An alias's checked declaration annotations apply through each named expansion. Traversal
+/// follows qualified alias identities, leaving direct uses of the expanded class unaffected.
+fn source_alias_markers(
+    table: &SymbolTable,
+    alias: TypeName,
+    is_marker: &impl Fn(TypeName) -> bool,
+) -> Vec<TypeName> {
+    let mut pending = Some(alias);
+    let mut visited = HashSet::default();
+    let mut markers = Vec::new();
+    while let Some(alias) = pending {
+        if !visited.insert(alias) {
+            break;
+        }
+        if let Some(annotations) = table.source_alias_annotations.get(&alias) {
+            markers.extend(
+                annotations
+                    .iter()
+                    .copied()
+                    .filter(|&value| is_marker(value)),
+            );
+        }
+        pending = table
+            .alias_expansion_spellings
+            .get(&alias)
+            .and_then(|(spelling, _, _)| spelling.alias);
+    }
+    markers
+}
+
+/// Apply declaration-owned DSL markers to the receiver position of its semantic function type.
+pub(super) fn with_alias_receiver_markers(
+    function: Ty,
+    table: &SymbolTable,
+    alias: TypeName,
+    is_marker: &impl Fn(TypeName) -> bool,
+) -> Ty {
+    let TyKind::Fun(signature) = function.kind() else {
+        return function;
+    };
+    let mut annotations = signature.annotations.clone();
+    let before = annotations.len();
+    let site = crate::types::FnAnnotationSite::Parameter(signature.context_count as u32);
+    for annotation in source_alias_markers(table, alias, is_marker) {
+        let marker = crate::types::FnAnnotation { site, annotation };
+        if !annotations.contains(&marker) {
+            annotations.push(marker);
+        }
+    }
+    if annotations.len() == before {
+        return function;
+    }
+    Ty::fun_annotated(
+        signature.params.clone(),
+        signature.ret,
+        signature.context_count,
+        signature.has_receiver,
+        signature.suspend,
+        annotations,
+    )
+}

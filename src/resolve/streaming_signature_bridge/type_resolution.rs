@@ -55,38 +55,69 @@ impl ProductionSignatureSemantics<'_> {
             include_scope_owner_body,
             selected_site,
         )?;
-        if let Some(syntax) = selected_site.and_then(|site| site.syntax) {
-            let mut spelling = self.selected_types.spelling(syntax).unwrap_or_default();
-            spelling.resolved = Some(resolved);
-            self.selected_types.record_spelling(syntax, spelling);
-        }
-        if let Some(syntax) = selected_site.and_then(|site| site.graph_syntax) {
-            let mut spelling = self
-                .selected_types
-                .graph_spelling(syntax)
-                .unwrap_or_default();
-            spelling.resolved = Some(resolved);
-            self.selected_types.record_graph_spelling(syntax, spelling);
-        }
-        if let Some(application) = selected_site.and_then(|site| site.application) {
-            let mut spelling = self
-                .selected_types
-                .application(application)
-                .unwrap_or_default();
-            spelling.resolved = Some(resolved);
-            self.selected_types
-                .record_application(application, spelling);
-        }
-        if let Some(node) = selected_site.and_then(|site| site.local_template) {
-            let mut spelling = self
-                .selected_types
-                .local_template_node(node)
-                .unwrap_or_default();
-            spelling.resolved = Some(resolved);
-            self.selected_types
-                .record_local_template_node(node, spelling);
-        }
+        self.record_type_spelling_projection(selected_site, resolved);
         Some(resolved)
+    }
+
+    /// A receiver written with a type alias carries the DSL markers from that alias and the
+    /// aliases it expands through. Use the already-selected receiver alias, so a nearby ordinary
+    /// classifier or a shadowed alias cannot acquire the markers.
+    pub(super) fn record_function_alias_receiver_markers(
+        &self,
+        scope: crate::fir::SignatureScope,
+        reference: &TypeRef,
+        site: Option<SelectedTypeSite>,
+        function: Ty,
+    ) -> Ty {
+        if self.table.source_alias_annotations.is_empty() {
+            return function;
+        }
+        let TyKind::Fun(signature) = function.kind() else {
+            return function;
+        };
+        if !signature.has_receiver {
+            return function;
+        }
+        let Some(receiver) = reference.fun_params.get(signature.context_count) else {
+            return function;
+        };
+        let Some(site) = self.selected_type_child(site, reference, receiver) else {
+            return function;
+        };
+        let binding = site
+            .syntax
+            .and_then(|syntax| self.selected_types.spelling(syntax))
+            .or_else(|| {
+                site.graph_syntax
+                    .and_then(|syntax| self.selected_types.graph_spelling(syntax))
+            })
+            .or_else(|| {
+                site.application
+                    .and_then(|application| self.selected_types.application(application))
+            })
+            .or_else(|| {
+                site.local_template
+                    .and_then(|node| self.selected_types.local_template_node(node))
+            });
+        let Some(alias) = binding.and_then(|binding| binding.alias) else {
+            return function;
+        };
+        let marked = self.with_resolver(scope, |resolver| {
+            Some(crate::resolve::dsl_markers::with_alias_receiver_markers(
+                function,
+                self.table,
+                alias,
+                &|annotation| {
+                    resolver.classifier(annotation).is_some_and(|class| {
+                        class
+                            .annotations
+                            .iter()
+                            .any(|meta| meta.annotation == crate::types::wk::dsl_marker())
+                    })
+                },
+            ))
+        });
+        marked.unwrap_or(function)
     }
 
     pub(super) fn record_type_spelling_binding(
