@@ -11,6 +11,8 @@ use super::annotation_host_kind::AnnotationHostKind;
 use super::*;
 use crate::types::PropertyAnnotationSite;
 
+mod java_annotations;
+
 #[derive(Default)]
 pub(super) struct CheckedAnnotationApplications {
     checked: HashMap<(u32, u32), crate::types::AppliedAnnotation>,
@@ -673,6 +675,7 @@ impl Checker<'_> {
                 }
                 FoldedApplication::Arguments(internal, applied) => (internal, applied),
             };
+        self.report_java_annotation_replacement(annotation, internal, applied.as_ref());
         self.check_ignorability_annotation(annotation, internal);
         self.check_equality_bound_feature(annotation, internal);
         // Argument failures precede host-contract failures, while a property contract precedes
@@ -997,13 +1000,25 @@ impl Checker<'_> {
     ) {
         let container = self.enter_annotation_class_rung(owner.and_then(TypeName::nested_owner));
         let annotated = std::mem::replace(&mut self.annotated_classifier, owner);
+        let mut java_target = None;
+        let mut kotlin_target = None;
         for (annotation, arguments) in class.annotations.iter().zip(&class.annotation_args) {
-            self.check_non_property_annotation_application(
+            let internal = self.check_non_property_annotation_application(
                 scope,
                 annotation,
                 arguments,
                 class_host_kind(class),
             );
+            if let Some(internal) = internal {
+                if internal.matches(java_annotations::JAVA_TARGET) {
+                    java_target.get_or_insert(annotation);
+                } else if internal.matches(java_annotations::KOTLIN_TARGET) {
+                    kotlin_target.get_or_insert(annotation);
+                }
+            }
+        }
+        if let Some(java_target) = java_target {
+            self.check_java_annotation_targets(java_target, kotlin_target);
         }
         if let Some(owner) = owner {
             let annotations = class

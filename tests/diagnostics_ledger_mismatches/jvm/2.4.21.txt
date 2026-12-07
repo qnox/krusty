@@ -120,7 +120,6 @@ compiler/testData/diagnostics/tests/annotations/AmbigiousAnnotationConstructor.k
 compiler/testData/diagnostics/tests/annotations/AnnotatedArrayLiteral.kt
 compiler/testData/diagnostics/tests/annotations/AnnotatedBlock.kt
 compiler/testData/diagnostics/tests/annotations/AnnotatedCatchValueParameter.kt
-compiler/testData/diagnostics/tests/annotations/AnnotatedConstructorParams.kt
 compiler/testData/diagnostics/tests/annotations/AnnotatedErrorTypeRef.kt
 compiler/testData/diagnostics/tests/annotations/AnnotatedNullableTypes.kt
 compiler/testData/diagnostics/tests/annotations/AnnotatedStatement.kt
@@ -134,11 +133,9 @@ compiler/testData/diagnostics/tests/annotations/AnnotationsForPropertyTypeParame
 compiler/testData/diagnostics/tests/annotations/DanglingMixed.kt
 compiler/testData/diagnostics/tests/annotations/DanglingNoBrackets.kt
 compiler/testData/diagnostics/tests/annotations/DanglingWithBrackets.kt
-compiler/testData/diagnostics/tests/annotations/Deprecated.kt
 compiler/testData/diagnostics/tests/annotations/DeprecatedInJavaDoc.kt
 compiler/testData/diagnostics/tests/annotations/DeprecationOnAny.kt
 compiler/testData/diagnostics/tests/annotations/InheritingAnnotationClass.kt
-compiler/testData/diagnostics/tests/annotations/JavaAnnotationConstructors.kt
 compiler/testData/diagnostics/tests/annotations/JvmSerializableLambdaAnnotation.kt
 compiler/testData/diagnostics/tests/annotations/LoadAnnotationsOnAnnotationProperties_after.kt
 compiler/testData/diagnostics/tests/annotations/MultiDeclarationOld.kt
@@ -221,8 +218,6 @@ compiler/testData/diagnostics/tests/annotations/optInInAnnotation.kt
 compiler/testData/diagnostics/tests/annotations/options/assignment.kt
 compiler/testData/diagnostics/tests/annotations/options/forParam.kt
 compiler/testData/diagnostics/tests/annotations/options/functions.kt
-compiler/testData/diagnostics/tests/annotations/options/javaKotlinTargetRetention.kt
-compiler/testData/diagnostics/tests/annotations/options/javaKotlinTargetRetentionWithExplicitImport.kt
 compiler/testData/diagnostics/tests/annotations/options/multiDeclaration.kt
 compiler/testData/diagnostics/tests/annotations/options/prefix.kt
 compiler/testData/diagnostics/tests/annotations/options/setterParam.kt
@@ -289,9 +284,6 @@ compiler/testData/diagnostics/tests/annotations/repeatable/onExpressionWithAlias
 compiler/testData/diagnostics/tests/annotations/repeatable/onExpressionWithAliasWithCorrectMultiplatformCheck.kt
 compiler/testData/diagnostics/tests/annotations/replaceWithIncorrectImports.kt
 compiler/testData/diagnostics/tests/annotations/requireKotlin.kt
-compiler/testData/diagnostics/tests/annotations/requiredAnnotationWithImportedExplicitJavaArgument.kt
-compiler/testData/diagnostics/tests/annotations/requiredAnnotationWithImportedJavaArgument.kt
-compiler/testData/diagnostics/tests/annotations/requiredAnnotationWithImportedStarJavaArgument.kt
 compiler/testData/diagnostics/tests/annotations/requiredAnnotationWithStarFakeOverrideAsImportedArgument.kt
 compiler/testData/diagnostics/tests/annotations/requiredAnnotationWithStarIncorrectImportedObjectArgument.kt
 compiler/testData/diagnostics/tests/annotations/requiredAnnotationWithTypealiasedImportedArgument.kt
@@ -5732,7 +5724,6 @@ compiler/testData/diagnostics/testsWithStdLib/annotations/annotationApplicabilit
 compiler/testData/diagnostics/testsWithStdLib/annotations/annotationDefaultTargetFirstOnly.kt
 compiler/testData/diagnostics/testsWithStdLib/annotations/annotationDefaultTargetFirstOnlyWarn.kt
 compiler/testData/diagnostics/testsWithStdLib/annotations/annotationDefaultTargetParamProperty.kt
-compiler/testData/diagnostics/testsWithStdLib/annotations/annotationIncompatibleTargets.kt
 compiler/testData/diagnostics/testsWithStdLib/annotations/annotationParameterMustBeConstant/array.kt
 compiler/testData/diagnostics/testsWithStdLib/annotations/annotationParameterMustBeConstant/simple.kt
 compiler/testData/diagnostics/testsWithStdLib/annotations/annotationParameterMustBeConstant/useOfNonConstVal.kt
