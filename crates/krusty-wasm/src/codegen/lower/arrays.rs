@@ -76,7 +76,8 @@ impl Body<'_> {
         &mut self,
         operation: &IrCheckedOperation,
     ) -> Result<(), Unsupported> {
-        let (receiver, source) = array_size_receiver(operation)?;
+        let (receiver, source) = array_size_receiver(operation)
+            .map_err(|reason| format!("{reason}: {operation:?}"))?;
         // The getter frame's receiver is the array the length is read from; the operand's own
         // checked type may be a type parameter bounded by it.
         let (form, _) = self.array_form(source)?;
