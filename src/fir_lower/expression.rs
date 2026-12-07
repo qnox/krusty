@@ -586,7 +586,8 @@ impl BodyLowering<'_> {
                                 operand,
                                 target.get(),
                             )
-                            .with_erased(plan.erased),
+                            .with_erased(plan.erased)
+                            .with_same_erased_upper_bound(plan.same_erased_upper_bound),
                         );
                         self.ir.written_casts.insert(cast);
                         cast
@@ -1811,15 +1812,21 @@ impl BodyLowering<'_> {
             // The bound a member was selected through names the call's dispatch class; the value
             // itself is not converted.
             FirConversionKind::BoundView { .. } => expression,
-            FirConversionKind::SmartCast { to } => self.ir.add_expr(IrExpr::type_op(
-                if to.get().is_reference() {
-                    IrTypeOp::Cast
-                } else {
-                    IrTypeOp::ImplicitCoercion
-                },
-                expression,
-                to.get(),
-            )),
+            FirConversionKind::SmartCast {
+                to,
+                same_erased_upper_bound,
+            } => self.ir.add_expr(
+                IrExpr::type_op(
+                    if to.get().is_reference() {
+                        IrTypeOp::Cast
+                    } else {
+                        IrTypeOp::ImplicitCoercion
+                    },
+                    expression,
+                    to.get(),
+                )
+                .with_same_erased_upper_bound(same_erased_upper_bound),
+            ),
             FirConversionKind::PlatformNarrowing { narrowing, to } => {
                 let check = self
                     .body
