@@ -375,7 +375,9 @@ impl Checker<'_> {
                 .and_then(|index| class.body_props.get(index))
                 .map(|property| {
                     (
-                        crate::fir::from_property(&self.file, property, None),
+                        crate::fir::header::property_flags::from_property(
+                            &self.file, property, None,
+                        ),
                         class.is_interface(),
                         property.visibility,
                     )
