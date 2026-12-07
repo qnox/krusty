@@ -640,6 +640,30 @@ impl BackendModuleFacts {
             );
             classifiers.insert(classifier.classifier, Arc::new(fact));
         }
+        // A supertype that is an actualized expect is the classifier its alias names; every
+        // class's declaration is final only once the whole module has been read.
+        let actualized = |classifier: &mut TypeName| {
+            if let Some(&target) = actualized_expects
+                .get(classifier)
+                .or_else(|| actualized_nested_expects.get(classifier))
+            {
+                *classifier = target;
+            }
+        };
+        for fact in classifiers.values_mut() {
+            if fact.supertypes.iter().any(|supertype| {
+                actualized_expects.contains_key(supertype)
+                    || actualized_nested_expects.contains_key(supertype)
+            }) {
+                Arc::make_mut(fact)
+                    .supertypes
+                    .iter_mut()
+                    .for_each(actualized);
+            }
+        }
+        for (_, supertypes) in source_supertypes.values_mut() {
+            supertypes.iter_mut().for_each(actualized);
+        }
         Ok(Self {
             classifiers,
             declaration_names,
