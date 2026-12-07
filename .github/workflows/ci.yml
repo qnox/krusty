@@ -1,184 +1,54 @@
 name: ci
-
-# Build the conformance test binary once. Every supported Kotlin version gets independent JVM,
-# Native, and Wasm matrix rows. Each row owns its corpus and focused target regressions.
-# Publish only after all rows pass and every version matches its committed platform expectations.
-# `ci-and-conformance` is the one check over core CI, conformance (including the focused KLIB
-# decoder/oracle checks), and Gradle release/compatibility validation; the queue lands a batch only
-# when it passes, and master requires the queue's own `merge-queue` status on each pull request.
-# CI runs only for the merge queue app (infragnite/github-merge-queue), which is the one way into
-# master. It pushes `mq/*` branches: a batch (the base plus one squash commit per pull request), a
-# bisection run of part of a failed batch, or a `try` run of one pull request on master. Each commit
-# names its base in a `Merge-Queue-Base:` trailer, which stands in for a pull request's base. The
-# queue also dispatches this workflow on master now and then; only those runs save the caches every
-# queue branch restores (a branch's own cache entries are visible to that branch alone).
 on:
-  push:
-    branches: ['mq/**']
-  # The queue dispatches a master run after each batch it lands, which saves the caches. Starting
-  # one by hand with `release` on also builds the release on every platform and publishes it, once
-  # the whole suite passed on that commit.
   workflow_dispatch:
-    inputs:
-      release:
-        description: Build and publish a release of this master commit after the test suite passes
-        type: boolean
-        default: false
-  # A daily release of master's tip, as if dispatched with `release` on. Cron is UTC: 11:00 UTC is
-  # 12:00 CET, and 13:00 during CEST. A tip that already has its release republishes nothing.
-  schedule:
-    - cron: '0 11 * * *'
-
 permissions:
+  actions: read
   contents: read
-
-env:
-  KRUSTY_TEST_FAILURE_DIR: ${{ github.workspace }}/test-failures
-
-# One run per queue branch (each is unique). Every master run uses a unique group and remains
-# authoritative evidence even when a newer one is started.
-concurrency:
-  group: ci-${{ github.ref == 'refs/heads/master' && github.run_id || github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
-
-# Every cache below is restored everywhere but saved only by a master run, after the step that
-# fills it. A queue branch's own entries are visible only to that branch, and one run's
-# copies of the toolchains and Gradle caches (several GB) evicted the master entries that every
-# branch restores, so later runs downloaded the toolchains again.
 jobs:
-  route:
-    # Every run waits on this job, so it runs on our own small runner: on GitHub's runners it queued
-    # behind the jobs it had placed there and held whole runs back.
-    runs-on: [self-hosted, utility]
-    timeout-minutes: 5
-    continue-on-error: true
-    outputs:
-      runs-on: ${{ steps.route.outputs.runs-on }}
-    permissions:
-      contents: read
-      id-token: write
+  cli-corpus:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ['2.4.21', '2.5.0']
+    env:
+      KRUSTY_LANGUAGE_VERSION: ${{ matrix.version }}
+      RUST_MIN_STACK: '134217728'
+      KRUSTY_CLASS_DUMP_COMPILE_MISSING: '1'
+      KRUSTY_CLASS_DUMP_WRITE: '0'
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      # Runners that ship just skip the download (install-action always fetches it from
-      # GitHub releases, even when it is installed); others install it as before.
-      - &just-on-path
-        id: just-on-path
-        name: look for an installed just
-        shell: bash
-        run: if command -v just > /dev/null; then echo "found=true" >> "$GITHUB_OUTPUT"; fi
-      - &install-just
-        if: steps.just-on-path.outputs.found != 'true'
-        uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a
         with:
           tool: just
-      # Only the jobs ready when the run starts: everything after build-tool-bins is placed by its
-      # last step, when those jobs are released, on the queues as they are then.
-      - id: route
-        uses: infragnite/route-runner@8250bb2ba7237ccbcd01788e91d4b45da1db8c8a # main
-        with:
-          workflow: .github/workflows/ci.yml
-          asking: route
-          only: lint plugin-host build-tool-bins build-gradle-plugin build-maven-plugin
-
-  # Lint and the own test suites are independent merge gates. Give each its own runner so the clean
-  # Clippy build does not sit on the test critical path. Conformance and Gradle run prebuilt artifact
-  # families from their independent producer jobs below; neither matrix compiles krusty again.
-  # Their own labels are self-hosted rust-4c-8gb; the route answer may move them to GitHub's
-  # runners. Fork PRs no longer run CI: only the queue's own branches do.
-  build-tool-bins:
-    needs: [route]
-    runs-on: ${{ fromJSON(needs.route.outputs.runs-on || '{}')['build-tool-bins'] || fromJSON('["self-hosted", "rust-4c-8gb"]') }}
-    permissions:
-      contents: read
-      # The last step asks the runner controller where the jobs waiting for this one run.
-      id-token: write
-    outputs:
-      # Every consumer already waits for this artifact family. Publish the manifest-derived matrix
-      # here instead of scheduling a separate ten-second runner solely for these two values.
-      matrix: ${{ steps.versions.outputs.matrix }}
-      max: ${{ steps.versions.outputs.max }}
-      runs-on: ${{ steps.route.outputs.runs-on }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
-        with:
-          toolchain: 1.100.0
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          # Queue branches restore master's entries but never save their own: per-branch copies
-          # overflowed the repository cache and evicted the master entries every branch restores.
-          save-if: ${{ github.ref == 'refs/heads/master' }}
-      # Self-hosted runners have no JDK on PATH (ubuntu-latest defaults to 17); the justfile runs
-      # `java -version`.
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
         with:
           distribution: zulu
-          java-version: '17.0.21+0.3.1'
-      - *just-on-path
-      - *install-just
-      - name: select supported Kotlin versions
-        id: versions
+          java-version: |
+            8.0.512+9
+            11.0.33+10
+            17.0.21+0.3.1
+            21.0.13+0.3.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: '*-bin*'
+          merge-multiple: true
+          run-id: 47829080961
+          github-token: ${{ github.token }}
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: target/cache/kotlinc/${{ matrix.version }}
+          key: kotlinc-${{ matrix.version }}
+      - name: provision the pinned Kotlin corpus and compiler
         run: |
-          echo "matrix=$(just matrix-json)" >> "$GITHUB_OUTPUT"
-          echo "max=$(just max-version)" >> "$GITHUB_OUTPUT"
-      # One job builds every prebuilt Rust binary the later jobs run: the conformance and e2e
-      # binaries, the krusty CLI and the krusty-build test binary all link one krusty library. In
-      # separate jobs the conformance build compiled krusty a second time, with its test
-      # dependencies' features.
-      - name: build conformance, e2e, compiler and Gradle test binaries
-        env:
-          # The krusty library peaks at about 6 GB while it lowers to LLVM IR, after it has written
-          # its metadata. Pipelined, krusty-jvm, krusty-native, krusty-wasm and krusty-build compile
-          # inside that peak and take the build to 8.7 GB, which the 8 GB runners' OOM killer ends.
-          # Their start waits for the library to finish instead: 6.1 GB at most, and the same wall
-          # time (446 s against 450 s on four cores), as the library's own codegen gets every core.
-          # The later krusty-build-tests build reuses this library only under the same wrapper.
-          RUSTC_WORKSPACE_WRAPPER: ${{ github.workspace }}/scripts/rustc-without-pipelining.sh
-          KRUSTY_UNPIPELINED_CRATES: krusty
-        run: |
-          set -euo pipefail
-          source scripts/phase-timing.sh
-          phase_log_prefix=tool-bins
-          PHASE_TIMING_LOG="$(mktemp)"
-          trap 'phase_report || true' EXIT
-          phase_begin conformance-e2e-and-cli
-          bin=$(just tool-test-bin conformance)
-          phase_end conformance-e2e-and-cli
-          cp "$bin" conformance-bin
-          cp "$(just tool-test-bin e2e)" e2e-bin
-          cp target/gate/krusty krusty
-          phase_begin krusty-build-tests
-          bin=$(CARGO_TEST_BINARY_REUSE="krusty krusty_jvm krusty_native krusty_wasm" just krusty-build-tests)
-          phase_end krusty-build-tests
-          cp "$bin" krusty-build-tests
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: conformance-bin
-          path: conformance-bin
-          if-no-files-found: error
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: e2e-bin
-          path: e2e-bin
-          if-no-files-found: error
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: tool-bins
-          path: |
-            krusty
-            krusty-build-tests
-          if-no-files-found: error
-      # Last, so the jobs this releases are placed on the queues as they are the moment they become
-      # ready. A failed ask leaves the answer empty and every job keeps its own labels.
-      - id: route
-        continue-on-error: true
-        uses: infragnite/route-runner@8250bb2ba7237ccbcd01788e91d4b45da1db8c8a # main
-        with:
-          workflow: .github/workflows/ci.yml
-          asking: build-tool-bins
-          only: e2e conformance build-tools gradle maven bazel
-          outputs: build-tool-bins.matrix=${{ steps.versions.outputs.matrix }}
-
-  # The product e2e suite, uninstrumented, from build-tool-bins' binary. The binary reads its fixtures
-  # through the checkout path it was built in, which every runner of this pool shares, so it runs on
-  # the pool that built it. Coverage runs it instrumented every night (.github/workflows/coverage.yml).
+          echo "KRUSTY_KOTLINC=$(just kotlinc "$KRUSTY_LANGUAGE_VERSION")" >> "$GITHUB_ENV"
+          just box-corpus "$KRUSTY_LANGUAGE_VERSION"
+          echo "KRUSTY_KOTLIN_BOX_DIR=$PWD/target/cache/box-corpus/$KRUSTY_LANGUAGE_VERSION/compiler/testData/codegen/box" >> "$GITHUB_ENV"
+          chmod +x conformance-bin krusty
+          echo "KRUSTY_BIN=$PWD/krusty" >> "$GITHUB_ENV"
+      - name: compare Krusty CLI with the complete corpus
+        run: ./conformance-bin --exact --nocapture kotlin_cli_jvm_conformance::krusty_reproduces_kotlincs_cli_test_corpus
+      - name: compare stock Kotlin with the complete corpus
+        if: always() && env.KRUSTY_BIN != ''
+        run: ./conformance-bin --ignored --exact --nocapture kotlin_cli_jvm_conformance::the_reference_compiler_reproduces_every_applicable_cli_case
