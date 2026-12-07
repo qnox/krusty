@@ -684,6 +684,7 @@ impl BodyLowering<'_> {
                 }
             }
         }
+        let dispatch_class = self.dispatch_class(receivers.dispatch_receiver);
         let dispatch_receiver = self.receiver(receivers.dispatch_receiver)?;
         let extension_receiver = self.receiver(receivers.extension_receiver)?;
         let context_arguments = receivers
@@ -704,7 +705,7 @@ impl BodyLowering<'_> {
                 return Ok(function);
             }
         }
-        Ok(self.ir.add_expr(IrExpr::Checked(Box::new(
+        let reference = self.ir.add_expr(IrExpr::Checked(Box::new(
             IrCheckedOperation::PropertyReference {
                 target: reference.target.clone(),
                 delegated: false,
@@ -717,7 +718,9 @@ impl BodyLowering<'_> {
                 adaptation: reference.adaptation.cloned().map(Box::new),
                 function_type: Some(reference.reference_ty),
             },
-        ))))
+        )));
+        self.record_dispatch_class(reference, dispatch_class);
+        Ok(reference)
     }
 
     pub(super) fn checked_call(
