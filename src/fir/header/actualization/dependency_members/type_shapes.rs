@@ -9,6 +9,7 @@ pub(super) struct DependencyTypes<'a> {
     source: SourceFileId,
     expect_formals: &'a [HeaderTypeParameter],
     actual_formals: &'a [String],
+    declaration_shape: bool,
 }
 
 impl<'a> DependencyTypes<'a> {
@@ -37,6 +38,7 @@ impl<'a> DependencyTypes<'a> {
             source: expect.source,
             expect_formals,
             actual_formals: &member.constructor_class_formals,
+            declaration_shape: member.actual_target.is_some(),
         }
     }
 
@@ -70,6 +72,28 @@ impl<'a> DependencyTypes<'a> {
     pub(super) fn matches(&self, written: HeaderTypeId, mut actual: Ty) -> Option<bool> {
         let header = self.headers.syntax.ty(written)?;
         let flags = header.flags;
+        // An inherited member projection can erase arguments or type parameters. Only records
+        // backed by a checked callable declaration carry proof of the complete argument shape.
+        if !self.declaration_shape {
+            let HeaderTypeKind::Classifier { detail, .. } = header.kind else {
+                return None;
+            };
+            let detail = self.headers.syntax.classifier_type(detail)?;
+            if flags.definitely_non_null()
+                || !self
+                    .headers
+                    .syntax
+                    .type_operands(detail.arguments)
+                    .is_empty()
+                || matches!(actual.non_null().kind(), TyKind::Obj(_, arguments) if !arguments.is_empty())
+                || matches!(
+                    actual.non_null().kind(),
+                    TyKind::TyParam(..) | TyKind::Fun(_)
+                )
+            {
+                return None;
+            }
+        }
         if flags.star_projection() || matches!(actual.kind(), TyKind::StarProjection(_)) {
             return Some(
                 flags.star_projection() && matches!(actual.kind(), TyKind::StarProjection(_)),
@@ -79,13 +103,22 @@ impl<'a> DependencyTypes<'a> {
             (true, false, TyKind::InProjection(inner))
             | (false, true, TyKind::OutProjection(inner)) => inner,
             (false, false, TyKind::InProjection(_) | TyKind::OutProjection(_)) => {
-                return Some(false)
+                return Some(false);
             }
             (false, false, _) => actual,
             _ => return Some(false),
         };
+        let flexible = matches!(
+            actual.kind(),
+            TyKind::PlatformNullable(_) | TyKind::MutabilityFlexible(_)
+        );
         actual = match actual.kind() {
             TyKind::PlatformNullable(inner) if !flags.definitely_non_null() => inner,
+            TyKind::MutabilityFlexible(inner)
+                if !flags.nullable() && !flags.definitely_non_null() =>
+            {
+                inner
+            }
             TyKind::DefinitelyNotNull(inner) if flags.definitely_non_null() => inner,
             TyKind::DefinitelyNotNull(_) => return Some(false),
             _ if flags.definitely_non_null() => return None,
@@ -115,6 +148,9 @@ impl<'a> DependencyTypes<'a> {
                 match actual_kind {
                     TyKind::Obj(actual_name, actual_arguments) => {
                         if classifier == actual_name
+                            || flexible
+                                && self.bindings.flexible_upper_classifiers.get(&actual_name)
+                                    == Some(&classifier)
                             || actual.is_builtin_scalar()
                                 && Ty::obj_name(classifier).canonical_semantic()
                                     == actual.canonical_semantic()
