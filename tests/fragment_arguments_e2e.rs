@@ -213,6 +213,10 @@ fn a_refined_common_fragment_compiles_as_kotlinc_does() {
 #[test]
 fn jvm_fragments_use_builtin_members_of_the_actual_typealias() {
     let source = include_str!("fixtures/actualAliasBuiltinCrossWidthMembers.kt");
+    assert_eq!(builtin_alias_fragment_jvm_answer(source), "OK");
+}
+
+pub(super) fn builtin_alias_fragment_jvm_answer(source: &str) -> String {
     let modules =
         krusty::conformance::split_modules(source).expect("the fixture declares its fragments");
     let [common, platform] = modules.as_slice() else {
@@ -227,6 +231,15 @@ fn jvm_fragments_use_builtin_members_of_the_actual_typealias() {
     assert_eq!((*code, stderr.as_str()), (0, ""));
     assert_eq!(output.len(), 3);
     assert_eq!(compiled.krusty, compiled.kotlinc);
+    let reference_classes = output
+        .iter()
+        .filter_map(|(name, bytes)| {
+            name.strip_suffix(".class")
+                .map(|name| (name.to_owned(), bytes.clone()))
+        })
+        .collect::<Vec<_>>();
+    common::run_box(&reference_classes, "SecondKt", &[common::stdlib_jar()])
+        .expect("JVM kotlinc runs the fragment program")
 }
 
 #[test]
