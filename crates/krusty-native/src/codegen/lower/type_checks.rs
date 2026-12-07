@@ -535,6 +535,10 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         //
         // The common-IR marker is the authority: an ordinary implicit coercion is still only a
         // representation change and must not acquire any of these declaration-boundary semantics.
+        if declaration_result || matches!(self.file.ir.expr(arg), IrExpr::GetField { .. }) {
+            eprintln!("native-result: op={op:?} target={type_operand:?} tagged={declaration_result} arg={arg} node={:?} declared={:?}",
+                self.file.ir.expr(arg), self.declared_call_result(arg));
+        }
         if declaration_result
             && op == IrTypeOp::ImplicitCoercion
             && self
