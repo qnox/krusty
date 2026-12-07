@@ -4811,6 +4811,7 @@ impl<'a> Checker<'a> {
         name: &str,
         span: Span,
         mexpr: Option<ExprId>,
+        expected: Option<Ty>,
     ) -> Option<Ty> {
         if let Ok(Some(selection)) = self.select_property_read(scope, rt, name) {
             let access = selection.access();
@@ -4823,7 +4824,10 @@ impl<'a> Checker<'a> {
             if inaccessible {
                 return None;
             }
-            return Some(self.record_property_read(scope, mexpr, selection));
+            let selected = self.record_property_read(scope, mexpr, selection);
+            return Some(
+                self.refine_nested_backing_field_read(scope, mexpr, rt, selected, expected),
+            );
         }
         let t = self.check_member_with_reporting(scope, rt, name, span, mexpr, false);
         if t == Ty::Error {
@@ -4832,7 +4836,14 @@ impl<'a> Checker<'a> {
                 self.expr_lowers.remove(&e);
                 if let Ok(Some(selection)) = self.select_property_read(scope, rt, name) {
                     if selection.ty() != Ty::Error {
-                        return Some(self.record_property_read(scope, Some(e), selection));
+                        let selected = self.record_property_read(scope, Some(e), selection);
+                        return Some(self.refine_nested_backing_field_read(
+                            scope,
+                            Some(e),
+                            rt,
+                            selected,
+                            expected,
+                        ));
                     }
                 }
             }
@@ -30400,7 +30411,7 @@ impl<'a> Checker<'a> {
             receiver_depth: 0,
             dsl_shadowed: false,
         };
-        let ty = self.read_implicit_receiver_name(scope, expression, name, receiver)?;
+        let ty = self.read_implicit_receiver_name(scope, expression, name, receiver, None)?;
         self.mark_implicit_receiver_selection(expression, receiver);
         Some(ty)
     }
@@ -41100,7 +41111,7 @@ impl<'a> Checker<'a> {
             for receiver in self.implicit_receivers_before_value_binding(scope, &n) {
                 let receiver = self.implicit_property_receiver_view(receiver, &n);
                 if let Some(ty) =
-                    self.try_member_read(scope, receiver.ty, &n, self.span(e), Some(e))
+                    self.try_member_read(scope, receiver.ty, &n, self.span(e), Some(e), expected)
                 {
                     self.mark_implicit_receiver_selection(e, receiver);
                     return self.set(e, ty);
@@ -41206,9 +41217,14 @@ impl<'a> Checker<'a> {
                                 self.implicit_property_receiver_view(receiver, &n)
                             }
                         };
-                        if let Some(selected_ty) =
-                            self.try_member_read(scope, receiver.ty, &n, self.span(e), Some(e))
-                        {
+                        if let Some(selected_ty) = self.try_member_read(
+                            scope,
+                            receiver.ty,
+                            &n,
+                            self.span(e),
+                            Some(e),
+                            expected,
+                        ) {
                             self.mark_implicit_receiver_selection(e, receiver);
                             // Receiver depths are relative to the current scope and shift under a
                             // nearer receiver lambda. The binding's lexical rung is stable: every
@@ -41341,7 +41357,8 @@ impl<'a> Checker<'a> {
                 // checker records both the selected receiver and the selected member target.
                 if let Some(bt) = self.actual_this_narrow(scope) {
                     if let Some(bi) = bt.obj_internal() {
-                        if let Some(ty) = self.try_member_read(scope, bt, &n, self.span(e), Some(e))
+                        if let Some(ty) =
+                            self.try_member_read(scope, bt, &n, self.span(e), Some(e), expected)
                         {
                             let receiver = self.implicit_receivers(scope).into_iter().next();
                             let ty = match receiver {
@@ -41414,7 +41431,7 @@ impl<'a> Checker<'a> {
                         continue;
                     }
                     if let Some(ty) =
-                        self.read_implicit_receiver_name(scope, e, &n, implicit_receiver)
+                        self.read_implicit_receiver_name(scope, e, &n, implicit_receiver, expected)
                     {
                         self.mark_implicit_receiver_selection(e, implicit_receiver);
                         let ty = self.receiver_property_narrowed_read_ty(
@@ -41432,7 +41449,7 @@ impl<'a> Checker<'a> {
                 }
                 for implicit_receiver in deferred_receivers {
                     if let Some(ty) =
-                        self.read_implicit_receiver_name(scope, e, &n, implicit_receiver)
+                        self.read_implicit_receiver_name(scope, e, &n, implicit_receiver, expected)
                     {
                         self.mark_implicit_receiver_selection(e, implicit_receiver);
                         return self.set(e, ty);

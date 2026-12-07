@@ -320,6 +320,80 @@ fn located_diagnostics(output: &str) -> Vec<common::CompilerError> {
     diagnostics
 }
 
+/// A member inner class is compiled outside the declaring class, so it calls the getter.
+/// kotlinc 2.4.21 still types that read as the explicit backing field: `offset.value =`
+/// selects `MutableFlow`'s `var value`, and a use that only needs the public type does not
+/// insert a cast. The declaring class keeps its own field read.
+const INNER_BACKING_FIELD_SRC: &str = "\
+interface Flow<T> { val value: T }\n\
+class MutableFlow<T>(override var value: T) : Flow<T>\n\
+interface Host { val offset: Flow<Int?> }\n\
+private class Outer : Host {\n\
+    override val offset: Flow<Int?>\n\
+        field = MutableFlow<Int?>(null)\n\
+    fun clear() { offset.value = null }\n\
+    private inner class Listener {\n\
+        fun moved(next: Int?) { offset.value = next }\n\
+        fun published(): Flow<Int?> = offset\n\
+    }\n\
+    fun move(next: Int?): Int? {\n\
+        val listener = Listener()\n\
+        listener.moved(next)\n\
+        return listener.published().value\n\
+    }\n\
+}\n\
+fun box(): String {\n\
+    val outer = Outer()\n\
+    if (outer.move(1) != 1) return \"Fail\"\n\
+    outer.clear()\n\
+    return if (outer.move(null) == null) \"OK\" else \"Fail\"\n\
+}\n";
+
+fn assert_inner_backing_instructions(member: &str) {
+    let built = common::compare_with_kotlinc_plugin(
+        "InnerBackingField",
+        INNER_BACKING_FIELD_SRC,
+        "Outer$Listener",
+        &[common::stdlib_jar()],
+        "25",
+        &[],
+    )
+    .expect("reference kotlinc is provisioned");
+    let reference = common::method_instructions(&built.reference, member);
+    assert!(
+        !reference.is_empty(),
+        "kotlinc writes Outer$Listener.{member}"
+    );
+    assert_eq!(
+        common::method_instructions(&built.krusty, member),
+        reference,
+        "Outer$Listener.{member}"
+    );
+}
+
+#[test]
+fn inner_class_uses_an_explicit_backing_field_as_kotlinc_does() {
+    let result = common::compiler_diagnostics(
+        &[("InnerBackingField.kt", INNER_BACKING_FIELD_SRC)],
+        &[common::stdlib_jar()],
+    );
+    let mut krusty = located_diagnostics(&result.krusty_stderr);
+    krusty.extend(located_diagnostics(&result.krusty_stdout));
+    let kotlinc = located_diagnostics(&result.reference_stderr);
+    assert_eq!(
+        (krusty.len(), krusty, result.krusty_code),
+        (kotlinc.len(), kotlinc, result.reference_code),
+        "stdout={}\nstderr={}\nreference={}",
+        result.krusty_stdout,
+        result.krusty_stderr,
+        result.reference_stderr
+    );
+    assert_eq!(result.reference_code, 0, "{}", result.reference_stderr);
+    assert_inner_backing_instructions("void moved(java.lang.Integer)");
+    assert_inner_backing_instructions("Flow<java.lang.Integer> published()");
+    common::expect_box_ok_with_stdlib(INNER_BACKING_FIELD_SRC, "inner explicit backing field");
+}
+
 /// The accessors of an explicit backing field return the property's type, not the field's narrower
 /// one: `getX()` returns `Object` and is `@Nullable`, has a line table, and its metadata signature
 /// names that descriptor.

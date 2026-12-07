@@ -1,9 +1,10 @@
 //! Selecting the field-visible type and storage operation for explicit backing-field reads.
 //!
-//! The property keeps its public type outside its declaring class. Inside that class, an exact
-//! owner instance exposes the narrower field type; nested classes and inherited properties still
-//! use the getter. These decisions consume stable receiver and owner identities from the scope
-//! tower rather than recovering them from source spelling.
+//! The property keeps its public type for a subclass value and for code outside the declaring
+//! class. Inside that class, an exact owner instance exposes the narrower field type and loads
+//! the field. A nested or inner class keeps that type and calls the getter. These decisions
+//! consume stable receiver and owner identities from the scope tower rather than recovering them
+//! from source spelling.
 
 use super::*;
 
@@ -231,5 +232,95 @@ impl Checker<'_> {
         property
             .owner_storage_ty
             .filter(|storage| !storage.mentions_pending())
+    }
+
+    pub(super) fn refine_nested_backing_field_read(
+        &self,
+        scope: &CheckerScope<'_>,
+        expression: Option<ExprId>,
+        receiver_ty: Ty,
+        selected: Ty,
+        expected: Option<Ty>,
+    ) -> Ty {
+        let Some(expression) = expression else {
+            return selected;
+        };
+        let Some(storage) =
+            self.nested_explicit_backing_field_read_type(scope, expression, receiver_ty)
+        else {
+            return selected;
+        };
+        // A use the public type already satisfies keeps that type. The getter returns it, so
+        // lowering emits no cast. A member of the field, or a use that needs the field type,
+        // sees the narrower type and the getter result is checked back.
+        if self.public_backing_type_meets(expression, expected) {
+            selected
+        } else {
+            storage
+        }
+    }
+
+    fn public_backing_type_meets(&self, expression: ExprId, expected: Option<Ty>) -> bool {
+        let Some(expected) = expected.filter(|expected| !expected.mentions_error()) else {
+            return false;
+        };
+        let Some(ExprLowering::MemberPropertyRead { declaration_ty, .. }) =
+            self.expr_lowers.get(&expression)
+        else {
+            return false;
+        };
+        crate::assignable::is_subtype(
+            &crate::assignable::TyCtx::new(),
+            self,
+            *declaration_ty,
+            expected,
+        )
+    }
+
+    /// A nested or inner class calls the getter, which returns the public type, and is still
+    /// typed as the explicit backing field. Member selection (`offset.value =`) therefore sees
+    /// the field type. The declaring class itself keeps the dispatch binding's field load, and a
+    /// value that is merely of that class — or a subclass — stays on the public type.
+    pub(super) fn nested_explicit_backing_field_read_type(
+        &self,
+        scope: &CheckerScope<'_>,
+        expression: ExprId,
+        receiver_ty: Ty,
+    ) -> Option<Ty> {
+        let owner = receiver_ty.non_null().obj_internal()?;
+        let enclosed = self
+            .implicit_receiver_types(scope)
+            .into_iter()
+            .any(|ty| ty.non_null().obj_internal() == Some(owner));
+        if !enclosed || self.compiled_into_classifier(scope, owner) {
+            return None;
+        }
+        let ExprLowering::MemberPropertyRead {
+            owner: declared_owner,
+            stable_declaration,
+            declaration_ty,
+            owner_storage,
+            ..
+        } = self.expr_lowers.get(&expression)?
+        else {
+            return None;
+        };
+        if *owner_storage || *declared_owner != owner {
+            return None;
+        }
+        let storage = self.stable_property_storage_type(*stable_declaration)?;
+        (storage != *declaration_ty && !storage.mentions_error() && !storage.mentions_pending())
+            .then_some(storage)
+    }
+
+    /// Whether the innermost class receiver is exactly `owner`, so a read there is compiled into
+    /// that class. A nested or inner class has its own innermost receiver.
+    fn compiled_into_classifier(&self, scope: &CheckerScope<'_>, owner: TypeName) -> bool {
+        let Some(identity) = scope.innermost_class_receiver_identity() else {
+            return false;
+        };
+        self.implicit_receivers(scope).into_iter().any(|receiver| {
+            receiver.identity == identity && receiver.ty.non_null().obj_internal() == Some(owner)
+        })
     }
 }
