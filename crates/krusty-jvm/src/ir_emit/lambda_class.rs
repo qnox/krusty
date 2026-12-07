@@ -687,9 +687,6 @@ fn emit_sam_bridge(
     for (index, &slot_ty) in erased_parameters.iter().enumerate() {
         if let Some(Some(name)) = identities.get(index) {
             locals.push((name.clone(), type_descriptor(slot_ty), slot));
-        } else if target.suspend && index == target.parameter_identities.len() {
-            // The continuation slot a suspend interface method gains in its CPS form.
-            locals.push(("$completion".to_string(), type_descriptor(slot_ty), slot));
         }
         slot += slot_words(slot_ty);
     }

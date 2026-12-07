@@ -492,6 +492,7 @@ fn run_backend_passes_after_plugins(
             intrinsic_probe_continuations: &mut facts.intrinsic_probe_continuations,
             specialized_lambda_classes: &mut facts.specialized_suspend_lambda_classes,
         },
+        classifiers,
         null_out_dead_spills,
     ) {
         return Err(SkipReason::Suspend);

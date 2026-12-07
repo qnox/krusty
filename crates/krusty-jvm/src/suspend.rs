@@ -156,6 +156,7 @@ type SuspensionScopes = krusty::fx_hash::HashMap<ExprId, SuspensionScope>;
 struct MachineContext<'a> {
     /// Every function's declared (pre-CPS) return type.
     orig_rets: &'a [Ty],
+    classifiers: &'a dyn krusty::types::ClassifierFactSource,
     /// Whether the stdlib declares the exact public static
     /// `SpillingKt.nullOutSpilledVariable(Object): Object` probe.
     null_out_dead_spills: bool,
@@ -181,6 +182,7 @@ pub(crate) fn lower_suspend(
     ir: &mut IrFile,
     facade: &str,
     facts: SuspendLoweringFacts<'_>,
+    classifiers: &dyn krusty::types::ClassifierFactSource,
     null_out_dead_spills: bool,
 ) -> bool {
     let SuspendLoweringFacts {
@@ -204,6 +206,7 @@ pub(crate) fn lower_suspend(
     let orig_rets: Vec<Ty> = ir.functions.iter().map(|f| f.ret).collect();
     let context = MachineContext {
         orig_rets: &orig_rets,
+        classifiers,
         null_out_dead_spills,
     };
     let (fids, lambda_values) = suspend_lambda::innermost_first(ir, ir.suspend_funs.clone());

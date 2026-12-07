@@ -25,12 +25,13 @@ use krusty::fx_hash::HashSet;
 use krusty::ir::{
     ClassId, ExprId, IrConst, IrCtorArg, IrExpr, IrField, IrFile, IrParameterRole, IrTypeOp,
 };
-use krusty::types::{Ty, TyKind, TypeName};
+use krusty::types::{type_name, ClassifierFactSource, Ty, TyKind, TypeName};
 
 #[cfg(test)]
 mod constructor_prefix_tests;
 
 const SUSPEND_LAMBDA: &str = "kotlin/coroutines/jvm/internal/SuspendLambda";
+const RESTRICTED_SUSPEND_LAMBDA: &str = "kotlin/coroutines/jvm/internal/RestrictedSuspendLambda";
 
 /// The value a captured field holds.
 struct Capture {
@@ -109,7 +110,7 @@ pub(super) fn route(
         site.class = super::specialized_lambda_classes::placeholder(route.facade, fid);
     }
     let requires_reification = !specialized && suspend_site_requires_reification(ir, fid, &site);
-    let class = declare_class(ir, &site, &captures, &parameters);
+    let class = declare_class(ir, &site, &captures, &parameters, route.context.classifiers);
     if requires_reification {
         // kotlinc constructs the declaration's class behind `needClassReification`.
         ir.reified_anonymous_declarations.insert(class);
@@ -519,14 +520,21 @@ fn declare_class(
     site: &Site,
     captures: &[Capture],
     parameters: &[Parameter],
+    classifiers: &dyn ClassifierFactSource,
 ) -> ClassId {
-    let mut class = krusty::ir::IrClass::synthetic(site.class);
-    class.superclass = krusty::types::type_name(SUSPEND_LAMBDA);
-    class.enclosure = ir.callable_reference_enclosures.get(&site.node).copied();
-    let arity = match site.function_type.non_null().kind() {
-        TyKind::Fun(signature) => signature.params.len() + 1,
-        _ => unreachable!("a suspend lambda has a function type"),
+    let TyKind::Fun(signature) = site.function_type.non_null().kind() else {
+        unreachable!("a suspend lambda has a function type");
     };
+    let mut class = krusty::ir::IrClass::synthetic(site.class);
+    class.superclass = if signature.has_receiver
+        && restricts_suspension(ir, signature.params[signature.context_count], classifiers)
+    {
+        type_name(RESTRICTED_SUSPEND_LAMBDA)
+    } else {
+        type_name(SUSPEND_LAMBDA)
+    };
+    class.enclosure = ir.callable_reference_enclosures.get(&site.node).copied();
+    let arity = signature.params.len() + 1;
     class
         .interfaces
         .push(&krusty::jvm::names::function_interface_internal_name(arity));
@@ -562,6 +570,26 @@ fn declare_class(
     class.super_args = vec![arity, completion];
     class.super_ctor_params = vec![Ty::Int, continuation_ty()];
     ir.add_generated_class(class)
+}
+
+/// kotlinc selects the restricted base from the lambda's extension receiver declaration.
+fn restricts_suspension(ir: &IrFile, ty: Ty, classifiers: &dyn ClassifierFactSource) -> bool {
+    let TyKind::Obj(receiver, _) = ty.non_null().kind() else {
+        return false;
+    };
+    let annotation = type_name("kotlin/coroutines/RestrictsSuspension");
+    if let Some(class) = ir.class_id_by_name(receiver) {
+        return ir.classes[class as usize]
+            .applied_annotations
+            .declares(annotation);
+    }
+    classifiers
+        .classifier_annotations(receiver)
+        .is_some_and(|applications| {
+            applications
+                .iter()
+                .any(|application| application.annotation == annotation)
+        })
 }
 
 fn constructor_argument(ty: Ty) -> IrCtorArg {
