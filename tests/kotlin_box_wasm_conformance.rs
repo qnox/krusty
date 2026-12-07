@@ -937,45 +937,25 @@ fn wasm_discarded_if_over_a_sealed_value_class_runs() {
 /// The two Wasm targets validate the operand carriers used at a cross-file constructor call.
 #[test]
 fn wasm_calls_a_constructor_with_actualized_unsigned_parameters() {
-    use krusty::source::{SourceFragment, SourceInput};
-
     let source =
         include_str!("box_regressions/multimodule/unsignedConstructorAcrossFragmentFiles.kt");
     let stem = "unsignedConstructorAcrossFragmentFiles";
-    let modules = krusty::conformance::split_modules(source).expect("valid module fixture");
-    let units = krusty::conformance::module_units(&modules);
-    let [unit] = units.as_slice() else {
-        panic!("the common and platform sources compile as one module");
-    };
-    let common = SourceFragment::new(0, []).with_name("common");
-    let platform = SourceFragment::new(1, [0]).with_name("platform");
-    let inputs = unit
-        .files
-        .iter()
-        .enumerate()
-        .map(|(index, (file, text))| {
-            let input = SourceInput::kotlin(text).with_file_stem(file);
-            if index < unit.common_file_count {
-                input.common().with_fragment(common)
-            } else {
-                input.with_fragment(platform)
-            }
-        })
-        .collect::<Vec<_>>();
     let features = krusty::features::LangFeatures::from_source_in_environment(source);
     for target in WasmTarget::ALL {
         let lane = WasmLane { target };
         assert!(focused_wasm_lane_available(&lane, stem));
         let backend = lane.backend(source).expect("valid Wasm compiler options");
-        let program = box_lane::compile_source_inputs_with_features(
-            &inputs,
-            source,
-            lane.test_target(),
-            &backend,
-            "box",
-            DECLINE_PREFIX,
-            &features,
-        )
+        let program = box_lane::with_two_source_fragments(source, |inputs| {
+            box_lane::compile_source_inputs_with_features(
+                inputs,
+                source,
+                lane.test_target(),
+                &backend,
+                "box",
+                DECLINE_PREFIX,
+                &features,
+            )
+        })
         .expect("the shared program compiles");
         assert_eq!(
             lane.run_artifacts(
