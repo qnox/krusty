@@ -245,7 +245,6 @@ properties/accessorForProtectedPropertyWithPrivateSetterViaSuper.kt
 properties/accessorForProtectedPropertyWithPrivateSetterWithIntermediateClass.kt
 properties/eagerInitializationGlobal2.kt
 properties/eagerInitializationGlobal4.kt
-properties/genericPropertyMultiModule.kt
 ranges/forInCharSequenceWithCustomIterator.kt
 ranges/kt47492.kt
 reflection/classLiterals/annotationClassLiteral.kt

@@ -254,7 +254,6 @@ properties/accessorForProtectedPropertyWithPrivateSetterInObjectLiteral.kt
 properties/accessorForProtectedPropertyWithPrivateSetterViaSuper.kt
 properties/accessorForProtectedPropertyWithPrivateSetterWithIntermediateClass.kt
 properties/eagerInitializationGlobal2.kt
-properties/genericPropertyMultiModule.kt
 properties/kt4383.kt
 properties/lateinit/overrideException.kt
 ranges/contains/smartCastOnBothEndsGeneric.kt

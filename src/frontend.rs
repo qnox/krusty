@@ -21,8 +21,8 @@ mod library_classifiers;
 mod literal_spacing;
 mod local_class_names;
 pub(crate) use local_class_names::{
-    settle_generated_class_names, ReferenceNameReads, ResolvedNamingFacts,
-    SettledGeneratedClassNames,
+    settle_generated_class_names, NameReadReceiver, ReferenceNameRead, ReferenceNameReads,
+    ResolvedNamingFacts, SettledGeneratedClassNames,
 };
 mod local_function_names;
 mod modifier_containing_declarations;
