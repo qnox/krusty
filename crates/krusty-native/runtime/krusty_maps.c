@@ -809,6 +809,12 @@ KRef kt_set_new(void) { return kt_map_shaped(&kt_type_hash_set, KT_INITIAL_CAPAC
 KRef kt_hash_map_new(void) { return kt_map_new(); }
 KRef kt_hash_set_new(void) { return kt_set_new(); }
 
+/* The `HashSet.build()` a `buildSet` block ends in: the set the block filled, answered as the
+   read-only set the caller sees. Read-only is a static claim here, as it is for a list. */
+KRef kt_hash_set_build(KRef self) { return self; }
+/* The `HashMap.build()` a `buildMap` block ends in, likewise. */
+KRef kt_hash_map_build(KRef self) { return self; }
+
 KRef kt_hash_map_with_capacity(kt_int capacity) {
     return kt_map_with_capacity(&kt_type_hash_map, capacity);
 }

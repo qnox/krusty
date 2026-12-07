@@ -1091,6 +1091,8 @@ KRef kt_hash_map_new(void);
 KRef kt_hash_set_new(void);
 KRef kt_hash_map_with_capacity(kt_int capacity);
 KRef kt_hash_set_with_capacity(kt_int capacity);
+KRef kt_hash_set_build(KRef self);
+KRef kt_hash_map_build(KRef self);
 /* `emptyMap()` and `emptySet()`, and so `mapOf()` and `setOf()`: the one read-only `EmptyMap` and
    `EmptySet`, the same object on every call. Neither is a `MutableMap` or `MutableSet`, so no
    member that writes is ever handed one. */

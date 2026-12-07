@@ -2114,6 +2114,27 @@ pub(super) fn runtime_member(signature: FunctionSignature<'_>) -> Option<&'stati
             _ => None,
         };
     }
+    // The `build()` ending a `buildSet` block, which the library declares on `HashSet` itself and
+    // which answers the builder it was called on, as `ArrayList.build()` does.
+    if signature
+        .owner
+        .classifier_matches("kotlin/collections/HashSet")
+    {
+        return match (signature.name, signature.params) {
+            ("build", []) => Some("kt_hash_set_build"),
+            _ => None,
+        };
+    }
+    // The same for `buildMap`, which ends in `HashMap.build()`.
+    if signature
+        .owner
+        .classifier_matches("kotlin/collections/HashMap")
+    {
+        return match (signature.name, signature.params) {
+            ("build", []) => Some("kt_hash_map_build"),
+            _ => None,
+        };
+    }
     if signature
         .owner
         .classifier_matches("kotlin/text/StringBuilder")
