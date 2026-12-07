@@ -2106,6 +2106,19 @@ impl ResolvedModuleIndex {
             .find(|header| header.identity == identity)
     }
 
+    /// The classifier an expect represents at runtime after actual typealias expansion,
+    /// including nested classifiers named through the expect's owner.
+    pub(crate) fn actualized_expect_target(&self, classifier: TypeName) -> Option<TypeName> {
+        if let Some(alias) = self.type_alias_by_identity(classifier) {
+            return Some(alias.target);
+        }
+        let target = self.actualized_expect_target(classifier.nested_owner()?)?;
+        Some(crate::types::type_name_nested_child(
+            target,
+            classifier.nested_segment_ref(),
+        ))
+    }
+
     /// Resolve a nested type alias by stable classifier owner and source name.
     pub fn type_alias_in_classifier(
         &self,

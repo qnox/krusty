@@ -9,7 +9,7 @@
 //! the dependency class's own hierarchy applied to its own formals.
 
 use crate::fir::{
-    ExternalCallableId, ResolvedAppliedClassifier, ResolvedDependencyMember,
+    DeclarationFlags, ExternalCallableId, ResolvedAppliedClassifier, ResolvedDependencyMember,
     ResolvedDependencySuperclass, ResolvedFunctionOverrideTarget, ResolvedModuleIndex,
     ResolvedPropertyOverrideTarget, ResolvedTy,
 };
@@ -41,13 +41,38 @@ pub(super) fn dependency_superclasses(
     declared_by_module: impl Fn(TypeName) -> bool,
 ) -> Vec<ResolvedDependencySuperclass> {
     let module_ancestors = module_classes.iter().flat_map(|&classifier| {
+        let source_file = index
+            .declaration_anchor(classifier)
+            .map(|anchor| anchor.source.raw());
         index
             .classifier_hierarchy(classifier)
             .unwrap_or_default()
             .iter()
             .filter(|ancestor| ancestor.depth != 0)
-            .map(|ancestor| ancestor.classifier)
-            .collect::<Vec<_>>()
+            .flat_map(move |ancestor| {
+                let name = ancestor.classifier;
+                let realized = index
+                    .classifier_declaration_from(name, source_file)
+                    .and_then(|declaration| index.declaration_header(declaration))
+                    .filter(|header| header.flags.has(DeclarationFlags::EXPECT))
+                    .and_then(|_| index.actualized_expect_target(name));
+                // The module's checked common hierarchy names the expect. The dispatch plan
+                // also needs the actual alias target and its own possibly different ancestors.
+                let realized_hierarchy = realized
+                    .and_then(|target| {
+                        let declaration = source.classifier(target)?;
+                        Some(crate::symbol_resolver::applied_hierarchy(
+                            source,
+                            declaration.declared_self_type(target),
+                        ))
+                    })
+                    .unwrap_or_default();
+                std::iter::once(name).chain(
+                    realized_hierarchy
+                        .into_iter()
+                        .map(|(classifier, _, _)| classifier),
+                )
+            })
     });
     let template_ancestors = template_superclasses.iter().flat_map(|&classifier| {
         source
