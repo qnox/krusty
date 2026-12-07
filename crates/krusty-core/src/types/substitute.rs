@@ -459,7 +459,28 @@ pub fn ty_without_type_use_annotations(ty: Ty) -> Ty {
 /// Rebuild every type-parameter and inference-variable occurrence of `ty`, innermost bound first:
 /// `rebuild` receives the original occurrence and its already-mapped bound.
 pub fn ty_map_symbols(ty: Ty, rebuild: &dyn Fn(Ty, Ty) -> Ty) -> Ty {
-    let map = |ty: Ty| ty_map_symbols(ty, rebuild);
+    map_type_symbols(ty, rebuild, &Ty::obj_args_name)
+}
+
+/// Rewrite every classifier application, rebuilding its type arguments before applying the rewrite.
+pub fn ty_map_classifier_applications(ty: Ty, apply: &dyn Fn(crate::TypeName, &[Ty]) -> Ty) -> Ty {
+    map_type_symbols(
+        ty,
+        &|original, bound| match original.kind() {
+            TyKind::TyParam(name, _) => Ty::from(TyKind::TyParam(name, bound)),
+            TyKind::Var(name, _) => Ty::from(TyKind::Var(name, bound)),
+            _ => unreachable!("type symbol mapper receives only parameter occurrences"),
+        },
+        apply,
+    )
+}
+
+fn map_type_symbols(
+    ty: Ty,
+    rebuild: &dyn Fn(Ty, Ty) -> Ty,
+    apply: &dyn Fn(crate::TypeName, &[Ty]) -> Ty,
+) -> Ty {
+    let map = |ty: Ty| map_type_symbols(ty, rebuild, apply);
     match ty.kind() {
         TyKind::TyParam(_, bound) | TyKind::Var(_, bound) => rebuild(ty, map(bound)),
         TyKind::Fun(signature) => signature.with_components(
@@ -478,7 +499,7 @@ pub fn ty_map_symbols(ty: Ty, rebuild: &dyn Fn(Ty, Ty) -> Ty) -> Ty {
         TyKind::OutProjection(inner) => Ty::out_projection(map(inner)),
         TyKind::StarProjection(inner) => Ty::star_projection(map(inner)),
         TyKind::RawProjection(inner) => Ty::raw_projection(map(inner)),
-        TyKind::Obj(name, arguments) if !arguments.is_empty() => Ty::obj_args_name(
+        TyKind::Obj(name, arguments) => apply(
             name,
             &arguments
                 .iter()

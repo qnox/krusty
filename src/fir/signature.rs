@@ -1395,6 +1395,7 @@ pub struct ResolvedModuleIndex {
     /// frontend diagnostic rather than becoming an arbitrary declaration selection or an internal
     /// assertion while the recovering signature pass publishes the rest of the module.
     classifier_declarations: HashMap<TypeName, Option<DeclarationId>>,
+    retained_expect_classifiers: HashMap<TypeName, Vec<DeclarationId>>,
     /// Complete applied semantic hierarchy for each source classifier, including the classifier
     /// itself at depth zero. Pass 1 computes this while providers are live; lowering and backends
     /// must consume this closed fact instead of reopening source/module/classpath lookup.
@@ -2020,6 +2021,27 @@ impl ResolvedModuleIndex {
             .flatten()
     }
 
+    /// Select the source fragment's classifier declaration. An expect and its actual share the
+    /// classifier name, while their members and bounds belong to distinct declarations.
+    pub(crate) fn classifier_in_source(
+        &self,
+        classifier: TypeName,
+        source: Option<u32>,
+    ) -> Option<DeclarationId> {
+        self.retained_expect_classifiers
+            .get(&classifier)
+            .and_then(|declarations| {
+                self.source_fragments.visible_expect(
+                    source,
+                    declarations.iter().filter_map(|&declaration| {
+                        let anchor = self.declaration_anchor(declaration)?;
+                        Some((declaration, anchor.source.raw(), declaration))
+                    }),
+                )
+            })
+            .or_else(|| self.classifier_declaration(classifier))
+    }
+
     /// `declaration` and the classifiers that lexically contain it, nearest first.
     ///
     /// Non-classifier owners (a function containing a local class, for example) are traversed but
@@ -2282,6 +2304,16 @@ impl ResolvedModuleIndex {
                 existing, classifier,
                 "a stable classifier declaration cannot change semantic identity"
             );
+        }
+        if self.source_fragments.is_replaced_expect(declaration) {
+            let views = self
+                .retained_expect_classifiers
+                .entry(classifier)
+                .or_default();
+            if !views.contains(&declaration) {
+                views.push(declaration);
+            }
+            return;
         }
         match self.classifier_declarations.get(&classifier).copied() {
             None => {

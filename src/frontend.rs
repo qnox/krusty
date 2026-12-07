@@ -494,11 +494,19 @@ fn actualize_headers_and_collect_inherited_defaults(
                         stub.kind,
                         crate::fir::DeclarationKind::Function
                             | crate::fir::DeclarationKind::Property
+                            | crate::fir::DeclarationKind::Classifier
                     )
                 })
         })
+        .filter(|pair| !aliased.contains_key(&pair.expect))
         .map(|pair| (pair.expect, pair.actual))
         .collect::<crate::fx_hash::HashMap<_, _>>();
+    let belongs_to_retained_expect = |expect| {
+        std::iter::successors(Some(expect), |&declaration| {
+            headers.declarations.anchor(declaration)?.owner
+        })
+        .any(|declaration| common_expects.contains_key(&declaration))
+    };
     let replaced_expects = common_expects
         .iter()
         .filter_map(|(&expect, &actual)| {
@@ -513,7 +521,7 @@ fn actualize_headers_and_collect_inherited_defaults(
     let expect_sources = pairs
         .iter()
         .filter(|pair| {
-            !aliased.contains_key(&pair.expect) && !common_expects.contains_key(&pair.expect)
+            !aliased.contains_key(&pair.expect) && !belongs_to_retained_expect(pair.expect)
         })
         .filter_map(|pair| {
             let anchor = headers.declarations.anchor(pair.expect)?;
