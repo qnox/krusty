@@ -398,7 +398,7 @@ impl Checker<'_> {
         })
     }
 
-    fn classifier_deprecated_use(&self, classifier: TypeName) -> Option<DeprecatedUse> {
+    pub(super) fn classifier_deprecated_use(&self, classifier: TypeName) -> Option<DeprecatedUse> {
         if let Some(declaration) = self
             .resolved_index
             .and_then(|index| index.classifier_declaration(classifier))
@@ -425,7 +425,7 @@ impl Checker<'_> {
             .find_map(crate::types::ResolvedAnnotation::deprecation)
     }
 
-    fn report_deprecated_use(&mut self, span: Span, used: Option<DeprecatedUse>) {
+    pub(super) fn report_deprecated_use(&mut self, span: Span, used: Option<DeprecatedUse>) {
         self.report_deprecated_use_as(span, used, None);
     }
 
