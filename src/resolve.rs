@@ -28077,11 +28077,7 @@ impl<'a> Checker<'a> {
         self.implicit_receiver_types(scope)
     }
 
-    /// Preserve the receiver selected while resolving a BARE member access and account for a
-    /// receiver-lambda capture in one operation. Lowering cannot safely repeat this lookup: an enclosing
-    /// class receiver may be represented by a synthetic field rather than a local `this` slot, and
-    /// provider-backed inheritance can make the declaration owner differ from the receiver's concrete
-    /// type.
+    /// Publish the selected bare-member receiver and record its capture and DSL scope.
     fn mark_implicit_receiver_selection(&mut self, expression: ExprId, receiver: ImplicitReceiver) {
         if receiver.ty != receiver.declared_ty {
             if let Some(owner) = receiver.ty.non_null().obj_internal() {
@@ -28091,7 +28087,10 @@ impl<'a> Checker<'a> {
         if self.is_script_receiver(receiver.declared_ty) {
             self.script_receiver_members.insert(expression);
         }
-        let selection = self.implicit_receiver_selection(receiver);
+        let mut selection = self.implicit_receiver_selection(receiver);
+        if self.narrowed_this_member.contains_key(&expression) {
+            selection.ty = receiver.declared_ty;
+        }
         let current = selection.current;
         let receiver_depth = selection.receiver_depth;
         self.implicit_receiver_selections
