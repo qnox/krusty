@@ -210,8 +210,10 @@ pub struct IrCallableReference {
     /// Reflective function classifiers this reference implements. Recorded once from the checked
     /// function type ([`record_reflective_classifiers`]); a backend maps these identities onto its
     /// own markers and does not choose the arities again. Empty until that recording, and empty
-    /// afterwards when the function type has context parameters or is not a function type.
-    pub reflective_classifiers: Box<[crate::types::TypeName]>,
+    /// afterwards for a property, a function-value conversion, or an adapted reference.
+    /// The compatibility profile may retain a suspend conversion as a reflective adapter.
+    /// A reflective function with context parameters has an empty list of numbered classifiers.
+    pub reflective_classifiers: Option<Box<[crate::types::TypeName]>>,
 }
 
 /// The reflective classifiers `function_type` implements.
@@ -240,10 +242,24 @@ fn reflective_classifier_identities(function_type: Ty) -> Box<[crate::types::Typ
 
 /// Write each callable reference's reflective classifiers onto the node.
 pub fn record_reflective_classifiers(ir: &mut IrFile) {
+    let keeps_suspend_adapter_reference = !ir
+        .reference
+        .has(crate::kotlin_version::Quirk::KlibSuspendConversionProducesIdentityClosure);
     for expression in &mut ir.exprs {
         if let IrExpr::CallableReference(reference) = expression {
-            reference.reflective_classifiers =
-                reflective_classifier_identities(reference.function_type);
+            reference.reflective_classifiers = match reference.target {
+                // With the platform defect fixed, the shared preparation keeps the
+                // JVM-compatible reflective suspend adapter instead of making a closure.
+                IrCallableReferenceTarget::FunctionValueConversion { .. }
+                    if keeps_suspend_adapter_reference && reference.adds_suspension_to_value() =>
+                {
+                    Some(reflective_classifier_identities(reference.function_type))
+                }
+                IrCallableReferenceTarget::Property(_)
+                | IrCallableReferenceTarget::FunctionValueConversion { .. } => None,
+                _ if reference.is_adapted() => None,
+                _ => Some(reflective_classifier_identities(reference.function_type)),
+            };
         }
     }
 }
@@ -257,6 +273,15 @@ impl IrCallableReference {
         {
             *input = input.platform_lower_bound();
         }
+    }
+
+    /// Whether this adapter converts an ordinary function value to a suspend function value.
+    pub(crate) fn adds_suspension_to_value(&self) -> bool {
+        matches!(self.target, IrCallableReferenceTarget::FunctionValueConversion { .. })
+            && self.declaration_parameters.first().is_some_and(|source| {
+                matches!(source.non_null().kind(), TyKind::Fun(signature) if !signature.suspend)
+            })
+            && matches!(self.function_type.non_null().kind(), TyKind::Fun(signature) if signature.suspend)
     }
 
     /// Whether the reference differs from a plain one to its declaration: it adapts the argument
@@ -726,7 +751,7 @@ mod reflective_classifier_tests {
 
     fn reference(function_type: Ty) -> IrCallableReference {
         IrCallableReference {
-            target: IrCallableReferenceTarget::FunctionValueConversion { ordinal: 0 },
+            target: IrCallableReferenceTarget::FunctionInvoke,
             adapter: 0,
             captures: Vec::new(),
             bound_receiver: None,
@@ -734,11 +759,11 @@ mod reflective_classifier_tests {
             function_type,
             declaration_parameters: Box::new([]),
             declaration_result: Ty::Unit,
-            declaration_suspend: false,
+            declaration_suspend: matches!(function_type.kind(), TyKind::Fun(signature) if signature.suspend),
             adaptation: None,
             adapter_input_types: Box::default(),
             reflection_owner: None,
-            reflective_classifiers: Box::new([]),
+            reflective_classifiers: None,
         }
     }
 
@@ -773,6 +798,40 @@ mod reflective_classifier_tests {
     }
 
     #[test]
+    fn recording_excludes_synthesized_function_value_conversions() {
+        let mut ir = IrFile::default();
+        let mut converted = reference(Ty::fun_suspend(vec![Ty::Int], Ty::Unit));
+        converted.target = IrCallableReferenceTarget::FunctionValueConversion { ordinal: 0 };
+        let id = ir.add_expr(IrExpr::CallableReference(Box::new(converted)));
+        record_reflective_classifiers(&mut ir);
+        let IrExpr::CallableReference(recorded) = ir.expr(id) else {
+            panic!("the node is a callable reference");
+        };
+        assert!(recorded.reflective_classifiers.is_none());
+    }
+
+    #[test]
+    fn recording_keeps_the_compatibility_profile_suspend_adapter() {
+        let mut ir = IrFile::default();
+        ir.reference = ir.reference.with_quirk(
+            crate::kotlin_version::Quirk::KlibSuspendConversionProducesIdentityClosure,
+            false,
+        );
+        let mut converted = reference(Ty::fun_suspend(vec![Ty::Int], Ty::Unit));
+        converted.target = IrCallableReferenceTarget::FunctionValueConversion { ordinal: 0 };
+        converted.declaration_parameters = Box::new([Ty::fun(vec![Ty::Int], Ty::Unit), Ty::Int]);
+        let id = ir.add_expr(IrExpr::CallableReference(Box::new(converted)));
+        record_reflective_classifiers(&mut ir);
+        let IrExpr::CallableReference(recorded) = ir.expr(id) else {
+            panic!("the node is a callable reference");
+        };
+        assert_eq!(
+            recorded.reflective_classifiers.as_deref(),
+            Some([identity(1, true), identity(2, false)].as_slice())
+        );
+    }
+
+    #[test]
     fn recording_writes_the_identities_onto_the_reference() {
         let mut ir = IrFile::default();
         let function_type = Ty::fun_suspend(vec![Ty::Int], Ty::Unit);
@@ -784,8 +843,8 @@ mod reflective_classifier_tests {
             panic!("the node is a callable reference");
         };
         assert_eq!(
-            recorded.reflective_classifiers.as_ref(),
-            reflective_classifier_identities(function_type).as_ref()
+            recorded.reflective_classifiers.as_deref(),
+            Some(reflective_classifier_identities(function_type).as_ref())
         );
     }
 }

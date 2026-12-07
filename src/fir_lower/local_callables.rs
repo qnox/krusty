@@ -920,7 +920,7 @@ impl BodyLowering<'_> {
                     adaptation: adaptation.cloned().map(Box::new),
                     adapter_input_types: adapter_input_types.into_boxed_slice(),
                     reflection_owner: None,
-                    reflective_classifiers: Box::new([]),
+                    reflective_classifiers: None,
                 },
             ))),
         ))

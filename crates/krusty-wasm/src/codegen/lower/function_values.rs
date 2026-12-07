@@ -414,7 +414,13 @@ impl Body<'_> {
         )?;
         // The reference's reflective classifiers were recorded on the node. Map each identity,
         // and the classifiers above it, onto this object's interface set.
-        for identity in reference.reflective_classifiers.iter().copied() {
+        for identity in reference
+            .reflective_classifiers
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .copied()
+        {
             for classifier in classifier_and_supertypes(self.classifiers, identity) {
                 self.runtime
                     .objects
