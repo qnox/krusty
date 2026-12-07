@@ -449,13 +449,27 @@ fn every_construction_of_a_copy_selects_the_constructor_the_copy_declares() {
         Some(vec![substituted]),
     );
 
-    synchronize_copy_constructions(&mut ir, copy_id);
+    assert!(synchronize_copy_constructions(&mut ir, copy_id, name).is_ok());
 
-    let parameters = |expression: ExprId| match ir.expr(expression) {
-        IrExpr::New { ctor_params, .. } => ctor_params.clone(),
-        _ => unreachable!("only constructions are built"),
-    };
-    assert_eq!(parameters(copied), Some(vec![formal]));
-    assert_eq!(parameters(bare), None);
-    assert_eq!(parameters(other), Some(vec![substituted]));
+    {
+        let parameters = |expression: ExprId| match ir.expr(expression) {
+            IrExpr::New { ctor_params, .. } => ctor_params.clone(),
+            _ => unreachable!("only constructions are built"),
+        };
+        assert_eq!(parameters(copied), Some(vec![formal]));
+        assert_eq!(parameters(bare), None);
+        assert_eq!(parameters(other), Some(vec![substituted]));
+    }
+
+    // A recorded parameter list whose length differs from the copy's constructor is malformed IR.
+    let mismatched = construct(&mut ir, name, Some(vec![substituted, substituted]));
+    assert!(matches!(
+        synchronize_copy_constructions(&mut ir, copy_id, name),
+        Err(super::super::super::FirLoweringFailure::MalformedReifiedAnonymousObject { class, .. })
+            if class == name
+    ));
+    assert!(matches!(
+        ir.expr(mismatched),
+        IrExpr::New { ctor_params: Some(parameters), .. } if parameters.len() == 2
+    ));
 }
