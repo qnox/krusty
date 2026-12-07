@@ -17885,6 +17885,7 @@ fun box(): String {
                     declaration_name: None,
                     is_kotlin: true,
                     is_data: false,
+                    is_full_value: false,
                     access: crate::libraries::ClassifierAccess::Public,
                     source_file: None,
                     stable_declaration: None,
@@ -17901,7 +17902,7 @@ fun box(): String {
                     declared_callable_order: if internal == foo {
                         vec!["prop".to_string()]
                     } else {
-                        Default::default()
+                        Vec::new()
                     },
                     members: vec![],
                     methods_as_declarations: false,
@@ -18027,6 +18028,7 @@ fun box(): String {
                     declaration_name: None,
                     is_kotlin: true,
                     is_data: false,
+                    is_full_value: false,
                     access: crate::libraries::ClassifierAccess::Public,
                     source_file: None,
                     stable_declaration: None,
