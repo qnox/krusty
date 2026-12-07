@@ -203,6 +203,8 @@ pub struct OwedMember {
 pub struct ActualizationTypeBindings {
     by_type: crate::fx_hash::HashMap<(SourceFileId, HeaderTypeId), crate::types::TypeName>,
     by_declaration: crate::fx_hash::HashMap<DeclarationId, crate::types::TypeName>,
+    flexible_upper_classifiers:
+        crate::fx_hash::HashMap<crate::types::TypeName, crate::types::TypeName>,
     /// Per source classifier, the members its dependency supertypes declare.
     inherited_dependency_members:
         crate::fx_hash::HashMap<DeclarationId, Vec<InheritedDependencyMember>>,
@@ -238,6 +240,47 @@ impl ActualizationTypeBindings {
         classifier: crate::types::TypeName,
     ) {
         self.by_declaration.insert(declaration, classifier);
+    }
+
+    /// Publish the classifier pairs the provider permits for flexible dependency types.
+    pub(crate) fn bind_flexible_upper_classifiers(
+        &mut self,
+        upper_bound: impl Fn(crate::types::Ty) -> crate::types::Ty,
+    ) {
+        use crate::types::{Ty, TyKind};
+        let mut visited = crate::fx_hash::HashSet::default();
+        let mut remaining = self
+            .inherited_dependency_members
+            .values()
+            .flatten()
+            .flat_map(|member| member.parameters.iter().copied().chain([member.result]))
+            .collect::<Vec<_>>();
+        while let Some(ty) = remaining.pop() {
+            if !visited.insert(ty) {
+                continue;
+            }
+            match ty.kind() {
+                TyKind::PlatformNullable(lower) | TyKind::MutabilityFlexible(lower) => {
+                    if let TyKind::Obj(classifier, _) = lower.kind() {
+                        let upper = upper_bound(Ty::obj_name(classifier)).obj_internal();
+                        if let Some(upper) = upper.filter(|upper| *upper != classifier) {
+                            self.flexible_upper_classifiers.insert(classifier, upper);
+                        }
+                    }
+                    remaining.push(lower);
+                }
+                TyKind::Obj(_, arguments) => remaining.extend(arguments.iter().copied()),
+                TyKind::Fun(signature) => {
+                    remaining.extend(signature.params.iter().copied());
+                    remaining.push(signature.ret);
+                }
+                TyKind::Nullable(inner)
+                | TyKind::DefinitelyNotNull(inner)
+                | TyKind::InProjection(inner)
+                | TyKind::OutProjection(inner) => remaining.push(inner),
+                _ => {}
+            }
+        }
     }
 
     pub(crate) fn publish_dependency_scope(&mut self, alias: DeclarationId) {

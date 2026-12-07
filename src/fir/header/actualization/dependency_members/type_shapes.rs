@@ -79,13 +79,22 @@ impl<'a> DependencyTypes<'a> {
             (true, false, TyKind::InProjection(inner))
             | (false, true, TyKind::OutProjection(inner)) => inner,
             (false, false, TyKind::InProjection(_) | TyKind::OutProjection(_)) => {
-                return Some(false)
+                return Some(false);
             }
             (false, false, _) => actual,
             _ => return Some(false),
         };
+        let flexible = matches!(
+            actual.kind(),
+            TyKind::PlatformNullable(_) | TyKind::MutabilityFlexible(_)
+        );
         actual = match actual.kind() {
             TyKind::PlatformNullable(inner) if !flags.definitely_non_null() => inner,
+            TyKind::MutabilityFlexible(inner)
+                if !flags.nullable() && !flags.definitely_non_null() =>
+            {
+                inner
+            }
             TyKind::DefinitelyNotNull(inner) if flags.definitely_non_null() => inner,
             TyKind::DefinitelyNotNull(_) => return Some(false),
             _ if flags.definitely_non_null() => return None,
@@ -115,6 +124,9 @@ impl<'a> DependencyTypes<'a> {
                 match actual_kind {
                     TyKind::Obj(actual_name, actual_arguments) => {
                         if classifier == actual_name
+                            || flexible
+                                && self.bindings.flexible_upper_classifiers.get(&actual_name)
+                                    == Some(&classifier)
                             || actual.is_builtin_scalar()
                                 && Ty::obj_name(classifier).canonical_semantic()
                                     == actual.canonical_semantic()

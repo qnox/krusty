@@ -348,6 +348,7 @@ pub(crate) fn actualization_type_bindings(
         }
     }
     bind_inherited_dependency_members(headers, platform, &declarations, &mut bindings);
+    bindings.bind_flexible_upper_classifiers(|lower| platform.platform_flexible_upper_bound(lower));
     bindings
 }
 
@@ -541,13 +542,13 @@ fn dependency_constructors(platform: &dyn SemanticPlatform, target: TypeName) ->
             .iter()
             .filter(|list| list.annotation.is_some())
         {
-            if list.vararg.is_some() || list.types.len() != list.names.len() {
+            if list.types.len() != list.names.len() {
                 members.unprojected.push(unprojected.clone());
-            } else {
-                members
-                    .records
-                    .push(record(&list.types, &list.names, list.defaults));
+                continue;
             }
+            let mut shape = record(&list.types, &list.names, list.defaults);
+            shape.constructor_vararg = list.vararg;
+            members.records.push(shape);
         }
     }
     members
