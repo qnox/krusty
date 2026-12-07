@@ -17,6 +17,9 @@ pub use crate::libraries::ClassifierDeclarationKey;
 use crate::libraries::{FunctionSet, LibraryType, PropertySet, ResolvedSymbols};
 use crate::types::{Ty, TypeName};
 
+mod actualization;
+pub(crate) use actualization::realized_classifier;
+
 /// Call conventions that kotlinc's frontend plugins configure with annotations. Each list holds
 /// the qualified identities of the annotation classes the compilation names for that plugin.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
