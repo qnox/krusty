@@ -2907,6 +2907,7 @@ impl IrFile {
                 // lowering constructors pass `None` and receive their original arena index here.
                 operation.get_or_insert(id);
             }
+            IrExpr::CallableReference(reference) => reference.record_suspend_reflective_classifiers(),
             _ => {}
         }
         self.exprs.push(e);

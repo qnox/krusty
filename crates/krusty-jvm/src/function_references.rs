@@ -1593,6 +1593,7 @@ mod tests {
             declaration_suspend,
             adaptation: None,
             adapter_input_types: Box::default(),
+            suspend_reflective_classifiers: None,
             reflection_owner: None,
         };
         own_invoke_realizable(&ir, &reference)

@@ -348,6 +348,7 @@ fn a_callable_reference_capture_obliges_the_adapter_parameter() {
             declaration_suspend: false,
             adaptation: None,
             adapter_input_types: Box::default(),
+            suspend_reflective_classifiers: None,
             reflection_owner: None,
         },
     )));

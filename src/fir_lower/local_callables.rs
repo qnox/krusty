@@ -919,6 +919,7 @@ impl BodyLowering<'_> {
                     declaration_suspend: realization.suspend,
                     adaptation: adaptation.cloned().map(Box::new),
                     adapter_input_types: adapter_input_types.into_boxed_slice(),
+                    suspend_reflective_classifiers: None,
                     reflection_owner: None,
                 },
             ))),

@@ -2105,6 +2105,7 @@ mod tests {
                 suspend_conversion: false,
             })),
             adapter_input_types: Box::default(),
+            suspend_reflective_classifiers: None,
             reflection_owner: Some(source),
         }));
         remap_expression(&mut callable, &IdentityRemap::classifiers(&names));

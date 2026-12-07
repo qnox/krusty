@@ -354,6 +354,7 @@ impl BodyLowering<'_> {
                 declaration_suspend: false,
                 adaptation: None,
                 adapter_input_types: Box::default(),
+                suspend_reflective_classifiers: None,
                 reflection_owner: None,
             },
         )))
@@ -383,6 +384,7 @@ impl BodyLowering<'_> {
                 declaration_suspend: false,
                 adaptation: adaptation.map(|adaptation| Box::new(adaptation.clone())),
                 adapter_input_types,
+                suspend_reflective_classifiers: None,
                 reflection_owner: None,
             },
         )))

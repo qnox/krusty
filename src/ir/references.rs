@@ -203,6 +203,8 @@ pub struct IrCallableReference {
     pub declaration_parameters: Box<[Ty]>,
     pub declaration_result: Ty,
     pub declaration_suspend: bool,
+    /// The two runtime reflective classifier identities of a checked suspend reference.
+    pub suspend_reflective_classifiers: Option<[TypeName; 2]>,
     pub adaptation: Option<Box<crate::fir::FirReferenceAdaptation>>,
     /// Classifier an unbound inherited instance member was written on. Realization uses this
     /// identity directly. Every other reference, including a member extension, leaves it empty.
@@ -210,6 +212,23 @@ pub struct IrCallableReference {
 }
 
 impl IrCallableReference {
+    /// Publish the reflective interfaces once from the source invocation signature. The ordinary
+    /// reflective function interface counts the lowered continuation as a parameter.
+    pub(super) fn record_suspend_reflective_classifiers(&mut self) {
+        use crate::libraries::function_classifiers::reflective_function_classifier_identity;
+
+        let TyKind::Fun(signature) = self.function_type.non_null().kind() else {
+            return;
+        };
+        if signature.suspend && !matches!(self.target, IrCallableReferenceTarget::Property(_)) {
+            let arity = signature.params.len();
+            self.suspend_reflective_classifiers = Some([
+                reflective_function_classifier_identity(arity + 1, false),
+                reflective_function_classifier_identity(arity, true),
+            ]);
+        }
+    }
+
     /// The reference's expected Java function input can be platform-flexible even when the
     /// selected Kotlin declaration requires a non-null value. Keep that contract in the
     /// generated adapter's signature without strengthening explicitly nullable inputs.

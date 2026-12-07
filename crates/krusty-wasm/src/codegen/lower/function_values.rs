@@ -218,6 +218,17 @@ impl Body<'_> {
                 .interfaces
                 .implement(class, shape.protocol, invoke)?;
         }
+        if let IrExpr::CallableReference(reference) = self.ir.expr(site) {
+            for marker in reference
+                .suspend_reflective_classifiers
+                .into_iter()
+                .flatten()
+            {
+                for classifier in classifier_and_supertypes(self.classifiers, marker) {
+                    objects.interfaces.instance_of(class, classifier);
+                }
+            }
+        }
         // A value of a classifier type (`KProperty0<Int>`) is an instance of every classifier
         // above it, whose members it implements with nothing yet.
         if let Some(TyKind::Obj(classifier, _)) = instance.map(|ty| ty.non_null().kind()) {

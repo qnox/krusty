@@ -251,6 +251,7 @@ impl BodyLowering<'_> {
                     declaration_suspend: target_suspend,
                     adaptation: None,
                     adapter_input_types,
+                    suspend_reflective_classifiers: None,
                     reflection_owner: None,
                 }))))
         } else {

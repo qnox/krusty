@@ -662,16 +662,31 @@ impl<'a> FileLowering<'a> {
                     if reference_name.is_some() {
                         markers.push(self.import_data("kt_type_kcallable")?);
                         markers.push(self.import_data("kt_type_kfunction")?);
-                        // A suspend reference implements KFunction at its physical arity and
-                        // KSuspendFunction at its source arity.
-                        if let Some(symbol) =
+                        let reflective = match self.ir.expr(index as u32) {
+                            IrExpr::CallableReference(reference) => {
+                                reference.suspend_reflective_classifiers
+                            }
+                            _ => None,
+                        };
+                        if let Some(classifiers) = reflective {
+                            for identity in classifiers {
+                                let classifier =
+                                    krusty::libraries::function_classifiers::classifier(identity)
+                                        .expect(
+                                        "common lowering publishes builtin reflective classifiers",
+                                    );
+                                if let Some(symbol) =
+                                    super::classifier_shapes::reflective_function_symbol(
+                                        classifier.arity(),
+                                        classifier.is_suspend(),
+                                    )
+                                {
+                                    markers.push(self.import_data(&symbol)?);
+                                }
+                            }
+                        } else if let Some(symbol) =
                             super::classifier_shapes::reflective_function_symbol(arity, false)
                         {
-                            markers.push(self.import_data(&symbol)?);
-                        }
-                        if let Some(symbol) = suspend_source_arity.and_then(|source_arity| {
-                            super::classifier_shapes::reflective_function_symbol(source_arity, true)
-                        }) {
                             markers.push(self.import_data(&symbol)?);
                         }
                     }
