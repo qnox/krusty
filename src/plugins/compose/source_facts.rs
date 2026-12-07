@@ -1651,41 +1651,35 @@ fn argument_stability(
     let (receiver, declared) = site.arguments.split_at(receivers);
     // A member's dispatch receiver follows the declared arguments, as its last tracked value.
     let (declared, dispatch) = declared.split_at(declared.len().min(params.len()));
+    let known = |argument: &ArgumentState| match argument {
+        ArgumentState::Static | ArgumentState::Omitted => Ok(Vec::new()),
+        ArgumentState::Forwarded(parameter) => forwarded_stability(ir, runtime, caller, *parameter),
+        ArgumentState::Uncertain => {
+            Err("a call argument whose type's stability is decided when it runs")
+        }
+    };
+    let declared = declared
+        .iter()
+        .zip(&params)
+        .map(|(argument, &ty)| match argument {
+            ArgumentState::Uncertain => {
+                // The argument's own type may be narrower than the formal one, so only a formal
+                // type whose stability is certain says what the argument's is.
+                match super::class_stability::parameter_stability(ir, runtime, ty)? {
+                    ParameterStability::Undecided => {
+                        Err("a call argument whose type's stability is decided when it runs")
+                    }
+                    ParameterStability::Stable | ParameterStability::Unstable => Ok(Vec::new()),
+                }
+            }
+            argument => known(argument),
+        });
+    // Tracked order: library extension receiver, declared arguments, member dispatch receiver.
     receiver
         .iter()
-        .chain(dispatch)
-        .map(|argument| match argument {
-            ArgumentState::Static | ArgumentState::Omitted => Ok(Vec::new()),
-            ArgumentState::Forwarded(parameter) => {
-                forwarded_stability(ir, runtime, caller, *parameter)
-            }
-            ArgumentState::Uncertain => {
-                Err("a call argument whose type's stability is decided when it runs")
-            }
-        })
-        .chain(
-            declared
-                .iter()
-                .zip(&params)
-                .map(|(argument, &ty)| match argument {
-                    ArgumentState::Static | ArgumentState::Omitted => Ok(Vec::new()),
-                    ArgumentState::Forwarded(parameter) => {
-                        forwarded_stability(ir, runtime, caller, *parameter)
-                    }
-                    ArgumentState::Uncertain => {
-                        // The argument's own type may be narrower than the formal one, so only a formal
-                        // type whose stability is certain says what the argument's is.
-                        match super::class_stability::parameter_stability(ir, runtime, ty)? {
-                            ParameterStability::Undecided => Err(
-                                "a call argument whose type's stability is decided when it runs",
-                            ),
-                            ParameterStability::Stable | ParameterStability::Unstable => {
-                                Ok(Vec::new())
-                            }
-                        }
-                    }
-                }),
-        )
+        .map(known)
+        .chain(declared)
+        .chain(dispatch.iter().map(known))
         .collect()
 }
 
