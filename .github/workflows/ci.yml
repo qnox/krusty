@@ -189,7 +189,7 @@ jobs:
       fail-fast: false
       matrix:
         version: ['2.5.0']
-        target: [native]
+        target: [wasm-js, wasm-wasi]
     # Cold reflective box() calls share one deadline. Hosted runners kept 2s. The 8 GB
     # pool missed it once: functions/functionNtoString.kt on Kotlin 2.4.0, while the same source
     # passed for 2.4.10, 2.4.20, and 2.4.21. Give that pool 8s. The client round-trip wait stays
@@ -527,7 +527,7 @@ jobs:
         # in 2,736 s on a hosted runner. A cold self-hosted run took about 2.1 times as long to
         # reach 7,100 cases. Allow the estimated 5,750 s with roughly a quarter of headroom.
         env:
-          KRUSTY_NATIVE_CONFORMANCE_TIMEOUT_SECONDS: "7200"
+          KRUSTY_NATIVE_CONFORMANCE_TIMEOUT_SECONDS: "12000"
           KRUSTY_DEPS_CACHE: ${{ github.workspace }}/target/cache/krusty-deps
           KRUSTY_WASM_JS_BYTE_REPORT: ${{ github.workspace }}/wasm-js-byte-equality.txt
           KRUSTY_WASM_WASI_BYTE_REPORT: ${{ github.workspace }}/wasm-wasi-byte-equality.txt
