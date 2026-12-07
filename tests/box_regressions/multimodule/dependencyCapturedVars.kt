@@ -50,6 +50,27 @@ fun assignedInPlace(flag: Boolean): String {
     return chosen
 }
 
+fun objectsShareVars(): String {
+    var stored = 0
+    val counter = object {
+        fun read() = stored
+        fun bump() {
+            stored += 10
+        }
+    }
+    stored = 2
+    counter.bump()
+    var seen = 0
+    val inLambda = {
+        val inner = object {
+            fun read() = seen
+        }
+        seen = 1
+        inner.read()
+    }
+    return "${counter.read()}:$stored:${inLambda()}"
+}
+
 // MODULE: main(library)
 // FILE: Consumer.kt
 package fixture
@@ -62,5 +83,7 @@ fun box(): String {
     val nested = nested()
     if (nested != "ioio") return "nested $nested"
     val assigned = assignedInPlace(true) + assignedInPlace(false)
-    return if (assigned == "yesno") "OK" else "assigned $assigned"
+    if (assigned != "yesno") return "assigned $assigned"
+    val shared = objectsShareVars()
+    return if (shared == "12:12:1") "OK" else "shared $shared"
 }

@@ -1284,16 +1284,28 @@ impl<'a> BodyLowering<'a> {
         Ok((self.ir.add_expr(IrExpr::Const(value)), constant_ty))
     }
 
+    /// The field of the enclosing instance `capture` names, read from this frame's receiver.
+    fn capture_field(&mut self, capture: object_literals::CaptureField) -> ExprId {
+        let receiver = self.ir.add_expr(IrExpr::GetValue(0));
+        self.ir
+            .set_logical_type(receiver, Ty::obj_name(capture.class_name));
+        self.ir.add_expr(IrExpr::GetField {
+            receiver,
+            class: capture.class,
+            index: capture.index,
+        })
+    }
+
     fn read(&mut self, symbol: &KlibIrSymbol) -> Lowered<ExprId> {
         if let Some(capture) = self.captures.get(symbol).copied() {
-            let receiver = self.ir.add_expr(IrExpr::GetValue(0));
-            self.ir
-                .set_logical_type(receiver, Ty::obj_name(capture.class_name));
-            return Ok(self.ir.add_expr(IrExpr::GetField {
-                receiver,
-                class: capture.class,
-                index: capture.index,
-            }));
+            let field = self.capture_field(capture);
+            return Ok(match capture.cell {
+                Some(elem) => self.ir.add_expr(IrExpr::RefGet {
+                    holder: field,
+                    elem,
+                }),
+                None => field,
+            });
         }
         if let Some((_, initializer)) = self.compiler_alias(symbol) {
             return self.expression(initializer);
@@ -1497,6 +1509,22 @@ impl<'a> BodyLowering<'a> {
         ty: Ty,
     ) -> Lowered<ExprId> {
         let Some(local) = self.locals.get(symbol) else {
+            if let Some(capture) = self.captures.get(symbol).copied() {
+                // An object's member assigns a captured `var` through the cell its field holds.
+                let Some(element) = capture.cell else {
+                    return Err(mismatch("a body assigns a value its object captured"));
+                };
+                if ty != Ty::Unit {
+                    return Err(mismatch("an assignment is not typed `Unit`"));
+                }
+                let value = self.operand(value, element)?;
+                let holder = self.capture_field(capture);
+                return Ok(self.ir.add_expr(IrExpr::RefSet {
+                    holder,
+                    elem: element,
+                    value,
+                }));
+            }
             if let Some((index, element)) = self.captured_cell(symbol) {
                 if ty != Ty::Unit {
                     return Err(mismatch("an assignment is not typed `Unit`"));

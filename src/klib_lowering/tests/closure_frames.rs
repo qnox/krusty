@@ -334,8 +334,10 @@ fn emitted_closure_roots_keep_generic_shapes_and_exclude_unsupported_forms() {
     }
 }
 
+/// A captured `var` is declared as a shared cell, which the closure captures and reads its
+/// element through, as checked FIR lowers a source closure capturing a `var`.
 #[test]
-fn mutable_serialized_capture_declines_without_leaking_a_frame() {
+fn a_mutable_serialized_capture_is_a_shared_cell() {
     let fixture = demo(&[("a", &[T::Int, T::String], T::Int)], |_, body| {
         let initial = body.int(7);
         let (declaration, symbol) = body.var(T::Int, initial);
@@ -349,18 +351,44 @@ fn mutable_serialized_capture_declines_without_leaking_a_frame() {
         ])
     });
     let mut unit = DependencyBodyUnit::default();
-    let decline = fixture
+    fixture
         .lower(&mut unit, "a", &[])
-        .expect_err("mutable cell is separate work");
+        .expect("a captured var lowers into a shared cell");
+    validated(unit.ir());
+    let ir = unit.ir();
+    let lambdas = ir
+        .exprs
+        .iter()
+        .filter_map(|expression| match expression {
+            IrExpr::Lambda { impl_fn, .. } => Some(*impl_fn),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let [implementation] = lambdas.as_slice() else {
+        panic!("one closure: {lambdas:?}")
+    };
     assert_eq!(
-        decline.reason(),
-        &crate::klib_lowering::KlibBodyDeclineReason::UnsupportedOperation(
-            "a mutable closure capture"
-        )
+        ir.shared_capture_parameters
+            .iter()
+            .map(|(&key, &element)| (key, element))
+            .collect::<Vec<_>>(),
+        vec![((*implementation, 0), Ty::Int)]
     );
-    super::demo_package::assert_unit_is_empty(&unit);
-    assert!(unit.ir().lambda_own_params_from.is_empty());
-    assert!(unit.ir().method_visibilities.is_empty());
+    let cells = ir
+        .exprs
+        .iter()
+        .filter_map(|expression| match expression {
+            IrExpr::RefNew { elem, init } => Some((*elem, init.is_some())),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(cells, vec![(Ty::Int, true)]);
+    let reads = ir
+        .exprs
+        .iter()
+        .filter(|expression| matches!(expression, IrExpr::RefGet { elem, .. } if *elem == Ty::Int))
+        .count();
+    assert_eq!(reads, 1);
 }
 
 #[test]

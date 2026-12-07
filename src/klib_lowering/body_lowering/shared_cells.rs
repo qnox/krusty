@@ -74,6 +74,33 @@ impl<'a> BodyLowering<'a> {
         })
     }
 
+    /// The element type of the shared cell through which this frame reaches `symbol`: a shared
+    /// local, a closure's capture of a cell, or an object's field holding one.
+    pub(super) fn cell_element(&self, symbol: &KlibIrSymbol) -> Option<Ty> {
+        if let Some(field) = self.captures.get(symbol) {
+            return field.cell;
+        }
+        match self.locals.get(symbol) {
+            Some(local) => local.shared.then_some(local.ty),
+            None => self.captured_cell(symbol).map(|(_, element)| element),
+        }
+    }
+
+    /// The shared cell through which this frame reaches `symbol`, read as a value, with its
+    /// element type.
+    pub(super) fn cell_holder(&mut self, symbol: &KlibIrSymbol) -> Option<(ExprId, Ty)> {
+        if let Some(field) = self.captures.get(symbol).copied() {
+            let element = field.cell?;
+            return Some((self.capture_field(field), element));
+        }
+        let (index, element) = match self.locals.get(symbol) {
+            Some(local) if local.shared => (local.index, local.ty),
+            Some(_) => return None,
+            None => self.captured_cell(symbol)?,
+        };
+        Some((self.ir.add_expr(IrExpr::GetValue(index)), element))
+    }
+
     /// The slot and element type of `symbol` when this closure captured it as a shared cell.
     pub(super) fn captured_cell(&self, symbol: &KlibIrSymbol) -> Option<(u32, Ty)> {
         let value = self.header.value(symbol)?;
