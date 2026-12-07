@@ -1943,6 +1943,10 @@ pub(super) fn property_accessor(
         _ => return None,
     };
     let identity = match written {
+        // An abstract getter has no body to export: the property's published identity is its own.
+        Some(function) if !setter && ir.functions[function as usize].body.is_none() => {
+            exports.property_declaration(property)?
+        }
         Some(function) => exports.callable(function)?,
         None => {
             let operation = if setter {
