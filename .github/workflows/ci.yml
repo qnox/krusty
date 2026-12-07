@@ -182,3 +182,530 @@ jobs:
   # The product e2e suite, uninstrumented, from build-tool-bins' binary. The binary reads its fixtures
   # through the checkout path it was built in, which every runner of this pool shares, so it runs on
   # the pool that built it. Coverage runs it instrumented every night (.github/workflows/coverage.yml).
+  conformance:
+    name: conformance (${{ matrix.version }}, ${{ matrix.target }})
+    needs: [build-tool-bins]
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ${{ fromJson(needs.build-tool-bins.outputs.matrix) }}
+        target: [jvm]
+    # Cold reflective box() calls share one deadline. Hosted runners kept 2s. The 8 GB
+    # pool missed it once: functions/functionNtoString.kt on Kotlin 2.4.0, while the same source
+    # passed for 2.4.10, 2.4.20, and 2.4.21. Give that pool 8s. The client round-trip wait stays
+    # 8s above the JVM deadline. Every target uses the guarded self-hosted pool. Native once reached
+    # its suite deadline on these 8 GB runners; sharing decoded KLIB trees (#3274) halved its lane
+    # and its peak memory. Separate target rows preserve independent measurements.
+    runs-on: ${{ fromJSON(needs.build-tool-bins.outputs.runs-on || '{}')['conformance'][format('{0}|{1}', matrix.version, matrix.target)] || fromJSON('["self-hosted", "rust-4c-8gb"]') }}
+    permissions:
+      contents: read
+      # The Native row's package-cache step exchanges the job's GitHub OIDC token for a cache token.
+      id-token: write
+    env:
+      KRUSTY_BOX_CASE_TIMEOUT_MS: '8000'
+      # Every target row reads the reference plugin and runtime jars the plugin corpora name from
+      # here; the "provision plugin jars" step below fills it before any test runs.
+      KRUSTY_DEPS_CACHE: ${{ github.workspace }}/target/cache/krusty-deps
+      # Each target row keeps its own kotlinc box reference cache; see its restore step.
+      BOX_REFERENCES: box-reference-classes-${{ matrix.target != 'jvm' && format('{0}-', matrix.target) || '' }}${{ matrix.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # One label serves machines of different speeds. The last step reports which machine this
+      # row had and how much of its CPU time went to other guests or waited on CPU, disk or memory.
+      - name: start runner profile
+        run: scripts/runner-profile.sh start "$RUNNER_TEMP/runner-profile"
+      -
+        name: base commit
+        id: base
+        run: |
+          base=$(git log -1 --format='%(trailers:key=Merge-Queue-Base,valueonly)' HEAD | head -n 1)
+          echo "sha=${base:-$GITHUB_SHA}" >> "$GITHUB_OUTPUT"
+      - *just-on-path
+      - *install-just
+      # Kotlin's CLI corpus names JDK 8, 11, 17 and 21 homes; kotlin_cli_jvm_conformance finds them
+      # through the JAVA_HOME_<release>_X64 variables this exports and fails a case it cannot run.
+      # The last version listed stays JAVA_HOME.
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: zulu
+          java-version: |
+            8.0.512+9
+            11.0.33+10
+            17.0.21+0.3.1
+            21.0.13+0.3.1
+            25.0.5+0.3.1
+      # Every row and the ci job restore one kotlinc entry per version, named by that version.
+      - name: restore kotlinc ${{ matrix.version }}
+        id: kotlinc
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/cache/kotlinc/${{ matrix.version }}
+          key: kotlinc-${{ matrix.version }}
+      # The Maven artifacts the suite fetches on demand into KRUSTY_DEPS_CACHE (atomicfu plugins and
+      # runtimes, the pinned serialization, Compose runtime and coroutines jars). Nothing fills the
+      # cache in advance: a job restores the newest entry, downloads what it lacks, and a master job
+      # that downloaded something saves the grown cache for later runs.
+      - name: restore the Maven artifacts
+        id: maven-deps
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/cache/krusty-deps
+          key: krusty-deps-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}-${{ strategy.job-index }}
+          restore-keys: |
+            krusty-deps-
+      - name: count the restored Maven artifacts
+        id: maven-deps-restored
+        run: echo "files=$(find target/cache/krusty-deps -type f 2> /dev/null | wc -l)" >> "$GITHUB_OUTPUT"
+      # The Native lane's JVM oracle needs the same extra libraries (the atomicfu plugin), so it
+      # restores the entry the JVM lane saves; only the JVM lane saves it.
+      - name: restore serialization and KSP conformance inputs (${{ matrix.version }})
+        if: matrix.target == 'jvm' || matrix.target == 'native'
+        id: conformance-inputs
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            target/cache/plugin-corpus/*/${{ matrix.version }}
+            target/cache/ksp-toolchain
+            target/cache/krusty-deps
+          key: kotlin-conformance-inputs-v2-${{ matrix.version }}
+      # The atomicfu plugin jar is not in the distribution. A test process fetches a missing jar
+      # under one shared download budget, and a slow transfer used to spend it so that every later
+      # case failed with "needs the atomicfu compiler plugin jar". Provision the jars the
+      # descriptors name here instead, with retries, keyed by the descriptors so a change to a pin
+      # fetches afresh.
+      - name: restore plugin jars (${{ matrix.version }})
+        id: plugin-jars
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/cache/krusty-deps
+          key: plugin-jars-v1-${{ matrix.version }}-${{ hashFiles('src/plugins/*/boxes/corpus.txt') }}
+      # Maven Central answers 429 to the first download of a new KLIB a queue branch needs (a queue
+      # branch never saves these caches), so the jars and KLIBs come through Infragnite's package
+      # cache (maven.infragnite.dev), which takes the cache token as a Basic password.
+      - name: send the plugin runtime downloads through the package cache
+        uses: infragnite/package-cache-action@3301abc273091e9b02fb391abdfd3a887a18ef4f # main
+        with:
+          gradle: 'false'
+      - name: provision plugin jars (${{ matrix.version }})
+        run: |
+          export KRUSTY_MAVEN_REPOSITORY="https://cache:${PACKAGE_CACHE_TOKEN}@${PACKAGE_CACHE_URL#https://}/maven"
+          scripts/provision-plugin-jars.sh "${{ matrix.version }}"
+      - name: restore Wasm target KLIB dependencies (${{ matrix.version }})
+        if: startsWith(matrix.target, 'wasm-')
+        id: wasm-klibs
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/cache/krusty-deps
+          key: wasm-target-klibs-v1-${{ matrix.target }}-${{ matrix.version }}
+      # Native cases are analyzed against this version's Kotlin/Native distribution, fetched
+      # through Infragnite's package cache (set up above).
+      - name: provision Kotlin/Native ${{ matrix.version }}
+        if: matrix.target == 'native'
+        run: |
+          set -euo pipefail
+          releases="https://cache:${PACKAGE_CACHE_TOKEN}@${PACKAGE_CACHE_URL#https://}/github/JetBrains/kotlin/releases/download"
+          echo "KRUSTY_KOTLIN_NATIVE_RELEASES=$releases" >> "$GITHUB_ENV"
+          echo "KRUSTY_KOTLIN_NATIVE=$(KRUSTY_KOTLIN_NATIVE_RELEASES="$releases" just kotlin-native "${{ matrix.version }}")" >> "$GITHUB_ENV"
+      # Every Native row replays the kotlinc-native results its box lane and focused checks
+      # recorded: the box lane's owned multimodule fixtures alone run 68 kotlinc-native graphs,
+      # about three quarters of a cold row's case time. Master records what is missing.
+      - name: restore recorded kotlinc-native bytes
+        if: matrix.target == 'native'
+        id: native-recordings
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/cache/native-recordings
+          key: recorded-kotlinc-native-bytes-${{ matrix.version }}-${{ steps.base.outputs.sha }}
+          restore-keys: |
+            recorded-kotlinc-native-bytes-${{ matrix.version }}-
+      - name: select kotlinc-native recording mode
+        if: matrix.target == 'native'
+        id: native-recording-mode
+        env:
+          CACHE_HIT: ${{ steps.native-recordings.outputs.cache-hit }}
+          MASTER_PUSH: ${{ github.ref == 'refs/heads/master' }}
+        run: |
+          set -euo pipefail
+          write=0
+          if [ "$MASTER_PUSH" = true ] && [ "$CACHE_HIT" != true ]; then
+            write=1
+          fi
+          echo "write=$write" >> "$GITHUB_OUTPUT"
+      # kotlinc's KLIB bytes for each box case, keyed like the JVM recordings: restored from the
+      # base, completed live for a missing entry, and saved only by a master push.
+      # The key names the version, so it must not hash the whole kotlin-versions manifest: any edit
+      # to that file (a new release, a `#modeled` line, a comment) would orphan every version's
+      # recordings and run each Wasm and Native row cold, past its deadline, until master re-saves.
+      - name: restore KLIB box reference bytes
+        if: matrix.target != 'jvm'
+        id: klib-recordings
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/cache/klib-references
+          key: box-klib-references-${{ hashFiles('tests/box_klib_bytes/reference-format') }}-${{ runner.os }}-${{ runner.arch }}-${{ matrix.target }}-${{ matrix.version }}-${{ steps.base.outputs.sha }}
+          restore-keys: |
+            box-klib-references-${{ hashFiles('tests/box_klib_bytes/reference-format') }}-${{ runner.os }}-${{ runner.arch }}-${{ matrix.target }}-${{ matrix.version }}-
+      # A restore through `restore-keys` never reports a hit, so whether a master push saves is
+      # decided by the entries it added: one archive per exact-input fingerprint, never rewritten.
+      - name: list restored KLIB box reference bytes
+        if: matrix.target != 'jvm'
+        id: klib-recordings-restored
+        run: echo "entries=$(scripts/cache-entries.sh target/cache/klib-references)" >> "$GITHUB_OUTPUT"
+      - name: restore box corpus (${{ matrix.version }})
+        id: box-corpus
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/cache/box-corpus/${{ matrix.version }}
+          # The checkout carries the box corpus, the mock JDK its tests compile against, the CLI
+          # corpus, the diagnostics test data, the bytecode corpora, and the test-generator sources that select each target's
+          # cases. A key hit is never re-saved, so the key changes whenever those inputs do.
+          key: box-cli-diagnostics-and-generator-corpus-v4-${{ matrix.version }}-${{ hashFiles('scripts/box_selection.py', 'tests/box_selection_sources.txt') }}
+      # A hit must already hold every corpus input: provisioning then refuses to fetch.
+      - name: forbid corpus fetches after a cache hit (${{ matrix.version }})
+        if: steps.box-corpus.outputs.cache-hit == 'true'
+        run: echo KRUSTY_BOX_CORPUS_OFFLINE=1 >> "$GITHUB_ENV"
+      # One archive per Kotlin version. A restored entry is replayed; a missing test compiles with
+      # that lane's kotlinc. Master saves newly observed recordings under the exact version/commit.
+      - name: restore recorded kotlinc bytes (${{ matrix.version }})
+        if: matrix.target == 'jvm'
+        id: recorded-bytes
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/cache/class-dumps
+          key: recorded-kotlinc-bytes-conformance-${{ matrix.version }}-${{ steps.base.outputs.sha }}
+          restore-keys: |
+            recorded-kotlinc-bytes-conformance-${{ matrix.version }}-
+      - name: select recorded-byte cache mode
+        if: matrix.target == 'jvm'
+        id: recorded-mode
+        env:
+          CACHE_HIT: ${{ steps.recorded-bytes.outputs.cache-hit }}
+          MASTER_PUSH: ${{ github.ref == 'refs/heads/master' }}
+        run: |
+          set -euo pipefail
+          compile_missing=1
+          write=0
+          if [ "$MASTER_PUSH" = true ] && [ "$CACHE_HIT" != true ]; then
+            write=1
+          fi
+          echo "write=$write" >> "$GITHUB_OUTPUT"
+          echo "compile_missing=$compile_missing" >> "$GITHUB_OUTPUT"
+      # The byte score compiles every applicable box case with that version's kotlinc. Those
+      # inventories live in their own cache, target/cache/ref-classes, whose entries
+      # tests/box_reference_classes.rs keys by source, classpath, unit modes, the exact compiler and
+      # the producing JDK, plus REF_CACHE_SALT, which a producer or layout change bumps. Restored
+      # from the base and saved by master like the recorded bytes. The GHA key names only the
+      # Kotlin version: an edit to the test harness or to one case invalidates just the entries
+      # whose inputs it changed, instead of the ~7,300 compiles behind a fresh cache.
+      # Owned Native/Wasm cases require these same JVM oracle inventories.
+      # The bytecodeText and bytecodeListing reference checks in the non-box step compile through
+      # the same cache, so master saves it after that step and pull requests replay those compiles.
+      # The focused Native and Wasm tests compile JVM oracles no JVM row reads (about 30 per Kotlin
+      # version), so each of those rows saves its own copy. The JVM row's cache seeds a row that has
+      # none yet, and that row's first save keeps only the entries its own run read or compiled.
+      - name: restore kotlinc box references (${{ matrix.version }})
+        id: box-references
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/cache/ref-classes
+          key: ${{ env.BOX_REFERENCES }}-${{ steps.base.outputs.sha }}
+          restore-keys: |
+            ${{ env.BOX_REFERENCES }}-
+            box-reference-classes-${{ matrix.version }}-
+      - name: mark seeded kotlinc box references (${{ matrix.version }})
+        id: box-references-seeded
+        if: >-
+          matrix.target != 'jvm' && github.ref == 'refs/heads/master'
+          && !startsWith(steps.box-references.outputs.cache-matched-key, format('{0}-', env.BOX_REFERENCES))
+        run: mkdir -p target && touch target/ref-classes-seeded
+      - name: download conformance binary
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: conformance-bin
+      # Only the JVM row runs the compiler binary (its box step and the CLI conformance). The Native
+      # and Wasm rows drive the compiler in-process from the conformance binary.
+      - name: download compiler binary
+        if: matrix.target == 'jvm'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tool-bins
+      # One box run writes both reports over the same applicable cases: pct.txt is the case report
+      # "<pct> <passed> <applicable>" and jvm-byte-equality.txt the JVM byte report
+      # "<pct> <matched> <total>" (.class bytes). Printing their badge fields validates each and
+      # previews, without publishing, what the master release would show.
+      - name: run box conformance ${{ matrix.version }}
+        if: matrix.target == 'jvm'
+        env:
+          # A cold lane compiles every missing kotlinc reference before it can publish the cache.
+          # The full JVM corpus can exceed 30 minutes on slower self-hosted workers.
+          KRUSTY_CONFORMANCE_TIMEOUT_SECONDS: "2400"
+          KRUSTY_CLASS_DUMP_DIR: ${{ github.workspace }}/target/cache/class-dumps
+          KRUSTY_CLASS_DUMP_WRITE: ${{ steps.recorded-mode.outputs.write }}
+          KRUSTY_CLASS_DUMP_COMPILE_MISSING: ${{ steps.recorded-mode.outputs.compile_missing }}
+          # The box cases' extra libraries (the atomicfu plugin and runtime, Compose, serialization)
+          # resolve from the restored `krusty-deps` entry; without this they went to
+          # `~/.cache/krusty-deps` and were downloaded from Maven Central on every run.
+          KRUSTY_DEPS_CACHE: ${{ github.workspace }}/target/cache/krusty-deps
+        run: |
+          set -euo pipefail
+          chmod +x conformance-bin krusty
+          just conformance-run "$PWD/conformance-bin" "${{ matrix.version }}" jvm-byte-equality.txt > pct.txt
+          bash scripts/conformance-badge.sh fields conformance pct.txt "${{ matrix.version }}"
+          bash scripts/conformance-badge.sh fields jvm-byte-equality jvm-byte-equality.txt "${{ matrix.version }}"
+      - name: run native box conformance ${{ matrix.version }}
+        if: matrix.target == 'native'
+        id: native_box
+        continue-on-error: true
+        # Cold reference runs need to finish even with a partially populated oracle cache.
+        # A 4-vCPU row reached 8,567 of 9,121 cases after 2,280 s. The recent rate of
+        # 158 cases/min estimates about 2,500 s in total; allow 60 minutes for slower
+        # oracle compiles and runner variation. A corpus timeout still fails the row.
+        env:
+          KRUSTY_DEPS_CACHE: ${{ github.workspace }}/target/cache/krusty-deps
+          KRUSTY_NATIVE_CONFORMANCE_TIMEOUT_SECONDS: "3600"
+          KRUSTY_NATIVE_BYTE_REPORT: ${{ github.workspace }}/native-byte-equality.txt
+          KRUSTY_KLIB_REFERENCE_CACHE: ${{ github.workspace }}/target/cache/klib-references
+          KRUSTY_CLASS_DUMP_DIR: ${{ github.workspace }}/target/cache/native-recordings
+          KRUSTY_CLASS_DUMP_COMPILE_MISSING: "1"
+          KRUSTY_CLASS_DUMP_WRITE: ${{ steps.native-recording-mode.outputs.write }}
+        run: |
+          chmod +x conformance-bin
+          just native-conformance-run "$PWD/conformance-bin" "${{ matrix.version }}" native-pct.txt
+          bash scripts/conformance-badge.sh fields native-conformance native-pct.txt "${{ matrix.version }}"
+      - name: run focused Native conformance ${{ matrix.version }}
+        # Keep focused target regressions independent of a recorded corpus failure. They share the
+        # exact Native distribution/KLIB setup, but not the corpus process or its ratchet.
+        if: matrix.target == 'native' && (success() || steps.native_box.outcome == 'failure')
+        id: native_focused
+        continue-on-error: true
+        env:
+          KRUSTY_DEPS_CACHE: ${{ github.workspace }}/target/cache/krusty-deps
+          KRUSTY_CLASS_DUMP_DIR: ${{ github.workspace }}/target/cache/native-recordings
+          KRUSTY_CLASS_DUMP_COMPILE_MISSING: "1"
+          KRUSTY_CLASS_DUMP_WRITE: ${{ steps.native-recording-mode.outputs.write }}
+        run: just native-conformance-regressions "$PWD/conformance-bin" "${{ matrix.version }}"
+      - name: upload Native conformance
+        if: always() && matrix.target == 'native'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-pct-${{ matrix.version }}
+          path: native-pct.txt
+          if-no-files-found: error
+      - name: save recorded kotlinc-native bytes
+        if: matrix.target == 'native' && steps.native-recording-mode.outputs.write == '1'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/cache/native-recordings
+          key: recorded-kotlinc-native-bytes-${{ matrix.version }}-${{ github.sha }}
+      - name: enforce native box conformance ${{ matrix.version }}
+        if: matrix.target == 'native' && steps.native_box.outcome == 'failure'
+        run: exit 1
+      - name: enforce focused Native conformance ${{ matrix.version }}
+        if: matrix.target == 'native' && steps.native_focused.outcome == 'failure'
+        run: exit 1
+      # Both Wasm lanes run every accepted case under Node.js, which runs WasmGC without flags from
+      # version 22. Each lane's ratchet fails the step on a regression or an unrecorded pass. Each
+      # lane analyzes against its exact wasm-js or wasm-wasi stdlib KLIB before target
+      # emission. They remain separate because Kotlin publishes different platform surfaces.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: startsWith(matrix.target, 'wasm-')
+        with:
+          node-version: '22'
+      - name: run wasm box conformance ${{ matrix.version }}
+        if: startsWith(matrix.target, 'wasm-')
+        # Each case also compiles kotlinc's KLIB reference when no recording exists, and each
+        # owned regression links and runs kotlinc-wasm's own program as its oracle when no answer
+        # is recorded. Only a master push records them, so a pull request that adds or changes
+        # owned programs runs them cold. The first 2.5.0 wasm-js row completed all 9,020 cases
+        # in 2,736 s on a hosted runner. A cold self-hosted run took about 2.1 times as long to
+        # reach 7,100 cases. Allow the estimated 5,750 s with roughly a quarter of headroom.
+        env:
+          KRUSTY_NATIVE_CONFORMANCE_TIMEOUT_SECONDS: "7200"
+          KRUSTY_DEPS_CACHE: ${{ github.workspace }}/target/cache/krusty-deps
+          KRUSTY_WASM_JS_BYTE_REPORT: ${{ github.workspace }}/wasm-js-byte-equality.txt
+          KRUSTY_WASM_WASI_BYTE_REPORT: ${{ github.workspace }}/wasm-wasi-byte-equality.txt
+          KRUSTY_KLIB_REFERENCE_CACHE: ${{ github.workspace }}/target/cache/klib-references
+          KRUSTY_CLASS_DUMP_DIR: ${{ github.workspace }}/target/cache/klib-references
+          KRUSTY_CLASS_DUMP_COMPILE_MISSING: "1"
+          KRUSTY_CLASS_DUMP_WRITE: ${{ github.ref == 'refs/heads/master' && steps.klib-recordings.outputs.cache-hit != 'true' && '1' || '0' }}
+        run: |
+          set -euo pipefail
+          chmod +x conformance-bin
+          just wasm-conformance-run "${{ matrix.target }}" "$PWD/conformance-bin" "${{ matrix.version }}"
+      # Focused Wasm checks exercise both targets; run that complete inventory once per version.
+      - name: run focused Wasm conformance ${{ matrix.version }}
+        if: matrix.target == 'wasm-js'
+        # The focused tests that compile with the reference kotlinc-wasm replay its recorded
+        # library from the same cache the corpus step restores, and master publishes new ones.
+        env:
+          KRUSTY_DEPS_CACHE: ${{ github.workspace }}/target/cache/krusty-deps
+          KRUSTY_CLASS_DUMP_DIR: ${{ github.workspace }}/target/cache/klib-references
+          KRUSTY_CLASS_DUMP_COMPILE_MISSING: "1"
+          KRUSTY_CLASS_DUMP_WRITE: ${{ github.ref == 'refs/heads/master' && steps.klib-recordings.outputs.cache-hit != 'true' && '1' || '0' }}
+        run: just wasm-conformance-regressions "$PWD/conformance-bin" "${{ matrix.version }}"
+      - name: list new KLIB box reference bytes
+        if: always() && matrix.target != 'jvm' && github.ref == 'refs/heads/master'
+        id: klib-recordings-added
+        env:
+          RESTORED: ${{ steps.klib-recordings-restored.outputs.entries }}
+        run: |
+          set -euo pipefail
+          entries=$(scripts/cache-entries.sh target/cache/klib-references)
+          echo "added=$([ "$entries" != "$RESTORED" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+      - name: save KLIB box reference bytes
+        if: always() && steps.klib-recordings-added.outputs.added == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/cache/klib-references
+          key: box-klib-references-${{ hashFiles('tests/box_klib_bytes/reference-format') }}-${{ runner.os }}-${{ runner.arch }}-${{ matrix.target }}-${{ matrix.version }}-${{ github.sha }}
+      - name: upload KLIB byte equality
+        if: always() && matrix.target != 'jvm'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: klib-byte-equality-${{ matrix.version }}-${{ matrix.target }}
+          path: '*-byte-equality.txt'
+          if-no-files-found: error
+      - name: run non-box conformance ${{ matrix.version }}
+        id: non_box
+        if: matrix.target == 'jvm'
+        env:
+          # Required serialization/reference CLI toolchains can be cold. Keep the local
+          # 120-second default; this complete CI pass includes their provisioning and compilation.
+          KRUSTY_CONFORMANCE_TIMEOUT_SECONDS: "600"
+          # box_selection_reference runs the upstream test generators' selection over the whole
+          # Kotlin test-data tree as one BoxRunner call: about 1s locally, past the 10s default on a
+          # busy 8 GB runner while the step's other tests share its cores.
+          KRUSTY_BOX_TIMEOUT_MS: "60000"
+          KRUSTY_CLASS_DUMP_DIR: ${{ github.workspace }}/target/cache/class-dumps
+          KRUSTY_RECORD_CLASS_DUMPS: "0"
+          KRUSTY_CLASS_DUMP_WRITE: ${{ steps.recorded-mode.outputs.write }}
+          KRUSTY_CLASS_DUMP_COMPILE_MISSING: ${{ steps.recorded-mode.outputs.compile_missing }}
+          KRUSTY_DEPS_CACHE: ${{ github.workspace }}/target/cache/krusty-deps
+          KRUSTY_REQUIRE_SERIALIZATION_CONFORMANCE: "1"
+        run: just conformance-regressions "$PWD/conformance-bin" "${{ matrix.version }}"
+      # kotlinc's diagnostics test data, scored by false accepts against
+      # tests/diagnostics_false_accepts and by reported diagnostics against
+      # tests/diagnostics_ledger_mismatches. Its kotlinc results are box reference compiles, restored
+      # with the box references and saved with them after the JVM steps that fill that cache.
+      # This job runs only on merge-queue branches and dispatched master runs, like the other lanes.
+      # It runs after non-box conformance, and also when that step failed, so neither lane's
+      # failure hides the other's result.
+      - name: run diagnostics conformance ${{ matrix.version }}
+        if: >-
+          (success() || steps.non_box.outcome == 'failure')
+          && matrix.target == 'jvm' && matrix.version == needs.build-tool-bins.outputs.max
+        env:
+          KRUSTY_DIAGNOSTICS_TIMEOUT_SECONDS: "10800"
+        run: just diagnostics-conformance "$PWD/conformance-bin" "${{ matrix.version }}"
+      # Entries no run read for a week (removed or edited cases, an old salt) go before saving, so
+      # the cache follows the suite instead of growing with every input it ever compiled. Entries
+      # a cut-short run never reached stay until they have gone a week unread.
+      - name: prune kotlinc box references (${{ matrix.version }})
+        if: >-
+          !cancelled() && github.ref == 'refs/heads/master'
+          && steps.box-references.outputs.cache-hit != 'true'
+        run: >-
+          scripts/prune-reference-cache.sh target/cache/ref-classes 7
+          ${{ steps.box-references-seeded.outcome == 'success' && 'target/ref-classes-seeded' || '' }}
+      # Also after a failed or timed-out run: each entry is published whole (an OK or FAILED marker
+      # renamed into place) and only for a complete compile, so what a cut-short run saves is exact.
+      # A cold cache takes longer than the lane's deadline on the slower runners; saving only on
+      # success left it cold for every queue run.
+      - name: save kotlinc box references (${{ matrix.version }})
+        if: >-
+          !cancelled() && github.ref == 'refs/heads/master'
+          && steps.box-references.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/cache/ref-classes
+          key: ${{ env.BOX_REFERENCES }}-${{ github.sha }}
+      - name: save recorded kotlinc bytes (${{ matrix.version }})
+        if: matrix.target == 'jvm' && steps.recorded-mode.outputs.write == '1'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/cache/class-dumps
+          key: recorded-kotlinc-bytes-conformance-${{ matrix.version }}-${{ github.sha }}
+      - name: upload pct
+        if: always() && matrix.target == 'jvm'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pct-${{ matrix.version }}
+          path: pct.txt
+          if-no-files-found: error
+      - name: upload JVM byte equality
+        if: always() && matrix.target == 'jvm'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: jvm-byte-equality-${{ matrix.version }}
+          path: jvm-byte-equality.txt
+          if-no-files-found: error
+      # Several rows may miss the same kotlinc entry in one run; the first save wins and the
+      # others only warn that the key exists.
+      - name: save kotlinc ${{ matrix.version }}
+        if: github.ref == 'refs/heads/master' && steps.kotlinc.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/cache/kotlinc/${{ matrix.version }}
+          key: ${{ steps.kotlinc.outputs.cache-primary-key }}
+      - name: save serialization and KSP conformance inputs (${{ matrix.version }})
+        if: matrix.target == 'jvm' && github.ref == 'refs/heads/master' && steps.conformance-inputs.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            target/cache/plugin-corpus/*/${{ matrix.version }}
+            target/cache/ksp-toolchain
+            target/cache/krusty-deps
+          key: ${{ steps.conformance-inputs.outputs.cache-primary-key }}
+      - name: save plugin jars (${{ matrix.version }})
+        if: matrix.target == 'jvm' && github.ref == 'refs/heads/master' && steps.plugin-jars.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/cache/krusty-deps
+          key: ${{ steps.plugin-jars.outputs.cache-primary-key }}
+      - name: save Wasm target KLIB dependencies (${{ matrix.version }})
+        if: startsWith(matrix.target, 'wasm-') && github.ref == 'refs/heads/master' && steps.wasm-klibs.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/cache/krusty-deps
+          key: ${{ steps.wasm-klibs.outputs.cache-primary-key }}
+      -
+        name: check for new Maven artifacts
+        if: github.ref == 'refs/heads/master' && success()
+        env:
+          RESTORED: ${{ steps.maven-deps-restored.outputs.files }}
+        run: |
+          now=$(find target/cache/krusty-deps -type f 2> /dev/null | wc -l)
+          echo "Maven artifacts: $RESTORED restored, $now now"
+          [ "$now" -gt "$RESTORED" ] || exit 0
+          echo "grown=true" >> "$GITHUB_OUTPUT"
+        id: maven-deps-grown
+      -
+        name: save the Maven artifacts entry
+        if: steps.maven-deps-grown.outputs.grown == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/cache/krusty-deps
+          key: ${{ steps.maven-deps.outputs.cache-primary-key }}
+      - name: save box corpus (${{ matrix.version }})
+        if: github.ref == 'refs/heads/master' && steps.box-corpus.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/cache/box-corpus/${{ matrix.version }}
+          key: ${{ steps.box-corpus.outputs.cache-primary-key }}
+      - name: upload failed program evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: conformance-failures-${{ matrix.version }}-${{ matrix.target }}
+          path: test-failures/
+          if-no-files-found: ignore
+      - name: runner profile
+        if: always()
+        run: scripts/runner-profile.sh report "$RUNNER_TEMP/runner-profile"
+
+
+  # The one check a ruleset requires: its context does not change with either matrix. A required
+  # check that is skipped counts as passing, so this job is always scheduled and fails itself unless
+  # core CI, the conformance matrix (including KLIB semantics), the plugin build, and the
+  # complete Gradle matrix succeeded. A failed shared build or version inventory skips a consumer,
+  # which fails this aggregate too.

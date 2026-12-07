@@ -5,6 +5,7 @@
 // MODULE: common
 // FILE: Coercion.kt
 package kotlin.internal
+@Retention(AnnotationRetention.SOURCE)
 annotation class ImplicitIntegerCoercion
 
 // FILE: Common.kt

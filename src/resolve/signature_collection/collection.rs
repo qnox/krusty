@@ -1999,6 +1999,22 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                     let body_property_count = compact_body_properties
                         .as_ref()
                         .map_or(c.body_props.len(), Vec::len);
+                    let owner_is_interface = classifier_flags.has(ClassFlags::INTERFACE);
+                    // A member of an expect class receives its accessor from the actual
+                    // class even when the member declaration has no explicit expect modifier.
+                    let owner_allows_bodyless_accessor = owner_is_interface
+                        || classifier_declaration_flags.map_or_else(
+                            || {
+                                file.declaration_prefixes
+                                    .at(c.name_span.lo)
+                                    .is_some_and(|prefix| {
+                                        prefix
+                                            .modifiers
+                                            .contains(crate::ast::ModifierKeyword::Expect)
+                                    })
+                            },
+                            |flags| flags.has(DeclarationFlags::EXPECT),
+                        );
                     for body_property_index in 0..body_property_count {
                         let bp = compact_headers
                             .is_none()
@@ -2028,22 +2044,6 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                                 bp.expect("a legacy member property must have parser syntax"),
                             ),
                         };
-                        let owner_is_interface = classifier_flags.has(ClassFlags::INTERFACE);
-                        // A member of an expect class receives its accessor from the actual
-                        // class even when the member declaration has no explicit expect modifier.
-                        let owner_allows_bodyless_accessor = owner_is_interface
-                            || classifier_declaration_flags.map_or_else(
-                                || {
-                                    file.declaration_prefixes.at(c.name_span.lo).is_some_and(
-                                        |prefix| {
-                                            prefix
-                                                .modifiers
-                                                .contains(crate::ast::ModifierKeyword::Expect)
-                                        },
-                                    )
-                                },
-                                |flags| flags.has(DeclarationFlags::EXPECT),
-                            );
                         if compact_headers.is_some() {
                             let flags = property_header.flags;
                             validate_member_property_shape(
