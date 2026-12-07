@@ -159,6 +159,62 @@ fn a_throwing_top_level_initializer_stops_before_the_entry() {
     );
 }
 
+/// Native and JVM both preserve the cause on the first failure and reject later access. The
+/// legacy Wasm file initializer has a different failure protocol.
+#[test]
+fn a_failed_file_initializer_rejects_later_reads_and_preserves_errors() {
+    let sources = [
+        (
+            "first.kt",
+            r#"val first: String = error("original cause")
+val other: String = "not initialized"
+"#,
+        ),
+        (
+            "second.kt",
+            r#"val direct: String = directFailure()
+
+fun directFailure(): String = throw Error("already an Error")
+"#,
+        ),
+        (
+            "entry.kt",
+            r#"fun box(): String {
+    try {
+        first
+        return "first file initialized"
+    } catch (failure: Error) {
+        val cause = failure.cause
+        if (cause !is IllegalStateException || cause.message != "original cause") return "cause"
+    }
+    try {
+        other
+        return "failed file was read"
+    } catch (failure: Error) {
+        if (failure.cause is IllegalStateException) return "a later access kept the first cause"
+    }
+    try {
+        direct
+        return "second file initialized"
+    } catch (failure: Error) {
+        if (failure.message != "already an Error" || failure.cause != null) return "wrapped Error"
+    }
+    return "OK"
+}
+"#,
+        ),
+    ];
+    let expected = super::common::kotlinc_box_files_result(&sources, "EntryKt");
+    assert_eq!(expected, "OK");
+    let native_sources = sources.map(|(filename, source)| {
+        (
+            filename.strip_suffix(".kt").expect("Kotlin filename"),
+            source,
+        )
+    });
+    super::common::expect_native_sources(&native_sources, &expected);
+}
+
 #[test]
 fn an_uncaught_exception_reports_its_cause() {
     expect_native_exit(

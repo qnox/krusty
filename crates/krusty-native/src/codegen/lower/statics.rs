@@ -163,15 +163,13 @@ impl<'a> FileLowering<'a> {
             .define_data(flag, &description)
             .map_err(|error| format!("defining `{flag_name}` ({error})"))?;
 
-        let remembers_failure =
-            krusty::backend::class_statics::remembers_initialization_failure(self.ir);
         let name = super::super::super::symbols::file_init_symbol(self.module_name, source);
         self.emit_function(id, void, Ty::Unit, &name, &mut |body, _| {
             const INITIALIZING: i64 = 1;
             const FAILED: i64 = 2;
             let address = body.data_address(flag);
             let state = body.builder.ins().load(types::I8, trusted(), address, 0);
-            if remembers_failure {
+            if statics.is_some() {
                 let failed = body.builder.ins().icmp_imm_s(IntCC::Equal, state, FAILED);
                 let fail = body.builder.create_block();
                 let proceed = body.builder.create_block();
@@ -193,16 +191,12 @@ impl<'a> FileLowering<'a> {
                     let statics = body.func_ref(statics);
                     body.emit_call(statics, &[]).map(drop)
                 };
-                if remembers_failure {
-                    body.undone_on_failure(call, &mut |body| {
-                        let address = body.data_address(flag);
-                        let failed = body.builder.ins().iconst(types::I8, FAILED);
-                        body.builder.ins().store(trusted(), failed, address, 0);
-                        body.wrap_pending_initialization_failure()
-                    })?;
-                } else {
-                    call(body)?;
-                }
+                body.undone_on_failure(call, &mut |body| {
+                    let address = body.data_address(flag);
+                    let failed = body.builder.ins().iconst(types::I8, FAILED);
+                    body.builder.ins().store(trusted(), failed, address, 0);
+                    body.wrap_pending_file_initialization_failure()
+                })?;
             }
             body.builder.ins().jump(done, &[]);
             body.continue_in(done);
