@@ -1,4 +1,3 @@
-use std::collections::HashSet;
 use std::fmt::Write as _;
 
 use krusty::types::{TyParamName, TypeVariance};
@@ -67,7 +66,7 @@ impl FileLowering<'_> {
         // inside a recursive bound with its unsupported-recursion type.
         let recursive_bound_of = (self.ir.reference.has(
             krusty::kotlin_version::Quirk::NativeReflectionRejectsRecursiveTypeParameterBounds,
-        ) && self.parameter_bounds_reference(identity, identity))
+        ) && self.ir.type_parameter_bounds_reach(identity, identity))
         .then_some(identity);
         let bounds = bounds
             .into_iter()
@@ -95,59 +94,6 @@ impl FileLowering<'_> {
         );
         self.define_reflection_object(object, Some(&shared), bytes, &addresses)?;
         Ok(object)
-    }
-
-    pub(super) fn parameter_bounds_reference(
-        &self,
-        identity: TyParamName,
-        wanted: TyParamName,
-    ) -> bool {
-        fn references_parameter(
-            ir: &krusty::ir::IrFile,
-            ty: Ty,
-            wanted: TyParamName,
-            visited: &mut HashSet<TyParamName>,
-        ) -> bool {
-            match ty.kind() {
-                TyKind::TyParam(parameter, _) | TyKind::Var(parameter, _) => {
-                    parameter == wanted
-                        || visited.insert(parameter)
-                            && ir
-                                .type_parameter_declaration(parameter)
-                                .is_some_and(|record| {
-                                    record.bounds.iter().any(|(bound, _)| {
-                                        references_parameter(ir, *bound, wanted, visited)
-                                    })
-                                })
-                }
-                TyKind::Nullable(inner)
-                | TyKind::PlatformNullable(inner)
-                | TyKind::DefinitelyNotNull(inner)
-                | TyKind::InProjection(inner)
-                | TyKind::OutProjection(inner) => references_parameter(ir, inner, wanted, visited),
-                TyKind::Obj(_, arguments) => arguments
-                    .iter()
-                    .any(|ty| references_parameter(ir, *ty, wanted, visited)),
-                TyKind::Intersection(parts) => parts
-                    .iter()
-                    .any(|ty| references_parameter(ir, *ty, wanted, visited)),
-                TyKind::Fun(signature) => signature
-                    .params
-                    .iter()
-                    .chain(std::iter::once(&signature.ret))
-                    .any(|ty| references_parameter(ir, *ty, wanted, visited)),
-                _ => false,
-            }
-        }
-        self.ir
-            .type_parameter_declaration(identity)
-            .is_some_and(|record| {
-                let mut visited = HashSet::new();
-                record
-                    .bounds
-                    .iter()
-                    .any(|(bound, _)| references_parameter(self.ir, *bound, wanted, &mut visited))
-            })
     }
 }
 

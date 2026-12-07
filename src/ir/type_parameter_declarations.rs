@@ -91,8 +91,22 @@ impl IrFile {
 
     /// Whether following this parameter's declared bounds reaches a cycle.
     pub fn type_parameter_has_recursive_bounds(&self, parameter: TyParamName) -> bool {
-        fn has_cycle<'a>(
+        self.search_type_parameter_bounds(parameter, None)
+    }
+
+    /// Whether following this parameter's declared bounds reaches the specified parameter.
+    pub fn type_parameter_bounds_reach(&self, parameter: TyParamName, owner: TyParamName) -> bool {
+        self.search_type_parameter_bounds(parameter, Some(owner))
+    }
+
+    fn search_type_parameter_bounds(
+        &self,
+        parameter: TyParamName,
+        owner: Option<TyParamName>,
+    ) -> bool {
+        fn matches<'a>(
             name: &'a str,
+            owner: Option<&str>,
             declarations: &HashMap<&'a str, &[(Ty, bool)]>,
             active: &mut HashSet<&'a str>,
             complete: &mut HashSet<&'a str>,
@@ -101,16 +115,15 @@ impl IrFile {
                 return false;
             }
             if !active.insert(name) {
-                return true;
+                return owner.is_none();
             }
             let mut mentioned = Vec::new();
             for &(bound, _) in declarations.get(name).copied().unwrap_or(&[]) {
                 type_parameters_named_by(bound, &mut mentioned);
             }
-            if mentioned
-                .into_iter()
-                .any(|name| has_cycle(name, declarations, active, complete))
-            {
+            if mentioned.into_iter().any(|name| {
+                owner == Some(name) || matches(name, owner, declarations, active, complete)
+            }) {
                 return true;
             }
             active.remove(name);
@@ -119,8 +132,9 @@ impl IrFile {
         }
 
         let declarations = self.type_parameter_declarations().into_iter().collect();
-        has_cycle(
+        matches(
             parameter.as_str(),
+            owner.map(|name| name.as_str()),
             &declarations,
             &mut HashSet::default(),
             &mut HashSet::default(),
