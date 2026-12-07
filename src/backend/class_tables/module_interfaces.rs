@@ -66,8 +66,14 @@ pub struct ModuleInterfaces {
 /// A member's parameters and result, or a property accessor's value type.
 #[derive(Clone, Debug)]
 pub(crate) enum Carriers {
-    Function { parameters: Box<[Ty]>, result: Ty },
-    Property,
+    Function {
+        parameters: Box<[Ty]>,
+        result: Ty,
+    },
+    Property {
+        accessor_parameters: Box<[Ty]>,
+        value: Ty,
+    },
 }
 
 impl NumberedInterface {
@@ -88,9 +94,9 @@ impl ModuleInterfaces {
                 .interfaces()
                 .flat_map(|(_, interface)| interface.members.iter())
                 .filter_map(|member| match member {
-                    ModuleInterfaceMember::Property { property, mutable } => {
-                        Some((*property, *mutable))
-                    }
+                    ModuleInterfaceMember::Property {
+                        property, mutable, ..
+                    } => Some((*property, *mutable)),
                     ModuleInterfaceMember::Function { .. } => None,
                 })
                 .collect(),
@@ -146,13 +152,21 @@ impl ModuleInterfaces {
                             },
                         );
                     }
-                    ModuleInterfaceMember::Property { property, .. } => {
-                        result
-                            .carriers
-                            .insert(PlanKey::Getter(*property), Carriers::Property);
-                        result
-                            .carriers
-                            .insert(PlanKey::Setter(*property), Carriers::Property);
+                    ModuleInterfaceMember::Property {
+                        property,
+                        accessor_parameters,
+                        value,
+                        ..
+                    } => {
+                        for key in [PlanKey::Getter(*property), PlanKey::Setter(*property)] {
+                            result.carriers.insert(
+                                key,
+                                Carriers::Property {
+                                    accessor_parameters: accessor_parameters.clone(),
+                                    value: *value,
+                                },
+                            );
+                        }
                     }
                 }
             }
@@ -269,7 +283,19 @@ impl ModuleInterfaces {
     pub fn function_carriers(&self, key: PlanKey) -> Option<(&[Ty], Ty)> {
         match self.carriers.get(&key)? {
             Carriers::Function { parameters, result } => Some((parameters, *result)),
-            Carriers::Property => None,
+            Carriers::Property { .. } => None,
+        }
+    }
+
+    /// What a numbered property member's accessors take after the dispatch receiver (its context
+    /// parameters, then a member extension's receiver), and the value type they carry.
+    pub fn property_carriers(&self, key: PlanKey) -> Option<(&[Ty], Ty)> {
+        match self.carriers.get(&key)? {
+            Carriers::Property {
+                accessor_parameters,
+                value,
+            } => Some((accessor_parameters, *value)),
+            Carriers::Function { .. } => None,
         }
     }
 
@@ -448,7 +474,9 @@ impl Numbering<'_> {
                 }
                 Ok(vec![group])
             }
-            ModuleInterfaceMember::Property { property, mutable } => {
+            ModuleInterfaceMember::Property {
+                property, mutable, ..
+            } => {
                 let accessors: &[bool] = if *mutable { &[false, true] } else { &[false] };
                 let mut groups = Vec::new();
                 for &setter in accessors {

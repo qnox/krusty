@@ -101,6 +101,10 @@ pub(crate) enum ModuleInterfaceMember {
     Property {
         property: PropertyId,
         mutable: bool,
+        /// What its accessors take after the dispatch receiver: its context parameters, then a
+        /// member extension's receiver. A setter takes `value` after them.
+        accessor_parameters: Box<[Ty]>,
+        value: Ty,
     },
 }
 
@@ -563,9 +567,25 @@ fn interface_members(
             }
             DeclarationKind::Property => {
                 let property = index.property_for_declaration(declaration)?;
+                let shape = index.property(property)?;
+                let signature = index.signature(declaration)?;
+                let mut parameters = signature
+                    .parameters
+                    .iter()
+                    .map(|parameter| parameter.get())
+                    .collect::<Vec<_>>();
+                if let Some(receiver) = shape.extension_receiver {
+                    let position = shape.context_parameter_count as usize;
+                    if position > parameters.len() {
+                        return None;
+                    }
+                    parameters.insert(position, receiver.get());
+                }
                 members.push(ModuleInterfaceMember::Property {
                     property,
                     mutable: flags.has(DeclarationFlags::MUTABLE),
+                    accessor_parameters: parameters.into_boxed_slice(),
+                    value: signature.result.get(),
                 });
             }
             _ => unreachable!("filtered to functions and properties above"),
