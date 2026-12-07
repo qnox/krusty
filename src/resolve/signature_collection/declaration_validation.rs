@@ -21,6 +21,11 @@ pub(in crate::resolve) fn supertype_reference_span(
         .unwrap_or(fallback)
 }
 
+/// A property's declaration can supply its accessors without owning their implementations.
+pub(super) const BODYLESS_PROPERTY_DECLARATION: u64 = crate::fir::DeclarationFlags::ABSTRACT
+    | crate::fir::DeclarationFlags::EXTERNAL
+    | crate::fir::DeclarationFlags::EXPECT;
+
 pub(in crate::resolve) fn validate_context_property(
     property: &PropDecl,
     abstract_allowed: bool,
@@ -40,7 +45,7 @@ pub(in crate::resolve) fn validate_context_property(
         property.is_lateinit,
         property.is_const,
         property.getter_reads_field,
-        abstract_allowed,
+        abstract_allowed || property.is_abstract || property.is_external || property.is_expect,
         diags,
     );
 }

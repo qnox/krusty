@@ -488,6 +488,7 @@ pub(super) fn compile_multifile(
                     module: box_reference_classes::MAIN_MODULE,
                     kotlin: &blocks,
                     common: 0,
+                    memberships: &[],
                     java: &java_blocks,
                     compiled_java: &[],
                 };
@@ -502,6 +503,7 @@ pub(super) fn compile_multifile(
         module: box_reference_classes::MAIN_MODULE,
         kotlin: &blocks,
         common: 0,
+        memberships: &[],
         java: &[],
         compiled_java: &java_blocks,
     };
@@ -617,6 +619,7 @@ pub(super) fn compile_blocks(
             module: box_reference_classes::MAIN_MODULE,
             kotlin: blocks,
             common: 0,
+            memberships: &[],
             java: &[],
             compiled_java: &[],
         },
@@ -637,6 +640,7 @@ struct UnitSources<'a> {
     module: &'a str,
     kotlin: &'a [(String, String)],
     common: usize,
+    memberships: &'a [krusty::source::SourceFragment],
     java: &'a [(String, String)],
     /// The unit's Java sources javac already compiled: not compiler inputs, but the module's
     /// leading directives may travel with one of them, and they still configure the unit.
@@ -657,6 +661,7 @@ fn compile_blocks_mixed(
         module,
         kotlin: blocks,
         common,
+        memberships,
         java: java_blocks,
         compiled_java,
     } = sources;
@@ -709,7 +714,11 @@ fn compile_blocks_mixed(
         .enumerate()
         .map(|(index, (stem, content))| {
             let input = krusty::source::SourceInput::kotlin(content).with_file_stem(stem);
-            if index < sources.common {
+            let input = match memberships.get(index) {
+                Some(fragment) => input.with_fragment(*fragment),
+                None => input,
+            };
+            if index < common {
                 input.common()
             } else {
                 input
@@ -864,10 +873,12 @@ fn compile_module_units(
         let (files, java_files) = (&m.files, &m.java_files);
         // The unit's `dependsOn` chain sources come first and are common sources, as in kotlinc's
         // `-Xcommon-sources` compilation of one platform module.
+        let memberships = m.source_memberships().map_err(harness)?;
         let kotlin_only = UnitSources {
             module: &m.name,
             kotlin: files,
             common: m.common_file_count,
+            memberships: &memberships,
             java: &[],
             compiled_java: &[],
         };
@@ -1056,5 +1067,84 @@ fn a_reused_classpath_reads_each_overlay_class_s_own_constants() {
     assert_eq!(
         constant(&case("public static final String X = null;")),
         Vec::<&str>::new()
+    );
+}
+
+/// `static final String X = null` is not a non-null constant, so kotlinc leaves it flexible and the
+/// elvis smart-cast makes `return x` legal. On a reused classpath the field must not keep another
+/// `JavaClass.X`: a previous constant freezes as an invalid property constant and the case reports
+/// a diagnostic kotlinc does not.
+#[test]
+fn a_null_final_static_string_matches_kotlinc_after_another_java_class() {
+    const KOTLIN: &str = "fun test(x1: String?): String {\n    \
+        val x: String?\n    \
+        x = x1 ?: JavaClass.X\n    \
+        return x\n}\n";
+    let source = |field: &str| {
+        format!(
+            "// FILE: JavaClass.java\npublic class JavaClass {{\n    {field}\n}}\n\n\
+             // FILE: main.kt\n{KOTLIN}"
+        )
+    };
+    let classpath = [common::stdlib_jar()];
+    let jdk = common::jdk_modules();
+    for field in [
+        "public static final String X = \"previousCase\";",
+        "public static final int X = 1;",
+        "public static final Object X = null;",
+        "public static String X = null;",
+    ] {
+        let _ = compile_box_case(&source(field), "main", &classpath, Some(&jdk), &|_| {});
+    }
+    let null_field = source("public static final String X = null;");
+    let (compiled, files) = recording_diagnostics(|| {
+        compile_box_case(&null_field, "main", &classpath, Some(&jdk), &|_| {})
+    });
+    let diagnostics = files
+        .iter()
+        .flat_map(|file| file.diagnostics.iter())
+        .map(|diagnostic| {
+            diagnostic
+                .name
+                .map(|name| name.as_str().to_string())
+                .unwrap_or_else(|| "<unnamed>".to_string())
+        })
+        .collect::<Vec<_>>();
+    let failure = match &compiled {
+        Ok(_) => String::new(),
+        Err(CompileFailure::Rejected { report, .. }) => report.clone(),
+        Err(CompileFailure::CommandLineRefused(refusal)) => refusal.messages.join("\n"),
+        Err(CompileFailure::Harness(reason)) => reason.clone(),
+    };
+    assert!(
+        compiled.is_ok() && diagnostics.is_empty(),
+        "reused classpath reported {diagnostics:?}\n{failure}"
+    );
+
+    let scratch = common::scratch_dir().expect("scratch directory");
+    let java = scratch.join("JavaClass.java");
+    let kotlin = scratch.join("main.kt");
+    let output = scratch.join("out");
+    std::fs::write(
+        &java,
+        "public class JavaClass {\n    public static final String X = null;\n}\n",
+    )
+    .expect("write Java");
+    std::fs::write(&kotlin, KOTLIN).expect("write Kotlin");
+    std::fs::create_dir_all(&output).expect("create kotlinc output");
+    let (code, stderr) = common::kotlinc_compile(&[
+        "-d".to_string(),
+        output.to_string_lossy().into_owned(),
+        "-cp".to_string(),
+        common::stdlib_jar().to_string_lossy().into_owned(),
+        java.to_string_lossy().into_owned(),
+        kotlin.to_string_lossy().into_owned(),
+    ])
+    .expect("reference kotlinc available");
+    let _ = std::fs::remove_dir_all(scratch);
+    assert_eq!(
+        (code, stderr.trim()),
+        (0, ""),
+        "kotlinc does not accept the null final field"
     );
 }

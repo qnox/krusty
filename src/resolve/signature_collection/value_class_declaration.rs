@@ -11,6 +11,8 @@
 use crate::ast::{ClassDecl, File, ValueClassKeyword};
 use crate::compilation_target::CompilationTarget;
 use crate::diag::{DiagSink, Span};
+use crate::fir::DeclarationFlags;
+use crate::resolve::ClassFlags;
 
 /// The written shape of one `value class` declaration.
 pub(super) struct ValueClassDeclaration {
@@ -21,6 +23,8 @@ pub(super) struct ValueClassDeclaration {
     pub(super) final_class: bool,
     /// `value object`: a singleton has no primary constructor and is a full value class.
     pub(super) singleton: bool,
+    /// An `expect` declaration whose language release lets it omit the primary constructor.
+    pub(super) constructor_optional: bool,
 }
 
 /// How the declaration is represented once its shape is checked.
@@ -30,28 +34,37 @@ pub(super) enum ValueClassRepresentation {
     Inline,
     /// A boxed full value class with structural `equals`/`hashCode`/`toString`.
     Full,
+    /// An `expect` declaration without a constructor: its `actual` fixes the representation, so
+    /// it is collected as an ordinary class.
+    Expected,
     /// Rejected with a diagnostic; collected as an ordinary class.
     Rejected,
 }
 
 impl ValueClassDeclaration {
     /// The written shape of `declaration`, when it is a value class: `parameter_count` primary
-    /// constructor parameters, `jvm_inline` when it is annotated `@JvmInline`, and `final_class`
-    /// when it is final.
+    /// constructor parameters and `jvm_inline` when it is annotated `@JvmInline`. The classifier
+    /// flags determine finality and whether an expected class may omit its primary constructor.
     pub(super) fn of(
         declaration: &ClassDecl,
         file: &File,
         parameter_count: usize,
         jvm_inline: bool,
-        final_class: bool,
+        flags: (ClassFlags, Option<DeclarationFlags>),
     ) -> Option<Self> {
+        let (classifier_flags, declaration_flags) = flags;
+        let singleton = declaration.is_singleton();
+        let is_expect = declaration_flags.is_some_and(|flags| flags.has(DeclarationFlags::EXPECT));
         Some(Self {
             keyword: declaration.value_class_keyword(file)?,
             parameters: declaration.primary_constructor_parameters_span,
             parameter_count,
             jvm_inline,
-            final_class,
-            singleton: declaration.is_singleton(),
+            final_class: classifier_flags.has(ClassFlags::FINAL),
+            singleton,
+            constructor_optional: is_expect
+                && !singleton
+                && file.language.expect_value_classes_without_primary_constructor,
         })
     }
 
@@ -67,6 +80,9 @@ impl ValueClassDeclaration {
         // `inline` modifier declares the class inline on every target.
         let jvm_inline = self.keyword.declares_inline || (annotation_required && self.jvm_inline);
         let Some(parameters) = self.parameters else {
+            if self.constructor_optional {
+                return ValueClassRepresentation::Expected;
+            }
             let missing = if !full_value_classes {
                 "primary constructor is required for value classes."
             } else if self.singleton {

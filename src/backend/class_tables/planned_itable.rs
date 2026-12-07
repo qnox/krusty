@@ -490,7 +490,7 @@ fn declared_body(
 ) -> Result<Slot, Unsupported> {
     let interface = || declaration.interface.render().replace('/', ".");
     let method = |fid: FunId| {
-        if ir.functions[fid as usize].body.is_some() {
+        if ir.has_implementation(fid) {
             Slot::Function(fid)
         } else {
             Slot::Abstract

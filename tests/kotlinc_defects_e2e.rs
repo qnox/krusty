@@ -321,6 +321,19 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             wasm: None,
             otherwise: &[],
         }),
+        Quirk::NativeReflectionRejectsRecursiveTypeParameterBounds => Some(Defect {
+            fixed_on: &[KotlincPlatform::Jvm],
+            source: include_str!("kotlinc_defects/recursiveCallableReturnType.kt"),
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Answer(
+                "Type parameters with recursive bounds are not yet supported in reflection"
+                    .to_string(),
+            ),
+            fixed: Outcome::Answer("OK".to_string()),
+            wasm: None,
+            otherwise: &[],
+        }),
         Quirk::NativeIntegerDivisionByZeroHasNoMessage => Some(Defect {
             fixed_on: &[KotlincPlatform::Jvm],
             source: INTEGER_DIVISION_BY_ZERO_MESSAGE,
@@ -812,6 +825,14 @@ fn every_fixable_quirk_and_only_one_has_a_program() {
             "{quirk:?}"
         );
     }
+}
+
+/// JVM kotlinc reads a null erased scalar result through the null-cast profile the Wasm defect
+/// program pins separately.
+#[test]
+fn jvm_oracle_for_null_erased_scalar_results() {
+    let source = include_str!("kotlinc_defects/nullErasedPrimitiveResult.kt");
+    assert_eq!(common::kotlinc_box_result(source), "NPE/NPE/CCE");
 }
 
 /// kotlinc gives the defect's outcome where the table says the release has it, and the fixed one

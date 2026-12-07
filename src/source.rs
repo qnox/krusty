@@ -133,6 +133,13 @@ pub(crate) struct ReplacedExpect {
     pub(crate) actual_source: u32,
 }
 
+/// The dependency function an actual typealias supplies for one expect member.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct ActualizedAliasFunction {
+    pub(crate) external: crate::fir::ExternalCallableId,
+    pub(crate) receiver: crate::types::Ty,
+}
+
 /// A top-level `actual` that stands for an `expect` declared in another source.
 pub(crate) struct ExpectStandIn {
     pub(crate) actual: crate::fir::DeclarationId,
@@ -149,6 +156,8 @@ pub struct SourceFragments {
     /// declare the same `expect` in several fragments (`ExpectRefinement`).
     expect_sources: crate::fx_hash::HashMap<crate::fir::DeclarationId, Vec<u32>>,
     alias_sources: crate::fx_hash::HashMap<crate::types::TypeName, u32>,
+    actualized_alias_functions:
+        crate::fx_hash::HashMap<crate::fir::DeclarationId, ActualizedAliasFunction>,
     /// The identities an `expect` classifier shares with the `actual typealias` actualizing it.
     aliased_expects: crate::fx_hash::HashSet<crate::types::TypeName>,
     /// Each top-level `expect` function or property a common source binds by its own signature,
@@ -164,9 +173,44 @@ impl SourceFragments {
             fragments: fragments.into_iter().collect(),
             expect_sources: Default::default(),
             alias_sources: Default::default(),
+            actualized_alias_functions: Default::default(),
             aliased_expects: Default::default(),
             replaced_expects: Default::default(),
         }
+    }
+
+    pub(crate) fn publish_actualized_alias_functions(
+        &mut self,
+        functions: crate::fx_hash::HashMap<crate::fir::DeclarationId, ActualizedAliasFunction>,
+    ) {
+        self.actualized_alias_functions = functions;
+    }
+
+    pub(crate) fn actualized_alias_function(
+        &self,
+        id: crate::fir::DeclarationId,
+    ) -> Option<ActualizedAliasFunction> {
+        self.actualized_alias_functions.get(&id).copied()
+    }
+
+    /// A source in the single leaf that emits this source's refined declarations.
+    /// Independent leaves have different implementations and furnish no shared view.
+    pub(crate) fn implementation_file(&self, source: u32) -> u32 {
+        let Some(fragment) = self.fragments.get(source as usize).copied().flatten() else {
+            return source;
+        };
+        let refined_by = self
+            .fragments
+            .iter()
+            .flatten()
+            .filter(|candidate| candidate.visible & fragment.member != 0)
+            .fold(0, |members, candidate| members | candidate.member);
+        self.fragments
+            .iter()
+            .position(|candidate| {
+                candidate.is_some_and(|candidate| candidate.visible & refined_by == refined_by)
+            })
+            .map_or(source, |file| file as u32)
     }
 
     pub(crate) fn has_library_provider(&self, source: u32) -> bool {

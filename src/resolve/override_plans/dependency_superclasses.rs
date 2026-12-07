@@ -40,16 +40,7 @@ pub(super) fn dependency_superclasses(
     template_superclasses: &[TypeName],
     declared_by_module: impl Fn(TypeName) -> bool,
 ) -> Vec<ResolvedDependencySuperclass> {
-    let module_ancestors = module_classes.iter().flat_map(|&classifier| {
-        index
-            .classifier_hierarchy(classifier)
-            .unwrap_or_default()
-            .iter()
-            .filter(|ancestor| ancestor.depth != 0)
-            .map(|ancestor| ancestor.classifier)
-            .collect::<Vec<_>>()
-    });
-    let template_ancestors = template_superclasses.iter().flat_map(|&classifier| {
+    let hierarchy = |classifier| {
         source
             .classifier(classifier)
             .map(|declaration| {
@@ -62,7 +53,30 @@ pub(super) fn dependency_superclasses(
                 .collect::<Vec<_>>()
             })
             .unwrap_or_default()
-    });
+    };
+    let module_ancestors = module_classes
+        .iter()
+        .flat_map(|&classifier| {
+            index
+                .classifier_hierarchy(classifier)
+                .unwrap_or_default()
+                .iter()
+                .filter(|ancestor| ancestor.depth != 0)
+                .map(|ancestor| ancestor.classifier)
+        })
+        .flat_map(|name| {
+            // The common class checks against its expect superclass. A refining source can
+            // actualize it with a dependency class whose layout the emitted subclass extends.
+            let implementation = index
+                .source_fragments()
+                .is_aliased_expect(name)
+                .then(|| index.type_alias_by_identity(name))
+                .flatten()
+                .into_iter()
+                .flat_map(|alias| hierarchy(alias.target));
+            std::iter::once(name).chain(implementation)
+        });
+    let template_ancestors = template_superclasses.iter().copied().flat_map(hierarchy);
     let mut seen = HashSet::default();
     let mut superclasses = Vec::new();
     for name in module_ancestors.chain(template_ancestors) {

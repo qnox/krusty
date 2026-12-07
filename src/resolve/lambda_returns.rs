@@ -1,7 +1,7 @@
 use crate::fx_hash::{HashMap, HashSet};
 
 use crate::ast::{Expr, ExprId, File, StmtId};
-use crate::types::{Ty, TyKind};
+use crate::types::{type_name, Ty, TyKind};
 
 use super::{Checker, CheckerScope};
 
@@ -24,6 +24,15 @@ pub(super) fn call_implicit_lambda_label(file: &File, call: ExprId) -> Option<&s
 pub enum ReturnTarget {
     Function,
     Lambda(ExprId),
+}
+
+/// Implementation details published by the checker for a source lambda.
+#[derive(Clone, Copy, Debug)]
+pub struct LambdaBodyFacts {
+    /// The body's own result before coercion to the selected function type's return.
+    pub inferred_result: Ty,
+    /// The suspend lambda's extension receiver directly declares `RestrictsSuspension`.
+    pub restricted_receiver: bool,
 }
 
 /// Where the lambda's result constraint came from. An open call-inference variable can currently
@@ -500,6 +509,27 @@ impl Checker<'_> {
         })
     }
 
+    /// Record the receiver's declaration property while checking the source lambda.
+    pub(super) fn record_lambda_receiver(&mut self, lambda: ExprId, receiver: Option<Ty>) {
+        let restricted = receiver.is_some_and(|ty| {
+            let TyKind::Obj(classifier, _) = ty.non_null().kind() else {
+                return false;
+            };
+            let marker = type_name("kotlin/coroutines/RestrictsSuspension");
+            self.applied_annotations
+                .classifier_has_annotation(classifier, marker)
+                || self.with_classifier_applied_annotations(classifier, |annotations| {
+                    annotations
+                        .iter()
+                        .any(|annotation| annotation.annotation == marker)
+                })
+        });
+        self.lambda_body_facts
+            .get_mut(&lambda)
+            .expect("checked lambda body has an inferred result")
+            .restricted_receiver = restricted;
+    }
+
     /// The lambda's result after its body has been typed. A `Unit` result from valueless exits is
     /// already fixed; completing an expectation-free generic tail as `Nothing` would drop it.
     pub(super) fn lambda_result_type(
@@ -529,7 +559,13 @@ impl Checker<'_> {
         // The body's own inferred result, before coercion to the selected function type's return.
         // A backend that specializes the implementation method's signature (kotlinc's indy
         // metafactory adaptation) reads this, not the caller-facing boundary type.
-        self.lambda_body_results.insert(lambda, inferred);
+        self.lambda_body_facts.insert(
+            lambda,
+            LambdaBodyFacts {
+                inferred_result: inferred,
+                restricted_receiver: false,
+            },
+        );
         match result_constraint {
             LambdaResultConstraint::Fixed(expected) => {
                 // An undeclared anonymous function's expression body is its value; a declared
