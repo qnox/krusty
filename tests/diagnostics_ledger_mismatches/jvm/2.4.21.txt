@@ -287,7 +287,6 @@ compiler/testData/diagnostics/tests/annotations/replaceWithIncorrectImports.kt
 compiler/testData/diagnostics/tests/annotations/requireKotlin.kt
 compiler/testData/diagnostics/tests/annotations/requiredAnnotationWithStarFakeOverrideAsImportedArgument.kt
 compiler/testData/diagnostics/tests/annotations/requiredAnnotationWithStarIncorrectImportedObjectArgument.kt
-compiler/testData/diagnostics/tests/annotations/requiredAnnotationWithTypealiasedImportedArgument.kt
 compiler/testData/diagnostics/tests/annotations/suppressInAnnotation.kt
 compiler/testData/diagnostics/tests/annotations/typeAnnotations.kt
 compiler/testData/diagnostics/tests/annotations/typeParameterAnnotationsInLocalClass.kt
@@ -5409,13 +5408,6 @@ compiler/testData/diagnostics/tests/typealias/functionalTypeWithParameterNameVis
 compiler/testData/diagnostics/tests/typealias/illegalTypeInTypeAliasExpansion.kt
 compiler/testData/diagnostics/tests/typealias/illegalTypeInTypeAliasExpansionDisabled.kt
 compiler/testData/diagnostics/tests/typealias/import.kt
-compiler/testData/diagnostics/tests/typealias/importFromTypeAliasExtendedInvokableObject.kt
-compiler/testData/diagnostics/tests/typealias/importFromTypeAliasFunctionReference.kt
-compiler/testData/diagnostics/tests/typealias/importFromTypeAliasInvokableObject.kt
-compiler/testData/diagnostics/tests/typealias/importFromTypeAliasNestedObjectFunMember.kt
-compiler/testData/diagnostics/tests/typealias/importFromTypeAliasObject.kt
-compiler/testData/diagnostics/tests/typealias/importFromTypeAliasObjectProperties.kt
-compiler/testData/diagnostics/tests/typealias/importMemberFromJavaViaAlias.kt
 compiler/testData/diagnostics/tests/typealias/inSupertypesList.kt
 compiler/testData/diagnostics/tests/typealias/inheritedNestedTypeAlias.kt
 compiler/testData/diagnostics/tests/typealias/inhreritedTypeAliasQualifiedByDerivedClass.kt
