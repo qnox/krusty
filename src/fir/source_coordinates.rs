@@ -36,7 +36,7 @@ impl ResolvedModuleIndex {
         let replaced = self.callable_origins.signatures.insert(declaration, span);
         assert!(
             replaced.is_none(),
-            "a package function signature origin may be published only once"
+            "a callable signature origin may be published only once"
         );
     }
 
