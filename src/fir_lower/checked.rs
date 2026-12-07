@@ -655,6 +655,12 @@ impl BodyLowering<'_> {
         receivers: CheckedPropertyReceivers<'_>,
         reflective: bool,
     ) -> Result<ExprId, FirLoweringFailure> {
+        let target =
+            super::expect_realization::realized_property_reference(self.index, reference.target);
+        let reference = super::property_references::CheckedPropertyReference {
+            target: &target,
+            ..reference
+        };
         match reference.target {
             FirPropertyReferenceTarget::Module(target) => {
                 self.index
