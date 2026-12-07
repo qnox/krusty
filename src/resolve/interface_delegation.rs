@@ -1216,21 +1216,17 @@ pub(super) fn publish_forwarding_surface(
 /// platform-only members are visible to generated forwarders on the leaf, not to source lookups.
 fn actual_interface_surface_source(
     symbols: &dyn SymbolSource,
-    index: &ResolvedModuleIndex,
+    fragments: &crate::source::SourceFragments,
     source_file: u32,
     interface: Ty,
 ) -> Option<u32> {
-    let fragments = index.source_fragments();
     let source = Some(source_file);
     let uses_actual_surface = crate::symbol_resolver::applied_hierarchy(symbols, interface)
         .into_iter()
-        .filter_map(|(classifier, _, _)| index.classifier_declaration(classifier))
-        .any(|declaration| {
-            let Some(anchor) = index.declaration_anchor(declaration) else {
-                return false;
-            };
-            let declared = Some(anchor.source.raw());
-            fragments.sees(source, declared, Some(declaration))
+        .filter_map(|(classifier, _, _)| symbols.classifier(classifier))
+        .any(|classifier| {
+            let declared = classifier.source_file;
+            fragments.sees(source, declared, classifier.stable_declaration)
                 && !fragments.sees(source, declared, None)
         });
     uses_actual_surface
@@ -1252,7 +1248,7 @@ pub(super) fn resolve_interface_delegation(
         table.libraries.as_ref() as &dyn SymbolSource,
     ]);
     let actual_surface_source =
-        actual_interface_surface_source(&symbols, index, source_file, interface);
+        actual_interface_surface_source(&symbols, &table.source_fragments, source_file, interface);
     let actual = actual_surface_source
         .map(|file| crate::module_symbols::ModuleSymbols::for_file(table, file));
     let actual_symbols = actual
@@ -1287,7 +1283,7 @@ pub(super) fn resolve_streamed_interface_delegation(
         platform as &dyn SymbolSource,
     ]);
     let actual_surface_source =
-        actual_interface_surface_source(&symbols, index, source_file, interface);
+        actual_interface_surface_source(&symbols, index.source_fragments(), source_file, interface);
     let actual =
         actual_surface_source.map(|file| crate::fir::StreamedModuleSymbols::for_file(index, file));
     let actual_symbols = actual
