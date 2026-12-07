@@ -2450,6 +2450,9 @@ pub struct IrFile {
     /// synthetic, an appended lambda impl, an access bridge) keeps its position after the declared
     /// members. Resolution-facing indexes never see the sorted order.
     pub fn_source_order: crate::fx_hash::HashMap<u32, u32>,
+    /// The span of a member function's signature, starting at its `fun` keyword, which a plugin
+    /// locates the declaration by. A package function's is on its [`IrPackageFunction`].
+    pub fn_signature_spans: crate::fx_hash::HashMap<u32, crate::diag::Span>,
     /// FunId → the position this `suspend` function's continuation class takes in the
     /// generated-class sequence its enclosing scope numbers, 1-based in declaration order.
     ///

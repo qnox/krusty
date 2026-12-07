@@ -609,6 +609,14 @@ fn the_compose_pass_rejects_what_it_does_not_cover() {
         42,
     );
     assert_compose_rejects(
+        "compose-open-member",
+        "open class Holder {\n@Composable open fun Render() {}\n}\n",
+        &[],
+        "1:1: error: krusty's Compose compiler plugin does not support the composable member or \
+         local function `Render` yet",
+        1,
+    );
+    assert_compose_rejects(
         "compose-function-type-with-result",
         "fun keep(content: @Composable () -> Int) {}\n",
         &[],

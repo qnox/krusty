@@ -90,11 +90,24 @@ pub(crate) fn finalize_streamed_top_level_conflicts(
         });
     }
 
+    // A member function's signature origin travels to common IR as a top-level one's does, for
+    // the plugins that locate a member declaration in its source.
+    for stub in headers.stubs.iter().filter(|stub| {
+        stub.kind == crate::fir::DeclarationKind::Function
+            && headers
+                .declarations
+                .anchor(stub.id)
+                .is_some_and(|anchor| anchor.owner.is_some())
+    }) {
+        if let Some(span) = streamed_callable_signature_span(headers, stub.id) {
+            index.publish_callable_signature_span(stub.id, span);
+        }
+    }
     let mut functions = Vec::with_capacity(entries.len());
     for entry in &entries {
         let span = streamed_callable_signature_span(headers, entry.declaration)
             .expect("a top-level callable must retain its signature origin");
-        index.publish_package_function_signature_span(entry.declaration, span);
+        index.publish_callable_signature_span(entry.declaration, span);
         let header = streamed_callable_header_by_declaration(headers, entry.declaration)
             .expect("a top-level function must retain its compact callable header");
         let Some(key) = TopLevelFunctionConflictKey::from_signature(

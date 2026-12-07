@@ -1431,6 +1431,9 @@ impl<'a> CommonIrBodySink<'a> {
                 self.ir.companion_blocks.place_function(function, owner);
             }
             self.ir.fn_source_names.insert(function, source_name);
+            if let Some(span) = class.and(index.callable_signature_span(declaration)) {
+                self.ir.fn_signature_spans.insert(function, span);
+            }
             self.ir.fn_source_order.insert(
                 function,
                 index

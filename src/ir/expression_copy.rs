@@ -401,6 +401,7 @@ fn expression_facts(ir: &mut IrFile, source: ExprId, target: ExprId, action: Exp
         declared_parameters: _,
         fn_debug_locals: _,
         fn_source_order: _,
+        fn_signature_spans: _,
         fn_continuation_ordinal: _,
         fn_contracts: _,
         class_signatures: _,
