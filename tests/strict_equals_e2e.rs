@@ -462,6 +462,22 @@ typealias AliasBound = EqualityBound
 class ViaAlias {
     override fun equals(@AliasBound(ViaAlias::class) other: Any?): Boolean = true
 }
+"#;
+    let imported = r#"// LANGUAGE: +StrictEquals
+
+import kotlin.EqualityBound as ImportedBound
+
+class ViaImport {
+    override fun equals(@ImportedBound(ViaImport::class) other: Any?): Boolean = true
+}
+"#;
+    let mut args = common::language_directives::kotlinc_args(source);
+    args.push("-Xrender-internal-diagnostic-names".into());
+    common::assert_error_blocks_match_kotlinc(
+        &[("ViaAlias.kt", source), ("ViaImport.kt", imported)],
+        &args,
+    );
+}
 
 #[test]
 fn equality_use_sites_preserve_smartcast_intersections() {
