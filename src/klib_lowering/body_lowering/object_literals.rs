@@ -401,6 +401,18 @@ impl<'a> BodyLowering<'a> {
             defaults: Box::new([]),
             default_prefix_count: local.prefix_count,
         });
+        // The primary constructor is the one this construction just built. Inline specialization
+        // instantiates its parameters, so they need not still spell the class's declared ones.
+        if self
+            .ir
+            .class_id_by_name(owner)
+            .is_some_and(|class| self.ir.classes[class as usize].has_primary_ctor)
+        {
+            self.ir.construction_targets.insert(
+                constructed,
+                crate::ir::IrConstructorTarget::UNRESTRICTED_PRIMARY,
+            );
+        }
         Ok(self.typed(constructed, Ty::obj_name(owner)))
     }
 
