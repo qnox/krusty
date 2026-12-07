@@ -9,7 +9,7 @@
 //! the dependency class's own hierarchy applied to its own formals.
 
 use crate::fir::{
-    DeclarationFlags, ExternalCallableId, ResolvedAppliedClassifier, ResolvedDependencyMember,
+    ExternalCallableId, ResolvedAppliedClassifier, ResolvedDependencyMember,
     ResolvedDependencySuperclass, ResolvedFunctionOverrideTarget, ResolvedModuleIndex,
     ResolvedPropertyOverrideTarget, ResolvedTy,
 };
@@ -41,9 +41,6 @@ pub(super) fn dependency_superclasses(
     declared_by_module: impl Fn(TypeName) -> bool,
 ) -> Vec<ResolvedDependencySuperclass> {
     let module_ancestors = module_classes.iter().flat_map(|&classifier| {
-        let source_file = index
-            .declaration_anchor(classifier)
-            .map(|anchor| anchor.source.raw());
         index
             .classifier_hierarchy(classifier)
             .unwrap_or_default()
@@ -51,11 +48,12 @@ pub(super) fn dependency_superclasses(
             .filter(|ancestor| ancestor.depth != 0)
             .flat_map(move |ancestor| {
                 let name = ancestor.classifier;
-                let realized = index
-                    .classifier_declaration_from(name, source_file)
-                    .and_then(|declaration| index.declaration_header(declaration))
-                    .filter(|header| header.flags.has(DeclarationFlags::EXPECT))
-                    .and_then(|_| index.actualized_expect_target(name));
+                let aliased_expect =
+                    std::iter::successors(Some(name), |owner| owner.nested_owner())
+                        .any(|owner| index.source_fragments().is_aliased_expect(owner));
+                let realized = aliased_expect
+                    .then(|| index.actualized_expect_target(name))
+                    .flatten();
                 // The module's checked common hierarchy names the expect. The dispatch plan
                 // also needs the actual alias target and its own possibly different ancestors.
                 let realized_hierarchy = realized
