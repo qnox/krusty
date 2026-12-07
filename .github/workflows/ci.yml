@@ -1081,15 +1081,31 @@ jobs:
           # cases. A key hit is never re-saved, so the key changes whenever those inputs do.
           key: box-cli-diagnostics-and-generator-corpus-v4-${{ matrix.version }}-${{ hashFiles('scripts/box_selection.py', 'tests/box_selection_sources.txt') }}
       # Inherited expectations compare the checked-out test input with the release that
-      # recorded it. Provision the older pins before applying the current row's offline cache rule.
-      - name: provision predecessor corpora (${{ matrix.version }})
+      # recorded it. Select the owner of each inventory used for that comparison.
+      - name: provision inherited inventory corpora (${{ matrix.version }})
         env:
           CURRENT_KOTLIN_VERSION: ${{ matrix.version }}
+          CONFORMANCE_TARGET: ${{ matrix.target }}
         run: |
           set -euo pipefail
           versions=$(just kotlin-versions)
-          for version in $versions; do
-            if [ "$version" = "$CURRENT_KOTLIN_VERSION" ]; then break; fi
+          if [[ "$CONFORMANCE_TARGET" == jvm ]]; then
+            inventories=(tests/{box_expected_not_applicable,cli_expected_not_applicable,cli_expected_failures}/jvm)
+          else
+            inventories=("tests/box_expected_not_applicable/${CONFORMANCE_TARGET}-klib")
+          fi
+          declare -A predecessors=()
+          for inventory in "${inventories[@]}"; do
+            owner=
+            for version in $versions; do
+              if [[ -f "$inventory/$version.txt" ]]; then owner=$version; fi
+              if [[ "$version" == "$CURRENT_KOTLIN_VERSION" ]]; then break; fi
+            done
+            if [[ -n "$owner" && "$owner" != "$CURRENT_KOTLIN_VERSION" ]]; then
+              predecessors[$owner]=1
+            fi
+          done
+          for version in "${!predecessors[@]}"; do
             just box-corpus "$version" >/dev/null
           done
       # A hit must already hold every corpus input: provisioning then refuses to fetch.
