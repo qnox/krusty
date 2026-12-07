@@ -47,8 +47,7 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
         files,
         &*libraries,
         diags,
-        compact_headers,
-        compact_local_contexts,
+        pass_one,
         frontend_plugins,
     );
     let SourceTypeUniverse {
