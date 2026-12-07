@@ -136,7 +136,6 @@ pub(crate) use builtin_implementation::{
 };
 pub(crate) use checked_annotation_publication::publish_checked_declaration_annotations;
 pub(crate) use checked_constant_publication::publish_checked_compile_time_constants;
-pub(crate) use lexical_policies::publish_file_annotations;
 pub(crate) use type_use_annotation_publication::publish_checked_type_use_annotations;
 pub(crate) use upper_bound_violations::check_finalized_top_level_type_alias_bounds;
 mod body_local_hierarchy;
