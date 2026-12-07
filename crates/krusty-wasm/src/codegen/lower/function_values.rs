@@ -684,6 +684,11 @@ impl Body<'_> {
                 LambdaEntry::Body(_) => {
                     return Err("a functional interface member whose body is no function".into())
                 }
+                LambdaEntry::ModuleAccessor { .. } => {
+                    return Err(
+                        "a functional interface property default declared in another file".into(),
+                    )
+                }
                 LambdaEntry::ModuleFunction(callable) => {
                     let (params, result) = self
                         .numbers

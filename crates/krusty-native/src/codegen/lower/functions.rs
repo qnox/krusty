@@ -791,6 +791,11 @@ impl<'a> FileLowering<'a> {
                 }
                 LambdaEntry::Body(slot) => model::Slot::lambda_object_body(slot),
                 LambdaEntry::ModuleFunction(callable) => model::Slot::ModuleFunction(callable),
+                LambdaEntry::ModuleAccessor { .. } => {
+                    return Err(declined!(
+                        "a functional interface property default declared in another file"
+                    ));
+                }
             };
         }
         let mut itable = self.table_functions(&itable_template, None)?;
