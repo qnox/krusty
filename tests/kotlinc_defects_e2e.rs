@@ -1283,6 +1283,29 @@ fn contextual_extension_receiver_reports_the_reference_diagnostics_on_each_targe
     }
 }
 
+#[test]
+fn contextual_associated_properties_require_a_unique_applicable_declaration() {
+    const SOURCE: &str = include_str!("kotlinc_defects/contextualAssociatedPropertySelection.kt");
+    const FILE: &str = "ContextualAssociated.kt";
+    let args = common::language_directives::kotlinc_args(SOURCE);
+    let diagnostics = common::compiler_diagnostics_with_reference_args(&[(FILE, SOURCE)], &[], &args);
+    common::expect_identical_rejection(&diagnostics, "contextual associated properties");
+    assert_eq!(
+        common::compiler_errors(&diagnostics.reference_stderr),
+        [
+            (10, 26, "unresolved reference 'required'."),
+            (11, 13, "unresolved reference 'required'."),
+            (12, 10, "no context argument for 'label: String' found."),
+        ]
+        .map(|(line, column, message)| common::CompilerError {
+            file: FILE.to_owned(),
+            line,
+            column,
+            message: message.to_owned(),
+        })
+    );
+}
+
 /// Under `-Xfix-kotlinc-defects`, the two reads of the equal extension properties are ambiguous,
 /// and so is each invoke call the defect lets kotlinc bind (with and without a lambda): the complete
 /// diagnostics, in order.
