@@ -478,11 +478,6 @@ pub struct PluginExpressionDeclaration {
 }
 
 pub trait SemanticPlatform: crate::symbol_source::SymbolSource {
-    /// Whether this backend requires the annotation before ordinary annotation resolution.
-    fn requires_platform_annotation(&self, _classifier: TypeName) -> bool {
-        false
-    }
-
     fn klib_dependency_body_facts(&self) -> Option<DependencyBodyFacts<'_>> {
         None
     }
