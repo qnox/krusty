@@ -988,6 +988,14 @@ void kt_throw_legacy_initializer_failure(kt_boolean first_attempt) {
                                         kt_string_utf8(message, (kt_int)(sizeof(message) - 1)), cause));
 }
 
+/* A file initializer propagates an Error directly, on both Native protocols. */
+void kt_wrap_legacy_file_initialization_failure(void) {
+    KRef cause = kt_pending_exception();
+    if (cause != NULL && !kt_is_instance(cause, &kt_type_error)) {
+        kt_throw_legacy_initializer_failure(true);
+    }
+}
+
 /* A `catch` clause took it: nothing is in flight any more. */
 void kt_clear_pending(void) { kt_pending = NULL; }
 

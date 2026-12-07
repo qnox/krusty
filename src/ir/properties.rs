@@ -295,6 +295,38 @@ pub struct IrPropertyModifiers {
 }
 
 impl IrPropertyModifiers {
+    /// Modality and accessor shape Kotlin metadata records for a source property.
+    ///
+    /// An `override` that is not marked `final` carries [`crate::fir::DeclarationFlags::OPEN`].
+    /// An interface member is open when it has a getter and abstract when it does not.
+    pub(crate) fn from_declaration_flags(
+        flags: crate::fir::DeclarationFlags,
+        in_interface: bool,
+    ) -> Self {
+        let delegated = flags.has(crate::fir::DeclarationFlags::DELEGATED);
+        let declared_getter = flags.has(crate::fir::DeclarationFlags::CUSTOM_GETTER) || delegated;
+        let modality = if flags.has(crate::fir::DeclarationFlags::ABSTRACT)
+            || (in_interface && !declared_getter)
+        {
+            IrPropertyModality::Abstract
+        } else if flags.has(crate::fir::DeclarationFlags::OPEN) || in_interface {
+            IrPropertyModality::Open
+        } else {
+            IrPropertyModality::Final
+        };
+        Self {
+            modality,
+            declared_getter,
+            declared_setter: flags.has(crate::fir::DeclarationFlags::SETTER_HAS_BODY)
+                || (delegated && flags.has(crate::fir::DeclarationFlags::MUTABLE)),
+            delegated,
+            lateinit: flags.has(crate::fir::DeclarationFlags::LATEINIT),
+            member_kind: IrMemberKind::Declaration,
+            getter_inline: false,
+            setter_inline: false,
+        }
+    }
+
     /// Whether an access to a member property declared with these modifiers dispatches on its
     /// receiver's class: its modality is open or abstract (an interface member, and an `override`
     /// not marked `final`, included). A private property and a value class's property are final,

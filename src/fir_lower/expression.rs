@@ -1643,11 +1643,38 @@ impl BodyLowering<'_> {
                 self.ir.set_source_line_if_absent(selected, source_line);
             }
         }
+        self.record_declared_property_read(call, declared);
         let coercion = self
             .ir
             .add_expr(IrExpr::type_op(IrTypeOp::ImplicitCoercion, call, result));
         self.ir.declaration_result_coercions.insert(coercion);
         coercion
+    }
+
+    /// A property read has no call to carry the declaration's result type, so the read carries
+    /// it: the conversion beneath it depends on whether the declaration returns a type parameter,
+    /// which the storage type a target gives the read cannot say.
+    fn record_declared_property_read(&mut self, mut read: ExprId, declared: Option<Ty>) {
+        let Some(declared) = declared else { return };
+        while let IrExpr::Block {
+            value: Some(value), ..
+        } = self.ir.expr(read)
+        {
+            read = *value;
+        }
+        let is_read = match self.ir.expr(read) {
+            IrExpr::GetField { .. } | IrExpr::PropertyRead { .. } => true,
+            IrExpr::Checked(operation) => {
+                matches!(
+                    **operation,
+                    crate::ir::IrCheckedOperation::PropertyRead { .. }
+                )
+            }
+            _ => false,
+        };
+        if is_read {
+            self.ir.call_declared_ret.insert(read, declared);
+        }
     }
 
     pub(super) fn expression_with_conversion(

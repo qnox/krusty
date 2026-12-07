@@ -20,12 +20,15 @@ use crate::metadata::klib_ir::tree::{
 use crate::metadata::klib_ir::KlibIrSymbol;
 use crate::types::{ContextParameterKind, Ty, TypeName};
 
-/// One enclosing value stored in an object literal's constructor.
+/// One enclosing value a class's instance stores: a value an object literal's constructor
+/// captures, or the outer instance an inner class's constructor receives.
 #[derive(Clone, Copy)]
 pub(super) struct CaptureField {
     pub(super) class: ClassId,
     pub(super) index: u32,
     pub(super) class_name: TypeName,
+    /// The field holds the instance of the class enclosing an inner class.
+    pub(super) outer_instance: bool,
 }
 
 /// An object literal's delegation to a superclass constructor: the operands evaluated where the
@@ -328,6 +331,7 @@ impl<'a> BodyLowering<'a> {
                     class: class_id,
                     index: u32::try_from(index).expect("a field index fits u32"),
                     class_name: owner,
+                    outer_instance: false,
                 },
             );
         }

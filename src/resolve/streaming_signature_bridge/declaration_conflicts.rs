@@ -72,13 +72,7 @@ pub(crate) fn finalize_streamed_top_level_conflicts(
         };
         let entry_point = shape.entry_parameters();
         let box_entry = shape.is_box_entry(|result| {
-            let oracle = crate::symbol_resolver::SourceOracle(&*table.libraries);
-            crate::assignable::is_subtype(
-                &crate::assignable::TyCtx::new(),
-                &oracle,
-                result,
-                Ty::nullable(Ty::String),
-            )
+            crate::fir::result_is_string_in_source(index, &*table.libraries, stub.source, result)
         });
         entries.push(Entry {
             declaration: stub.id,

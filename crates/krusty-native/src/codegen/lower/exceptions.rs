@@ -98,6 +98,19 @@ impl BodyLowering<'_, '_, '_> {
         Ok(())
     }
 
+    pub(super) fn wrap_pending_file_initialization_failure(&mut self) -> Result<(), Unsupported> {
+        if self.file.ir.remembers_klib_initializer_failures() {
+            return self.wrap_pending_initialization_failure();
+        }
+        self.runtime_call_unchecked(
+            "kt_wrap_legacy_file_initialization_failure",
+            &[],
+            Ty::Unit,
+            &[],
+        )?;
+        Ok(())
+    }
+
     pub(super) fn wrap_pending_class_initialization_failure(&mut self) -> Result<(), Unsupported> {
         if self.file.ir.remembers_klib_initializer_failures() {
             self.wrap_pending_initialization_failure()
@@ -122,13 +135,17 @@ impl BodyLowering<'_, '_, '_> {
 
     /// Propagate the failure of a previous initialization attempt.
     pub(super) fn throw_failed_initialization(&mut self, message: &str) -> Result<(), Unsupported> {
-        let message = self.string_literal(message.as_bytes())?;
-        self.runtime_call_unchecked(
-            "kt_throw_failed_initialization",
-            &[Ty::String],
-            Ty::Unit,
-            &[message],
-        )?;
+        if self.file.ir.remembers_klib_initializer_failures() {
+            let message = self.string_literal(message.as_bytes())?;
+            self.runtime_call_unchecked(
+                "kt_throw_failed_initialization",
+                &[Ty::String],
+                Ty::Unit,
+                &[message],
+            )?;
+        } else {
+            self.throw_legacy_initializer_failure(false)?;
+        }
         self.unwind_failed_initialization();
         Ok(())
     }
@@ -137,13 +154,7 @@ impl BodyLowering<'_, '_, '_> {
         &mut self,
         owner: &str,
     ) -> Result<(), Unsupported> {
-        if self.file.ir.remembers_klib_initializer_failures() {
-            return self
-                .throw_failed_initialization(&format!("Could not initialize class {owner}"));
-        }
-        self.throw_legacy_initializer_failure(false)?;
-        self.unwind_failed_initialization();
-        Ok(())
+        self.throw_failed_initialization(&format!("Could not initialize class {owner}"))
     }
 
     fn unwind_failed_initialization(&mut self) {

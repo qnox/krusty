@@ -1,3 +1,4 @@
+use super::{Checker, ImplicitReceiver};
 use crate::symbol_resolver::{ClassifierCompanionInstance, SymbolResolver};
 use crate::types::{Ty, TypeName};
 
@@ -31,6 +32,43 @@ pub(super) fn classifier_singleton_value(
         classifier: companion,
         companion_owner: Some(internal),
     })
+}
+
+impl Checker<'_> {
+    /// The class receiver is the instance method's `this`, not the object's `INSTANCE` field.
+    ///
+    /// An extension member is still that method: the extension receiver is current, and the
+    /// object's own dispatch receiver stays `aload_0`. A class nested in the object does not own
+    /// that label, so its use of the object keeps `INSTANCE`. A non-inline lambda in a property
+    /// initializer is lowered in `<clinit>`, where kotlinc reads `INSTANCE` instead of capturing
+    /// the method `this`; a lambda in an instance method still captures that `this`.
+    pub(super) fn object_method_dispatch_this(&self, receiver: &ImplicitReceiver) -> bool {
+        if self.in_property_initializer && self.property_initializer_lambda() {
+            return false;
+        }
+        receiver.class_receiver
+            && self
+                .this_labels
+                .iter()
+                .rev()
+                .find(|(_, _, class_label, _)| *class_label)
+                .is_some_and(|(_, ty, _, _)| *ty == receiver.ty)
+    }
+
+    fn property_initializer_lambda(&self) -> bool {
+        self.this_labels.iter().any(|(_, _, _, role)| {
+            matches!(role, Some(super::ReceiverDeclarationRole::Lambda { .. }))
+        })
+    }
+
+    /// Check a property initializer. Its non-inline lambdas read an enclosing object as `INSTANCE`.
+    pub(super) fn with_property_initializer<T>(&mut self, body: impl FnOnce(&mut Self) -> T) -> T {
+        let previous = self.in_property_initializer;
+        self.in_property_initializer = true;
+        let result = body(self);
+        self.in_property_initializer = previous;
+        result
+    }
 }
 
 /// Preserve the exact runtime identity of a singleton selected from the implicit receiver tower.
