@@ -488,6 +488,7 @@ pub(super) fn compile_multifile(
                     module: box_reference_classes::MAIN_MODULE,
                     kotlin: &blocks,
                     common: 0,
+                    memberships: &[],
                     java: &java_blocks,
                     compiled_java: &[],
                 };
@@ -502,6 +503,7 @@ pub(super) fn compile_multifile(
         module: box_reference_classes::MAIN_MODULE,
         kotlin: &blocks,
         common: 0,
+        memberships: &[],
         java: &[],
         compiled_java: &java_blocks,
     };
@@ -617,6 +619,7 @@ pub(super) fn compile_blocks(
             module: box_reference_classes::MAIN_MODULE,
             kotlin: blocks,
             common: 0,
+            memberships: &[],
             java: &[],
             compiled_java: &[],
         },
@@ -637,6 +640,7 @@ struct UnitSources<'a> {
     module: &'a str,
     kotlin: &'a [(String, String)],
     common: usize,
+    memberships: &'a [krusty::source::SourceFragment],
     java: &'a [(String, String)],
     /// The unit's Java sources javac already compiled: not compiler inputs, but the module's
     /// leading directives may travel with one of them, and they still configure the unit.
@@ -657,6 +661,7 @@ fn compile_blocks_mixed(
         module,
         kotlin: blocks,
         common,
+        memberships,
         java: java_blocks,
         compiled_java,
     } = sources;
@@ -709,7 +714,11 @@ fn compile_blocks_mixed(
         .enumerate()
         .map(|(index, (stem, content))| {
             let input = krusty::source::SourceInput::kotlin(content).with_file_stem(stem);
-            if index < sources.common {
+            let input = match memberships.get(index) {
+                Some(fragment) => input.with_fragment(*fragment),
+                None => input,
+            };
+            if index < common {
                 input.common()
             } else {
                 input
@@ -864,10 +873,12 @@ fn compile_module_units(
         let (files, java_files) = (&m.files, &m.java_files);
         // The unit's `dependsOn` chain sources come first and are common sources, as in kotlinc's
         // `-Xcommon-sources` compilation of one platform module.
+        let memberships = m.source_memberships().map_err(harness)?;
         let kotlin_only = UnitSources {
             module: &m.name,
             kotlin: files,
             common: m.common_file_count,
+            memberships: &memberships,
             java: &[],
             compiled_java: &[],
         };
