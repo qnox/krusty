@@ -27942,7 +27942,8 @@ impl<'a> Checker<'a> {
         self.implicit_receiver_types(scope)
     }
 
-    /// Publish the selected bare-member receiver and record its capture and DSL scope.
+    /// Preserve the receiver selected for a bare member access, including a receiver-lambda capture.
+    /// Lowering must not repeat this lookup.
     fn mark_implicit_receiver_selection(&mut self, expression: ExprId, receiver: ImplicitReceiver) {
         if receiver.ty != receiver.declared_ty {
             if let Some(owner) = receiver.ty.non_null().obj_internal() {
