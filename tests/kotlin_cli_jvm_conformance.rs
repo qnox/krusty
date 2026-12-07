@@ -816,6 +816,33 @@ fn load_expectation(path: &Path) -> BTreeSet<String> {
         .unwrap_or_else(|error| panic!("invalid expectation {}: {error}", path.display()))
 }
 
+/// A passing case with a changed upstream command or oracle is a new test input. The predecessor
+/// still checks the exact baseline it recorded for its own inputs.
+fn remove_obsolete_inherited_cli_expectations(
+    toolchain: &Toolchain,
+    inventory: &Path,
+    outcomes: &BTreeMap<String, Outcome>,
+    expected: &mut BTreeSet<String>,
+) {
+    let Some(previous) =
+        box_ratchet::pinned_inventory_predecessor(&toolchain.root, inventory, toolchain.reference)
+    else {
+        return;
+    };
+    expected.retain(|key| {
+        if !matches!(outcomes.get(key), Some(Outcome::Pass)) {
+            return true;
+        }
+        let args = Path::new("compiler/testData/cli/jvm").join(key);
+        let output = args.with_extension("out");
+        let check = |file| box_ratchet::pinned_input_change(&previous, &toolchain.root, file);
+        !matches!(
+            (check(&args), check(&output)),
+            (Some(true), Some(_)) | (Some(_), Some(true))
+        )
+    });
+}
+
 fn render_failures(version: KotlinVersion, failures: &BTreeSet<String>) -> String {
     let mut text = format!(
         "# Kotlin {version} compiler/testData/cli/jvm cases krusty does not reproduce yet, relative to\n\
@@ -834,8 +861,14 @@ fn krusty_reproduces_kotlincs_cli_test_corpus() {
     let toolchain = Toolchain::new(common::krusty_binary(), None);
     let version = toolchain.reference;
     let outcomes = run_corpus(&toolchain, None);
-    let not_applicable =
-        load_expectation(&expectation_path("cli_expected_not_applicable", version));
+    let applicability_path = expectation_path("cli_expected_not_applicable", version);
+    let mut not_applicable = load_expectation(&applicability_path);
+    remove_obsolete_inherited_cli_expectations(
+        &toolchain,
+        &applicability_path,
+        &outcomes,
+        &mut not_applicable,
+    );
 
     let mut failed = BTreeMap::new();
     let mut passed = 0;
@@ -888,7 +921,13 @@ fn krusty_reproduces_kotlincs_cli_test_corpus() {
         .unwrap_or_else(|error| panic!("record the {version} CLI expectations: {error}"));
     }
     let failures_path = expectation_path("cli_expected_failures", version);
-    let expected_failures = load_expectation(&failures_path);
+    let mut expected_failures = load_expectation(&failures_path);
+    remove_obsolete_inherited_cli_expectations(
+        &toolchain,
+        &failures_path,
+        &outcomes,
+        &mut expected_failures,
+    );
     for key in failing.difference(&expected_failures) {
         problems.push(format!("{key}: newly fails: {}", failed[key]));
     }
@@ -956,15 +995,19 @@ fn the_reference_compiler_reproduces_every_applicable_cli_case() {
         });
     toolchain.jvm_version = jvm_runtime_version(&java_home);
     toolchain.java_home = Some(java_home);
-    let not_applicable = load_expectation(&expectation_path(
-        "cli_expected_not_applicable",
-        toolchain.reference,
-    ));
+    let applicability_path = expectation_path("cli_expected_not_applicable", toolchain.reference);
+    let mut not_applicable = load_expectation(&applicability_path);
     let outcomes = run_corpus(
         &toolchain,
         Some(&Recording {
             not_applicable: &not_applicable,
         }),
+    );
+    remove_obsolete_inherited_cli_expectations(
+        &toolchain,
+        &applicability_path,
+        &outcomes,
+        &mut not_applicable,
     );
     let mut problems = Vec::new();
     for (key, outcome) in &outcomes {
