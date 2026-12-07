@@ -11,6 +11,34 @@ const FIRST: &str =
     "package p\nclass A(val x: Int) { fun f() = x + 1 }\nfun top(): String = \"a\"\n";
 const SECOND: &str = "package p\nfun useA() = A(1).f()\n";
 
+#[test]
+fn aliases_inherit_the_restrictions_of_their_resolved_annotation() {
+    let source = "package p\ntypealias Direct = kotlin.Deprecated\ntypealias Chain = Direct\ntypealias JvmOnly = kotlin.jvm.JvmName\ntypealias Ordinary = kotlin.Suppress\n";
+    for (language, severity, exit) in [("2.3", "WARNING", 0), ("2.4", "ERROR", 1)] {
+        let compiled = compile_sources(source, "package other\n", |_, _| {
+            vec![
+                "-language-version".to_string(),
+                language.to_string(),
+                "-Xrender-internal-diagnostic-names".to_string(),
+            ]
+        });
+        assert_eq!(compiled.kotlinc.0, exit, "{}", compiled.kotlinc.1);
+        assert_eq!(
+            compiled
+                .kotlinc
+                .1
+                .matches(&format!(
+                    "[TYPEALIAS_EXPANDS_TO_COMPILER_REQUIRED_ANNOTATION_{severity}]"
+                ))
+                .count(),
+            3,
+            "{}",
+            compiled.kotlinc.1,
+        );
+        assert_eq!(compiled.krusty, compiled.kotlinc);
+    }
+}
+
 fn files(dir: &Path) -> Vec<(String, Vec<u8>)> {
     let mut found = Vec::new();
     let mut pending = vec![dir.to_path_buf()];
