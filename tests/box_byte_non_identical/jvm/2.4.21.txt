@@ -1815,6 +1815,7 @@ regressions/primitiveArrayStorage.kt
 regressions/primitiveTypeTests.kt
 regressions/propertyInitializedByFunctionOfSameName.kt
 regressions/propertyReferenceIdentityAcrossModules.kt
+regressions/propertyReferencesToOtherFileDeclarations.kt
 regressions/rangeEqualityThroughProgression.kt
 regressions/referenceArrayStoreEvaluatesValueBeforeBoundsCheck.kt
 regressions/safeCallLambdaImplicitLabel.kt
