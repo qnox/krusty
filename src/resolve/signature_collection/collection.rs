@@ -4116,6 +4116,38 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
             })
             .unwrap_or_default();
         for (alias, formals, target) in &file_type_aliases[file_index] {
+            let declaration = compact_headers.and_then(|headers| {
+                headers.stubs.iter().find(|stub| {
+                    stub.source.raw() as usize == file_index
+                        && stub.kind == crate::fir::DeclarationKind::TypeAlias
+                        && headers
+                            .declarations
+                            .anchor(stub.id)
+                            .is_some_and(|anchor| anchor.owner.is_none())
+                        && stub
+                            .lookup_name
+                            .and_then(|name| headers.lookup_names.get(name))
+                            == Some(alias.as_str())
+                })
+            });
+            let declaration_annotations = match (compact_headers, declaration) {
+                (Some(headers), Some(stub)) => compact_declaration_annotation_identities(
+                    headers,
+                    Some(stub.id),
+                    &table.resolved_annotations,
+                ),
+                _ => files[file_index]
+                    .type_alias_decls
+                    .iter()
+                    .find(|written| written.name == *alias)
+                    .map(|written| {
+                        resolved_annotation_identities(
+                            &written.annotations,
+                            &file_class_names[file_index],
+                        )
+                    })
+                    .unwrap_or_default(),
+            };
             let alias = SourceAlias {
                 identity: crate::types::type_name_child(package, alias),
                 declaration_name: crate::types::ClassifierDeclarationName::TopLevel {
@@ -4125,6 +4157,7 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                 nested_in: None,
                 formals,
                 target,
+                declaration_annotations,
             };
             let scope = SourceAliasScope {
                 visible_aliases: &visible_aliases,
@@ -4217,6 +4250,10 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                     nested_in: Some((alias_owner, &alias.name)),
                     formals: &alias.type_params,
                     target: &alias.target,
+                    declaration_annotations: resolved_annotation_identities(
+                        &alias.annotations,
+                        &nested_names,
+                    ),
                 };
                 let scope = SourceAliasScope {
                     visible_aliases: &nested_visible,

@@ -2118,10 +2118,11 @@ pub fn extract_file_header_syntax(
             |_| false,
         );
         let target = headers.add_type(&alias.target, names);
+        let annotations = annotation_types(headers, names, &alias.annotations);
         headers.insert_declaration(HeaderDeclaration {
             declaration,
             name_span: Some(alias.name_span),
-            annotations: HeaderTypeRange::default(),
+            annotations,
             annotation_class_literals: HeaderParameterAnnotationClassLiteralRange::default(),
             kind: HeaderDeclarationKind::TypeAlias {
                 type_parameters,

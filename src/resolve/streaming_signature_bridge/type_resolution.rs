@@ -1,6 +1,7 @@
 //! Structural site ownership for compact signature type resolution.
 
 use super::*;
+use crate::resolve::type_spellings::ResolvedTypeSpelling;
 
 /// One structural compact type occurrence being resolved. Only the root owns a graph origin for
 /// inferred-result abbreviation; every descendant carries an explicit declaration-header site.
@@ -55,58 +56,62 @@ impl ProductionSignatureSemantics<'_> {
             include_scope_owner_body,
             selected_site,
         )?;
-        if let Some(syntax) = selected_site.and_then(|site| site.syntax) {
-            let mut spelling = self.selected_types.spelling(syntax).unwrap_or_default();
-            spelling.resolved = Some(resolved);
-            self.selected_types.record_spelling(syntax, spelling);
-        }
-        if let Some(syntax) = selected_site.and_then(|site| site.graph_syntax) {
-            let mut spelling = self
-                .selected_types
-                .graph_spelling(syntax)
-                .unwrap_or_default();
-            spelling.resolved = Some(resolved);
-            self.selected_types.record_graph_spelling(syntax, spelling);
-        }
-        if let Some(application) = selected_site.and_then(|site| site.application) {
-            let mut spelling = self
-                .selected_types
-                .application(application)
-                .unwrap_or_default();
-            spelling.resolved = Some(resolved);
-            self.selected_types
-                .record_application(application, spelling);
-        }
-        if let Some(node) = selected_site.and_then(|site| site.local_template) {
-            let mut spelling = self
-                .selected_types
-                .local_template_node(node)
-                .unwrap_or_default();
-            spelling.resolved = Some(resolved);
-            self.selected_types
-                .record_local_template_node(node, spelling);
-        }
+        self.record_type_spelling_projection(selected_site, resolved);
         Some(resolved)
+    }
+
+    /// A receiver written with a type alias carries the DSL markers from that alias and the
+    /// aliases it expands through. Use the already-selected receiver alias, so a nearby ordinary
+    /// classifier or a shadowed alias cannot acquire the markers.
+    pub(super) fn record_function_alias_receiver_markers(
+        &self,
+        scope: crate::fir::SignatureScope,
+        reference: &TypeRef,
+        site: Option<SelectedTypeSite>,
+        function: Ty,
+    ) -> Ty {
+        if self.table.source_alias_annotations.is_empty() {
+            return function;
+        }
+        let TyKind::Fun(signature) = function.kind() else {
+            return function;
+        };
+        if !signature.has_receiver {
+            return function;
+        }
+        let Some(receiver) = reference.fun_params.get(signature.context_count) else {
+            return function;
+        };
+        let Some(site) = self.selected_type_child(site, reference, receiver) else {
+            return function;
+        };
+        let facts = &self.selected_types;
+        let binding = site
+            .syntax
+            .and_then(|id| facts.spelling(id))
+            .or_else(|| site.graph_syntax.and_then(|id| facts.graph_spelling(id)))
+            .or_else(|| site.application.and_then(|id| facts.application(id)))
+            .or_else(|| {
+                site.local_template
+                    .and_then(|id| facts.local_template_node(id))
+            });
+        let Some(alias) = binding.and_then(|binding| binding.alias) else {
+            return function;
+        };
+        self.with_resolver(scope, |resolver| {
+            Some(crate::resolve::dsl_markers::with_alias_receiver_markers(
+                function, self.table, alias, resolver,
+            ))
+        })
+        .unwrap_or(function)
     }
 
     pub(super) fn record_type_spelling_binding(
         &self,
         site: Option<SelectedTypeSite>,
-        binding: super::super::type_spellings::ResolvedTypeSpelling,
+        binding: ResolvedTypeSpelling,
     ) {
-        if let Some(syntax) = site.and_then(|site| site.syntax) {
-            self.selected_types.record_spelling(syntax, binding);
-        }
-        if let Some(syntax) = site.and_then(|site| site.graph_syntax) {
-            self.selected_types.record_graph_spelling(syntax, binding);
-        }
-        if let Some(application) = site.and_then(|site| site.application) {
-            self.selected_types.record_application(application, binding);
-        }
-        if let Some(node) = site.and_then(|site| site.local_template) {
-            self.selected_types
-                .record_local_template_node(node, binding);
-        }
+        self.update_type_spellings(site, |_| binding);
     }
 
     pub(super) fn record_type_spelling_projection(
@@ -114,36 +119,30 @@ impl ProductionSignatureSemantics<'_> {
         site: Option<SelectedTypeSite>,
         resolved: Ty,
     ) {
-        if let Some(syntax) = site.and_then(|site| site.syntax) {
-            let mut spelling = self.selected_types.spelling(syntax).unwrap_or_default();
-            spelling.resolved = Some(resolved);
-            self.selected_types.record_spelling(syntax, spelling);
+        self.update_type_spellings(site, |prior| ResolvedTypeSpelling {
+            resolved: Some(resolved),
+            ..prior.unwrap_or_default()
+        });
+    }
+
+    fn update_type_spellings(
+        &self,
+        site: Option<SelectedTypeSite>,
+        update: impl Fn(Option<ResolvedTypeSpelling>) -> ResolvedTypeSpelling,
+    ) {
+        let Some(site) = site else { return };
+        let facts = &self.selected_types;
+        if let Some(id) = site.syntax {
+            facts.record_spelling(id, update(facts.spelling(id)));
         }
-        if let Some(syntax) = site.and_then(|site| site.graph_syntax) {
-            let mut spelling = self
-                .selected_types
-                .graph_spelling(syntax)
-                .unwrap_or_default();
-            spelling.resolved = Some(resolved);
-            self.selected_types.record_graph_spelling(syntax, spelling);
+        if let Some(id) = site.graph_syntax {
+            facts.record_graph_spelling(id, update(facts.graph_spelling(id)));
         }
-        if let Some(application) = site.and_then(|site| site.application) {
-            let mut spelling = self
-                .selected_types
-                .application(application)
-                .unwrap_or_default();
-            spelling.resolved = Some(resolved);
-            self.selected_types
-                .record_application(application, spelling);
+        if let Some(id) = site.application {
+            facts.record_application(id, update(facts.application(id)));
         }
-        if let Some(node) = site.and_then(|site| site.local_template) {
-            let mut spelling = self
-                .selected_types
-                .local_template_node(node)
-                .unwrap_or_default();
-            spelling.resolved = Some(resolved);
-            self.selected_types
-                .record_local_template_node(node, spelling);
+        if let Some(id) = site.local_template {
+            facts.record_local_template_node(id, update(facts.local_template_node(id)));
         }
     }
 
