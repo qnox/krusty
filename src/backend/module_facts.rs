@@ -348,7 +348,15 @@ impl BackendModuleFacts {
             super::source_class_members::SourceMemberAnnotations::default();
         let mut source_enum_constants = HashMap::default();
         let mut source_constructors = HashSet::default();
-        let mut actualized_expects = HashMap::default();
+        let mut actualized_expects: HashMap<_, _> = index
+            .source_fragments()
+            .aliased_expect_classifiers()
+            .filter_map(|expect| {
+                index
+                    .type_alias_by_identity(expect)
+                    .map(|alias| (expect, alias.target))
+            })
+            .collect();
         let mut actualized_nested_expects = HashMap::default();
         for raw in 0..index.declaration_count() {
             let declaration = crate::fir::DeclarationId::from_raw(

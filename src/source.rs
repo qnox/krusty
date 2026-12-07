@@ -297,6 +297,13 @@ impl SourceFragments {
         self.aliased_expects.contains(&identity)
     }
 
+    /// Classifiers whose actual typealias was selected by header matching.
+    pub(crate) fn aliased_expect_classifiers(
+        &self,
+    ) -> impl Iterator<Item = crate::types::TypeName> + '_ {
+        self.aliased_expects.iter().copied()
+    }
+
     pub(crate) fn actualizes_expect(
         &self,
         from: Option<u32>,
