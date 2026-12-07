@@ -709,13 +709,20 @@ fn lower_candidate(
     let method_receiver = receiver.map(|receiver| receiver_read(ir, receiver));
     let mut operation = reference.operation.clone();
     if let IrCheckedOperation::PropertyReference {
+        target:
+            FirPropertyReferenceTarget::SpecializedModule {
+                reflection_owner, ..
+            },
         dispatch_receiver,
         extension_receiver,
         ..
     } = &mut operation
     {
         match reference.bound.map(|(_, slot)| slot) {
-            Some(ReceiverSlot::Dispatch) => *dispatch_receiver = method_receiver,
+            Some(ReceiverSlot::Dispatch) => {
+                *dispatch_receiver = method_receiver;
+                *reflection_owner = reference.dispatch_class.or(*reflection_owner);
+            }
             Some(ReceiverSlot::Extension) => *extension_receiver = method_receiver,
             None => {}
         }
