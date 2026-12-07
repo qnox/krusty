@@ -1590,9 +1590,13 @@ impl BodyFirChecker<'_> {
                         self.failure(Some(ty.span), BodyCheckFailureKind::UnresolvedTypeSyntax)
                     })?;
                     let plan = match self.info.expr_lowers.get(&expression) {
-                        Some(ExprLowering::RuntimeCast { erased }) => {
-                            FirCastPlan { erased: *erased }
-                        }
+                        Some(ExprLowering::RuntimeCast {
+                            erased,
+                            trusts_smart_cast,
+                        }) => FirCastPlan {
+                            erased: *erased,
+                            trusts_smart_cast: *trusts_smart_cast,
+                        },
                         _ => FirCastPlan::default(),
                     };
                     FirExprKind::TypeOperation {

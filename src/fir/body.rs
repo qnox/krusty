@@ -725,6 +725,9 @@ pub struct FirCastPlan {
     /// upper bound reached through nested parameters. `None` for any other target, which is
     /// checked as written.
     pub erased: Option<Ty>,
+    /// The operand's smart cast to `T` is published by a kotlinc defect that does not check the
+    /// cast again (`WhileBreakPublishesFalseEdge`), so `x as? T` answers `x` unchecked.
+    pub trusts_smart_cast: bool,
 }
 
 /// Resolver-finalized facts used only by runtime type tests. Casts and null assertions carry no

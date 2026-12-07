@@ -556,9 +556,14 @@ impl Checker<'_> {
         // was not false: `while (x !is String) { break }` does not make `x` a `String`.
         // Kotlin/Native still publishes that false edge (`WhileBreakPublishesFalseEdge`).
         let break_exits = body_breaks_this_loop(self.file, body, label.as_deref());
-        if !break_exits || self.while_break_publishes_false_edge() {
+        let published_by_defect = break_exits && self.while_break_publishes_false_edge();
+        if !break_exits || published_by_defect {
             let (casts, declined) = self.condition_narrowings(scope, cond, false);
             let compound = matches!(self.file.expr(cond), Expr::Binary { op: BinOp::Or, .. });
+            if published_by_defect {
+                self.defect_published_paths
+                    .extend(casts.iter().map(|(path, _)| path.clone()));
+            }
             self.apply_narrowings(scope, &casts, &declined, compound);
             self.apply_condition_exclusions(scope, cond, false);
         }

@@ -113,13 +113,16 @@ impl BodyLowering<'_> {
         operand: FirExprId,
         target: Ty,
         erased: Option<Ty>,
+        trusts_smart_cast: bool,
     ) -> Result<ExprId, FirLoweringFailure> {
-        // A smart cast to `T` already says the value is `T`, so `as? T` cannot fail. Re-checking
-        // would throw when the smart cast is Kotlin/Native's `WhileBreakPublishesFalseEdge`: the
-        // subject of `while (x !is String) break` is not a `String`, and kotlinc-native still
-        // answers with that value (`"1"`) rather than a `ClassCastException`.
-        if let Some(trusted) = self.smart_cast_already_target(operand, target)? {
-            return Ok(trusted);
+        // The checker marks a cast whose smart cast is Kotlin/Native's
+        // `WhileBreakPublishesFalseEdge`: the subject of `while (x !is String) break` is not a
+        // `String`, and kotlinc-native still answers with that value (`"1"`) rather than a
+        // `ClassCastException`.
+        if trusts_smart_cast {
+            if let Some(trusted) = self.smart_cast_already_target(operand, target)? {
+                return Ok(trusted);
+            }
         }
         let operand_type = self
             .body
