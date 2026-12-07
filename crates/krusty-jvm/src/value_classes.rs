@@ -90,8 +90,7 @@ pub(crate) use representation::{
     boxed_value_class_carrier, boxed_value_class_underlying, instance_representation,
     is_boxed_value_class, provider_default_stub_value_class_box, type_operation_internal_name,
 };
-use representation::{boxed_vc, erase, is_ref, nullable_is_boxed, scalar_value_class_bound_box};
-
+use representation::{boxed_vc, erase, is_ref, nullable_is_boxed};
 use result_tail_boxing::box_vc_tail;
 use suspend_results::{record_suspend_results, suspend_result_representation};
 use unboxing_rewrites::{narrow_wrap, unbox_call, unbox_wrap, unbox_wrap_nullable};
@@ -869,25 +868,13 @@ pub(crate) fn lower_value_classes(
                     .checked_sub(receivers)
                     .and_then(|i| defaults?.get(i)?.as_ref());
                 if defaulted.is_some() {
-                    let boxed = if vc_underlying_nullable(p, &under) {
-                        Some(*p)
-                    } else {
-                        // Generic parameters may already occupy their value-class bound in the
-                        // physical table. Use the checked signature to distinguish T : V from V.
-                        let semantic = ir
-                            .signatures
-                            .get(&(fid as u32))
-                            .map(|signature| signature.params.as_slice())
-                            .or_else(|| {
-                                ir.member_semantic_sigs
-                                    .get(&(fid as u32))
-                                    .map(|(parameters, _)| parameters.as_slice())
-                            })
-                            .and_then(|parameters| parameters.get(idx))
-                            .copied()
-                            .unwrap_or(*p);
-                        scalar_value_class_bound_box(semantic, &under)
-                    };
+                    let boxed = default_calls::source_parameter_box(
+                        &under,
+                        *p,
+                        idx - usize::from(f.is_static && f.dispatch_receiver.is_some()),
+                        ir.signatures.get(&(fid as u32)),
+                        ir.member_semantic_sigs.get(&(fid as u32)),
+                    );
                     if let Some(boxed) = boxed {
                         default_boxed.push((fid as u32, idx, boxed));
                     }
@@ -2348,43 +2335,15 @@ pub(crate) fn lower_value_classes(
                 } else {
                     receiver
                 };
-                let uses_default_stub = args.iter().any(Option::is_none);
-                let extension_prefix = usize::from(extension_receiver);
-                let logical_parameter_count = args.len().saturating_sub(extension_prefix);
-                let mask_count = logical_parameter_count.div_ceil(32).max(1);
-                let mut masks = vec![0i32; mask_count];
-                let mut call_args = Vec::with_capacity(
-                    1 + args.len() + usize::from(uses_default_stub) * (mask_count + 1),
+                let (mut call_args, masks) = default_calls::impl_arguments(
+                    ir,
+                    receiver,
+                    args,
+                    &parameters,
+                    &default_boxed_parameters,
+                    extension_receiver,
                 );
-                call_args.push(receiver);
-                for (argument, parameter) in args.into_iter().zip(parameters.iter().skip(1)) {
-                    match argument {
-                        Some(argument) => call_args.push(argument),
-                        None => {
-                            let physical_index = call_args.len();
-                            let placeholder_ty = default_boxed_parameters
-                                .iter()
-                                .find_map(|(index, ty)| (*index == physical_index).then_some(*ty))
-                                .unwrap_or(*parameter);
-                            let placeholder =
-                                super::default_parameter_representation::boxed_scalar_zero(
-                                    ir,
-                                    *parameter,
-                                    placeholder_ty,
-                                )
-                                .unwrap_or_else(|| {
-                                    ir.add_expr(IrExpr::Const(
-                                        krusty::ir::IrConst::zero_for_value_type(placeholder_ty),
-                                    ))
-                                });
-                            call_args.push(placeholder);
-                            let source_parameter = physical_index - 1;
-                            if let Some(logical) = source_parameter.checked_sub(extension_prefix) {
-                                masks[logical / 32] |= (1u32 << (logical % 32)) as i32;
-                            }
-                        }
-                    }
-                }
+                let uses_default_stub = !masks.is_empty();
                 if !uses_default_stub {
                     ir.record_realized_member_target(id, function, module_target);
                 }
@@ -2406,6 +2365,7 @@ pub(crate) fn lower_value_classes(
                 }
                 let descriptor = if uses_default_stub {
                     name.push_str("$default");
+                    let mask_count = masks.len();
                     for mask in masks {
                         call_args.push(ir.add_expr(IrExpr::Const(krusty::ir::IrConst::Int(mask))));
                     }
