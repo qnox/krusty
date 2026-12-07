@@ -11,6 +11,7 @@
 //! members, constructors — once each shape's signature construction takes an explicit context
 //! instead of reaching for those locals. Do not add another declaration shape to it in place.
 
+use super::declaration_validation::BODYLESS_PROPERTY_DECLARATION;
 use super::*;
 use crate::fir::DeclarationFlags;
 use crate::resolve::class_signature::stored_in;
@@ -2053,8 +2054,7 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                                 flags.has(crate::fir::DeclarationFlags::LATEINIT),
                                 flags.has(crate::fir::DeclarationFlags::CONST),
                                 flags.has(crate::fir::DeclarationFlags::GETTER_READS_BACKING_FIELD),
-                                owner_is_interface
-                                    || flags.has(crate::fir::DeclarationFlags::ABSTRACT),
+                                owner_is_interface || flags.has(BODYLESS_PROPERTY_DECLARATION),
                                 diags,
                             );
                             validate_explicit_backing_field_shape(
@@ -2079,7 +2079,7 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                             );
                             validate_context_property(
                                 bp,
-                                classifier_flags.has(ClassFlags::INTERFACE) || bp.is_abstract,
+                                classifier_flags.has(ClassFlags::INTERFACE),
                                 diags,
                             );
                             validate_explicit_backing_field(bp, classifier_flags, diags);
@@ -3543,7 +3543,7 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                             is_lateinit,
                             is_const,
                             getter_reads_field,
-                            false,
+                            is_abstract || is_external || is_expect,
                             diags,
                         );
                     } else {
