@@ -805,23 +805,31 @@ mod tests {
     }
 
     #[test]
-    fn platform_and_version_are_both_part_of_the_paths() {
+    fn each_lane_inherits_only_its_own_recorded_inventory() {
         let version = KotlinVersion::newest();
-        assert!(failure_path(Platform::Jvm, version)
-            .ends_with(format!("tests/box_expected_failures/jvm/{version}.txt")));
-        assert!(
-            not_applicable_path(Platform::Native, version).ends_with(format!(
-                "tests/box_expected_not_applicable/native-klib/{version}.txt"
-            ))
+        let later = KotlinVersion::new(version.major, version.minor, version.patch + 1);
+        let root = crate::common::scratch_dir().expect("create an inventory fixture");
+        let native = own_path(&root, FAILURES, Platform::Native.name(), version);
+        std::fs::create_dir_all(native.parent().unwrap()).unwrap();
+        std::fs::write(&native, "casts/knownFailure.kt\n").unwrap();
+
+        assert_eq!(
+            read_path_in(&root, FAILURES, Platform::Native.name(), version),
+            native
         );
-        assert!(failure_path(Platform::WasmJs, version).ends_with(format!(
-            "tests/box_expected_failures/wasm-js-klib/{version}.txt"
-        )));
-        assert!(
-            not_applicable_path(Platform::WasmWasi, version).ends_with(format!(
-                "tests/box_expected_not_applicable/wasm-wasi-klib/{version}.txt"
-            ))
+        assert_eq!(
+            read_path_in(&root, FAILURES, Platform::Native.name(), later),
+            native
         );
+        assert_eq!(
+            read_path_in(&root, FAILURES, Platform::WasmJs.name(), later),
+            own_path(&root, FAILURES, Platform::WasmJs.name(), later)
+        );
+        assert_eq!(
+            read_path_in(&root, NOT_APPLICABLE, Platform::Native.name(), later),
+            own_path(&root, NOT_APPLICABLE, Platform::Native.name(), later)
+        );
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
