@@ -362,6 +362,19 @@ impl Checker<'_> {
         }
         let argument = *arguments.first()?;
         let receiver = self.equality_bound_class_literal(argument)?;
+        if self.annotation_uses_type_alias(scope, annotation) {
+            // Compiler-required annotation resolution does not interpret class literals through
+            // a declaration-level alias, even though ordinary annotation binding finds its type.
+            let diagnostic = names::UNRESOLVED_EQUALITY_BOUND_ARGUMENT;
+            if check && !self.suppresses_diagnostic(diagnostic.as_str()) {
+                self.diags.error_named(
+                    self.span(receiver),
+                    diagnostic,
+                    "Equality bound argument was not resolved during type resolution.",
+                );
+            }
+            return None;
+        }
         let bound = self.resolve_equality_bound_class_literal(scope, argument, receiver)?;
         if check
             && bound

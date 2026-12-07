@@ -451,6 +451,19 @@ class NestedUse : Parent<Int>() {
 }
 
 #[test]
+fn a_typealias_does_not_make_an_equality_bound_argument_resolvable() {
+    if !kotlinc_admits_equality_bound() {
+        return;
+    }
+    let source = r#"// LANGUAGE: +StrictEquals
+
+typealias AliasBound = EqualityBound
+
+class ViaAlias {
+    override fun equals(@AliasBound(ViaAlias::class) other: Any?): Boolean = true
+}
+
+#[test]
 fn equality_use_sites_preserve_smartcast_intersections() {
     if !kotlinc_admits_equality_bound() {
         return;
