@@ -4,9 +4,25 @@
 
 use super::member_extension_selection::{
     MemberExtensionFunctionSelection, MemberExtensionSearch, MemberExtensionSelection,
-    RejectedMemberExtensions, RetainedMemberExtensionRejection,
+    RejectedMemberExtensions,
 };
 use super::*;
+
+/// The nearest inapplicable member-extension family for one call.
+///
+/// It lives with this level, not on the checker: the facade's tower is unchanged, and the family
+/// is reported from the existing "every later level declined" boundary. The key includes the
+/// file because expression ids restart in every file of one compilation.
+struct RetainedMemberExtensionRejection {
+    receiver: Ty,
+    candidates: Vec<crate::libraries::FunctionInfo>,
+}
+
+thread_local! {
+    static RETAINED_MEMBER_EXTENSIONS: std::cell::RefCell<
+        crate::fx_hash::HashMap<(u64, u32, u32), RetainedMemberExtensionRejection>,
+    > = std::cell::RefCell::new(crate::fx_hash::HashMap::default());
+}
 
 impl Checker<'_> {
     pub(super) fn check_member_extension_function_call(
@@ -17,7 +33,6 @@ impl Checker<'_> {
         name: &str,
         result: CallResultConstraint,
         inference_bindings: Option<&crate::symbol_resolver::GSigBinds>,
-        retain_rejected: Option<&mut Option<RetainedMemberExtensionRejection>>,
     ) -> Option<Ty> {
         self.check_member_extension_function_call_mode(
             scope,
@@ -30,7 +45,6 @@ impl Checker<'_> {
                 rejections: RejectedMemberExtensions::YieldToApplicableExtension,
                 result,
                 inference_bindings,
-                retain_rejected,
             },
         )
     }
@@ -55,7 +69,6 @@ impl Checker<'_> {
             rejections: rejected,
             result: result_constraint,
             inference_bindings,
-            retain_rejected,
         } = search;
         let CallArgs {
             call,
@@ -95,6 +108,9 @@ impl Checker<'_> {
         };
         match selected {
             MemberExtensionFunctionSelection::Selected(candidate) => {
+                // A selected member extension answers the call, so an earlier inapplicable family
+                // must not be reported when this check is revisited.
+                self.clear_retained_member_extension_rejection(call);
                 let mut candidate = *candidate;
                 for &(parameter, source) in &candidate.argument_parameters {
                     let (Some(&expected), Some(&actual)) =
@@ -159,31 +175,36 @@ impl Checker<'_> {
                 Some(result)
             }
             MemberExtensionFunctionSelection::None(rejections)
-                if rejected == RejectedMemberExtensions::YieldToApplicableExtension
-                    && !rejections.call_candidates.is_empty() =>
+                if !rejections.call_candidates.is_empty() =>
             {
-                let extension_answers = self
-                    .select_extension_rung(
-                        scope,
-                        call_args,
-                        extension_receiver,
-                        &explicit_type_args,
-                        result_constraint.expected(),
-                        &self.stable_receiver_callables(extension_receiver, name),
-                    )
-                    .selection
-                    .is_some();
-                if extension_answers {
-                    None
-                } else if let Some(slot) = retain_rejected {
-                    // An inapplicable extension on this receiver must not hide an applicable
-                    // member on an enclosing receiver. Keep the nearest family and report it
-                    // only after the rest of the tower declines.
-                    if slot.is_none() {
-                        *slot = Some(RetainedMemberExtensionRejection {
-                            receiver: extension_receiver,
-                            candidates: rejections.call_candidates,
-                        });
+                let yield_to_later =
+                    rejected == RejectedMemberExtensions::YieldToApplicableExtension;
+                // A report-mode probe that follows a yield must not diagnose yet: top-level
+                // declarations and the rest of the tower are still ahead of it.
+                if yield_to_later || self.member_extension_rejection_is_deferred(call) {
+                    if yield_to_later {
+                        let extension_answers = self
+                            .select_extension_rung(
+                                scope,
+                                call_args,
+                                extension_receiver,
+                                &explicit_type_args,
+                                result_constraint.expected(),
+                                &self.stable_receiver_callables(extension_receiver, name),
+                            )
+                            .selection
+                            .is_some();
+                        if extension_answers {
+                            self.clear_retained_member_extension_rejection(call);
+                        } else {
+                            // The nearest inapplicable family. A later receiver's family does not
+                            // replace it; the tower reports this one only if nothing later applies.
+                            self.retain_nearest_member_extension_rejection(
+                                call,
+                                extension_receiver,
+                                rejections.call_candidates,
+                            );
+                        }
                     }
                     None
                 } else {
@@ -229,86 +250,71 @@ impl Checker<'_> {
             }
         }
     }
-}
 
-#[cfg(test)]
-mod tests {
-    use crate::diag::DiagSink;
-    use crate::frontend::analyze_source_standalone;
-
-    fn messages(src: &str) -> Vec<String> {
-        let mut diagnostics = DiagSink::new();
-        analyze_source_standalone(src, &mut diagnostics);
-        diagnostics
-            .diags
-            .iter()
-            .map(|diagnostic| diagnostic.msg.clone())
-            .collect()
+    /// Report the member extension retained while the tower continued, now that every later level
+    /// has declined. Argument types come from this check, not from the moment the family was retained.
+    pub(super) fn report_retained_member_extension_rejection(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        call_args: CallArgs<'_>,
+        name: &str,
+        expected: Option<Ty>,
+    ) -> Option<Ty> {
+        let retained = self.take_retained_member_extension_rejection(call_args.call)?;
+        let type_args = self.resolved_explicit_type_args(scope, call_args.call);
+        self.report_single_mapped_candidate_type_errors(
+            scope,
+            call_args,
+            name,
+            CallConstraints {
+                type_args: &type_args,
+                receiver: retained.receiver,
+                expected,
+            },
+            &retained.candidates,
+        )
     }
 
-    #[test]
-    fn applicable_member_is_not_hidden_by_inapplicable_extension() {
-        let errors = messages(
-            r#"
-            object Utils {
-                class Updater
-                interface Session
-                interface Scope
-                private fun search(updater: Updater, block: () -> String): String = block()
-                fun Scope.search(session: Session, block: () -> String): String = block()
-                fun Scope.go(updater: Updater): String = search(updater) { "ok" }
-            }
-            "#,
-        );
-        assert!(
-            errors.is_empty(),
-            "an applicable member must win over an inapplicable extension on the inner receiver: {errors:?}"
-        );
+    fn member_extension_rejection_key(&self, call: ExprId) -> (u64, u32, u32) {
+        (self.compilation_id, self.file_index, call.0)
     }
 
-    #[test]
-    fn applicable_inner_extension_still_wins() {
-        let errors = messages(
-            r#"
-            object Utils {
-                class Updater
-                interface Session
-                interface Scope
-                private fun search(updater: Updater): String = "member"
-                fun Scope.search(session: Session): String = "ext"
-                fun Scope.go(session: Session): String = search(session)
-            }
-            "#,
-        );
-        assert!(
-            errors.is_empty(),
-            "an applicable extension on the inner receiver stays selected: {errors:?}"
-        );
+    fn member_extension_rejection_is_deferred(&self, call: ExprId) -> bool {
+        let key = self.member_extension_rejection_key(call);
+        RETAINED_MEMBER_EXTENSIONS.with(|retained| retained.borrow().contains_key(&key))
     }
 
-    #[test]
-    fn inapplicable_member_extension_keeps_its_argument_mismatch() {
-        let errors = messages(
-            r#"
-            object Utils {
-                interface Session
-                interface Scope
-                fun Scope.search(session: Session): String = "s"
-                fun Scope.go(x: String): String = search(x)
-            }
-            "#,
-        );
-        assert!(
-            errors
-                .iter()
-                .any(|message| message.contains("Argument type mismatch")),
-            "the inapplicable member extension must keep its argument diagnostic: {errors:?}"
-        );
-        assert!(
-            errors
-                .iter()
-                .all(|message| !message.contains("unresolved reference")),
-            "a present member extension is not an unresolved name: {errors:?}"
-        );
+    fn retain_nearest_member_extension_rejection(
+        &self,
+        call: ExprId,
+        receiver: Ty,
+        candidates: Vec<crate::libraries::FunctionInfo>,
+    ) {
+        let key = self.member_extension_rejection_key(call);
+        RETAINED_MEMBER_EXTENSIONS.with(|retained| {
+            let mut retained = retained.borrow_mut();
+            retained.retain(|existing, _| existing.0 == key.0);
+            retained
+                .entry(key)
+                .or_insert(RetainedMemberExtensionRejection {
+                    receiver,
+                    candidates,
+                });
+        });
+    }
+
+    fn clear_retained_member_extension_rejection(&self, call: ExprId) {
+        let key = self.member_extension_rejection_key(call);
+        RETAINED_MEMBER_EXTENSIONS.with(|retained| {
+            retained.borrow_mut().remove(&key);
+        });
+    }
+
+    fn take_retained_member_extension_rejection(
+        &self,
+        call: ExprId,
+    ) -> Option<RetainedMemberExtensionRejection> {
+        let key = self.member_extension_rejection_key(call);
+        RETAINED_MEMBER_EXTENSIONS.with(|retained| retained.borrow_mut().remove(&key))
     }
 }

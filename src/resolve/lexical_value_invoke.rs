@@ -147,19 +147,24 @@ impl Checker<'_> {
         deferred: Option<DeferredLexicalInvoke>,
         peers: DeferredInvokePeers<'_>,
     ) -> Option<Ty> {
-        let deferred = deferred?;
-        if self.report_deferred_lexical_invoke_among(
-            scope,
-            call_args,
-            site.name,
-            site.span,
-            Some(&deferred),
-            peers,
-        ) {
-            Some(Ty::Error)
-        } else {
-            Some(self.commit_deferred_lexical_invoke(scope, call_args, site, deferred))
+        if let Some(deferred) = deferred {
+            return if self.report_deferred_lexical_invoke_among(
+                scope,
+                call_args,
+                site.name,
+                site.span,
+                Some(&deferred),
+                peers,
+            ) {
+                Some(Ty::Error)
+            } else {
+                Some(self.commit_deferred_lexical_invoke(scope, call_args, site, deferred))
+            };
         }
+        // The member-extension level yielded. This is the first point at which every later tower
+        // level has declined and the call's scope is still live, so the retained family is
+        // reported here without a facade-local.
+        self.report_retained_member_extension_rejection(scope, call_args, site.name, site.expected)
     }
 
     /// Whether the explicit invoke form `value.invoke(args)` of the function value typed

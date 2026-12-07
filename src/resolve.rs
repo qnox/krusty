@@ -12205,10 +12205,6 @@ impl<'a> Checker<'a> {
                     expected,
                 };
                 let mut receivers_closed = false;
-                // An inapplicable member extension on an inner receiver yields to an applicable
-                // member on an enclosing receiver. The family is reported only if the tower
-                // declines.
-                let mut deferred_member_extension_rejection = None;
                 for rung in self.implicit_rungs_with(scope, callee_receivers.clone()) {
                     let implicit_receiver = match rung {
                         implicit_rungs::ImplicitRung::PrioritizedClassifierProperties(_) => {
@@ -12274,7 +12270,6 @@ impl<'a> Checker<'a> {
                         &fname,
                         CallResultConstraint::direct(expected),
                         Some(&postponed_solutions),
-                        Some(&mut deferred_member_extension_rejection),
                     ) {
                         self.mark_implicit_receiver_selection(call, implicit_receiver);
                         return ret;
@@ -12414,7 +12409,6 @@ impl<'a> Checker<'a> {
                                     rejections: RejectedMemberExtensions::Report,
                                     result: CallResultConstraint::direct(expected),
                                     inference_bindings: Some(&postponed_solutions),
-                                    retain_rejected: None,
                                 },
                             ) {
                                 self.narrowed_this_member.insert(call, bi);
@@ -12918,29 +12912,6 @@ impl<'a> Checker<'a> {
                     },
                 ) {
                     return result;
-                }
-                if let Some(retained) = deferred_member_extension_rejection {
-                    let member_extension_type_args = self.resolved_explicit_type_args(scope, call);
-                    if self
-                        .report_single_mapped_candidate_type_errors(
-                            scope,
-                            CallArgs {
-                                call,
-                                args,
-                                arg_tys: &arg_tys,
-                            },
-                            &fname,
-                            CallConstraints {
-                                type_args: &member_extension_type_args,
-                                receiver: retained.receiver,
-                                expected,
-                            },
-                            &retained.candidates,
-                        )
-                        .is_some()
-                    {
-                        return Ty::Error;
-                    }
                 }
                 let had_rejected_callable = had_inapplicable_constructor
                     || !candidates.is_empty()
@@ -39552,7 +39523,6 @@ impl<'a> Checker<'a> {
                         // own change with its own fixtures.
                         result: CallResultConstraint::direct(None),
                         inference_bindings: None,
-                        retain_rejected: None,
                     },
                 ) {
                     return self.set(e, ret);

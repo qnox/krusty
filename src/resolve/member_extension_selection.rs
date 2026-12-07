@@ -21,9 +21,6 @@ pub(super) struct MemberExtensionSearch<'r> {
     /// Solutions of an enclosing call's postponed type variables, when this call is one of its
     /// lambda's statements.
     pub(super) inference_bindings: Option<&'r crate::symbol_resolver::GSigBinds>,
-    /// When set, an inapplicable member-extension level yields to every later tower level. The
-    /// nearest rejected family is retained and reported only after those levels decline.
-    pub(super) retain_rejected: Option<&'r mut Option<RetainedMemberExtensionRejection>>,
 }
 
 /// The outcome of a member-extension level whose candidates all reject the call.
@@ -31,9 +28,9 @@ pub(super) struct MemberExtensionSearch<'r> {
 pub(super) enum RejectedMemberExtensions {
     /// No later level can answer the call, so the rejections are its diagnostics.
     Report,
-    /// The receiver's top-level extensions follow this level in the tower. Like any inapplicable
-    /// tower level, the rejected member extensions give way to an applicable extension there and
-    /// are reported only when that level has none.
+    /// Later tower levels follow this one. An inapplicable member extension gives way to an
+    /// applicable extension on this receiver and to every later level, and is reported only when
+    /// the tower declines.
     YieldToApplicableExtension,
 }
 
@@ -82,12 +79,6 @@ pub(super) enum MemberExtensionFunctionSelection {
 pub(super) struct MemberExtensionRejections {
     pub(super) convention_candidates: Vec<MemberExtensionConventionDiagnosticCandidate>,
     pub(super) call_candidates: Vec<crate::libraries::FunctionInfo>,
-}
-
-/// The nearest inapplicable member-extension family, held until later tower levels decline.
-pub(super) struct RetainedMemberExtensionRejection {
-    pub(super) receiver: Ty,
-    pub(super) candidates: Vec<crate::libraries::FunctionInfo>,
 }
 
 /// Whether this scope-tower rung owns postponed lambda shaping. An ambiguous rung deliberately
