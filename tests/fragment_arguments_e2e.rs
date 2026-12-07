@@ -524,6 +524,22 @@ fn a_common_call_of_an_alias_actualized_expect_member_binds_the_target_as_kotlin
 }
 
 #[test]
+fn a_common_constructor_call_reaches_its_source_typealias_target() {
+    let compiled = compile_sources(
+        "package p\nexpect class PublicName(value: String)\nfun create() = PublicName(\"OK\")\n",
+        "package p\nclass Impl(val value: String)\nactual typealias PublicName = Impl\n",
+        common_and_jvm,
+    );
+    assert_eq!(compiled.kotlinc.0, 0, "kotlinc: {}", compiled.kotlinc.1);
+    assert_eq!(
+        compiled.krusty.0, compiled.kotlinc.0,
+        "krusty: {}",
+        compiled.krusty.1
+    );
+    assert_eq!(compiled.krusty.2, compiled.kotlinc.2);
+}
+
+#[test]
 fn every_declared_use_of_an_alias_actualized_expect_class_matches_kotlinc() {
     let compiled = compile_sources(
         "package p\nexpect open class Lock()\nclass Holder(val a: Lock?) {\n    constructor(x: Int) : this(null)\n    var b: Lock? = null\n    fun m(l: Lock): Lock? = l\n    fun Lock.ext(): Int = 1\n}\nfun Lock.top(): Map<String, Lock> = mapOf()\nval shared: Lock? = null\nfun d(lock: Lock) = lock\nopen class Sub : Lock()\n",
@@ -618,8 +634,8 @@ fn a_platform_call_of_a_common_extension_of_an_alias_actualized_expect_class_mat
 }
 
 #[test]
-fn a_platform_call_of_a_common_generic_extension_of_an_alias_actualized_expect_class_matches_kotlinc(
-) {
+fn a_platform_call_of_a_common_generic_extension_of_an_alias_actualized_expect_class_matches_kotlinc()
+ {
     let compiled = compile_sources(
         concat!(
             "package p\nexpect open class Ref<V>()\n",
@@ -797,11 +813,15 @@ fn rejected_over_dependency(common_source: &str, reference_names_an_incompatible
     assert_eq!(positions(&krusty), positions(&reference));
     assert_eq!(
         messages(&reference),
-        ["'actual class Speaker : Source' contains an incompatible pair of 'expect' and 'actual' member declarations."]
+        [
+            "'actual class Speaker : Source' contains an incompatible pair of 'expect' and 'actual' member declarations."
+        ]
     );
     assert_eq!(
         messages(&krusty),
-        ["'actual class Speaker : Source' has no corresponding members for 'expect' class members:"]
+        [
+            "'actual class Speaker : Source' has no corresponding members for 'expect' class members:"
+        ]
     );
 }
 

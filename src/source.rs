@@ -124,8 +124,8 @@ impl crate::symbol_source::SymbolSource for EmptyFragmentLibraries {
 
 impl crate::libraries::SemanticPlatform for EmptyFragmentLibraries {}
 
-/// A top-level `expect` function or property that a common source binds by its own signature, and
-/// the source of the `actual` that replaces it everywhere that `actual` is seen.
+/// A declaration that a common source binds by its expect signature, and the source of the
+/// implementation that replaces it wherever visible.
 #[derive(Clone, Copy)]
 pub(crate) struct ReplacedExpect {
     pub(crate) expect: crate::fir::DeclarationId,
@@ -151,9 +151,8 @@ pub struct SourceFragments {
     alias_sources: crate::fx_hash::HashMap<crate::types::TypeName, u32>,
     /// The identities an `expect` classifier shares with the `actual typealias` actualizing it.
     aliased_expects: crate::fx_hash::HashSet<crate::types::TypeName>,
-    /// Each top-level `expect` function or property a common source binds by its own signature,
-    /// with the source of the `actual` replacing it. A source that sees that `actual` sees it in
-    /// the `expect`'s place.
+    /// Each declaration a common source binds by its expect signature, with the source of its
+    /// implementation. A source that sees that implementation uses it in place of the expect.
     replaced_expects:
         crate::fx_hash::HashMap<crate::fir::DeclarationId, (crate::fir::DeclarationId, u32)>,
 }

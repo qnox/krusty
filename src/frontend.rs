@@ -21,8 +21,8 @@ mod library_classifiers;
 mod literal_spacing;
 mod local_class_names;
 pub(crate) use local_class_names::{
-    settle_generated_class_names, ReferenceNameReads, ResolvedNamingFacts,
-    SettledGeneratedClassNames,
+    ReferenceNameReads, ResolvedNamingFacts, SettledGeneratedClassNames,
+    settle_generated_class_names,
 };
 mod local_function_names;
 mod modifier_containing_declarations;
@@ -33,8 +33,6 @@ mod reserved_declaration_names;
 pub use declaration_outline::{DeclarationOutline, OutlineKind, OutlineNode};
 pub use published_overrides::OverriddenMember;
 mod retained_syntax;
-#[cfg(test)]
-pub(crate) use crate::resolve::collect_signatures;
 pub use crate::resolve::ClassFlags as FrontendClassFlags;
 pub(crate) use crate::resolve::ClassSig as FrontendClassSig;
 pub(crate) use crate::resolve::DeclaredPropertySig as FrontendDeclaredPropertySig;
@@ -42,6 +40,8 @@ pub use crate::resolve::ExtPropSig as FrontendExtPropSig;
 pub(crate) use crate::resolve::Signature;
 pub use crate::resolve::SymbolTable as FrontendSymbols;
 pub use crate::resolve::TypeInfo as FrontendTypeInfo;
+#[cfg(test)]
+pub(crate) use crate::resolve::collect_signatures;
 pub use crate::resolve::{
     AnonymousObjectCapture, AnonymousObjectCaptureSource, CompoundAssignmentTarget,
     SourceConstructorMatcher,
@@ -494,15 +494,27 @@ fn actualize_headers_and_collect_inherited_defaults(
         })
         .map(|pair| (pair.expect, pair.actual))
         .collect::<crate::fx_hash::HashMap<_, _>>();
-    let replaced_expects = common_expects
+    let replaced_expects = pairs
         .iter()
-        .filter_map(|(&expect, &actual)| {
-            Some(crate::source::ReplacedExpect {
-                expect,
-                actual,
-                actual_source: headers.declarations.anchor(actual)?.source.raw(),
-            })
-        })
+        .filter_map(
+            |&crate::fir::ActualizedDeclarationPair { expect, actual }| {
+                let actual_source = if common_expects.contains_key(&expect) {
+                    headers.declarations.anchor(actual)?.source
+                } else {
+                    let owner = headers.declarations.anchor(expect)?.owner?;
+                    let alias = *aliased.get(&owner)?;
+                    if headers.stub(expect)?.kind != crate::fir::DeclarationKind::Constructor {
+                        return None;
+                    }
+                    headers.declarations.anchor(alias)?.source
+                };
+                Some(crate::source::ReplacedExpect {
+                    expect,
+                    actual,
+                    actual_source: actual_source.raw(),
+                })
+            },
+        )
         .collect();
     let actualized_targets = pairs.iter().map(|pair| pair.actual).collect();
     let expect_sources = pairs
