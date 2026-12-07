@@ -4667,6 +4667,7 @@ pub(crate) fn finalized_streamed_signature_index(
     ) = finalized_compact_declared_spellings(
         &semantics,
         &index,
+        &classifier_parents,
         &deferred_local_headers,
         &deferred_spelling_roles,
     );

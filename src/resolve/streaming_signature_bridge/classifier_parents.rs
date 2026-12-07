@@ -46,6 +46,8 @@ pub(super) fn resolve_graph_parents(
 /// anonymous exposure counts written parents, while header publication needs the full hierarchy.
 pub(super) struct CanonicalParents {
     pub(super) superclass: Option<crate::fir::DeclaredSuperclass>,
+    /// Ordinal of a written superclass without a constructor call, among the source operands.
+    pub(super) listed_superclass: Option<usize>,
     pub(super) interfaces: Vec<Ty>,
     pub(super) source_supertypes: Vec<Ty>,
     pub(super) declared: Vec<Ty>,
@@ -316,6 +318,7 @@ pub(super) fn compact_classifier_parents(
     }
     Some(CanonicalParents {
         superclass,
+        listed_superclass: source_superclass.filter(|_| written_superclass.is_some()),
         interfaces,
         source_supertypes: resolved_source_supertypes,
         declared,
