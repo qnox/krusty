@@ -325,6 +325,7 @@ impl ModuleClasses {
     pub(crate) fn from_resolved_index(
         index: &ResolvedModuleIndex,
         represents: &dyn Fn(TypeName) -> bool,
+        realized_classifier: &dyn Fn(TypeName) -> TypeName,
     ) -> Self {
         let implements_an_interface = interface_implementations(index);
         let mut classes = HashMap::default();
@@ -344,6 +345,7 @@ impl ModuleClasses {
                 || flags.has(DeclarationFlags::ANNOTATION_CLASS)
                 || flags.has(DeclarationFlags::ANONYMOUS_OBJECT)
                 || flags.has(DeclarationFlags::LOCAL_CLASS)
+                || realized_classifier(classifier.classifier) != classifier.classifier
             {
                 continue;
             }
@@ -351,6 +353,7 @@ impl ModuleClasses {
                 .interfaces
                 .iter()
                 .filter_map(|supertype| supertype.get().non_null().obj_internal())
+                .map(realized_classifier)
                 .collect::<Box<[_]>>();
             let function_overrides = || {
                 index
@@ -362,7 +365,11 @@ impl ModuleClasses {
                             ResolvedFunctionOverrideTarget::Module(_)
                         )
                     })
-                    .map(function_override)
+                    .map(|edge| {
+                        let mut edge = function_override(edge);
+                        edge.overridden_owner = realized_classifier(edge.overridden_owner);
+                        edge
+                    })
                     .collect::<Box<[_]>>()
             };
             let property_overrides = || {
@@ -410,6 +417,7 @@ impl ModuleClasses {
                     superclass: classifier
                         .superclass
                         .and_then(|superclass| superclass.get().non_null().obj_internal())
+                        .map(realized_classifier)
                         .filter(|&superclass| superclass != crate::types::wk::any()),
                     function_type_arities,
                     members,

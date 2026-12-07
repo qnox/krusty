@@ -806,8 +806,15 @@ impl BackendModuleFacts {
         index: &crate::fir::ResolvedModuleIndex,
         represents: &dyn Fn(TypeName) -> bool,
     ) -> Self {
+        let names = crate::ir::actualized_classifier_identities(
+            &self.actualized_expects,
+            &self.actualized_nested_expects,
+        );
+        let realizes = crate::ir::IdentityRemap::classifiers(&names);
         self.classes = super::class_tables::module_classes::ModuleClasses::from_resolved_index(
-            index, represents,
+            index,
+            represents,
+            &|classifier| realizes.classifier(classifier),
         );
         self
     }
@@ -1487,6 +1494,9 @@ fn constructible_from_another_file(
             .is_some_and(|callable| callable.shape.context_parameter_count == 0)
         && !index.is_body_local_declaration(owner)
 }
+
+#[cfg(test)]
+mod actualized_dispatch_tests;
 
 #[cfg(test)]
 mod tests {
