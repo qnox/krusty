@@ -1003,30 +1003,82 @@ impl BodyFirChecker<'_> {
                     self.failure(span, BodyCheckFailureKind::UnsupportedCallShape)
                 })?),
             )),
-            CallableReferenceBinding::Singleton(singleton) => {
-                let cause = self.expression_origin(expression)?;
-                let origin = self
-                    .origins
-                    .synthetic(cause, SyntheticOriginKind::ImplicitReceiver);
-                let ty = ResolvedTy::new(Ty::obj_name(singleton.classifier)).map_err(|error| {
-                    self.failure(span, BodyCheckFailureKind::UnpublishableType(error))
-                })?;
-                let value = self.body.add_expr(FirExpr {
-                    origin,
-                    ty,
-                    kind: FirExprKind::SingletonValue {
-                        classifier: singleton.classifier,
-                    },
-                });
-                Ok((
-                    FirCallableReferenceBinding::Bound,
-                    Some(FirReceiver {
-                        value,
-                        conversion: None,
-                    }),
-                ))
-            }
+            CallableReferenceBinding::Singleton(singleton) => Ok((
+                FirCallableReferenceBinding::Bound,
+                Some(FirReceiver {
+                    value: self.reference_singleton(expression, singleton.classifier)?,
+                    conversion: None,
+                }),
+            )),
         }
+    }
+
+    /// The singleton object a reference binds as its receiver (`Object::member`).
+    fn reference_singleton(
+        &mut self,
+        expression: ExprId,
+        classifier: crate::types::TypeName,
+    ) -> Result<FirExprId, BodyCheckFailure> {
+        let cause = self.expression_origin(expression)?;
+        let origin = self
+            .origins
+            .synthetic(cause, SyntheticOriginKind::ImplicitReceiver);
+        let ty = ResolvedTy::new(Ty::obj_name(classifier)).map_err(|error| {
+            self.failure(
+                self.file.expr_span(expression),
+                BodyCheckFailureKind::UnpublishableType(error),
+            )
+        })?;
+        Ok(self.body.add_expr(FirExpr {
+            origin,
+            ty,
+            kind: FirExprKind::SingletonValue { classifier },
+        }))
+    }
+
+    /// A `KCallable.name` read of the reference literal `reference` that kotlinc replaces by the
+    /// name it reads: the value the reference binds is evaluated and discarded, and the reference
+    /// itself is never created.
+    pub(super) fn reference_name_read(
+        &mut self,
+        read: ExprId,
+        replacement: crate::frontend::ReferenceNameRead,
+    ) -> Result<FirExprKind, BodyCheckFailure> {
+        let name = FirExprKind::Constant(FirConstant::String(crate::kt_string::KtString::from(
+            &*replacement.name,
+        )));
+        let Some(receiver) = replacement.receiver else {
+            return Ok(name);
+        };
+        let value = match receiver {
+            crate::frontend::NameReadReceiver::Expression(receiver) => self.expression(receiver)?,
+            crate::frontend::NameReadReceiver::Singleton(classifier) => {
+                self.reference_singleton(read, classifier)?
+            }
+        };
+        // A literal receiver has no effect to keep, so the read is the constant name, which
+        // kotlinc folds further (`"s"::length.name == "length"`).
+        if matches!(
+            self.body.expr(value).map(|value| &value.kind),
+            Some(FirExprKind::Constant(_))
+        ) {
+            return Ok(name);
+        }
+        let origin = self.expression_origin(read)?;
+        let statement = self.body.add_statement(FirStatement {
+            origin,
+            kind: FirStatementKind::Expression(value),
+        });
+        let ty = ResolvedTy::new(Ty::String).expect("String is publishable FIR");
+        let result = self.body.add_expr(FirExpr {
+            origin,
+            ty,
+            kind: name,
+        });
+        Ok(FirExprKind::Block {
+            statements: Box::new([statement]),
+            result: Some(result),
+        })
     }
 
     fn reference_to_declaration(

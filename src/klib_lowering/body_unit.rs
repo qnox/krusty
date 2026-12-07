@@ -12,8 +12,8 @@ use crate::fx_hash::{HashMap, HashSet};
 use std::collections::VecDeque;
 
 use super::body_lowering::{
-    constant_value, CallLinker, ConstructorRole, LinkedAccessorCall, LinkedCallableReference,
-    LinkedCallee, LinkedConstructor, StaticField,
+    constant_value, CallLinker, ConstructorRole, LinkedAccessor, LinkedAccessorCall,
+    LinkedCallableReference, LinkedCallee, LinkedConstructor, StaticField,
 };
 use super::callee_facts::{KlibCalleeFact, KlibCalleeFacts};
 use super::decline::{KlibBodyDecline, KlibBodyDeclineReason};
@@ -1605,20 +1605,7 @@ impl<'s> CallLinker for Linker<'_, 's> {
                 "a call through a property accessor signature",
             )
         };
-        let signature = KlibDeclarationSignature::Accessor(callee.clone());
-        let identity = match self
-            .sources
-            .bodies
-            .linked_origin(&self.active_module, &signature)
-        {
-            KlibCalleeOrigin::Exact(identity) => identity,
-            KlibCalleeOrigin::Missing => return Err(unsupported()),
-            KlibCalleeOrigin::Ambiguous => {
-                return Err(KlibBodyDeclineReason::AmbiguousCalleeOrigin(Box::new(
-                    callee.property().clone(),
-                )))
-            }
-        };
+        let identity = self.accessor_identity(callee)?;
         // An accessor the unit emits is called as any function of the unit is: a member of a class
         // it materializes, as the class's other members are, or a top-level accessor.
         if let Some(linked) = self.installed_member(ir, &identity)? {
@@ -1644,19 +1631,7 @@ impl<'s> CallLinker for Linker<'_, 's> {
         {
             return Err(unsupported());
         }
-        let selected = match self.sources.callees.get(&identity) {
-            Some(KlibCalleeFact::Selected(callables)) => callables[0],
-            Some(KlibCalleeFact::Ambiguous) => {
-                return Err(KlibBodyDeclineReason::SignatureMismatch(
-                    "conflicting provider contracts for a getter declaration".to_owned(),
-                ))
-            }
-            None => return Err(KlibBodyDeclineReason::Unjoined),
-        };
-        let mut linked = super::accessor_calls::authenticate_export(selected, self.sources.bodies)?
-            .ok_or(KlibBodyDeclineReason::UnsupportedOperation(
-                "a dependency property accessor without an exact accessor contract",
-            ))?;
+        let (selected, mut linked) = self.provider_accessor(&identity)?;
         // The exact external callable names an accessor's own formals in the substitutions its
         // read carries; an accessor without formals of its own needs no such name.
         if linked.type_parameters.is_empty() {
@@ -1686,6 +1661,21 @@ impl<'s> CallLinker for Linker<'_, 's> {
         }
         linked.callable = Some(callable);
         Ok(LinkedAccessorCall::Property(linked))
+    }
+
+    fn link_reflected_accessor(
+        &mut self,
+        _ir: &mut IrFile,
+        callee: &KlibAccessorIdSignature,
+    ) -> Result<LinkedAccessor, KlibBodyDeclineReason> {
+        let identity = self.accessor_identity(callee)?;
+        let (_, linked) = self.provider_accessor(&identity)?;
+        if !linked.type_parameters.is_empty() {
+            return Err(KlibBodyDeclineReason::UnsupportedOperation(
+                "a reference to a generic dependency property",
+            ));
+        }
+        Ok(linked)
     }
 
     fn requires_declaration(
@@ -2685,6 +2675,50 @@ fn parameter_defaults(declaration: &KlibIrFunction) -> Vec<bool> {
         .chain(&declaration.regular_parameters)
         .map(|parameter| parameter.default_value.is_some())
         .collect()
+}
+
+impl<'s> Linker<'_, 's> {
+    /// The declaration an accessor signature of the active module's body names.
+    fn accessor_identity(
+        &self,
+        callee: &KlibAccessorIdSignature,
+    ) -> Result<KlibDependencyCallable, KlibBodyDeclineReason> {
+        let signature = KlibDeclarationSignature::Accessor(callee.clone());
+        match self
+            .sources
+            .bodies
+            .linked_origin(&self.active_module, &signature)
+        {
+            KlibCalleeOrigin::Exact(identity) => Ok(identity),
+            KlibCalleeOrigin::Missing => Err(KlibBodyDeclineReason::UnsupportedOperation(
+                "a call through a property accessor signature",
+            )),
+            KlibCalleeOrigin::Ambiguous => Err(KlibBodyDeclineReason::AmbiguousCalleeOrigin(
+                Box::new(callee.property().clone()),
+            )),
+        }
+    }
+
+    /// The accessor the provider selected for `identity`, with its authenticated contract.
+    fn provider_accessor(
+        &self,
+        identity: &KlibDependencyCallable,
+    ) -> Result<(KlibBodyCallable<'s>, LinkedAccessor), KlibBodyDeclineReason> {
+        let selected = match self.sources.callees.get(identity) {
+            Some(KlibCalleeFact::Selected(callables)) => callables[0],
+            Some(KlibCalleeFact::Ambiguous) => {
+                return Err(KlibBodyDeclineReason::SignatureMismatch(
+                    "conflicting provider contracts for a getter declaration".to_owned(),
+                ))
+            }
+            None => return Err(KlibBodyDeclineReason::Unjoined),
+        };
+        let linked = super::accessor_calls::authenticate_export(selected, self.sources.bodies)?
+            .ok_or(KlibBodyDeclineReason::UnsupportedOperation(
+                "a dependency property accessor without an exact accessor contract",
+            ))?;
+        Ok((selected, linked))
+    }
 }
 
 impl Linker<'_, '_> {
