@@ -482,6 +482,19 @@ fn actualize_headers_and_collect_inherited_defaults(
         .filter(|pair| headers.type_alias_identity(pair.actual).is_some())
         .map(|pair| (pair.expect, pair.actual))
         .collect::<crate::fx_hash::HashMap<_, _>>();
+    // A member of an `expect` class an `actual typealias` actualizes is declared by the alias
+    // target, a class of its own identity, so a common source's selection of the member is
+    // realized as the target's.
+    let alias_actualized_member = |declaration: crate::fir::DeclarationId| {
+        let mut owner = headers.declarations.anchor(declaration)?.owner;
+        while let Some(class) = owner {
+            if aliased.contains_key(&class) {
+                return Some(());
+            }
+            owner = headers.declarations.anchor(class)?.owner;
+        }
+        None
+    };
     let common_expects = pairs
         .iter()
         .filter(|_| fragmented)
@@ -489,7 +502,9 @@ fn actualize_headers_and_collect_inherited_defaults(
             headers
                 .declarations
                 .anchor(pair.expect)
-                .is_some_and(|anchor| anchor.owner.is_none())
+                .is_some_and(|anchor| {
+                    anchor.owner.is_none() || alias_actualized_member(pair.expect).is_some()
+                })
                 && headers.stub(pair.expect).is_some_and(|stub| {
                     matches!(
                         stub.kind,
