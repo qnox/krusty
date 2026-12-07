@@ -2042,6 +2042,55 @@ mod tests {
     }
 
     #[test]
+    fn a_module_constructor_uses_the_realized_owner_and_carriers() {
+        use crate::ir::{IrCallableTypeParameter, IrModuleConstructor};
+        use crate::types::{type_name, Visibility};
+
+        let mut ir = crate::ir::IrFile::default();
+        let declaration = crate::fir::DeclarationId::from_raw(1);
+        let source_owner = type_name("sample/ExpectedInner");
+        let actual_owner = type_name("sample/ActualInner");
+        let source_outer = type_name("sample/ExpectedOuter");
+        let actual_outer = type_name("sample/ActualOuter");
+        let source_carrier = type_name("sample/Count");
+        let value = ir.add_expr(IrExpr::Const(IrConst::Null));
+        ir.module_constructions.selected.insert(value, declaration);
+        ir.module_constructions.records.insert(
+            declaration,
+            IrModuleConstructor {
+                owner: source_owner,
+                owner_flags: Default::default(),
+                flags: Default::default(),
+                visibility: Visibility::Public,
+                context_parameter_count: 0,
+                parameters: vec![Ty::obj_name(source_carrier)].into_boxed_slice(),
+                outer: Some(source_outer),
+                owner_type_parameters: vec![IrCallableTypeParameter {
+                    semantic_name: "T".into(),
+                    bounds: vec![(Ty::obj_name(source_carrier), false)].into_boxed_slice(),
+                }]
+                .into_boxed_slice(),
+            },
+        );
+
+        ir.remap_classifier_identities(&HashMap::from_iter([
+            (source_owner, actual_owner),
+            (source_outer, actual_outer),
+            (source_carrier, type_name("kotlin/UInt")),
+        ]));
+
+        assert_eq!(ir.module_constructions.selected[&value], declaration);
+        let constructor = &ir.module_constructions.records[&declaration];
+        assert_eq!(constructor.owner, actual_owner);
+        assert_eq!(constructor.outer, Some(actual_outer));
+        assert_eq!(&*constructor.parameters, &[Ty::UInt]);
+        assert_eq!(
+            &*constructor.owner_type_parameters[0].bounds,
+            &[(Ty::UInt, false)]
+        );
+    }
+
+    #[test]
     fn a_cast_erasure_follows_the_classifier_remap_with_its_operand() {
         let mut ir = crate::ir::IrFile::default();
         let before = crate::types::type_name("sample/Local");
