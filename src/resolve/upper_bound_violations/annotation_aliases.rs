@@ -1,7 +1,7 @@
 //! Type aliases to annotations recognized during compiler-required annotation resolution.
 
 use crate::ast::{ModifierKeyword, TypeAliasDecl};
-use crate::diag::names;
+use crate::diag::{names, Span};
 use crate::features::DeprecationMigration;
 use crate::kotlin_version::KotlinVersion;
 use crate::resolve::{Checker, DeprecationNames};
@@ -44,6 +44,7 @@ impl Checker<'_> {
             return;
         }
         let qualified = classifier.render().replace(['/', '$'], ".");
+        let target_span = Span::new(alias.target.span.lo, alias.span.hi);
         let mut package_member = classifier;
         while let Some(owner) = package_member.exact_nested_owner() {
             package_member = owner;
@@ -64,7 +65,7 @@ impl Checker<'_> {
             });
         if is_actual && directly_names_target && special {
             self.diags.error_named(
-                alias.target.span,
+                target_span,
                 names::ACTUAL_TYPEALIAS_TO_SPECIAL_ANNOTATION,
                 format!("'actual typealias' to annotation which affects code compilation can lead to incorrect behavior. Instead, use '{qualified}' annotation directly."),
             );
@@ -85,7 +86,7 @@ impl Checker<'_> {
             .as_ref()
             .map(|format| format.message(&message));
         self.report_deprecation_error(
-            alias.target.span,
+            target_span,
             policy.completed,
             warning.as_deref(),
             DeprecationNames {
