@@ -33,6 +33,7 @@ pub(crate) const SALOAD: u8 = 0x35;
 pub(crate) const ISTORE: u8 = 0x36;
 pub(crate) const ASTORE: u8 = 0x3a;
 pub(crate) const IASTORE: u8 = 0x4f;
+pub(crate) const AASTORE: u8 = 0x53;
 pub(crate) const BASTORE: u8 = 0x54;
 pub(crate) const CASTORE: u8 = 0x55;
 pub(crate) const SASTORE: u8 = 0x56;

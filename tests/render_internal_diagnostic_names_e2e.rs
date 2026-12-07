@@ -4,7 +4,12 @@
 use std::fs;
 use std::process::Command;
 
+use krusty::features::LangFeatures;
+use krusty::kotlin_version::KotlinVersion;
+use krusty::language_version::LanguageVersion;
+
 use super::common;
+use super::diagnostics_parity_support::expected_unsafe_call;
 
 const SOURCE: &str = "fun f() = 1\n";
 
@@ -54,6 +59,7 @@ fn named_diagnostics_render_their_names_like_kotlinc() {
     let named_return = format!(
         "{location}:1:5: warning: [NO_EXPLICIT_RETURN_TYPE_IN_API_MODE_WARNING] Return type must be specified in explicit API mode."
     );
+    let language_version = LangFeatures::from_environment().language_version();
     let cases = vec![
         Case {
             tag: "names-hidden-by-default",
@@ -102,7 +108,7 @@ fn named_diagnostics_render_their_names_like_kotlinc() {
             ],
             code: 0,
             diagnostics: vec![
-                "warning: [REDUNDANT_CLI_ARG] The argument '-Xcontext-parameters' is redundant for the current language version 2.4.".to_string(),
+                format!("warning: [REDUNDANT_CLI_ARG] The argument '-Xcontext-parameters' is redundant for the current language version {language_version}."),
                 named_visibility.clone(),
                 named_return.clone(),
             ],
@@ -147,7 +153,7 @@ fn named_diagnostics_render_their_names_like_kotlinc() {
         Case {
             tag: "no-level-reaches-the-pre-release-warning",
             arguments: &[
-                "-XXLanguage:+CompanionBlocksAndExtensions",
+                "-XXLanguage:+FullValueClasses",
                 "-Xwarning-level=COMPILER_ARGUMENTS_WARNING:disabled",
                 "-Xrender-internal-diagnostic-names",
             ],
@@ -155,11 +161,11 @@ fn named_diagnostics_render_their_names_like_kotlinc() {
             diagnostics: [
                 "warning: ATTENTION!",
                 "This build uses unsafe internal compiler arguments:",
-                "-XXLanguage:+CompanionBlocksAndExtensions",
+                "-XXLanguage:+FullValueClasses",
                 "This mode is not recommended for production use,",
                 "as no stability/compatibility guarantees are given on",
                 "compiler or generated code. Use it at your own risk!",
-                "warning: [COMPILER_ARGUMENTS_WARNING] Following manually enabled features will force generation of pre-release binaries: CompanionBlocksAndExtensions",
+                "warning: [COMPILER_ARGUMENTS_WARNING] Following manually enabled features will force generation of pre-release binaries: FullValueClasses",
             ]
             .map(str::to_string)
             .to_vec(),
@@ -225,13 +231,51 @@ fn named_diagnostics_render_their_names_like_kotlinc() {
 /// the construct, and the reified, class-literal, qualifier and value-class errors.
 #[test]
 fn named_errors_render_their_names_like_kotlinc() {
-    struct Case {
+    struct Case<'a> {
         file: &'static str,
         source: &'static str,
-        arguments: &'static [&'static str],
-        diagnostics: &'static [&'static str],
+        arguments: &'a [&'static str],
+        diagnostics: &'a [&'a str],
     }
 
+    let mut unsafe_call = expected_unsafe_call("String?");
+    unsafe_call[..1].make_ascii_uppercase();
+    let receiver_suffix =
+        super::diagnostics_parity_support::expected_wrong_receiver_suffix("String");
+    let features = LangFeatures::from_environment();
+    let kotlin_2_5 = features.reference().at_least(KotlinVersion::V2_5_0);
+    let full_value_classes_flag = if kotlin_2_5 {
+        "-Xfull-value-classes"
+    } else {
+        "-XXLanguage:+FullValueClasses"
+    };
+    let full_value_classes = format!(
+        "Unsupported.kt:5:1: error: [UNSUPPORTED_FEATURE] The feature \"full value classes\" is experimental and should be enabled explicitly. This can be done by supplying the compiler argument '{full_value_classes_flag}', but note that no stability guarantees are provided."
+    );
+    let mut unsupported = Vec::new();
+    if features.language_version() < LanguageVersion::V2_5 {
+        unsupported.push("Unsupported.kt:2:9: error: [UNSUPPORTED_FEATURE] The feature \"name based destructuring\" is only available since language version 2.5");
+    }
+    unsupported.push(&full_value_classes);
+    let (deprecated, replacement) = if kotlin_2_5 {
+        ("2.2", "2.3")
+    } else {
+        ("2.1", "2.2")
+    };
+    let deprecation = format!(
+        "warning: [DEPRECATED_LANGUAGE_VERSION] Language version {deprecated} is deprecated and its support will be removed in a future version of Kotlin. Update the version to {replacement}."
+    );
+    let mut forbidden = Vec::new();
+    if !kotlin_2_5 {
+        forbidden.extend([
+            "warning: [EXPERIMENTAL_LANGUAGE_VERSION] Language version 2.5 is experimental, there are no backwards compatibility guarantees for new language and library features. Use the stable version 2.4 instead.",
+            "Forbidden.kt:3:12: error: [CLASS_LITERAL_LHS_NOT_A_CLASS] Only classes are allowed on the left-hand side of a class literal.",
+            "Forbidden.kt:4:15: error: [WRONG_NUMBER_OF_TYPE_ARGUMENTS] One type argument expected for 'typealias Two<T> = String'.",
+            "Forbidden.kt:5:32: error: [TYPE_ARGUMENTS_NOT_ALLOWED] Type arguments are not allowed for type parameters.",
+            "Forbidden.kt:6:28: error: [TYPE_ARGUMENTS_NOT_ALLOWED] Type arguments are not allowed when static member is accessed.",
+        ]);
+    }
+    forbidden.push("Forbidden.kt:7:11: error: [PARENTHESIZED_PACKAGE_QUALIFIER_ERROR] Wrapping package qualifiers in parentheses is not allowed.");
     let cases = [
         Case {
             file: "Errors.kt",
@@ -410,10 +454,7 @@ fun f(): Int {
 value class V(val a: Int, val b: Int)
 ",
             arguments: &[],
-            diagnostics: &[
-                "Unsupported.kt:2:9: error: [UNSUPPORTED_FEATURE] The feature \"name based destructuring\" is only available since language version 2.5",
-                "Unsupported.kt:5:1: error: [UNSUPPORTED_FEATURE] The feature \"full value classes\" is experimental and should be enabled explicitly. This can be done by supplying the compiler argument '-XXLanguage:+FullValueClasses', but note that no stability guarantees are provided.",
-            ],
+            diagnostics: &unsupported,
         },
         // A context-parameter clause under a language version before the feature's.
         Case {
@@ -422,9 +463,9 @@ value class V(val a: Int, val b: Int)
 context(a: String)
 fun f(): String = a
 ",
-            arguments: &["-language-version", "2.1"],
+            arguments: &["-language-version", deprecated],
             diagnostics: &[
-                "warning: [DEPRECATED_LANGUAGE_VERSION] Language version 2.1 is deprecated and its support will be removed in a future version of Kotlin. Update the version to 2.2.",
+                &deprecation,
                 "ContextOff.kt:1:1: error: [UNSUPPORTED_FEATURE] The feature \"context parameters\" is only available since language version 2.4",
             ],
         },
@@ -444,11 +485,11 @@ fun e(s: String?) = s.trim()
             arguments: &[],
             diagnostics: &[
                 "Checks.kt:3:4: error: [ANNOTATION_ARGUMENT_MUST_BE_CONST] Annotation argument must be a compile-time constant.",
-                "Checks.kt:4:22: error: [UNSAFE_CALL] Only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'String?'.",
+                &format!("Checks.kt:4:22: error: [UNSAFE_CALL] {unsafe_call}"),
                 "Checks.kt:5:39: error: [USAGE_IS_NOT_INLINABLE] Illegal usage of inline parameter 'f: () -> Unit'. Add 'noinline' modifier to the parameter declaration.",
                 "Checks.kt:6:23: error: [TYPE_VARIANCE_CONFLICT_ERROR] Type parameter 'T' is declared as 'in' but occurs in 'out' position in type 'T (of class In<in T>)'.",
                 "Checks.kt:7:22: error: [VAL_REASSIGNMENT] 'val' cannot be reassigned.",
-                "Checks.kt:8:22: error: [UNSAFE_CALL] Only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'String?'.",
+                &format!("Checks.kt:8:22: error: [UNSAFE_CALL] {unsafe_call}"),
             ],
         },
         // Definite-assignment errors of deferred locals.
@@ -549,7 +590,7 @@ fun receiver(): Int { return \"\".ext() }
                 "Bounds.kt:6:17: error: [UPPER_BOUND_VIOLATED] Type argument is not within its bounds: type parameter 'T (of class Box<T : Number>)' must be subtype of 'Number', but actual: 'String'.",
                 "Bounds.kt:8:14: error: [INAPPLICABLE_CANDIDATE] Inapplicable candidate(s): fun <T : Number> f(t: T): T",
                 "Bounds.kt:8:16: error: [UPPER_BOUND_VIOLATED] Type argument is not within its bounds: type parameter 'T (of fun <T : Number> f)' must be subtype of 'Number', but actual: 'String'.",
-                "Bounds.kt:10:33: error: [UNRESOLVED_REFERENCE_WRONG_RECEIVER] Candidate 'fun Int.ext(): Int' is inapplicable because of a receiver type mismatch.",
+                &format!("Bounds.kt:10:33: error: [UNRESOLVED_REFERENCE_WRONG_RECEIVER] Candidate 'fun Int.ext(): Int' is inapplicable because of a receiver type mismatch.{receiver_suffix}"),
             ],
         },
         // A parameter without a default that the call leaves unpassed: source, constructor,
@@ -583,14 +624,7 @@ fun s() = java.lang.Integer<Int>.MAX_VALUE
 fun p() = (kotlin).collections.listOf(1)
 ",
             arguments: &["-language-version", "2.5"],
-            diagnostics: &[
-                "warning: [EXPERIMENTAL_LANGUAGE_VERSION] Language version 2.5 is experimental, there are no backwards compatibility guarantees for new language and library features. Use the stable version 2.4 instead.",
-                "Forbidden.kt:3:12: error: [CLASS_LITERAL_LHS_NOT_A_CLASS] Only classes are allowed on the left-hand side of a class literal.",
-                "Forbidden.kt:4:15: error: [WRONG_NUMBER_OF_TYPE_ARGUMENTS] One type argument expected for 'typealias Two<T> = String'.",
-                "Forbidden.kt:5:32: error: [TYPE_ARGUMENTS_NOT_ALLOWED] Type arguments are not allowed for type parameters.",
-                "Forbidden.kt:6:28: error: [TYPE_ARGUMENTS_NOT_ALLOWED] Type arguments are not allowed when static member is accessed.",
-                "Forbidden.kt:7:11: error: [PARENTHESIZED_PACKAGE_QUALIFIER_ERROR] Wrapping package qualifiers in parentheses is not allowed.",
-            ],
+            diagnostics: &forbidden,
         },
     ];
 
@@ -656,4 +690,46 @@ fun p() = (kotlin).collections.listOf(1)
         assert_eq!(result.stdout, b"", "{}", case.file);
     }
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn written_value_mismatches_on_literals_point_to_the_equals_sign() {
+    let source = "\
+package model.nested
+import kotlin.reflect.KClass
+class A
+class B
+val reference: KClass<B> = A::class
+fun assign() {
+    var value = object {}
+    value = object {}
+}
+";
+    let result = common::compiler_diagnostics_with_shared_args(
+        &[("WrittenForms.kt", source)],
+        &[common::stdlib_jar(), common::jdk_modules()],
+        &[
+            "-Xrender-internal-diagnostic-names".to_owned(),
+            "-no-reflect".to_owned(),
+        ],
+    );
+    let expected = vec![
+        common::CompilerError {
+            file: "WrittenForms.kt".to_owned(),
+            line: 5,
+            column: 26,
+            message: "[INITIALIZER_TYPE_MISMATCH] Initializer type mismatch: expected 'KClass<B>', actual 'KClass<A>'.".to_owned(),
+        },
+        common::CompilerError {
+            file: "WrittenForms.kt".to_owned(),
+            line: 8,
+            column: 11,
+            message: "[ASSIGNMENT_TYPE_MISMATCH] Assignment type mismatch: actual type is 'model.nested.<anonymous>', but 'model.nested.<anonymous>' was expected.".to_owned(),
+        },
+    ];
+    assert_eq!(result.reference_code, 1);
+    assert_eq!(result.krusty_code, 1);
+    assert_eq!(common::compiler_errors(&result.reference_stderr), expected);
+    assert_eq!(common::compiler_errors(&result.krusty_stderr), expected);
+    assert!(result.krusty_stdout.is_empty());
 }

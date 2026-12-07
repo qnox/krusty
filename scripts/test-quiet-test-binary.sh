@@ -104,6 +104,26 @@ if grep -q -E '^test .* \.\.\. ok$' "$fixture/slow.err"; then
     fail "slow run replayed a passing test:"$'\n'"$(cat "$fixture/slow.err")"
 fi
 
+cat >"$fixture/timed" <<'EOF'
+#!/usr/bin/env bash
+[ "${RUSTC_BOOTSTRAP:-}" = 1 ] && [ "$*" = "--test-threads=2 -Z unstable-options --report-time" ] || exit 3
+echo "running 3 tests"
+echo "test a::one ... ok <0.5s>"
+echo "test a::two ... ok <12.25s>"
+echo "test a::three ... ok <3.0s>"
+EOF
+chmod +x "$fixture/timed"
+KRUSTY_TEST_REPORT_TIME=1 run timed 0 10 "$fixture/timed"
+expected="probe: phase start timed
+probe: timed 3/3 tests
+probe: phase timed 0s
+probe: timed slowest tests (seconds):
+probe:   12.25 a::two
+probe:   3.0 a::three
+probe:   0.5 a::one"
+[ "$(sed 's/ [0-9]*s$/ 0s/' "$fixture/timed.err")" = "$expected" ] \
+    || fail "timed run printed:"$'\n'"$(cat "$fixture/timed.err")"
+
 if [ "$failures" -ne 0 ]; then
     echo "quiet-test-binary: $failures failure(s)" >&2
     exit 1

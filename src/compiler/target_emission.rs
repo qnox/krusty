@@ -1,10 +1,11 @@
-//! Target emission of checked source files: the program's dependency support, then each file.
+//! Target emission of checked source files and the program's dependency support.
 //!
 //! A backend that emits library bodies (dependency support) lowers no source file while the
 //! program is still being checked. Each module's checked files wait here, with the module state
 //! their backend view borrows, until the whole program is known, so dependency support is closed
-//! over every file's uses at once. A backend without dependency support lowers each file as soon
-//! as it is checked.
+//! over every file's uses at once. Runtime conversions can reserve links while lowering and
+//! request their selected library bodies afterward. A backend without dependency support lowers
+//! each file as soon as it is checked.
 
 use super::{dependency_body_emission, ArtifactOrigin, TargetEmission};
 use crate::backend::{
@@ -20,6 +21,7 @@ struct RetainedSourceFile {
     ir: crate::ir::IrFile,
     source: crate::fir::SourceFileId,
     callables: CheckedBackendCallables,
+    klib_first_stage_inlining: bool,
     dependency_exports: DependencyExportSignatures,
 }
 
@@ -52,6 +54,7 @@ impl RetainedFiles {
             ir: file.ir,
             source: file.source,
             callables: file.callables,
+            klib_first_stage_inlining: file.klib_first_stage_inlining,
             dependency_exports: file.dependency_exports,
         });
     }
@@ -78,8 +81,66 @@ impl RetainedFiles {
     }
 }
 
-/// Emit the dependency support every file of `modules` needs, once for the whole program, then
-/// each file in module and source order, handing the artifacts to `artifacts`.
+/// Order source units for a backend that needs a superclass's physical layout when it emits a
+/// subclass. Use the actualized IR identities, which are also the identities in the layouts.
+fn superclass_order(files: Vec<RetainedSourceFile>) -> Vec<RetainedSourceFile> {
+    use crate::fx_hash::{HashMap, HashSet};
+    use std::collections::BTreeSet;
+
+    let owners: HashMap<_, _> = files
+        .iter()
+        .enumerate()
+        .flat_map(|(file, unit)| {
+            unit.ir
+                .classes
+                .iter()
+                .map(move |class| (class.fq_name, file))
+        })
+        .collect();
+    let mut parent_count = vec![0; files.len()];
+    let mut dependents = vec![Vec::new(); files.len()];
+    for (file, unit) in files.iter().enumerate() {
+        let parents: HashSet<_> = unit
+            .ir
+            .classes
+            .iter()
+            .filter_map(|class| owners.get(&class.superclass).copied())
+            .filter(|&parent| parent != file)
+            .collect();
+        parent_count[file] = parents.len();
+        for parent in parents {
+            dependents[parent].push(file);
+        }
+    }
+
+    let mut ready: BTreeSet<_> = (0..files.len())
+        .filter(|&file| parent_count[file] == 0)
+        .collect();
+    let mut order = Vec::with_capacity(files.len());
+    while let Some(file) = ready.pop_first() {
+        order.push(file);
+        for &dependent in &dependents[file] {
+            parent_count[dependent] -= 1;
+            if parent_count[dependent] == 0 {
+                ready.insert(dependent);
+            }
+        }
+    }
+    // A module may have a cycle between files even though its classifier hierarchy is acyclic.
+    // Preserve the emission path's existing layout diagnostics for layouts that cannot be ordered
+    // at file granularity.
+    if order.len() != files.len() || order.iter().copied().eq(0..files.len()) {
+        return files;
+    }
+    let mut files: Vec<_> = files.into_iter().map(Some).collect();
+    order
+        .into_iter()
+        .map(|file| files[file].take().unwrap())
+        .collect()
+}
+
+/// Emit the dependency support every file of `modules` needs, once for the whole program. Then
+/// emit the source files in module order, with superclass layouts available to their subclasses.
 pub(super) fn emit_program<B: Backend>(
     modules: Vec<CheckedModule>,
     target: &mut TargetEmission<'_, B>,
@@ -96,6 +157,11 @@ pub(super) fn emit_program<B: Backend>(
     };
     let mut checked = Vec::new();
     for (state, files) in states.iter().zip(files) {
+        let files = if backend.numbers_slots() {
+            superclass_order(files)
+        } else {
+            files
+        };
         for retained in files {
             let mut file = CheckedIrFile {
                 ir: retained.ir,
@@ -106,6 +172,8 @@ pub(super) fn emit_program<B: Backend>(
                     state.symbols.semantic_platform(),
                 ),
                 callables: retained.callables,
+                klib_first_stage_inlining: retained.klib_first_stage_inlining,
+                klib_dependency_inline_bodies: None,
                 dependency_exports: retained.dependency_exports,
                 native_plugins: state.symbols.native_plugins(),
                 module_name: &state.module_name,
@@ -136,11 +204,35 @@ pub(super) fn emit_program<B: Backend>(
             .collect::<Vec<_>>();
         crate::backend::enums::withdraw_unread_entries(&mut programs);
     }
+    backend.observe_program_sources(
+        target.state,
+        &checked.iter().map(|(_, _, file)| file).collect::<Vec<_>>(),
+    );
+    let floating_text_anchor = checked
+        .last()
+        .filter(|(_, _, source)| {
+            backend.supports_library_floating_point_text()
+                && source
+                    .ir
+                    .reference
+                    .at_least(crate::kotlin_version::KotlinVersion::V2_5_0)
+        })
+        .map(|(_, state, source)| {
+            backend.enable_library_floating_point_text(target.state);
+            dependency_body_emission::DependencyAnchor {
+                module_name: &state.module_name,
+                source: source.source,
+                stems: &state.stems,
+                origins: state.source_map.origins(),
+                facts: &state.facts,
+            }
+        });
     let uses = checked
         .iter()
         .map(|(_, state, file)| dependency_body_emission::DependencyUse {
             file,
             facts: &state.facts,
+            is_source: true,
         })
         .collect::<Vec<_>>();
     dependency_body_emission::emit_dependencies(
@@ -177,6 +269,34 @@ pub(super) fn emit_program<B: Backend>(
         outputs
             .into_iter()
             .for_each(|artifact| artifacts(ArtifactOrigin::Source(raw_source), artifact));
+    }
+    if let Some(anchor) = floating_text_anchor
+        .filter(|_| !diags.has_errors() && backend.needs_library_floating_point_text(target.state))
+    {
+        let Some(text) = last.symbols.floating_point_text() else {
+            diags.error(
+                Span::new(0, 0),
+                "the Wasm standard library has no unique floating-point formatter for Float and Double",
+            );
+            return;
+        };
+        dependency_body_emission::emit_dependency_roots(
+            dependency_body_emission::DependencyRoots {
+                uses: &[],
+                anchor,
+                runtime: &[&text.realizations[0], &text.realizations[1]],
+            },
+            &last.symbols,
+            backend,
+            target.state,
+            target.dependency_support,
+            diags,
+        )
+        .into_iter()
+        .for_each(|artifact| artifacts(ArtifactOrigin::DependencySupport, artifact));
+        if !diags.has_errors() {
+            backend.bind_library_floating_point_text(target.state, &text.bindings, diags);
+        }
     }
 }
 

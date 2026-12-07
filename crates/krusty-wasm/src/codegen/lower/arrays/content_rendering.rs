@@ -15,7 +15,7 @@ impl Body<'_> {
     /// element a string template cannot render, is declined here too.
     pub(in super::super) fn generated_array_to_string(
         &mut self,
-        value: u32,
+        value: Operand,
         ty: Ty,
     ) -> Result<(), Unsupported> {
         let array = ty.non_null();
@@ -26,17 +26,19 @@ impl Body<'_> {
                     .array_read_elem()
                     .ok_or_else(|| "a reference array with no readable element type".to_string())?,
             )
-        } else if !matches!(
-            stored,
-            Ty::Boolean
-                | Ty::Byte
-                | Ty::Short
-                | Ty::Char
-                | Ty::Int
-                | Ty::Long
-                | Ty::Float
-                | Ty::Double
-        ) {
+        } else if !stored.is_unsigned()
+            && !matches!(
+                stored,
+                Ty::Boolean
+                    | Ty::Byte
+                    | Ty::Short
+                    | Ty::Char
+                    | Ty::Int
+                    | Ty::Long
+                    | Ty::Float
+                    | Ty::Double
+            )
+        {
             return Err(format!(
                 "the content rendering of a `{}` property",
                 describe(ty)
@@ -49,7 +51,7 @@ impl Body<'_> {
         let index = self.local(ValType::I32);
         let text = self.local(STRING);
         let concat = self.runtime.string_concat;
-        self.value(value, ty)?;
+        self.push_operand(value, ty)?;
         self.code
             .ref_cast(true, HeapType::Concrete(form.object))
             .local_tee(holder)

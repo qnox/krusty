@@ -41,7 +41,7 @@ mod object_instances;
 mod plugin_function;
 mod primitive_calls;
 mod private_signature_classes;
-mod range_membership;
+mod property_references;
 mod receiver_members;
 mod same_library_class;
 mod site_containers;
@@ -61,7 +61,8 @@ pub(crate) use class_initialization::{
 pub(crate) use closure_forms::emitted_closure_function;
 pub(crate) use indices_bounds::bound_member as indices_bound_member;
 pub(crate) use intercepted_continuation::expansion_member;
-pub use plugin_function::{klib_function, KlibFunction};
+pub use plugin_function::module_function_signature;
+pub use plugin_function::{klib_function, ExternalCallees, KlibFunction};
 pub(crate) use receiver_members::{emits_represented_final_member, is_receiver_member};
 
 /// The classifier a serialized object symbol names, when its signature names a class.
@@ -75,10 +76,11 @@ pub(crate) fn object_classifier(
 pub(crate) const EMITTED_CALL_FORMS: crate::metadata::klib_ir::tree::EmittedCallForms =
     crate::metadata::klib_ir::tree::EmittedCallForms {
         closure: emitted_closure_function,
-        folded_call: range_membership::folds_range_literal_membership,
         folded_calls: for_loops::folded_loop_calls,
         implied_callee: array_content_members::implied_callee,
         converted_closure: closure_forms::converted_closure,
+        reflected_accessors: property_references::reflected_accessor_symbols,
     };
 pub use decline::{KlibBodyDecline, KlibBodyDeclineReason};
+pub(crate) use inline_templates::lower_serialized_inline_template;
 pub use inline_templates::{lower_inline_template, KlibInlineTemplate, TemplateCallees};

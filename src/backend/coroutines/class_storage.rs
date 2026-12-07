@@ -5,7 +5,7 @@ use crate::ir::{
     for_each_child, Callee, ClassId, ExprId, IrCheckedOperation, IrExpr, IrField, IrFile,
     IrPropertyDispatch,
 };
-use crate::types::{continuation_passing, wk, Ty};
+use crate::types::{continuation_passing, Ty};
 
 use super::label_reentry::{MachineStorage, ReentryDecline};
 use super::suspension_points::{recorded_suspension_result, suspend_call_fid};
@@ -91,8 +91,10 @@ pub(super) fn plan_frame_values(
             ir.shared_class_capture_fields
                 .insert((class, field), element);
             element
-        } else if ty == Ty::Unit {
-            Ty::obj_name(wk::unit())
+        } else if ty == Ty::Nothing {
+            // A bottom-typed operand cannot complete, but the frame layout still reserves
+            // its slot. Only the default null is representable in that slot.
+            Ty::nullable(ty)
         } else {
             crate::types::stored_value_ty(ty)
         };
@@ -276,7 +278,7 @@ impl MachineStorage for ContinuationFields {
                 // `throwOnFailure` is a top-level extension on `Result<*>`. Its receiver is
                 // represented as argument zero in an external dependency call.
                 extension_receiver_parameter: Some(0),
-                relational_operator: false,
+                operator: None,
             }),
             dispatch_receiver: None,
             args: vec![result],

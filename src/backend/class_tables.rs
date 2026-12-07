@@ -82,26 +82,22 @@ pub trait Representation {
     fn owns_base(&self, superclass: TypeName) -> bool;
 }
 
-/// Which of `kotlin.Any`'s three members a slot answers.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum AnyMember {
-    Equals,
-    HashCode,
-    ToString,
-}
+pub use crate::types::any_member::{AnyMember, ANY_SLOTS};
 
-impl AnyMember {
-    /// The three, in slot order.
-    pub const ALL: [Self; ANY_SLOTS as usize] = [Self::Equals, Self::HashCode, Self::ToString];
-
-    /// The slot every table holds this member in.
-    pub fn slot(self) -> u32 {
-        match self {
-            Self::Equals => 0,
-            Self::HashCode => 1,
-            Self::ToString => 2,
-        }
-    }
+/// Which of `kotlin.Any`'s three members the dependency declaration `fact` is: one `kotlin.Any`
+/// declares, or one that overrides one, by the exact declared signatures the member hierarchy
+/// froze rather than by the selected declaration's spelling.
+pub fn any_member_of_declaration(fact: &super::BackendCallableFact) -> Option<AnyMember> {
+    let any = crate::types::wk::any();
+    AnyMember::of_signature(
+        fact.declaration_owner == Some(crate::types::SemanticCallableOwner::Classifier(any)),
+        fact.reflection_name.as_deref().unwrap_or(&fact.name),
+        fact.source_receiver,
+        fact.declared_params.as_deref().unwrap_or(&fact.params),
+        fact.declared_ret.unwrap_or(fact.ret),
+        &fact.overridden_declarations,
+        |owner| owner == any,
+    )
 }
 
 /// The operands an accessor takes between its dispatch receiver and its value, as the declaration
@@ -296,9 +292,6 @@ pub struct FunctionInvoke {
     /// The slot of the [`Slot::FunctionBridge`] answering a call with that many operands.
     pub slot: u32,
 }
-
-/// How many slots `kotlin.Any` occupies at the front of every table.
-pub const ANY_SLOTS: u32 = 3;
 
 /// `kotlin.Any`'s table, the prefix of every class's.
 fn any_vtable() -> (Vec<Slot>, HashMap<SlotKey, u32>) {

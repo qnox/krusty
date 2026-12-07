@@ -23,6 +23,7 @@ mod class_tokens;
 mod codegen;
 mod encode;
 mod exception_transport;
+mod floating_remainder;
 mod function_value_names;
 mod function_values;
 mod hashing;

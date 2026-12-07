@@ -10,14 +10,20 @@
 
 use super::*;
 use crate::codegen::property_registry::ClassEntry;
-use krusty::backend::class_statics::ClassStaticPlan;
+use krusty::backend::class_statics::{
+    remembers_initialization_failure, ClassStaticPlan, ClassStaticTarget,
+};
 use krusty::ir::IrClassActivationStep;
+
+const STATICS_STARTED: i32 = 1;
+const STATICS_COMPLETE: i32 = 2;
+const STATICS_FAILED: i32 = 3;
 
 /// The emitted pieces of one class's static initialization.
 struct ClassInitializer {
     /// Runs the class's statics at most once.
     function: u32,
-    /// An `i32` global set once the initializers have started.
+    /// Zero before the phase starts, then `STATICS_STARTED` or `STATICS_COMPLETE`.
     flag: u32,
 }
 
@@ -39,6 +45,9 @@ pub(in crate::codegen) enum FileInitialization {
 pub(super) struct ClassInitializers {
     plan: ClassStaticPlan,
     classes: HashMap<ClassId, ClassInitializer>,
+    /// The initializers of the statics written after a class's companion object, for the classes
+    /// whose activation has a step that runs them.
+    after_companion: HashMap<ClassId, ClassInitializer>,
     /// The entries of this file's classes that this file defines: whole activations, companion
     /// initializations and the own-statics entries of other files.
     defined: Vec<(ClassId, ClassEntry, u32)>,
@@ -67,9 +76,10 @@ impl ClassInitializers {
         module: &mut Module,
         properties: &mut PropertyRegistry,
     ) -> Result<Self, Unsupported> {
-        let plan = ClassStaticPlan::new(ir)
+        let plan = ClassStaticPlan::new(ir, ClassStaticTarget::Wasm)
             .map_err(|unordered| format!("a static property of `{}`", unordered.owner.render()))?;
         let mut classes = HashMap::default();
+        let mut after_companion = HashMap::default();
         for group in plan.classes() {
             let owner = ir.classes[group.class as usize].fq_name;
             // The initializer is the entry another file calls for this class's statics.
@@ -79,6 +89,17 @@ impl ClassInitializers {
                 flag: module.global(ValType::I32),
             };
             classes.insert(group.class, initializer);
+            if group.after_companion.is_some() {
+                let initializer = ClassInitializer {
+                    function: properties.class_entry(
+                        owner,
+                        ClassEntry::OwnStaticsAfterCompanion,
+                        || module.declare(),
+                    ),
+                    flag: module.global(ValType::I32),
+                };
+                after_companion.insert(group.class, initializer);
+            }
         }
         let mut defined = Vec::new();
         let mut external = HashMap::default();
@@ -89,8 +110,12 @@ impl ClassInitializers {
             for &step in declaration.activation.steps.iter() {
                 let (owner, entry) = match step {
                     IrClassActivationStep::OwnStatics(owner) => (owner, ClassEntry::OwnStatics),
+                    IrClassActivationStep::OwnStaticsAfterCompanion(owner) => {
+                        (owner, ClassEntry::OwnStaticsAfterCompanion)
+                    }
                     IrClassActivationStep::Companion(owner) => (owner, ClassEntry::Companion),
-                    IrClassActivationStep::Dependency(_) => continue,
+                    IrClassActivationStep::Dependency(_)
+                    | IrClassActivationStep::CheckFailure(_) => continue,
                 };
                 if ir.class_id_by_name(owner).is_none() {
                     let function = properties.class_entry(owner, entry, || module.declare());
@@ -127,8 +152,10 @@ impl ClassInitializers {
             .filter_map(|(owner, entry, function)| {
                 Some((ir.class_id_by_name(owner)?, entry, function))
             })
-            .filter(|&(class, entry, _)| {
-                entry != ClassEntry::OwnStatics || !classes.contains_key(&class)
+            .filter(|&(class, entry, _)| match entry {
+                ClassEntry::OwnStatics => !classes.contains_key(&class),
+                ClassEntry::OwnStaticsAfterCompanion => !after_companion.contains_key(&class),
+                _ => true,
             })
             .filter(|reserved| !defined.contains(reserved))
             .collect();
@@ -161,6 +188,7 @@ impl ClassInitializers {
         Ok(Self {
             plan,
             classes,
+            after_companion,
             defined,
             external,
             files,
@@ -218,12 +246,20 @@ impl ClassInitializers {
                     .collect(),
                 Ty::Unit,
             );
-            for (property, global) in file_statics() {
-                if let Some(init) = property.init {
-                    body.value(init, property.ty)?;
-                    body.code.global_set(*global);
+            // A lazy entry owns the complete file's failure state. An eager file still wraps
+            // the first exception, which aborts the program's start.
+            let eager = !self.files.as_ref().is_some_and(|files| files.lazy);
+            let failure_flag = (eager && remembers_initialization_failure(body.ir))
+                .then(|| body.module.global(ValType::I32));
+            body.guard_initialization(failure_flag, None, |body| {
+                for (property, global) in file_statics() {
+                    if let Some(init) = property.init {
+                        body.value(init, property.ty)?;
+                        body.code.global_set(*global);
+                    }
                 }
-            }
+                Ok(())
+            })?;
             let Body { code, locals, .. } = body;
             module.define(index, Function { ty, locals, code });
             Some(index)
@@ -250,24 +286,26 @@ impl ClassInitializers {
         }
         let ty = module.func_type(Vec::new(), Vec::new());
         let flag = module.global(ValType::I32);
-        let mut code = Code::default();
-        code.global_get(flag);
-        code.if_(BlockType::Empty);
-        code.return_();
-        code.end();
-        code.i32_const(1);
-        code.global_set(flag);
-        if let Some(initializer) = initializer {
-            code.call(initializer);
+        let mut body = Body::new(context, module, runtime, &[], Default::default(), Ty::Unit);
+        let failure_flag = remembers_initialization_failure(body.ir).then_some(flag);
+        if let Some(flag) = failure_flag {
+            body.check_failed_initialization(flag, "Could not initialize file")?;
         }
-        module.define(
-            files.own,
-            Function {
-                ty,
-                locals: Vec::new(),
-                code,
-            },
-        );
+        body.code
+            .global_get(flag)
+            .if_(BlockType::Empty)
+            .return_()
+            .end()
+            .i32_const(STATICS_STARTED)
+            .global_set(flag);
+        if let Some(initializer) = initializer {
+            body.guard_initialization(failure_flag, None, |body| {
+                body.code.call(initializer);
+                Ok(())
+            })?;
+        }
+        let Body { code, locals, .. } = body;
+        module.define(files.own, Function { ty, locals, code });
         Ok(None)
     }
 
@@ -280,30 +318,56 @@ impl ClassInitializers {
     ) -> Result<(), Unsupported> {
         let ir = context.ir;
         for group in self.plan.classes() {
-            let initializer = &self.classes[&group.class];
-            let declared = group
-                .statics
-                .iter()
-                .filter_map(|&index| ir.statics[index as usize].init)
-                .flat_map(|init| ir.declared_value_slot_types(init))
-                .collect();
-            let ty = module.func_type(Vec::new(), Vec::new());
-            let mut body = Body::new(context, module, runtime, &[], declared, Ty::Unit);
-            body.code.global_get(initializer.flag);
-            body.code.if_(BlockType::Empty);
-            body.code.return_();
-            body.code.end();
-            body.code.i32_const(1);
-            body.code.global_set(initializer.flag);
-            for &index in &group.statics {
-                let property = &ir.statics[index as usize];
-                if let Some(init) = property.init {
-                    body.value(init, property.ty)?;
-                    body.code.global_set(context.globals[index as usize]);
+            let before = &self.classes[&group.class];
+            let phases = [
+                (Some(&group.statics), Some(before), None),
+                (
+                    group.after_companion.as_ref(),
+                    self.after_companion.get(&group.class),
+                    Some(before.flag),
+                ),
+            ];
+            for (statics, initializer, before_flag) in phases {
+                let (Some(statics), Some(initializer)) = (statics, initializer) else {
+                    continue;
+                };
+                let declared = statics
+                    .iter()
+                    .filter_map(|&index| ir.statics[index as usize].init)
+                    .flat_map(|init| ir.declared_value_slot_types(init))
+                    .collect();
+                let ty = module.func_type(Vec::new(), Vec::new());
+                let mut body = Body::new(context, module, runtime, &[], declared, Ty::Unit);
+                body.check_failed_class_initialization(group.class)?;
+                body.code.global_get(initializer.flag);
+                if let Some(before_flag) = before_flag {
+                    // A read during the first phase can re-enter the activation sequence. Leave
+                    // the later phase for the outer activation once the earlier statics are set.
+                    body.code.global_get(before_flag);
+                    body.code.i32_const(STATICS_COMPLETE);
+                    body.code.op(NE32);
+                    body.code.op(OR32);
                 }
+                body.code.if_(BlockType::Empty);
+                body.code.return_();
+                body.code.end();
+                body.code.i32_const(STATICS_STARTED);
+                body.code.global_set(initializer.flag);
+                body.guard_class_initialization(Some(group.class), None, |body| {
+                    for &index in statics.iter() {
+                        let property = &ir.statics[index as usize];
+                        if let Some(init) = property.init {
+                            body.value(init, property.ty)?;
+                            body.code.global_set(context.globals[index as usize]);
+                        }
+                    }
+                    Ok(())
+                })?;
+                body.code.i32_const(STATICS_COMPLETE);
+                body.code.global_set(initializer.flag);
+                let Body { code, locals, .. } = body;
+                module.define(initializer.function, Function { ty, locals, code });
             }
-            let Body { code, locals, .. } = body;
-            module.define(initializer.function, Function { ty, locals, code });
         }
         for &(class, entry, function) in &self.defined {
             let ty = module.func_type(Vec::new(), Vec::new());
@@ -315,7 +379,7 @@ impl ClassInitializers {
                 }
                 ClassEntry::Companion => body.initialize_companion(class)?,
                 // Another file expected statics this class does not run: nothing to do.
-                ClassEntry::OwnStatics => {}
+                ClassEntry::OwnStatics | ClassEntry::OwnStaticsAfterCompanion => {}
             }
             let Body { code, locals, .. } = body;
             module.define(function, Function { ty, locals, code });
@@ -325,6 +389,84 @@ impl ClassInitializers {
 }
 
 impl Body<'_> {
+    fn class_initialization_failure_flag(&self, class: ClassId) -> Option<u32> {
+        self.class_initializers
+            .classes
+            .get(&class)
+            .filter(|_| remembers_initialization_failure(self.ir))
+            .map(|initializer| initializer.flag)
+    }
+
+    pub(super) fn check_failed_class_initialization(
+        &mut self,
+        class: ClassId,
+    ) -> Result<(), Unsupported> {
+        let Some(flag) = self.class_initialization_failure_flag(class) else {
+            return Ok(());
+        };
+        let owner = self.ir.classes[class as usize].fq_name().replace('/', ".");
+        self.check_failed_initialization(flag, &format!("Could not initialize class {owner}"))
+    }
+
+    fn check_failed_initialization(&mut self, flag: u32, message: &str) -> Result<(), Unsupported> {
+        self.code
+            .global_get(flag)
+            .i32_const(STATICS_FAILED)
+            .op(EQ32)
+            .if_(BlockType::Empty);
+        self.throw_failed_initialization(message)?;
+        self.code.end();
+        Ok(())
+    }
+
+    pub(super) fn guard_class_initialization(
+        &mut self,
+        class: Option<ClassId>,
+        singleton: Option<u32>,
+        initialize: impl FnOnce(&mut Self) -> Result<(), Unsupported>,
+    ) -> Result<(), Unsupported> {
+        let flag = class.and_then(|owner| self.class_initialization_failure_flag(owner));
+        self.guard_initialization(flag, singleton, initialize)
+    }
+
+    fn guard_initialization(
+        &mut self,
+        flag: Option<u32>,
+        singleton: Option<u32>,
+        initialize: impl FnOnce(&mut Self) -> Result<(), Unsupported>,
+    ) -> Result<(), Unsupported> {
+        let Some(flag) = flag else {
+            return initialize(self);
+        };
+        self.code.block(BlockType::Empty);
+        let done = self.open();
+        self.code.block(BlockType::Value(REFERENCE));
+        let handler = self.open();
+        self.code.try_table(
+            BlockType::Empty,
+            self.runtime.exceptions.tag,
+            self.relative(handler),
+        );
+        self.open();
+        initialize(self)?;
+        self.code.br(self.relative(done));
+        self.close();
+        self.code.unreachable();
+        self.close();
+
+        let caught = self.local(REFERENCE);
+        self.code
+            .local_set(caught)
+            .i32_const(STATICS_FAILED)
+            .global_set(flag);
+        if let Some(singleton) = singleton {
+            self.code.ref_null(HeapType::Eq).global_set(singleton);
+        }
+        self.throw_class_initializer_cause(caught)?;
+        self.close();
+        Ok(())
+    }
+
     /// Initialize `class` for a use of it: the steps its recorded activation runs for that use
     /// on Kotlin/Wasm ([`krusty::ir::IrActivationTriggers`]).
     ///
@@ -336,6 +478,9 @@ impl Body<'_> {
         class: ClassId,
         steps: fn(&krusty::ir::IrActivationTriggers) -> &[IrClassActivationStep],
     ) -> Result<(), Unsupported> {
+        if self.run_enum_initializer(class)? {
+            return Ok(());
+        }
         let steps = steps(&self.ir.classes[class as usize].activation.wasm).to_vec();
         self.run_activation_steps(&steps, None)
     }
@@ -348,11 +493,77 @@ impl Body<'_> {
         class: ClassId,
         initializing: Option<ClassId>,
     ) -> Result<(), Unsupported> {
+        if self.run_enum_initializer(class)? {
+            return Ok(());
+        }
         let steps = self.ir.classes[class as usize].activation.steps.clone();
+        // The owner's statics written after its companion object run when the companion has been
+        // constructed, not before it: the companion's getter runs them itself.
+        let steps: Vec<_> = steps
+            .iter()
+            .copied()
+            .filter(|step| match (step, initializing) {
+                (IrClassActivationStep::OwnStaticsAfterCompanion(owner), Some(initializing)) => {
+                    self.ir.class_id_by_name(*owner) != Some(initializing)
+                }
+                _ => true,
+            })
+            .collect();
         self.run_activation_steps(&steps, initializing)
     }
 
-    fn run_activation_steps(
+    /// A read during the earlier static phase observes the existing companion slot. Let the
+    /// outer activation finish that phase before the getter constructs the companion.
+    pub(super) fn return_current_companion_during_statics(&mut self, owner: ClassId, slot: u32) {
+        let statics = self.class_initializers;
+        if !statics
+            .plan
+            .own_statics_precede_companion(self.ir, owner, ClassStaticTarget::Wasm)
+        {
+            return;
+        }
+        let flag = statics.classes[&owner].flag;
+        self.code
+            .global_get(flag)
+            .i32_const(STATICS_STARTED)
+            .op(EQ32)
+            .if_(BlockType::Empty)
+            .global_get(slot)
+            .return_()
+            .end();
+    }
+
+    /// Run the statics of `class` written after its companion object, when its recorded
+    /// activation has any: the companion's getter calls this once the companion is constructed.
+    pub(super) fn initialize_statics_after_companion_of(
+        &mut self,
+        class: ClassId,
+    ) -> Result<(), Unsupported> {
+        let step = IrClassActivationStep::OwnStaticsAfterCompanion(
+            self.ir.classes[class as usize].fq_name,
+        );
+        if self.ir.classes[class as usize]
+            .activation
+            .steps
+            .contains(&step)
+        {
+            self.initialize_own_statics_after_companion(class)?;
+        }
+        Ok(())
+    }
+
+    /// Run the shared initializer when a use reaches an enum.
+    pub(super) fn run_enum_initializer(&mut self, class: ClassId) -> Result<bool, Unsupported> {
+        let Some(initializer) = self.ir.enum_initializers().get(&class) else {
+            return Ok(false);
+        };
+        let function = self.functions[*initializer as usize]
+            .ok_or("an enum initializer without an emitted body")?;
+        self.code.call(function);
+        Ok(true)
+    }
+
+    pub(super) fn run_activation_steps(
         &mut self,
         steps: &[IrClassActivationStep],
         initializing: Option<ClassId>,
@@ -363,11 +574,22 @@ impl Body<'_> {
                     Some(owner) => self.initialize_own_statics(owner)?,
                     None => self.call_external(owner, ClassEntry::OwnStatics)?,
                 },
+                IrClassActivationStep::OwnStaticsAfterCompanion(owner) => {
+                    match self.ir.class_id_by_name(owner) {
+                        Some(owner) => self.initialize_own_statics_after_companion(owner)?,
+                        None => self.call_external(owner, ClassEntry::OwnStaticsAfterCompanion)?,
+                    }
+                }
                 IrClassActivationStep::Companion(owner) => match self.ir.class_id_by_name(owner) {
                     Some(owner) if Some(owner) == initializing => {}
                     Some(owner) => self.initialize_companion(owner)?,
                     None => self.call_external(owner, ClassEntry::Companion)?,
                 },
+                IrClassActivationStep::CheckFailure(owner) => {
+                    if let Some(class) = self.ir.class_id_by_name(owner) {
+                        self.check_failed_class_initialization(class)?;
+                    }
+                }
                 IrClassActivationStep::Dependency(superclass) => {
                     self.activate_dependency_superclass(superclass)?;
                 }
@@ -394,6 +616,20 @@ impl Body<'_> {
             .classes
             .get(&class)
             .ok_or("class statics without an initializer")?;
+        self.code.call(initializer.function);
+        Ok(())
+    }
+
+    /// Run `class`'s own statics written after its companion object here unless they already ran.
+    fn initialize_own_statics_after_companion(
+        &mut self,
+        class: ClassId,
+    ) -> Result<(), Unsupported> {
+        let initializer = self
+            .class_initializers
+            .after_companion
+            .get(&class)
+            .ok_or("class statics after the companion without an initializer")?;
         self.code.call(initializer.function);
         Ok(())
     }

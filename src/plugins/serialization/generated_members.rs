@@ -214,6 +214,7 @@ pub(super) fn descriptor_property(
     IrProperty {
         origin: crate::ir::IrPropertyOrigin::Declaration,
         name: "descriptor".to_string(),
+        declaration_span: None,
         diagnostic_span: None,
         getter_diagnostic_span: None,
         setter_diagnostic_span: None,

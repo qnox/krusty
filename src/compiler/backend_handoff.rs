@@ -32,6 +32,7 @@ pub(super) struct ModuleEmission<'a> {
     /// The backend appends a `CharSequence` to a `StringBuilder` through its `length` and `get`
     /// ([`crate::backend::Backend::appends_char_sequences_by_index`]).
     pub appends_char_sequences_by_index: bool,
+    pub klib_first_stage_inlining: bool,
 }
 
 /// Freeze `ir`'s backend view, or report an internal error when a dependency identity the IR holds
@@ -59,10 +60,13 @@ pub(super) fn checked_ir_file<'a>(
     if module.common_ir_coroutines && !ir.suspend_funs.is_empty() {
         ir.coroutine_runtime = symbols.coroutine_runtime();
     }
+    // Range realization orders unsigned values through two stdlib functions the source need not
+    // name; select them now, as for the coroutine runtime.
+    ir.range_runtime = symbols.range_runtime().clone();
     let mut callables = match CheckedBackendCallables::freeze_with_class_declarations(
         &ir,
         symbols.semantic_platform(),
-        module_facts.classes(),
+        &classifiers,
     ) {
         Ok(callables) => callables,
         Err(error) => {
@@ -116,6 +120,8 @@ pub(super) fn checked_ir_file<'a>(
         .get(source.raw() as usize)
         .map(|stem| format!("{}.kt", stem.rsplit(['/', '\\']).next().unwrap_or(stem)))
         .unwrap_or_default();
+    let mut parameters = completed.checked_parameters.into_iter().collect::<Vec<_>>();
+    parameters.sort_unstable_by_key(|(span, _)| (span.lo, span.hi));
     let mut runtime = plugin_handoff::HandoffRuntime::new(symbols.plugin_runtime(), &classifiers);
     let rejections = crate::plugins::record_enabled_source_facts(
         &mut ir,
@@ -129,6 +135,7 @@ pub(super) fn checked_ir_file<'a>(
                 source,
                 origins: module.origins,
                 callables: &callables,
+                parameters: &parameters,
             },
         },
         &mut runtime,
@@ -142,6 +149,7 @@ pub(super) fn checked_ir_file<'a>(
             };
             diags.error_kind(rejection.span, kind, rejection.message);
         }
+        diags.sort_source_order();
         return None;
     }
     // The runtime declarations the plugins' generated code calls join the file's frozen ones.
@@ -174,6 +182,8 @@ pub(super) fn checked_ir_file<'a>(
         source,
         classifiers,
         callables,
+        klib_first_stage_inlining: module.klib_first_stage_inlining,
+        klib_dependency_inline_bodies: None,
         dependency_exports: Default::default(),
         native_plugins: symbols.native_plugins(),
         module_name: module.module_name,
@@ -182,20 +192,36 @@ pub(super) fn checked_ir_file<'a>(
     })
 }
 
-/// The classifiers of the objects the emitted source reads as values and does not declare: the
-/// library objects a unit may materialize, whose inherited members dispatch reaches.
-fn source_read_objects(ir: &crate::ir::IrFile) -> Vec<crate::types::TypeName> {
+/// The classifiers of the objects, enums and unsigned arrays the emitted source reads and does not
+/// declare: the library classes a unit may materialize, whose inherited members dispatch reaches.
+/// A value of an unsigned array type is an instance of its library class, so a call through an
+/// interface the class implements reaches the class's overrides, which a target that dispatches a
+/// boxed array to them needs emitted
+/// ([`crate::backend::Backend::boxes_array_value_classes_by_overrides`]).
+pub(super) fn source_read_objects(ir: &crate::ir::IrFile) -> Vec<crate::types::TypeName> {
     let mut objects: Vec<crate::types::TypeName> = Vec::new();
+    let mut note = |classifier: crate::types::TypeName| {
+        if ir.class_id_by_name(classifier).is_none() && !objects.contains(&classifier) {
+            objects.push(classifier);
+        }
+    };
     for expression in crate::ir::emitted_body_roots(ir)
         .into_iter()
         .flat_map(|root| crate::ir::value_namespace_expressions(ir, root))
     {
-        let crate::ir::IrExpr::SingletonValue { classifier } = ir.expr(expression) else {
-            continue;
-        };
-        if ir.class_id_by_name(*classifier).is_none() && !objects.contains(classifier) {
-            objects.push(*classifier);
+        if let Some(classifier) = crate::ir::instances_read(ir, expression) {
+            note(classifier);
         }
+    }
+    // A signature names the class a value of it has, wherever the body only passes it on.
+    for function in &ir.functions {
+        function
+            .params
+            .iter()
+            .copied()
+            .chain([function.ret])
+            .filter_map(crate::ir::unsigned_array_class)
+            .for_each(&mut note);
     }
     objects
 }
@@ -247,10 +273,17 @@ pub(super) fn prepare_common_ir(
     if !file.ir.suspend_funs.is_empty() && file.ir.coroutine_runtime.is_none() {
         file.ir.coroutine_runtime = coroutine_runtime;
     }
+    crate::backend::source_atomic_fields::realize_source_atomic_fields(&mut file.ir, provider)
+        .map_err(crate::backend::CommonIrPreparationError::Invariant)?;
     if preparation.property_reference_values {
         crate::backend::property_reference_values::realize(&mut file.ir);
     }
-    crate::backend::counted_loops::realize(&mut file.ir, preparation.counted_loops);
+    crate::backend::counted_loops::realize(
+        &mut file.ir,
+        &file.callables,
+        &file.classifiers,
+        preparation.counted_loops,
+    );
     crate::backend::enums::publish_constants(&mut file.ir, &mut file.dependency_exports);
     let entries_factory = enum_entries_factory.map(|factory| {
         let identity = provider
@@ -280,7 +313,10 @@ pub(super) fn prepare_common_ir(
     crate::backend::default_arguments::realize(
         &mut file.ir,
         &mut file.callables,
-        |function| file.dependency_exports.callable(function).is_some(),
+        |function| {
+            file.dependency_exports.callable(function).is_some()
+                || file.dependency_exports.is_entry_only(function)
+        },
         |constructor| {
             classifiers.declares_instance(
                 &crate::backend::instance_links::InstanceEntry::Constructor {
@@ -291,8 +327,19 @@ pub(super) fn prepare_common_ir(
         },
         &exported_constructors,
     );
+    if file
+        .ir
+        .reference
+        .has(crate::kotlin_version::Quirk::KlibSuspendConversionProducesIdentityClosure)
+    {
+        crate::backend::function_value_conversions::realize_suspend_closures(&mut file.ir);
+    }
     crate::backend::coroutines::add_continuation_parameters(&mut file.ir)
         .map_err(crate::backend::CommonIrPreparationError::Suspend)?;
+    // The continuation is now part of every suspend adapter, so a suspend reference's physical
+    // reflective arity counts it. The identities are recorded here, once, for every backend.
+    crate::ir::record_reflective_classifiers(&mut file.ir);
+    file.ir.record_function_bridge_parameters(&file.classifiers);
 
     let plugin_runtime = file.callables.plugin_runtime_bindings();
     let char_sequence_protocol = file.callables.char_sequence_protocol();
@@ -301,7 +348,7 @@ pub(super) fn prepare_common_ir(
     let mut callables = CheckedBackendCallables::freeze_with_class_declarations(
         &file.ir,
         provider,
-        file.classifiers.module().classes(),
+        &file.classifiers,
     )
     .map_err(|error| {
         crate::backend::CommonIrPreparationError::Invariant(format!(

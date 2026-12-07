@@ -15,6 +15,7 @@ use super::type_checks::{is_runtime_constructed, ThrowableOperands};
 use super::*;
 use krusty::types::TypeName;
 
+mod annotation_members;
 #[cfg(test)]
 mod layout_tests;
 mod map_members;
@@ -116,7 +117,7 @@ pub(super) fn any_member(symbol: &str) -> Option<(Vec<Ty>, Ty)> {
         // A callable reference's own `equals`/`hashCode`: same shapes as `kotlin.Any`'s, different
         // answers. See the note beside them in `krusty_rt.h`.
         "kt_reference_equals" => (vec![any(), any()], Ty::Boolean),
-        "kt_reference_hash_code" => (vec![any()], Ty::Int),
+        "kt_reference_hash_code" | "kt_reference_declaration_hash_code" => (vec![any()], Ty::Int),
         // `Throwable.toString()`, which every class declared under one of the runtime's exception
         // types inherits — the qualified name, and `: message` after it when there is one.
         "kt_throwable_to_string" => (vec![any()], any()),
@@ -873,6 +874,13 @@ impl<'a> FileLowering<'a> {
                     .clone();
                 self.import_data(&symbol)?
             }
+            // An enum's storage is the language's, and its descriptor is what marks the class an
+            // enum for the runtime's own orders.
+            (None, None)
+                if super::super::super::classes::is_enum(&self.ir.classes[class as usize]) =>
+            {
+                self.import_data("kt_type_enum")?
+            }
             (None, None) => {
                 let parent = self.ir.classes[class as usize].superclass;
                 match model::external_base(parent) {
@@ -901,6 +909,11 @@ impl<'a> FileLowering<'a> {
             let descriptor = self
                 .type_descriptor(Ty::obj_name(name))?
                 .ok_or("an interface of the module with no descriptor")?;
+            if !interfaces.contains(&descriptor) {
+                interfaces.push(descriptor);
+            }
+        }
+        for descriptor in self.dependency_interface_memberships(class, &local_interfaces)? {
             if !interfaces.contains(&descriptor) {
                 interfaces.push(descriptor);
             }
@@ -1046,7 +1059,7 @@ impl<'a> FileLowering<'a> {
         let mut prefix_operands = 0usize;
         // Whether the `super(…)` this constructor writes reaches a `Throwable` the RUNTIME owns.
         // There is no constructor to call then, so the two fields are written here instead.
-        let mut throwable_base = false;
+        let mut throwable_base = None;
         // Whether this constructor writes its own prefix into the fields those parameters back.
         let mut stores_its_prefix = false;
         let (target, target_params): (Option<FuncId>, Vec<Ty>) = match &secondary.delegate {
@@ -1162,7 +1175,7 @@ impl<'a> FileLowering<'a> {
                     // The operands are read from the delegation's own arguments, so all four of
                     // Kotlin's forms reach the same two fields.
                     None if model::external_base(*owner).is_some() => {
-                        throwable_base = true;
+                        throwable_base = Some(*owner);
                         (None, target_params.clone())
                     }
                     // A superclass an earlier file laid out, through the entry its file exports
@@ -1303,27 +1316,27 @@ impl<'a> FileLowering<'a> {
                     .ins()
                     .store(trusted(), params[slot], this, offset);
             }
-            let mut operands = vec![this];
-            // The prefix this constructor was handed, passed on unchanged: a sibling of an inner
-            // class's constructor takes the same outer instance.
-            for index in 0..prefix_operands {
-                operands.push(params[index + 1]);
-            }
-            for (&argument, ty) in arguments.iter().zip(&target_params) {
-                let Some(value) = body.coerce(argument, *ty)? else {
-                    return Err("a `Unit` constructor delegation argument".into());
-                };
-                operands.push(value);
-            }
             if let Some(target) = target {
+                let mut operands = vec![this];
+                // The prefix this constructor was handed, passed on unchanged: a sibling of an inner
+                // class's constructor takes the same outer instance.
+                for index in 0..prefix_operands {
+                    operands.push(params[index + 1]);
+                }
+                for (&argument, ty) in arguments.iter().zip(&target_params) {
+                    let Some(value) = body.coerce(argument, *ty)? else {
+                        return Err("a `Unit` constructor delegation argument".into());
+                    };
+                    operands.push(value);
+                }
                 let func_ref = body.func_ref(target);
                 body.emit_call(func_ref, &operands)?;
-            } else if throwable_base {
+            } else if let Some(owner) = throwable_base {
                 // The base's storage, written in the place and order its constructor would have
                 // run. The operands are the delegation's own arguments, read the same way a direct
                 // `Exception(…)` reads them, so all four of Kotlin's forms land here.
                 let Some(written) =
-                    body.throwable_operands(&name, &arguments, Some(&target_params))?
+                    body.throwable_operands(owner, &name, &arguments, Some(&target_params))?
                 else {
                     return Ok(());
                 };
@@ -1337,7 +1350,7 @@ impl<'a> FileLowering<'a> {
                     ThrowableOperands::MessageAndCause { message, cause } => (message, cause),
                     ThrowableOperands::Cause(cause) => {
                         let rendered = body.runtime_call(
-                            "kt_throwable_message_of_cause",
+                            "kt_throwable_render_message",
                             &[any()],
                             any(),
                             &[cause],
@@ -1483,173 +1496,6 @@ impl<'a> FileLowering<'a> {
                     .store(trusted(), params[1], params[0], offset);
                 Ok(())
             })
-        }
-    }
-
-    /// An ANNOTATION instance's `equals`, `hashCode` and `toString`: the same answers Kotlin gives,
-    /// which are the MEMBERS' and not the object's identity.
-    ///
-    /// An array member is compared, hashed and rendered by CONTENT — the one place these differ
-    /// from a data class's, where an array member is compared by identity. `hashCode` is the
-    /// contract sum of `(127 * name.hashCode()) xor value.hashCode()` over the members, and a
-    /// program can read it: the corpus computes that sum in Kotlin and compares.
-    ///
-    /// The member's NAME hash is taken at run time rather than folded here, so it is the same
-    /// `String.hashCode` the program's own `name.hashCode()` reaches. Folding it would be a second
-    /// statement of that function, and the two would have to be kept equal by hand.
-    fn define_annotation_member(
-        &mut self,
-        class: ClassId,
-        member: AnyMember,
-        id: FuncId,
-    ) -> Result<(), Unsupported> {
-        let layout = self.model.layout(class).clone();
-        let declaration = self.ir.classes[class as usize].clone();
-        let kotlin_name = self.kotlin_name(class);
-        let name = format!("{}.{member:?}", declaration.fq_name());
-        let descriptor = self.classes[class as usize].descriptor;
-        // Each member as (its Kotlin name, its type, where it sits).
-        let members: Vec<(String, Ty, i32)> = declaration
-            .fields
-            .iter()
-            .enumerate()
-            .map(|(index, field)| {
-                (
-                    field.name.clone(),
-                    field.ty,
-                    layout.fields[index].offset as i32,
-                )
-            })
-            .collect();
-        for (_, ty, _) in &members {
-            if self.carrier(*ty).clif().is_none() {
-                return Err(declined!(
-                    "an annotation member of `{ty:?}` (`{}`)",
-                    declaration.fq_name()
-                ));
-            }
-        }
-        match member {
-            AnyMember::Equals => {
-                let signature = self.signature_of(&[any(), any()], Ty::Boolean)?;
-                self.emit_function(id, signature, Ty::Boolean, &name, &mut |body, params| {
-                    let (left, right) = (params[0], params[1]);
-                    let differs = body.builder.create_block();
-                    let type_address = body.data_address(descriptor);
-                    let same_type = body
-                        .runtime_call(
-                            "kt_is_instance",
-                            &[any(), any()],
-                            Ty::Boolean,
-                            &[right, type_address],
-                        )?
-                        .expect("`kt_is_instance` returns a Boolean");
-                    let compare = body.builder.create_block();
-                    body.builder
-                        .ins()
-                        .brif(same_type, compare, &[], differs, &[]);
-                    body.continue_in(compare);
-                    body.builder.seal_block(compare);
-                    for (_, ty, offset) in &members {
-                        let clif = body.carrier(*ty).clif().expect("checked above");
-                        let mine = body.builder.ins().load(clif, trusted(), left, *offset);
-                        let theirs = body.builder.ins().load(clif, trusted(), right, *offset);
-                        let equal = if ty.non_null().is_array() {
-                            body.runtime_call(
-                                "kt_array_content_equals",
-                                &[any(), any()],
-                                Ty::Boolean,
-                                &[mine, theirs],
-                            )?
-                            .expect("`kt_array_content_equals` returns a Boolean")
-                        } else {
-                            body.values_equal(mine, theirs, *ty)?
-                        };
-                        let next = body.builder.create_block();
-                        body.builder.ins().brif(equal, next, &[], differs, &[]);
-                        body.continue_in(next);
-                        body.builder.seal_block(next);
-                    }
-                    let yes = body.builder.ins().iconst(types::I8, 1);
-                    body.builder.ins().return_(&[yes]);
-                    body.terminate();
-                    body.continue_in(differs);
-                    body.builder.seal_block(differs);
-                    let no = body.builder.ins().iconst(types::I8, 0);
-                    body.builder.ins().return_(&[no]);
-                    body.terminate();
-                    Ok(())
-                })
-            }
-            AnyMember::HashCode => {
-                let signature = self.signature_of(&[any()], Ty::Int)?;
-                self.emit_function(id, signature, Ty::Int, &name, &mut |body, params| {
-                    let mut sum = body.builder.ins().iconst(types::I32, 0);
-                    for (member_name, ty, offset) in &members {
-                        let clif = body.carrier(*ty).clif().expect("checked above");
-                        let value = body.builder.ins().load(clif, trusted(), params[0], *offset);
-                        let hash = if ty.non_null().is_array() {
-                            body.runtime_call(
-                                "kt_array_content_hash_code",
-                                &[any()],
-                                Ty::Int,
-                                &[value],
-                            )?
-                            .expect("`kt_array_content_hash_code` returns an Int")
-                        } else {
-                            body.value_hash(value, *ty)?
-                        };
-                        let text = body.string_literal(member_name.as_bytes())?;
-                        let name_hash = body
-                            .runtime_call("kt_hash_code", &[any()], Ty::Int, &[text])?
-                            .expect("`kt_hash_code` returns an Int");
-                        let weight = body.builder.ins().imul_imm_s(name_hash, 127);
-                        let contribution = body.builder.ins().bxor(weight, hash);
-                        sum = body.builder.ins().iadd(sum, contribution);
-                    }
-                    body.builder.ins().return_(&[sum]);
-                    body.terminate();
-                    Ok(())
-                })
-            }
-            AnyMember::ToString => {
-                let signature = self.signature_of(&[any()], any())?;
-                self.emit_function(id, signature, any(), &name, &mut |body, params| {
-                    let mut text = body.string_literal(format!("@{kotlin_name}(").as_bytes())?;
-                    for (index, (member_name, ty, offset)) in members.iter().enumerate() {
-                        let separator = if index == 0 {
-                            format!("{member_name}=")
-                        } else {
-                            format!(", {member_name}=")
-                        };
-                        let head = body.string_literal(separator.as_bytes())?;
-                        text = body.join(text, head)?;
-                        let clif = body.carrier(*ty).clif().expect("checked above");
-                        let value = body.builder.ins().load(clif, trusted(), params[0], *offset);
-                        let rendered = if ty.non_null().is_array() {
-                            body.runtime_call(
-                                "kt_array_content_to_string",
-                                &[any()],
-                                any(),
-                                &[value],
-                            )?
-                            .expect("`kt_array_content_to_string` returns a string")
-                        } else {
-                            let boxed = body
-                                .convert(value, Some(*ty), any())?
-                                .expect("a member is never `Unit`");
-                            body.runtime_call("kt_to_string", &[any()], any(), &[boxed])?
-                                .expect("`kt_to_string` returns a string")
-                        };
-                        text = body.join(text, rendered)?;
-                    }
-                    let tail = body.string_literal(b")")?;
-                    let whole = body.join(text, tail)?;
-                    body.builder.ins().return_(&[whole]);
-                    body.terminate();
-                    Ok(())
-                })
-            }
         }
     }
 
@@ -1859,6 +1705,7 @@ impl<'a> FileLowering<'a> {
             // Kotlin's `null` message and a `null` cause.
             if parent.is_none() && model::external_base(declaration.superclass).is_some() {
                 let Some(operands) = body.throwable_operands(
+                    declaration.superclass,
                     &declaration.fq_name(),
                     &declaration.super_args,
                     Some(&declaration.super_ctor_params),
@@ -1880,7 +1727,7 @@ impl<'a> FileLowering<'a> {
                     ThrowableOperands::MessageAndCause { message, cause } => (message, cause),
                     ThrowableOperands::Cause(cause) => {
                         let rendered = body.runtime_call(
-                            "kt_throwable_message_of_cause",
+                            "kt_throwable_render_message",
                             &[any()],
                             any(),
                             &[cause],
@@ -1946,6 +1793,10 @@ impl<'a> FileLowering<'a> {
     /// collection. The slot is assigned before the constructor runs, so the root exists before
     /// anything the constructor allocates.
     fn define_singleton_getter(&mut self, class: ClassId) -> Result<(), Unsupported> {
+        // The activation byte follows the reference in both a global and kt_thread_object_slot.
+        const ACTIVITY_BYTE: i32 = 8;
+        const ACTIVATING: i64 = 1;
+        const FAILED: i64 = 2;
         let (slot, getter) = self.classes[class as usize]
             .singleton
             .expect("declared as an object");
@@ -1958,25 +1809,30 @@ impl<'a> FileLowering<'a> {
         })?;
         let size = self.model.layout(class).instance_size;
         let mut description = DataDescription::new();
-        description.define_zeroinit(8);
+        description.define_zeroinit(ACTIVITY_BYTE as usize + 1);
         description.set_align(8);
         self.module
             .define_data(slot, &description)
             .map_err(|error| format!("defining the singleton slot ({error})"))?;
 
-        // A companion of an ENUM: touching it touches the enum, so the constants are built first.
-        // The enum's initializer calls this getter in turn, and its flag ends the recursion there.
-        let enclosing_enum = self
+        let owner = self
             .ir
             .classes
             .iter()
             .position(|candidate| {
                 candidate.companion_class == Some(self.ir.classes[class as usize].fq_name_id())
-                    && model::is_enum(candidate)
             })
-            .map(|outer| outer as ClassId)
-            .and_then(|outer| self.ir.enum_initializers().get(&outer))
+            .map(|owner| owner as ClassId);
+        // An enum builds its constants first. The enum initializer then calls this getter,
+        // and its own flag keeps that second call from starting the enum again.
+        let enclosing_enum = owner
+            .and_then(|owner| self.ir.enum_initializers().get(&owner))
             .and_then(|&initializer| self.functions[initializer as usize]);
+        let activate_owner = owner.filter(|&owner| {
+            let declaration = &self.ir.classes[owner as usize];
+            !model::is_enum(declaration)
+                && !declaration.activation.native.before_companion.is_empty()
+        });
 
         // A `ThreadLocal` object keeps one instance on every thread, in the slot the runtime gives
         // each thread for this declaration, which the program's own slot identifies. The runtime
@@ -1987,6 +1843,9 @@ impl<'a> FileLowering<'a> {
         let name = format!("{}.INSTANCE", self.ir.classes[class as usize].fq_name());
         let signature = self.signature_of(&[], any())?;
         self.emit_function(getter, signature, any(), &name, &mut |body, _| {
+            if let Some(owner) = owner {
+                body.check_failed_class_initialization(owner)?;
+            }
             if let Some(initializer) = enclosing_enum {
                 let func_ref = body.func_ref(initializer);
                 body.emit_call(func_ref, &[])?;
@@ -1998,16 +1857,60 @@ impl<'a> FileLowering<'a> {
             } else {
                 slot_address
             };
+            let own_failure_state =
+                owner.is_none_or(|class| body.class_initialization_failure_flag(class).is_none());
+            let state = body
+                .builder
+                .ins()
+                .load(types::I8, trusted(), slot_address, ACTIVITY_BYTE);
+            if own_failure_state {
+                body.check_failed_initializer(owner.unwrap_or(class), state, FAILED)?;
+            }
             let current = body
                 .builder
                 .ins()
                 .load(types::I64, trusted(), slot_address, 0);
-            let is_null = body.is_null(current);
+            let mut can_construct = body.is_null(current);
+            if activate_owner.is_some() {
+                let idle = body
+                    .builder
+                    .ins()
+                    .icmp_imm_s(IntCC::NotEqual, state, ACTIVATING);
+                can_construct = body.builder.ins().band(can_construct, idle);
+            }
+            if let Some(ready) = owner.and_then(|owner| body.companion_statics_idle(owner)) {
+                can_construct = body.builder.ins().band(can_construct, ready);
+            }
             let construct = body.builder.create_block();
             let done = body.builder.create_block();
-            body.builder.ins().brif(is_null, construct, &[], done, &[]);
+            body.builder
+                .ins()
+                .brif(can_construct, construct, &[], done, &[]);
 
             body.continue_in(construct);
+            // An owner initializer can reach this getter before the slot is published.
+            // Its recursive read sees the same slot while the outer activation proceeds.
+            if let Some(owner) = activate_owner {
+                let activating = body.builder.ins().iconst(types::I8, ACTIVATING);
+                body.builder
+                    .ins()
+                    .store(trusted(), activating, slot_address, ACTIVITY_BYTE);
+                let clear = |body: &mut BodyLowering<'_, '_, '_>| -> Result<(), Unsupported> {
+                    let zero = body.builder.ins().iconst(types::I8, 0);
+                    body.builder
+                        .ins()
+                        .store(trusted(), zero, slot_address, ACTIVITY_BYTE);
+                    Ok(())
+                };
+                body.undone_on_failure(
+                    &mut |body| body.activate_class(owner, |triggers| &triggers.before_companion),
+                    &mut |body| {
+                        clear(body)?;
+                        body.record_class_initialization_failure(owner)
+                    },
+                )?;
+                clear(body)?;
+            }
             if !per_thread {
                 body.runtime_call("kt_gc_add_global_root", &[any()], Ty::Unit, &[slot_address])?;
             }
@@ -2018,13 +1921,24 @@ impl<'a> FileLowering<'a> {
             let func_ref = body.func_ref(constructor);
             body.undone_on_failure(
                 &mut |body| body.emit_call(func_ref, &[instance]).map(drop),
-                // The next access constructs it again, and throws again, where Kotlin throws.
                 &mut |body| {
                     let null = body.builder.ins().iconst(types::I64, 0);
                     body.builder.ins().store(trusted(), null, slot_address, 0);
+                    if own_failure_state {
+                        let failed = body.builder.ins().iconst(types::I8, FAILED);
+                        body.builder
+                            .ins()
+                            .store(trusted(), failed, slot_address, ACTIVITY_BYTE);
+                        body.wrap_pending_class_initialization_failure()?;
+                    } else if let Some(owner) = owner {
+                        body.record_class_initialization_failure(owner)?;
+                    }
                     Ok(())
                 },
             )?;
+            if let Some(owner) = owner {
+                body.initialize_statics_after_companion_of(owner)?;
+            }
             body.builder.ins().jump(done, &[]);
 
             body.continue_in(done);
@@ -2085,6 +1999,13 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             index,
             self.file.ir.classes[class as usize].fields[index as usize].ty,
         );
+        // An unsigned array's one value is the signed array its runtime view retains, which the
+        // view holds apart from the layout this class declares for it.
+        if self.unsigned_array_carrier(classifier).is_some()
+            && model::value_field(self.file.ir, class)? == index
+        {
+            return self.unsigned_storage_read(receiver, ty);
+        }
         if let Some(value) = self.frame_field_read(receiver, class, index, ty)? {
             return Ok(Some(value));
         }
@@ -2281,10 +2202,11 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         site: u32,
         internal: TypeName,
         args: &[u32],
-        selected: Option<&[Ty]>,
+        constructor: ConstructorParams<'_>,
         defaulted: Option<&[u32]>,
         placement: super::frame_objects::Placement,
     ) -> Result<Option<Value>, Unsupported> {
+        let ConstructorParams { selected, declared } = constructor;
         // A class another file declares is constructed through the entry its declaring file
         // realizes for the selected constructor (see `krusty::backend::instance_links`); its
         // layout and constructor are that file's.
@@ -2333,7 +2255,9 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             return constructed;
         }
         if let Some(constructed) =
-            self.unsigned_array_carrier_construction(internal, args, selected)
+            // A construction a phase synthesized from the declaration may record only the
+            // declaration's own parameters, which name the constructor it selected.
+            self.unsigned_array_carrier_construction(internal, args, selected.or(declared))
         {
             return constructed;
         }
@@ -2974,4 +2898,13 @@ impl BodyLowering<'_, '_, '_> {
         }
         Ok(self.builder.inst_results(call).first().copied())
     }
+}
+
+/// The constructor parameter types a construction records: those of the selected constructor at
+/// the call site and those of the declaration's own constructor. A construction a phase
+/// synthesized may record only one of them (`krusty::ir::IrExpr::New`).
+#[derive(Clone, Copy)]
+pub(super) struct ConstructorParams<'a> {
+    pub(super) selected: Option<&'a [Ty]>,
+    pub(super) declared: Option<&'a [Ty]>,
 }

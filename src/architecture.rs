@@ -1032,12 +1032,15 @@ mod tests {
         );
         // A class's WasmGC form is built on the shared class tables (`backend`), whose slot keys
         // name the opaque checked property and callable ids IR carries (`fir`).
-        for path in [
+        assert_allowed_crate_modules(
             "crates/krusty-wasm/src/codegen/classes.rs",
+            &["backend", "fir", "ir", "types"],
+        );
+        // It also reads the compilation's reference profile for the release's own behaviors.
+        assert_allowed_crate_modules(
             "crates/krusty-wasm/src/codegen/lower/objects.rs",
-        ] {
-            assert_allowed_crate_modules(path, &["backend", "fir", "ir", "types"]);
-        }
+            &["backend", "fir", "ir", "kotlin_version", "types"],
+        );
     }
 
     #[test]

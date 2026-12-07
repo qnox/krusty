@@ -8,9 +8,11 @@
 //! missing constructor, feature or annotation is reported at the keyword, a wrong parameter count
 //! at the primary-constructor parameter list.
 
-use crate::ast::ValueClassKeyword;
+use crate::ast::{ClassDecl, File, ModifierKeyword, ValueClassKeyword};
 use crate::compilation_target::CompilationTarget;
 use crate::diag::{DiagSink, Span};
+use crate::fir::DeclarationFlags;
+use crate::resolve::ClassFlags;
 
 /// The written shape of one `value class` declaration.
 pub(super) struct ValueClassDeclaration {
@@ -18,7 +20,10 @@ pub(super) struct ValueClassDeclaration {
     pub(super) parameters: Option<Span>,
     pub(super) parameter_count: usize,
     pub(super) jvm_inline: bool,
+    pub(super) is_expect: bool,
     pub(super) final_class: bool,
+    /// `value object`: a singleton has no primary constructor and is a full value class.
+    pub(super) singleton: bool,
 }
 
 /// How the declaration is represented once its shape is checked.
@@ -33,6 +38,36 @@ pub(super) enum ValueClassRepresentation {
 }
 
 impl ValueClassDeclaration {
+    /// The written shape of `declaration`, when it is a value class: `parameter_count` primary
+    /// constructor parameters and `jvm_inline` when it is annotated `@JvmInline`. The classifier
+    /// flags determine its finality and whether it is an expect declaration.
+    pub(super) fn of(
+        declaration: &ClassDecl,
+        file: &File,
+        parameter_count: usize,
+        jvm_inline: bool,
+        flags: (ClassFlags, Option<DeclarationFlags>),
+    ) -> Option<Self> {
+        let (classifier_flags, declaration_flags) = flags;
+        let is_expect = declaration_flags.map_or_else(
+            || {
+                file.declaration_prefixes
+                    .at(declaration.name_span.lo)
+                    .is_some_and(|prefix| prefix.modifiers.contains(ModifierKeyword::Expect))
+            },
+            |flags| flags.has(DeclarationFlags::EXPECT),
+        );
+        Some(Self {
+            keyword: declaration.value_class_keyword(file)?,
+            parameters: declaration.primary_constructor_parameters_span,
+            parameter_count,
+            jvm_inline,
+            is_expect,
+            final_class: classifier_flags.has(ClassFlags::FINAL),
+            singleton: declaration.is_singleton(),
+        })
+    }
+
     pub(super) fn representation(
         &self,
         target: CompilationTarget,
@@ -47,6 +82,8 @@ impl ValueClassDeclaration {
         let Some(parameters) = self.parameters else {
             let missing = if !full_value_classes {
                 "primary constructor is required for value classes."
+            } else if self.singleton {
+                return ValueClassRepresentation::Full;
             } else if jvm_inline {
                 "primary constructor is required for @JvmInline value classes."
             } else if self.final_class {
@@ -63,7 +100,9 @@ impl ValueClassDeclaration {
             "value class must have exactly one primary constructor parameter."
         };
         match self.parameter_count {
-            1 if annotation_required && !jvm_inline && !full_value_classes => {
+            // A common expect class has no JVM representation of its own. Its actual
+            // declaration is checked for @JvmInline when the JVM implementation is collected.
+            1 if annotation_required && !self.is_expect && !jvm_inline && !full_value_classes => {
                 diags.error(
                     self.keyword.span,
                     "value classes without '@JvmInline' annotation are not yet supported.",

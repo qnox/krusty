@@ -24,10 +24,6 @@ impl crate::symbol_source::SymbolSource for DependencyDefaultSource {
             == crate::symbol_source::SymbolNamespace::Package(crate::types::TypeName::ROOT)
             && name == self.name;
         std::rc::Rc::new(crate::libraries::ResolvedSymbols {
-            builtin_classifier: false,
-            classifier_name: None,
-            classifier_declaration: None,
-            classifier: None,
             callables: if matches {
                 crate::libraries::Callables::Functions(crate::libraries::FunctionSet {
                     overloads: vec![self.callable.clone()],
@@ -36,6 +32,7 @@ impl crate::symbol_source::SymbolSource for DependencyDefaultSource {
                 crate::libraries::Callables::None
             },
             importable_declaration: matches,
+            ..Default::default()
         })
     }
 }
@@ -2178,7 +2175,8 @@ fn top_level_extension_call_keeps_its_stable_target_and_extension_receiver() {
 #[test]
 fn companion_extension_calls_keep_associated_targets_without_runtime_receivers() {
     let (body, index) = checked_function_body(
-        "class C\n\
+        "// LANGUAGE: +CompanionBlocksAndExtensions\n\
+         class C\n\
          companion fun C.func(value: String): String = value\n\
          companion fun C.getOk(): String = \"OK\"\n\
          fun box(): String = C.func(C.getOk())\n",
@@ -4075,7 +4073,6 @@ fn java_sam_platform_number_is_explicitly_narrowed_before_primitive_operator() {
         "test",
         jvm_stdlib_semantics(),
     );
-
     let lambda = (0..body.expression_count())
         .find_map(|raw| {
             let expression = body.expr(FirExprId::from_raw(raw as u32))?;
@@ -4111,7 +4108,8 @@ fn java_sam_platform_number_is_explicitly_narrowed_before_primitive_operator() {
             Some((lambda.expr(value)?.ty.get(), to.get()))
         })
         .expect("the selected primitive plus must own its platform-value conversion");
-    assert_eq!(source, Ty::platform_nullable(Ty::Int));
+    assert_eq!(source, Ty::enhanced_flexible(Ty::Int));
+    assert!(source.spells_enhanced_flexible());
     assert_eq!(target, Ty::Int);
 }
 

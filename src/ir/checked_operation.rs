@@ -7,6 +7,17 @@ use super::{
 };
 use crate::types::Ty;
 
+/// The exact storage location selected for an atomic field operation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IrAtomicFieldStorage {
+    Instance {
+        receiver: ExprId,
+        class: crate::ir::ClassId,
+        index: u32,
+    },
+    Static(u32),
+}
+
 /// Operations whose semantic target and call shape were finalized in checked FIR. Common lowering
 /// translates body-local operands only; target realization belongs to the backend/module emitter.
 #[derive(Clone, Debug, PartialEq)]
@@ -98,35 +109,11 @@ pub enum IrCheckedOperation {
         /// does not lay out `result`'s class realizes the construction as a call of it.
         declaration: Option<crate::fir::ExternalCallableId>,
     },
-    RangeContains {
-        operation: crate::fir::FirRangeOperation,
-        value: ExprId,
-        start: ExprId,
-        end: ExprId,
-        negated: bool,
-        counter: Ty,
-        /// Exact selected unsigned comparison consumed by common realization. `None` for every
-        /// signed, character or floating-point counter.
-        unsigned_compare: Option<IrRuntimeFunction>,
-    },
-    /// `value in start..end` over the closed range `Comparable.rangeTo` builds. `lower` is the
-    /// checked `value.compareTo(start)` call selected on `Comparable`; the value is compared with
-    /// `end` through the same member. Common realization orders and stores the operands as
-    /// kotlinc's `RangeContainsLowering` does.
-    ComparableRangeContains {
-        lower: ExprId,
-        end: ExprId,
-        negated: bool,
-    },
-    /// One atomic access to the instance field `index` of `class` on `receiver`, which the
-    /// target stdlib declares as an intrinsic over a property reference to that field. The field
-    /// coordinate is the checked identity; `operands` follow [`crate::libraries::AtomicOperation`]
-    /// and are evaluated after the receiver, in order. The target realizes the instruction.
+    /// One atomic access to checked field storage. The receiver of an instance field and then the
+    /// operation's operands are evaluated in order. The target realizes the instruction.
     AtomicField {
         operation: crate::libraries::AtomicOperation,
-        receiver: ExprId,
-        class: crate::ir::ClassId,
-        index: u32,
+        storage: IrAtomicFieldStorage,
         operands: Vec<ExprId>,
     },
     /// A property reference whose only use is to designate the instance field `index` of `class`

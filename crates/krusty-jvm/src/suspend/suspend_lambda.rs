@@ -152,7 +152,15 @@ pub(super) fn route(
             ir.add_expr(IrExpr::CurrentContinuation)
         } else {
             let this = ir.add_expr(IrExpr::GetValue(0));
-            ir.add_expr(IrExpr::type_op(IrTypeOp::Cast, this, continuation_ty()))
+            // The lambda reaches a `Continuation` slot narrowed to it; a slot the declaration
+            // types otherwise takes the lambda as it is.
+            let slot =
+                super::call_operand_realization::continuation_parameter_type(ir, suspension.call);
+            if slot == continuation_ty() {
+                ir.add_expr(IrExpr::type_op(IrTypeOp::Cast, this, slot))
+            } else {
+                this
+            }
         };
         if !append_continuation(
             ir,
@@ -263,6 +271,7 @@ pub(super) fn route(
             continuation_class: internal.render(),
             suspensions,
             fake_continuations,
+            block_continuations: Vec::new(),
             lambda: Some(SuspendLambdaMachine {
                 parameter_reads,
                 declared_spill_fields,

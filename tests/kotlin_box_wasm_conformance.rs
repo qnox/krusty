@@ -987,15 +987,18 @@ fn wasm_a_declined_required_inline_body_rejects_the_caller() {
     }
 }
 
-/// A required stdlib inline function whose template declines rejects its caller.
-// PLATFORM-SPECIFIC: this tests the Wasm KLIB template-decline contract, not Kotlin behavior.
+/// A required stdlib inline template must run with its receiver and caller's continuation.
+// PLATFORM-SPECIFIC: this tests the Wasm KLIB inline entry and its continuation ABI.
 #[test]
-fn wasm_a_declined_required_stdlib_template_rejects_the_caller() {
-    super::dependency_template_rejections::verify_declined_stdlib_source_with_kotlinc();
-    let src = super::dependency_template_rejections::DECLINED_STDLIB_INLINE_BODY;
+fn wasm_starts_a_suspend_extension_through_the_required_stdlib_template() {
+    let src = super::dependency_template_rejections::STDLIB_SUSPEND_EXTENSION;
+    super::dependency_template_rejections::verify_stdlib_inline_with_kotlinc(
+        "stdlibSuspendExtension",
+        src,
+    );
     for target in WasmTarget::ALL {
         let lane = WasmLane { target };
-        let stem = format!("{}-declinedRequiredStdlibTemplate", target.name());
+        let stem = format!("{}-stdlibSuspendExtension", target.name());
         if !focused_wasm_lane_available(&lane, &stem) {
             return;
         }
@@ -1005,10 +1008,33 @@ fn wasm_a_declined_required_stdlib_template_rejects_the_caller() {
             &[(format!("{stem}.kt"), src.to_string())],
             src,
         );
-        super::dependency_template_rejections::assert_required_inline_rejection(
+        assert_eq!(outcome, Outcome::Pass, "{stem}");
+    }
+}
+
+// PLATFORM-SPECIFIC: pins each Wasm backend's exact decline after expanding the stdlib template.
+#[test]
+fn wasm_declines_the_unresolved_type_test_in_a_stdlib_sequence_template() {
+    let case = super::dependency_template_rejections::STDLIB_SEQUENCE_FILTER;
+    super::dependency_template_rejections::verify_stdlib_inline_with_kotlinc(
+        case.stem,
+        case.source,
+    );
+    for target in WasmTarget::ALL {
+        let lane = WasmLane { target };
+        let stem = format!("{}-{}", target.name(), case.stem);
+        if !focused_wasm_lane_available(&lane, &stem) {
+            continue;
+        }
+        let outcome = lane.compile_and_run(
+            &std::env::temp_dir(),
             &stem,
+            &[(format!("{stem}.kt"), case.source.to_owned())],
+            case.source,
+        );
+        super::dependency_template_rejections::assert_stdlib_sequence_filter_declines(
             &outcome,
-            &super::dependency_template_rejections::declined_start_coroutine("kotlin"),
+            "a type test",
         );
     }
 }
@@ -1029,6 +1055,20 @@ fn wasm_library_suspend_coroutine_runs() {
         include_str!("box_regressions/librarySuspendCoroutine.kt"),
         "wasmLibrarySuspendCoroutine",
     );
+}
+
+#[test]
+fn wasm_annotation_and_data_class_equality_canonicalizes_nan_payloads() {
+    let source = include_str!("fixtures/annotation_float_equality/FloatEquality.kt");
+    let program = format!(
+        r#"{source}
+fun box(): String {{
+    val actual = floatingEquality()
+    return if (actual == "true,true,true,true,true,true,false,false") "OK" else actual
+}}
+"#
+    );
+    expect_wasm_box(&program, "AnnotationFloatPayloads");
 }
 
 /// Run `src` directly against both Wasm targets' KLIBs and runtimes; every target must answer `OK`.
@@ -1463,6 +1503,22 @@ fn wasm_suspend_function_values_are_function_values() {
     expect_wasm_box(src, "suspendFunctionValue");
 }
 
+/// `sortWith(Comparator { a, b -> b - a })` is the corpus case
+/// `sam/constructors/comparator.kt`. The Kotlin comparator the Wasm stdlib publishes types the
+/// lambda at the list's `Int`, and the subtraction runs.
+#[test]
+fn wasm_stdlib_comparator_lambda_sorts_its_ints() {
+    let src = "\
+fun box(): String {\n\
+    val list = mutableListOf(3, 2, 4, 8, 1, 5)\n\
+    val expected = listOf(8, 5, 4, 3, 2, 1)\n\
+    list.sortWith(Comparator { a, b -> b - a })\n\
+    return if (list == expected) \"OK\" else list.toString()\n\
+}\n";
+    expect_reference_box(src, "stdlibComparatorSort");
+    expect_wasm_box(src, "stdlibComparatorSort");
+}
+
 /// The shared receiver-reuse program, including its non-suspending suspend lambda.
 #[test]
 fn wasm_apply_receiver_single_store_runs() {
@@ -1860,6 +1916,9 @@ mod escaping_closures;
 #[path = "wasm_default_identity_hash.rs"]
 mod default_identity_hash;
 
+#[path = "wasm_class_statics_program_order.rs"]
+mod class_statics_program_order;
+
 #[path = "wasm_type_of.rs"]
 mod type_of;
 
@@ -1917,6 +1976,26 @@ fn wasm_js_kotlin_js_declarations_resolve_without_an_import() {
         src,
     );
     assert_eq!(outcome, Outcome::Pass, "{stem} on {}", lane.target.name());
+}
+
+// PLATFORM-SPECIFIC: this links a stdlib body shared by the two Wasm targets. Its dependency on
+// the target's exception constructors must stop where the Wasm runtime implements them.
+#[test]
+fn wasm_links_library_number_conversion_with_runtime_owned_exceptions() {
+    use krusty::kotlin_version::{environment_release, KotlinVersion};
+
+    if environment_release() < KotlinVersion::V2_5_0 {
+        return;
+    }
+    let stem = "wasmLibraryNumberConverter";
+    let source = include_str!("wasm_regressions/libraryNumberConverter.kt");
+    let files = [(format!("{stem}.kt"), source.to_owned())];
+    for target in WasmTarget::ALL {
+        let lane = WasmLane { target };
+        assert!(focused_wasm_lane_available(&lane, stem));
+        let outcome = lane.compile_and_run(&std::env::temp_dir(), stem, &files, source);
+        assert_eq!(outcome, Outcome::Pass, "{stem} on {}", lane.label());
+    }
 }
 
 // PLATFORM-SPECIFIC: `@EagerInitialization` initializes its file when the program starts on
@@ -1982,7 +2061,7 @@ fn wasm_class_initialization_follows_kotlin_wasm() {
 
     let stem = "classInitializationOrder";
     let source =
-        super::class_initialization_order::program(super::class_initialization_order::WASM);
+        super::class_initialization_order::program(super::class_initialization_order::wasm_trace());
     let modules = krusty::conformance::split_modules(&source).expect("valid module fixture");
     let units = krusty::conformance::module_units(&modules);
     let [unit] = units.as_slice() else {
@@ -2010,11 +2089,14 @@ fn wasm_class_initialization_follows_kotlin_wasm() {
             .collect::<Vec<_>>()
             .join(",");
         paths.push(entry);
-        let arguments = [
-            "-XXLanguage:+CompanionBlocksAndExtensions".to_string(),
+        let mut arguments =
+            krusty::conformance::platform_compiler_configuration(&source, lane.test_target())
+                .expect("the class initialization fixture has valid release settings")
+                .arguments;
+        arguments.extend([
             "-Xmulti-platform".to_string(),
             format!("-Xcommon-sources={common_sources}"),
-        ];
+        ]);
         let reference = super::reference_wasm_program::run_wasm_reference_program_with(
             compilation_target,
             &work,
@@ -2104,6 +2186,98 @@ fn wasm_library_abstract_members_dispatch_to_their_overrides() {
 }
 
 #[test]
+fn wasm_links_a_library_that_calls_its_own_inline_functions_from_its_klib() {
+    expect_wasm_klib_route(
+        include_str!("box_regressions/multimodule/libraryKeepsItsOwnInlineCalls.kt"),
+        "wasmLibraryKeepsItsOwnInlineCalls",
+    );
+}
+
+#[test]
+fn wasm_links_a_library_s_generic_classes_from_its_klib() {
+    expect_wasm_klib_route(
+        include_str!("box_regressions/multimodule/libraryGenericClasses.kt"),
+        "wasmLibraryGenericClasses",
+    );
+}
+
+#[test]
+fn wasm_links_a_library_s_nested_classes_from_its_klib() {
+    expect_wasm_klib_route(
+        include_str!("box_regressions/multimodule/libraryNestedClasses.kt"),
+        "wasmLibraryNestedClasses",
+    );
+}
+
+#[test]
+fn wasm_reads_the_standard_library_s_kotlin_version_through_its_klib() {
+    expect_wasm_klib_route(
+        include_str!("box_regressions/multimodule/kotlinVersionCurrentRead.kt"),
+        "wasmKotlinVersionCurrentRead",
+    );
+}
+
+#[test]
+fn wasm_links_a_library_s_annotation_classes_from_its_klib() {
+    expect_wasm_klib_route(
+        include_str!("box_regressions/multimodule/libraryAnnotationClasses.kt"),
+        "wasmLibraryAnnotationClasses",
+    );
+}
+
+#[test]
+fn wasm_links_a_library_s_sealed_classes_from_its_klib() {
+    expect_wasm_klib_route(
+        include_str!("box_regressions/multimodule/librarySealedClasses.kt"),
+        "wasmLibrarySealedClasses",
+    );
+}
+
+#[test]
+fn wasm_links_a_library_s_enum_classes_from_its_klib() {
+    expect_wasm_klib_route(
+        include_str!("box_regressions/multimodule/libraryEnumClasses.kt"),
+        "wasmLibraryEnumClasses",
+    );
+}
+
+#[test]
+fn wasm_links_a_library_s_enum_synthetic_members_from_its_klib() {
+    expect_wasm_klib_route(
+        include_str!("box_regressions/multimodule/libraryEnumSyntheticMembers.kt"),
+        "wasmLibraryEnumSyntheticMembers",
+    );
+}
+
+#[test]
+fn wasm_links_a_library_s_computed_properties_from_its_klib() {
+    expect_wasm_klib_route(
+        include_str!("box_regressions/multimodule/libraryComputedProperties.kt"),
+        "wasmLibraryComputedProperties",
+    );
+}
+
+#[test]
+fn wasm_links_duplicate_library_declarations_from_their_klibs() {
+    expect_wasm_klib_route(
+        include_str!("box_regressions/multimodule/duplicateLibraryDeclarations.kt"),
+        "wasmDuplicateLibraryDeclarationsKlib",
+    );
+}
+
+#[test]
+fn wasm_replays_nullable_when_failure_from_a_library_klib() {
+    use krusty::kotlin_version::{environment_release, KotlinVersion};
+
+    if environment_release() >= KotlinVersion::V2_5_0 {
+        expect_wasm_klib_route(
+            include_str!("box_regressions/multimodule/whenNullableSubjectNoBranchMatched.kt"),
+            "wasmNullableWhenFailureKlib",
+        );
+    }
+}
+
+#[test]
 fn wasm_links_a_library_s_class_bodies_from_its_klib() {
     expect_wasm_klib_route(
         include_str!("box_regressions/multimodule/libraryClassBodies.kt"),
@@ -2168,12 +2342,17 @@ fn wasm_keeps_a_generic_call_s_caller_out_of_its_klib_s_bodies() {
 /// Every Wasm target runs `source`'s main module linked against the KLIB krusty writes for its
 /// library module, after the exact Kotlin compiler runs the whole program.
 fn expect_wasm_klib_route(source: &str, stem: &str) {
-    super::box_reference_classes::checked_box(source, stem)
+    // The reference compiler runs the program as the JVM lane prepares it, krusty as each Wasm
+    // lane does.
+    let reference = krusty::conformance::prepare_test_source(source, TestTarget::Jvm);
+    super::box_reference_classes::checked_box(&reference, stem)
         .expect("the exact Kotlin compiler must run the whole library-bodies program");
-    let modules = krusty::conformance::split_modules(source).expect("valid module fixture");
-    let units = krusty::conformance::module_units(&modules);
     for target in WasmTarget::ALL {
         let lane = WasmLane { target };
+        let source = krusty::conformance::prepare_test_source(source, lane.test_target());
+        let source = source.as_str();
+        let modules = krusty::conformance::split_modules(source).expect("valid module fixture");
+        let units = krusty::conformance::module_units(&modules);
         assert!(focused_wasm_lane_available(&lane, stem));
         assert_eq!(
             lane.compile_klib_modules_and_run(&std::env::temp_dir(), stem, &units, source),
@@ -2193,10 +2372,34 @@ fn wasm_links_a_library_s_top_level_function_bodies_from_its_klib() {
 }
 
 #[test]
+fn wasm_links_a_library_using_its_type_aliases_from_its_klib() {
+    expect_wasm_klib_route(
+        include_str!("box_regressions/multimodule/libraryTypeAliases.kt"),
+        "wasmLibraryTypeAliases",
+    );
+}
+
+#[test]
 fn wasm_links_a_library_s_top_level_properties_from_its_klib() {
     expect_wasm_klib_route(
         include_str!("box_regressions/multimodule/libraryTopLevelProperties.kt"),
         "wasmLibraryTopLevelProperties",
+    );
+}
+
+#[test]
+fn wasm_links_a_library_of_several_files_from_its_klib() {
+    expect_wasm_klib_route(
+        include_str!("box_regressions/multimodule/libraryMultipleFiles.kt"),
+        "wasmLibraryMultipleFiles",
+    );
+}
+
+#[test]
+fn wasm_links_a_library_s_default_arguments_from_its_klib() {
+    expect_wasm_klib_route(
+        include_str!("box_regressions/multimodule/libraryDefaultArguments.kt"),
+        "wasmLibraryDefaultArguments",
     );
 }
 
@@ -2221,6 +2424,14 @@ fn wasm_links_a_library_s_varargs_and_arrays_from_its_klib() {
     expect_wasm_klib_route(
         include_str!("box_regressions/multimodule/libraryVarargBodies.kt"),
         "wasmLibraryVarargBodies",
+    );
+}
+
+#[test]
+fn wasm_links_a_library_s_enum_constant_reads_from_its_klib() {
+    expect_wasm_klib_route(
+        include_str!("box_regressions/multimodule/libraryEnumEntryReads.kt"),
+        "wasmLibraryEnumEntryReads",
     );
 }
 

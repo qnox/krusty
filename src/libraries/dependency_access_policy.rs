@@ -14,6 +14,12 @@ pub trait DependencyAccessPolicy {
         false
     }
 
+    /// Whether this file may access the internal classifier. A provider with a shared library
+    /// scope can use its compilation-wide policy.
+    fn internal_classifier_accessible_in(&self, _file: Option<u32>, owner: TypeName) -> bool {
+        self.internal_classifier_accessible(owner)
+    }
+
     /// The named platform module declaring `owner` when that module does not export the
     /// classifier's package to code outside every named module.
     fn unexported_package_module(&self, _owner: TypeName) -> Option<String> {
@@ -27,6 +33,16 @@ pub trait DependencyAccessPolicy {
         owner: TypeName,
     ) -> bool {
         self.internal_classifier_accessible(owner)
+    }
+
+    /// Whether this file may access the selected internal callable.
+    fn internal_callable_accessible_in(
+        &self,
+        _file: Option<u32>,
+        identity: Option<ExternalCallableId>,
+        owner: TypeName,
+    ) -> bool {
+        self.internal_callable_accessible(identity, owner)
     }
 }
 

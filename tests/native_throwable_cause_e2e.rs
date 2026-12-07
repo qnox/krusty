@@ -134,3 +134,13 @@ fn a_file_that_overrides_a_throwable_accessor_declines_the_read() {
          }\n";
     expect_native_decline(source, "OverriddenThrowableMessage", "overrides one");
 }
+
+/// `super.message` and `super.cause` read the base's own fields: the runtime's `Throwable` owns
+/// the storage, so the nonvirtual call is the read of that storage.
+#[test]
+fn a_subclass_reads_the_message_and_cause_of_its_throwable_base_through_super() {
+    every_backend_agrees_with_kotlinc(
+        "SuperThrowableMessageAndCause",
+        include_str!("box_regressions/throwableSuperMessageAndCause.kt"),
+    );
+}

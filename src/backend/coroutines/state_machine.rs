@@ -106,7 +106,8 @@ pub(super) fn realize(
         let machine = &mut ir.classes[class as usize];
         machine.is_compiler_generated = true;
         machine.is_local_class = true;
-        machine.is_source_declared = ir.source_debug.current().is_some();
+        // A serialized body's machine is declared by that body, as its object literals are.
+        machine.is_source_declared = true;
         machine.declaration_context = Some(crate::ir::IrClassDeclarationContext::Executable);
         machine.enclosure = Some(IrEnclosure::Function(function));
         machine.superclass = wk::any();
@@ -282,21 +283,29 @@ pub(super) fn realize(
         value: None,
     });
     ir.functions[function as usize].body = Some(wrapper);
-    // A source function's machine is a local class of its file; a serialized body's has no source
-    // naming provenance.
-    if let Some(source) = ir.source_debug.current() {
-        let package = type_name(&ir.package.as_deref().unwrap_or("").replace('.', "/"));
-        ir.local_class_name_provenance.insert(
-            class,
-            IrLocalClassNameProvenance {
-                source: crate::ir::IrLocalClassNameRoot::Source(IrModuleSource { source, package }),
-                lexical_owner: None,
-                segments: vec![format!("Continuation${}${function}", source.raw())].into(),
-                ordinal: None,
-                parents: Box::default(),
-            },
-        );
-    }
+    // A source function's machine is a local class of its file; a serialized body's is one of its
+    // dependency file's package, named like the class `machine_name` declares.
+    let package = type_name(&ir.package.as_deref().unwrap_or("").replace('.', "/"));
+    let (source, segment) = match ir.source_debug.current() {
+        Some(source) => (
+            crate::ir::IrLocalClassNameRoot::Source(IrModuleSource { source, package }),
+            format!("Continuation${}${function}", source.raw()),
+        ),
+        None => (
+            crate::ir::IrLocalClassNameRoot::Dependency { package },
+            format!("Continuation${function}"),
+        ),
+    };
+    ir.local_class_name_provenance.insert(
+        class,
+        IrLocalClassNameProvenance {
+            source,
+            lexical_owner: None,
+            segments: vec![segment].into(),
+            ordinal: None,
+            parents: Box::default(),
+        },
+    );
     Ok(())
 }
 
@@ -326,11 +335,12 @@ fn build_context_getter(
             source_receiver: Some(runtime.context_receiver_ty),
         },
     )));
+    let returned = ir.add_expr(IrExpr::Return(Some(context)));
     let function = ir.add_fun(IrFunction {
         name: "getContext".to_string(),
         params: Vec::new(),
         ret: runtime.context_ty,
-        body: Some(context),
+        body: Some(returned),
         is_static: false,
         dispatch_receiver: Some(owner),
         param_checks: Vec::new(),
@@ -406,7 +416,7 @@ fn body_contains_unplanned_shared_cell(ir: &IrFile, body: ExprId) -> bool {
 /// continuation class is its own generic declaration, so parameters captured from the source
 /// callable or enclosing class become parameters of this generated class while keeping their
 /// original semantic names and bounds.
-fn machine_type_parameters(ir: &IrFile, function: u32) -> Vec<IrTypeParameter> {
+pub(super) fn machine_type_parameters(ir: &IrFile, function: u32) -> Vec<IrTypeParameter> {
     let mut candidates = Vec::new();
     if let Some(owner) = ir.functions[function as usize].dispatch_receiver {
         if let Some(signature) = ir.class_signature_name(owner) {
@@ -418,6 +428,13 @@ fn machine_type_parameters(ir: &IrFile, function: u32) -> Vec<IrTypeParameter> {
     }
     candidates.extend(
         ir.recorded_lambda_type_parameters(function)
+            .into_iter()
+            .flatten()
+            .cloned(),
+    );
+    // A parameter only the lambda's captured values name is still the frame's to declare.
+    candidates.extend(
+        ir.recorded_lambda_closure_type_parameters(function)
             .into_iter()
             .flatten()
             .cloned(),
@@ -608,7 +625,7 @@ fn failure_result(
             substitutions: Vec::new(),
             defaults: Vec::new(),
             extension_receiver_parameter: None,
-            relational_operator: false,
+            operator: None,
         }),
         dispatch_receiver: None,
         args: vec![exception],
@@ -669,7 +686,7 @@ fn notify_completion(
             substitutions: Vec::new(),
             defaults: Vec::new(),
             extension_receiver_parameter: None,
-            relational_operator: false,
+            operator: None,
         }),
         dispatch_receiver: Some(completion),
         args: vec![result],

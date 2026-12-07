@@ -4,7 +4,6 @@
 accessorsForProtectedStaticJavaFieldInOtherPackage.kt
 annotations/JvmSynthetic.kt
 annotations/annotationAllTarget.kt
-annotations/annotationsOnDelegatedMembers.kt
 annotations/internalPropertyOrTypealias.kt
 annotations/kt62788.kt
 annotations/kt9320.kt
@@ -19,7 +18,6 @@ annotations/repeatable/kotlinSpecificTargets.kt
 annotations/repeatable/multipleRepeatableOrder.kt
 annotations/repeatable/propertyGetterUseSiteTarget.kt
 annotations/repeatable/retentionAndTarget.kt
-callableNameIntrinsic.kt
 callableReference/adaptedReference.kt
 callableReferenceArrayConstructorArguments.kt
 cloneable.kt
@@ -116,7 +114,6 @@ multiplatform/optionalExpectation.kt
 nullabilityAnnotationInInnerClasses.kt
 privateCompanionFields.kt
 sam/callableRefGenericFunInterface.kt
-sam/callableRefSpecializedFunInterface.kt
 sam/indySamConversionViaProxyFun.kt
 sam/nonApproxToValidSupertype.kt
 sam/nonApproxToValidSupertype2.kt
@@ -124,8 +121,6 @@ sam/reusedSamWrapperClasses.kt
 sam/samWithContravariantProjection.kt
 sam/severalProxyFunsInInit.kt
 sam/wrapperInlinedFromAnotherClass.kt
-sealed/annotationsOnSealedConstructor.kt
-sealed/permittedSubclasses_1_7.kt
 specialBridges/abstractIterables.kt
 specialBridges/abstractMutableCollectionOfPrimitive.kt
 specialBridges/abstractMutableListOfPrimitive.kt
@@ -135,12 +130,9 @@ specialBridges/kt48945.kt
 specialBridges/mutableCollectionOfPrimitive.kt
 specialBridges/mutableListOfPrimitive.kt
 specialBridges/removeAtTwoSpecialBridges.kt
-specialBridges/signatures/genericClass.kt
 specialBridges/signatures/implementsJavaMap.kt
 specialBridges/signatures/implementsJavaMapWithCustomEntries.kt
 specialBridges/signatures/implementsMap.kt
-specialBridges/signatures/nonGenericClass.kt
-specialBridges/signatures/partiallySpecializedClass.kt
 specialBridges/signatures/withPlatformDependentDeclarations.kt
 specialBridges/signatures/withoutPlatformDependentDeclarations.kt
 specialBridges/specialBridgeForGet.kt

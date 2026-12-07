@@ -9,13 +9,13 @@
 use super::body_encoding::BodyEncoder;
 use super::body_tree::{
     expression_body, supported_type, BodyExprId, BodyKind, BodyScope, BodyStatement, CallTarget,
-    FunctionBody, ValueRef,
+    FunctionBody, ModuleFunctions, ValueRef,
 };
 use super::inline_ir::{
     BodyFacts, Component, DeclarationSignatures, FileWriter, PreparedFunction, PreparedParameter,
 };
 use super::ir_tables::{lattice, symbol, FIELD_SYMBOL, PROPERTY_SYMBOL};
-use crate::ir::{IrFile, IrLocalPropertyLayout, IrPackageProperty, IrStaticAccessor};
+use crate::ir::{IrFile, IrLocalPropertyLayout, IrPackageProperty, IrStatic, IrStaticAccessor};
 use crate::libraries::KlibDeclarationSignature;
 use crate::metadata::id_signature::{KlibAccessorIdSignature, KlibPublicIdSignature};
 use crate::metadata::protobuf::Pb;
@@ -30,7 +30,8 @@ pub(super) struct PreparedProperty {
     name: String,
     flags: u64,
     ty: Ty,
-    field: PreparedField,
+    /// `None` for a property that stores nothing: a computed one, or one a subclass implements.
+    field: Option<PreparedField>,
     getter: PreparedFunction,
     setter: Option<PreparedFunction>,
     source_order: u32,
@@ -157,7 +158,7 @@ pub(super) fn default_property(
             vec![PreparedParameter {
                 name: "<set-?>".to_owned(),
                 ty,
-                default_null: false,
+                default: None,
                 vararg_element: None,
             }],
             Ty::Unit,
@@ -175,12 +176,39 @@ pub(super) fn default_property(
         // `isVar` (bit 8), `hasGetter` (bit 9) and `hasSetter` (bit 10).
         flags: visibility | (modality << 4) | (is_var << 8) | (1 << 9) | (is_var << 10),
         ty,
-        field: PreparedField {
+        field: Some(PreparedField {
             flags: (1 << 1) | ((1 - is_var) << 4) | static_field,
             initializer,
-        },
+        }),
         getter,
         setter,
+        source_order,
+    }
+}
+
+/// A member `val` that stores nothing, read through `getter`: one computed by a getter body, or
+/// one a subclass implements, whose getter has no body. `modality` is Kotlin IR's: 0 for `final`,
+/// 1 for `open`, 2 for `abstract`.
+pub(super) fn getter_only_property(
+    signature: KlibPublicIdSignature,
+    name: &str,
+    visibility: Visibility,
+    modality: u64,
+    ty: Ty,
+    getter: PreparedFunction,
+    source_order: u32,
+) -> PreparedProperty {
+    let visibility =
+        crate::metadata::declaration_flags::declaration_visibility_bits(visibility) << 1;
+    PreparedProperty {
+        signature,
+        name: name.to_owned(),
+        // `hasGetter` (bit 9).
+        flags: visibility | (modality << 4) | (1 << 9),
+        ty,
+        field: None,
+        getter,
+        setter: None,
         source_order,
     }
 }
@@ -191,9 +219,23 @@ impl PreparedProperty {
         self.source_order
     }
 
+    /// Whether the property's initializer and accessors link to the module's other files.
+    pub(super) fn links(&self, module: &ModuleFunctions) -> bool {
+        let initializer = match self.field.as_ref().map(|field| &field.initializer) {
+            Some(FieldInitializer::Expression(body, _)) => body.links(module),
+            Some(FieldInitializer::Parameter(_)) | None => true,
+        };
+        initializer
+            && self.getter.links(module)
+            && self
+                .setter
+                .as_ref()
+                .is_none_or(|setter| setter.links(module))
+    }
+
     /// Whether the primary constructor's parameter at this index initializes the backing field.
     pub(super) fn initializing_parameter(&self) -> Option<usize> {
-        match self.field.initializer {
+        match self.field.as_ref()?.initializer {
             FieldInitializer::Parameter(parameter) => Some(parameter),
             FieldInitializer::Expression(..) => None,
         }
@@ -215,6 +257,8 @@ pub(super) fn package_properties(
         callables: facts.callables,
         builtins: facts.builtins,
         exports: facts.exports,
+        inline_file: facts.inline_file,
+        dependency_inline_bodies: facts.dependency_inline_bodies,
         parameters: &[],
         type_parameters: &[],
     };
@@ -224,13 +268,11 @@ pub(super) fn package_properties(
         .collect()
 }
 
-fn package_property(
-    ir: &IrFile,
-    file_name: &str,
+/// A top-level property's storage when its declaration and accessors are supported by this writer.
+pub(super) fn package_property_storage<'a>(
+    ir: &'a IrFile,
     property: &IrPackageProperty,
-    scope: &BodyScope<'_>,
-    facts: &BodyFacts<'_>,
-) -> Option<PreparedProperty> {
+) -> Option<&'a IrStatic> {
     let modifiers = &property.modifiers;
     if modifiers.declared_getter
         || modifiers.declared_setter
@@ -271,6 +313,17 @@ fn package_property(
     {
         return None;
     }
+    Some(storage)
+}
+
+fn package_property(
+    ir: &IrFile,
+    file_name: &str,
+    property: &IrPackageProperty,
+    scope: &BodyScope<'_>,
+    facts: &BodyFacts<'_>,
+) -> Option<PreparedProperty> {
+    let storage = package_property_storage(ir, property)?;
     let (body, expression) = expression_body(scope, storage.init?)?;
     let accessor = |setter: bool| -> Option<KlibAccessorIdSignature> {
         let operation = if setter {
@@ -346,45 +399,46 @@ pub(super) fn write_property(
     encoded.field_message(1, &base);
     encoded.field_varint(2, u64::from(name));
 
-    let field_signature = tables.field_signature(&property.signature);
-    let field_symbol = symbol(field_signature, FIELD_SYMBOL);
-    let mut field_base = Pb::new();
-    field_base.field_varint(1, field_symbol);
-    field_base.field_varint(2, u64::from(tables.string("PROPERTY_BACKING_FIELD")));
-    field_base.field_varint(4, property.field.flags);
-    let ty = tables.ty(property.ty, &[]);
-    let initializer = match (&property.field.initializer, class) {
-        (FieldInitializer::Parameter(parameter), Some(class)) => {
-            let (parameter_symbol, parameter_ty) = class.primary_parameters[*parameter];
-            // The field's initializer reads the primary-constructor parameter that declares it.
-            let mut read = Pb::new();
-            read.field_varint(1, parameter_symbol);
-            read.field_varint(
-                2,
-                u64::from(tables.string("INITIALIZE_PROPERTY_FROM_PARAMETER")),
-            );
-            let mut initializer = Pb::new();
-            initializer.field_varint(2, u64::from(tables.ty(parameter_ty, &[])));
-            initializer.field_message(6, &read);
-            tables.body(initializer.canonical().into_bytes())
-        }
-        (FieldInitializer::Parameter(_), None) => {
-            unreachable!("only a member property is initialized from a constructor parameter")
-        }
-        (FieldInitializer::Expression(body, expression), Some(class)) => {
-            BodyEncoder::new(tables, class.this_symbol, &class.slots(), &[])
-                .expression_body(body, *expression)
-        }
-        (FieldInitializer::Expression(body, expression), None) => {
-            BodyEncoder::new(tables, field_symbol, &[], &[]).expression_body(body, *expression)
-        }
-    };
-    let mut field = Pb::new();
-    field.field_message(1, &field_base);
-    field.field_varint(2, lattice(name, ty));
-    field.field_varint(3, u64::from(initializer));
-    encoded.field_message(3, &field);
-
+    if let Some(stored) = &property.field {
+        let field_signature = tables.field_signature(&property.signature);
+        let field_symbol = symbol(field_signature, FIELD_SYMBOL);
+        let mut field_base = Pb::new();
+        field_base.field_varint(1, field_symbol);
+        field_base.field_varint(2, u64::from(tables.string("PROPERTY_BACKING_FIELD")));
+        field_base.field_varint(4, stored.flags);
+        let ty = tables.ty(property.ty, &[]);
+        let initializer = match (&stored.initializer, class) {
+            (FieldInitializer::Parameter(parameter), Some(class)) => {
+                let (parameter_symbol, parameter_ty) = class.primary_parameters[*parameter];
+                // The field's initializer reads the primary-constructor parameter that declares it.
+                let mut read = Pb::new();
+                read.field_varint(1, parameter_symbol);
+                read.field_varint(
+                    2,
+                    u64::from(tables.string("INITIALIZE_PROPERTY_FROM_PARAMETER")),
+                );
+                let mut initializer = Pb::new();
+                initializer.field_varint(2, u64::from(tables.ty(parameter_ty, &[])));
+                initializer.field_message(6, &read);
+                tables.body(initializer.canonical().into_bytes())
+            }
+            (FieldInitializer::Parameter(_), None) => {
+                unreachable!("only a member property is initialized from a constructor parameter")
+            }
+            (FieldInitializer::Expression(body, expression), Some(class)) => {
+                BodyEncoder::new(tables, class.this_symbol, &class.slots(), &[])
+                    .expression_body(body, *expression)
+            }
+            (FieldInitializer::Expression(body, expression), None) => {
+                BodyEncoder::new(tables, field_symbol, &[], &[]).expression_body(body, *expression)
+            }
+        };
+        let mut field = Pb::new();
+        field.field_message(1, &field_base);
+        field.field_varint(2, lattice(name, ty));
+        field.field_varint(3, u64::from(initializer));
+        encoded.field_message(3, &field);
+    }
     let getter = writer.function_message(&property.getter, Component::Main);
     encoded.field_message(4, &getter);
     if let Some(setter) = &property.setter {

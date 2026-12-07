@@ -1,10 +1,11 @@
-//! `@Metadata` version requirements, measured against kotlinc 2.4.0, 2.4.10 and 2.4.20.
+//! `@Metadata` version requirements for the selected kotlinc release.
 //!
 //! An inline function null-checks its parameters with `Intrinsics.checkNotNullParameter`, which
 //! compilers older than 1.3.50 cannot inline through a functional parameter. kotlinc therefore
 //! records a compiler-version requirement on every named, non-private, non-suspend inline function
 //! with a value parameter or extension receiver of a function type. Equal requirements share one
 //! entry in the owning package's or class's table.
+//! Kotlin 2.4 also records a language requirement for definitely non-null types. Kotlin 2.5 omits it.
 
 use super::common;
 
@@ -65,14 +66,14 @@ fn reflective_function_types_require_compiler_1_3_50() {
 }
 
 #[test]
-fn a_top_level_property_with_a_definitely_non_null_type_requires_language_1_7() {
+fn a_top_level_property_uses_the_release_definitely_non_null_requirement() {
     const SRC: &str = "package app\n\
         val <T> T.nonNull: T & Any get() = this!!\n";
     assert_identical("DnnTopLevelProperty", SRC, "app/DnnTopLevelPropertyKt");
 }
 
 #[test]
-fn a_member_property_with_a_definitely_non_null_type_requires_language_1_7() {
+fn a_member_property_uses_the_release_definitely_non_null_requirement() {
     const SRC: &str = "package app\n\
         interface Holder<T> { val value: T & Any }\n";
     assert_identical("DnnMemberProperty", SRC, "app/Holder");
@@ -93,7 +94,7 @@ fn a_secondary_constructor_owns_its_definitely_non_null_requirement() {
 }
 
 #[test]
-fn a_class_supertype_with_a_definitely_non_null_argument_requires_language_1_7() {
+fn a_class_supertype_uses_the_release_definitely_non_null_requirement() {
     const SRC: &str = "package app\n\
         interface Parent<T>\n\
         class Child<T> : Parent<T & Any>\n";
@@ -101,7 +102,7 @@ fn a_class_supertype_with_a_definitely_non_null_argument_requires_language_1_7()
 }
 
 #[test]
-fn a_type_alias_with_a_definitely_non_null_argument_requires_language_1_7() {
+fn a_type_alias_uses_the_release_definitely_non_null_requirement() {
     const SRC: &str = "package app\n\
         class Box<T>\n\
         typealias DnnBox<T> = Box<T & Any>\n";
@@ -116,7 +117,7 @@ fn data_class_generated_members_keep_their_source_property_dnn_spelling() {
 }
 
 #[test]
-fn a_property_context_parameter_with_a_dnn_type_requires_language_1_7() {
+fn a_property_context_parameter_uses_the_release_definitely_non_null_requirement() {
     const SRC: &str = "// LANGUAGE: +ContextParameters\n\
         package app\n\
         class Contextual<T> {\n\

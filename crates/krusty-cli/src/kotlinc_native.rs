@@ -28,7 +28,11 @@ const SHARED_ARGUMENTS: &[&str] = &[
     "-Xfragments",
     "-Xfragment-sources",
     "-Xfragment-refines",
+    "-Xseparate-kmp-compilation",
+    "-Xfragment-dependency",
+    "-Xfragment-friend-dependency",
     "-Xexpect-actual-classes",
+    "-Xallow-kotlin-package",
     "-opt-in",
     "-Xopt-in",
 ];
@@ -43,6 +47,9 @@ Options:
     -target <target> -> native target to compile to (linux_x64, linux_arm64) [host]
     -module-name <name> -> the program's module name [the output's file name]
     -no-default-libs -> don't link the libraries from dist/klib automatically
+    -nostdlib -> accepted; the standard library is always the distribution's
+    -Xseparate-kmp-compilation -> compile each -Xfragments fragment in its own session; with
+        -Xmulti-platform, -Xfragment-dependency=<fragment>:<klib> names a common fragment's library
     -Xplugin=<jar>,<jar>, -P plugin:<id>:<key>=<value> -> compiler plugins, run as krusty's own
         implementations of them
     -Xfix-kotlinc-defects[=<quirk>,...] -> fix kotlinc's defects, or the ones named, instead of
@@ -115,6 +122,18 @@ pub fn parse(arguments: &[String]) -> Result<Invocation, String> {
             // krusty never links the platform libraries implicitly: a compilation is always what
             // `-no-default-libs` makes.
             "-no-default-libs" | "-nodefaultlibs" => {}
+            // The compilation's standard library is always the distribution's, so the one a command
+            // line names with `-library` beside this is the same KLIB, not a replacement.
+            "-nostdlib" => {}
+            "-Xbinary" => {
+                let selected = value()?;
+                let Some((option, setting)) = selected.split_once('=') else {
+                    return Err("-Xbinary requires an option and value".to_owned());
+                };
+                if !krusty_native::supports_binary_option(option, setting) {
+                    return Err(format!("unsupported Native binary option {selected}"));
+                }
+            }
             other if other.starts_with('-') => {
                 let occupancy = if SHARED_ARGUMENTS.contains(&other) {
                     crate::cli::argument_occupancy(release, argument)
@@ -153,7 +172,7 @@ pub fn parse(arguments: &[String]) -> Result<Invocation, String> {
     if !has_sources {
         return Err("no source files".to_string());
     }
-    let read = crate::cli::parse(shared);
+    let read = crate::cli::parse_native(shared);
     let problems = read
         .argument_errors
         .iter()
@@ -166,6 +185,7 @@ pub fn parse(arguments: &[String]) -> Result<Invocation, String> {
                 .map(|problem| crate::kotlinc_arguments::render(&problem.message)),
         )
         .chain(read.configuration_errors.iter().cloned())
+        .chain(read.retired_version_error)
         .collect::<Vec<_>>();
     if !problems.is_empty() {
         return Err(problems.join("\n"));
@@ -186,6 +206,7 @@ pub fn parse(arguments: &[String]) -> Result<Invocation, String> {
     options.plugins = read.plugins;
     options.output = output;
     options.module_name = module_name;
+    options.separate_fragment_libraries = read.separate_fragment_libraries.clone();
     // `-nopack` only shapes a library; a program has no packed form to decline.
     if library {
         options.produce = NativeProduct::Library { packed: !nopack };
@@ -260,6 +281,50 @@ mod tests {
         assert_eq!(
             produced("-p library -p program -nopack -o app main.kt"),
             (NativeProduct::Program, PathBuf::from("app.kexe"))
+        );
+    }
+
+    #[test]
+    fn a_common_fragments_libraries_are_kept_for_a_separate_compilation() {
+        let structure = "-Xmulti-platform -Xfragments=common -Xfragment-sources=common:a.kt \
+                         -Xfragments=main -Xfragment-sources=main:b.kt \
+                         -Xfragment-refines=main:common a.kt b.kt";
+        let Invocation::Compile(options) = parse(&arguments(&format!(
+            "-Xseparate-kmp-compilation -Xfragment-dependency=common:lib.klib \
+             -Xfragment-friend-dependency=common:friend.klib {structure}"
+        )))
+        .expect("parses") else {
+            panic!("not a compilation");
+        };
+        assert_eq!(
+            options.separate_fragment_libraries,
+            vec![PathBuf::from("lib.klib"), PathBuf::from("friend.klib")]
+        );
+        let Invocation::Compile(options) = parse(&arguments(structure)).expect("parses") else {
+            panic!("not a compilation");
+        };
+        assert_eq!(options.separate_fragment_libraries, Vec::<PathBuf>::new());
+        assert_eq!(
+            parse(&arguments(&format!(
+                "-Xfragment-dependency=common:lib.klib {structure}"
+            ))),
+            Err(
+                "-Xfragment-dependency flag could be used only with -Xseparate-kmp-compilation"
+                    .to_string()
+            )
+        );
+    }
+
+    #[test]
+    fn the_kotlin_package_opt_in_is_a_shared_flag() {
+        let Invocation::Compile(options) =
+            parse(&arguments("-Xallow-kotlin-package a.kt")).expect("parses")
+        else {
+            panic!("not a compilation");
+        };
+        assert_eq!(
+            options.sources,
+            vec![NativeSource::plain(PathBuf::from("a.kt"))]
         );
     }
 
@@ -355,5 +420,25 @@ mod tests {
             Err("option -l needs a value".to_string())
         );
         assert_eq!(parse(&arguments("-h")), Ok(Invocation::Help));
+    }
+
+    /// `kotlinc-native` reads `-progressive` through the Native parser: a feature neither modeled
+    /// nor inert for Native is refused there, by name, before any compilation starts.
+    #[test]
+    fn progressive_refusal_comes_through_the_native_parser() {
+        let feature = "ForbidCompanionInLocalInnerClass";
+        assert_eq!(
+            parse(&arguments("-progressive -language-version 2.2 a.kt")).err(),
+            Some(format!(
+                "krusty does not implement the language feature '{feature}' selected by \
+                 '-progressive'"
+            ))
+        );
+        let release = crate::cli::configured_reference().expect("a configured reference");
+        let stable = krusty::language_version::LanguageVersion::default_for(release);
+        assert!(parse(&arguments(&format!(
+            "-progressive -language-version {stable} a.kt"
+        )))
+        .is_ok());
     }
 }

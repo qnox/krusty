@@ -95,6 +95,15 @@ pub(crate) fn semantic_call_role(
     if super::builtin_member_realization::string_compare_intrinsic(&declaration).is_some() {
         return Some(SemanticCallRole::KotlinStringCompareTo);
     }
+    if declaration.name == "compareTo"
+        && declaration.is_operator
+        && !declaration.is_infix
+        && declaration.ret == Ty::Int
+        && crate::types::builtin_semantic(declaration.owner)
+            .is_some_and(|ty| ty.is_unsigned() && declaration.params == [ty])
+    {
+        return Some(SemanticCallRole::KotlinUnsignedCompareTo);
+    }
     if let Some(operation) =
         crate::libraries::intrinsic_const_numeric::member_operation(&declaration)
     {
@@ -115,16 +124,6 @@ pub(crate) fn semantic_call_role(
             _ => None,
         };
     }
-    if declaration.owner == crate::types::wk::comparable()
-        && declaration.name == "compareTo"
-        && matches!(declaration.params, [parameter] if parameter.is_ty_param())
-        && declaration.ret == Ty::Int
-        && declaration.is_operator
-        && !declaration.is_infix
-    {
-        return Some(SemanticCallRole::KotlinComparableCompareTo);
-    }
-
     let property_arity = [
         ("kotlin/reflect/KProperty0", 0),
         ("kotlin/reflect/KProperty1", 1),
@@ -246,6 +245,24 @@ mod tests {
             );
         }
 
+        for ty in [Ty::UByte, Ty::UShort, Ty::UInt, Ty::ULong] {
+            let parameters = [ty];
+            let mut comparison = declaration(
+                ty.kotlin_class_internal().expect("an unsigned classifier"),
+                "compareTo",
+                &parameters,
+                Ty::Int,
+            );
+            comparison.is_operator = true;
+            assert_eq!(
+                semantic_call_role(comparison),
+                Some(SemanticCallRole::KotlinUnsignedCompareTo)
+            );
+        }
+        let mut mixed = declaration(crate::types::wk::ulong(), "compareTo", &[Ty::UInt], Ty::Int);
+        mixed.is_operator = true;
+        assert_eq!(semantic_call_role(mixed), None);
+
         let parameter = Ty::ty_param("T", Ty::obj_name(any));
         let parameters = [parameter];
         let mut comparable = declaration(
@@ -257,17 +274,8 @@ mod tests {
         comparable.is_operator = true;
         assert_eq!(
             semantic_call_role(comparable),
-            Some(SemanticCallRole::KotlinComparableCompareTo)
-        );
-        assert_eq!(
-            semantic_call_role(declaration(
-                crate::types::wk::comparable(),
-                "compareTo",
-                &[Ty::String],
-                Ty::Int,
-            )),
             None,
-            "the Comparable owner and spelling do not replace its generic declaration signature"
+            "Comparable's operation is known by its declaration, not by a role"
         );
 
         let mut callable_name = declaration(

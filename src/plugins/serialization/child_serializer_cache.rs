@@ -266,6 +266,7 @@ pub(super) fn add_child_serializer_cache(
                 source_order: u32::MAX,
                 property_delegate: false,
                 deferred: false,
+                phase: crate::ir::IrStaticPhases::default(),
             });
             return None;
         }
@@ -394,6 +395,7 @@ pub(super) fn add_child_serializer_cache(
             source_order: u32::MAX,
             property_delegate: false,
             deferred: false,
+            phase: crate::ir::IrStaticPhases::default(),
         });
         // Only a `$serializer` reads the cache from outside the class.
         let accessor = ir

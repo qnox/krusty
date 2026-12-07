@@ -238,6 +238,7 @@ impl IrCheckedProperty {
 #[derive(Clone, Debug)]
 pub struct MemberExtProp {
     pub name: String,
+    pub declaration_span: Option<crate::diag::Span>,
     /// Exact source spans for diagnostics about the declaration and its accessors. Dependency and
     /// compiler-generated member extensions have no source location.
     pub diagnostic_span: Option<crate::diag::Span>,
@@ -294,6 +295,38 @@ pub struct IrPropertyModifiers {
 }
 
 impl IrPropertyModifiers {
+    /// Modality and accessor shape Kotlin metadata records for a source property.
+    ///
+    /// An `override` that is not marked `final` carries [`crate::fir::DeclarationFlags::OPEN`].
+    /// An interface member is open when it has a getter and abstract when it does not.
+    pub(crate) fn from_declaration_flags(
+        flags: crate::fir::DeclarationFlags,
+        in_interface: bool,
+    ) -> Self {
+        let delegated = flags.has(crate::fir::DeclarationFlags::DELEGATED);
+        let declared_getter = flags.has(crate::fir::DeclarationFlags::CUSTOM_GETTER) || delegated;
+        let modality = if flags.has(crate::fir::DeclarationFlags::ABSTRACT)
+            || (in_interface && !declared_getter)
+        {
+            IrPropertyModality::Abstract
+        } else if flags.has(crate::fir::DeclarationFlags::OPEN) || in_interface {
+            IrPropertyModality::Open
+        } else {
+            IrPropertyModality::Final
+        };
+        Self {
+            modality,
+            declared_getter,
+            declared_setter: flags.has(crate::fir::DeclarationFlags::SETTER_HAS_BODY)
+                || (delegated && flags.has(crate::fir::DeclarationFlags::MUTABLE)),
+            delegated,
+            lateinit: flags.has(crate::fir::DeclarationFlags::LATEINIT),
+            member_kind: IrMemberKind::Declaration,
+            getter_inline: false,
+            setter_inline: false,
+        }
+    }
+
     /// Whether an access to a member property declared with these modifiers dispatches on its
     /// receiver's class: its modality is open or abstract (an interface member, and an `override`
     /// not marked `final`, included). A private property and a value class's property are final,
@@ -339,6 +372,8 @@ pub enum IrPropertyOrigin {
 pub struct IrProperty {
     pub name: String,
     pub origin: IrPropertyOrigin,
+    /// Written declaration including annotations and modifiers. Generated properties have no span.
+    pub declaration_span: Option<crate::diag::Span>,
     /// Exact source property span for a representation-dependent declaration diagnostic. Generated
     /// properties have no source declaration and leave this absent.
     pub diagnostic_span: Option<crate::diag::Span>,
@@ -424,6 +459,7 @@ impl IrProperty {
         Self {
             name,
             origin: IrPropertyOrigin::Declaration,
+            declaration_span: None,
             diagnostic_span: None,
             getter_diagnostic_span: None,
             setter_diagnostic_span: None,

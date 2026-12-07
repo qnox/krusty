@@ -53,6 +53,12 @@ pub(super) fn for_checked_unit(checker: &Checker<'_>) -> Result<Facts, ExternalC
         }
     }
 
+    // Range realization calls `Comparable.compareTo` on its own for a membership in a range the
+    // `Comparable` `rangeTo` builds (`IrRangeRuntime`); no source call need select it.
+    if let Some(compare_to) = super::range_runtime::comparable_compare_to(source) {
+        record_member(&mut facts, source, compare_to.function)?;
+    }
+
     if let Some(index) = checker.resolved_index {
         record_override_edges(&mut facts, index, source, checker.file_index)?;
     }

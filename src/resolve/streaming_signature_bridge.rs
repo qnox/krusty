@@ -14,6 +14,7 @@ use super::{ClassSig, Signature, SymbolTable};
 
 mod bound_local_alias_templates;
 mod call_argument_kinds;
+mod callable_headers;
 mod callable_references;
 mod classifier_associated;
 mod classifier_identities;
@@ -45,6 +46,7 @@ mod member_property_selection;
 mod operator_conventions;
 mod postponed_argument_mapping;
 mod postponed_calls;
+mod property_shapes;
 mod publication_continuation;
 mod qualified_calls;
 mod receiver_member_level;
@@ -70,6 +72,7 @@ use bound_local_alias_templates::BoundLocalAliasTemplates;
 use implicit_context_candidates::SignatureImplicitReceiver;
 use value_selection::{SelectedEnumEntry, SelectedValue};
 
+use super::declined_header_receiver::decline_header;
 pub(super) use declaration_aliases::publish_compact_nested_aliases;
 pub(crate) use declaration_conflicts::finalize_streamed_top_level_conflicts;
 use declaration_spellings::finalized_compact_declared_spellings;
@@ -90,9 +93,9 @@ use postponed_argument_mapping::MappedTopLevelSelection;
 pub(crate) use source_contracts::{extract_source_contract_candidates, SourceContractCandidate};
 use type_resolution::SelectedTypeSite;
 
-struct ProductionSignatureSemantics<'a> {
-    headers: &'a crate::fir::StreamedHeaderModule,
-    table: &'a SymbolTable,
+pub(super) struct ProductionSignatureSemantics<'a> {
+    pub(super) headers: &'a crate::fir::StreamedHeaderModule,
+    pub(super) table: &'a SymbolTable,
     classifier_types: &'a HashMap<crate::fir::DeclarationId, crate::types::TypeName>,
     classifier_parents: &'a classifier_parents::ParentInventory,
     parameters: HashMap<crate::fir::DeclarationId, Box<[crate::fir::ResolvedTy]>>,
@@ -131,9 +134,9 @@ struct ProductionSignatureSemantics<'a> {
 }
 
 #[derive(Clone)]
-struct DeclarationTypeParameters {
-    formals: Vec<crate::types::TyParamName>,
-    bounds: Vec<Vec<Ty>>,
+pub(super) struct DeclarationTypeParameters {
+    pub(super) formals: Vec<crate::types::TyParamName>,
+    pub(super) bounds: Vec<Vec<Ty>>,
 }
 
 struct ExplicitContextCall {
@@ -147,7 +150,10 @@ impl ProductionSignatureSemantics<'_> {
         crate::fir::DiagnosticId::from_raw(0)
     }
 
-    fn classifier_signature(&self, declaration: crate::fir::DeclarationId) -> Option<&ClassSig> {
+    pub(super) fn classifier_signature(
+        &self,
+        declaration: crate::fir::DeclarationId,
+    ) -> Option<&ClassSig> {
         self.classifier_types
             .get(&declaration)
             .and_then(|classifier| self.table.class_by_type_name(*classifier))
@@ -344,14 +350,8 @@ impl ProductionSignatureSemantics<'_> {
         } else {
             expected.ret
         };
-        let TyKind::Fun(contextual) = Ty::fun_with_shape(
-            parameters.clone(),
-            result,
-            expected.context_count,
-            expected.has_receiver,
-            expected.suspend,
-        )
-        .kind() else {
+        let TyKind::Fun(contextual) = expected.with_components(parameters.clone(), result).kind()
+        else {
             unreachable!("a contextual callable-reference shape is a function type")
         };
         if !super::callable_reference_selection::is_compatible(
@@ -364,18 +364,15 @@ impl ProductionSignatureSemantics<'_> {
         ) {
             return Err(Self::failure());
         };
-        crate::fir::ResolvedTy::new(Ty::fun_with_shape(
-            parameters,
-            result,
-            expected.context_count,
-            expected.has_receiver,
-            expected.suspend,
-        ))
-        .map(Some)
-        .map_err(|_| Self::failure())
+        crate::fir::ResolvedTy::new(expected.with_components(parameters, result))
+            .map(Some)
+            .map_err(|_| Self::failure())
     }
 
-    fn declaration_extension_receiver(&self, declaration: crate::fir::DeclarationId) -> Option<Ty> {
+    pub(super) fn declaration_extension_receiver(
+        &self,
+        declaration: crate::fir::DeclarationId,
+    ) -> Option<Ty> {
         if let Some(receiver) = self
             .callable_signature(declaration)
             .and_then(|signature| signature.source_receiver)
@@ -1674,29 +1671,17 @@ impl ProductionSignatureSemantics<'_> {
         generic_signature: Option<&crate::libraries::GenericSig>,
         result: Ty,
     ) -> Ty {
-        let Some((_, applied, _)) = self
-            .table
-            .applied_type_hierarchy(receiver.non_null())
-            .into_iter()
-            .find(|(candidate, _, _)| *candidate == owner)
-        else {
-            return result;
-        };
-        let Some(class) = self.table.class_by_type_name(owner) else {
-            return result;
-        };
-        let mut bindings = class.type_parameter_bindings(applied);
-        if let Some(signature) = generic_signature {
-            for formal in &signature.formals {
-                bindings.remove(formal.as_str());
-            }
-        }
-        let specialized = crate::symbol_resolver::ty_subst_keep_unbound(result, &bindings);
-        crate::trace_compiler!(
-            "signature",
-            "apply dispatch receiver={receiver:?} owner={owner:?} applied={applied:?} result={result:?} bindings={bindings:?} specialized={specialized:?}",
-        );
-        specialized
+        let module = crate::module_symbols::ModuleSymbols::new(self.table);
+        super::dispatch_owner_result::apply(
+            self.table,
+            &self.source_over(&module),
+            super::dispatch_owner_result::Dispatch {
+                receiver,
+                owner,
+                generic_signature,
+            },
+            result,
+        )
     }
 
     fn apply_demanded_source_property(
@@ -3162,8 +3147,7 @@ pub(crate) fn finalized_streamed_signature_index(
                 deferred_local_headers.insert(stub.id);
                 continue;
             }
-            failed.push(stub.id);
-            continue;
+            decline_header!(table, resolved_receivers, failed, stub, receiver);
         }
         if may_defer_unpublishable_signature
             && parameters
@@ -3338,14 +3322,12 @@ pub(crate) fn finalized_streamed_signature_index(
                 }
             }
             if header_resolution_failed {
-                failed.push(stub.id);
-                continue;
+                decline_header!(table, resolved_receivers, failed, stub, receiver);
             }
             if let Some(storage) = resolved_backing_field_type {
                 let storage = semantic_type_with_classifier_captures(table, storage);
                 let Ok(storage) = crate::fir::ResolvedTy::new(storage) else {
-                    failed.push(stub.id);
-                    continue;
+                    decline_header!(table, resolved_receivers, failed, stub, receiver);
                 };
                 explicit_backing_field_types.insert(stub.id, storage);
             }
@@ -3368,8 +3350,7 @@ pub(crate) fn finalized_streamed_signature_index(
             }
         }
         if invalid_vararg_shape {
-            failed.push(stub.id);
-            continue;
+            decline_header!(table, resolved_receivers, failed, stub, receiver);
         }
         if let Some(syntax) = result_type.and_then(|syntax| {
             headers
@@ -3382,8 +3363,7 @@ pub(crate) fn finalized_streamed_signature_index(
                 result,
                 constructor_property_vararg,
             ) else {
-                failed.push(stub.id);
-                continue;
+                decline_header!(table, resolved_receivers, failed, stub, receiver);
             };
             result = resolved;
         }
@@ -3396,8 +3376,7 @@ pub(crate) fn finalized_streamed_signature_index(
             .zip(receiver)
         {
             let Some(resolved) = compact_header_star_bounds(table, &syntax, resolved) else {
-                failed.push(stub.id);
-                continue;
+                decline_header!(table, resolved_receivers, failed, stub, receiver);
             };
             receiver = Some(resolved);
         }
@@ -3422,8 +3401,7 @@ pub(crate) fn finalized_streamed_signature_index(
                     "signature finalization declined {:?}: compact explicit parameters do not align with the semantic shape",
                     stub.id,
                 );
-                failed.push(stub.id);
-                continue;
+                decline_header!(table, resolved_receivers, failed, stub, receiver);
             }
             let mut replacement_failed = false;
             for ((parameter, expression), (_, is_vararg)) in parameters
@@ -3441,15 +3419,13 @@ pub(crate) fn finalized_streamed_signature_index(
                 *parameter = super::semantic_value_parameter_ty(resolved, *is_vararg);
             }
             if replacement_failed {
-                failed.push(stub.id);
-                continue;
+                decline_header!(table, resolved_receivers, failed, stub, receiver);
             }
             if let Some(expression) = compact.result {
                 let Some(resolved) =
                     explicit_type_semantics.resolve_compact_graph_type(&graph, expression)
                 else {
-                    failed.push(stub.id);
-                    continue;
+                    decline_header!(table, resolved_receivers, failed, stub, receiver);
                 };
                 result = super::semantic_value_parameter_ty(resolved, constructor_property_vararg);
             }
@@ -3457,8 +3433,7 @@ pub(crate) fn finalized_streamed_signature_index(
                 let Some(resolved) =
                     explicit_type_semantics.resolve_compact_graph_type(&graph, expression)
                 else {
-                    failed.push(stub.id);
-                    continue;
+                    decline_header!(table, resolved_receivers, failed, stub, receiver);
                 };
                 let resolved =
                     super::semantic_value_parameter_ty(resolved, constructor_property_vararg);
@@ -3487,8 +3462,7 @@ pub(crate) fn finalized_streamed_signature_index(
                 let Some(resolved) =
                     explicit_type_semantics.resolve_compact_graph_type(&graph, expression)
                 else {
-                    failed.push(stub.id);
-                    continue;
+                    decline_header!(table, resolved_receivers, failed, stub, receiver);
                 };
                 receiver = Some(resolved);
             }
@@ -3496,13 +3470,11 @@ pub(crate) fn finalized_streamed_signature_index(
                 let Some(resolved) =
                     explicit_type_semantics.resolve_compact_graph_type(&graph, expression)
                 else {
-                    failed.push(stub.id);
-                    continue;
+                    decline_header!(table, resolved_receivers, failed, stub, receiver);
                 };
                 let resolved = semantic_type_with_classifier_captures(table, resolved);
                 let Ok(resolved) = crate::fir::ResolvedTy::new(resolved) else {
-                    failed.push(stub.id);
-                    continue;
+                    decline_header!(table, resolved_receivers, failed, stub, receiver);
                 };
                 explicit_backing_field_types.insert(stub.id, resolved);
             }
@@ -3831,6 +3803,23 @@ pub(crate) fn finalized_streamed_signature_index(
             publication_diagnostics = recorded.len();
         }};
     }
+    let mut early_headers_published = false;
+    macro_rules! publish_early_headers {
+        () => {
+            callable_headers::publish(
+                &mut index,
+                headers,
+                table,
+                &classifier_types,
+                &callable_headers::PublishedTypes {
+                    receivers: &resolved_receivers,
+                    backing_fields: &backing_field_types,
+                },
+                &failed,
+                &stable_members,
+            )
+        };
+    }
     macro_rules! stop_with_failure {
         ($declaration:expr) => {{
             let declaration = $declaration;
@@ -3843,6 +3832,11 @@ pub(crate) fn finalized_streamed_signature_index(
             );
             drop(recorded);
             failed.push(declaration);
+            if !early_headers_published {
+                if let Err(header) = publish_early_headers!() {
+                    failed.push(header);
+                }
+            }
             failed.sort_by_key(|declaration| declaration.raw());
             failed.dedup();
             return StreamedSignatureIndex {
@@ -3966,28 +3960,24 @@ pub(crate) fn finalized_streamed_signature_index(
     for declaration in suppressed_generated_callables.iter().copied() {
         index.suppress_generated_callable(declaration);
     }
-    // Capture discovery synthesized retained inline/default capture properties after extraction;
-    // publish their resolved types directly for same-Pass-1 checked-FIR construction.
+    // Publish retained inline captures; emit a diagnostic when one cannot be published.
     for stub in headers.stubs.iter().filter(|stub| {
         stub.kind == DeclarationKind::Property
             && stub
                 .flags
                 .has(crate::fir::DeclarationFlags::COMPILER_GENERATED)
     }) {
-        // A capture a builder lambda recorded before its call was solved takes that solution.
-        let Some((parameters, result, receiver)) = stable_members.property(stub.id) else {
-            stop_with_failure!(stub.id);
-        };
-        let Some(result) = semantics.complete_postponed_variables(result) else {
-            stop_with_failure!(stub.id);
-        };
-        if receiver.is_some()
-            || !parameters.is_empty()
-            || index
-                .publish_signature(stub.id, parameters, result)
-                .is_err()
-        {
-            stop_with_failure!(stub.id);
+        let published = stable_members
+            .property(stub.id)
+            .filter(|(parameters, _, receiver)| receiver.is_none() && parameters.is_empty())
+            .and_then(|(parameters, result, _)| {
+                let result = semantics.complete_postponed_variables(result)?;
+                index.publish_signature(stub.id, parameters, result).ok()
+            });
+        if published.is_none() {
+            emit_publication_diagnostics!(stub.id);
+            failed.push(stub.id);
+            continue;
         }
         let mutable = headers
             .declarations
@@ -4396,391 +4386,9 @@ pub(crate) fn finalized_streamed_signature_index(
             parameters,
         );
     }
-    // An invalid inferred result must not erase the callable declaration during Pass-2 diagnostic
-    // recovery. Retain its coordinate-free arity/default/receiver header without inventing a
-    // semantic result type; ModuleSymbols supplies a transient Error result only while checking the
-    // already-invalid module, and valid FIR/lowering still require `index.signature(declaration)`.
-    let failed_declarations = failed
-        .iter()
-        .copied()
-        .collect::<crate::fx_hash::HashSet<_>>();
-    for stub in headers.stubs.iter().filter(|stub| {
-        stub.kind == DeclarationKind::Function && failed_declarations.contains(&stub.id)
-    }) {
-        if index.signature(stub.id).is_some() {
-            continue;
-        }
-        let Some(name) = stub
-            .lookup_name
-            .and_then(|name| headers.lookup_names.get(name))
-        else {
-            continue;
-        };
-        let Some(declaration) = headers.syntax.declaration(stub.id) else {
-            continue;
-        };
-        let crate::fir::HeaderDeclarationKind::Callable {
-            parameters,
-            context_count,
-            ..
-        } = declaration.kind
-        else {
-            continue;
-        };
-        let packed_parameters = headers.syntax.parameters(parameters);
-        let context_value_count = packed_parameters
-            .iter()
-            .take(context_count as usize)
-            .filter(|parameter| parameter.context_kind == crate::types::ContextParameterKind::Named)
-            .count() as u32;
-        let callable = crate::fir::CallableId::from_raw(stub.id.raw());
-        index.publish_failed_function_shape(
-            callable,
-            stub.id,
-            name,
-            crate::fir::ResolvedCallableShape {
-                context_parameter_count: context_count,
-                context_value_count,
-                extension_receiver: resolved_receivers.get(&stub.id).copied(),
-            },
-        );
-        index.publish_callable_parameters(
-            callable,
-            packed_parameters.iter().map(|parameter| {
-                let name = headers
-                    .lookup_names
-                    .get(parameter.name)
-                    .expect("a compact failed callable parameter must retain its spelling");
-                (
-                    name,
-                    value_parameter_publication::published_flags(parameter),
-                )
-            }),
-        );
-    }
-    for stub in headers.stubs.iter().filter(|stub| {
-        matches!(
-            stub.kind,
-            DeclarationKind::Function | DeclarationKind::Constructor
-        )
-    }) {
-        if index.signature(stub.id).is_none() {
-            continue;
-        }
-        let callable = crate::fir::CallableId::from_raw(stub.id.raw());
-        match stub.kind {
-            DeclarationKind::Function => {
-                let name = stub
-                    .lookup_name
-                    .and_then(|name| headers.lookup_names.get(name))
-                    .expect("a function stub must retain its Pass-1 emission spelling");
-                if stub
-                    .flags
-                    .has(crate::fir::DeclarationFlags::COMPILER_GENERATED)
-                {
-                    let Some((signature, receiver)) =
-                        generated_function(table, headers, &classifier_types, stub)
-                    else {
-                        stop_with_failure!(stub.id);
-                    };
-                    let extension_receiver =
-                        match receiver.map(crate::fir::ResolvedTy::new).transpose() {
-                            Ok(receiver) => receiver,
-                            Err(_) => stop_with_failure!(stub.id),
-                        };
-                    let header_parameters =
-                        value_parameter_publication::header_parameters(headers, stub.id);
-                    let Some(context_parameters) = header_parameters.get(..signature.context_count)
-                    else {
-                        stop_with_failure!(stub.id);
-                    };
-                    index.publish_function_shape(
-                        callable,
-                        stub.id,
-                        name,
-                        crate::fir::ResolvedCallableShape {
-                            context_parameter_count: signature.context_count as u32,
-                            context_value_count: context_parameters
-                                .iter()
-                                .filter(|parameter| {
-                                    parameter.context_kind
-                                        == crate::types::ContextParameterKind::Named
-                                })
-                                .count() as u32,
-                            extension_receiver,
-                        },
-                        false,
-                    );
-                    index.publish_callable_parameters(
-                        callable,
-                        signature
-                            .param_names
-                            .iter()
-                            .enumerate()
-                            .map(|(ordinal, name)| {
-                                (
-                                    name.as_str(),
-                                    crate::fir::ResolvedValueParameterFlags::new(
-                                        signature.vararg_index == Some(ordinal),
-                                        signature
-                                            .param_defaults
-                                            .get(ordinal)
-                                            .copied()
-                                            .unwrap_or(false),
-                                        false,
-                                        false,
-                                    )
-                                    .with_context_kind(header_parameters.get(ordinal).map_or(
-                                        crate::types::ContextParameterKind::None,
-                                        |parameter| parameter.context_kind,
-                                    ))
-                                    .with_implicit_integer_coercion(
-                                        signature
-                                            .implicit_integer_coercion
-                                            .get(ordinal)
-                                            .copied()
-                                            .unwrap_or(false),
-                                    )
-                                    .with_exact(
-                                        signature
-                                            .exact_params
-                                            .get(ordinal)
-                                            .copied()
-                                            .unwrap_or(false),
-                                    )
-                                    .with_no_infer(
-                                        signature
-                                            .no_infer_params
-                                            .get(ordinal)
-                                            .copied()
-                                            .unwrap_or(false),
-                                    ),
-                                )
-                            }),
-                    );
-                    index.publish_callable_behavior(
-                        callable,
-                        crate::fir::ResolvedCallableBehavior {
-                            requires_splice: signature.requires_splice(),
-                            projected_return_hazard: signature.projected_return_hazard,
-                            plugin_expression: signature.plugin_expression,
-                        },
-                    );
-                    if let Some(bound) = signature.equality_bound {
-                        if index
-                            .publish_callable_equality_bound(callable, bound)
-                            .is_err()
-                        {
-                            stop_with_failure!(stub.id);
-                        }
-                    }
-                    continue;
-                }
-                let declaration = headers
-                    .syntax
-                    .declaration(stub.id)
-                    .expect("a function stub must retain its compact header");
-                let crate::fir::HeaderDeclarationKind::Callable {
-                    receiver: _,
-                    parameters,
-                    type_parameters,
-                    context_count,
-                    ..
-                } = declaration.kind
-                else {
-                    unreachable!("a function stub must own a callable header")
-                };
-                let context_value_count = headers
-                    .syntax
-                    .parameters(parameters)
-                    .iter()
-                    .take(context_count as usize)
-                    .filter(|parameter| {
-                        parameter.context_kind == crate::types::ContextParameterKind::Named
-                    })
-                    .count() as u32;
-                index.publish_function_shape(
-                    callable,
-                    stub.id,
-                    name,
-                    crate::fir::ResolvedCallableShape {
-                        context_parameter_count: context_count,
-                        context_value_count,
-                        extension_receiver: resolved_receivers.get(&stub.id).copied(),
-                    },
-                    stub.flags.has(crate::fir::DeclarationFlags::INLINE),
-                );
-                let stable_signature = stable_function(table, headers, &classifier_types, stub.id)
-                    .map(|(signature, _)| signature);
-                let parameters = headers
-                    .syntax
-                    .parameters(parameters)
-                    .iter()
-                    .enumerate()
-                    .map(|(ordinal, parameter)| {
-                        let name = headers
-                            .lookup_names
-                            .get(parameter.name)
-                            .expect("a compact callable parameter must retain its spelling");
-                        (
-                            name,
-                            value_parameter_publication::published_flags(parameter)
-                                .with_implicit_integer_coercion(
-                                    stable_signature
-                                        .and_then(|signature| {
-                                            signature.implicit_integer_coercion.get(ordinal)
-                                        })
-                                        .copied()
-                                        .unwrap_or(false),
-                                )
-                                .with_exact(
-                                    stable_signature
-                                        .and_then(|signature| signature.exact_params.get(ordinal))
-                                        .copied()
-                                        .unwrap_or(false),
-                                )
-                                .with_no_infer(
-                                    stable_signature
-                                        .and_then(|signature| {
-                                            signature.no_infer_params.get(ordinal)
-                                        })
-                                        .copied()
-                                        .unwrap_or(false),
-                                ),
-                        )
-                    })
-                    .collect::<Vec<_>>();
-                index.publish_callable_parameters(callable, parameters);
-                index.publish_callable_behavior(
-                    callable,
-                    crate::fir::ResolvedCallableBehavior {
-                        requires_splice: stable_signature.map_or_else(
-                            || {
-                                headers
-                                    .syntax
-                                    .type_parameters(type_parameters)
-                                    .iter()
-                                    .any(|parameter| parameter.flags.is_reified())
-                            },
-                            Signature::requires_splice,
-                        ),
-                        projected_return_hazard: stable_signature
-                            .is_some_and(|signature| signature.projected_return_hazard),
-                        plugin_expression: stable_signature
-                            .and_then(|signature| signature.plugin_expression),
-                    },
-                );
-                let equality_bound =
-                    stable_signature.and_then(|signature| signature.equality_bound);
-                if let Some(bound) = equality_bound {
-                    if index
-                        .publish_callable_equality_bound(callable, bound)
-                        .is_err()
-                    {
-                        stop_with_failure!(stub.id);
-                    }
-                }
-            }
-            DeclarationKind::Constructor => {
-                if stub
-                    .flags
-                    .has(crate::fir::DeclarationFlags::COMPILER_GENERATED)
-                    && headers.syntax.declaration(stub.id).is_none()
-                {
-                    index.publish_constructor_shape(
-                        callable,
-                        stub.id,
-                        crate::fir::ResolvedCallableShape {
-                            context_parameter_count: 0,
-                            context_value_count: 0,
-                            extension_receiver: None,
-                        },
-                    );
-                    index.publish_callable_parameters(
-                        callable,
-                        std::iter::empty::<(&str, crate::fir::ResolvedValueParameterFlags)>(),
-                    );
-                    continue;
-                }
-                let declaration = headers
-                    .syntax
-                    .declaration(stub.id)
-                    .expect("a constructor stub must retain its compact header");
-                let crate::fir::HeaderDeclarationKind::Constructor {
-                    context_parameters,
-                    parameters,
-                } = declaration.kind
-                else {
-                    unreachable!("a constructor stub must own a constructor header")
-                };
-                let packed_context_parameters = headers.syntax.parameters(context_parameters);
-                let context_parameter_count = u32::try_from(packed_context_parameters.len())
-                    .expect("too many constructor context parameters");
-                let context_value_count = u32::try_from(
-                    packed_context_parameters
-                        .iter()
-                        .filter(|parameter| {
-                            parameter.context_kind == crate::types::ContextParameterKind::Named
-                        })
-                        .count(),
-                )
-                .expect("too many named constructor context parameters");
-                index.publish_constructor_shape(
-                    callable,
-                    stub.id,
-                    crate::fir::ResolvedCallableShape {
-                        context_parameter_count,
-                        context_value_count,
-                        extension_receiver: None,
-                    },
-                );
-                let mut published_parameters = packed_context_parameters
-                    .iter()
-                    .map(|parameter| {
-                        let name = headers
-                            .lookup_names
-                            .get(parameter.name)
-                            .expect("a compact context parameter must retain its spelling");
-                        (
-                            name,
-                            crate::fir::ResolvedValueParameterFlags::new(
-                                false, false, false, false,
-                            )
-                            .with_context_kind(parameter.context_kind),
-                        )
-                    })
-                    .collect::<Vec<_>>();
-                published_parameters.extend(
-                    headers
-                        .syntax
-                        .parameters(parameters)
-                        .iter()
-                        .enumerate()
-                        .map(|(ordinal, parameter)| {
-                            let name = headers
-                                .lookup_names
-                                .get(parameter.name)
-                                .expect("a compact constructor parameter must retain its spelling");
-                            (
-                                name,
-                                value_parameter_publication::published_flags(parameter)
-                                    .with_implicit_integer_coercion(
-                                        stable_members.constructor_implicit_integer_coercion(
-                                            stub.id, ordinal,
-                                        ),
-                                    ),
-                            )
-                        }),
-                );
-                index.publish_callable_parameters(callable, published_parameters);
-            }
-            DeclarationKind::Property
-            | DeclarationKind::Classifier
-            | DeclarationKind::EnumEntry
-            | DeclarationKind::TypeAlias
-            | DeclarationKind::Accessor
-            | DeclarationKind::Initializer => unreachable!("callable publication filter"),
-        }
+    early_headers_published = true;
+    if let Err(declaration) = publish_early_headers!() {
+        stop_with_failure!(declaration);
     }
     // A body-local classifier may expose a callable to an earlier-streamed ordinary body through
     // an already-finalized non-local signature (`Nested().foo().toString()`, where `foo` returns an
@@ -4916,64 +4524,6 @@ pub(crate) fn finalized_streamed_signature_index(
             },
         );
     }
-    for stub in headers.stubs.iter().filter(|stub| {
-        stub.kind == DeclarationKind::Property
-            && !stub
-                .flags
-                .has(crate::fir::DeclarationFlags::COMPILER_GENERATED)
-    }) {
-        if index.signature(stub.id).is_none() {
-            continue;
-        }
-        let declaration = headers
-            .syntax
-            .declaration(stub.id)
-            .expect("a property stub must retain its compact header");
-        let crate::fir::HeaderDeclarationKind::Property {
-            receiver: _,
-            context_parameters,
-            mutable,
-            setter_parameter_name,
-            ..
-        } = declaration.kind
-        else {
-            unreachable!("a property stub must own a property header")
-        };
-        let property = crate::fir::PropertyId::from_raw(stub.id.raw());
-        let context_parameters = headers.syntax.parameters(context_parameters);
-        index.publish_property_shape(
-            property,
-            stub.id,
-            u32::try_from(context_parameters.len()).expect("too many property context parameters"),
-            u32::try_from(
-                context_parameters
-                    .iter()
-                    .filter(|parameter| {
-                        parameter.context_kind == crate::types::ContextParameterKind::Named
-                    })
-                    .count(),
-            )
-            .expect("too many named property context parameters"),
-            resolved_receivers.get(&stub.id).copied(),
-            mutable,
-        );
-        index.publish_property_parameter_identities(
-            property,
-            context_parameters.iter().map(|parameter| {
-                (
-                    headers
-                        .lookup_names
-                        .get(parameter.name)
-                        .expect("a property context parameter retains its source spelling"),
-                    parameter.context_kind,
-                )
-            }),
-            setter_parameter_name.and_then(|name| headers.lookup_names.get(name)),
-        );
-        if let Some(storage) = backing_field_types.get(&stub.id).copied() {
-            index.publish_property_storage_type(property, storage);
-        }
-    }
     for stub in headers
         .stubs
         .iter()
@@ -5066,52 +4616,33 @@ pub(crate) fn finalized_streamed_signature_index(
         // absent sidecar, which would incorrectly transfer a complete Pass-1 accessor to Pass 2.
         index.publish_declaration_spellings(stub.id, crate::spelling::DeclaredSpellings::default());
     }
-    // The forwarding surface is a classifier-header fact, but its selected module targets are the
-    // stable callable/property identities published above. Close it only now; lowering will consume
-    // the finished plan without reopening this symbol source.
+    // Close the forwarding surface now that its callable targets exist. Lowering consumes the
+    // finished plan without reopening this symbol source.
     for (declaration, source_file, classifier, delegations) in deferred_interface_delegations {
-        let delegations = delegations
-            .into_iter()
-            .map(|(interface, delegate_source)| {
-                super::interface_delegation::resolve_interface_delegation(
-                    table,
-                    &index,
-                    source_file,
-                    classifier,
-                    interface,
-                    delegate_source,
-                )
-            })
-            .collect::<Option<Vec<_>>>();
-        let Some(delegations) = delegations else {
+        if let Err(reason) = super::interface_delegation::publish_forwarding_surface(
+            table,
+            &mut index,
+            (declaration, source_file, classifier),
+            delegations,
+        ) {
             crate::trace_compiler!(
                 "fir",
-                "signature finalization declined {declaration:?}: interface-delegation closure did not resolve",
+                "signature finalization declined {declaration:?}: {reason}",
             );
-            stop_with_failure!(declaration);
-        };
-        index.publish_interface_delegations(declaration, delegations);
+            failed.push(declaration);
+            emit_publication_diagnostics!(declaration);
+        }
     }
     emit_publication_diagnostics!();
     let resolved_contracts = match resolved_contracts {
         Ok(contracts) => contracts,
         Err(mut declarations) => {
             failed.append(&mut declarations);
-            failed.sort_by_key(|declaration| declaration.raw());
-            failed.dedup();
-            return StreamedSignatureIndex {
-                index,
-                failures: failed,
-            };
+            Vec::new()
         }
     };
     for (declaration, contract) in resolved_contracts {
         index.publish_contract(declaration, contract);
-    }
-    for (&classifier, &retention) in &table.annotation_retentions {
-        if index.classifier_declaration(classifier).is_some() {
-            index.publish_annotation_policy(classifier, retention);
-        }
     }
     deferred_local_headers::publish_pass_one_owner_completions(headers, &mut index);
     // Every spelling fact below was selected by explicit compact resolution or by the solver.

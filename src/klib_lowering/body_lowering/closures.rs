@@ -71,10 +71,31 @@ impl BodyLowering<'_> {
                     .contains_key(&self.function.function),
             )? {
                 parameter
-            } else if let Some(alias) = self.compiler_aliases.get(symbol) {
+            } else if let Some(field) = self
+                .captures
+                .get(symbol)
+                .copied()
+                .filter(|field| field.outer_instance)
+            {
+                // An inner class's member reads its outer class's `this` from a field; a closure
+                // in it captures that instance as the enclosing class's receiver.
+                let ty = self.ir.classes[field.class as usize].fields[field.index as usize].ty;
+                let classifier = ty
+                    .kotlin_class_internal()
+                    .ok_or_else(|| mismatch("an outer instance has no declared classifier"))?;
                 CaptureParameter {
                     symbol: symbol.clone(),
-                    ty: self.ty(self.arena.expr(*alias), "capture")?,
+                    ty,
+                    identity: IrParameterIdentity::captured_receiver(0),
+                    receiver: Some(crate::ir::IrCapturedReceiver::Enclosing {
+                        owner: None,
+                        classifier,
+                    }),
+                }
+            } else if let Some((_, initializer)) = self.compiler_alias(symbol) {
+                CaptureParameter {
+                    symbol: symbol.clone(),
+                    ty: self.ty(self.arena.expr(initializer), "capture")?,
                     identity: IrParameterIdentity::captured_value(
                         None,
                         ordinal,

@@ -666,6 +666,7 @@ fn external_property_function_reference_is_materialized_without_lookup() {
         setter: None,
         extension_receiver: false,
         property_type: resolved(Ty::Int),
+        setter_substitutions: Box::new([]),
     };
     let mut body = FirBody::new(BodyOwnerId::from_raw(4));
     let receiver = body.add_expr(FirExpr {
@@ -682,6 +683,7 @@ fn external_property_function_reference_is_materialized_without_lookup() {
                 context_count: 0,
                 has_receiver: false,
                 suspend: false,
+                annotations: Vec::new(),
             },
         )))),
         kind: FirExprKind::PropertyReference {
@@ -693,6 +695,7 @@ fn external_property_function_reference_is_materialized_without_lookup() {
                     context_count: 0,
                     has_receiver: false,
                     suspend: false,
+                    annotations: Vec::new(),
                 },
             )))),
             reflective: false,

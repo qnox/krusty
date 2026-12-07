@@ -37,6 +37,7 @@ pub(super) fn transform(ir: &mut IrFile) {
         operations,
         extensions,
         extension_calls,
+        update_calls,
     }) = ir.plugin_facts.take::<AtomicfuFileFacts>()
     else {
         return;
@@ -49,6 +50,7 @@ pub(super) fn transform(ir: &mut IrFile) {
         lower_operation(ir, &lowered[operation.updater], operation);
     }
     super::updater_extensions::lower(ir, &extensions, &extension_calls, &lowered);
+    super::update_functions::lower(ir, &update_calls, &lowered);
 }
 
 /// Replace one atomic property by its volatile field, the field's updater, and their accessors.
@@ -186,6 +188,7 @@ fn lower_declaration(ir: &mut IrFile, updater: &FieldUpdater) -> LoweredUpdater 
         source_order: u32::MAX,
         property_delegate: false,
         deferred: false,
+        phase: crate::ir::IrStaticPhases::default(),
     });
     ir.mark_compiler_generated_static(static_index);
     let read = ir.add_expr(IrExpr::GetStatic(static_index));
@@ -290,7 +293,7 @@ fn returned(ir: &mut IrFile, value: Option<ExprId>) -> ExprId {
     })
 }
 
-fn member(
+pub(super) fn member(
     ir: &mut IrFile,
     owner: crate::types::TypeName,
     name: String,
@@ -346,7 +349,7 @@ fn external(function: &BoundRuntimeFunction) -> Callee {
         substitutions: Vec::new(),
         defaults: Vec::new(),
         extension_receiver_parameter: None,
-        relational_operator: false,
+        operator: None,
     }
 }
 

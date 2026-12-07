@@ -1405,12 +1405,16 @@ pub(super) fn logical_call_params(
     let inferred = infer_call_bindings_adapting_integer_literals(
         source,
         &signature,
+        // The arguments are the ones written at the call site: leading context parameters are
+        // supplied from scope, so they take no argument and the declaration indices that follow
+        // them stay the declaration's own.
         signature
             .params
             .iter()
-            .zip(arguments)
             .enumerate()
-            .filter_map(|(parameter, (&declared, argument))| {
+            .skip(overload.context_count)
+            .zip(arguments)
+            .filter_map(|((parameter, &declared), argument)| {
                 // A result-only nested call is not an input constraint; argument checking
                 // propagates the selected parameter into it. A nested call whose own inputs
                 // already fixed the result (`listOf(value)`, `xs.map { B(it) }`) is evidence:
@@ -1612,10 +1616,14 @@ pub(super) fn distinct_source_declarations(left: &FunctionInfo, right: &Function
 /// Whether two candidates with equal compared parameters are two overloads rather than one
 /// declaration reached twice: distinct source declarations, or a library pair of which only one is
 /// a vararg (`listOf(element)` and `listOf(vararg elements)`), which the non-vararg tie-break
-/// decides.
+/// decides, or of which only one declares type parameters of its own (`assertThat(Boolean)` and
+/// `assertThat(T : Comparable<*>)` at `T := Boolean`), which the generic tie-break decides. A copy of
+/// one declaration has the same type parameters wherever it is reached.
 fn distinct_overloads(left: &FunctionInfo, right: &FunctionInfo) -> bool {
     distinct_source_declarations(left, right)
         || left.call_sig.vararg_index.is_some() != right.call_sig.vararg_index.is_some()
+        || left.semantic_signature().formals.is_empty()
+            != right.semantic_signature().formals.is_empty()
 }
 
 fn source_aware_most_specific_with_ties<'a, I>(

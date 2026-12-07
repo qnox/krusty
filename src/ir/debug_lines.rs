@@ -139,10 +139,10 @@ impl IrFile {
         self.generated_lines.positionless.contains(&expression)
     }
 
-    /// Build the leading operand `operand` an operation generated without a position of its own
-    /// (an implicit context argument) at the operation's start, on `line`: fir2ir builds the
-    /// arguments it adds to a call at the call's offsets, so the operand marks that line where its
-    /// code starts. Every node of the operand that has no line yet takes it.
+    /// Build the leading receiver `operand` an operation generated without a position of its own
+    /// at the operation's start, on `line`. A positionless dispatch receiver is that start.
+    /// A context argument is not: it keeps no offsets, and a later operand marks the line.
+    /// Every node of `operand` that has no line yet takes `line`.
     pub(crate) fn build_operand_at_operation_start(&mut self, operand: ExprId, line: u32) {
         let mut pending = vec![operand];
         while let Some(expression) = pending.pop() {

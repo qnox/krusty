@@ -26,9 +26,11 @@ pub(super) struct RangeOperationFailure {
 /// lookup or overload selection.
 pub(super) fn realize(
     ir: &mut IrFile,
+    callables: &krusty::backend::CheckedBackendCallables,
+    classifiers: &dyn krusty::backend::BackendClassifierSource,
     classpath: Rc<Classpath>,
 ) -> Result<(), RangeRealizationFailure> {
-    krusty::backend::counted_loops::realize(ir, COUNTED_LOOPS);
+    krusty::backend::counted_loops::realize(ir, callables, classifiers, COUNTED_LOOPS);
     let runtime = JvmLibraries::new(classpath).map_err(RangeRealizationFailure::Initialization)?;
     let expression_count = ir.exprs.len();
     for expression in 0..expression_count {

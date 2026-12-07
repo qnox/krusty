@@ -853,6 +853,7 @@ impl Emitter<'_> {
         self.emit_inlined_call(&inlined_call, callee, &parameters, inlined, base, code)
             .map_err(|error| {
                 krusty::trace_compiler!("splice", "the inliner rejected a planned call: {error:?}");
+                self.run.inline_failure.record_detail(format!("{error:?}"));
                 "the inliner rejected a call its route planning gave it"
             })
     }
@@ -956,6 +957,7 @@ impl Emitter<'_> {
             physical,
             supplies,
         } = *call;
+        self.cw.map_inline_callee_signature(target.descriptor);
         let temporaries = parameters.temporaries();
 
         // Arguments, in order: each is stored right after it is evaluated.
@@ -1102,8 +1104,27 @@ impl Emitter<'_> {
         let bodies = self.bodies;
         // The body is numbered from the method's scopes so far, its own scope at the call's line
         // (`currentCallSiteLineNumber = lastLineNumber`).
+        let mapped_default_line = self.inline_scopes.is_some_and(|scopes| {
+            self.copied_frames
+                .open
+                .iter()
+                .rfind(|frame| frame.default.is_some())
+                .is_some_and(|frame| {
+                    frame.default_body_scope.is_some()
+                        || frame
+                            .scopes_numbered
+                            .is_some_and(|before| scopes.inlined > before)
+                })
+        });
+        let marker_line = if mapped_default_line {
+            // A previously numbered scope keeps the stub's mapped call line. Earlier releases
+            // use the first marker's line for the outer call, even if it is in a default body.
+            caller_line.or(outermost_call_line)
+        } else {
+            outermost_call_line.or(caller_line)
+        };
         let mut scopes = self.inline_scopes.take().map(|mut scopes| {
-            scopes.call_site_line = outermost_call_line.or(caller_line).map_or(-1, i32::from);
+            scopes.call_site_line = marker_line.map_or(-1, i32::from);
             scopes
         });
         let mut lines = CallLines {
@@ -1600,8 +1621,17 @@ impl Emitter<'_> {
         } else {
             self.slot_operand(args[index])
         };
-        self.emit_value(expression, code);
-        let source = self.value_ty(expression);
+        // A generic call's result stays in its declaration's erased slot until the parameter's
+        // own slot narrows it, as for an ordinary call's operand.
+        let source = if ir_ty_to_jvm(&physical[index]).is_jvm_scalar() {
+            self.emit_consumed_operand(expression, code)
+        } else if let Some(wrapper) = self.emit_retained_array_element(expression, code) {
+            wrapper
+        } else if let Some(wrapper) = self.emit_retained_wrapper(expression, code) {
+            wrapper
+        } else {
+            self.emit_consumed_operand(expression, code)
+        };
         match index.checked_sub(leading_non_argument_operands) {
             Some(argument_index) => self.adapt_physical_call_operand_for(
                 call_expression,

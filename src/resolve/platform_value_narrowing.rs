@@ -55,8 +55,10 @@ impl Checker<'_> {
 
     /// An extension call's explicit `receiver` is the argument of the extension's receiver
     /// parameter, and kotlinc's implicit not-null cast guards it like one: a Java value is checked
-    /// where the DECLARED receiver (`Iterable<T>`, not a `T` whose bound admits `null`) rejects
-    /// `null`, against the receiver as the call `applied` it. A safe call has tested the receiver.
+    /// where the DECLARED receiver (`Iterable<T>`) rejects `null`, against the receiver as the
+    /// call `applied` it. A receiver declared as a type parameter is never checked, whatever its
+    /// bound (`T : Comparable<T>`): the parameter is inferred from the receiver's own flexible
+    /// type. A safe call has tested the receiver.
     pub(super) fn narrow_extension_receiver(
         &mut self,
         call: ExprId,
@@ -64,8 +66,10 @@ impl Checker<'_> {
         declared: Option<Ty>,
         applied: Ty,
     ) {
+        let declared = declared.unwrap_or(applied);
         if !matches!(self.file.expr(call), Expr::SafeCall { .. })
-            && !declared.unwrap_or(applied).upper_bound_admits_null()
+            && !matches!(declared.kind(), TyKind::TyParam(..))
+            && !declared.upper_bound_admits_null()
         {
             self.narrow_platform_value(applied, receiver, PlatformNarrowing::Argument);
         }
@@ -272,6 +276,10 @@ pub(super) fn expected_type_rejects_null(expected: Ty) -> bool {
                 current = bound
             }
             TyKind::TyParam(..) | TyKind::Var(..) => return false,
+            // A value is written through a capture as its lower bound, which is what must accept
+            // `null`; a capture without one commits the value to no type, as a projection does.
+            TyKind::Captured(_, bounds) if bounds.lower != Ty::Nothing => current = bounds.lower,
+            TyKind::Captured(..) => return false,
             _ => return !current.admits_null(),
         }
     }

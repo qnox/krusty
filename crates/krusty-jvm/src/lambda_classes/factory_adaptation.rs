@@ -103,7 +103,10 @@ pub(super) fn function_conflict(
 
 /// Whether `LambdaMetafactory` cannot adapt a SAM-converted lambda to its interface method: the
 /// method's instantiated slots are the adaptee, and the method's declaration, with every
-/// declaration it overrides, gives the expected slots.
+/// declaration it overrides, gives the expected slots. Each slot joins the constraints of every
+/// declaration of the override family, parameters and result alike
+/// (`joinSignatureAdaptationConstraints`): `put(Int)` overriding `Sink<Int>.put(T)` keeps the
+/// parameter unboxed for one and boxes it for the other.
 pub(super) fn sam_conflict(
     ir: &IrFile,
     classifiers: &dyn krusty::types::ClassifierFactSource,
@@ -113,9 +116,15 @@ pub(super) fn sam_conflict(
         || target
             .parameters
             .iter()
-            .zip(&target.declared_parameters)
-            .any(|(&adaptee, &expected)| {
-                conflicting([parameter_adaptation(ir, classifiers, adaptee, expected)])
+            .enumerate()
+            .any(|(index, &adaptee)| {
+                let family = crate::override_results::sam_family_frames(target)
+                    .map(|frame| frame.parameters[index]);
+                conflicting(
+                    std::iter::once(target.declared_parameters[index])
+                        .chain(family)
+                        .map(|expected| parameter_adaptation(ir, classifiers, adaptee, expected)),
+                )
             })
         || conflicting(
             std::iter::once(target.declared_result)
@@ -124,12 +133,10 @@ pub(super) fn sam_conflict(
         )
 }
 
-/// Whether a SAM conversion's lambda is one this pass realizes as a class: a plain lambda literal
-/// converted to a non-suspend interface, where the factory cannot build it (`indy` SAM
-/// conversions) or everywhere (`-Xsam-conversions=class`).
+/// Whether the conversion is a literal whose callable shape matches the interface method.
+/// The backend realizes suspend literals as classes before lowering their continuation ABI.
 pub(super) fn sam_candidate(target: &krusty::ir::IrSamTarget) -> bool {
-    !target.suspend
-        && !target.source_suspend
+    target.suspend == target.source_suspend
         && !target.function_adapter
         && !target.wraps_function_value
         && !target.nullable

@@ -114,7 +114,10 @@ impl BoxJdkRoots {
     pub fn for_jdk_kind(&self, src: &str) -> Result<BoxJdk<'_>, String> {
         let Some(kind) = src
             .lines()
-            .find_map(|line| directive_payload(line, "JDK_KIND"))
+            .enumerate()
+            .find_map(|(index, line)| {
+                directive_payload(super::directive_line(index, line), "JDK_KIND")
+            })
             .map(str::trim)
         else {
             return Ok(self.select(src));

@@ -35,3 +35,87 @@ fn receiver_operator_and_callable_reference_errors_match_kotlinc_exactly() {
     ];
     assert_error_parity(&cases);
 }
+
+#[test]
+fn an_empty_upper_bound_intersection_keeps_the_callable_reference_adapter() {
+    use super::common;
+    use krusty::kotlin_version::{environment_release, KotlinVersion};
+
+    // The rejection on the older compiler is checked by the diagnostic cases above.
+    if environment_release() < KotlinVersion::V2_5_0 {
+        return;
+    }
+
+    let work = common::scratch_dir().expect("allocate callable reference fixture");
+    let source = work.join("Hold.kt");
+    std::fs::write(
+        &source,
+        "fun foo(x: Int, y: Char = 'K'): String = x.toString() + y\n\
+         fun <T : CharSequence, U> hold(f: (T) -> U): U = hold(f)\n\
+         fun bad(): String = hold(::foo)\n",
+    )
+    .expect("write callable reference fixture");
+    let source = source.to_str().expect("UTF-8 source path");
+    let reference = work.join("reference");
+    let krusty = work.join("krusty");
+    let flag = "-Xrender-internal-diagnostic-names";
+    let args = [
+        "-d",
+        reference.to_str().expect("UTF-8 reference output path"),
+        flag,
+        source,
+    ];
+    let (exit, stderr) =
+        common::kotlinc_compile(&args.map(str::to_owned)).expect("reference compiler available");
+    assert_eq!(exit, 0, "{stderr}");
+    assert!(
+        stderr.contains(
+            "Hold.kt:3:21: warning: [INFERRED_TYPE_VARIABLE_INTO_POSSIBLE_EMPTY_INTERSECTION]"
+        ),
+        "{stderr}"
+    );
+
+    let mut args = args;
+    args[1] = krusty.to_str().expect("UTF-8 krusty output path");
+    let output = std::process::Command::new(common::krusty_binary())
+        .args(args)
+        .output()
+        .expect("run krusty CLI");
+    common::assert_same_cli_diagnostic_stream(&output, exit, &stderr, &work, &args);
+    for class in ["HoldKt.class", "HoldKt$bad$1.class"] {
+        assert!(
+            std::fs::read(krusty.join(class)).expect("krusty class emitted")
+                == std::fs::read(reference.join(class)).expect("reference class emitted"),
+            "{class} differs from kotlinc"
+        );
+    }
+    let _ = std::fs::remove_dir_all(work);
+}
+
+#[test]
+fn an_applicable_extension_beats_a_member_with_an_empty_inferred_intersection() {
+    use super::common;
+
+    let source = include_str!("box_regressions/RankedIntersection.kt");
+    let diagnostics = common::compiler_diagnostics(
+        &[("RankedIntersection.kt", source)],
+        &[common::stdlib_jar()],
+    );
+    assert_eq!(
+        diagnostics.reference_code, 0,
+        "{}",
+        diagnostics.reference_stderr
+    );
+    assert_eq!(diagnostics.krusty_code, 0, "{}", diagnostics.krusty_stderr);
+    assert!(
+        diagnostics.reference_stderr.is_empty(),
+        "{}",
+        diagnostics.reference_stderr
+    );
+    assert!(
+        diagnostics.krusty_stderr.is_empty(),
+        "{}",
+        diagnostics.krusty_stderr
+    );
+    common::expect_box_same_as_kotlinc(source, "RankedIntersection");
+}

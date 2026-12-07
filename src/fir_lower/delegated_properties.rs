@@ -307,6 +307,7 @@ pub(super) fn materialize_member_delegate(
     .with_is_private(true)
     .with_property_delegate(true);
     storage.constructor_store_line = property.decl_line;
+    storage.source_order = Some(property.source_order);
     ir.classes[class_id as usize].fields.push(storage);
     let flags = property.flags;
     // A script's property has no dispatch receiver: its delegate sees `null` and a reference that
@@ -473,6 +474,7 @@ pub(super) fn materialize_member_delegate(
     ir.classes[class_id as usize].properties.push(IrProperty {
         origin: crate::ir::IrPropertyOrigin::Declaration,
         name: property.name.clone(),
+        declaration_span: property.declaration_source.map(|source| source.declaration),
         diagnostic_span: property.diagnostic_span,
         getter_diagnostic_span: property.getter_diagnostic_span,
         setter_diagnostic_span: property.setter_diagnostic_span,
@@ -587,6 +589,7 @@ pub(super) fn materialize_member_extension_delegate(
     .with_is_private(true)
     .with_property_delegate(true);
     storage.constructor_store_line = property.decl_line;
+    storage.source_order = Some(property.source_order);
     ir.classes[class_id as usize].fields.push(storage);
 
     // A member extension property has two semantic receivers. Its declaration reference is the
@@ -758,6 +761,7 @@ pub(super) fn materialize_member_extension_delegate(
         .or_default()
         .push(crate::ir::MemberExtProp {
             name: property.name.clone(),
+            declaration_span: property.declaration_source.map(|source| source.declaration),
             diagnostic_span: property.diagnostic_span,
             getter_diagnostic_span: property.getter_diagnostic_span,
             setter_diagnostic_span: property.setter_diagnostic_span,
@@ -893,6 +897,7 @@ fn push_delegate_static(
         source_order,
         property_delegate: true,
         deferred: false,
+        phase: crate::ir::IrStaticPhases::default(),
     });
     Ok(index)
 }

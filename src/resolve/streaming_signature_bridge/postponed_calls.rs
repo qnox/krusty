@@ -170,13 +170,7 @@ impl ProductionSignatureSemantics<'_> {
                     Ty::nullable(Ty::obj("kotlin/Any")),
                 )
             };
-            common.push(Ty::fun_with_shape(
-                first.params.clone(),
-                result,
-                first.context_count,
-                first.has_receiver,
-                first.suspend,
-            ));
+            common.push(first.with_components(first.params.clone(), result));
         }
         Some(common)
     }
@@ -754,6 +748,7 @@ mod tests {
             spread: false,
             integer_literal: None,
             lambda: false,
+            trailing_lambda: false,
             contextual_call,
             wrapped_contextual_call,
         })

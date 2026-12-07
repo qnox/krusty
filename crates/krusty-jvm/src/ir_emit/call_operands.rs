@@ -235,6 +235,19 @@ impl Emitter<'_> {
             },
         );
         let ops = self.boxed_scalar_arguments(&ops, leading_non_argument_operands);
+        // A boxed inlined value reaches a reference parameter as the box its slot holds, as it
+        // reaches any other reference consumer: kotlinc's inlined body reads the parameter's erased
+        // slot and passes it on.
+        let boxed_reads = ops
+            .iter()
+            .zip(physical)
+            .filter(|(_, target)| !target.is_jvm_scalar())
+            .filter_map(|(&operand, _)| self.boxed_scalar_value_read(operand))
+            .collect::<Vec<_>>();
+        let boxed_reads = boxed_reads
+            .into_iter()
+            .filter(|&read| self.boxed_scalar_reads.insert(read))
+            .collect::<Vec<_>>();
         let mut index = 0usize;
         self.emit_operands_adapted(None, &ops, code, |this, source, code| {
             let parameter_index = index;
@@ -263,6 +276,9 @@ impl Emitter<'_> {
                 }
             }
         });
+        for read in boxed_reads {
+            self.boxed_scalar_reads.remove(&read);
+        }
         Ok(())
     }
 

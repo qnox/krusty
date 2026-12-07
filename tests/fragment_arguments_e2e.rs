@@ -71,14 +71,18 @@ fn compile_sources(
     };
     let (code, stderr) =
         common::kotlinc_compile(&arguments("kotlinc")).expect("the reference kotlinc is available");
-    let kotlinc = (code, stderr, files(&path("kotlinc")));
+    let kotlinc = (
+        code,
+        common::normalize_cli_diagnostic_stream(&stderr, &work),
+        files(&path("kotlinc")),
+    );
     let result = std::process::Command::new(common::krusty_binary())
         .args(arguments("krusty"))
         .output()
         .expect("run krusty");
     let krusty = (
         result.status.code().expect("krusty exited"),
-        String::from_utf8_lossy(&result.stderr).into_owned(),
+        common::normalize_cli_diagnostic_stream(&String::from_utf8_lossy(&result.stderr), &work),
         files(&path("krusty")),
     );
     let _ = std::fs::remove_dir_all(work);
@@ -206,6 +210,26 @@ fn a_refined_common_fragment_compiles_as_kotlinc_does() {
     assert_eq!(compiled.krusty, compiled.kotlinc);
 }
 
+#[test]
+fn an_unmatched_expect_names_its_declaring_fragment_and_compilation_as_kotlinc_does() {
+    let compiled = compile_sources(
+        "expect fun helper(): Int\n",
+        "fun use() = helper()\n",
+        |first, second| {
+            let mut arguments = common_and_jvm(first, second);
+            arguments.extend(["-module-name".to_owned(), "example".to_owned()]);
+            arguments
+        },
+    );
+    let (code, stderr, output) = &compiled.kotlinc;
+    assert_eq!((*code, output.len()), (1, 0), "kotlinc: {stderr}");
+    assert_eq!(
+        common::compiler_errors(&compiled.krusty.1),
+        common::compiler_errors(stderr)
+    );
+    assert_eq!((compiled.krusty.0, compiled.krusty.2.len()), (1, 0));
+}
+
 /// The platform fragment actualizes the common fragment's `expect` declaration, which the common
 /// fragment calls.
 #[test]
@@ -227,6 +251,42 @@ fn an_actual_in_the_platform_fragment_compiles_as_kotlinc_does() {
             "p/FirstKt.class",
             "p/SecondKt.class"
         ]
+    );
+    assert_eq!(compiled.krusty, compiled.kotlinc);
+}
+
+#[test]
+fn the_actual_value_class_supplies_the_jvm_inline_annotation() {
+    let compiled = compile_sources(
+        r#"package shape
+expect value class Value(val number: Int)
+fun common(): Int = Value(42).number
+"#,
+        r#"package shape
+@JvmInline
+actual value class Value actual constructor(actual val number: Int)
+fun box(): String = if (common() == 42) "OK" else "wrong value"
+fun main() { check(box() == "OK") }
+"#,
+        |first, second| {
+            let mut arguments = common_and_jvm(first, second);
+            arguments.push("-Xexpect-actual-classes".to_string());
+            arguments
+        },
+    );
+    let (code, stderr, output) = &compiled.kotlinc;
+    assert_eq!((*code, stderr.as_str()), (0, ""));
+    assert_eq!(
+        output
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "META-INF/main.kotlin_module",
+            "shape/FirstKt.class",
+            "shape/SecondKt.class",
+            "shape/Value.class"
+        ],
     );
     assert_eq!(compiled.krusty, compiled.kotlinc);
 }
@@ -861,10 +921,9 @@ fn expect_common_session_without_the_standard_library(
     );
 }
 
-/// A class directory a fragment names with `-Xfragment-dependency` is that fragment's JVM
-/// classpath from Kotlin 2.5 and ignored before it; krusty reproduces whichever the release does.
+/// A fragment dependency does not add a class directory to the compilation's classpath.
 #[test]
-fn a_fragment_dependency_on_the_common_fragment_compiles_as_kotlinc_does() {
+fn an_unindexed_fragment_dependency_is_unresolved_as_in_kotlinc() {
     let library = dependency_library();
     let compiled = compile_sources(
         "package p\nfun fromCommon(): Int = dep.shared()\n",
@@ -887,13 +946,42 @@ fn a_fragment_dependency_on_the_common_fragment_compiles_as_kotlinc_does() {
         );
         return;
     }
-    assert_eq!(compiled.kotlinc.0, 0, "kotlinc: {}", compiled.kotlinc.1);
+    assert_eq!(compiled.kotlinc.0, 1, "kotlinc: {}", compiled.kotlinc.1);
     assert_eq!(compiled.krusty, compiled.kotlinc);
 }
 
-/// An `internal` declaration of the dependency is visible only when it is named as a friend.
+/// The JVM class finder uses a matching indexed class directory in both fragments.
 #[test]
-fn a_friend_dependency_shows_internal_declarations_as_kotlinc_does() {
+fn an_indexed_fragment_dependency_compiles_as_in_kotlinc() {
+    let library = dependency_library();
+    let compiled = compile_sources(
+        "package p\nfun fromCommon(): Int = dep.shared()\n",
+        "package p\nfun fromJvm(): Int = dep.shared()\n",
+        |first, second| {
+            let mut arguments = common_and_jvm(first, second);
+            arguments.extend([
+                "-classpath".to_string(),
+                text(&library),
+                format!("-Xfragment-dependency=common:{}", text(&library)),
+                "-Xseparate-kmp-compilation".to_string(),
+            ]);
+            arguments
+        },
+    );
+    if common_session_lacks_the_standard_library() {
+        expect_common_session_without_the_standard_library(
+            &compiled,
+            &[("First.kt", 2, 19, "Int"), ("First.kt", 2, 29, "shared")],
+        );
+    } else {
+        assert_eq!(compiled.kotlinc.0, 0, "kotlinc: {}", compiled.kotlinc.1);
+        assert_eq!(compiled.krusty, compiled.kotlinc);
+    }
+}
+
+/// A friend path also cannot introduce a JVM classpath root.
+#[test]
+fn an_unindexed_friend_dependency_is_unresolved_as_in_kotlinc() {
     let library = dependency_library();
     for flag in ["-Xfragment-dependency", "-Xfragment-friend-dependency"] {
         let compiled = compile_sources(
@@ -917,10 +1005,10 @@ fn a_friend_dependency_shows_internal_declarations_as_kotlinc_does() {
     }
 }
 
-/// A dependency of the middle fragment is not visible to the common fragment it refines. krusty
-/// folds the fragments into one compilation, so it refuses rather than let `common` see it.
+/// A fragment dependency absent from the compilation classpath stays unresolved even when a
+/// middle fragment declares it.
 #[test]
-fn a_dependency_hidden_from_a_source_fragment_is_rejected_by_both_compilers() {
+fn an_unindexed_middle_fragment_dependency_is_unresolved_as_in_kotlinc() {
     let library = dependency_library();
     let compiled = compile_sources(
         "package p\nfun fromCommon(): Int = dep.shared()\n",
@@ -950,5 +1038,48 @@ fn a_dependency_hidden_from_a_source_fragment_is_rejected_by_both_compilers() {
         return;
     }
     assert_eq!(compiled.kotlinc.0, 1, "kotlinc: {}", compiled.kotlinc.1);
+    assert_eq!(compiled.krusty, compiled.kotlinc);
+}
+
+#[test]
+fn a_context_property_expect_has_no_default_accessor_storage() {
+    let compiled = compile_sources(
+        "context(value: String)\nexpect val text: String\nfun read() = with(\"O\"){ text }\n",
+        "context(value: String)\nactual val text: String get() = value\nfun box() = read() + with(\"K\"){ text }\n",
+        |common, platform| {
+            vec![
+                "-Xmulti-platform".to_string(),
+                "-Xfragments=common,jvm".to_string(),
+                format!("-Xfragment-sources=common:{common}"),
+                format!("-Xfragment-sources=jvm:{platform}"),
+                "-Xfragment-refines=jvm:common".to_string(),
+            ]
+        },
+    );
+    assert_eq!(compiled.kotlinc.0, 0, "kotlinc: {}", compiled.kotlinc.1);
+    assert_eq!(compiled.krusty.0, 0, "krusty: {}", compiled.krusty.1);
+    assert_eq!(compiled.krusty.2, compiled.kotlinc.2);
+}
+
+#[test]
+fn a_common_subclass_cannot_name_an_actual_only_nested_class() {
+    let compiled = compile_sources(
+        "package p\nexpect open class A()\nclass C : A() { fun leaked(): PlatformOnly? = null }\n",
+        "package p\nactual open class A { class PlatformOnly }\n",
+        common_and_jvm,
+    );
+    assert_eq!(
+        compiled.kotlinc,
+        (
+            1,
+            concat!(
+                "<work>/First.kt:3:31: error: unresolved reference 'PlatformOnly'.\n",
+                "class C : A() { fun leaked(): PlatformOnly? = null }\n",
+                "                              ^^^^^^^^^^^^\n",
+            )
+            .to_owned(),
+            Vec::new(),
+        ),
+    );
     assert_eq!(compiled.krusty, compiled.kotlinc);
 }

@@ -111,17 +111,7 @@ static NO_PROPERTY_SIGNATURE: JvmPropertySignature = JvmPropertySignature {
 
 impl ClassCarrier for JvmCarrier<'_, '_> {
     fn annotation_field(&self, site: AnnotationSite) -> u32 {
-        match site {
-            AnnotationSite::Class => 25,
-            AnnotationSite::Constructor => 3,
-            AnnotationSite::ValueParameter => 7,
-            AnnotationSite::EnumEntry => 2,
-            AnnotationSite::Function => 12,
-            AnnotationSite::Property => 14,
-            AnnotationSite::Getter => 15,
-            AnnotationSite::Setter => 16,
-            AnnotationSite::BackingField => 34,
-        }
+        site.field(false)
     }
 
     fn constructor_extensions(&self, st: &mut StringTable<'_>, constructor: ConstructorSlot) -> Pb {

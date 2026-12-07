@@ -185,6 +185,7 @@ fn physical_compaction_preserves_other_fields_and_their_side_effects() {
         owner,
         vec![crate::ir::MemberExtProp {
             name: "extension".into(),
+            declaration_span: None,
             diagnostic_span: None,
             getter_diagnostic_span: None,
             setter_diagnostic_span: None,
@@ -491,6 +492,7 @@ fn specialized_copy_and_source_snapshots_keep_their_storage() {
             caller_source_name: "caller".into(),
             inline_callee: crate::ir::IrInlineCallee::Module(crate::fir::CallableId::from_raw(0)),
             inline_callee_source_name: "callee".into(),
+            inline_callee_default_entry: false,
             crossinline_operands: Vec::new(),
             parent: None,
             method_clones: Default::default(),

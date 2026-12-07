@@ -138,6 +138,7 @@ impl KlibDeclarationBodies {
             let Some((arena, class, member)) = self.member_class(body_module, &declaration)? else {
                 continue;
             };
+            let application = application.rooted_at(class);
             for &supertype in &class.supertypes {
                 let KlibIrType::Simple { classifier, .. } = arena.ty(supertype) else {
                     continue;
@@ -539,12 +540,12 @@ fn declaring_member(declaration: &KlibDeclarationSignature) -> Option<&KlibPubli
     (member.declaration().segments().len() > 1).then_some(member)
 }
 
-/// The functions a class member declares: itself, or a property's accessors.
+/// The instance functions a class member declares: itself, or a property's accessors.
 fn member_functions<'a>(
     arena: &'a KlibIrArena,
     member: &KlibIrMember,
 ) -> Vec<&'a crate::metadata::klib_ir::tree::KlibIrFunction> {
-    match member {
+    let functions = match member {
         KlibIrMember::Function(function) => vec![arena.function(*function)],
         KlibIrMember::Property(property) => [property.getter, property.setter]
             .into_iter()
@@ -552,7 +553,14 @@ fn member_functions<'a>(
             .map(|function| arena.function(function))
             .collect(),
         _ => Vec::new(),
-    }
+    };
+    // A member without a dispatch receiver is static: a companion-block member such as
+    // `Sequence.of`, or an enum's `values`. kotlinc's fake-override builder inherits only members
+    // an instance dispatches on, so no subclass inherits or implements a static one.
+    functions
+        .into_iter()
+        .filter(|function| function.constructor || function.dispatch_receiver.is_some())
+        .collect()
 }
 
 /// `declaration` as the same member of `class`.

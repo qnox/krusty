@@ -1290,6 +1290,7 @@ impl Checker<'_> {
         // Java interval; nested marks remain declaration attributes.
         result.clear_enhanced_flexible_upper_bounds(&enhancement);
         result.mark_enhanced(&enhancement.declared());
+        self.record_reference_parameter_spelling(value, ty, &mut result);
         if result.is_none() {
             return;
         }

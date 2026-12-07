@@ -14,3 +14,9 @@ fun referenceThenLocalClass(): (Int) -> Int {
     class Local
     return saved
 }
+
+fun referenceThenLocalFunction(): (Int) -> Int {
+    val saved = ::referenceStep
+    fun local() {}
+    return saved
+}

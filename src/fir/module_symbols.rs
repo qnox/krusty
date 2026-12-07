@@ -383,6 +383,7 @@ impl<'a> StreamedModuleSymbols<'a> {
             !flags.has(DeclarationFlags::INTERFACE) && !flags.has(DeclarationFlags::FINAL);
         projected.sam_eligible = flags.has(DeclarationFlags::FUN_INTERFACE);
         projected.is_data = flags.has(DeclarationFlags::DATA);
+        projected.is_full_value = flags.has(DeclarationFlags::FULL_VALUE);
         projected.annotations = self
             .index
             .declaration_annotations(owner)
@@ -741,6 +742,7 @@ impl<'a> StreamedModuleSymbols<'a> {
             deprecation: None,
             external_identity: None,
             annotations: Vec::new(),
+            annotation_applications: Vec::new(),
             signature_polymorphic: false,
             external_default_provider: None,
             external_property_identity: None,
@@ -822,12 +824,7 @@ impl<'a> StreamedModuleSymbols<'a> {
         let mutable = header.flags.has(DeclarationFlags::MUTABLE);
         let mut parameters = vec![Ty::Error; context_count];
         if receiver.is_some() {
-            let receiver_index = if matches!(kind, PropKind::MemberExtension) {
-                context_count
-            } else {
-                0
-            };
-            parameters.insert(receiver_index, Ty::Error);
+            parameters.insert(context_count, Ty::Error);
         }
         let mut getter = Self::semantic_callable(
             &projected_getter_name(name, owner_is_annotation),
@@ -946,6 +943,7 @@ impl<'a> StreamedModuleSymbols<'a> {
             inherited_by_delegation: false,
             signature_polymorphic: false,
             return_value_status: None,
+            realizes_kotlin_property: false,
         };
         function.visibility = header.visibility;
         function.overload_rank = self.index.source_order(declaration).unwrap_or(u32::MAX);
@@ -1241,6 +1239,7 @@ impl<'a> StreamedModuleSymbols<'a> {
                 inherited_by_delegation: false,
                 signature_polymorphic: false,
                 return_value_status: None,
+                realizes_kotlin_property: false,
             };
             function.visibility = header.visibility;
             function.overload_rank = self.index.source_order(declaration).unwrap_or(u32::MAX);
@@ -1578,14 +1577,6 @@ impl<'a> StreamedModuleSymbols<'a> {
     }
 
     fn top_level_functions(&self, namespace: SymbolNamespace, name: &str) -> Vec<FunctionInfo> {
-        let package = match namespace {
-            SymbolNamespace::Package(package) => Some(package),
-            SymbolNamespace::Classifier(_) => None,
-        };
-        let associated_owner = match namespace {
-            SymbolNamespace::Classifier(owner) => Some(owner),
-            SymbolNamespace::Package(_) => None,
-        };
         let mut functions = Vec::new();
         for &declaration in self.index.top_level_declarations_named(name) {
             let Some(header) = self.index.declaration_header(declaration) else {
@@ -1613,13 +1604,14 @@ impl<'a> StreamedModuleSymbols<'a> {
             let Some(callable_header) = self.index.callable_for_declaration(declaration) else {
                 continue;
             };
-            // A companion-associated declaration belongs to its classifier's namespace only: it is
-            // never an extension of a value of that classifier.
+            // A companion-associated declaration is never an extension of a value of its
+            // classifier: its declared receiver names the classifier and is not a value parameter.
             let declared_receiver = self.index.callable_receiver(callable_header);
             let Some(associated_classifier) = associated_classifier(
+                header.flags,
                 declared_receiver,
-                associated_owner,
-                package == Some(declaration_package),
+                namespace,
+                declaration_package,
             ) else {
                 continue;
             };
@@ -1715,6 +1707,7 @@ impl<'a> StreamedModuleSymbols<'a> {
                 inherited_by_delegation: false,
                 signature_polymorphic: false,
                 return_value_status: None,
+                realizes_kotlin_property: false,
             };
             function.visibility = header.visibility;
             function.receiver_rank = receiver_rank;
@@ -1735,14 +1728,6 @@ impl<'a> StreamedModuleSymbols<'a> {
     }
 
     fn top_level_properties(&self, namespace: SymbolNamespace, name: &str) -> Vec<PropertyInfo> {
-        let package = match namespace {
-            SymbolNamespace::Package(package) => Some(package),
-            SymbolNamespace::Classifier(_) => None,
-        };
-        let associated_owner = match namespace {
-            SymbolNamespace::Classifier(owner) => Some(owner),
-            SymbolNamespace::Package(_) => None,
-        };
         let mut properties = Vec::new();
         for &declaration in self.index.top_level_declarations_named(name) {
             let Some(header) = self.index.declaration_header(declaration) else {
@@ -1771,14 +1756,15 @@ impl<'a> StreamedModuleSymbols<'a> {
                 .index
                 .property_for_declaration(declaration)
                 .and_then(|property| self.index.property(property));
-            // A companion-associated property belongs to its classifier's namespace only; its
-            // accessors take no classifier parameter.
+            // A companion-associated property takes no classifier parameter; see
+            // `associated_classifier` for where each kind is published.
             let declared_receiver =
                 property.and_then(|property| self.index.property_receiver(property));
             let Some(associated_classifier) = associated_classifier(
+                header.flags,
                 declared_receiver,
-                associated_owner,
-                package == Some(declaration_package),
+                namespace,
+                declaration_package,
             ) else {
                 continue;
             };
@@ -1836,8 +1822,10 @@ impl<'a> StreamedModuleSymbols<'a> {
             // providers publish. Selection carries this spelling with the stable PropertyId; a
             // backend may realize target-specific mangling, but must not rebuild `get`/`set` from
             // the property spelling after selection.
-            let mut getter_parameters = receiver.into_iter().collect::<Vec<_>>();
-            getter_parameters.extend(context_parameters.iter().copied());
+            let mut getter_parameters = context_parameters.clone();
+            if let Some(receiver) = receiver {
+                getter_parameters.insert(context_count, receiver);
+            }
             let getter_name = crate::names::property_getter_name(name);
             let mut getter = Self::semantic_callable(
                 &getter_name,
@@ -1954,6 +1942,13 @@ impl SymbolSource for StreamedModuleSymbols<'_> {
             .map(|alias| alias.target)
     }
 
+    fn classifier_for_hierarchy(
+        &self,
+        internal: TypeName,
+    ) -> Option<std::sync::Arc<crate::libraries::LibraryType>> {
+        self.stable_classifier(internal)
+    }
+
     fn sees_function(&self, function: &FunctionInfo) -> bool {
         self.sees_declaration(function.stable_declaration)
     }
@@ -1988,12 +1983,17 @@ impl SymbolSource for StreamedModuleSymbols<'_> {
             .map(|classifier| self.with_visible_constructors(classifier));
         let mut functions = FunctionSet::default();
         let mut properties = PropertySet::default();
-        functions
-            .overloads
-            .extend(self.top_level_functions(namespace, name));
-        properties
-            .overloads
-            .extend(self.top_level_properties(namespace, name));
+        let in_package = matches!(namespace, SymbolNamespace::Package(_));
+        let (companion_functions, top_level_functions): (Vec<_>, Vec<_>) = self
+            .top_level_functions(namespace, name)
+            .into_iter()
+            .partition(|function| in_package && function.associated_classifier.is_some());
+        let (companion_properties, top_level_properties): (Vec<_>, Vec<_>) = self
+            .top_level_properties(namespace, name)
+            .into_iter()
+            .partition(|property| in_package && property.associated_classifier.is_some());
+        functions.overloads.extend(top_level_functions);
+        properties.overloads.extend(top_level_properties);
         if let SymbolNamespace::Classifier(owner) = namespace {
             let (associated_functions, associated_properties) =
                 self.associated_companion_callables(owner, name);
@@ -2044,6 +2044,14 @@ impl SymbolSource for StreamedModuleSymbols<'_> {
                 }),
             classifier,
             callables,
+            companion_extensions: Callables::from_parts(
+                FunctionSet {
+                    overloads: companion_functions,
+                },
+                PropertySet {
+                    overloads: companion_properties,
+                },
+            ),
             importable_declaration: stable_classifier_name.is_some(),
         })
     }
@@ -2066,16 +2074,20 @@ fn parameters_for_classifier(names: &[String], bounds: &[Vec<Ty>]) -> Vec<Ty> {
         .collect()
 }
 
-/// Whether a declaration with `receiver` is a candidate in the namespace being searched, and the
-/// classifier it is associated with: a companion declaration is one only in `associated_owner`'s
-/// classifier namespace, any other only in its own package. `None` when it is no candidate.
+/// Whether a declaration with `receiver` is a candidate in `namespace`, and the classifier it is
+/// associated with. A `companion { }` block member is one only in its classifier's namespace. A
+/// written `companion fun C.f` is one only in its own package, where it is published in the
+/// companion-extension facet and named through its classifier. Any other declaration is one only
+/// in its own package. `None` when it is no candidate.
 fn associated_classifier(
+    flags: DeclarationFlags,
     receiver: Option<DeclaredReceiver>,
-    associated_owner: Option<TypeName>,
-    in_package: bool,
+    namespace: SymbolNamespace,
+    declaration_package: TypeName,
 ) -> Option<Option<TypeName>> {
-    match receiver.and_then(DeclaredReceiver::associated_classifier) {
-        Some(classifier) => (associated_owner == Some(classifier)).then_some(Some(classifier)),
-        None => in_package.then_some(None),
-    }
+    let classifier = receiver.and_then(DeclaredReceiver::associated_classifier);
+    let block_owner = classifier.filter(|_| flags.has(DeclarationFlags::COMPANION_BLOCK_MEMBER));
+    namespace
+        .publishes_top_level_callable(declaration_package, block_owner)
+        .then_some(classifier)
 }

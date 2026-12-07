@@ -8,12 +8,12 @@
 //! error.
 
 use crate::fir::ExternalCallableId;
-use crate::libraries::{Callables, FnKind};
+use crate::libraries::{Callables, FnKind, PropKind};
 use crate::plugins::runtime_declarations::{
     BoundRuntimeFunction, RuntimeDeclaration, RuntimeFunction, RuntimeRequirement,
 };
 use crate::symbol_source::{SymbolNamespace, SymbolSource};
-use crate::types::Ty;
+use crate::types::{Ty, TypeName};
 use std::collections::HashMap;
 
 /// The runtime function each requirement selected among the provider's declarations, or why none
@@ -70,6 +70,9 @@ fn declared_overloads(
     source: &dyn SymbolSource,
     requirement: &RuntimeRequirement,
 ) -> Vec<Declared> {
+    if let RuntimeDeclaration::MemberGetter(owner) = requirement.declaration {
+        return declared_getters(source, owner, requirement.name);
+    }
     let (declared, kind) = match requirement.declaration {
         // A package declares its top-level functions in its own namespace.
         RuntimeDeclaration::Package(package) => (
@@ -95,6 +98,9 @@ fn declared_overloads(
                 .unwrap_or(Callables::None),
             FnKind::Member,
         ),
+        RuntimeDeclaration::MemberGetter(_) => {
+            unreachable!("a member getter is answered before the function kinds")
+        }
         // A classifier's static functions take no receiver: they live in its namespace.
         RuntimeDeclaration::Static(owner) => (
             source
@@ -117,6 +123,33 @@ fn declared_overloads(
         .collect()
 }
 
+/// Whether two declarations name the same type; type-use annotations do not distinguish types.
+fn same_declared_type(declared: Ty, required: Ty) -> bool {
+    declared == required
+        || crate::types::ty_without_type_use_annotations(declared)
+            == crate::types::ty_without_type_use_annotations(required)
+}
+
+/// The getters of the member properties `owner` declares under `name`.
+fn declared_getters(source: &dyn SymbolSource, owner: TypeName, name: &str) -> Vec<Declared> {
+    let (_, properties) = source
+        .classifier(owner)
+        .and_then(|classifier| classifier.declared_callables.get(name).cloned())
+        .unwrap_or(Callables::None)
+        .into_parts();
+    properties
+        .overloads
+        .iter()
+        .filter(|property| property.kind == PropKind::Member)
+        .map(|property| Declared {
+            deprecated_hidden: property.deprecated_hidden,
+            params: property.getter.params.clone(),
+            ret: property.ty,
+            identity: property.getter.external_identity,
+        })
+        .collect()
+}
+
 /// The one overload with the requirement's exact signature.
 fn select(
     overloads: &[Declared],
@@ -134,8 +167,13 @@ fn select(
     };
     let mut candidates = overloads.iter().filter(|overload| {
         !overload.deprecated_hidden
-            && overload.params == requirement.params
-            && overload.ret == requirement.ret
+            && overload.params.len() == requirement.params.len()
+            && overload
+                .params
+                .iter()
+                .zip(&requirement.params)
+                .all(|(declared, required)| same_declared_type(*declared, *required))
+            && same_declared_type(overload.ret, requirement.ret)
     });
     let (Some(candidate), None) = (candidates.next(), candidates.next()) else {
         return Err(format!(

@@ -131,7 +131,7 @@ pub(super) fn argument_state(
         argument = arg;
     }
     match ir.exprs[argument as usize] {
-        IrExpr::Const(_) => Some(ArgumentState::Static),
+        _ if is_static_value(ir, argument) => Some(ArgumentState::Static),
         // A captured value is not a parameter: its callee compares it itself.
         IrExpr::GetValue(index)
             if matches!(values, CallValues::Captures(kinds, _)
@@ -148,14 +148,25 @@ pub(super) fn argument_state(
     }
 }
 
+/// kotlinc's `isStatic` for a value that is not an operation: a constant, or an object, which is
+/// one value for the whole run and which no recomposition changes.
+pub(super) fn is_static_value(ir: &IrFile, expression: ExprId) -> bool {
+    matches!(
+        ir.exprs[expression as usize],
+        IrExpr::Const(_) | IrExpr::SingletonValue { .. }
+    )
+}
+
 /// Whether `expression` is an operation over a value parameter. `isStatic` asks every operand of
 /// a call, an operator or a conversion to be static, and a parameter never is, so such an
 /// expression is never static whatever the operation.
-fn reads_parameter(ir: &IrFile, expression: ExprId, parameters: u32) -> bool {
+pub(super) fn reads_parameter(ir: &IrFile, expression: ExprId, parameters: u32) -> bool {
     match &ir.exprs[expression as usize] {
         IrExpr::GetValue(index) => *index < parameters,
         IrExpr::Call { .. }
         | IrExpr::MethodCall { .. }
+        | IrExpr::PropertyRead { .. }
+        | IrExpr::Checked(..)
         | IrExpr::PrimitiveBinOp { .. }
         | IrExpr::PrimitiveNeg { .. }
         | IrExpr::Equality { .. }

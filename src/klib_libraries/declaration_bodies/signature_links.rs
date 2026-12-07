@@ -8,7 +8,10 @@
 //! every library body. Kotlin/Native keeps the one of the last library in its library order that
 //! serializes it (kotlinc's `LinkBindsASignatureToTheLastLibraryDeclaringIt` quirk), Kotlin/Wasm
 //! the one of the first library in its input order
-//! (`LinkBindsASignatureToTheFirstLibraryDeclaringIt`). Each backend decides which link its
+//! (`LinkBindsASignatureToTheFirstLibraryDeclaringIt`). From Kotlin 2.5 both platforms expand inline
+//! calls from the declaration they were bound to. Native's first-library linker only considers
+//! non-inline winners and uses its dependency order; Wasm's still considers every declaration.
+//! Each backend decides which link its
 //! program uses; the provider names no target and no release.
 
 use crate::fx_hash::{HashMap, HashSet};
@@ -26,6 +29,22 @@ pub enum KlibSignatureLink {
     /// The declaration of the first library, in the order the program lists its inputs, that
     /// serializes the signature, whatever module the reference was bound to.
     FirstLibrary,
+    /// Like `FirstLibrary`, but inline references keep the declaration they were bound to. An
+    /// ordinary reference can still link to a declaration that happens to be inline.
+    FirstLibraryAfterInlineExpansion,
+    /// The declaration of the first library, in kotlinc's library order, that serializes the
+    /// signature, whatever module the reference was bound to, except an inline function's: a
+    /// reference to one stays with the declaration it was bound to.
+    FirstLibraryExceptInline,
+}
+
+impl KlibSignatureLink {
+    pub(super) fn preserves_inline_references(self) -> bool {
+        matches!(
+            self,
+            Self::FirstLibraryAfterInlineExpansion | Self::FirstLibraryExceptInline
+        )
+    }
 }
 
 /// Which of the libraries serializing a signature, in a link order, wins it.
@@ -98,16 +117,29 @@ pub(super) fn signature_links<'a>(
         .into_iter()
         .filter(|(_, modules)| modules.len() > 1)
         .filter_map(|(signature, modules)| {
-            let placed = modules
-                .into_iter()
-                .filter_map(|module| Some((*position.get(module)?, module)));
-            let won = match winner {
-                Winner::First => placed.min(),
-                Winner::Last => placed.max(),
-            }?;
-            Some((signature, won.1.to_owned()))
+            Some((
+                signature,
+                winning_module(&position, winner, modules)?.to_owned(),
+            ))
         })
         .collect()
+}
+
+/// The `winner` among `modules` by their position in a link order; a module the order does not
+/// place cannot win.
+pub(super) fn winning_module<'a>(
+    position: &HashMap<&str, usize>,
+    winner: Winner,
+    modules: impl IntoIterator<Item = &'a str>,
+) -> Option<&'a str> {
+    let placed = modules
+        .into_iter()
+        .filter_map(|module| Some((*position.get(module)?, module)));
+    match winner {
+        Winner::First => placed.min(),
+        Winner::Last => placed.max(),
+    }
+    .map(|(_, module)| module)
 }
 
 #[cfg(test)]

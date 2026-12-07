@@ -117,6 +117,20 @@ impl Checker<'_> {
             self.unnarrowed_read_type(scope, operand, (actual, any), true)
         });
         let actual = operands.map(|(_, actual)| actual);
+        if self.file.language.strict_equality
+            || self.file.language.strict_equality_for_structural_classes
+        {
+            let original = [0, 1].map(|side| declared[side].unwrap_or(actual[side]));
+            // Compatibility uses every type proved for a stable operand. Its emitted read still
+            // uses the ordinary representation selected below.
+            let narrowed = operands.map(|(operand, actual)| {
+                self.receiver_intersection_view(scope, operand)
+                    .unwrap_or(actual)
+            });
+            if !self.check_structural_equality_comparison(scope, equality, original, narrowed) {
+                self.check_equality_bound_comparison(scope, equality, original, narrowed);
+            }
+        }
         let numeric = |ty: Ty| {
             let ty = ty.canonical_semantic();
             ty.nullable_primitive().unwrap_or(ty)
@@ -159,6 +173,29 @@ impl Checker<'_> {
             let declared = self.unnarrowed_read_type(scope, argument, (actual, expected), false);
             self.record_unnarrowed_read(argument, declared);
         }
+    }
+
+    /// The type of the operand of a cast. A cast takes its operand as `Any?`, so kotlinc casts a
+    /// smart-cast stable value from the value itself, not from its smart-cast view: after
+    /// `list !is MutableList<*>` returns, `list as MutableList<String>` reads `list` again for the
+    /// cast instead of keeping the null check's operand. A safe cast keeps the smart-cast view: it
+    /// stores that view in its temporary and tests the temporary.
+    pub(super) fn type_operator_operand(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        operand: ExprId,
+        safe: bool,
+    ) -> Ty {
+        let actual = self.expr(scope, operand);
+        if !safe {
+            self.record_unnarrowed_argument(
+                scope,
+                operand,
+                actual,
+                Ty::nullable(Ty::obj("kotlin/Any")),
+            );
+        }
+        actual
     }
 
     /// Records the type the value read `read` has where it is used before its smart cast, or that

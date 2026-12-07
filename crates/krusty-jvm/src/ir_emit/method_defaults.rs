@@ -394,7 +394,7 @@ pub(super) fn emit_omitted_default_placeholder(
     push_zero(stub, code, cw);
 }
 
-fn emit_adapted_unbox(
+pub(super) fn emit_adapted_unbox(
     ir: &IrFile,
     cw: &mut ClassWriter,
     boxed: &HashMap<usize, Ty>,
@@ -494,8 +494,10 @@ pub(super) fn emit_default_param_overwrites(
             let skip = code.new_label();
             code.ifeq(skip);
             mark_default_fill(emitter, *expression, code);
-            emitter.emit_value(*expression, code);
-            let produced = ir_ty_to_jvm(&emitter.value_ty(*expression));
+            let produced = emitter.with_parameter_default(|emitter| {
+                emitter.emit_value(*expression, code);
+                ir_ty_to_jvm(&emitter.value_ty(*expression))
+            });
             emit_primitive_box_if_needed(emitter.cw, produced, ty, code);
             // A lambda class, or a `String` stored into `CharSequence`, is narrower than the
             // slot. kotlinc `checkcast`s to the slot's class; `Object` needs none, and `null`
@@ -875,13 +877,16 @@ fn emit_copied_inline_body(
             .expect("a transformed suspend function has a physical completion parameter")
             + u32::from(receiver_value);
         emitter.arm_transformed_machine(machine, Some(completion));
-        emitter.leave_inlined_invokes_unmarked(crate::suspend_inline_functions::inlined_invokes(
-            ir,
-            fid,
-            crate::suspend_inline_functions::for_inline_copy(ir, fid),
-            env.emit_time_machines,
+        emitter.leave_inlined_invokes_unmarked(
+            crate::suspend_inline_functions::inlined_invokes(
+                ir,
+                fid,
+                crate::suspend_inline_functions::for_inline_copy(ir, fid),
+                env.emit_time_machines,
+                machine,
+            ),
             machine,
-        ));
+        );
     }
     emitter.emit(copied.body, code);
     if jvm_declared_ty(&ir.functions[fid as usize].ret) == Ty::Unit

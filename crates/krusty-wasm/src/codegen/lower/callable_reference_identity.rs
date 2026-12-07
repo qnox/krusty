@@ -10,8 +10,40 @@ const ENUM_VALUE_OF: u8 = 0;
 const SAM_CONSTRUCTOR: u8 = 1;
 const ENUM_ENTRIES: u8 = 2;
 const ARRAY_CONSTRUCTOR: u8 = 3;
+/// A function value converted to a functional interface, which is equal to another conversion to
+/// the same interface of an equal function value.
+const SAM_CONVERSION: u8 = 4;
 
 impl Body<'_> {
+    /// What `==` compares of a functional interface's conversion of the function value it
+    /// captures first: the interface, and that value. Only a conversion of a function VALUE has
+    /// one; a lambda converted in place stays equal only to itself.
+    pub(super) fn sam_conversion_equality(
+        &mut self,
+        target: &krusty::ir::IrSamTarget,
+        captures: usize,
+    ) -> Result<super::function_values::FunctionEquality, Unsupported> {
+        if !target.compares_wrapped_value(captures) {
+            return Ok(super::function_values::FunctionEquality::Identity);
+        }
+        let kind = self.runtime.callable_references.kind(ReferenceKind {
+            declaration: Declaration::Classifier {
+                classifier: target.classifier,
+                operation: SAM_CONVERSION,
+            },
+            bound: true,
+            reflection_owner: None,
+            arity: target.parameters.len(),
+            adapted: false,
+            adaptation_flags: 0,
+        })?;
+        Ok(super::function_values::FunctionEquality::Declaration {
+            kind,
+            receiver: Some(0),
+            contexts: 0,
+        })
+    }
+
     pub(super) fn callable_reference_kind(
         &mut self,
         reference: &IrCallableReference,
@@ -106,7 +138,7 @@ impl Body<'_> {
             reflection_owner: reference.reflection_owner,
             arity: function.params.len(),
             adapted: reference.is_adapted(),
-            adaptation_flags: reference.adaptation_flags(),
+            adaptation_flags: reference.adaptation_flags(self.ir.reference),
         })
     }
 }
