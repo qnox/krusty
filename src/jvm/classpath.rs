@@ -1078,6 +1078,8 @@ struct BuiltinClass {
     access: u16,
     nullable_member_returns: Vec<(String, usize)>,
     annotations: Vec<crate::metadata::semantic::AnnotationApplication>,
+    /// The entries of a builtin enum, in declaration order.
+    enum_entries: Vec<String>,
 }
 
 /// The generic declaration facts decoded from one builtin classifier. They travel together so no
@@ -1208,6 +1210,7 @@ impl BuiltinsFile {
                     access: class.access,
                     nullable_member_returns: class.nullable_member_returns,
                     annotations: class.annotations,
+                    enum_entries: class.enum_entries,
                 },
             );
         }
