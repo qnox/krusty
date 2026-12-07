@@ -4606,9 +4606,8 @@ pub(crate) fn finalized_streamed_signature_index(
         // absent sidecar, which would incorrectly transfer a complete Pass-1 accessor to Pass 2.
         index.publish_declaration_spellings(stub.id, crate::spelling::DeclaredSpellings::default());
     }
-    // The forwarding surface is a classifier-header fact, but its selected module targets are the
-    // stable callable/property identities published above. Close it only now; lowering will consume
-    // the finished plan without reopening this symbol source.
+    // Close the forwarding surface now that its callable targets exist. Lowering consumes the
+    // finished plan without reopening this symbol source.
     for (declaration, source_file, classifier, delegations) in deferred_interface_delegations {
         if let Err(reason) = super::interface_delegation::publish_forwarding_surface(
             table,
@@ -4620,7 +4619,8 @@ pub(crate) fn finalized_streamed_signature_index(
                 "fir",
                 "signature finalization declined {declaration:?}: {reason}",
             );
-            stop_with_failure!(declaration);
+            failed.push(declaration);
+            emit_publication_diagnostics!(declaration);
         }
     }
     emit_publication_diagnostics!();
@@ -4628,12 +4628,7 @@ pub(crate) fn finalized_streamed_signature_index(
         Ok(contracts) => contracts,
         Err(mut declarations) => {
             failed.append(&mut declarations);
-            failed.sort_by_key(|declaration| declaration.raw());
-            failed.dedup();
-            return StreamedSignatureIndex {
-                index,
-                failures: failed,
-            };
+            Vec::new()
         }
     };
     for (declaration, contract) in resolved_contracts {

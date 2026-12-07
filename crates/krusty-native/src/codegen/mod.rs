@@ -287,6 +287,15 @@ impl Backend for CraneliftBackend {
         dependency_intrinsics::operation_plan(operation).is_some()
     }
 
+    fn realizes_dependency_callable(
+        &self,
+        declaration: krusty::backend::DependencyCallableSignature<'_>,
+    ) -> bool {
+        krusty::backend::throwable_storage::SuppressionAccessor::from_declaration(declaration)
+            .is_some()
+            || declaration.native_c_integer_conversion().is_some()
+    }
+
     fn realizes_dependency_getter(
         &self,
         signature: krusty::backend::DependencyGetterSignature<'_>,

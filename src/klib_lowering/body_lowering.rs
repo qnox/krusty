@@ -529,6 +529,10 @@ pub(super) struct LinkedConstructor {
     pub(super) target: crate::fir::ExternalCallableId,
     pub(super) declaration: super::constructor_calls::ConstructorDeclaration,
     pub(super) materialized: Option<crate::ir::IrConstructorTarget>,
+    /// The function this unit runs as an allocation of a class the target lays out itself, whose
+    /// constructor runs statements of its own after its delegation: the target's class has no
+    /// place for them, as kotlinc's has.
+    pub(super) body: Option<crate::ir::FunId>,
 }
 
 /// The dependency property a call of one of its accessors reads or writes, as a source access of
@@ -627,7 +631,7 @@ pub(super) struct BodyLowering<'a> {
     locals: LocalValues,
     /// Compiler temporaries that name another immutable value, by the initializer each read of
     /// them lowers as.
-    compiler_aliases: HashMap<KlibIrSymbol, KlibIrExprId>,
+    compiler_aliases: HashMap<KlibIrSymbol, crate::metadata::klib_ir::tree::KlibIrVariableId>,
     /// Reads proven non-null where they are lowered: safe-call receiver temporaries inside the
     /// selector their `null` test guards, and fields a compiler-generated `when` tests.
     null_proven: HashSet<NullProvenRead>,
@@ -649,6 +653,8 @@ pub(super) struct BodyLowering<'a> {
     /// The members of the object literals being lowered, by serialized signature.
     object_members:
         HashMap<crate::metadata::klib_ir::KlibIrSignature, object_literals::ObjectMember>,
+    /// The local classes declared as statements of this body, by constructor signature.
+    local_classes: HashMap<crate::metadata::klib_ir::KlibIrSignature, object_literals::LocalClass>,
     /// The member function whose `return`s are being lowered, when that is not the template.
     member_return: Option<KlibIrSymbol>,
     /// The result type of [`Self::member_return`].
@@ -688,6 +694,7 @@ impl<'a> BodyLowering<'a> {
             member_result: None,
             object_members: HashMap::default(),
             enclosing_returns: Vec::new(),
+            local_classes: HashMap::default(),
         }
     }
 
@@ -723,7 +730,7 @@ impl<'a> BodyLowering<'a> {
             KlibIrStatement::Expression(expression) => self.discarded(*expression),
             KlibIrStatement::Variable(variable) => self.variable(*variable),
             KlibIrStatement::Function(_) => unsupported("a local function"),
-            KlibIrStatement::Class(_) => unsupported("a local class"),
+            KlibIrStatement::Class(class) => self.local_class_statement(*class),
             KlibIrStatement::LocalDelegatedProperty(_) => unsupported("a local delegated property"),
             KlibIrStatement::TypeAlias(_) => unsupported("a local type alias"),
         }
@@ -794,6 +801,9 @@ impl<'a> BodyLowering<'a> {
                 access,
                 constructor_type_arguments,
             } => {
+                if self.local_classes.contains_key(&access.symbol.signature) {
+                    return self.construct_declared_local_class(id);
+                }
                 let ty = self.ty(expression, "constructor call")?;
                 (
                     self.constructor_call(access, *constructor_type_arguments, ty)?,
@@ -1158,6 +1168,16 @@ impl<'a> BodyLowering<'a> {
         if is_value_of(actual, expected) {
             return Ok(lowered);
         }
+        // Prepared inline bodies can pass one of their generic function values to a call
+        // serialized with the same function shape at the declaration's erasures. This is a
+        // representation boundary, not a Kotlin function subtype conversion.
+        if matches!(actual.non_null().kind(), crate::types::TyKind::Fun(_))
+            && self.header.erased(actual) == expected
+        {
+            let erased = self.coercion(lowered, expected);
+            self.erasure_coercions.insert(erased);
+            return Ok(erased);
+        }
         if let Some(widened) = self.nullable_widening(lowered, actual, expected) {
             return Ok(widened);
         }
@@ -1241,8 +1261,8 @@ impl<'a> BodyLowering<'a> {
                 index: capture.index,
             }));
         }
-        if let Some(alias) = self.compiler_aliases.get(symbol).copied() {
-            return self.expression(alias);
+        if let Some((_, initializer)) = self.compiler_alias(symbol) {
+            return self.expression(initializer);
         }
         let (index, stability, erased) = if let Some(local) = self.locals.get(symbol) {
             (local.index, Some(local.stability()), None)

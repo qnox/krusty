@@ -341,11 +341,13 @@ impl Body<'_> {
             None => {
                 self.enum_base_fields(class)?;
                 if exception_rooted {
-                    // A runtime exception's message and cause, which its constructor's delegation
-                    // to the runtime class writes.
-                    self.code
-                        .ref_null(HeapType::Concrete(self.runtime.string))
-                        .ref_null(HeapType::Eq);
+                    crate::exception_transport::ExceptionTransport::push_base_fields(
+                        &mut self.code,
+                        self.runtime.string,
+                        None,
+                        None,
+                        None,
+                    );
                 }
             }
         }
@@ -1093,24 +1095,29 @@ impl Body<'_> {
         }
     }
 
-    /// The `kotlin.Any` member a `super` call to `target` reaches on `owner`, when the runtime owns
-    /// that base's members: `kotlin.Any` itself, or a runtime exception class, whose `toString` is
-    /// `kotlin.Throwable`'s.
+    /// The `kotlin.Any` member a `super` call to `target` reaches through `owner`, when the runtime
+    /// owns the members of the base declaring `target`: `kotlin.Any` itself, or a runtime exception
+    /// class, whose `toString` is `kotlin.Throwable`'s.
     fn runtime_base_member(
         &self,
         owner: TypeName,
         target: krusty::fir::ExternalCallableId,
     ) -> Option<RuntimeBaseMember> {
-        let throwable = if owner == krusty::types::wk::any() {
+        // The call runs the declaration it selected, which `owner` may inherit from such a base
+        // through classes that do not override it.
+        let declaration = self.callables.callable(target)?;
+        let implementer = match declaration.declaration_owner {
+            Some(krusty::types::SemanticCallableOwner::Classifier(implementer)) => implementer,
+            _ => owner,
+        };
+        let throwable = if implementer == krusty::types::wk::any() {
             false
-        } else if super::super::classes::is_runtime_exception(self.classifiers, owner) {
+        } else if super::super::classes::is_runtime_exception(self.classifiers, implementer) {
             true
         } else {
             return None;
         };
-        let member = krusty::backend::class_tables::any_member_of_declaration(
-            self.callables.callable(target)?,
-        )?;
+        let member = krusty::backend::class_tables::any_member_of_declaration(declaration)?;
         Some(RuntimeBaseMember { member, throwable })
     }
 
@@ -2072,11 +2079,12 @@ pub(super) fn define_class_functions(
                 .flatten()
                 .map(|owner| owner as ClassId);
             if let Some(owner) = owner {
+                body.check_failed_class_initialization(owner)?;
                 body.return_current_companion_during_statics(owner, singleton.global);
             }
             // A direct use of an enum's companion first runs the enum's guarded initializer.
             // That initializer reaches this getter again after constructing the constants.
-            let owner = match owner {
+            let activation_owner = match owner {
                 Some(owner) if body.run_enum_initializer(owner)? => None,
                 owner => owner,
             };
@@ -2094,17 +2102,20 @@ pub(super) fn define_class_functions(
                     .ref_is_null()
                     .if_(BlockType::Empty);
             }
-            for activated in owner.into_iter().chain([id]) {
-                body.activate_class_fully(activated, owner)?;
-            }
-            body.allocate(id)?;
-            body.code
-                .global_set(singleton.global)
-                .global_get(singleton.global)
-                .call(constructor);
-            if let Some(owner) = owner {
-                body.initialize_statics_after_companion_of(owner)?;
-            }
+            body.guard_class_initialization(owner, Some(singleton.global), |body| {
+                for activated in activation_owner.into_iter().chain([id]) {
+                    body.activate_class_fully(activated, activation_owner)?;
+                }
+                body.allocate(id)?;
+                body.code
+                    .global_set(singleton.global)
+                    .global_get(singleton.global)
+                    .call(constructor);
+                if let Some(owner) = activation_owner {
+                    body.initialize_statics_after_companion_of(owner)?;
+                }
+                Ok(())
+            })?;
             body.code.end().global_get(singleton.global);
             let (code, locals) = body.finish();
             let ty = module.func_type(Vec::new(), vec![REFERENCE]);
@@ -2703,9 +2714,6 @@ impl Body<'_> {
                     "a delegation to a runtime exception constructor it did not select (`{name}`)"
                 )
             })?;
-        if operands == super::exceptions::ThrowableOperands::Nothing && args.is_empty() {
-            return Ok(());
-        }
         let (message_local, cause_local) = self.throwable_fields(operands, args)?;
         self.runtime
             .exceptions

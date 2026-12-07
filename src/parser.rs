@@ -1098,13 +1098,10 @@ impl<'a> Parser<'a> {
                     self.file.decls.push(id);
                 }
                 TokenKind::KwClass => {
-                    let is_value = mods.iter().any(|m| m == "inline" || m == "value");
-                    let value_modifier_span = self.take_value_modifier_span(&mods);
-                    let mut d = self.parse_class();
+                    let mut d = self.parse_value_marked(&mods, Self::parse_class);
                     d.modality = modality_from_modifiers(&mods);
                     d.final_modifier = mods.iter().any(|modifier| modifier == "final");
-                    d.is_value = is_value;
-                    d.value_modifier_span = value_modifier_span;
+                    d.is_value = mods.iter().any(|m| m == "inline" || m == "value");
                     self.register_top_level_classifier(d, &mods, decls_before);
                 }
                 // top-level property: `val`/`var name (: Type)? = init`
@@ -1112,7 +1109,7 @@ impl<'a> Parser<'a> {
                     // An `expect val/var` is a HEADER — legally initializer- and accessor-less
                     // (the matched actual supplies them; expect/actual stripping removes it).
                     let mut d = self.parse_top_property_c(
-                        mods.iter().any(|m| m == "lateinit"),
+                        &mods,
                         is_expect,
                         mods.iter().any(|m| m == "const"),
                         false,
@@ -1153,7 +1150,7 @@ impl<'a> Parser<'a> {
                             .get(self.i + 1)
                             .is_some_and(|t| t.kind == TokenKind::Ident) =>
                 {
-                    let d = self.parse_object();
+                    let d = self.parse_value_marked(&mods, Self::parse_object);
                     self.register_top_level_classifier(d, &mods, decls_before);
                 }
                 // `annotation class Name(...)` — emitted as an interface extending
@@ -1199,7 +1196,7 @@ impl<'a> Parser<'a> {
                 }
                 // `typealias Name[<T,...>] = Type`
                 TokenKind::Ident if self.keyword_text("typealias") => {
-                    let declaration = self.parse_type_alias_syntax();
+                    let declaration = self.parse_type_alias_syntax(visibility_of(&mods));
                     if !declaration.type_params.is_empty() {
                         self.file
                             .type_alias_declaration_starts
@@ -1517,9 +1514,8 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// Parse the complete declaration-shaped part of a type alias. Semantic registration differs
-    /// between file, classifier, and local scopes, but no scope is allowed to skip its tokens.
-    fn parse_type_alias_syntax(&mut self) -> crate::ast::TypeAliasDecl {
+    /// Parse a type alias through its target. Each scope registers the declaration itself.
+    fn parse_type_alias_syntax(&mut self, visibility: Visibility) -> crate::ast::TypeAliasDecl {
         let start = self.tok().span;
         self.bump(); // `typealias`
         let name = self.ident_or_error("typealias name");
@@ -1546,6 +1542,7 @@ impl<'a> Parser<'a> {
             span: Span::new(start.lo, end.hi),
             name_span,
             declaration_span: Span::new(declaration_start, end.hi),
+            visibility,
         }
     }
 
@@ -1801,7 +1798,7 @@ impl<'a> Parser<'a> {
                         init_order.push(ClassInit::Block(self.parse_init_block()));
                     }
                     TokenKind::Ident if self.keyword_text("typealias") => {
-                        type_aliases.push(self.parse_type_alias_syntax());
+                        type_aliases.push(self.parse_type_alias_syntax(visibility_of(&mods)));
                     }
                     _ => {
                         self.diags.syntax_error(
@@ -1974,7 +1971,7 @@ impl<'a> Parser<'a> {
                         self.parse_classifier_companion(&name, &emods, &mut companions);
                     }
                     TokenKind::Ident if self.keyword_text("typealias") => {
-                        type_aliases.push(self.parse_type_alias_syntax());
+                        type_aliases.push(self.parse_type_alias_syntax(visibility_of(&emods)));
                     }
                     _ => break,
                 }
@@ -2091,18 +2088,10 @@ impl<'a> Parser<'a> {
         // rejects it points at the modifier, not at the function's name.
         let tailrec_span = declaration_modifiers::span(self, modifiers, "tailrec");
         self.bump(); // 'fun'
-        let (type_params, non_null_type_params, reified_type_params, type_param_bounds, _) =
-            if self.at(TokenKind::Lt) {
-                self.parse_type_params(start.lo)
-            } else {
-                (
-                    Vec::new(),
-                    crate::fx_hash::HashSet::default(),
-                    crate::fx_hash::HashSet::default(),
-                    Vec::new(),
-                    Vec::new(),
-                )
-            };
+        let (
+            (type_params, non_null_type_params, reified_type_params, type_param_bounds, _),
+            type_parameter_list_span,
+        ) = self.parse_optional_type_parameter_list(start.lo);
         let lexical_type_param_lens =
             self.push_lexical_type_params(&type_params, &type_param_bounds);
         while self.at(TokenKind::At) {
@@ -2156,6 +2145,7 @@ impl<'a> Parser<'a> {
             ret,
             body,
             type_params,
+            type_parameter_list_span,
             type_param_bounds,
             non_null_type_params,
             reified_type_params,
@@ -2620,7 +2610,7 @@ impl<'a> Parser<'a> {
                         secondary_ctors.push(self.parse_secondary_constructor(&mods));
                     }
                     TokenKind::Ident if self.keyword_text("typealias") => {
-                        type_aliases.push(self.parse_type_alias_syntax());
+                        type_aliases.push(self.parse_type_alias_syntax(visibility_of(&mods)));
                     }
                     _ => {
                         self.report_member_declaration_expected();
@@ -2952,7 +2942,7 @@ impl<'a> Parser<'a> {
                         let explicit_abstract = imods.iter().any(|m| m == "abstract");
                         let override_span = declaration_modifiers::span(self, &imods, "override");
                         let mut p = self.parse_top_property_c(
-                            false,
+                            &[],
                             true,
                             imods.iter().any(|m| m == "const"),
                             explicit_abstract,
@@ -2973,7 +2963,7 @@ impl<'a> Parser<'a> {
                         body_props.push(p);
                     }
                     TokenKind::Ident if self.keyword_text("typealias") => {
-                        type_aliases.push(self.parse_type_alias_syntax());
+                        type_aliases.push(self.parse_type_alias_syntax(visibility_of(&imods)));
                     }
                     // `interface I { companion object { … } }` — same as a class companion.
                     TokenKind::Ident if self.at_companion_declaration() => {
@@ -3084,7 +3074,7 @@ impl<'a> Parser<'a> {
                     init_order.push(ClassInit::Block(self.parse_init_block()));
                 }
                 TokenKind::Ident if self.keyword_text("typealias") => {
-                    type_aliases.push(self.parse_type_alias_syntax());
+                    type_aliases.push(self.parse_type_alias_syntax(visibility_of(&mods)));
                 }
                 _ => {
                     self.report_member_declaration_expected();
@@ -3232,7 +3222,7 @@ impl<'a> Parser<'a> {
                         let _ = self.parse_nested_type_decl();
                     }
                     TokenKind::Ident if self.keyword_text("typealias") => {
-                        type_aliases.push(self.parse_type_alias_syntax());
+                        type_aliases.push(self.parse_type_alias_syntax(visibility_of(&mods)));
                     }
                     _ => {
                         self.report_member_declaration_expected();
@@ -3452,6 +3442,7 @@ impl<'a> Parser<'a> {
                     self.report_function_type_arrow_expected(span);
                     Self::error_type_ref(span)
                 } else {
+                    self.move_leading_type_annotations(span.lo, inner.span.lo);
                     inner
                 }
             } else {
@@ -3569,8 +3560,7 @@ impl<'a> Parser<'a> {
         if self.at(TokenKind::LParen) {
             let receiver_start = self.tok().span.lo;
             let mut receiver = self.parse_type();
-            let receiver_hi = self.t[self.i.saturating_sub(1)].span.hi;
-            receiver.span = Span::new(receiver_start, receiver_hi);
+            self.widen_receiver_type_span(&mut receiver, receiver_start);
             self.expect(TokenKind::Dot, "'.'");
             return (Some(receiver), self.ident_or_error(name_context));
         }

@@ -39,19 +39,27 @@ pub(crate) fn specialize_inline_copy(
     // declaration type to keep the local erased as kotlinc does, so a boxed value it holds stays
     // the same reference. A captured `var` holds its shared cell, not the value: the cell's
     // element keeps its own holder contract.
+    //
+    // A read of a property whose type is such a parameter answers the erased value the same way:
+    // a compiler plugin that replaces the read keeps it at that erasure.
+    let erased = |ty: Ty| match ty.non_null().kind() {
+        TyKind::TyParam(name, _) if !runtime.contains_key(name.as_str()) => Some(ty),
+        TyKind::DefinitelyNotNull(inner)
+            if inner
+                .ty_param_name()
+                .is_some_and(|name| !runtime.contains_key(name)) =>
+        {
+            Some(ty)
+        }
+        _ => None,
+    };
     let declared_local = match ir.expr(expression) {
         IrExpr::Variable {
             init: Some(init), ..
         } if matches!(ir.expr(*init), IrExpr::RefNew { .. }) => None,
-        IrExpr::Variable { ty, .. } => match ty.non_null().kind() {
-            TyKind::TyParam(name, _) if !runtime.contains_key(name.as_str()) => Some(*ty),
-            TyKind::DefinitelyNotNull(inner)
-                if inner
-                    .ty_param_name()
-                    .is_some_and(|name| !runtime.contains_key(name)) =>
-            {
-                Some(*ty)
-            }
+        IrExpr::Variable { ty, .. } => erased(*ty),
+        IrExpr::Checked(operation) => match &**operation {
+            crate::ir::IrCheckedOperation::ExternalPropertyRead { result, .. } => erased(*result),
             _ => None,
         },
         _ => None,

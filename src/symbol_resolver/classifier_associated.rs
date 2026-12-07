@@ -103,14 +103,13 @@ impl SymbolResolver<'_> {
             Visibility::Private => property
                 .associated_access_owner
                 .map_or(current_module, |owner| self.lexically_inside(owner)),
-            Visibility::Protected => self.lexical_classes.iter().copied().any(|enclosing| {
-                is_subtype(
-                    &TyCtx::new(),
-                    &SourceOracle(&self.src),
-                    Ty::obj_name(enclosing),
-                    Ty::obj_name(property.owner),
-                )
-            }),
+            Visibility::Protected => property
+                .associated_access_owner
+                .filter(|&owner| property.associated_classifier == Some(owner))
+                .map_or_else(
+                    || self.in_protected_scope_of(property.owner),
+                    |owner| self.protected_companion_block_member_accessible(owner),
+                ),
         }
     }
 
@@ -249,12 +248,35 @@ impl SymbolResolver<'_> {
     }
 
     pub(crate) fn associated_function_accessible(&self, function: &FunctionInfo) -> bool {
-        match (function.visibility, function.associated_access_owner) {
-            (Visibility::Private, Some(owner)) => {
-                self.visibility_suppressed || self.lexically_inside(owner)
-            }
-            _ => self.non_member_callable_accessible(function),
+        self.non_member_callable_accessible(function)
+    }
+
+    pub(super) fn block_member_accessible(
+        &self,
+        visibility: Visibility,
+        owner: TypeName,
+    ) -> Option<bool> {
+        match visibility {
+            Visibility::Private => Some(self.lexically_inside(owner)),
+            Visibility::Protected => Some(self.protected_companion_block_member_accessible(owner)),
+            _ => None,
         }
+    }
+
+    fn protected_companion_block_member_accessible(&self, owner: TypeName) -> bool {
+        self.lexically_inside(owner)
+            || (self.inherits_protected_companion_block_access && self.in_protected_scope_of(owner))
+    }
+
+    fn in_protected_scope_of(&self, owner: TypeName) -> bool {
+        self.lexical_classes.iter().copied().any(|enclosing| {
+            is_subtype(
+                &TyCtx::new(),
+                &SourceOracle(&self.src),
+                Ty::obj_name(enclosing),
+                Ty::obj_name(owner),
+            )
+        })
     }
 
     fn lexically_inside(&self, owner: TypeName) -> bool {

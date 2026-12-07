@@ -295,8 +295,32 @@ const INTERFACE_BLOCK_STORED_PROPERTY: &str = "// LANGUAGE: +CompanionBlocksAndE
 /// new one has to say here which program shows it, unless it is an output detail.
 fn defect(quirk: Quirk) -> Option<Defect> {
     match quirk {
+        Quirk::WasmWasiThrowableUsesSimpleName => Some(Defect {
+            fixed_on: &[],
+            source: include_str!("wasm_regressions/wasiThrowableNames.kt"),
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Answer(
+                "RuntimeException: builtin;CustomException: custom;OverrideException: override".to_string(),
+            ),
+            fixed: Outcome::Answer(
+                "kotlin.RuntimeException: builtin;traces.CustomException: custom;traces.OverrideException: override".to_string(),
+            ),
+            wasm: None,
+            otherwise: &[],
+        }),
         Quirk::InlineObjectInnerClassKeepsOriginalSingletonName
         | Quirk::InlineObjectInnerClassKeepsOriginalSamWrapperName => None,
+        Quirk::NullAssertionErrorObjectMessageIsAbsent => Some(Defect {
+            fixed_on: &[KotlincPlatform::Jvm],
+            source: r#"fun box(): String = AssertionError(null as Any?).message ?: "<absent>""#,
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Answer("<absent>".to_string()),
+            fixed: Outcome::Answer("null".to_string()),
+            wasm: None,
+            otherwise: &[],
+        }),
         Quirk::NativeIntegerDivisionByZeroHasNoMessage => Some(Defect {
             fixed_on: &[KotlincPlatform::Jvm],
             source: INTEGER_DIVISION_BY_ZERO_MESSAGE,
@@ -565,6 +589,16 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             wasm: None,
             otherwise: &[],
         }),
+        Quirk::KlibBoundReferenceHashIncludesBoundValues => Some(Defect {
+            fixed_on: &[KotlincPlatform::Jvm],
+            source: include_str!("kotlinc_defects/boundReferenceHash.kt"),
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Answer("OK".to_string()),
+            fixed: Outcome::Answer("first hash count: 0".to_string()),
+            wasm: None,
+            otherwise: &[],
+        }),
         Quirk::NativeAtomicAddAndGetEvaluatesDeltaTwice => Some(Defect {
             fixed_on: &[],
             source: ATOMIC_ADD_AND_GET,
@@ -572,6 +606,16 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             separate_fragments: false,
             with_defect: Outcome::Answer("aabb 3 3 3 3".to_string()),
             fixed: Outcome::Answer("ab 3 3 3 3".to_string()),
+            wasm: None,
+            otherwise: &[],
+        }),
+        Quirk::KlibSuspendConversionProducesIdentityClosure => Some(Defect {
+            fixed_on: &[KotlincPlatform::Jvm],
+            source: include_str!("kotlinc_defects/suspendConversionIdentity.kt"),
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Answer("false/null/value".to_string()),
+            fixed: Outcome::Answer("true/suspendConversion0/value".to_string()),
             wasm: None,
             otherwise: &[],
         }),
@@ -595,6 +639,8 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             wasm: None,
             otherwise: &[],
         }),
+        Quirk::ProtectedCompanionBlockAccessIsOwnerOnly
+        | Quirk::InternalInterfaceCompanionBlockMemberIsRejected => None,
         Quirk::StringCompareToAnswersOnlyTheSign => Some(Defect {
             fixed_on: &[KotlincPlatform::Jvm, KotlincPlatform::WasmWasi],
             source: STRING_ORDER_MAGNITUDE,
@@ -721,6 +767,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         | Quirk::NumberedInlineRootFollowsBytecodeOrder
         | Quirk::InlineCallableReferenceReceiverHasDollarPrefix
         | Quirk::UnresolvedClassLiteralArgumentMustBeConst
+        | Quirk::KlibInitializersUseLegacyFailureProtocol
         | Quirk::AnnotationArgumentDiagnosedOnWholeExpression
         | Quirk::LocalVariableAnnotationArgumentIsNotConstant
         | Quirk::ReturnValueCheckerHasNoDefaultMode
@@ -862,6 +909,51 @@ fn the_fix_is_what_the_platforms_without_the_defect_give() {
             {
                 assert_eq!(outcome, defect.fixed, "{quirk:?} on {platform:?}");
             }
+        }
+    }
+}
+
+#[test]
+fn initializer_failure_uses_the_release_runtime() {
+    let source = include_str!("kotlinc_defects/initializerFailureRuntime.kt");
+    let fixed = Outcome::Answer("ExceptionInInitializerError;NoClassDefFoundError".to_owned());
+    let release = ReferenceProfile::of_release(environment_release());
+    let quirk = Quirk::KlibInitializersUseLegacyFailureProtocol;
+    for platform in [
+        KotlincPlatform::Jvm,
+        KotlincPlatform::Native,
+        KotlincPlatform::WasmJs,
+        KotlincPlatform::WasmWasi,
+    ] {
+        let expected = if release.has_on(quirk, platform) {
+            let legacy = match platform {
+                KotlincPlatform::Native => {
+                    "FileFailedToInitializeException;FileFailedToInitializeException"
+                }
+                KotlincPlatform::WasmJs | KotlincPlatform::WasmWasi => {
+                    "IllegalStateException;returned"
+                }
+                KotlincPlatform::Jvm => unreachable!("the legacy protocol is KLIB-only"),
+            };
+            Outcome::Answer(legacy.to_owned())
+        } else {
+            fixed.clone()
+        };
+        let program = Defect {
+            fixed_on: &[],
+            source,
+            java: &[],
+            separate_fragments: false,
+            with_defect: expected.clone(),
+            fixed: fixed.clone(),
+            wasm: None,
+            otherwise: &[],
+        };
+        if let Some(outcome) = kotlinc_outcome(platform, &program) {
+            assert_eq!(outcome, expected, "{platform:?} kotlinc");
+        }
+        if let Some(outcome) = krusty_outcome(platform, &program, &[]) {
+            assert_eq!(outcome, expected, "{platform:?} Krusty");
         }
     }
 }
@@ -1335,4 +1427,34 @@ fn krusty_matches_native_platform_class_actualization_with_and_without_the_fix()
         ),
         Some(Outcome::Answer("OK".to_string()))
     );
+}
+
+#[test]
+fn contextual_reference_hash_follows_the_native_and_jvm_profiles() {
+    if environment_release() < KotlinVersion::V2_5_0 {
+        return;
+    }
+
+    let quirk = Quirk::KlibBoundReferenceHashIncludesBoundValues;
+    let case = Defect {
+        source: include_str!("kotlinc_defects/contextualReferenceHashCodeSeesContexts.kt"),
+        with_defect: Outcome::Answer("OK".into()),
+        fixed: Outcome::Answer("hash order: []".into()),
+        ..defect(quirk).expect("the bound callable reference hash defect")
+    };
+    let fix = format!("-Xfix-kotlinc-defects={}", quirk.name());
+    for (platform, expected) in [
+        (KotlincPlatform::Jvm, &case.fixed),
+        (KotlincPlatform::Native, &case.with_defect),
+    ] {
+        if let Some(outcome) = kotlinc_outcome(platform, &case) {
+            assert_eq!(&outcome, expected, "kotlinc on {platform:?}");
+        }
+        if let Some(outcome) = krusty_outcome(platform, &case, &[]) {
+            assert_eq!(&outcome, expected, "krusty on {platform:?}");
+        }
+        if let Some(outcome) = krusty_outcome(platform, &case, &[&fix]) {
+            assert_eq!(outcome, case.fixed, "krusty fix on {platform:?}");
+        }
+    }
 }

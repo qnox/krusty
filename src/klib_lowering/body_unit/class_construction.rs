@@ -269,6 +269,7 @@ impl<'u, 's> Linker<'u, 's> {
             value_member: Some(member),
             local_body: None,
             static_initialization: None,
+            constructor_instance: None,
         });
         for function in storage_accessors {
             self.declare_storage_accessor(ir, &contract.module, arena, function)?;
@@ -472,6 +473,7 @@ impl<'u, 's> Linker<'u, 's> {
             }),
             local_body: None,
             static_initialization: None,
+            constructor_instance: None,
         });
         Ok(())
     }

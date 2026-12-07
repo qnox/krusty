@@ -162,6 +162,8 @@ mod class_literal_receiver;
 mod class_literal_type_arguments;
 mod class_names_aliases;
 mod explicit_import_selection;
+mod explicit_receiver_postponed;
+mod postponed_lambda_argument;
 pub(crate) use explicit_import_selection::explicit_classifier_selection;
 pub use explicit_import_selection::import_map;
 use explicit_import_selection::{classifier_from_imports, imported_classifier_selection};
@@ -563,7 +565,7 @@ use postponed_diagnostics::PostponedDiagnostics;
 use property_read_selection::{PropertyReadAmbiguity, PropertyReadMemberSelection};
 use property_write_selection::PropertyWriteSelection;
 use qualifiers::*;
-use sam_constructors::select_sam_constructor;
+use sam_constructors::{explicit_sam_application, select_sam_constructor};
 pub(crate) use serialization_generated_members::resolve as resolve_serialization_generated_member_statuses;
 use stable_path::StablePathRead;
 #[cfg(any(test, feature = "test-support"))]
@@ -4688,6 +4690,9 @@ impl<'a> Checker<'a> {
                     }
                     return self.type_of_rejected_property_read(&selection, report_diagnostics);
                 }
+                if report_diagnostics {
+                    self.check_lateinit_val_intrinsic(mexpr, &selection, diagnostic_span);
+                }
                 return self.record_property_read(scope, mexpr, selection);
             }
             Err(ambiguity) => {
@@ -7185,7 +7190,7 @@ impl<'a> Checker<'a> {
             return self.check_collection_literal(scope, call, args, span, expected);
         }
         if let Some(declaration) = self.file.anonymous_object_classes.get(&call).copied() {
-            if self.discover_anonymous_captures || self.discovers_captures_at_construction {
+            if self.check_anonymous_constructor_body(declaration) {
                 // A revisit keeps the receivers an earlier complete visit found.
                 let finalized = if self.finalized_anonymous_captures.contains(&declaration) {
                     self.discovered_anonymous_captures
@@ -8669,7 +8674,16 @@ impl<'a> Checker<'a> {
                         ),
                     }) == Some(true)
                 });
-                let arg_tys: Vec<Ty> = self.with_lambda_mutation(allow_lambda_mutation, |c| {
+                let mut explicit_receiver =
+                    explicit_receiver_postponed::ExplicitReceiverPostponed::new(
+                        call,
+                        module_lambda_shape
+                            .as_ref()
+                            .and_then(|module| module.postponed.as_ref())
+                            .or(argument_lambda_shape),
+                        call_fn_name.as_deref(),
+                    );
+                let mut arg_tys: Vec<Ty> = self.with_lambda_mutation(allow_lambda_mutation, |c| {
                     args.iter()
                         .enumerate()
                         .map(|(i, &a)| {
@@ -8712,6 +8726,11 @@ impl<'a> Checker<'a> {
                                 }
                             }
                             if matches!(c.file.expr(a), Expr::Lambda { .. }) {
+                                if let Some(checked) =
+                                    explicit_receiver.check_lambda(c, scope, a, i)
+                                {
+                                    return checked;
+                                }
                                 if let Some(pt) = module_lambda_shape
                                     .as_ref()
                                     .and_then(|shape| shape.param_types.get(i))
@@ -8859,6 +8878,11 @@ impl<'a> Checker<'a> {
                                                 TyKind::Fun(signature) if signature.ret == Ty::Unit
                                             )
                                         });
+                                    if let Some(checked) =
+                                        explicit_receiver.check_lambda(c, scope, a, i)
+                                    {
+                                        return checked;
+                                    }
                                     let receiver = ext_lambda_recvs
                                         .as_ref()
                                         .and_then(|recvs| recvs.get(i))
@@ -8935,6 +8959,7 @@ impl<'a> Checker<'a> {
                         })
                         .collect()
                 });
+                explicit_receiver.settle(self, scope, (&name, expected), &mut arg_tys);
                 let arg_kinds = self.call_arg_kinds(scope, args);
                 // Syntax provenance is part of applicability. In particular, an empty lambda's
                 // arity remains postponed and can fit both `Runnable` and a one-argument SAM;
@@ -11138,142 +11163,50 @@ impl<'a> Checker<'a> {
                                         })
                                         .filter(|expected| expected.non_null().is_fun())
                                 });
-                            // Shapes above already substitute every binding this call fixed. Only
-                            // the still-open declaration variables belong to the postponed frame;
-                            // freshening a formal already replaced by an enclosing type parameter
-                            // turns that fixed caller identity back into a callee-owned variable.
-                            let postponed_formals = selected_lambda_formals
-                                .iter()
-                                .filter(|formal| {
-                                    !known_generic_bindings.contains_key((*formal).as_str())
+                            let suspend = selected_lambda_expected
+                                .as_ref()
+                                .and_then(|types| types.get(i))
+                                .copied()
+                                .flatten()
+                                .and_then(|ty| match ty.non_null().kind() {
+                                    TyKind::Fun(signature) => Some(signature.suspend),
+                                    _ => None,
                                 })
-                                .cloned()
-                                .collect::<Vec<_>>();
-                            let fixed = selected_lambda_fixed_expected.as_ref();
-                            let (entered, collect_postponed) =
-                                PostponedCallConstraints::enter_lambda(
-                                    self.postponed_call_site(call, a),
-                                    &mut self.postponed_call_constraints,
-                                    &postponed_formals,
-                                    PostponedLambdaTypes {
+                                .unwrap_or(false);
+                            return self.check_postponed_lambda_argument(
+                                scope,
+                                postponed_lambda_argument::PostponedLambdaArgument {
+                                    call,
+                                    argument: a,
+                                    label: call_fn_name.as_deref(),
+                                    formals: &selected_lambda_formals,
+                                    declared: selected_lambda_shape
+                                        .and_then(|shape| shape.argument_parameters.get(i))
+                                        .copied(),
+                                    types: PostponedLambdaTypes {
                                         parameters: selected_params,
                                         expected: expected_type,
-                                        fixed: fixed
+                                        fixed: selected_lambda_fixed_expected
+                                            .as_ref()
                                             .and_then(|fixed| fixed.get(i))
                                             .copied()
                                             .flatten(),
                                         receiver: recv_i,
                                     },
-                                );
-                            let (selected_params, expected_type, fixed_expected_type, recv_i) = (
-                                entered.parameters,
-                                entered.expected,
-                                entered.fixed,
-                                entered.receiver,
-                            );
-                            self.argument_lambda_inlining.insert(
-                                a,
-                                (selected_inline || selected_shape_inline) && !boxes_captures,
-                            );
-                            let checked = self.with_lambda_mutation(
-                                    selected_inline && !boxes_captures,
-                                    |c| {
-                                        if let Some(TyKind::Fun(signature)) = expected_type.map(|ty| ty.kind()) {
-                                            if fixed_expected_type == expected_type {
-                                                return c.check_lambda_with_fixed_function_type_and_params_labeled(
-                                                    scope,
-                                                    a,
-                                                    signature,
-                                                    &selected_params,
-                                                    recv_i.is_some(),
-                                                    call_fn_name.as_deref(),
-                                                );
-                                            }
-                                            return c
-                                                .check_lambda_with_function_type_and_params_labeled(
-                                                    scope,
-                                                    a,
-                                                    signature,
-                                                    &selected_params,
-                                                    recv_i.is_some(),
-                                                    call_fn_name.as_deref(),
-                                                );
-                                        }
-                                        let context_count =
-                                            context_count_i.min(selected_params.len());
-                                        let contexts = &selected_params[..context_count];
-                                        let value_start =
-                                            context_count + usize::from(recv_i.is_some());
-                                        let values = selected_params
-                                            .get(value_start..)
-                                            .unwrap_or_default();
-                                        let suspend = selected_lambda_expected
-                                            .as_ref()
-                                            .and_then(|types| types.get(i))
-                                            .copied()
-                                            .flatten()
-                                            .and_then(|ty| match ty.non_null().kind() {
-                                                TyKind::Fun(signature) => Some(signature.suspend),
-                                                _ => None,
-                                            })
-                                            .unwrap_or(false);
-                                        crate::trace_compiler!(
-                                            "lambda_apply",
-                                            "call={fname} argument={i} selected_top receiver={recv_i:?} contexts={contexts:?} values={values:?} suspend={suspend}",
-                                        );
-                                        c.check_lambda_with_implicit_receivers_labeled(
-                                            scope,
-                                            a,
-                                            LambdaShape {
-                                                context_types: contexts,
-                                                extension_receiver: recv_i,
-                                                value_types: values, expected_function: None, },
-                                            suspend,
-                                            call_fn_name.as_deref(),
-                                        )
+                                    context_count: context_count_i,
+                                    suspend,
+                                    inlining: postponed_lambda_argument::LambdaInlining {
+                                        argument_inlined: (selected_inline
+                                            || selected_shape_inline)
+                                            && !boxes_captures,
+                                        allows_mutation: selected_inline && !boxes_captures,
                                     },
-                                );
-                            Self::publish_uncontextualized_argument_binding(
-                                &selected_lambda_formals,
-                                selected_lambda_shape
-                                    .and_then(|shape| shape.argument_parameters.get(i))
-                                    .copied(),
-                                checked,
-                                &mut known_generic_bindings,
+                                },
+                                postponed_lambda_argument::PostponedCallState {
+                                    known: &mut known_generic_bindings,
+                                    aggregate: &mut postponed_constraints,
+                                },
                             );
-                            let checked = if collect_postponed {
-                                let inferred = self
-                                    .postponed_call_constraints
-                                    .pop()
-                                    .expect("postponed lambda binding frame");
-                                crate::trace_compiler!(
-                                    "lambda_apply",
-                                    "call={fname} postponed argument={i} lower={:?} upper={:?}",
-                                    inferred.lower,
-                                    inferred.upper,
-                                );
-                                let checked = self.merge_postponed_function_argument(
-                                    a,
-                                    checked,
-                                    &mut postponed_constraints,
-                                    inferred,
-                                );
-                                if let Some(&declared) = selected_lambda_shape
-                                    .and_then(|shape| shape.argument_parameters.get(i))
-                                {
-                                    postponed_constraints.constrain_function_result(
-                                        &self.fed_source(),
-                                        a,
-                                        &postponed_formals,
-                                        declared,
-                                        crate::types::ty_declared_at_call(checked, call_site),
-                                    );
-                                }
-                                checked
-                            } else {
-                                checked
-                            };
-                            return checked;
                         }
                     }
                     // No JVM `Signature` for this callee (a krusty-emitted module) — but `@Metadata`
@@ -11912,92 +11845,31 @@ impl<'a> Checker<'a> {
                         }
                     }
                 }
-                let postponed_solutions = self.refine_postponed_function_arguments(
-                    postponed_constraints::PostponedRefinementSite {
-                        scope,
-                        call_name: &fname,
-                        call_label: call_fn_name.as_deref(),
+                let postponed_solutions = self.settle_postponed_call_arguments(
+                    scope,
+                    postponed_lambda_argument::PostponedCallSettlement {
+                        call,
+                        name: &fname,
+                        label: call_fn_name.as_deref(),
                         arguments: args,
-                        selected_shape: selected_lambda_shape,
+                        shape: selected_lambda_shape,
                         known_signature: known_sig.as_ref(),
                         parameter_by_argument: known_argument_parameters.as_deref(),
+                        declared: known_sig
+                            .as_ref()
+                            .and_then(|signature| signature.generic_sig.as_ref())
+                            .map(|generic| postponed_constraints::DeclaredLambdaParameters {
+                                formals: &generic.formals,
+                                parameters: &generic.params,
+                            }),
+                        expected,
                     },
                     &mut arg_tys,
-                    &mut known_generic_bindings,
-                    &mut postponed_constraints,
+                    postponed_lambda_argument::PostponedCallState {
+                        known: &mut known_generic_bindings,
+                        aggregate: &mut postponed_constraints,
+                    },
                 );
-                if let Some(generic) = known_sig
-                    .as_ref()
-                    .and_then(|signature| signature.generic_sig.as_ref())
-                {
-                    let unresolved = self.unresolved_value_lambda_formals(
-                        scope,
-                        args,
-                        generic,
-                        &postponed_solutions,
-                        &known_generic_bindings,
-                        &postponed_constraints,
-                    );
-                    if !unresolved.open_result_formals.is_empty() {
-                        self.open_lambda_result_call_formals
-                            .insert(call, unresolved.open_result_formals);
-                    }
-                    if !unresolved.formals.is_empty() {
-                        self.unbound_value_lambda_call_formals
-                            .insert(call, unresolved.formals);
-                    }
-                }
-                // Without an expectation this check is a probe: an enclosing call may still bind
-                // the formal and re-check the call, so a member error the finalized recheck could
-                // not answer remains outside the shared sink until the statement commits.
-                let call_expected: Option<Ty> = expected;
-                let deferred_mark = call_expected.is_none().then_some(self.diags.diags.len());
-                for (expression, diagnostic_span, name) in
-                    postponed_constraints.deferred_member_errors.drain(..)
-                {
-                    if self.expr_types[expression.0 as usize] != Ty::Error {
-                        continue;
-                    }
-                    let message = unresolved_reference(&name);
-                    let already_reported = self.postponed_diagnostics.contains(
-                        self.diags,
-                        self.file_index,
-                        diagnostic_span,
-                        &message.message,
-                    );
-                    if !already_reported {
-                        self.diags.report_error(diagnostic_span, message);
-                    }
-                }
-                if let Some(mark) = deferred_mark {
-                    self.postponed_diagnostics
-                        .capture_since(call, self.diags, mark);
-                }
-                let postponed_variable_solutions =
-                    self.postponed_call_variable_solutions(call, &postponed_solutions);
-                let arg_tys = arg_tys
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, argument_ty)| {
-                        let solved = crate::symbol_resolver::ty_subst_keep_unbound(
-                            argument_ty,
-                            &postponed_variable_solutions,
-                        );
-                        // This is the postponed-expression commit point: once the shared call
-                        // constraints solve a lambda's parameter shape, its checked expression type
-                        // must agree with the finalized argument passed to overload selection.
-                        // Leaving the earlier probe in `expr_types` lets the selector resurrect a
-                        // callee-owned inference variable and recheck the body against a stale type.
-                        if solved != argument_ty
-                            && args.get(index).is_some_and(|argument| {
-                                matches!(self.file.expr(*argument), Expr::Lambda { .. })
-                            })
-                        {
-                            self.set(args[index], solved);
-                        }
-                        solved
-                    })
-                    .collect::<Vec<_>>();
                 // Constructor call: `ClassName(args)` (when not shadowed by a local). An unqualified name
                 // that is one of the ENCLOSING class's own nested types resolves to the NESTED class
                 // (Kotlin nested-type scoping), preferred over a same-named top-level — consistent with
@@ -13596,7 +13468,7 @@ impl<'a> Checker<'a> {
             _ => self.expr(scope, init),
         };
         let unbound_initializer =
-            self.report_initializer_open_formals(scope, init, declared.is_some());
+            self.report_initializer_open_formals(scope, init, declared.map(|d| (it, d)));
         let error_provenance = if declared.is_some() || (it != Ty::Error && !unbound_initializer) {
             ErrorProvenance::None
         } else if self.diags.diags[init_diag_mark..]
@@ -14334,16 +14206,7 @@ impl<'a> Checker<'a> {
             }
             if let Some(property) = self.resolver().associated_property_for_write(owner, &name) {
                 let member_span = self.assignment_member_name_span(s, &name);
-                let access_owner = property.associated_access_owner.unwrap_or(property.owner);
-                if !self.callable_accessible(
-                    property.visibility,
-                    access_owner,
-                    property
-                        .setter
-                        .as_ref()
-                        .and_then(|setter| setter.external_identity)
-                        .or(property.getter.external_identity),
-                ) {
+                if !self.resolver().associated_property_accessible(&property) {
                     self.report_inaccessible_associated_property(&property, member_span);
                     return;
                 }
@@ -16297,7 +16160,7 @@ fun rejected(owner: Owner) { owner.hidden() }
         );
     }
 
-    fn oks(src: &str) {
+    pub(super) fn oks(src: &str) {
         let (errors, _) = check_with_annotation_fixtures(src, false);
         assert!(
             errors.is_empty(),
@@ -23398,6 +23261,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         resolved_calls: selected_external_members::SelectionTable::new(&selected_external_members),
         rejected_dependency_signatures: HashMap::default(),
         unbound_value_lambda_call_formals: HashMap::default(),
+        provisional_postponed_lambdas: crate::fx_hash::HashSet::default(),
         open_lambda_result_call_formals: HashMap::default(),
         postponed_diagnostics: PostponedDiagnostics::default(),
         eager_eliminated_members: HashMap::default(),
@@ -25502,6 +25366,10 @@ struct Checker<'a> {
     /// result solution still depends on another call's open variable. Receiver-lambda builder
     /// inference has separate body-constraint semantics and is deliberately absent here.
     unbound_value_lambda_call_formals: HashMap<ExprId, Vec<crate::types::TyParamName>>,
+    /// Lambdas whose body was checked under inference variables the call never solved. Member
+    /// applicability is final only in a concrete visit, so selection checks such a body again
+    /// against the declared formals.
+    provisional_postponed_lambdas: crate::fx_hash::HashSet<ExprId>,
     /// The subset of [`Self::unbound_value_lambda_call_formals`] whose provisional lambda result
     /// solution depends on another call's open variable; its resolved type argument is not
     /// completion evidence.
@@ -33391,41 +33259,14 @@ impl<'a> Checker<'a> {
                             })
                         });
                     }
-                    // A body group may be checked again after publishing a local classifier's
-                    // inherited visibility. Its frozen override plan is then authoritative: do
-                    // not try to rediscover the same edge from the transient local scope, whose
-                    // providers were consumed by the first traversal. Bind this parser method to
-                    // its stable declaration and consume the exact recorded implementation edge.
-                    if !overrides_super {
-                        overrides_super = self
-                            .resolved_index
-                            .zip(self.active_declarations)
-                            .is_some_and(|(index, active)| {
-                                override_plans::published_function_override_matches(
-                                    index, active, self.file, internal, m,
-                                )
-                            });
-                    }
-                    if !overrides_super {
-                        let declarations = candidates
-                            .iter()
-                            .filter(|candidate| candidate.visibility != Visibility::Private)
-                            .collect::<Vec<_>>();
-                        let final_owner = implementation.as_ref().and_then(|implementation| {
-                            declarations
-                                .iter()
-                                .find(|candidate| {
-                                    candidate.flags.is_final
-                                        && crate::symbol_resolver::function_input_shapes_match(
-                                            &source,
-                                            candidate,
-                                            implementation,
-                                        )
-                                })
-                                .map(|candidate| candidate.callable.owner)
-                        });
-                        self.report_unmatched_function_override(cl, m, final_owner, &declarations);
-                    }
+                    self.check_resolved_function_override(
+                        scope,
+                        (cl, internal),
+                        m,
+                        implementation.as_ref(),
+                        overrides_super,
+                        &candidates,
+                    );
                 }
                 if !self.signature_defaults_only || default_owned_class {
                     self.check_final_property_overrides(&cl.body_props, &direct_supertypes);
@@ -36153,6 +35994,9 @@ impl<'a> Checker<'a> {
         let Expr::Lambda { .. } = self.file.expr(expression) else {
             return false;
         };
+        if self.provisional_postponed_lambdas.contains(&expression) {
+            return true;
+        }
         let expected = self.declared_function_semantic_type(expected);
         let TyKind::Fun(expected) = expected.non_null().kind() else {
             return false;
@@ -36531,6 +36375,11 @@ impl<'a> Checker<'a> {
             self.narrow_platform_value(expected, argument, PlatformNarrowing::Argument);
         }
         if self.report_uninferred_call_argument(scope, argument, expected, actual) {
+            return;
+        }
+        // A lambda whose arity differs from the SAM method keeps the function-type diagnostic.
+        // Comparing it with the interface afterwards names the interface instead.
+        if self.sam_function_arity_explains_mismatch(argument, expected, actual) {
             return;
         }
         self.expect_call_argument_assignable(Some(scope), expected, actual, self.span(argument));
@@ -37646,44 +37495,6 @@ impl<'a> Checker<'a> {
                 })
     }
 
-    fn check_lambda_with_sam_signature_labeled(
-        &mut self,
-        scope: &CheckerScope<'_>,
-        expression: ExprId,
-        signature: &crate::symbol_resolver::SamSignature,
-        label: Option<&str>,
-    ) -> Ty {
-        let params = signature.params.clone();
-        let TyKind::Fun(expected_function) = Ty::fun_with_shape(
-            params.clone(),
-            signature.ret,
-            signature.context_count,
-            signature.has_receiver,
-            signature.suspend,
-        )
-        .kind() else {
-            unreachable!("function shape constructor")
-        };
-        if Self::type_is_lexically_fixed(scope, signature.ret) {
-            return self.check_lambda_with_fixed_function_type_and_params_labeled(
-                scope,
-                expression,
-                expected_function,
-                &params,
-                signature.has_receiver,
-                label,
-            );
-        }
-        self.check_lambda_with_function_type_and_params_labeled(
-            scope,
-            expression,
-            expected_function,
-            &params,
-            signature.has_receiver,
-            label,
-        )
-    }
-
     /// Commit one syntax form against an already-selected SAM declaration. Selection owns the SAM
     /// method shape; lambdas and callable references differ only in how they consume that shape.
     fn check_sam_argument_with_signature_labeled(
@@ -37714,6 +37525,11 @@ impl<'a> Checker<'a> {
 
     fn report_assignability_error(&mut self, expected: Ty, actual: Ty, span: Span, ctx: &str) {
         if expected.mentions_pending() || actual.mentions_pending() {
+            return;
+        }
+        if matches!(ctx, "argument" | "generic argument")
+            && self.report_function_against_sam_arity(expected, actual, span)
+        {
             return;
         }
         if actual.is_nullable()
@@ -38158,47 +37974,6 @@ impl<'a> Checker<'a> {
         })
     }
 
-    /// Whether a selected generic producer still needs an enclosing expectation to complete a
-    /// type variable carried by a lambda input/receiver.
-    ///
-    /// For `build { set(Target()) }: Buildee<P>`, the lambda establishes only the lower constraint
-    /// `Target <: P`. If the call is itself the invariant argument of `Box<T : Any>(Buildee<T>)`,
-    /// freezing the provisional `P = Target` before the enclosing constructor runs loses the valid
-    /// completion `T = P = Any`. The selected signature and selected lambda slot are the semantic
-    /// evidence; declaration names and constructor spellings do not participate.
-    fn call_result_has_postponed_input_formal(&self, expression: ExprId) -> bool {
-        let Some(signature) = self.selected_generic_call_signature(expression) else {
-            return false;
-        };
-        let result_formals = signature
-            .formals
-            .iter()
-            .filter(|formal| ty_mentions_param(signature.ret, std::slice::from_ref(*formal)))
-            .collect::<Vec<_>>();
-        if result_formals.is_empty() {
-            return false;
-        }
-        let Expr::Call { args, .. } = self.file.expr(expression) else {
-            return false;
-        };
-        if !args
-            .iter()
-            .any(|argument| matches!(self.file.expr(*argument), Expr::Lambda { .. }))
-        {
-            return false;
-        }
-        signature.params.iter().any(|parameter| {
-            let TyKind::Fun(function) = parameter.non_null().kind() else {
-                return false;
-            };
-            function.params.iter().any(|input| {
-                result_formals
-                    .iter()
-                    .any(|formal| ty_mentions_param(*input, std::slice::from_ref(*formal)))
-            })
-        })
-    }
-
     /// The member family `receiver.name(...)` selects from: the receiver's member overloads, joined
     /// by the inner-classifier constructors a member level offers beside them.
     fn value_member_family(&self, receiver: Ty, name: &str) -> ProviderMemberFamily {
@@ -38265,18 +38040,7 @@ impl<'a> Checker<'a> {
     }
 
     fn call_arg_kinds(&mut self, scope: &CheckerScope<'_>, args: &[ExprId]) -> Vec<CallArgKind> {
-        // Ensure each non-contextual argument has been type-checked so the lowerer sees real types.
-        // Lambdas and callable references are postponed: both require the selected function/SAM
-        // shape, and checking either eagerly can publish diagnostics for an interpretation that
-        // overload selection never chooses. Checked arguments are skipped to avoid duplicate work.
-        for &arg in args {
-            if !self.file.is_callable_syntax(arg)
-                && self.expr_types[arg.0 as usize] == Ty::Error
-                && self.postponed_context_sensitive_name(scope, arg).is_none()
-            {
-                self.expr(scope, arg);
-            }
-        }
+        self.check_eager_call_arguments(scope, args);
         args.iter()
             .map(|&arg| self.call_arg_kind(scope, arg))
             .collect()
@@ -41976,94 +41740,6 @@ impl<'a> Checker<'a> {
         self.set(e, t)
     }
 
-    fn selected_lateinit_reference(
-        &mut self,
-        scope: &CheckerScope<'_>,
-        expression: ExprId,
-    ) -> Option<Option<crate::fir::DeclarationId>> {
-        let (receiver, name) = match self.file.expr(expression) {
-            Expr::CallableRef { receiver, name } => (*receiver, name.clone()),
-            _ => return None,
-        };
-        let bound_to_this = match receiver {
-            None => true,
-            Some(receiver) => {
-                matches!(self.file.expr(receiver), Expr::Name(spelling) if spelling == "this")
-            }
-        };
-        let explicit_classifier = if !bound_to_this {
-            receiver.and_then(|receiver| {
-                self.callable_ref_lhs_classifier_type(scope, receiver, expression)
-                    .ok()
-                    .flatten()
-                    .map(|(_, ty, _)| ty)
-            })
-        } else {
-            None
-        };
-        let stable_is_lateinit = |declaration: Option<crate::fir::DeclarationId>| {
-            self.resolved_index.is_none_or(|index| {
-                declaration
-                    .and_then(|declaration| index.declaration_header(declaration))
-                    .is_some_and(|header| header.flags.has(crate::fir::DeclarationFlags::LATEINIT))
-            })
-        };
-        // Select the exact property-reference facet and require its stable `LATEINIT` header
-        // before publishing the compiler operation; the reflective property type alone cannot
-        // authorize it. Associated properties are reached through the classifier coordinate
-        // (`C::p`) or a static scope (`::p`, through the top-level rung below).
-        let selected_on_receiver = |this: &Self, receiver: Ty| {
-            let candidates = this.callable_ref_candidates(receiver, &name);
-            candidates
-                .property
-                .or(candidates.extension_property)
-                .filter(|property| stable_is_lateinit(property.stable_declaration))
-                .map(|property| property.stable_declaration)
-        };
-        if receiver.is_none() || bound_to_this {
-            for implicit in self.implicit_receivers(scope) {
-                if let Some(selected) = selected_on_receiver(self, implicit.ty) {
-                    return Some(selected);
-                }
-            }
-        } else if receiver.is_some() {
-            let associated = explicit_classifier
-                .and_then(Ty::obj_internal)
-                .map(|classifier| {
-                    self.resolver()
-                        .classifier_associated_properties(classifier, &name)
-                })
-                .unwrap_or_default();
-            if let [property] = associated.as_slice() {
-                return stable_is_lateinit(property.stable_declaration)
-                    .then_some(property.stable_declaration);
-            }
-            if let Some(selected) =
-                explicit_classifier.and_then(|ty| selected_on_receiver(self, ty))
-            {
-                return Some(selected);
-            }
-            return None;
-        }
-        let TopLevelPropertySelection::Selected(property) =
-            self.select_top_level_property(scope, &name)
-        else {
-            return None;
-        };
-        let declaration = property.property.stable_declaration;
-        if let Some(index) = self.resolved_index {
-            let declaration = declaration?;
-            let current_source = index
-                .declaration_anchor(declaration)
-                .is_some_and(|anchor| anchor.source.raw() == self.file_index);
-            return (current_source && stable_is_lateinit(Some(declaration)))
-                .then_some(Some(declaration));
-        }
-        let source = property.property.source_key?;
-        let header = self.module.legacy_symbols()?.source_props.get(&source)?;
-        (source.0 == self.file_index && header.is_lateinit).then_some(declaration)
-    }
-
     fn expr_inner_member(
         &mut self,
         scope: &CheckerScope<'_>,
@@ -42982,11 +42658,7 @@ impl<'a> Checker<'a> {
                     let unbound = matches!(binding, CallableReferenceBinding::Unbound);
                     let extension = property.extension_facade.is_some();
                     let params = if unbound {
-                        vec![if property.extension_facade.is_some() {
-                            *property.getter.params.first()?
-                        } else {
-                            property.reflection_owner
-                        }]
+                        vec![property.reflection_owner]
                     } else {
                         Vec::new()
                     };
@@ -46458,6 +46130,15 @@ impl<'a> Checker<'a> {
                     }
                 }
             }
+            self.report_lambda_value_arity_mismatch(sam_argument_fit::LambdaValueArity {
+                expression: e,
+                declared_count: params.len(),
+                named_context_count,
+                bind_types: &bind_types,
+                expected_values: value_types,
+                result: mode.result_constraint,
+                suspend: mode.suspend,
+            });
             let uninferrable = self.note_shaped_lambda(e, bind_types.len());
             if let Some(receiver) = extension_receiver {
                 self.mark_receiver_lambda(e, receiver);

@@ -1,5 +1,6 @@
 //! Functional-interface conversion through source and dependency callable shapes.
 use super::common;
+use super::diagnostics_parity_support::errors;
 
 fn diagnostics(src: &str) -> Vec<String> {
     let stdlib = common::stdlib_jar();
@@ -331,25 +332,53 @@ fn member_overload_consumer_and_runnable_picks_consumer_both_orders() {
 }
 
 /// A destructured lambda declares ONE (synthetic) parameter, so it cannot fit a two-parameter
-/// SAM — kotlinc-pinned rejection. The arity mismatch must surface at the argument boundary
-/// instead of silently zipping the single parameter against both SAM slots.
+/// SAM. kotlinc reports the function-type mismatch first, then each missing component.
 #[test]
 fn destructured_lambda_does_not_fit_a_two_parameter_sam() {
     const SOURCE: &str = "fun take(c: java.util.function.BiConsumer<String, Int>) {}\n\
         fun use() { take { (a, b) -> } }\n";
-    let (reference_code, reference_stderr) =
-        common::kotlinc_source_result("sam_destructured_arity_reference", SOURCE);
+    let result = common::compiler_diagnostics(&[("SamDestructured.kt", SOURCE)], &[]);
     assert_ne!(
-        reference_code, 0,
-        "kotlinc accepted fixture: {reference_stderr}"
+        result.reference_code, 0,
+        "kotlinc accepted fixture: {}",
+        result.reference_stderr
     );
-    let diags = diagnostics(SOURCE);
+    let mut krusty = errors(&result.krusty_stderr);
+    krusty.extend(errors(&result.krusty_stdout));
+    let reference = errors(&result.reference_stderr);
     assert_eq!(
-        diags,
+        krusty, reference,
+        "krusty {krusty:?}\nkotlinc {reference:?}"
+    );
+    assert_eq!(
+        krusty
+            .iter()
+            .map(|error| (
+                error.file.as_str(),
+                error.line,
+                error.column,
+                error.message.as_str()
+            ))
+            .collect::<Vec<_>>(),
         [
-            "krusty: cannot destructure this type (no operator 'component1')",
-            "krusty: cannot destructure this type (no operator 'component2')",
-            "argument type mismatch: actual type is '(String) -> Unit', but 'BiConsumer<String, Int>' was expected.",
+            (
+                "SamDestructured.kt",
+                2,
+                18,
+                "argument type mismatch: actual type is '(String) -> Unit', but '(String, Int) -> Unit' was expected."
+            ),
+            (
+                "SamDestructured.kt",
+                2,
+                20,
+                "destructuring of type 'String' requires operator function 'component1()'."
+            ),
+            (
+                "SamDestructured.kt",
+                2,
+                20,
+                "destructuring of type 'String' requires operator function 'component2()'."
+            ),
         ]
     );
 }

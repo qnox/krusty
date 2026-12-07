@@ -104,6 +104,18 @@ fn assert_classes_identical_on_2_5(stem: &str, src: &str, classes: &[&str]) {
 }
 
 #[test]
+fn later_default_parameters_keep_their_named_flow_diagnostic() {
+    let source = r#"fun direct(a: Int = later, later: Int = 0): Int = a
+fun closure(a: () -> Int = { later }, later: Int = 0): Int = a()
+
+@OptIn(ExperimentalVersionOverloading::class)
+fun versioned(@IntroducedAt("1") a: Int = later, @IntroducedAt("2") later: Int = 0): Int = a
+"#;
+    let args = ["-Xrender-internal-diagnostic-names".into()];
+    common::assert_error_blocks_match_kotlinc(&[("DefaultParameterReads.kt", source)], &args);
+}
+
+#[test]
 fn version_wrappers_match_kotlinc() {
     assert_classes_identical_on_2_5(
         "VersionWrappers",
@@ -195,4 +207,62 @@ class FinalOwner {
 }
 "#;
     common::assert_named_error_blocks_match_kotlinc(&[("VersionedOwners.kt", source)]);
+}
+
+#[test]
+fn versioned_value_constructors_follow_the_resolved_representation() {
+    let source = r#"// LANGUAGE: +FullValueClasses
+@file:OptIn(ExperimentalVersionOverloading::class)
+
+@JvmInline
+value class InlineDefault(@IntroducedAt("2.0") val x: Int = 0)
+
+@JvmInline
+value class InlineRequired(@IntroducedAt("2.0") val x: Int)
+
+@JvmInline
+value class InlineSecondary(val x: Int) {
+    constructor(prefix: String, @IntroducedAt("2.0") postfix: String = "") : this(prefix.length + postfix.length)
+}
+
+value class BoxedPair(val x: Int, @IntroducedAt("2.0") val y: Int = 0)
+value class BoxedSingle(@IntroducedAt("2.0") val x: Int = 0)
+"#;
+    let mut args = common::language_directives::kotlinc_args(source);
+    args.push("-Xrender-internal-diagnostic-names".into());
+    common::assert_error_blocks_match_kotlinc(&[("ValueClassVersions.kt", source)], &args);
+}
+
+#[test]
+fn a_descending_version_highlights_the_complete_annotation() {
+    let source = r#"@file:OptIn(kotlin.ExperimentalVersionOverloading::class)
+fun descending(@IntroducedAt("2") a: Int = 0, @IntroducedAt("1") b: Int = 1) = a + b
+"#;
+    let outcome = common::compiler_diagnostics_with_shared_args(
+        &[("VersionRange.kt", source)],
+        &[],
+        &["-Xrender-internal-diagnostic-names".into()],
+    );
+    assert_ne!(outcome.reference_code, 0);
+    assert_ne!(outcome.krusty_code, 0);
+    let reference = common::compiler_errors(&outcome.reference_stderr);
+    let actual_output = format!("{}{}", outcome.krusty_stderr, outcome.krusty_stdout);
+    assert_eq!(reference.len(), 1, "{}", outcome.reference_stderr);
+    assert!(reference[0]
+        .message
+        .starts_with("[NON_ASCENDING_VERSION_ANNOTATION]"));
+    assert_eq!(common::compiler_errors(&actual_output), reference);
+
+    let annotation = "@IntroducedAt(\"1\")";
+    let line = source.lines().nth(1).unwrap();
+    let start = line.find(annotation).unwrap();
+    let expected = format!("{}{}", " ".repeat(start), "^".repeat(annotation.len()));
+    for output in [&outcome.reference_stderr, &actual_output] {
+        let mut lines = output
+            .lines()
+            .skip_while(|line| !line.contains("[NON_ASCENDING_VERSION_ANNOTATION]"));
+        lines.next().expect("the error header");
+        assert_eq!(lines.next(), Some(line));
+        assert_eq!(lines.next(), Some(expected.as_str()));
+    }
 }

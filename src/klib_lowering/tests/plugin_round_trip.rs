@@ -11,8 +11,10 @@ use super::body_forms::{IDENTITY_AND_CALLER, IDENTITY_AND_CALLER_SOURCE};
 use super::demo_package::{demo, source_body};
 use super::{lowered_body, validated};
 use crate::libraries::KlibDeclarationSignature;
-use crate::metadata::klib_ir::tree::KlibIrMember;
-use crate::metadata::klib_ir::{KlibIrDeclarationTree, KlibIrModuleTrees, KlibIrSignature};
+use crate::metadata::klib_ir::tree::{KlibIrExprKind, KlibIrMember};
+use crate::metadata::klib_ir::{
+    KlibIrConstant, KlibIrDeclarationTree, KlibIrModuleTrees, KlibIrSignature,
+};
 
 const SPAN: Span = Span { start: 0, end: 1 };
 
@@ -79,6 +81,17 @@ fn plugin_bodies(
     module: &[FunctionIr],
     provider: &super::demo_package::Demo,
 ) -> crate::klib_libraries::KlibDeclarationBodies {
+    plugin_bodies_without(module, provider, &[], &[])
+}
+
+/// The plugin's bodies, except that the functions named in `bodiless` are declared without one
+/// and those named in `defaulted` declare `1` as the default of their parameter.
+fn plugin_bodies_without(
+    module: &[FunctionIr],
+    provider: &super::demo_package::Demo,
+    bodiless: &[&str],
+    defaulted: &[&str],
+) -> crate::klib_libraries::KlibDeclarationBodies {
     let signatures = module
         .iter()
         .map(|function| module_function_signature("demo", function).expect("a signature"))
@@ -113,6 +126,17 @@ fn plugin_bodies(
                 &ExternalCallees::none(),
             )
             .expect("lowers to KLIB IR");
+            let mut function = function;
+            if bodiless.contains(&function.name.as_str()) {
+                function.body = None;
+            }
+            if defaulted.contains(&function.name.as_str()) {
+                let parameter = &mut function.regular_parameters[0];
+                parameter.default_value = Some(arena.push_expr(
+                    Some(parameter.ty),
+                    KlibIrExprKind::Const(KlibIrConstant::Int(1)),
+                ));
+            }
             let function = arena.push_function(function);
             KlibIrDeclarationTree {
                 arena,
@@ -137,6 +161,126 @@ fn a_plugin_module_function_calling_another_lowers_as_its_source_does() {
         .lower_function(provider.callable("a"), &bodies, &callees)
         .unwrap_or_else(|decline| panic!("{decline}"));
     validated(unit.ir());
+    assert_eq!(
+        lowered_body(&unit, a),
+        source_body(IDENTITY_AND_CALLER_SOURCE, "a", 1)
+    );
+}
+
+/// The module as compiled from source, where `a` does not call `b` yet.
+const SOURCE_BEFORE_THE_PLUGIN: &str = "fun b(a: Int): Int {\n return a\n}\n\
+     fun a(a: Int): Int {\n return 0\n}\n";
+
+fn function_named(ir: &crate::ir::IrFile, name: &str) -> crate::ir::FunId {
+    let named = ir
+        .fn_source_names
+        .iter()
+        .filter(|(_, source_name)| source_name.as_str() == name)
+        .map(|(function, _)| *function)
+        .collect::<Vec<_>>();
+    let [function] = named.as_slice() else {
+        panic!("expected one `{name}`, found {}", named.len());
+    };
+    *function
+}
+
+#[test]
+fn a_plugin_function_replaces_the_body_of_the_source_function_it_transforms() {
+    let provider = demo(&IDENTITY_AND_CALLER, |_, _| None);
+    let bodies = plugin_bodies(&module_returned_by_the_plugin(), &provider);
+    let ir = crate::fir_lower::tests::lower_single_source_with_platform(
+        SOURCE_BEFORE_THE_PLUGIN,
+        "KlibBodyEquivalent",
+        Box::new(crate::libraries::EmptySymbolSource),
+    );
+    let (a, b) = (function_named(&ir, "a"), function_named(&ir, "b"));
+    let functions = ir.functions.len();
+    let mut unit = DependencyBodyUnit::over(ir);
+    // The module's own `b` is the callee, not a second lowering of the plugin's copy of it.
+    unit.adopt_function(provider.callable("b").identity().clone(), b);
+    let callees = provider.callees(&["a", "b"]);
+    unit.replace_body(
+        provider.callable("a"),
+        a,
+        &bodies,
+        &callees,
+        crate::klib_libraries::KlibIntrinsicFacts::empty(),
+    )
+    .unwrap_or_else(|decline| panic!("{decline}"));
+    validated(unit.ir());
+    assert_eq!(
+        unit.ir().functions.len(),
+        functions,
+        "no function was added"
+    );
+    assert_eq!(
+        lowered_body(&unit, a),
+        source_body(IDENTITY_AND_CALLER_SOURCE, "a", 1)
+    );
+    assert_eq!(
+        lowered_body(&unit, b),
+        source_body(IDENTITY_AND_CALLER_SOURCE, "b", 1)
+    );
+}
+
+#[test]
+fn a_declined_replacement_leaves_the_source_function_as_it_was() {
+    let provider = demo(&IDENTITY_AND_CALLER, |_, _| None);
+    // The plugin's `a` declares a default for its parameter, which its lowering publishes before
+    // the callee declines.
+    let bodiless =
+        plugin_bodies_without(&module_returned_by_the_plugin(), &provider, &["b"], &["a"]);
+    let bodies = plugin_bodies(&module_returned_by_the_plugin(), &provider);
+    let ir = crate::fir_lower::tests::lower_single_source_with_platform(
+        SOURCE_BEFORE_THE_PLUGIN,
+        "KlibBodyEquivalent",
+        Box::new(crate::libraries::EmptySymbolSource),
+    );
+    let a = function_named(&ir, "a");
+    let mut unit = DependencyBodyUnit::over(ir);
+    // The plugin's `a` lowers, then the `b` it calls has no body and declines.
+    let callees = provider.callees(&["a", "b"]);
+    let defaults_before = unit.ir().param_defaults(a).cloned();
+    let declined = unit
+        .replace_body(
+            provider.callable("a"),
+            a,
+            &bodiless,
+            &callees,
+            crate::klib_libraries::KlibIntrinsicFacts::empty(),
+        )
+        .expect_err("the callee has no body");
+    assert_eq!(declined.reason(), &KlibBodyDeclineReason::NoBody);
+    assert_eq!(
+        Some(declined.declaration()),
+        provider.facts["b"].declaration_signature.as_ref(),
+        "the callee `b` is the declaration without a body"
+    );
+    assert_eq!(
+        unit.ir().param_defaults(a).cloned(),
+        defaults_before,
+        "the defaults the declined body published are gone"
+    );
+    validated(unit.ir());
+    assert_eq!(
+        lowered_body(&unit, a),
+        source_body(SOURCE_BEFORE_THE_PLUGIN, "a", 1)
+    );
+    // Nothing of the declined attempt is left behind: the replacement still succeeds once the
+    // callee is the module's own.
+    unit.adopt_function(
+        provider.callable("b").identity().clone(),
+        function_named(unit.ir(), "b"),
+    );
+    let callees = provider.callees(&["a", "b"]);
+    unit.replace_body(
+        provider.callable("a"),
+        a,
+        &bodies,
+        &callees,
+        crate::klib_libraries::KlibIntrinsicFacts::empty(),
+    )
+    .unwrap_or_else(|decline| panic!("{decline}"));
     assert_eq!(
         lowered_body(&unit, a),
         source_body(IDENTITY_AND_CALLER_SOURCE, "a", 1)

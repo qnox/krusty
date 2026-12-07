@@ -1558,6 +1558,83 @@ impl Drop for ReleaseBuild {
     }
 }
 
+#[test]
+fn companion_block_lateinit_accessors_keep_visibility_and_owner_calls() {
+    use krusty::kotlin_version::KotlinVersion;
+
+    const SOURCE: &str = r#"
+open class Storage {
+    companion {
+        protected lateinit var protectedValue: String
+        lateinit var protectedSetter: String
+            protected set
+        lateinit var publicValue: String
+        private lateinit var privateValue: String
+        protected var ordinary: String = ""
+
+        fun update() {
+            protectedValue = "O"
+            protectedSetter = "K"
+            publicValue = protectedValue
+            privateValue = protectedSetter
+            ordinary = publicValue
+        }
+
+        fun read() = ordinary + privateValue
+    }
+    fun ownRead() = protectedValue
+}
+
+fun box(): String {
+    Storage.update()
+    return Storage.read()
+}
+"#;
+    let methods = |bytes: &[u8]| {
+        krusty::jvm::classreader::parse_class(bytes)
+            .expect("parse Storage")
+            .methods
+            .into_iter()
+            .map(|method| (method.name, method.access))
+            .collect::<Vec<_>>()
+    };
+    for (release, features) in [
+        (
+            KotlinVersion::V2_4_21,
+            &["+CompanionBlocksAndExtensions"][..],
+        ),
+        (KotlinVersion::V2_5_0, &["+CompanionBlocks"][..]),
+    ] {
+        let build = ReleaseBuild::new("BlockAccessorCalls", SOURCE, release, features);
+        let reference = build.reference_class("Storage");
+        let actual = build.krusty_class("Storage");
+        assert_eq!(
+            methods(&actual),
+            methods(&reference),
+            "{release}: access flags"
+        );
+        for callee in [
+            "getProtectedValue",
+            "setProtectedValue",
+            "getProtectedSetter",
+            "setProtectedSetter",
+            "getPublicValue",
+            "setPublicValue",
+            "getPrivateValue",
+            "setPrivateValue",
+            "getOrdinary",
+            "setOrdinary",
+        ] {
+            assert_eq!(
+                common::class_calls_method(&actual, callee),
+                common::class_calls_method(&reference, callee),
+                "{release}: calls to {callee}",
+            );
+        }
+        assert_eq!(build.box_results(), ("OK".into(), "OK".into()), "{release}");
+    }
+}
+
 /// A public block property of an interface is a static method of that interface. The read in
 /// `box()` names it with an `InterfaceMethodref`; a `Methodref` fails to link.
 #[test]
@@ -1886,4 +1963,73 @@ fn interface_block_storage_keeps_its_field_facts() {
     let (expected, actual) = build.box_results();
     assert_eq!(expected, "OK", "kotlinc ran the program");
     assert_eq!(actual, expected);
+}
+
+#[test]
+fn protected_companion_block_members_use_the_classifier_access_scope() {
+    let source = r#"
+open class Base {
+    companion {
+        protected var storage: String = "value"
+        protected fun read() = storage
+    }
+    fun own() = read()
+}
+
+class Child : Base() {
+    fun inherited(): String {
+        Base.storage = "updated"
+        return Base.read()
+    }
+}
+enum class Choice {
+    First;
+    companion {
+        protected var storage = "enum"
+        protected fun read() = storage
+    }
+    fun own() = read()
+}
+"#;
+    use krusty::kotlin_version::{environment_release, KotlinVersion};
+
+    let mut args = common::language_directives::kotlinc_args(LANGUAGE);
+    args.push("-Xrender-internal-diagnostic-names".into());
+    let result = common::compiler_diagnostics_with_shared_args(
+        &[("ProtectedAssociated.kt", source)],
+        &[common::stdlib_jar()],
+        &args,
+    );
+    if environment_release() >= KotlinVersion::V2_5_0 {
+        assert_eq!(result.reference_code, 0, "{}", result.reference_stderr);
+        assert_eq!(result.krusty_code, 0, "{}", result.krusty_stderr);
+    } else {
+        common::expect_identical_rejection(&result, "protected companion block subclass access");
+    }
+}
+
+#[test]
+fn companion_block_modifiers_use_their_lexical_classifier() {
+    let source = r#"open class Owner {
+    companion {
+        protected fun valid() = 0
+        protected lateinit var storage: String
+    }
+}
+enum class Option {
+    FIRST;
+    companion { protected fun valid() = 0 }
+}
+interface Interface {
+    internal fun ordinaryInternal() = 0
+
+    companion {
+        protected fun invalid() = 0
+        internal fun blockInternal() = 0
+        internal val storage = 0
+    }
+}
+"#;
+    let args = common::language_directives::kotlinc_args(LANGUAGE);
+    common::assert_errors_match_kotlinc(&[("Main.kt", source)], &args);
 }

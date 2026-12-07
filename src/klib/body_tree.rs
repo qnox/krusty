@@ -625,6 +625,21 @@ impl Translation<'_> {
         Some(BodyStatement::Expression(value))
     }
 
+    /// The implicit members of the enum class `classifier` this module declares.
+    fn enum_members(
+        &self,
+        classifier: crate::types::TypeName,
+    ) -> Option<&crate::metadata::id_signature::EnumClassMemberSignatures> {
+        let class = self.scope.ir.class_id_by_name(classifier)?;
+        self.scope.exports.enum_members(class)
+    }
+
+    /// The type of an implicit enum member's expression, when it is the one the member answers.
+    fn enum_member_type(&self, expression: crate::ir::ExprId, answer: Ty) -> Option<Ty> {
+        let logical = self.scope.ir.logical_type(expression)?;
+        (logical == answer).then_some(logical)
+    }
+
     fn push(&mut self, ty: Ty, kind: BodyKind) -> Option<BodyExprId> {
         Some(self.body.push(ty, kind))
     }
@@ -858,6 +873,42 @@ impl Translation<'_> {
                         classifier: *classifier,
                         name: name.clone(),
                     },
+                )
+            }
+            // An enum class's implicit members are calls of the declarations its KLIB carries:
+            // `values()`, `valueOf(name)` and the getter of `entries`.
+            IrExpr::EnumValues { classifier } => {
+                let members = self.enum_members(*classifier)?;
+                let ty = self.enum_member_type(expression, Ty::array(Ty::obj_name(*classifier)))?;
+                self.push(
+                    ty,
+                    call(CallTarget::Public(members.values.clone()), Vec::new(), None),
+                )
+            }
+            IrExpr::EnumValueOf {
+                classifier,
+                arg,
+                declaration: crate::ir::EnumValueOfDeclaration::Member,
+            } => {
+                let value_of = self.enum_members(*classifier)?.value_of.clone();
+                let ty = self.enum_member_type(expression, Ty::obj_name(*classifier))?;
+                let name = self.expr(*arg)?;
+                self.push(ty, call(CallTarget::Public(value_of), vec![name], None))
+            }
+            IrExpr::EnumEntries { classifier } => {
+                let members = self.enum_members(*classifier)?;
+                let ty = self.enum_member_type(
+                    expression,
+                    Ty::obj_args("kotlin/enums/EnumEntries", &[Ty::obj_name(*classifier)]),
+                )?;
+                let getter = members.entries_getter.clone()?;
+                self.push(
+                    ty,
+                    call(
+                        CallTarget::Accessor(getter),
+                        Vec::new(),
+                        Some("GET_PROPERTY"),
+                    ),
                 )
             }
             IrExpr::While {
