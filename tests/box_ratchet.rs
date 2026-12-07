@@ -141,6 +141,7 @@ pub fn record_in(
 
 pub fn load(platform: Platform, version: KotlinVersion, corpus: &Path) -> Baseline {
     let failure_list = failure_path(platform, version);
+    let release = version.to_string();
     let applicability_list = not_applicable_path(platform, version);
     let mut baseline = Baseline {
         // JVM has no failure ratchet: absence means exactly the required empty set. Every other
@@ -187,6 +188,164 @@ pub fn restrict_inherited_box_paths(
     });
 }
 
+fn corpus_git(checkout: &Path) -> Command {
+    let mut git = Command::new("git");
+    git.arg("-C")
+        .arg(checkout)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE");
+    git
+}
+
+fn pinned_checkout(checkout: &Path, release: &str) -> bool {
+    if !checkout.join(".git").exists() {
+        return false;
+    }
+    let tag = format!("refs/tags/v{release}^{{commit}}");
+    let Ok(result) = corpus_git(checkout)
+        .args(["rev-parse", "HEAD", &tag])
+        .output()
+    else {
+        return false;
+    };
+    let ids = String::from_utf8_lossy(&result.stdout);
+    let mut ids = ids.lines();
+    result.status.success()
+        && ids
+            .next()
+            .zip(ids.next())
+            .is_some_and(|(head, tagged)| head == tagged)
+}
+
+/// An inherited applicability expectation describes the input in the release that recorded it.
+/// Project it only where the pinned upstream input changes its own lane requirements, or where
+/// the newer release adds an upstream case that its source explicitly excludes from the lane.
+pub fn compare_box_sources(
+    expected: &Baseline,
+    outcomes: &BTreeMap<String, Outcome>,
+    corpus_cases: &BTreeSet<String>,
+    corpus: &Path,
+    platform: Platform,
+    version: KotlinVersion,
+    source_outside_lane: impl Fn(&str) -> bool,
+) -> Mismatches {
+    let applicability_list = not_applicable_path(platform, version);
+    let previous_release = applicability_list
+        .file_stem()
+        .and_then(|stem| stem.to_str());
+    let Some(previous_release) = previous_release.filter(|previous| *previous != release) else {
+        return compare(expected, outcomes, corpus_cases);
+    };
+    let Ok(checkout) = super::box_inventory::checkout(corpus) else {
+        return compare(expected, outcomes, corpus_cases);
+    };
+    let Some(previous) = checkout.parent().map(|root| root.join(previous_release)) else {
+        return compare(expected, outcomes, corpus_cases);
+    };
+    if !pinned_checkout(checkout, &release) || !pinned_checkout(&previous, previous_release) {
+        return compare(expected, outcomes, corpus_cases);
+    }
+    let failure_list = failure_path(platform, version);
+    let failures_owned_here =
+        failure_list.file_stem().and_then(|stem| stem.to_str()) == Some(release.as_str());
+    let box_relative = corpus
+        .strip_prefix(checkout)
+        .expect("box lies under checkout");
+    let codegen = box_relative.parent().expect("box has a codegen parent");
+    let Ok(tree) = corpus_git(&previous)
+        .args(["ls-tree", "-r", "-z", "--name-only", "HEAD", "--"])
+        .arg(codegen)
+        .output()
+    else {
+        return compare(expected, outcomes, corpus_cases);
+    };
+    if !tree.status.success() || tree.stdout.is_empty() {
+        return compare(expected, outcomes, corpus_cases);
+    }
+    let old_paths: BTreeSet<_> = tree.stdout.split(|byte| *byte == 0).collect();
+    let mut projected = expected.clone();
+    for (key, &outcome) in outcomes {
+        let expected_outside = expected.not_applicable.contains(key);
+        let expected_failure = expected.failures.contains(key);
+        if outcome == Outcome::Fail
+            || (outcome == Outcome::NotApplicable) == expected_outside
+            || (expected_failure && (expected_outside || failures_owned_here))
+            || key.starts_with("regressions/")
+            || Path::new(key)
+                .components()
+                .any(|part| !matches!(part, Component::Normal(_)))
+        {
+            continue;
+        }
+        let relative = if krusty::conformance::is_modern_jdk_case(Path::new(key)) {
+            codegen.join(key)
+        } else {
+            box_relative.join(key)
+        };
+        let Some(current_source) = pinned_source(checkout, &relative) else {
+            continue;
+        };
+        if std::fs::read_to_string(checkout.join(&relative))
+            .as_deref()
+            .ok()
+            != Some(current_source.as_str())
+        {
+            continue;
+        }
+        let was_outside = if old_paths.contains(relative.as_os_str().as_encoded_bytes()) {
+            let Some(old_source) = pinned_source(&previous, &relative) else {
+                continue;
+            };
+            if old_source == current_source {
+                continue;
+            }
+            Some(source_outside_lane(&old_source))
+        } else {
+            None
+        };
+        if !scope_changed(
+            expected_outside,
+            expected_failure,
+            outcome,
+            was_outside,
+            source_outside_lane(&current_source),
+        ) {
+            continue;
+        }
+        if outcome == Outcome::NotApplicable {
+            projected.failures.remove(key);
+            projected.not_applicable.insert(key.clone());
+        } else {
+            projected.not_applicable.remove(key);
+        }
+    }
+    compare(&projected, outcomes, corpus_cases)
+}
+
+fn pinned_source(checkout: &Path, relative: &Path) -> Option<String> {
+    let target = format!("HEAD:{}", relative.to_str()?);
+    let output = corpus_git(checkout).args(["show", &target]).output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    String::from_utf8(output.stdout).ok()
+}
+
+fn scope_changed(
+    expected_outside: bool,
+    expected_failure: bool,
+    observed: Outcome,
+    old_outside: Option<bool>,
+    new_outside: bool,
+) -> bool {
+    match (observed, old_outside) {
+        (Outcome::NotApplicable, Some(false)) => !expected_outside && new_outside,
+        (Outcome::NotApplicable, None) => !expected_outside && !expected_failure && new_outside,
+        (Outcome::Pass, Some(true)) => expected_outside && !expected_failure && !new_outside,
+        _ => false,
+    }
+}
+
 /// A release without its own inventory inherits the predecessor's outcomes for cases its exact
 /// upstream tree still contains. Use the commit tree, so an incomplete sparse checkout or an
 /// incomplete lane selection cannot silently drop a tracked case. The owning release still
@@ -207,27 +366,10 @@ pub fn restrict_inherited_paths(
     if !checkout.join(".git").exists() {
         return;
     }
-    let git = || {
-        let mut git = Command::new("git");
-        git.arg("-C")
-            .arg(checkout)
-            .env_remove("GIT_DIR")
-            .env_remove("GIT_WORK_TREE");
-        git
-    };
-    let tag = format!("refs/tags/v{version}^{{commit}}");
-    let Ok(pins) = git().args(["rev-parse", "HEAD", &tag]).output() else {
-        return;
-    };
-    let ids = String::from_utf8_lossy(&pins.stdout);
-    let mut ids = ids.lines();
-    let (Some(head), Some(tagged)) = (ids.next(), ids.next()) else {
-        return;
-    };
-    if !pins.status.success() || head != tagged {
+    if !pinned_checkout(checkout, &version.to_string()) {
         return;
     }
-    let Ok(tree) = git()
+    let Ok(tree) = corpus_git(checkout)
         .args(["ls-tree", "-r", "-z", "--name-only", "HEAD", "--"])
         .args(directories)
         .output()
@@ -532,8 +674,10 @@ mod tests {
     #[test]
     fn platform_and_version_are_both_part_of_the_paths() {
         let version = KotlinVersion::newest();
-        assert!(failure_path(Platform::Jvm, version)
-            .ends_with(format!("tests/box_expected_failures/jvm/{version}.txt")));
+        assert!(
+            failure_path(Platform::Jvm, version)
+                .ends_with(format!("tests/box_expected_failures/jvm/{version}.txt"))
+        );
         assert!(
             not_applicable_path(Platform::Native, version).ends_with(format!(
                 "tests/box_expected_not_applicable/native-klib/{version}.txt"
@@ -547,6 +691,53 @@ mod tests {
                 "tests/box_expected_not_applicable/wasm-wasi-klib/{version}.txt"
             ))
         );
+    }
+
+    #[test]
+    fn inherited_scope_changes_preserve_compiler_failures_and_exact_case_requirements() {
+        assert!(scope_changed(
+            false,
+            false,
+            Outcome::NotApplicable,
+            None,
+            true
+        ));
+        assert!(scope_changed(
+            false,
+            true,
+            Outcome::NotApplicable,
+            Some(false),
+            true
+        ));
+        assert!(scope_changed(true, false, Outcome::Pass, Some(true), false));
+        assert!(!scope_changed(
+            false,
+            true,
+            Outcome::NotApplicable,
+            None,
+            true
+        ));
+        assert!(!scope_changed(
+            false,
+            false,
+            Outcome::NotApplicable,
+            Some(false),
+            false
+        ));
+        assert!(!scope_changed(
+            true,
+            false,
+            Outcome::Pass,
+            Some(false),
+            false
+        ));
+        assert!(!scope_changed(
+            true,
+            false,
+            Outcome::Fail,
+            Some(true),
+            false
+        ));
     }
 
     #[test]

@@ -35,8 +35,8 @@ use rayon::prelude::*;
 use super::box_byte_ratchet;
 use super::box_byte_score;
 use super::box_jvm_compile::{
-    compile_blocks, compile_module_test, compile_multifile, find_box_class, unit_options,
-    COROUTINE_HELPERS, T_EMIT,
+    COROUTINE_HELPERS, T_EMIT, compile_blocks, compile_module_test, compile_multifile,
+    find_box_class, unit_options,
 };
 use super::box_ratchet::{self, Outcome, Platform};
 use super::box_reference_classes;
@@ -44,7 +44,7 @@ use super::common;
 
 #[path = "kotlin_box_ir_jvm_conformance/entry.rs"]
 mod entry;
-pub(super) use super::box_jvm_compile::{compile_box_case, CompileFailure, CompiledClasses};
+pub(super) use super::box_jvm_compile::{CompileFailure, CompiledClasses, compile_box_case};
 
 // BoxRunner.java source embedded at compile time; compiled once at test start.
 const BOX_RUNNER_SRC: &str = r#"
@@ -646,11 +646,8 @@ fn write_flamegraph(guard: &pprof::ProfilerGuard<'_>) {
     match std::fs::File::create(&path) {
         Ok(f) => {
             let mut options = pprof::flamegraph::Options::default();
-            match pprof::flamegraph::from_lines(
-                &mut options,
-                folded.iter().map(|s| s.as_str()),
-                f,
-            ) {
+            match pprof::flamegraph::from_lines(&mut options, folded.iter().map(|s| s.as_str()), f)
+            {
                 Ok(()) => eprintln!(
                     "flamegraph written to {} ({} stacks over {} addresses, symbolized in {symbolize_ms}ms)",
                     path.display(),
@@ -1722,7 +1719,7 @@ fn kotlin_codegen_box_conformance() {
                                             .to_string(),
                                     ),
                                     Some(compiled),
-                                )
+                                );
                             }
                         };
 
@@ -1930,7 +1927,9 @@ fn kotlin_codegen_box_conformance() {
     let closure_ms = t_closure.load(Ordering::Relaxed) / 1_000_000;
     let read_ms = t_read.load(Ordering::Relaxed) / 1_000_000;
     let cpjars_ms = t_cpjars.load(Ordering::Relaxed) / 1_000_000;
-    eprintln!("timing (wall={total_ms}ms, thread-sum): closure={closure_ms}ms [read={read_ms}ms cpjars={cpjars_ms}ms compile={compile_ms}ms (lex={lex_ms} parse={parse_ms} sigs={sigs_ms} check={check_ms} emit={emit_ms}) jvm={jvm_ms}ms]");
+    eprintln!(
+        "timing (wall={total_ms}ms, thread-sum): closure={closure_ms}ms [read={read_ms}ms cpjars={cpjars_ms}ms compile={compile_ms}ms (lex={lex_ms} parse={parse_ms} sigs={sigs_ms} check={check_ms} emit={emit_ms}) jvm={jvm_ms}ms]"
+    );
     if score_on {
         eprintln!(
             "{}",
@@ -2019,9 +2018,17 @@ fn kotlin_codegen_box_conformance() {
             .open(&path)
         {
             if new {
-                let _ = writeln!(f, "epoch,scanned,compiled,passed,failed,wall_ms,compile_ms,lex_ms,parse_ms,sigs_ms,check_ms,emit_ms,jvm_ms");
+                let _ = writeln!(
+                    f,
+                    "epoch,scanned,compiled,passed,failed,wall_ms,compile_ms,lex_ms,parse_ms,sigs_ms,check_ms,emit_ms,jvm_ms"
+                );
             }
-            let _ = writeln!(f, "{epoch},{},{compiled},{passed},{},{total_ms},{compile_ms},{lex_ms},{parse_ms},{sigs_ms},{check_ms},{emit_ms},{jvm_ms}", files.len(), failures.len());
+            let _ = writeln!(
+                f,
+                "{epoch},{},{compiled},{passed},{},{total_ms},{compile_ms},{lex_ms},{parse_ms},{sigs_ms},{check_ms},{emit_ms},{jvm_ms}",
+                files.len(),
+                failures.len()
+            );
         }
     }
 
@@ -2231,7 +2238,15 @@ fn check_jvm_outcomes(
         "JVM expected-failure inventories are obsolete; remove every entry from {}",
         box_ratchet::failure_path(Platform::Jvm, version).display()
     );
-    let mismatches = box_ratchet::compare(&expected, &outcomes, corpus);
+    let mismatches = box_ratchet::compare_box_sources(
+        &expected,
+        &outcomes,
+        corpus,
+        box_dir,
+        Platform::Jvm,
+        version,
+        |source| !gate_applicable(source, false),
+    );
     assert!(
         mismatches.is_empty(),
         "{}",
@@ -2466,14 +2481,18 @@ fn compare_class_sets_identical_and_divergent() {
     let mut r2 = BTreeMap::new();
     r2.insert("A".to_string(), vec![1u8, 2, 3]);
     r2.insert("B".to_string(), vec![4u8]);
-    assert!(compare_class_sets(&k, &r2)
-        .unwrap_err()
-        .contains("missing class B"));
+    assert!(
+        compare_class_sets(&k, &r2)
+            .unwrap_err()
+            .contains("missing class B")
+    );
 
     let r3 = BTreeMap::new();
-    assert!(compare_class_sets(&k, &r3)
-        .unwrap_err()
-        .contains("extra class A"));
+    assert!(
+        compare_class_sets(&k, &r3)
+            .unwrap_err()
+            .contains("extra class A")
+    );
 }
 
 #[test]

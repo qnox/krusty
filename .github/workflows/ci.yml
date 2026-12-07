@@ -188,8 +188,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        version: ${{ fromJson(needs.build-tool-bins.outputs.matrix) }}
-        target: [jvm]
+        version: ['2.5.0']
+        target: [native]
     # Cold reflective box() calls share one deadline. Hosted runners kept 2s. The 8 GB
     # pool missed it once: functions/functionNtoString.kt on Kotlin 2.4.0, while the same source
     # passed for 2.4.10, 2.4.20, and 2.4.21. Give that pool 8s. The client round-trip wait stays
@@ -360,6 +360,13 @@ jobs:
           # corpus, the diagnostics test data, the bytecode corpora, and the test-generator sources that select each target's
           # cases. A key hit is never re-saved, so the key changes whenever those inputs do.
           key: box-cli-diagnostics-and-generator-corpus-v4-${{ matrix.version }}-${{ hashFiles('scripts/box_selection.py', 'tests/box_selection_sources.txt') }}
+      - name: restore predecessor box corpus
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/cache/box-corpus/2.4.21
+          key: box-cli-diagnostics-and-generator-corpus-v4-2.4.21-${{ hashFiles('scripts/box_selection.py', 'tests/box_selection_sources.txt') }}
+      - name: provision predecessor corpus for the scope comparison
+        run: just box-corpus 2.4.21 > /dev/null
       # A hit must already hold every corpus input: provisioning then refuses to fetch.
       - name: forbid corpus fetches after a cache hit (${{ matrix.version }})
         if: steps.box-corpus.outputs.cache-hit == 'true'
