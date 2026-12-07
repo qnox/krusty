@@ -935,6 +935,9 @@ impl Emitter<'_> {
     /// result narrowed to the primitive is the same: the consumer reads the box the callee
     /// returned.
     pub(super) fn smart_cast_box(&self, expression: ExprId) -> Option<ExprId> {
+        // Every coercion keeps the one primitive the box holds: a numeric conversion
+        // (`x.toLong()` once `x is Int`) produces a different value, which needs its own box.
+        let primitive = ir_ty_to_jvm(&self.value_ty(expression));
         let mut current = expression;
         loop {
             let IrExpr::TypeOp {
@@ -946,7 +949,8 @@ impl Emitter<'_> {
             else {
                 return None;
             };
-            if !self.value_ty(current).is_jvm_scalar()
+            if !primitive.is_jvm_scalar()
+                || ir_ty_to_jvm(&self.value_ty(current)) != primitive
                 || self.is_carried_value(type_operand)
                 || !self.plain_coercion(current)
             {
@@ -957,7 +961,12 @@ impl Emitter<'_> {
                     .ir
                     .logical_type(arg)
                     .unwrap_or_else(|| self.value_ty(arg));
-                return (!self.is_carried_value(source)).then_some(arg);
+                // A nullable primitive's box holds its own primitive (`Int?` converted to `Long`
+                // is not the `Long` box); any other source is only narrowed by the smart cast.
+                let boxed = ir_ty_to_jvm(&source.non_null());
+                return (!self.is_carried_value(source)
+                    && (!boxed.is_jvm_scalar() || boxed == primitive))
+                    .then_some(arg);
             }
             current = arg;
         }
