@@ -1323,7 +1323,6 @@ multiplatform/k2/defaultArguments/inheritedViaAnotherInterfaceIndirectly.kt
 multiplatform/k2/defaultArguments/inlineFunctionWithDefaultLambda.kt
 multiplatform/k2/defaultArguments/kt23239.kt
 multiplatform/k2/defaultArguments/kt23739.kt
-multiplatform/k2/defaultArguments/kt67488.kt
 multiplatform/k2/defaultArguments/nestedEnumEntryValue.kt
 multiplatform/k2/defaultArguments/parametersInArgumentValues.kt
 multiplatform/k2/defaultArguments/suspend.kt
