@@ -72,10 +72,17 @@ pub fn property_function_reference_name(
     property: &IrPropertyFunctionReference,
 ) -> Option<String> {
     match property.referenced_property()? {
+        // A property this file declares is checked here; one another file of the module declares
+        // is the referenced declaration record copied from its header.
         IrReferencedProperty::Module(property) => ir
             .checked_properties
             .get(&property)
-            .map(|property| property.name.clone()),
+            .map(|property| property.name.clone())
+            .or_else(|| {
+                ir.referenced_module_properties
+                    .get(&property)
+                    .map(|property| property.name.clone())
+            }),
         IrReferencedProperty::External(property) => callables
             .property(property)
             .map(|property| property.name.to_string()),
