@@ -336,6 +336,9 @@ pub(super) fn prepare_common_ir(
     }
     crate::backend::coroutines::add_continuation_parameters(&mut file.ir)
         .map_err(crate::backend::CommonIrPreparationError::Suspend)?;
+    // The continuation is now part of every suspend adapter, so a suspend reference's physical
+    // reflective arity counts it. The identities are recorded here, once, for every backend.
+    crate::ir::record_reflective_classifiers(&mut file.ir);
     file.ir.record_function_bridge_parameters(&file.classifiers);
 
     let plugin_runtime = file.callables.plugin_runtime_bindings();

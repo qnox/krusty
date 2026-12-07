@@ -3,6 +3,8 @@ class Message(val text: String)
 
 // FILE: Main.kt
 import kotlin.reflect.KFunction0
+import kotlin.reflect.KFunction2
+import kotlin.reflect.KSuspendFunction1
 
 @Suppress("UNCHECKED_CAST")
 private fun <T> readErased(value: Any?): T = value as T
@@ -54,7 +56,19 @@ private fun rejectsPlainLambda(): Boolean = try {
     true
 }
 
+private class Counter(private val base: Int) {
+    suspend fun add(value: Int): Int = base + value
+}
+
+private fun matchesSuspendReferenceMarkers(): Boolean {
+    val reference: Any = Counter(42)::add
+    val lambda: Any = suspend { x: Int -> x }
+    return reference is KSuspendFunction1<*, *> && reference is KFunction2<*, *, *> &&
+        lambda !is KSuspendFunction1<*, *> && lambda !is KFunction2<*, *, *>
+}
+
 fun box(): String {
+    if (!matchesSuspendReferenceMarkers()) return "suspend callable markers differ"
     if (localAndCapturedReferences() != "OK") return "callable reference rejected"
     if (!rejectsPlainLambda()) return "ordinary lambda accepted as KFunction0"
     if (!rejectsWrongStoredClass()) return "missing stored class check"

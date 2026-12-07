@@ -662,16 +662,26 @@ impl<'a> FileLowering<'a> {
                     if reference_name.is_some() {
                         markers.push(self.import_data("kt_type_kcallable")?);
                         markers.push(self.import_data("kt_type_kfunction")?);
-                        // A suspend reference implements KFunction at its physical arity and
-                        // KSuspendFunction at its source arity.
-                        if let Some(symbol) =
-                            super::classifier_shapes::reflective_function_symbol(arity, false)
-                        {
-                            markers.push(self.import_data(&symbol)?);
-                        }
-                        if let Some(symbol) = suspend_source_arity.and_then(|source_arity| {
-                            super::classifier_shapes::reflective_function_symbol(source_arity, true)
-                        }) {
+                        // Common lowering recorded the numbered reflective classifiers. This side
+                        // only maps each identity onto the runtime marker of that family and arity.
+                        let reflective_classifiers = match &self.ir.exprs[index] {
+                            IrExpr::CallableReference(reference) => {
+                                reference.reflective_classifiers.clone()
+                            }
+                            _ => Box::new([]),
+                        };
+                        for identity in reflective_classifiers.iter().copied() {
+                            let Some(classifier) =
+                                krusty::libraries::function_classifiers::classifier(identity)
+                            else {
+                                continue;
+                            };
+                            let Some(symbol) = super::classifier_shapes::reflective_function_symbol(
+                                classifier.arity(),
+                                classifier.is_suspend(),
+                            ) else {
+                                continue;
+                            };
                             markers.push(self.import_data(&symbol)?);
                         }
                     }
