@@ -1080,6 +1080,18 @@ jobs:
           # corpus, the diagnostics test data, the bytecode corpora, and the test-generator sources that select each target's
           # cases. A key hit is never re-saved, so the key changes whenever those inputs do.
           key: box-cli-diagnostics-and-generator-corpus-v4-${{ matrix.version }}-${{ hashFiles('scripts/box_selection.py', 'tests/box_selection_sources.txt') }}
+      # Inherited expectations compare the checked-out test input with the release that
+      # recorded it. Provision the older pins before applying the current row's offline cache rule.
+      - name: provision predecessor corpora (${{ matrix.version }})
+        env:
+          CURRENT_KOTLIN_VERSION: ${{ matrix.version }}
+        run: |
+          set -euo pipefail
+          versions=$(just kotlin-versions)
+          for version in $versions; do
+            if [ "$version" = "$CURRENT_KOTLIN_VERSION" ]; then break; fi
+            just box-corpus "$version" >/dev/null
+          done
       # A hit must already hold every corpus input: provisioning then refuses to fetch.
       - name: forbid corpus fetches after a cache hit (${{ matrix.version }})
         if: steps.box-corpus.outputs.cache-hit == 'true'
