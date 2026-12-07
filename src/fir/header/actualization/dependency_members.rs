@@ -19,7 +19,7 @@ use crate::types::{Ty, TyKind};
 pub struct InheritedDependencyMember {
     pub(crate) kind: DeclarationKind,
     pub(crate) name: String,
-    pub(crate) actual_target: Option<crate::source::ActualizedAliasFunction>,
+    pub(crate) actual_target: Option<crate::source::ActualizedAliasMember>,
     /// The value parameters of a function; empty for a property.
     pub(crate) parameters: Box<[Ty]>,
     /// The names of those parameters, as the declaring class wrote them. Empty when the provider

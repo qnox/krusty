@@ -26,12 +26,17 @@ impl Checker<'_> {
                 let actual = selected.member.stable_declaration.and_then(|declaration| {
                     self.resolved_index?
                         .source_fragments()
-                        .actualized_alias_function(declaration)
+                        .actualized_alias_member(declaration)
                 });
                 if let Some(declaration) = actual.and_then(|actual| {
+                    let crate::source::ActualizedAliasMember::Function { external, receiver } =
+                        actual
+                    else {
+                        return None;
+                    };
                     self.libraries
-                        .external_callable(actual.external)
-                        .map(|declaration| (actual.receiver, declaration.callable))
+                        .external_callable(*external)
+                        .map(|declaration| (*receiver, declaration.callable))
                 }) {
                     let (receiver, callable) = declaration;
                     let mut implementation = ResolvedMember::from_callable(

@@ -35,3 +35,47 @@ pub(super) fn realized_property(index: &ResolvedModuleIndex, property: PropertyI
         .and_then(|actual| index.property_for_declaration(actual))
         .unwrap_or(property)
 }
+
+/// Realize a checked constructor target through the implementation the header matcher selected.
+pub(super) fn realized_constructor<'a>(
+    index: &ResolvedModuleIndex,
+    target: &'a crate::fir::FirConstructorTarget,
+    parameters: &[crate::fir::ResolvedTy],
+) -> std::borrow::Cow<'a, crate::fir::FirConstructorTarget> {
+    use crate::fir::FirConstructorTarget;
+    use std::borrow::Cow;
+
+    let FirConstructorTarget::Module {
+        declaration,
+        annotation,
+    } = target
+    else {
+        return Cow::Borrowed(target);
+    };
+    if let Some(crate::source::ActualizedAliasMember::Constructor {
+        external,
+        classifier,
+        declared_parameters,
+    }) = index.callable(*declaration).and_then(|callable| {
+        index
+            .source_fragments()
+            .actualized_alias_member(callable.declaration)
+    }) {
+        return Cow::Owned(FirConstructorTarget::External {
+            declaration: *external,
+            classifier: *classifier,
+            parameters: parameters.into(),
+            declared_parameters: declared_parameters.clone(),
+            annotation: annotation.clone(),
+        });
+    }
+    let actual = realized_callable(index, *declaration);
+    if actual == *declaration {
+        Cow::Borrowed(target)
+    } else {
+        Cow::Owned(FirConstructorTarget::Module {
+            declaration: actual,
+            annotation: annotation.clone(),
+        })
+    }
+}

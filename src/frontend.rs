@@ -417,8 +417,8 @@ struct ActualizedHeaders {
     common_expects: crate::fx_hash::HashMap<crate::fir::DeclarationId, crate::fir::DeclarationId>,
     /// [`Self::common_expects`], each with the source of its `actual`.
     replaced_expects: Vec<crate::source::ReplacedExpect>,
-    alias_functions:
-        crate::fx_hash::HashMap<crate::fir::DeclarationId, crate::source::ActualizedAliasFunction>,
+    alias_members:
+        crate::fx_hash::HashMap<crate::fir::DeclarationId, crate::source::ActualizedAliasMember>,
     /// The `actual` declarations that actualized something.
     targets: crate::fx_hash::HashSet<crate::fir::DeclarationId>,
     /// Each `actual`, members included, and the source of the `expect` it stands for.
@@ -445,7 +445,7 @@ fn actualize_headers_and_collect_inherited_defaults(
 ) -> ActualizedHeaders {
     let crate::fir::Actualization {
         pairs,
-        alias_functions,
+        alias_members,
         unmarked,
         incompatible,
         unactualized_members,
@@ -615,7 +615,7 @@ fn actualize_headers_and_collect_inherited_defaults(
         aliased,
         common_expects,
         replaced_expects,
-        alias_functions,
+        alias_members,
         targets: actualized_targets,
         expect_sources,
         defaults: work,
@@ -1566,7 +1566,7 @@ where
         mut signature_default_work_items,
         matched_expect_declarations,
         actualized_targets,
-        (actual_expect_sources, aliased_expects, replaced_expects, alias_functions),
+        (actual_expect_sources, aliased_expects, replaced_expects, alias_members),
         incompatible_expects,
         unactualized_members,
         incompatible_members,
@@ -1580,7 +1580,7 @@ where
             aliased,
             common_expects,
             replaced_expects,
-            alias_functions,
+            alias_members,
             targets: actualized_targets,
             expect_sources,
             defaults,
@@ -1642,7 +1642,7 @@ where
                     .filter_map(|alias| pass1_headers.type_alias_identity(alias))
                     .collect::<Vec<_>>(),
                 replaced_expects,
-                alias_functions,
+                alias_members,
             ),
             incompatible,
             unactualized_members,
@@ -1708,7 +1708,7 @@ where
         .publish_expect_sources(actual_expect_sources, aliased_expects);
     symbols
         .source_fragments
-        .publish_actualized_alias_functions(alias_functions);
+        .publish_actualized_alias_members(alias_members);
     if multiplatform {
         report_unmatched_expect_roots(
             UnmatchedExpectRoots {

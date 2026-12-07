@@ -64,6 +64,17 @@ impl BodyLowering<'_> {
             vararg_parameter,
             result,
         } = constructor;
+        let target =
+            super::expect_realization::realized_constructor(self.index, target, parameters);
+        let target = target.as_ref();
+        let classifier = match target {
+            crate::fir::FirConstructorTarget::Module { declaration, .. } => self
+                .index
+                .callable(*declaration)
+                .and_then(|callable| self.index.enclosing_classifier(callable.declaration))
+                .map_or(classifier, |owner| owner.classifier),
+            crate::fir::FirConstructorTarget::External { classifier, .. } => *classifier,
+        };
         let failed = || unsupported_constructor_reference(target);
         let TyKind::Fun(reference) = reference_ty.non_null().kind() else {
             return Err(failed());
@@ -71,8 +82,7 @@ impl BodyLowering<'_> {
         let mut adapter_input_types = reference.params.clone();
         let declaration = match target {
             crate::fir::FirConstructorTarget::Module { declaration, .. } => {
-                let declaration =
-                    super::expect_realization::realized_callable(self.index, *declaration);
+                let declaration = *declaration;
                 crate::ir::IrConstructorReferenceDeclaration::Module(
                     self.index
                         .callable(declaration)
@@ -399,8 +409,7 @@ impl BodyLowering<'_> {
     ) -> Result<Vec<Ty>, FirLoweringFailure> {
         let parameters: &[ResolvedTy] = match target {
             crate::fir::FirConstructorTarget::Module { declaration, .. } => {
-                let declaration =
-                    super::expect_realization::realized_callable(self.index, *declaration);
+                let declaration = *declaration;
                 let callable = self
                     .index
                     .callable(declaration)
@@ -437,7 +446,7 @@ impl BodyLowering<'_> {
                 declaration: target,
                 annotation,
             } => {
-                let target = super::expect_realization::realized_callable(self.index, *target);
+                let target = *target;
                 let primary_in_current_file = self
                     .index
                     .callable(target)

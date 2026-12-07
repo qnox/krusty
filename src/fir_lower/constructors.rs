@@ -6,9 +6,9 @@ use crate::ir::{
 };
 
 use super::checked_arguments::{
-    materialize_checked_arguments, CheckedArgumentSlot, CheckedArgumentValue,
+    CheckedArgumentSlot, CheckedArgumentValue, materialize_checked_arguments,
 };
-use super::{lower_body_with_context, FileLoweringContext, FirFileLoweringFailure};
+use super::{FileLoweringContext, FirFileLoweringFailure, lower_body_with_context};
 
 #[cfg(test)]
 mod enclosing_superclass_capture_tests;
@@ -849,22 +849,40 @@ fn push_no_arg_constructors(index: &ResolvedModuleIndex, ir: &mut IrFile) {
         // of them omitted, through its defaults constructor.
         let (target, target_params, external_target) = match superclass_constructor {
             crate::fir::NoArgSuperConstructor::Declared(constructor) => {
-                let constructor = index
-                    .source_fragments()
-                    .replacing_actual(constructor)
-                    .unwrap_or(constructor);
-                (
-                    module_constructor_target(index, constructor)
-                        .expect("a selected source constructor has a published header"),
-                    index
-                        .signature(constructor)
-                        .expect("a selected source constructor has a published signature")
-                        .parameters
-                        .iter()
-                        .map(|parameter| parameter.get())
-                        .collect::<Vec<_>>(),
-                    None,
-                )
+                let fragments = index.source_fragments();
+                match fragments.actualized_alias_member(constructor) {
+                    Some(crate::source::ActualizedAliasMember::Constructor {
+                        external,
+                        declared_parameters,
+                        ..
+                    }) => (
+                        crate::ir::IrConstructorTarget::UNRESTRICTED_PRIMARY,
+                        declared_parameters
+                            .iter()
+                            .map(|parameter| parameter.get())
+                            .collect(),
+                        Some(crate::ir::IrExternalConstructorTarget::unresolved(
+                            *external,
+                        )),
+                    ),
+                    _ => {
+                        let constructor = fragments
+                            .replacing_actual(constructor)
+                            .unwrap_or(constructor);
+                        (
+                            module_constructor_target(index, constructor)
+                                .expect("a selected source constructor has a published header"),
+                            index
+                                .signature(constructor)
+                                .expect("a selected source constructor has a published signature")
+                                .parameters
+                                .iter()
+                                .map(|parameter| parameter.get())
+                                .collect(),
+                            None,
+                        )
+                    }
+                }
             }
             crate::fir::NoArgSuperConstructor::External {
                 declaration,

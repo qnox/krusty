@@ -1029,12 +1029,17 @@ impl BodyLowering<'_> {
         call: &FirConstructorCall,
         constructed: crate::types::Ty,
     ) -> Result<ExprId, FirLoweringFailure> {
-        match &call.target {
+        let target = super::expect_realization::realized_constructor(
+            self.index,
+            &call.target,
+            &call.parameter_types,
+        );
+        match target.as_ref() {
             FirConstructorTarget::Module {
                 declaration: target,
                 annotation,
             } => {
-                let target = super::expect_realization::realized_callable(self.index, *target);
+                let target = *target;
                 let callable = self
                     .index
                     .callable(target)
@@ -1229,12 +1234,17 @@ impl BodyLowering<'_> {
         ),
         FirLoweringFailure,
     > {
-        match &call.target {
+        let target = super::expect_realization::realized_constructor(
+            self.index,
+            &call.target,
+            &call.parameter_types,
+        );
+        match target.as_ref() {
             FirConstructorTarget::Module {
                 declaration: target,
                 ..
             } => {
-                let target = super::expect_realization::realized_callable(self.index, *target);
+                let target = *target;
                 self.index
                     .callable(target)
                     .ok_or(FirLoweringFailure::MissingCallable(target))?;

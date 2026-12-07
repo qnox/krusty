@@ -133,11 +133,18 @@ pub(crate) struct ReplacedExpect {
     pub(crate) actual_source: u32,
 }
 
-/// The dependency function an actual typealias supplies for one expect member.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct ActualizedAliasFunction {
-    pub(crate) external: crate::fir::ExternalCallableId,
-    pub(crate) receiver: crate::types::Ty,
+/// The selected dependency declaration an actual typealias supplies for an expect member.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum ActualizedAliasMember {
+    Function {
+        external: crate::fir::ExternalCallableId,
+        receiver: crate::types::Ty,
+    },
+    Constructor {
+        external: crate::fir::ExternalCallableId,
+        classifier: crate::types::TypeName,
+        declared_parameters: Box<[crate::fir::ResolvedTy]>,
+    },
 }
 
 /// A top-level `actual` that stands for an `expect` declared in another source.
@@ -156,8 +163,8 @@ pub struct SourceFragments {
     /// declare the same `expect` in several fragments (`ExpectRefinement`).
     expect_sources: crate::fx_hash::HashMap<crate::fir::DeclarationId, Vec<u32>>,
     alias_sources: crate::fx_hash::HashMap<crate::types::TypeName, u32>,
-    actualized_alias_functions:
-        crate::fx_hash::HashMap<crate::fir::DeclarationId, ActualizedAliasFunction>,
+    actualized_alias_members:
+        crate::fx_hash::HashMap<crate::fir::DeclarationId, ActualizedAliasMember>,
     /// The identities an `expect` classifier shares with the `actual typealias` actualizing it.
     aliased_expects: crate::fx_hash::HashSet<crate::types::TypeName>,
     /// Each declaration a common source binds by its expect signature, with the source of its
@@ -172,24 +179,24 @@ impl SourceFragments {
             fragments: fragments.into_iter().collect(),
             expect_sources: Default::default(),
             alias_sources: Default::default(),
-            actualized_alias_functions: Default::default(),
+            actualized_alias_members: Default::default(),
             aliased_expects: Default::default(),
             replaced_expects: Default::default(),
         }
     }
 
-    pub(crate) fn publish_actualized_alias_functions(
+    pub(crate) fn publish_actualized_alias_members(
         &mut self,
-        functions: crate::fx_hash::HashMap<crate::fir::DeclarationId, ActualizedAliasFunction>,
+        members: crate::fx_hash::HashMap<crate::fir::DeclarationId, ActualizedAliasMember>,
     ) {
-        self.actualized_alias_functions = functions;
+        self.actualized_alias_members = members;
     }
 
-    pub(crate) fn actualized_alias_function(
+    pub(crate) fn actualized_alias_member(
         &self,
         id: crate::fir::DeclarationId,
-    ) -> Option<ActualizedAliasFunction> {
-        self.actualized_alias_functions.get(&id).copied()
+    ) -> Option<&ActualizedAliasMember> {
+        self.actualized_alias_members.get(&id)
     }
 
     /// A source in the single leaf that emits this source's refined declarations.
