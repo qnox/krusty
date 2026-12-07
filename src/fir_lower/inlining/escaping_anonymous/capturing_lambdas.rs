@@ -20,7 +20,11 @@ pub(super) fn consume_parameterized_lambdas(
     };
     let class_name = ir.classes[copy_id as usize].fq_name;
     let construction = spec.order;
-    let mut roots = spec.pending_property_roots.clone();
+    let mut roots = spec
+        .pending_property_roots
+        .iter()
+        .map(|&(_, copy)| copy)
+        .collect::<Vec<_>>();
     roots.extend(
         ir.classes[copy_id as usize]
             .properties
@@ -46,12 +50,19 @@ pub(super) fn consume_parameterized_lambdas(
     }
     lifts.sort_by_key(|lambda| lambda.parameter);
     let before = ir.classes[copy_id as usize].fields.len();
+    // The constructor code is already cloned onto the copy, so it reads parameters by the slots
+    // each lift renumbers.
+    let forest = constructor_forest(ir, copy_id);
+    let site = CopySite {
+        class: copy_id,
+        construction,
+        pending_property_roots: &roots,
+        constructor_forest: &forest,
+    };
     for lambda in lifts.iter().rev() {
         lift_capturing_lambda(
             ir,
-            copy_id,
-            construction,
-            &roots,
+            &site,
             lambda,
             class_name,
             &spec.inline_callee_source_name,
@@ -69,17 +80,34 @@ pub(super) fn consume_parameterized_lambdas(
     Ok(())
 }
 
+/// The anonymous-object copy a lift rewrites: its class, the expression constructing it, the
+/// property roots not yet attached to it, and the constructor code already cloned onto it, which
+/// reads parameters by the slots a lift renumbers. A copy whose constructor code is cloned later
+/// has none.
+pub(super) struct CopySite<'a> {
+    pub(super) class: ClassId,
+    pub(super) construction: ExprId,
+    pub(super) pending_property_roots: &'a [ExprId],
+    pub(super) constructor_forest: &'a [ExprId],
+}
+
+/// The captures a lift stores in the copy's own fields: each capture's operand, type and name.
+pub(super) struct LiftedCaptures<'a> {
+    pub(super) operands: &'a [ExprId],
+    pub(super) types: &'a [Ty],
+    pub(super) names: &'a [String],
+}
+
 /// Replace one capturing lambda with one stored field per capture, and splice its body at each
 /// zero-argument call of that field. The declaration class keeps the original lambda function.
 pub(super) fn lift_capturing_lambda(
     ir: &mut crate::ir::IrFile,
-    class: ClassId,
-    construction: ExprId,
-    pending_property_roots: &[ExprId],
+    site: &CopySite<'_>,
     lambda: &InlineLambdaArgument,
     class_name: TypeName,
     inline_callee: &str,
 ) -> Result<(), super::super::super::FirLoweringFailure> {
+    let class = site.class;
     let IrExpr::Lambda { captures, .. } = ir.expr(lambda.expression).clone() else {
         return Err(malformed(class_name));
     };
@@ -110,7 +138,7 @@ pub(super) fn lift_capturing_lambda(
         names.push(name);
     }
     let Some(invocations) =
-        capturing_field_invocations(ir, class, pending_property_roots, lambda.field)
+        capturing_field_invocations(ir, class, site.pending_property_roots, lambda.field)
     else {
         return Ok(());
     };
@@ -130,22 +158,23 @@ pub(super) fn lift_capturing_lambda(
     remove_capture(
         ir,
         class,
-        construction,
-        pending_property_roots,
+        site.construction,
+        site.pending_property_roots,
         CaptureRemoval {
             parameter: lambda.parameter,
             field: Some(lambda.field),
-            constructor_forest: &[],
+            constructor_forest: site.constructor_forest,
         },
         class_name,
     )?;
     let field_base = append_lifted_captures(
         ir,
-        class,
-        construction,
-        &captures,
-        &types[..lambda.capture_count],
-        &names,
+        site,
+        &LiftedCaptures {
+            operands: &captures,
+            types: &types[..lambda.capture_count],
+            names: &names,
+        },
         class_name,
     )?;
     record_lifted_shared_cells(
@@ -163,7 +192,7 @@ pub(super) fn lift_capturing_lambda(
 
 /// Zero-argument calls of capture `field`, each with the receiver of that field read. `None` when
 /// the field is also read some other way, so the lambda has to stay callable.
-fn capturing_field_invocations(
+pub(super) fn capturing_field_invocations(
     ir: &crate::ir::IrFile,
     class: ClassId,
     pending_property_roots: &[ExprId],
@@ -250,13 +279,21 @@ fn record_lifted_shared_cells(
 
 pub(super) fn append_lifted_captures(
     ir: &mut crate::ir::IrFile,
-    class: ClassId,
-    construction: ExprId,
-    captures: &[ExprId],
-    types: &[Ty],
-    names: &[String],
+    site: &CopySite<'_>,
+    lifted: &LiftedCaptures<'_>,
     class_name: TypeName,
 ) -> Result<u32, super::super::super::FirLoweringFailure> {
+    let CopySite {
+        class,
+        construction,
+        constructor_forest,
+        ..
+    } = *site;
+    let LiftedCaptures {
+        operands: captures,
+        types,
+        names,
+    } = *lifted;
     let (insert_at, field_base, added) = {
         let declaration = &mut ir.classes[class as usize];
         let insert_at = usize::try_from(declaration.constructor_prefix_count)
@@ -317,6 +354,12 @@ pub(super) fn append_lifted_captures(
         declaration.constructor_prefix_count += added;
         (insert_at, field_base, added)
     };
+    // Parameters from the insertion point on, such as a forwarded superclass argument kept in the
+    // prefix, move up past the lifted captures; value 0 is `this`.
+    let first_moved = u32::try_from(insert_at).map_err(|_| malformed(class_name))? + 1;
+    crate::ir::remap_forest_value_indices(ir, constructor_forest, first_moved, &|value| {
+        value + added
+    });
     if let Some(record) = ir.specialized_anonymous_classes.get_mut(&class) {
         if insert_at > record.constructor_parameters.len() {
             return Err(malformed(class_name));
@@ -393,7 +436,7 @@ pub(super) fn append_lifted_captures(
     Ok(field_base)
 }
 
-fn splice_lifted_body(
+pub(super) fn splice_lifted_body(
     ir: &mut crate::ir::IrFile,
     invocation: (ExprId, ExprId),
     lambda: &InlineLambdaArgument,
@@ -423,7 +466,8 @@ fn splice_lifted_body(
         .function_parameter_identities(lambda.impl_fn)
         .map(<[crate::ir::IrParameterIdentity]>::to_vec);
     let temporary = ir.next_value_slot();
-    let mut declarations = Vec::with_capacity(args.len());
+    let suspends = ir.suspend_funs.contains(&lambda.impl_fn);
+    let mut declarations = Vec::with_capacity(args.len() + usize::from(suspends));
     for (ordinal, argument) in args.iter().copied().enumerate() {
         let position = lambda.capture_count + ordinal;
         let source_name = identities
@@ -438,7 +482,8 @@ fn splice_lifted_body(
             init: Some(argument),
             named: source_name.is_some(),
         });
-        ir.call_operand_bindings.insert(declaration);
+        ir.copy_position(invocation, declaration);
+        ir.copy_inline_copy_mark(invocation, declaration);
         if let Some(name) = source_name {
             ir.value_names.insert(declaration, name);
             ir.set_debug_local_provenance(
@@ -453,7 +498,8 @@ fn splice_lifted_body(
     let formal_slots = (0..formal_count)
         .map(|index| temporary + index)
         .collect::<Vec<_>>();
-    let local_base = temporary + formal_count;
+    let continuation_slot = temporary + formal_count;
+    let local_base = continuation_slot + u32::from(suspends);
     super::super::super::source_calls::rehome_inline_body_values(
         ir,
         spliced,
@@ -470,14 +516,30 @@ fn splice_lifted_body(
         class,
         field_base,
     );
+    if suspends {
+        // A suspend lambda's invoke takes the caller's continuation last; the splice binds it to a
+        // continuation parameter of the lambda's own, as an ordinary splice does.
+        declarations.push(spliced_continuation_binding(
+            ir,
+            invocation,
+            continuation_slot,
+        ));
+    }
+    ir.call_operand_bindings
+        .extend(declarations.iter().copied());
+    ir.invocation_operand_bindings
+        .extend(declarations.iter().copied());
     ir.exprs[invocation as usize] =
         spliced_lambda_frame(ir, spliced, lambda.impl_fn, inline_callee, declarations);
     // The closing `nop` is the lambda literal's last line (its `}`), as an ordinary splice marks.
     if let Some(end) = ir.end_line(lambda.expression) {
         ir.set_end_line(invocation, end);
     }
-    // The call now ends an inlined body, after which kotlinc forgets the line it ran under.
-    if let Some(origin) = ir.fir_origins.get(&invocation).copied() {
+    // The call now ends an inlined body, after which kotlinc forgets the line it ran under. A
+    // suspend lambda's frame closes on its resumption line and the after-inline-suspend marker,
+    // which already restore the caller's line: there is none left to forget.
+    let origin = ir.fir_origins.get(&invocation).copied();
+    if let Some(origin) = origin.filter(|_| !suspends) {
         ir.fir_origins.insert(
             invocation,
             crate::ir::IrNodeOrigin::Synthetic {
@@ -491,10 +553,35 @@ fn splice_lifted_body(
     Ok(())
 }
 
+fn spliced_continuation_binding(
+    ir: &mut crate::ir::IrFile,
+    invocation: ExprId,
+    slot: u32,
+) -> ExprId {
+    let continuation = ir.add_expr(IrExpr::CurrentContinuation);
+    ir.copy_position(invocation, continuation);
+    ir.copy_inline_copy_mark(invocation, continuation);
+    let ty = Ty::obj("kotlin/coroutines/Continuation");
+    ir.set_logical_type(continuation, ty);
+    let declaration = ir.add_expr(IrExpr::Variable {
+        index: slot,
+        ty,
+        init: Some(continuation),
+        named: true,
+    });
+    ir.set_debug_local_provenance(
+        declaration,
+        crate::ir::IrDebugLocalProvenance::InlineLambdaContinuation { depth: 0 },
+    );
+    ir.copy_position(invocation, declaration);
+    ir.copy_inline_copy_mark(invocation, declaration);
+    declaration
+}
+
 /// A lambda body spliced into a regenerated object opens its own inline frame, as an inlined
 /// lambda body does at an ordinary call: the marker local is named after the inline callable the
 /// lambda was passed to and the lambda's own class.
-pub(super) fn spliced_lambda_frame(
+fn spliced_lambda_frame(
     ir: &mut crate::ir::IrFile,
     spliced: ExprId,
     implementation: FunId,

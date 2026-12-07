@@ -713,6 +713,8 @@ pub struct FunDecl {
     pub body: FunBody,
     /// Generic type-parameter names (`fun <T, U> …`), erased to `Any`/`Object`.
     pub type_params: Vec<String>,
+    /// The complete written `<...>` type-parameter list, including its delimiters.
+    pub type_parameter_list_span: Option<Span>,
     /// Declared non-`Any` upper bounds (`fun <T: Int> …` → `("T", Int)`). A PRIMITIVE bound makes the
     /// parameter specialized to that primitive (kotlinc emits `(I)I`, not `(Object)Object`), like a
     /// value class's underlying type — see `ClassDecl::type_param_bounds`.
@@ -1360,6 +1362,8 @@ pub struct PropDecl {
     pub init: Option<ExprId>,
     /// `true` if declared `lateinit`.
     pub is_lateinit: bool,
+    /// The written `lateinit` modifier, when this property came from source.
+    pub lateinit_span: Option<Span>,
     /// `true` if the source declaration carried the `external` modifier.
     pub is_external: bool,
     /// `true` if the source declaration carried the `expect` modifier.
@@ -1419,6 +1423,15 @@ pub struct PropDecl {
 }
 
 impl PropDecl {
+    /// The setter parameter a signature can publish. Invalid written setters remain in the
+    /// syntax tree so declaration checking can diagnose them at their source ranges.
+    pub(crate) fn legal_setter_parameter(&self) -> Option<&str> {
+        self.setter
+            .as_ref()
+            .filter(|_| self.is_var)
+            .and_then(|setter| setter.param.as_deref())
+    }
+
     /// Named context values are a prefix in the callable ABI; legacy context receivers use the
     /// parser-only `_` spelling and are materialized from receiver slots instead.
     pub(crate) fn context_value_count(&self) -> usize {
@@ -1446,6 +1459,10 @@ pub struct PropAccessor {
     /// Byte offset of the first annotation, modifier, or keyword in this accessor declaration.
     /// [`Self::span`] deliberately remains the keyword-based diagnostic span.
     pub declaration_start: u32,
+    /// The entire accessor, including its body, when it has one.
+    pub declaration_span: Span,
+    /// Exact token of the written visibility, when present.
+    pub visibility_span: Option<Span>,
     /// `None` = default accessor body (just a visibility change); `Some` = explicit body.
     pub body: Option<FunBody>,
     /// The visibility modifier written on the accessor (`private set`, `protected set`); `None`

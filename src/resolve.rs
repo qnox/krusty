@@ -563,7 +563,7 @@ use postponed_diagnostics::PostponedDiagnostics;
 use property_read_selection::{PropertyReadAmbiguity, PropertyReadMemberSelection};
 use property_write_selection::PropertyWriteSelection;
 use qualifiers::*;
-use sam_constructors::select_sam_constructor;
+use sam_constructors::{explicit_sam_application, select_sam_constructor};
 pub(crate) use serialization_generated_members::resolve as resolve_serialization_generated_member_statuses;
 use stable_path::StablePathRead;
 #[cfg(any(test, feature = "test-support"))]
@@ -4685,6 +4685,9 @@ impl<'a> Checker<'a> {
                         );
                     }
                     return self.type_of_rejected_property_read(&selection, report_diagnostics);
+                }
+                if report_diagnostics {
+                    self.check_lateinit_val_intrinsic(mexpr, &selection, diagnostic_span);
                 }
                 return self.record_property_read(scope, mexpr, selection);
             }
@@ -33576,36 +33579,14 @@ impl<'a> Checker<'a> {
                             })
                         });
                     }
-                    // An override of a final member is reported even when the frozen plan records
-                    // an edge to an open declaration further up the hierarchy: the final member
-                    // is the one the override replaces.
-                    let declarations = candidates
-                        .iter()
-                        .filter(|candidate| candidate.visibility != Visibility::Private)
-                        .collect::<Vec<_>>();
-                    let final_owner = (!overrides_super)
-                        .then(|| {
-                            self.final_overridden_owner(implementation.as_ref(), &declarations)
-                        })
-                        .flatten();
-                    // A body group may be checked again after publishing a local classifier's
-                    // inherited visibility. Its frozen override plan is then authoritative: do
-                    // not try to rediscover the same edge from the transient local scope, whose
-                    // providers were consumed by the first traversal. Bind this parser method to
-                    // its stable declaration and consume the exact recorded implementation edge.
-                    if !overrides_super && final_owner.is_none() {
-                        overrides_super = self
-                            .resolved_index
-                            .zip(self.active_declarations)
-                            .is_some_and(|(index, active)| {
-                                override_plans::published_function_override_matches(
-                                    index, active, self.file, internal, m,
-                                )
-                            });
-                    }
-                    if !overrides_super {
-                        self.report_unmatched_function_override(cl, m, final_owner, &declarations);
-                    }
+                    self.check_resolved_function_override(
+                        scope,
+                        (cl, internal),
+                        m,
+                        implementation.as_ref(),
+                        overrides_super,
+                        &candidates,
+                    );
                 }
                 if !self.signature_defaults_only || default_owned_class {
                     self.check_final_property_overrides(&cl.body_props, &direct_supertypes);
@@ -36730,6 +36711,11 @@ impl<'a> Checker<'a> {
         if self.report_uninferred_call_argument(scope, argument, expected, actual) {
             return;
         }
+        // A lambda whose arity differs from the SAM method keeps the function-type diagnostic.
+        // Comparing it with the interface afterwards names the interface instead.
+        if self.sam_function_arity_explains_mismatch(argument, expected, actual) {
+            return;
+        }
         self.expect_call_argument_assignable(Some(scope), expected, actual, self.span(argument));
     }
 
@@ -37843,44 +37829,6 @@ impl<'a> Checker<'a> {
                 })
     }
 
-    fn check_lambda_with_sam_signature_labeled(
-        &mut self,
-        scope: &CheckerScope<'_>,
-        expression: ExprId,
-        signature: &crate::symbol_resolver::SamSignature,
-        label: Option<&str>,
-    ) -> Ty {
-        let params = signature.params.clone();
-        let TyKind::Fun(expected_function) = Ty::fun_with_shape(
-            params.clone(),
-            signature.ret,
-            signature.context_count,
-            signature.has_receiver,
-            signature.suspend,
-        )
-        .kind() else {
-            unreachable!("function shape constructor")
-        };
-        if Self::type_is_lexically_fixed(scope, signature.ret) {
-            return self.check_lambda_with_fixed_function_type_and_params_labeled(
-                scope,
-                expression,
-                expected_function,
-                &params,
-                signature.has_receiver,
-                label,
-            );
-        }
-        self.check_lambda_with_function_type_and_params_labeled(
-            scope,
-            expression,
-            expected_function,
-            &params,
-            signature.has_receiver,
-            label,
-        )
-    }
-
     /// Commit one syntax form against an already-selected SAM declaration. Selection owns the SAM
     /// method shape; lambdas and callable references differ only in how they consume that shape.
     fn check_sam_argument_with_signature_labeled(
@@ -37911,6 +37859,11 @@ impl<'a> Checker<'a> {
 
     fn report_assignability_error(&mut self, expected: Ty, actual: Ty, span: Span, ctx: &str) {
         if expected.mentions_pending() || actual.mentions_pending() {
+            return;
+        }
+        if matches!(ctx, "argument" | "generic argument")
+            && self.report_function_against_sam_arity(expected, actual, span)
+        {
             return;
         }
         if actual.is_nullable()
@@ -38462,18 +38415,7 @@ impl<'a> Checker<'a> {
     }
 
     fn call_arg_kinds(&mut self, scope: &CheckerScope<'_>, args: &[ExprId]) -> Vec<CallArgKind> {
-        // Ensure each non-contextual argument has been type-checked so the lowerer sees real types.
-        // Lambdas and callable references are postponed: both require the selected function/SAM
-        // shape, and checking either eagerly can publish diagnostics for an interpretation that
-        // overload selection never chooses. Checked arguments are skipped to avoid duplicate work.
-        for &arg in args {
-            if !self.file.is_callable_syntax(arg)
-                && self.expr_types[arg.0 as usize] == Ty::Error
-                && self.postponed_context_sensitive_name(scope, arg).is_none()
-            {
-                self.expr(scope, arg);
-            }
-        }
+        self.check_eager_call_arguments(scope, args);
         args.iter()
             .map(|&arg| self.call_arg_kind(scope, arg))
             .collect()
@@ -42171,94 +42113,6 @@ impl<'a> Checker<'a> {
             result
         };
         self.set(e, t)
-    }
-
-    fn selected_lateinit_reference(
-        &mut self,
-        scope: &CheckerScope<'_>,
-        expression: ExprId,
-    ) -> Option<Option<crate::fir::DeclarationId>> {
-        let (receiver, name) = match self.file.expr(expression) {
-            Expr::CallableRef { receiver, name } => (*receiver, name.clone()),
-            _ => return None,
-        };
-        let bound_to_this = match receiver {
-            None => true,
-            Some(receiver) => {
-                matches!(self.file.expr(receiver), Expr::Name(spelling) if spelling == "this")
-            }
-        };
-        let explicit_classifier = if !bound_to_this {
-            receiver.and_then(|receiver| {
-                self.callable_ref_lhs_classifier_type(scope, receiver, expression)
-                    .ok()
-                    .flatten()
-                    .map(|(_, ty, _)| ty)
-            })
-        } else {
-            None
-        };
-        let stable_is_lateinit = |declaration: Option<crate::fir::DeclarationId>| {
-            self.resolved_index.is_none_or(|index| {
-                declaration
-                    .and_then(|declaration| index.declaration_header(declaration))
-                    .is_some_and(|header| header.flags.has(crate::fir::DeclarationFlags::LATEINIT))
-            })
-        };
-        // Select the exact property-reference facet and require its stable `LATEINIT` header
-        // before publishing the compiler operation; the reflective property type alone cannot
-        // authorize it. Associated properties are reached through the classifier coordinate
-        // (`C::p`) or a static scope (`::p`, through the top-level rung below).
-        let selected_on_receiver = |this: &Self, receiver: Ty| {
-            let candidates = this.callable_ref_candidates(receiver, &name);
-            candidates
-                .property
-                .or(candidates.extension_property)
-                .filter(|property| stable_is_lateinit(property.stable_declaration))
-                .map(|property| property.stable_declaration)
-        };
-        if receiver.is_none() || bound_to_this {
-            for implicit in self.implicit_receivers(scope) {
-                if let Some(selected) = selected_on_receiver(self, implicit.ty) {
-                    return Some(selected);
-                }
-            }
-        } else if receiver.is_some() {
-            let associated = explicit_classifier
-                .and_then(Ty::obj_internal)
-                .map(|classifier| {
-                    self.resolver()
-                        .classifier_associated_properties(classifier, &name)
-                })
-                .unwrap_or_default();
-            if let [property] = associated.as_slice() {
-                return stable_is_lateinit(property.stable_declaration)
-                    .then_some(property.stable_declaration);
-            }
-            if let Some(selected) =
-                explicit_classifier.and_then(|ty| selected_on_receiver(self, ty))
-            {
-                return Some(selected);
-            }
-            return None;
-        }
-        let TopLevelPropertySelection::Selected(property) =
-            self.select_top_level_property(scope, &name)
-        else {
-            return None;
-        };
-        let declaration = property.property.stable_declaration;
-        if let Some(index) = self.resolved_index {
-            let declaration = declaration?;
-            let current_source = index
-                .declaration_anchor(declaration)
-                .is_some_and(|anchor| anchor.source.raw() == self.file_index);
-            return (current_source && stable_is_lateinit(Some(declaration)))
-                .then_some(Some(declaration));
-        }
-        let source = property.property.source_key?;
-        let header = self.module.legacy_symbols()?.source_props.get(&source)?;
-        (source.0 == self.file_index && header.is_lateinit).then_some(declaration)
     }
 
     fn expr_inner_member(
@@ -46655,6 +46509,15 @@ impl<'a> Checker<'a> {
                     }
                 }
             }
+            self.report_lambda_value_arity_mismatch(sam_argument_fit::LambdaValueArity {
+                expression: e,
+                declared_count: params.len(),
+                named_context_count,
+                bind_types: &bind_types,
+                expected_values: value_types,
+                result: mode.result_constraint,
+                suspend: mode.suspend,
+            });
             let uninferrable = self.note_shaped_lambda(e, bind_types.len());
             if let Some(receiver) = extension_receiver {
                 self.mark_receiver_lambda(e, receiver);

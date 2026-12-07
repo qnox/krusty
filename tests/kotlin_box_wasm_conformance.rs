@@ -2242,6 +2242,14 @@ fn wasm_links_a_library_s_enum_classes_from_its_klib() {
 }
 
 #[test]
+fn wasm_links_a_library_s_enum_synthetic_members_from_its_klib() {
+    expect_wasm_klib_route(
+        include_str!("box_regressions/multimodule/libraryEnumSyntheticMembers.kt"),
+        "wasmLibraryEnumSyntheticMembers",
+    );
+}
+
+#[test]
 fn wasm_links_duplicate_library_declarations_from_their_klibs() {
     expect_wasm_klib_route(
         include_str!("box_regressions/multimodule/duplicateLibraryDeclarations.kt"),

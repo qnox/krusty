@@ -599,23 +599,10 @@ impl BodyLowering<'_> {
             FirExprKind::Unary { operation, operand } => {
                 let operand = self.expression(*operand)?;
                 match operation {
-                    FirUnaryOperation::Negate => {
-                        if let IrExpr::Const(constant) = self.ir.expr(operand) {
-                            if let Some(constant) = super::constant_folding::negate(constant) {
-                                self.ir.add_expr(IrExpr::Const(constant))
-                            } else {
-                                self.ir.add_expr(IrExpr::PrimitiveNeg {
-                                    operand,
-                                    ty: expression.ty.get(),
-                                })
-                            }
-                        } else {
-                            self.ir.add_expr(IrExpr::PrimitiveNeg {
-                                operand,
-                                ty: expression.ty.get(),
-                            })
-                        }
-                    }
+                    FirUnaryOperation::Negate => self.ir.add_expr(IrExpr::PrimitiveNeg {
+                        operand,
+                        ty: expression.ty.get(),
+                    }),
                     FirUnaryOperation::Identity => operand,
                     FirUnaryOperation::BooleanNot => self.ir.add_negation(operand),
                     FirUnaryOperation::Increment | FirUnaryOperation::Decrement => {

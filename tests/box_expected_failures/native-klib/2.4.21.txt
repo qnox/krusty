@@ -79,14 +79,11 @@ compileKotlinAgainstKotlin/secondaryConstructors.kt
 compileKotlinAgainstKotlin/useDeserializedFunInterface.kt
 contracts/referenceToGenericInDeserializedContract.kt
 controlStructures/breakContinueInExpressions/breakInLoopConditions.kt
-controlflow/for_loops_coroutines.kt
 coroutines/asyncIteratorNullMerge_1_3.kt
 coroutines/asyncIteratorToList_1_3.kt
 coroutines/asyncIterator_1_3.kt
-coroutines/captureMutableLocalVariableInsideCoroutineBlock.kt
 coroutines/controlFlow/breakFinally.kt
 coroutines/controlFlow/doWhileStatement.kt
-coroutines/controlFlow/kt22694_1_3.kt
 coroutines/controlFlow/throwFromCatch.kt
 coroutines/controlFlow/whileStatement.kt
 coroutines/controlFlow_finally1.kt
@@ -111,8 +108,6 @@ coroutines/inlineClasses/resume/boxUnboxInsideCoroutine_nonLocalReturn.kt
 coroutines/inlineClasses/resume/covariantOverrideSuspendFunWithNullableInlineClass_NullableInt_null.kt
 coroutines/inlineClasses/resumeWithException/boxUnboxInsideCoroutine_nonLocalReturn.kt
 coroutines/inlinedTryCatchFinally.kt
-coroutines/intLikeVarSpilling/listThrowablePairInOneSlot.kt
-coroutines/intLikeVarSpilling/unusedCatchVar.kt
 coroutines/intrinsicSemantics/intercepted.kt
 coroutines/intrinsicSemantics/releaseIntercepted.kt
 coroutines/intrinsicSemantics/startCoroutineUninterceptedOrReturnInterception.kt
@@ -122,13 +117,11 @@ coroutines/kt28844.kt
 coroutines/kt45377.kt
 coroutines/kt51530.kt
 coroutines/longRangeInSuspendCall.kt
-coroutines/multiModule/inheritFromAnotherModule.kt
 coroutines/multiModule/inlineMultiModuleOverride.kt
 coroutines/nestedTryCatch.kt
 coroutines/returnsNothing1.kt
 coroutines/stopAfter.kt
 coroutines/suspendFunctionAsCoroutine/handleException.kt
-coroutines/suspendFunctionAsCoroutine/ifExpressionInsideCoroutine_1_3.kt
 coroutines/suspendFunctionAsCoroutine/superCall.kt
 coroutines/suspendFunctionAsCoroutine/superCallAbstractClass.kt
 coroutines/suspendFunctionAsCoroutine/superCallInterface.kt
@@ -159,7 +152,6 @@ evaluate/intrinsicConst/equals_after.kt
 extensionProperties/extensionPropertyDifferentReceiver.kt
 fakeOverride/intersectionInLocal.kt
 fakeOverride/substitutionInLocal.kt
-fir/kt68806.kt
 fir/multipleDefaultsFalsePositiveDelegation.kt
 fir/sourceBinarySource.kt
 fullValueClasses/construction.kt
@@ -168,12 +160,9 @@ functions/bigArity/instanceOfCallableReference.kt
 functions/bigArity/subclass.kt
 inference/overrideDefaultProperty.kt
 inference/pcla/callableReferencesProperCompletion.kt
-inference/pcla/issues/kt42139.kt
 inference/pcla/issues/kt47052.kt
 inference/pcla/issues/kt64066.kt
 inference/pcla/issues/kt66229.kt
-inference/pcla/substituteStubTypeIntoCR.kt
-inference/pcla/substitutelambdaExtensionReceiverType.kt
 inline/crossModuleTypeOf.kt
 inline/crossinlineLambdaAllocation.kt
 inline/inline5.kt
@@ -261,7 +250,6 @@ properties/accessorForProtectedPropertyWithPrivateSetter.kt
 properties/accessorForProtectedPropertyWithPrivateSetterInObjectLiteral.kt
 properties/accessorForProtectedPropertyWithPrivateSetterViaSuper.kt
 properties/accessorForProtectedPropertyWithPrivateSetterWithIntermediateClass.kt
-properties/complexPropertyInitializer.kt
 properties/eagerInitializationGlobal2.kt
 properties/eagerInitializationGlobal4.kt
 properties/genericPropertyMultiModule.kt

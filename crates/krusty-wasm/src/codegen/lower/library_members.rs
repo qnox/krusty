@@ -120,6 +120,16 @@ pub(in crate::codegen) fn dispatches_through_library_member(
         && any_members::call_member(ir, callables, expression).is_none()
 }
 
+/// Instance dispatch uses the declaration frame, since a checked call may specialize the
+/// extension receiver along with the other operands before returning to the erased dispatch ABI.
+pub(in crate::codegen) fn has_library_member_receiver(
+    fact: &BackendCallableFact,
+    extension_receiver_parameter: Option<u32>,
+) -> bool {
+    fact.is_member_function()
+        && fact.matches_dependency_body_call(&fact.params, extension_receiver_parameter, true)
+}
+
 /// The library member a call goes through: its KLIB identity, how the call reaches it, and the
 /// Kotlin name of the declaration its overrides share.
 struct LibraryMember {
@@ -180,13 +190,16 @@ impl Body<'_> {
                     let Callee::External {
                         target,
                         defaults,
-                        extension_receiver_parameter: None,
+                        extension_receiver_parameter,
                         ..
                     } = &**callee
                     else {
                         return None;
                     };
-                    if !defaults.is_empty() {
+                    let fact = self.callables.callable(*target)?;
+                    if !defaults.is_empty()
+                        || !has_library_member_receiver(fact, *extension_receiver_parameter)
+                    {
                         return None;
                     }
                     (
@@ -268,15 +281,13 @@ impl Body<'_> {
             fact,
             role,
             application,
+            (self.ir, id),
             self.classifiers,
             self.laid_out_classes,
             self.module,
         ) {
-            let fact = fact.clone();
             return Some(
-                member.and_then(|member| {
-                    self.published_class_call(id, &fact, member, receiver, args)
-                }),
+                member.and_then(|member| self.published_class_call(id, member, receiver, args)),
             );
         }
         let published = self.calls.external(target).is_some();
@@ -319,13 +330,13 @@ impl Body<'_> {
     fn published_class_call(
         &mut self,
         id: u32,
-        fact: &BackendCallableFact,
         member: published_class::PublishedMember,
         receiver: u32,
         args: &[u32],
     ) -> Result<(), Unsupported> {
-        let params = fact.declared_params.as_deref().unwrap_or(&fact.params);
-        let result = fact.declared_ret.unwrap_or(fact.ret);
+        let frame = member.frame;
+        let params = &frame.declared_parameters;
+        let result = frame.declared_result;
         if params.len() != args.len() {
             return Err("a class member call whose arguments do not match its parameters".into());
         }
@@ -334,8 +345,8 @@ impl Body<'_> {
         self.code.local_tee(this);
         for ((&argument, &applied), &parameter) in args
             .iter()
-            .zip(member.applied_parameters.iter())
-            .zip(params)
+            .zip(frame.applied_parameters.iter())
+            .zip(params.iter())
         {
             self.value(argument, applied)?;
             self.coerce_emitted_value(applied, parameter)?;
@@ -347,9 +358,9 @@ impl Body<'_> {
             .ref_cast(false, HeapType::Concrete(member.table))
             .struct_get(member.table, slot_field(member.slot))
             .call_ref(member.signature);
-        self.coerce_emitted_value(result, member.applied_result)?;
+        self.coerce_emitted_value(result, frame.applied_result)?;
         match self.type_of(id)? {
-            Some(ty) => self.coerce_emitted_value(member.applied_result, ty),
+            Some(ty) => self.coerce_emitted_value(frame.applied_result, ty),
             None => {
                 self.code.unreachable();
                 Ok(())

@@ -190,6 +190,39 @@ impl Checker<'_> {
             .collect()
     }
 
+    /// A function selected as an override inherits its default arguments from the supertype.
+    pub(super) fn check_override_default_values(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        function: &crate::ast::FunDecl,
+    ) {
+        if function
+            .params
+            .iter()
+            .all(|parameter| parameter.default.is_none())
+        {
+            return;
+        }
+        let depth =
+            self.push_declaration_policies(scope, &function.annotations, &function.annotation_args);
+        for parameter in &function.params {
+            if let Some(default) = parameter.default {
+                self.with_parameter_policies(scope, parameter.into(), |checker| {
+                    let diagnostic = crate::diag::names::DEFAULT_VALUE_NOT_ALLOWED_IN_OVERRIDE;
+                    if checker.suppresses_diagnostic(diagnostic.as_str()) {
+                        return;
+                    }
+                    checker.diags.error_named(
+                        checker.span(default),
+                        diagnostic,
+                        "An overriding function is not allowed to specify default values for its parameters.",
+                    );
+                });
+            }
+        }
+        self.active_lexical_policies.truncate(depth);
+    }
+
     /// Check one callable's defaults in declaration order. All parameter identities shadow outer
     /// values from the beginning of the list, while reads or writes before a parameter's own
     /// declaration point report that exact parameter as uninitialized.
@@ -374,12 +407,7 @@ impl Checker<'_> {
                     .annotation_identity_in_scope(scope, annotation)
                     .is_some_and(|resolved| resolved.matches(INTRODUCED_AT))
             })?;
-        let end = arguments
-            .iter()
-            .filter_map(|&argument| self.file.expr_span(argument))
-            .map(|span| span.hi)
-            .fold(annotation.name_end, u32::max);
-        let span = Span::new(annotation.at, end);
+        let span = Span::new(annotation.at, annotation.application_end);
         if let Some((index, declaration)) = self.resolved_index.zip(declaration) {
             let position = u32::try_from(position).ok()?;
             if let Some(version) = index

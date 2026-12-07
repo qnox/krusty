@@ -58,12 +58,14 @@ pub struct FileLanguagePolicy {
     pub forbid_array_of_nothing_in_lhs_of_class_literal: bool,
     /// `+EnumEntries`: expose the synthetic classifier property `E.entries` on enum classes.
     pub enum_entries_enabled: bool,
-    /// `+CollectionLiterals`: uses of `kotlin.ExperimentalCollectionLiteralsApi` declarations are
-    /// accepted without an opt-in, as kotlinc's opt-in usage check does.
-    pub collection_literals_enabled: bool,
+    /// The missing-feature diagnostic for collection literal declarations. Enabling the feature
+    /// also accepts uses of `kotlin.ExperimentalCollectionLiteralsApi` without an opt-in.
+    pub unsupported_collection_literals: Option<crate::diag::NamedMessage>,
     /// `+PrioritizedEnumEntries`: the synthetic enum property wins over a same-named companion
     /// declaration. With the legacy feature disabled, the companion rung is considered first.
     pub prioritized_enum_entries: bool,
+    /// `+LateinitVals` permits a read-only lateinit property with a default accessor.
+    pub lateinit_vals: bool,
     /// Whether signed integer constant expressions may adapt to unsigned parameters explicitly
     /// marked with `kotlin.internal.ImplicitIntegerCoercion`.
     pub implicit_signed_to_unsigned_integer_conversion: bool,
@@ -121,7 +123,7 @@ pub struct FileLanguagePolicy {
     /// member of a generic superclass's companion. `None` on a release without the feature, which
     /// does not report it.
     pub subclass_companion_protected_with_generics: Option<FeatureDeprecation>,
-    /// Declaration-use deprecation migrations selected at the language-feature boundary.
+    /// Deprecation migrations selected at the language-feature boundary.
     pub deprecation_migrations: crate::features::DeprecationMigrations,
     /// `+ForbidOperatorEqualsInEnumEntriesAndAnonymousObjects`: a non-overriding `operator fun
     /// equals` in an enum entry or anonymous object is an error rather than a deprecation warning.
@@ -153,6 +155,8 @@ pub struct FileLanguagePolicy {
     pub return_value_checker_is_stable: bool,
     /// `+StrictEquals`: recognize a declared equality bound in this source's checker.
     pub strict_equality: bool,
+    /// The reference's feature diagnostic for using `@EqualityBound` without `StrictEquals`.
+    pub unsupported_strict_equality: Option<crate::diag::NamedMessage>,
     /// `+StrictEquals` on a release with strict equality for structural classes: the generated
     /// `equals` of a data or value class is bound to its own class, so an equality that holds
     /// proves the other operand has that class.

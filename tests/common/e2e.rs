@@ -344,7 +344,7 @@ pub fn assert_same_cli_diagnostic_stream(
 }
 
 /// Compare the complete compiler stream independently of how the fixture path was written.
-fn normalize_cli_diagnostic_stream(stderr: &str, scratch: &std::path::Path) -> String {
+pub(super) fn normalize_cli_diagnostic_stream(stderr: &str, scratch: &std::path::Path) -> String {
     let cwd = std::env::current_dir().expect("compiler fixture working directory");
     let absolute = cwd.join(scratch);
     let relative = absolute

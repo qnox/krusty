@@ -147,7 +147,8 @@ impl ClassWriter {
     }
 
     /// Replace a method's `LineNumberTable` with exact `(start_pc, line)` entries. Lookup-only:
-    /// describing a missing method does not perturb the constant pool.
+    /// describing a missing method does not perturb the constant pool. An offset beyond the final
+    /// instructions may mark code dropped as unreachable and has no line-table entry.
     pub fn set_method_lines(&mut self, name: &str, desc: &str, entries: &[(u16, u32)]) {
         let (Some(n), Some(d)) = (self.cp.lookup_utf8(name), self.cp.lookup_utf8(desc)) else {
             return;
@@ -161,8 +162,10 @@ impl ClassWriter {
             .iter_mut()
             .find(|method| method.name == n && method.desc == d && method.code.is_some())
         {
+            let code_length = method.code.as_ref().map_or(0, Vec::len);
             method.lnt = entries
                 .iter()
+                .filter(|&&(pc, _)| usize::from(pc) < code_length)
                 .map(|&(pc, line)| (pc, line as u16))
                 .collect();
         }
@@ -358,6 +361,21 @@ impl CodeBuilder {
         })
     }
 
+    /// Whether the code ends on a `Unit` load that is popped again right behind a line's `nop`
+    /// anchor: an inlined expansion's closing `nop` and its discarded result. The pair is dropped
+    /// when the method is finished, which leaves the `nop` as the line's only instruction.
+    pub fn ends_on_discarded_unit_after_anchor_nop(&self) -> bool {
+        const GETSTATIC: u8 = 0xb2;
+        const POP: u8 = 0x57;
+        let len = self.bytes.len();
+        len >= 5
+            && self.bytes[len - 1] == POP
+            && self.bytes[len - 4] == GETSTATIC
+            && self.line_marks.last().is_some_and(|&(pc, _)| {
+                usize::from(pc) + 5 == len && self.bytes[usize::from(pc)] == 0x00
+            })
+    }
+
     /// Place the inlined call's resumption line on the next instruction, leaving its preceding
     /// `nop` anchored. Move the repeated caller entry when both entries sit on the anchor.
     pub fn resume_inlined_line_after_trailing_nop(&mut self, line: u16) {
@@ -460,6 +478,24 @@ pub(super) fn interleave_dropped_lines(marks: &[(u16, u16)], dropped: &[(usize, 
 #[cfg(test)]
 mod tests {
     use super::super::{ClassWriter, CodeBuilder, ACC_PUBLIC, ACC_STATIC};
+
+    #[test]
+    fn a_line_for_a_dead_initializer_return_is_not_written() {
+        let mut code = CodeBuilder::new(0);
+        code.aconst_null();
+        code.athrow();
+        let dead_return = code.bytes.len() as u16;
+        code.ret_void();
+        code.link();
+
+        let mut writer = ClassWriter::new("DeadReturn", "java/lang/Object");
+        writer.add_method(ACC_STATIC, "<clinit>", "()V", &code);
+        writer.set_method_lines("<clinit>", "()V", &[(0, 3), (dead_return, 4)]);
+        let initializer =
+            crate::jvm::classreader::read_method_code(&writer.finish(), "<clinit>", "()V")
+                .expect("class initializer");
+        assert_eq!(initializer.lines, vec![(0, 3)]);
+    }
 
     #[test]
     fn a_repeated_inline_line_moves_to_the_instruction_after_its_anchor() {

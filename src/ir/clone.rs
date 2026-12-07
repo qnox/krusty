@@ -22,27 +22,61 @@ pub fn clone_expression_dags(
     ir: &mut IrFile,
     roots: &[ExprId],
 ) -> (Vec<ExprId>, HashMap<ExprId, ExprId>) {
-    fn clone_one(ir: &mut IrFile, source: ExprId, cloned: &mut HashMap<ExprId, ExprId>) -> ExprId {
+    clone_expression_dags_reusing(ir, roots, &[])
+}
+
+/// Clone the wrapping nodes around any original property roots whose copies already exist.
+/// The identity map records only newly cloned nodes, so specialization need not repeat on a root
+/// it already rewrote.
+pub(crate) fn clone_expression_dag_reusing(
+    ir: &mut IrFile,
+    root: ExprId,
+    reused: &[(ExprId, ExprId)],
+) -> (ExprId, HashMap<ExprId, ExprId>) {
+    let (roots, cloned) = clone_expression_dags_reusing(ir, &[root], reused);
+    (roots[0], cloned)
+}
+
+fn clone_expression_dags_reusing(
+    ir: &mut IrFile,
+    roots: &[ExprId],
+    reused: &[(ExprId, ExprId)],
+) -> (Vec<ExprId>, HashMap<ExprId, ExprId>) {
+    fn clone_one(
+        ir: &mut IrFile,
+        source: ExprId,
+        cloned: &mut HashMap<ExprId, ExprId>,
+        reused: &HashMap<ExprId, ExprId>,
+    ) -> ExprId {
+        if let Some(&existing) = reused.get(&source) {
+            return existing;
+        }
         if let Some(&existing) = cloned.get(&source) {
             return existing;
         }
         let mut children = Vec::new();
         super::for_each_child(&ir.exprs, source, &mut |child| children.push(child));
         for child in children {
-            clone_one(ir, child, cloned);
+            clone_one(ir, child, cloned, reused);
         }
         let mut expression = ir.exprs[source as usize].clone();
-        remap_direct_children(&mut expression, |child| cloned[&child]);
+        remap_direct_children(&mut expression, |child| {
+            reused
+                .get(&child)
+                .copied()
+                .unwrap_or_else(|| cloned[&child])
+        });
         let target = ir.add_expr(expression);
         copy_expression_facts(ir, source, target);
         cloned.insert(source, target);
         target
     }
 
+    let reused = reused.iter().copied().collect();
     let mut cloned = HashMap::default();
     let roots = roots
         .iter()
-        .map(|&root| clone_one(ir, root, &mut cloned))
+        .map(|&root| clone_one(ir, root, &mut cloned, &reused))
         .collect();
     (roots, cloned)
 }
@@ -732,6 +766,23 @@ pub(crate) fn clone_class_method(
     target
 }
 
+/// The positions of `parameters` declared as a type variable that `bindings` replace.
+fn replaced_type_variable_positions(
+    parameters: &[Ty],
+    bindings: &HashMap<String, Ty>,
+) -> Vec<usize> {
+    parameters
+        .iter()
+        .enumerate()
+        .filter(|(_, parameter)| {
+            parameter
+                .ty_param_name()
+                .is_some_and(|name| bindings.contains_key(name))
+        })
+        .map(|(position, _)| position)
+        .collect()
+}
+
 fn copy_function_implementation_facts(
     ir: &mut IrFile,
     source: FunId,
@@ -788,6 +839,29 @@ fn copy_function_implementation_facts(
         *result = ty_subst_keep_unbound(*result, bindings);
     }
     copy_map!(signatures);
+    // A parameter declared as a type variable that these bindings replace is generic in the
+    // template; record it before the substitution erases that.
+    let mut positions = ir
+        .signatures
+        .get(&target)
+        .map(|signature| replaced_type_variable_positions(&signature.params, bindings))
+        .unwrap_or_default();
+    // A suspend member keeps its declared parameters in the semantic table, not a generic one.
+    if let Some((parameters, _)) = ir.member_semantic_sigs.get(&source) {
+        positions.extend(replaced_type_variable_positions(parameters, bindings));
+    }
+    // A copy of a specialized copy keeps the positions its source already recorded.
+    positions.extend(
+        ir.type_variable_parameters
+            .get(&source)
+            .into_iter()
+            .flatten(),
+    );
+    positions.sort_unstable();
+    positions.dedup();
+    if !positions.is_empty() {
+        ir.type_variable_parameters.insert(target, positions);
+    }
     if let Some(signature) = ir.signatures.get_mut(&target) {
         for parameter in &mut signature.params {
             *parameter = ty_subst_keep_unbound(*parameter, bindings);

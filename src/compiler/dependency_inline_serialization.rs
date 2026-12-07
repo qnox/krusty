@@ -10,12 +10,14 @@ use crate::klib_lowering::{lower_serialized_inline_template, TemplateCallees};
 use crate::libraries::{
     DependencyBodyFacts, ExternalCallableRealization, KlibDependencyCallable, SemanticPlatform,
 };
+use crate::plugins::PluginHost;
 use crate::types::Ty;
 
 pub(super) fn for_roots(
     file: &IrFile,
     roots: &[ExprId],
     platform: &dyn SemanticPlatform,
+    plugins: &PluginHost,
 ) -> Option<CheckedDependencyInlineBodies> {
     let facts = platform.klib_dependency_body_facts()?;
     let mut ir = IrFile::default();
@@ -50,6 +52,7 @@ pub(super) fn for_roots(
             &selected,
             body_callable.identity(),
             platform,
+            plugins,
             facts,
             prepared,
         ) else {
@@ -210,6 +213,7 @@ fn lower(
     selected: &ExternalCallableRealization,
     identity: &KlibDependencyCallable,
     platform: &dyn SemanticPlatform,
+    plugins: &PluginHost,
     facts: crate::libraries::DependencyBodyFacts<'_>,
     prepared: &crate::klib_libraries::KlibDeclarationBodies,
 ) -> Option<FunId> {
@@ -226,6 +230,9 @@ fn lower(
         references: facts.references(),
         source: platform,
         dependency_facts: &checked,
+        compiler_implemented: &|callee| {
+            super::dependency_inline_templates::compiler_implemented(platform, plugins, callee)
+        },
     };
     lower_serialized_inline_template(ir, selected, prepared, callees)?
         .map(|template| template.function)

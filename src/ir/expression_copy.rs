@@ -360,6 +360,7 @@ fn expression_facts(ir: &mut IrFile, source: ExprId, target: ExprId, action: Exp
         jvm_value_class_any_delegators: _,
         bridge_methods: _,
         default_stub_boxed_params: _,
+        type_variable_parameters: _,
         module_source_value_classes: _,
         module_readable_value_classes: _,
         synthetic_classes: _,

@@ -367,6 +367,7 @@ impl CallableRegistry {
                             access.callable,
                             role,
                             || access.callee().map_err(str::to_owned),
+                            (ir, expression),
                             classifiers,
                             classes,
                             wasm,
@@ -480,14 +481,18 @@ impl CallableRegistry {
                         // realized through the receiver's own representation.
                         continue;
                     }
-                    if dispatch_receiver.is_some()
-                        && extension_receiver_parameter.is_none()
+                    let has_member_receiver = dispatch_receiver.is_some()
                         && defaults.is_empty()
-                    {
+                        && super::lower::library_members::has_library_member_receiver(
+                            callable,
+                            *extension_receiver_parameter,
+                        );
+                    if has_member_receiver {
                         if let Some(member) = super::lower::library_members::published_class::select(
                             callable,
                             super::lower::library_members::MemberRole::Function,
                             || Ok(callee.clone()),
+                            (ir, expression),
                             classifiers,
                             classes,
                             wasm,
@@ -503,9 +508,7 @@ impl CallableRegistry {
                         .dependency_callable
                         .as_ref()
                         .is_some_and(|identity| self.dependencies.contains_key(identity));
-                    if dispatch_receiver.is_some()
-                        && extension_receiver_parameter.is_none()
-                        && defaults.is_empty()
+                    if has_member_receiver
                         && super::lower::library_members::dispatches_through_library_member(
                             ir, callables, expression, callable, published,
                         )
@@ -1036,6 +1039,7 @@ mod tests {
             declares_parameter_defaults: false,
             default_parameters: Default::default(),
             composable_parameters: Default::default(),
+            target_scheme: None,
             annotations: Box::new([]),
             signature_polymorphic: false,
         }
