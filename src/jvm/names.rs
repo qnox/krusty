@@ -37,14 +37,6 @@ pub(super) const FUNCTION_N_INTERNAL: [&str; 23] = [
     "kotlin/jvm/functions/Function22",
 ];
 
-/// The arity `internal` is the numbered runtime interface of (`kotlin/jvm/functions/Function2` is
-/// 2), `None` for any other identity, `FunctionN` included.
-pub(super) fn numbered_function_interface_arity(internal: TypeName) -> Option<usize> {
-    FUNCTION_N_INTERNAL
-        .iter()
-        .position(|name| internal.matches(name))
-}
-
 pub fn uses_function_n(arity: usize) -> bool {
     arity > MAX_NUMBERED_FUNCTION_ARITY
 }

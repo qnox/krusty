@@ -39,7 +39,6 @@ pub(crate) mod module_descriptor;
 use builtin_signatures::{
     builtin_bounds, builtin_declared_return, builtin_descriptor, builtin_erased, builtin_ty,
 };
-mod function_interface_arity;
 pub mod mapped_builtin_realizations;
 mod metadata_alignment;
 mod metadata_indexes;
@@ -1939,6 +1938,27 @@ impl Classpath {
         MetaProps(self.class_meta_name(internal))
     }
 
+    /// Arity of a physical JVM function interface, read from its declaration rather than its name.
+    /// The marker superinterface establishes the classifier family and the unique `invoke` descriptor
+    /// establishes its parameter count.
+    fn function_classifier_arity(&self, ty: Ty) -> Option<usize> {
+        let internal = ty.non_null().obj_internal()?;
+        let class = self.find_name(internal)?;
+        if !class.interfaces.contains_name(type_name("kotlin/Function")) {
+            return None;
+        }
+        let mut invokes = class
+            .methods
+            .iter()
+            .filter(|method| method.name == "invoke" && !method.is_static());
+        let invoke = invokes.next()?;
+        if invokes.next().is_some() {
+            return None;
+        }
+        crate::jvm::names::parse_method_descriptor(&invoke.descriptor)
+            .map(|(parameters, _)| parameters.len())
+    }
+
     /// The metadata-primary [`GenericSig`] for the `internal.jvm_name` overload corresponding to the JVM
     /// method with `desc_params`. kotlinc omits the `method_signature` extension when it equals the
     /// computed default, so the correct overload is picked by aligning the metadata signature to the
@@ -1961,7 +1981,6 @@ impl Classpath {
                 desc_params,
                 desc_ret,
                 value_underlying,
-                &|ty| self.function_classifier_arity(ty),
                 &|name| {
                     self.find_name(name)
                         .is_some_and(|class| class.is_interface())
