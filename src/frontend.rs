@@ -311,6 +311,10 @@ impl ReparseSource {
         &self.text
     }
 
+    pub(crate) fn is_common(&self) -> bool {
+        self.is_common
+    }
+
     pub(crate) fn is_java(&self) -> bool {
         self.kind == SourceKind::Java
     }

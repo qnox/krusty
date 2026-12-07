@@ -296,6 +296,13 @@ impl SourceFragments {
             .extend(pairs.into_iter().map(|pair| (pair.expect, pair.actual)));
     }
 
+    /// The platform declarations paired by actualization, including source type aliases.
+    pub(crate) fn actual_declarations(
+        &self,
+    ) -> impl Iterator<Item = crate::fir::DeclarationId> + '_ {
+        self.actualized_declarations.values().copied()
+    }
+
     /// Resolve a checked expect identity to its paired platform declaration.
     pub(crate) fn actualized_declaration(
         &self,
