@@ -1497,6 +1497,9 @@ fn constructible_from_another_file(
 }
 
 #[cfg(test)]
+mod actualized_dispatch_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::symbol_source::SymbolSource;
