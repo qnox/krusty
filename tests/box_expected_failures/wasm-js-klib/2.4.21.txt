@@ -19,12 +19,8 @@ basics/superGetterCall.kt
 basics/superSetterCall.kt
 basics/unchecked_cast11.kt
 basics/unchecked_cast12.kt
-basics/unchecked_cast13.kt
-basics/unchecked_cast2.kt
 basics/unchecked_cast5.kt
 basics/unchecked_cast6x.kt
-basics/unchecked_cast7.kt
-basics/unchecked_cast9.kt
 binaryOp/eqNullableDoublesWithTP.kt
 binaryOp/kt44402.kt
 boxing/kt53100_casts.kt
@@ -40,7 +36,6 @@ bridges/propertyDiamondFakeOverride.kt
 bridges/specialGeneric.kt
 bridges/test15.kt
 bridges/test19.kt
-bridges/test20.kt
 bridges/test22.kt
 bridges/test23.kt
 bridges/test24.kt
@@ -59,7 +54,6 @@ callableReference/generticReferences.kt
 casts/asForConstants.kt
 casts/asToNothing.kt
 casts/kt65197.kt
-casts/kt73931.kt
 casts/kt89267.kt
 casts/mutableCollections/asWithMutable.kt
 casts/mutableCollections/isWithMutable.kt
@@ -101,7 +95,6 @@ coroutines/featureIntersection/safeCallOnTwoReceiversLong.kt
 coroutines/featureIntersection/suspendInlineSuspendFinally.kt
 coroutines/featureIntersection/tailrec/controlFlowIf.kt
 coroutines/featureIntersection/tailrec/controlFlowWhen.kt
-coroutines/functionReference_Function_SuspendFunction_casts.kt
 coroutines/handleException.kt
 coroutines/inlineClasses/resume/boxUnboxInsideCoroutine_nonLocalReturn.kt
 coroutines/inlineClasses/resumeWithException/boxUnboxInsideCoroutine_nonLocalReturn.kt
@@ -116,7 +109,6 @@ coroutines/kt28844.kt
 coroutines/kt45377.kt
 coroutines/kt51530.kt
 coroutines/longRangeInSuspendCall.kt
-coroutines/multiModule/inlineMultiModuleOverride.kt
 coroutines/nestedTryCatch.kt
 coroutines/returnsNothing1.kt
 coroutines/stopAfter.kt
@@ -265,7 +257,6 @@ properties/accessorForProtectedPropertyWithPrivateSetterInObjectLiteral.kt
 properties/accessorForProtectedPropertyWithPrivateSetterViaSuper.kt
 properties/accessorForProtectedPropertyWithPrivateSetterWithIntermediateClass.kt
 properties/eagerInitializationGlobal2.kt
-properties/genericPropertyMultiModule.kt
 properties/kt4383.kt
 properties/lateinit/overrideException.kt
 ranges/contains/smartCastOnBothEndsGeneric.kt

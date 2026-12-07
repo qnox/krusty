@@ -349,6 +349,7 @@ fn a_callable_reference_capture_obliges_the_adapter_parameter() {
             adaptation: None,
             adapter_input_types: Box::default(),
             reflection_owner: None,
+            reflective_classifiers: None,
         },
     )));
     function_holding(&mut ir, "outer", reference);

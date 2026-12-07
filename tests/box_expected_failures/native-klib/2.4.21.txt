@@ -18,14 +18,10 @@ basics/superGetterCall.kt
 basics/superSetterCall.kt
 basics/unchecked_cast11.kt
 basics/unchecked_cast12.kt
-basics/unchecked_cast13.kt
-basics/unchecked_cast2.kt
 basics/unchecked_cast5.kt
 basics/unchecked_cast6.kt
 basics/unchecked_cast6x.kt
-basics/unchecked_cast7.kt
 basics/unchecked_cast8.kt
-basics/unchecked_cast9.kt
 boxing/kt84727_if.kt
 bridges/delegationComplexWithList.kt
 bridges/internalMethodOverrideInFriendModule.kt
@@ -34,8 +30,6 @@ bridges/internalMethodOverrideMultipleInheritance.kt
 bridges/internalMethodOverridePublishedApi.kt
 bridges/special.kt
 bridges/test19.kt
-bridges/test20.kt
-bridges/test21.kt
 bridges/test22.kt
 bridges/test23.kt
 bridges/test24.kt
@@ -101,7 +95,6 @@ coroutines/featureIntersection/safeCallOnTwoReceiversLong.kt
 coroutines/featureIntersection/suspendInlineSuspendFinally.kt
 coroutines/featureIntersection/tailrec/controlFlowIf.kt
 coroutines/featureIntersection/tailrec/controlFlowWhen.kt
-coroutines/functionReference_Function_SuspendFunction_casts.kt
 coroutines/handleException.kt
 coroutines/inlineClasses/direct/covariantOverrideSuspendFunWithNullableInlineClass_NullableInt_null.kt
 coroutines/inlineClasses/resume/boxUnboxInsideCoroutine_nonLocalReturn.kt
@@ -117,7 +110,6 @@ coroutines/kt28844.kt
 coroutines/kt45377.kt
 coroutines/kt51530.kt
 coroutines/longRangeInSuspendCall.kt
-coroutines/multiModule/inlineMultiModuleOverride.kt
 coroutines/nestedTryCatch.kt
 coroutines/returnsNothing1.kt
 coroutines/stopAfter.kt
@@ -160,7 +152,6 @@ funInterface/multimodule.kt
 functions/bigArity/instanceOfCallableReference.kt
 functions/bigArity/subclass.kt
 inference/overrideDefaultProperty.kt
-inference/pcla/callableReferencesProperCompletion.kt
 inference/pcla/issues/kt47052.kt
 inference/pcla/issues/kt64066.kt
 inference/pcla/issues/kt66229.kt
@@ -255,7 +246,6 @@ properties/accessorForProtectedPropertyWithPrivateSetterViaSuper.kt
 properties/accessorForProtectedPropertyWithPrivateSetterWithIntermediateClass.kt
 properties/eagerInitializationGlobal2.kt
 properties/eagerInitializationGlobal4.kt
-properties/genericPropertyMultiModule.kt
 ranges/forInCharSequenceWithCustomIterator.kt
 ranges/kt47492.kt
 reflection/classLiterals/annotationClassLiteral.kt
@@ -333,10 +323,6 @@ syntheticAccessors/kt9958.kt
 syntheticAccessors/kt9958Interface.kt
 syntheticAccessors/protectedMemberReferenceAccessor/kt46597_property.kt
 topLevelInitializtion/concurrent.kt
-topLevelInitializtion/failInInitializer1.kt
-topLevelInitializtion/failInInitializer2.kt
-topLevelInitializtion/failInInitializer3.kt
-topLevelInitializtion/failInInitializer4.kt
 traits/kt5393_property.kt
 typeErasure/funWithReifiedTypeParameterInlinesFunWithThreeTypeParameters.kt
 typeErasure/funWithReifiedTypeParameterInlinesFunWithTwoTypeParameters.kt

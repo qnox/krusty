@@ -270,7 +270,6 @@ closures/captureOuterProperty/inPropertyFromSuperClass.kt
 closures/captureOuterProperty/inPropertyFromSuperSuperClass.kt
 closures/capturedVarsOptimization/capturedVarsOfSize2.kt
 closures/capturedVarsOptimization/kt45446.kt
-closures/capturedVarsOptimization/withCoroutines.kt
 closures/capturedVarsOptimization/withCoroutinesNoStdLib.kt
 closures/enclosingThis.kt
 closures/kt11634.kt
@@ -327,7 +326,6 @@ contextParameters/propertyCompoundAssignment.kt
 contextParameters/suspendContextParemetersWithExtension.kt
 contextParameters/suspendContextualWithExtension.kt
 contextParameters/unaryOperators.kt
-contextParameters/useFromAnotherModuleSuspending.kt
 contracts/contractOnContextParameter.kt
 contracts/kt45236.kt
 contracts/listAppend.kt
@@ -773,7 +771,6 @@ evaluate/intrinsicConst/charConstructor.kt
 evaluate/intrinsicConst/equals_after.kt
 evaluate/intrinsicConst/incDec.kt
 evaluate/intrinsicConst/kCallableNameWithSideEffect.kt
-evaluate/intrinsicConst/kt58717.kt
 evaluate/longOperations.kt
 evaluate/serialization/annotationOnFakeOverride.kt
 evaluate/serialization/annotationOnTypeOnFakeOverride.kt
@@ -1753,7 +1750,6 @@ regressions/kt1779.kt
 regressions/kt2470.kt
 regressions/kt344.kt
 regressions/kt47279.kt
-regressions/kt6153.kt
 regressions/kt789.kt
 regressions/lambdaTailGuardIntersectionPublishesAny.kt
 regressions/lambdaTailSmartCastPublishedType.kt
@@ -1770,10 +1766,6 @@ regressions/localObjectExtensionReceiver.kt
 regressions/loneCarriageReturnLineBreaks.kt
 regressions/longConstStringConcat.kt
 regressions/memberExtensionContextPropertyAcrossModules.kt
-regressions/memberExtensionDependentFormalBound.kt
-regressions/memberExtensionLambdaResultsJoin.kt
-regressions/memberExtensionNullableReceiverOverload.kt
-regressions/memberExtensionRecursiveOpenBound.kt
 regressions/memberLocalFunctions.kt
 regressions/multimodule/dependencyArrayView.kt
 regressions/multimodule/dependencyContextLambdaArguments.kt

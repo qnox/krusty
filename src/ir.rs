@@ -230,9 +230,9 @@ pub use properties::{
 };
 pub use property_layouts::IrLocalPropertyLayout;
 pub use references::{
-    BoundContextUnbox, FuncRef, IrCallableReference, IrCallableReferenceTarget,
-    IrClassifierCallable, IrConstructorReferenceDeclaration, IrPropertyFunctionReference,
-    IrReferencedProperty, PropRef, ReflectedCallable,
+    record_reflective_classifiers, BoundContextUnbox, FuncRef, IrCallableReference,
+    IrCallableReferenceTarget, IrClassifierCallable, IrConstructorReferenceDeclaration,
+    IrPropertyFunctionReference, IrReferencedProperty, PropRef, ReflectedCallable,
 };
 pub use sam_target::{
     IrSamMethod, IrSamMethodFrame, IrSamPlacement, IrSamTarget, IrSamTypeParameter,
@@ -319,6 +319,24 @@ pub struct IrCheckedSubstitution {
 }
 
 impl IrCheckedSubstitution {
+    /// The common-IR form of checked FIR type arguments.
+    pub fn lower(values: &[crate::fir::FirTypeSubstitution]) -> Vec<Self> {
+        values
+            .iter()
+            .map(|substitution| Self {
+                parameter: substitution.parameter,
+                reified: substitution.reified,
+                value: substitution.value.get(),
+                reified_runtime: substitution.reified_runtime.get(),
+                additional_bounds: substitution
+                    .additional_bounds
+                    .iter()
+                    .map(|bound| bound.get())
+                    .collect(),
+            })
+            .collect()
+    }
+
     /// This substitution for the same-ordinal type parameter of `callable`, when it binds a type
     /// parameter of a dependency function: a call rewritten to another generic dependency function
     /// that declares its parameters in the same order.
@@ -2556,6 +2574,9 @@ pub struct IrFile {
     /// `get` declares the type parameter `E`, which remains a type-parameter identity rather than
     /// classifying as a value class. Only NON-NULL declared returns are recorded: a nullable value
     /// class really is boxed.
+    ///
+    /// A property read with no getter call (a checked read or a `GetField`) is recorded the same
+    /// way, so the declaration's result type survives where a target's storage type differs.
     pub call_declared_ret: crate::fx_hash::HashMap<u32, Ty>,
     /// The `ImplicitCoercion`s FIR lowering places between a call's or property read's declared
     /// result and its use-site substitution (`fun <T> f(): T` read as `Int`). Which coercion a node is comes from

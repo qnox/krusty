@@ -643,10 +643,22 @@ impl<'a> FileLowering<'a> {
                         markers.push(self.import_data(&format!("kt_type_function{arity}"))?);
                         markers.push(self.import_data("kt_type_function")?);
                     }
-                    // A function REFERENCE is a `KFunction`, and so a `KCallable`; a lambda is neither.
-                    if reference_name.is_some() {
+                    // The common publication identifies reflective functions, including
+                    // contextual references with no numbered interface.
+                    let reflective_classifiers = match &self.ir.exprs[index] {
+                        IrExpr::CallableReference(reference) => {
+                            reference.reflective_classifiers.clone()
+                        }
+                        _ => None,
+                    };
+                    if let Some(reflective_classifiers) = reflective_classifiers {
                         markers.push(self.import_data("kt_type_kcallable")?);
                         markers.push(self.import_data("kt_type_kfunction")?);
+                        for identity in reflective_classifiers.iter().copied() {
+                            if let Some(marker) = self.type_descriptor(Ty::obj_name(identity))? {
+                                markers.push(marker);
+                            }
+                        }
                     }
                     if let Some(source_arity) = suspend_source_arity {
                         if source_arity <= 22 {

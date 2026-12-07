@@ -123,7 +123,22 @@ pub(super) fn validate(
         | report_jvm_field_enum_entry_clashes(ir, diags)
         | report_jvm_field_companion_block_const_clashes(ir, diags)
         | report_delegated_property_array_clashes(ir, delegated_arrays, diags);
-    for class in &ir.classes {
+    let mut constructor_clash = false;
+    for (class_id, class) in ir.classes.iter().enumerate() {
+        if let Some(clash) = crate::ir_emit::jvm_overloads::primary_version_clash(ir, class) {
+            let primary = ir
+                .primary_constructor_diagnostic_span(class_id as krusty::ir::ClassId)
+                .or_else(|| class_clash_span(ir, class_id as krusty::ir::ClassId))
+                .unwrap_or_else(|| Span::new(0, 0));
+            let (secondary, message) = primary_version_clash_diagnostic(class, clash);
+            if let Some(secondary) = secondary {
+                report_clash(diags, primary, message.clone());
+                report_clash(diags, secondary, message);
+            } else {
+                report_clash(diags, primary, message);
+            }
+            constructor_clash = true;
+        }
         if let Err(message) = reject_duplicate_constructors(ir, class) {
             report_clash(diags, Span::new(0, 0), message);
             return Err(());
@@ -155,7 +170,7 @@ pub(super) fn validate(
     for (span, message) in local_function_clashes {
         report_clash(diags, span, message);
     }
-    if platform_clash || package_clash || local_function_clash {
+    if platform_clash || package_clash || local_function_clash || constructor_clash {
         Err(())
     } else {
         Ok(())
@@ -1436,6 +1451,78 @@ fn semantic_function_parameters(ir: &IrFile, function: FunId) -> &[krusty::types
                 .map(|signature| signature.params.as_slice())
         })
         .unwrap_or(&ir.functions[function as usize].params)
+}
+
+fn primary_version_clash_diagnostic(
+    class: &krusty::ir::IrClass,
+    clash: crate::ir_emit::jvm_overloads::PrimaryVersionClash,
+) -> (Option<Span>, String) {
+    use crate::ir_emit::jvm_overloads::PrimaryVersionClash;
+
+    let owner = class.fq_name().replace('/', ".");
+    let short_name = owner.rsplit(['.', '$']).next().unwrap_or(&owner);
+    let params = &class.ctor_args[class.constructor_prefix_count as usize..];
+    let primary = |kept: &[usize], include_defaults: bool| {
+        let parameters = kept.iter().map(|&index| {
+            let argument = &params[index];
+            (
+                argument.name.as_deref().unwrap_or("_"),
+                argument.declared_ty.unwrap_or(argument.ty),
+                include_defaults && argument.has_default,
+            )
+        });
+        render_constructor(short_name, &owner, parameters)
+    };
+    let (descriptor, versioned, secondary_span, other) = match clash {
+        PrimaryVersionClash::JvmOverload {
+            descriptor,
+            versioned,
+            jvm,
+        } => (descriptor, versioned, None, primary(&jvm, false)),
+        PrimaryVersionClash::Secondary {
+            descriptor,
+            versioned,
+            ordinal,
+            secondary,
+            secondary_has_defaults,
+        } => {
+            let constructor = &class.secondary_ctors[ordinal];
+            let parameters = secondary.iter().map(|&index| {
+                let (name, ty) = &constructor.named_params[index];
+                let default = secondary_has_defaults
+                    && constructor.defaults.get(index).is_some_and(Option::is_some);
+                (name.as_str(), *ty, default)
+            });
+            (
+                descriptor,
+                versioned,
+                constructor.lines.signature_span,
+                render_constructor(short_name, &owner, parameters),
+            )
+        }
+    };
+    (
+        secondary_span,
+        clash_message("<init>", &descriptor, &[primary(&versioned, true), other]),
+    )
+}
+
+fn render_constructor<'a>(
+    name: &str,
+    owner: &str,
+    parameters: impl IntoIterator<Item = (&'a str, krusty::types::Ty, bool)>,
+) -> String {
+    let parameters = parameters
+        .into_iter()
+        .map(|(name, ty, default)| {
+            let name = rendered_callable_name(name);
+            let ty = ty.source_name();
+            let default = if default { " = ..." } else { "" };
+            format!("{name}: {ty}{default}")
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("constructor {name}({parameters}) defined in {owner}")
 }
 
 fn reject_duplicate_constructors(ir: &IrFile, class: &krusty::ir::IrClass) -> Result<(), String> {

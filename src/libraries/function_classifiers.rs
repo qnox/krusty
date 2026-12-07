@@ -198,16 +198,22 @@ pub(crate) fn function_reference_type(function: Ty) -> Option<Ty> {
     }
     let mut arguments = signature.params.to_vec();
     arguments.push(signature.ret);
-    let classifier = FunctionClassifier {
-        kind: if signature.suspend {
+    let classifier =
+        reflective_function_classifier_identity(signature.params.len(), signature.suspend);
+    Some(Ty::obj_args_name(classifier, &arguments))
+}
+
+/// The builtin reflective function interface for the given arity and suspension family.
+pub fn reflective_function_classifier_identity(arity: usize, suspend: bool) -> TypeName {
+    FunctionClassifier {
+        kind: if suspend {
             FunctionClassKind::KSuspendFunction
         } else {
             FunctionClassKind::KFunction
         },
-        arity: signature.params.len(),
+        arity,
     }
-    .identity();
-    Some(Ty::obj_args_name(classifier, &arguments))
+    .identity()
 }
 
 fn type_parameters(arity: usize) -> (Vec<String>, Vec<Ty>, Vec<Vec<Ty>>, Vec<TypeVariance>) {

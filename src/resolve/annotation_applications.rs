@@ -11,6 +11,8 @@ use super::annotation_host_kind::AnnotationHostKind;
 use super::*;
 use crate::types::PropertyAnnotationSite;
 
+mod java_annotations;
+
 #[derive(Default)]
 pub(super) struct CheckedAnnotationApplications {
     checked: HashMap<(u32, u32), crate::types::AppliedAnnotation>,
@@ -398,6 +400,52 @@ impl Checker<'_> {
             self.check_annotation_application_for_host(scope, annotation, arguments, host);
         }
         self.active_lexical_policies.truncate(policy_depth);
+        if parameter.is_property && parameter.is_var {
+            self.check_constructor_setter_parameter_annotations(scope, parameter, include);
+        }
+    }
+
+    fn check_constructor_setter_parameter_annotations(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        parameter: &crate::ast::PropParam,
+        include: &dyn Fn(&AnnotationRef) -> bool,
+    ) {
+        let mut setter_parameters = parameter
+            .annotations
+            .iter()
+            .filter(|annotation| {
+                include(annotation)
+                    && annotation.property_site == Some(PropertyAnnotationSite::SetterParameter)
+            })
+            .peekable();
+        if setter_parameters.peek().is_none() {
+            return;
+        }
+        // Kotlinc applies the constructor property's parameter and property policies to its
+        // generated setter parameter, along with explicit setter policies. Its getter and
+        // backing field have their own policy scopes.
+        let depth = self.push_selected_declaration_policies(
+            scope,
+            &parameter.annotations,
+            &parameter.annotation_args,
+            &|annotation| {
+                include(annotation)
+                    && matches!(
+                        annotation.property_site,
+                        None | Some(
+                            PropertyAnnotationSite::ValueParameter
+                                | PropertyAnnotationSite::Property
+                                | PropertyAnnotationSite::Setter
+                                | PropertyAnnotationSite::SetterParameter
+                        )
+                    )
+            },
+        );
+        for annotation in setter_parameters {
+            self.check_required_setter_parameter_annotation(annotation);
+        }
+        self.active_lexical_policies.truncate(depth);
     }
 
     /// A field use-site on a declaration that is not a property is invalid independently of the
@@ -618,6 +666,7 @@ impl Checker<'_> {
                 }
                 FoldedApplication::Arguments(internal, applied) => (internal, applied),
             };
+        self.report_java_annotation_replacement(annotation, internal, applied.as_ref());
         self.check_ignorability_annotation(annotation, internal);
         self.check_equality_bound_feature(annotation, internal);
         // Argument failures precede host-contract failures, while a property contract precedes
@@ -645,16 +694,6 @@ impl Checker<'_> {
                 }
                 let key = (annotation.span.lo, annotation.span.hi);
                 self.applied_annotations.record(key, applied);
-                if matches!(
-                    host,
-                    AnnotationApplicationHost::Property {
-                        constructor_parameter: true,
-                        ..
-                    }
-                ) && annotation.property_site == Some(PropertyAnnotationSite::SetterParameter)
-                {
-                    self.check_required_setter_parameter_annotation(annotation);
-                }
             }
         }
         Some(internal)
@@ -952,13 +991,25 @@ impl Checker<'_> {
     ) {
         let container = self.enter_annotation_class_rung(owner.and_then(TypeName::nested_owner));
         let annotated = std::mem::replace(&mut self.annotated_classifier, owner);
+        let mut java_target = None;
+        let mut kotlin_target = None;
         for (annotation, arguments) in class.annotations.iter().zip(&class.annotation_args) {
-            self.check_non_property_annotation_application(
+            let internal = self.check_non_property_annotation_application(
                 scope,
                 annotation,
                 arguments,
                 class_host_kind(class),
             );
+            if let Some(internal) = internal {
+                if internal.matches(java_annotations::JAVA_TARGET) {
+                    java_target.get_or_insert(annotation);
+                } else if internal.matches(java_annotations::KOTLIN_TARGET) {
+                    kotlin_target.get_or_insert(annotation);
+                }
+            }
+        }
+        if let Some(java_target) = java_target {
+            self.check_java_annotation_targets(java_target, kotlin_target);
         }
         self.annotated_classifier = annotated;
         self.exit_annotation_class_rung(container);

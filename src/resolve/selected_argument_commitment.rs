@@ -266,6 +266,9 @@ impl Checker<'_> {
             args,
             arg_tys,
         } = call_args;
+        // Selection has already chosen this callable. An inapplicable member extension yielded
+        // earlier must not suppress the report-mode diagnostics of the argument re-check.
+        self.clear_retained_member_extension_rejection(call);
         let SelectedParameters {
             applied: params,
             declared: declared_params,

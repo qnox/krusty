@@ -75,8 +75,8 @@ pub(crate) struct SettledGeneratedClassNames {
     /// with the file's declarations under the naming walk's names; these replace them when the
     /// classes are realized. Empty when the naming walk's names are final.
     pub classes: HashMap<DeclId, LocalClassNameProvenance>,
-    /// Each `KCallable.name` read of a reference that binds no value, by the name it reads.
-    pub name_reads: HashMap<ExprId, Box<str>>,
+    /// Each `KCallable.name` read kotlinc replaces by the name it reads.
+    pub name_reads: HashMap<ExprId, ReferenceNameRead>,
 }
 
 impl SettledGeneratedClassNames {
@@ -128,12 +128,29 @@ pub(crate) struct ResolvedNamingFacts {
 /// The `KCallable.name` reads kotlinc replaces by the name they read.
 #[derive(Default)]
 pub(crate) struct ReferenceNameReads {
-    /// Each read, with the reference it reads the name of and that name. The reference is never
-    /// created, so it takes no position.
-    pub reads: HashMap<ExprId, (ExprId, Box<str>)>,
+    /// Each read, with the reference it reads the name of and what replaces it. The reference is
+    /// never created, so it takes no position.
+    pub reads: HashMap<ExprId, (ExprId, ReferenceNameRead)>,
     /// Whether the checked fragment released other declarations' syntax. Such a file cannot be
     /// walked again, so its reads are folded without renumbering the classes around them.
     pub released_syntax: bool,
+}
+
+/// What replaces a `KCallable.name` read of a reference literal: the selected declaration's name,
+/// after the value the reference binds, which kotlinc still evaluates for its effects.
+#[derive(Clone, Debug)]
+pub(crate) struct ReferenceNameRead {
+    pub name: Box<str>,
+    pub receiver: Option<NameReadReceiver>,
+}
+
+/// The value a folded name read evaluates and discards.
+#[derive(Clone, Debug)]
+pub(crate) enum NameReadReceiver {
+    /// The receiver expression written before `::`.
+    Expression(ExprId),
+    /// The singleton object the reference binds (`Object::member`).
+    Singleton(crate::types::TypeName),
 }
 
 /// Replay the naming walk of `file` knowing what resolution decided, from the sequence positions
@@ -147,7 +164,7 @@ pub(crate) fn settle_generated_class_names(
         .name_reads
         .reads
         .iter()
-        .map(|(read, (_, name))| (*read, name.clone()))
+        .map(|(read, (_, replacement))| (*read, replacement.clone()))
         .collect();
     if resolved.converted.is_empty()
         && resolved.contract_descriptions.is_empty()

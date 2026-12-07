@@ -507,3 +507,17 @@ fun suppressed(x: Any, y: Any): Boolean {
         expected
     );
 }
+
+#[test]
+fn an_equals_override_reports_an_intersection_of_unrelated_inherited_bounds() {
+    if !kotlinc_admits_equality_bound() {
+        return;
+    }
+    let source = include_str!("fixtures/InheritedEqualityIntersection.kt");
+    let mut args = common::language_directives::kotlinc_args(source);
+    args.push("-Xrender-internal-diagnostic-names".into());
+    common::assert_error_blocks_match_kotlinc(
+        &[("InheritedEqualityIntersection.kt", source)],
+        &args,
+    );
+}
