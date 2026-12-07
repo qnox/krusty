@@ -78,6 +78,14 @@ pub(in super::super) struct PropertyAbi {
 }
 
 impl PropertyAbi {
+    /// The classifier a member property belongs to.
+    pub(in super::super) fn owner(&self) -> Option<TypeName> {
+        match self.placement {
+            PropertyPlacement::Member { owner } => Some(owner),
+            PropertyPlacement::Package | PropertyPlacement::CompanionBlock => None,
+        }
+    }
+
     fn receiver(&self) -> Option<Ty> {
         match self.placement {
             PropertyPlacement::Package | PropertyPlacement::CompanionBlock => None,
@@ -694,10 +702,83 @@ impl BodyLowering<'_, '_, '_> {
         }
     }
 
+    /// Whether the entry points of a property another file declares take a receiver.
+    pub(in super::super) fn module_property_has_receiver(
+        &self,
+        target: &PropertyId,
+    ) -> Result<bool, Unsupported> {
+        Ok(self.file.imported_property(target)?.receiver().is_some())
+    }
+
+    /// Read a property another file of this module declares for a reference to it, which holds its
+    /// receiver as an evaluated value rather than an expression.
+    pub(in super::super) fn module_property_get_of(
+        &mut self,
+        target: &PropertyId,
+        receiver: Option<Value>,
+    ) -> Result<Option<Value>, Unsupported> {
+        let abi = self.file.imported_property(target)?;
+        let arguments = module_property_reference_operands(&abi, receiver)?;
+        let id = self.file.import(
+            &abi.getter_symbol(self.file.module_name),
+            &abi.getter_parameters(),
+            abi.ty,
+        )?;
+        let func_ref = self.func_ref(id);
+        let call = self.emit_call(func_ref, &arguments)?;
+        Ok(self.builder.inst_results(call).first().copied())
+    }
+
+    /// Assign a property another file of this module declares for a reference to it; `value` is
+    /// already at the declared type.
+    pub(in super::super) fn module_property_set_of(
+        &mut self,
+        target: &PropertyId,
+        receiver: Option<Value>,
+        value: Value,
+    ) -> Result<(), Unsupported> {
+        let abi = self.file.imported_property(target)?;
+        if !abi.writable {
+            return Err("a read-only cross-file property was written"
+                .to_string()
+                .into());
+        }
+        let mut arguments = module_property_reference_operands(&abi, receiver)?;
+        arguments.push(value);
+        let id = self.file.import(
+            &abi.setter_symbol(self.file.module_name),
+            &abi.setter_parameters(),
+            Ty::Unit,
+        )?;
+        let func_ref = self.func_ref(id);
+        self.emit_call(func_ref, &arguments)?;
+        Ok(())
+    }
+
     /// The type a read of a property declared in another file produces: the declared type the
     /// getter returns. A consumer adapts it to its own use-site type the way it adapts a read of a
     /// property this file declares.
     pub(in super::super) fn module_property_ty(&self, target: &PropertyId) -> Option<Ty> {
         self.file.imported_property(target).ok().map(|abi| abi.ty)
+    }
+}
+
+/// The entry-point operands a reference passes: its receiver, which the declaring classifier's
+/// carrier already holds, and none of the declared operands a reference cannot carry.
+fn module_property_reference_operands(
+    abi: &PropertyAbi,
+    receiver: Option<Value>,
+) -> Result<Vec<Value>, Unsupported> {
+    if !abi.parameters.is_empty() {
+        return Err(declined!(
+            "a reference to a cross-file property taking accessor operands"
+        ));
+    }
+    match (abi.receiver(), receiver) {
+        (None, None) => Ok(Vec::new()),
+        (Some(_), Some(receiver)) => Ok(vec![receiver]),
+        _ => Err(declined!(
+            "a reference to a cross-file property whose receiver does not match its placement"
+        )),
     }
 }

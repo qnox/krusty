@@ -97,6 +97,10 @@ enum Access {
         setter: Option<FunId>,
         receiver: bool,
     },
+    /// A property another file of the module declares, reached through that file's getter and
+    /// setter entry points ([`BodyLowering::module_property_get_of`]). The receiver of a member is
+    /// the bound one or the argument; a package property has none.
+    Imported { property: krusty::fir::PropertyId },
     /// A property reached through accessors that want more than [`Access::Accessor`] hands them:
     /// context parameters, a dispatching class, or both a class instance and an extension
     /// receiver. The object holds the values it bound for the context parameters, and `get`/`set`
@@ -547,7 +551,35 @@ impl<'a> FileLowering<'a> {
         contexts: usize,
         arity: usize,
     ) -> Option<Site> {
-        let checked = self.ir.checked_properties.get(property)?;
+        let Some(checked) = self.ir.checked_properties.get(property) else {
+            // A property of another file of this module has no declaration here, only the module
+            // record its entry points are named from. Context and extension operands are not
+            // carried by this object, so such a property is left to decline by name.
+            let record = self.ir.referenced_module_properties.get(property)?;
+            let abi = self.imported_property(property).ok()?;
+            // A value class's members take the projected value, which a reference's carrier is not.
+            let owned_by_value_class = abi
+                .owner()
+                .is_some_and(|owner| self.values.is_value_class(owner));
+            if !abi.parameters.is_empty()
+                || contexts != 0
+                || owned_by_value_class
+                || !self.is_imported_property(property)
+            {
+                return None;
+            }
+            return Some(Site {
+                name: record.name.clone(),
+                access: Access::Imported {
+                    property: *property,
+                },
+                ty: abi.ty,
+                mutable,
+                bound,
+                contexts,
+                arity,
+            });
+        };
         let access = match self.ir.local_property_layouts.get(property) {
             // A top-level extension property: one receiver, which this object carries or is handed.
             Some(IrLocalPropertyLayout::TopLevelAccessor {
@@ -891,6 +923,15 @@ impl<'a> FileLowering<'a> {
                         body.null_check(object)?;
                         body.property_read_of(class, index, object)?
                     }
+                    Access::Imported { property } => {
+                        let object = body
+                            .module_property_has_receiver(&property)?
+                            .then(|| receiver(body, params, receiver_offset));
+                        if let Some(object) = object {
+                            body.null_check(object)?;
+                        }
+                        body.module_property_get_of(&property, object)?
+                    }
                     Access::Accessor {
                         getter,
                         receiver: takes_receiver,
@@ -975,6 +1016,23 @@ impl<'a> FileLowering<'a> {
                             return Err(declined!("a `Unit` value assigned to `{name}`"));
                         };
                         body.property_write_of(class, index, object, value)?;
+                    }
+                    Access::Imported { property } => {
+                        let ty = body.module_property_ty(&property).ok_or_else(|| {
+                            declined!("a cross-file property `{name}` with no declared type")
+                        })?;
+                        let object = body
+                            .module_property_has_receiver(&property)?
+                            .then(|| receiver(body, params, receiver_offset));
+                        if let Some(object) = object {
+                            body.null_check(object)?;
+                        }
+                        let written =
+                            body.check_erased_value(params[2], ty, ErasureOwner::default())?;
+                        let Some(value) = body.convert(written, Some(any()), ty)? else {
+                            return Err(declined!("a `Unit` value assigned to `{name}`"));
+                        };
+                        body.module_property_set_of(&property, object, value)?;
                     }
                     Access::Accessor {
                         setter,
