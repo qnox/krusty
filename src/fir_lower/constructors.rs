@@ -558,7 +558,9 @@ pub(super) fn finalize_constructors(
             match target {
                 IrCheckedConstructorTarget::Module(callable) => {
                     let callable = index
-                        .callable(callable)
+                        .callable(super::expect_realization::realized_callable(
+                            index, callable,
+                        ))
                         .ok_or(FirFileLoweringFailure::MissingCallable(declaration))?;
                     let signature = index
                         .signature(callable.declaration)
@@ -848,18 +850,21 @@ fn push_no_arg_constructors(index: &ResolvedModuleIndex, ir: &mut IrFile) {
         // A selected constructor with parameters defaults every one; kotlinc calls it with all
         // of them omitted, through its defaults constructor.
         let (target, target_params, external_target) = match superclass_constructor {
-            crate::fir::NoArgSuperConstructor::Declared(constructor) => (
-                module_constructor_target(index, constructor)
-                    .expect("a selected source constructor has a published header"),
-                index
-                    .signature(constructor)
-                    .expect("a selected source constructor has a published signature")
-                    .parameters
-                    .iter()
-                    .map(|parameter| parameter.get())
-                    .collect::<Vec<_>>(),
-                None,
-            ),
+            crate::fir::NoArgSuperConstructor::Declared(constructor) => {
+                let constructor = index.realized_declaration(constructor);
+                (
+                    module_constructor_target(index, constructor)
+                        .expect("a selected source constructor has a published header"),
+                    index
+                        .signature(constructor)
+                        .expect("a selected source constructor has a published signature")
+                        .parameters
+                        .iter()
+                        .map(|parameter| parameter.get())
+                        .collect::<Vec<_>>(),
+                    None,
+                )
+            }
             crate::fir::NoArgSuperConstructor::External {
                 declaration,
                 parameters,

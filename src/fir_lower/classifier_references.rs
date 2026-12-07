@@ -435,21 +435,27 @@ impl BodyLowering<'_> {
                 declaration: target,
                 annotation,
             } => {
+                let declaration = self
+                    .index
+                    .callable(super::expect_realization::realized_callable(
+                        self.index, *target,
+                    ))
+                    .ok_or(FirLoweringFailure::MissingCallable(*target))?
+                    .declaration;
+                let classifier = self
+                    .index
+                    .enclosing_classifier(declaration)
+                    .ok_or(FirLoweringFailure::MissingCallable(*target))?
+                    .classifier;
                 let primary_in_current_file = self
                     .index
-                    .callable(*target)
-                    .and_then(|callable| self.index.declaration_anchor(callable.declaration))
+                    .declaration_anchor(declaration)
                     .is_some_and(|anchor| anchor.sibling == 0)
                     && self.ir.class_id_by_name(classifier).is_some();
                 let parameter_types = parameters
                     .iter()
                     .map(|parameter| parameter.get())
                     .collect::<Vec<_>>();
-                let declaration = self
-                    .index
-                    .callable(*target)
-                    .ok_or(FirLoweringFailure::MissingCallable(*target))?
-                    .declaration;
                 let constructor_target =
                     super::constructors::module_constructor_target(self.index, declaration)
                         .ok_or(FirLoweringFailure::MissingCallable(*target))?;

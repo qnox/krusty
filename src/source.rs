@@ -161,14 +161,11 @@ pub struct SourceFragments {
         crate::fx_hash::HashMap<crate::fir::DeclarationId, ActualizedAliasFunction>,
     /// The identities an `expect` classifier shares with the `actual typealias` actualizing it.
     aliased_expects: crate::fx_hash::HashSet<crate::types::TypeName>,
-    /// Source properties that implement properties of an alias-actualized expect classifier.
-    actualized_member_properties:
+    /// Complete checked declaration pairs, including declarations inside actualized classifiers.
+    actualized_declarations:
         crate::fx_hash::HashMap<crate::fir::DeclarationId, crate::fir::DeclarationId>,
-    /// Each top-level `expect` function or property a common source binds by its own signature,
-    /// with the source of the `actual` replacing it. A source that sees that `actual` sees it in
-    /// the `expect`'s place.
-    replaced_expects:
-        crate::fx_hash::HashMap<crate::fir::DeclarationId, (crate::fir::DeclarationId, u32)>,
+    /// The actual's source where a retained top-level expect is shadowed during source resolution.
+    replaced_expects: crate::fx_hash::HashMap<crate::fir::DeclarationId, u32>,
 }
 
 impl SourceFragments {
@@ -191,7 +188,7 @@ impl SourceFragments {
             alias_sources: Default::default(),
             actualized_alias_functions: Default::default(),
             aliased_expects: Default::default(),
-            actualized_member_properties: Default::default(),
+            actualized_declarations: Default::default(),
             replaced_expects: Default::default(),
         }
     }
@@ -237,14 +234,15 @@ impl SourceFragments {
         &mut self,
         replaced_expects: impl IntoIterator<Item = ReplacedExpect>,
     ) {
-        self.replaced_expects
-            .extend(replaced_expects.into_iter().map(
-                |ReplacedExpect {
-                     expect,
-                     actual,
-                     actual_source,
-                 }| (expect, (actual, actual_source)),
-            ));
+        for ReplacedExpect {
+            expect,
+            actual,
+            actual_source,
+        } in replaced_expects
+        {
+            self.actualized_declarations.insert(expect, actual);
+            self.replaced_expects.insert(expect, actual_source);
+        }
     }
 
     /// Record the source of the `expect` each `actual` declaration actualizes. An
@@ -309,9 +307,9 @@ impl SourceFragments {
         &self,
         declaration: crate::fir::DeclarationId,
     ) -> Option<crate::fir::DeclarationId> {
-        self.replaced_expects
-            .get(&declaration)
-            .map(|&(actual, _)| actual)
+        self.is_replaced_expect(declaration)
+            .then(|| self.actualized_declaration(declaration))
+            .flatten()
     }
 
     /// A source of the compiled leaf sees every fragment of this compilation. Source-level
@@ -320,21 +318,20 @@ impl SourceFragments {
         self.compiled_leaf_source
     }
 
-    pub(crate) fn publish_actualized_member_properties(
+    pub(crate) fn publish_actualized_declarations(
         &mut self,
-        properties: crate::fx_hash::HashMap<crate::fir::DeclarationId, crate::fir::DeclarationId>,
+        pairs: impl IntoIterator<Item = crate::fir::ActualizedDeclarationPair>,
     ) {
-        self.actualized_member_properties = properties;
+        self.actualized_declarations
+            .extend(pairs.into_iter().map(|pair| (pair.expect, pair.actual)));
     }
 
-    /// The physical declaration a checked property access uses. A common fragment still
-    /// type-checks against its expect declaration.
-    pub(crate) fn realizing_property(
+    /// Resolve a checked expect identity to its paired platform declaration.
+    pub(crate) fn actualized_declaration(
         &self,
-        expected: crate::fir::DeclarationId,
+        expect: crate::fir::DeclarationId,
     ) -> Option<crate::fir::DeclarationId> {
-        self.replacing_actual(expected)
-            .or_else(|| self.actualized_member_properties.get(&expected).copied())
+        self.actualized_declarations.get(&expect).copied()
     }
 
     /// Whether a reference in source `from` sees the `typealias` `identity`.
@@ -351,7 +348,7 @@ impl SourceFragments {
         declared_in: Option<u32>,
         declaration: Option<crate::fir::DeclarationId>,
     ) -> bool {
-        if let Some(&(_, actual_source)) =
+        if let Some(&actual_source) =
             declaration.and_then(|declaration| self.replaced_expects.get(&declaration))
         {
             let fragment =

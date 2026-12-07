@@ -1053,7 +1053,9 @@ impl BodyLowering<'_> {
             } => {
                 let callable = self
                     .index
-                    .callable(*target)
+                    .callable(super::expect_realization::realized_callable(
+                        self.index, *target,
+                    ))
                     .ok_or(FirLoweringFailure::MissingCallable(*target))?;
                 let classifier = self
                     .index

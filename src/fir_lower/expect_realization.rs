@@ -21,11 +21,8 @@ pub(super) fn realized_property(index: &ResolvedModuleIndex, property: PropertyI
     index
         .property(property)
         .and_then(|header| {
-            index
-                .source_fragments()
-                .realizing_property(header.declaration)
+            index.property_for_declaration(index.realized_declaration(header.declaration))
         })
-        .and_then(|actual| index.property_for_declaration(actual))
         .unwrap_or(property)
 }
 

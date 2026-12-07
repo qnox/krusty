@@ -420,8 +420,7 @@ struct ActualizedHeaders {
     replaced_expects: Vec<crate::source::ReplacedExpect>,
     alias_functions:
         crate::fx_hash::HashMap<crate::fir::DeclarationId, crate::source::ActualizedAliasFunction>,
-    actualized_member_properties:
-        crate::fx_hash::HashMap<crate::fir::DeclarationId, crate::fir::DeclarationId>,
+    actualized_declarations: Vec<crate::fir::ActualizedDeclarationPair>,
     /// The `actual` declarations that actualized something.
     targets: crate::fx_hash::HashSet<crate::fir::DeclarationId>,
     /// Each `actual`, members included, and the source of the `expect` it stands for.
@@ -482,19 +481,6 @@ fn actualize_headers_and_collect_inherited_defaults(
         .filter(|pair| headers.type_alias_identity(pair.actual).is_some())
         .map(|pair| (pair.expect, pair.actual))
         .collect::<crate::fx_hash::HashMap<_, _>>();
-    let actualized_member_properties = pairs
-        .iter()
-        .filter(|pair| {
-            headers.stub(pair.expect).is_some_and(|stub| {
-                stub.kind == crate::fir::DeclarationKind::Property
-                    && std::iter::successors(Some(pair.expect), |&member| {
-                        headers.declarations.anchor(member)?.owner
-                    })
-                    .any(|owner| aliased.contains_key(&owner))
-            })
-        })
-        .map(|pair| (pair.expect, pair.actual))
-        .collect();
     let common_expects = pairs
         .iter()
         .filter(|_| fragmented)
@@ -538,7 +524,7 @@ fn actualize_headers_and_collect_inherited_defaults(
         })
         .collect();
     let mut work = Vec::new();
-    for pair in pairs {
+    for &pair in &pairs {
         let Some(source_declaration) = headers.syntax.declaration(pair.expect) else {
             continue;
         };
@@ -613,7 +599,7 @@ fn actualize_headers_and_collect_inherited_defaults(
         common_expects,
         replaced_expects,
         alias_functions,
-        actualized_member_properties,
+        actualized_declarations: pairs,
         targets: actualized_targets,
         expect_sources,
         defaults: work,
@@ -1570,7 +1556,7 @@ where
             aliased_expects,
             replaced_expects,
             alias_functions,
-            actualized_member_properties,
+            actualized_declarations,
         ),
         incompatible_expects,
         unactualized_members,
@@ -1588,7 +1574,7 @@ where
             common_expects,
             replaced_expects,
             alias_functions,
-            actualized_member_properties,
+            actualized_declarations,
             targets: actualized_targets,
             expect_sources,
             defaults,
@@ -1651,7 +1637,7 @@ where
                     .collect::<Vec<_>>(),
                 replaced_expects,
                 alias_functions,
-                actualized_member_properties,
+                actualized_declarations,
             ),
             incompatible,
             unactualized_members,
@@ -1720,7 +1706,7 @@ where
         .publish_actualized_alias_functions(alias_functions);
     symbols
         .source_fragments
-        .publish_actualized_member_properties(actualized_member_properties);
+        .publish_actualized_declarations(actualized_declarations);
     if multiplatform {
         report_unmatched_expect_roots(
             UnmatchedExpectRoots {
