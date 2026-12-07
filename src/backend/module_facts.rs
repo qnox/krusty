@@ -806,8 +806,15 @@ impl BackendModuleFacts {
         index: &crate::fir::ResolvedModuleIndex,
         represents: &dyn Fn(TypeName) -> bool,
     ) -> Self {
+        let names = crate::ir::actualized_classifier_identities(
+            &self.actualized_expects,
+            &self.actualized_nested_expects,
+        );
+        let realizes = crate::ir::IdentityRemap::classifiers(&names);
         self.classes = super::class_tables::module_classes::ModuleClasses::from_resolved_index(
-            index, represents,
+            index,
+            represents,
+            &|classifier| realizes.classifier(classifier),
         );
         self
     }
