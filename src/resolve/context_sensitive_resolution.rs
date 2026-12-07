@@ -5,7 +5,7 @@
 
 use super::{
     Checker, CheckerScope, ExprLowering, ImplicitReceiver, PropertyReadSelection,
-    TopLevelPropertySelection,
+    ResolvedPropertyAccess, TopLevelPropertySelection,
 };
 use crate::ast::{Expr, ExprId};
 use crate::symbol_resolver::InheritedNestedClassifier;
@@ -73,11 +73,15 @@ impl Checker<'_> {
                 Some(Ty::Error)
             }
             InheritedNestedClassifier::NotFound => {
-                let associated = self.select_qualified_associated_property(scope, owner, name);
-                if matches!(&associated, TopLevelPropertySelection::Selected(property)
-                    if self.receiver_is_assignable(property.property.ty, expected))
+                if let Some(property) = self
+                    .context_sensitive_associated_property(scope, owner, name, expected)
+                    .ok()?
                 {
-                    return self.record_receiverless_property_read(expression, name, associated);
+                    return self.record_receiverless_property_read(
+                        expression,
+                        name,
+                        TopLevelPropertySelection::Selected(property),
+                    );
                 }
                 if let Some((owner, property)) = self.classifier_property_for_owner(owner, name) {
                     let ty = property.ty;
@@ -92,13 +96,6 @@ impl Checker<'_> {
                         },
                     );
                     return Some(ty);
-                }
-                if let Some(property) = self.resolver().associated_property(owner, name) {
-                    let ty = property.ty;
-                    if !self.receiver_is_assignable(ty, expected) {
-                        return None;
-                    }
-                    return Some(self.record_associated_property(Some(expression), property, true));
                 }
                 if let Some(constant) = self.classifier_companion_constant(owner, name) {
                     let ty = constant.ty;
@@ -173,19 +170,14 @@ impl Checker<'_> {
                 }
             }
         }
+        match self.context_sensitive_associated_property(scope, owner, name, expected) {
+            Ok(Some(_)) => return true,
+            Ok(None) => {}
+            Err(()) => return false,
+        }
         if self
             .classifier_property_for_owner(owner, name)
             .is_some_and(|(_, property)| self.receiver_is_assignable(property.ty, expected))
-        {
-            return true;
-        }
-        if matches!(self.select_qualified_associated_property(scope, owner, name),
-            TopLevelPropertySelection::Selected(property)
-                if self.receiver_is_assignable(property.property.ty, expected))
-            || self
-                .resolver()
-                .associated_property(owner, name)
-                .is_some_and(|property| self.receiver_is_assignable(property.ty, expected))
         {
             return true;
         }
@@ -197,6 +189,29 @@ impl Checker<'_> {
         }
         self.context_sensitive_companion_property(scope, owner, name, expected)
             .is_some()
+    }
+
+    /// An expected type contributes a receiverless name only with one applicable property.
+    /// A failed selection leaves the unqualified name unresolved, as in kotlinc. A qualified
+    /// read instead reports the selector's missing context or ambiguity as its own diagnostic.
+    fn context_sensitive_associated_property(
+        &self,
+        scope: &CheckerScope<'_>,
+        owner: TypeName,
+        name: &str,
+        expected: Ty,
+    ) -> Result<Option<Box<ResolvedPropertyAccess>>, ()> {
+        match self.select_qualified_associated_property(scope, owner, name) {
+            TopLevelPropertySelection::None => Ok(None),
+            TopLevelPropertySelection::Selected(property)
+                if self.receiver_is_assignable(property.property.ty, expected) =>
+            {
+                Ok(Some(property))
+            }
+            TopLevelPropertySelection::Selected(_)
+            | TopLevelPropertySelection::Ambiguous
+            | TopLevelPropertySelection::MissingContext(..) => Err(()),
+        }
     }
 
     /// Select on the expected classifier's companion just as an explicit qualifier would.
