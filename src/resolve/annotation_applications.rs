@@ -19,12 +19,12 @@ pub(super) use deprecation::{emit_annotation_deprecations, CheckedAnnotationUse}
 #[derive(Default)]
 pub(super) struct CheckedAnnotationApplications {
     checked: HashMap<(u32, u32), crate::types::AppliedAnnotation>,
-    pub(super) deprecation_uses: Vec<CheckedAnnotationUse>,
     discarded: crate::fx_hash::HashSet<(u32, u32)>,
     suppressed_source_property_applications: crate::fx_hash::HashSet<(u32, u32)>,
     /// The folded default of each element of a source annotation class that declares one, by
     /// class, in declaration order.
     element_defaults: HashMap<TypeName, Vec<(String, crate::types::AnnotationValue)>>,
+    pub(super) deprecation_uses: Vec<CheckedAnnotationUse>,
 }
 
 impl CheckedAnnotationApplications {
