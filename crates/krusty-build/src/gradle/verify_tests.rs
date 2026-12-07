@@ -27,18 +27,22 @@ fn verify_task_reports_krusty_against_kotlinc() {
         .map(without_measurements)
         .collect::<Vec<_>>();
     let report_dir = root.join("build/reports/krusty-verify");
-    assert_eq!(
-        reports,
-        [
-            "krusty verify: :compileKotlin: 1 of 1 classes byte-identical, output identical".to_string(),
-            "krusty verify: :compileTestKotlin: unsupported, left to kotlinc: krusty does not support compilerOptions.extraWarnings".to_string(),
-            "krusty verify: 1/2 compilations compiled (1 byte-identical), 0 failed, 1 unsupported; 100.0% of classes byte-identical".to_string(),
-            format!("report: {}", report_dir.join("krusty-verify.html").display()),
-            format!(
-                "submit it to help prioritize krusty: open the report's issue button, or paste {} into https://github.com/qnox/krusty/issues/new",
-                report_dir.join("krusty-verify-issue.md").display()
-            ),
-        ],
+    let expected = [
+        "krusty verify: :compileKotlin: 1 of 1 classes byte-identical, output identical".to_string(),
+        "krusty verify: :compileTestKotlin: unsupported, left to kotlinc: krusty does not support compilerOptions.extraWarnings".to_string(),
+        "krusty verify: 1/2 compilations compiled (1 byte-identical), 0 failed, 1 unsupported; 100.0% of classes byte-identical".to_string(),
+        format!("report: {}", report_dir.join("krusty-verify.html").display()),
+        format!(
+            "submit it to help prioritize krusty: open the report's issue button, or paste {} into https://github.com/qnox/krusty/issues/new",
+            report_dir.join("krusty-verify-issue.md").display()
+        ),
+    ];
+    // Independent verification tasks can finish in either order. Both complete events must
+    // precede the final summary; an extra, missing or duplicated event still fails.
+    let mut other_completion_order = expected.clone();
+    other_completion_order.swap(0, 1);
+    assert!(
+        reports == expected || reports == other_completion_order,
         "{output}"
     );
 
