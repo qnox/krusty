@@ -19,8 +19,6 @@ pub(super) struct ValueClassDeclaration {
     pub(super) parameter_count: usize,
     pub(super) jvm_inline: bool,
     pub(super) final_class: bool,
-    /// An `expect` declaration whose language release lets it omit the primary constructor.
-    pub(super) constructor_optional: bool,
 }
 
 /// How the declaration is represented once its shape is checked.
@@ -30,9 +28,6 @@ pub(super) enum ValueClassRepresentation {
     Inline,
     /// A boxed full value class with structural `equals`/`hashCode`/`toString`.
     Full,
-    /// An `expect` declaration without a constructor: its `actual` fixes the representation, so
-    /// it is collected as an ordinary class.
-    Expected,
     /// Rejected with a diagnostic; collected as an ordinary class.
     Rejected,
 }
@@ -50,9 +45,6 @@ impl ValueClassDeclaration {
         // `inline` modifier declares the class inline on every target.
         let jvm_inline = self.keyword.declares_inline || (annotation_required && self.jvm_inline);
         let Some(parameters) = self.parameters else {
-            if self.constructor_optional {
-                return ValueClassRepresentation::Expected;
-            }
             let missing = if !full_value_classes {
                 "primary constructor is required for value classes."
             } else if jvm_inline {

@@ -112,9 +112,6 @@ pub struct FileLanguagePolicy {
     pub unsupported_full_value_classes: Option<crate::diag::NamedMessage>,
     /// `+ExplicitInlineValueClassesSyntax`: `inline value class` declares an inline class.
     pub explicit_inline_value_classes: bool,
-    /// `+AllowExpectValueClassesWithNoPrimaryConstructor`: an `expect value class` may omit its
-    /// primary constructor; its `actual` fixes the representation.
-    pub expect_value_classes_without_primary_constructor: bool,
     /// `+AllowSmartCastsOnValueClassUnderlyingProperties`: a value class's component declared in
     /// another module is a stable smart-cast subject.
     pub smart_cast_value_class_components: bool,
