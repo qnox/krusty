@@ -321,6 +321,19 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             wasm: None,
             otherwise: &[],
         }),
+        Quirk::NativeReflectionRejectsRecursiveTypeParameterBounds => Some(Defect {
+            fixed_on: &[KotlincPlatform::Jvm],
+            source: include_str!("kotlinc_defects/recursiveCallableReturnType.kt"),
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Answer(
+                "Type parameters with recursive bounds are not yet supported in reflection"
+                    .to_string(),
+            ),
+            fixed: Outcome::Answer("OK".to_string()),
+            wasm: None,
+            otherwise: &[],
+        }),
         Quirk::NativeIntegerDivisionByZeroHasNoMessage => Some(Defect {
             fixed_on: &[KotlincPlatform::Jvm],
             source: INTEGER_DIVISION_BY_ZERO_MESSAGE,
