@@ -622,16 +622,31 @@ impl crate::assignable::TypeOracle for MaterializedClassModel<'_> {
     }
 }
 
-/// Constructor bounds use serialized local class headers before any instance of the argument
-/// class is needed. A private argument's place in the producer's hierarchy does not depend on
-/// the order in which the consumer links executable bodies.
-pub(super) struct ConstructorClassModel<'a> {
+/// The class model `materialized`, with the hierarchy of each class `module` keeps private read
+/// from its serialized header. A private class's place in the producer's hierarchy does not
+/// depend on the order in which the consumer links executable bodies: a constructor bound, or a
+/// lambda's value of a private class an inline function constructs, is checked before any
+/// instance of the class is needed.
+pub(super) struct DeclaredClassModel<'a> {
     pub(super) bodies: &'a KlibDeclarationBodies,
     pub(super) module: &'a str,
     pub(super) materialized: MaterializedClassModel<'a>,
 }
 
-impl ConstructorClassModel<'_> {
+impl DeclaredClassModel<'_> {
+    /// Whether `sub` is a subtype of `sup`, as [`MaterializedClassModel::is_subtype`] decides it,
+    /// with the header of a private class `sub` names as evidence of its hierarchy.
+    pub(super) fn is_subtype(&self, parameters: &KlibTypeParameters, sub: Ty, sup: Ty) -> bool {
+        let declared = matches!(
+            sub.non_null().kind(),
+            TyKind::Obj(name, _) if self.local_header(name).is_some()
+        );
+        if !declared {
+            return self.materialized.is_subtype(parameters, sub, sup);
+        }
+        super::type_evidence::ordinary_subtype(Some(self), parameters, sub, sup)
+    }
+
     fn local_header(&self, name: TypeName) -> Option<(&KlibIrArena, &KlibIrClass)> {
         self.bodies
             .module_local_classes(self.module)
@@ -651,7 +666,7 @@ impl ConstructorClassModel<'_> {
     }
 }
 
-impl crate::assignable::TypeOracle for ConstructorClassModel<'_> {
+impl crate::assignable::TypeOracle for DeclaredClassModel<'_> {
     fn direct_supertypes(&self, ty: Ty) -> Vec<Ty> {
         let TyKind::Obj(name, arguments) = ty.kind() else {
             return self.materialized.direct_supertypes(ty);
