@@ -862,6 +862,16 @@ impl BodyLowering<'_> {
                     dispatch_receiver.ok_or(FirLoweringFailure::UnsupportedCallableReference(
                         crate::fir::CallableId::from_raw(0),
                     ))?;
+                // A common source selects the expect declaration. Its nonvirtual call must
+                // name the implementation that the same module publishes for that declaration.
+                let realized_declaration = declaration.map(|target| match target {
+                    crate::fir::ResolvedFunctionOverrideTarget::Module(callable) => {
+                        crate::fir::ResolvedFunctionOverrideTarget::Module(
+                            super::expect_realization::realized_callable(self.index, callable),
+                        )
+                    }
+                    external => external,
+                });
                 // The semantic super target stays explicit through common lowering. A provider may
                 // already have fixed its physical descriptor; source declarations leave it empty.
                 let callee = crate::ir::Callee::Super {
@@ -874,10 +884,14 @@ impl BodyLowering<'_> {
                             crate::ir::IrSuperCallKind::Function
                         }
                         crate::fir::FirSuperCallKind::PropertyGetter(property) => {
-                            crate::ir::IrSuperCallKind::PropertyGetter(*property)
+                            crate::ir::IrSuperCallKind::PropertyGetter(
+                                super::expect_realization::realized_property(self.index, *property),
+                            )
                         }
                         crate::fir::FirSuperCallKind::PropertySetter(property) => {
-                            crate::ir::IrSuperCallKind::PropertySetter(*property)
+                            crate::ir::IrSuperCallKind::PropertySetter(
+                                super::expect_realization::realized_property(self.index, *property),
+                            )
                         }
                     },
                     name: name.clone(),
@@ -886,7 +900,7 @@ impl BodyLowering<'_> {
                     interface: *interface,
                     realization: *realization,
                     descriptor: descriptor.clone(),
-                    declaration: *declaration,
+                    declaration: realized_declaration,
                     defaults,
                     source_member: *source_member,
                 };
