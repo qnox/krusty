@@ -8,6 +8,13 @@
 
 use super::*;
 
+/// Why a published property declaration does or does not decide an explicit backing-field load.
+enum PublishedBackingFieldLoad {
+    Loads(bool),
+    NoHeader,
+    UnknownOwner,
+}
+
 impl Checker<'_> {
     /// Check a name with its expected type visible to an explicit-backing-field read.
     /// [`Checker::expr`] takes `expected` before the name is resolved, so the refinement
@@ -253,44 +260,123 @@ impl Checker<'_> {
 
     /// Whether the selected property's access is a field load rather than a dispatched getter.
     /// Only a declaration whose modifiers say it does not dispatch takes the field load. A read
-    /// that has no selected declaration, no published header, or no known owner kind is a
-    /// frontend error and stays a getter.
+    /// with no selected declaration, no published header, or no known owner kind is a frontend
+    /// error and stays a getter. A body-local class may have no stable declaration; its source
+    /// property is the declaration the read already recorded, and that read is not an error.
     fn backing_field_property_loads_directly(&mut self, expression: ExprId) -> bool {
         let selected = match self.expr_lowers.get(&expression) {
             Some(ExprLowering::MemberPropertyRead {
-                stable_declaration: Some(declaration),
+                stable_declaration,
+                source_member,
                 owner,
                 ..
-            }) => Some((*declaration, *owner)),
+            }) => Some((*stable_declaration, *source_member, *owner)),
             _ => None,
         };
-        let Some((declaration, owner)) = selected else {
+        let Some((stable_declaration, source_member, owner)) = selected else {
             self.diags.error(
                 self.span(expression),
                 "explicit backing field read has no selected property declaration.",
             );
             return false;
         };
+        let published = stable_declaration
+            .map(|declaration| self.published_backing_field_load(declaration, owner));
+        if let Some(PublishedBackingFieldLoad::Loads(loads_directly)) = published {
+            return loads_directly;
+        }
+        if let Some(loads_directly) = self.body_local_source_property_load(source_member, owner) {
+            return loads_directly;
+        }
+        match published {
+            Some(PublishedBackingFieldLoad::UnknownOwner) => {
+                self.diags.error(
+                    self.span(expression),
+                    "explicit backing field owner is neither a class nor an interface.",
+                );
+                false
+            }
+            Some(PublishedBackingFieldLoad::NoHeader) => {
+                self.diags.error(
+                    self.span(expression),
+                    "explicit backing field property has no declaration header.",
+                );
+                false
+            }
+            None => {
+                self.diags.error(
+                    self.span(expression),
+                    "explicit backing field read has no selected property declaration.",
+                );
+                false
+            }
+            Some(PublishedBackingFieldLoad::Loads(loads_directly)) => loads_directly,
+        }
+    }
+
+    /// The published header's field-load decision, or why it cannot be made.
+    fn published_backing_field_load(
+        &self,
+        declaration: crate::fir::DeclarationId,
+        owner: TypeName,
+    ) -> PublishedBackingFieldLoad {
         let Some(header) = self
             .resolved_index
             .and_then(|index| index.declaration_header(declaration))
         else {
-            self.diags.error(
-                self.span(expression),
-                "explicit backing field property has no declaration header.",
-            );
-            return false;
+            return PublishedBackingFieldLoad::NoHeader;
         };
         let Some(in_interface) = self.classifier_is_interface(owner) else {
-            self.diags.error(
-                self.span(expression),
-                "explicit backing field owner is neither a class nor an interface.",
-            );
-            return false;
+            return PublishedBackingFieldLoad::UnknownOwner;
         };
         let value_class = self.ty_is_value_class(Ty::obj_name(owner));
-        !crate::ir::IrPropertyModifiers::from_declaration_flags(header.flags, in_interface)
-            .dispatches(value_class, header.visibility)
+        PublishedBackingFieldLoad::Loads(
+            !crate::ir::IrPropertyModifiers::from_declaration_flags(header.flags, in_interface)
+                .dispatches(value_class, header.visibility),
+        )
+    }
+
+    /// The field-load decision for a body-local property recorded only as a source member.
+    /// `None` means this read is not that known case.
+    fn body_local_source_property_load(
+        &self,
+        source_member: Option<crate::libraries::SourceMember>,
+        owner: TypeName,
+    ) -> Option<bool> {
+        let crate::libraries::SourceMember::ClassProperty {
+            file,
+            owner: class,
+            property,
+        } = source_member?
+        else {
+            return None;
+        };
+        if file != self.file_index {
+            return None;
+        }
+        let class_id = DeclId(class);
+        let body_local = self.file.is_local_declaration(class_id)
+            || self
+                .anonymous_lexical_scope
+                .belongs_to_anonymous_subtree(class_id);
+        if !body_local {
+            return None;
+        }
+        let Decl::Class(class) = self.file.decl(class_id) else {
+            return Some(false);
+        };
+        let Some(index) = (property as usize).checked_sub(class.props.len()) else {
+            return Some(false);
+        };
+        let Some(property) = class.body_props.get(index) else {
+            return Some(false);
+        };
+        let flags = crate::fir::from_property(&self.file, property, None);
+        let value_class = self.ty_is_value_class(Ty::obj_name(owner));
+        Some(
+            !crate::ir::IrPropertyModifiers::from_declaration_flags(flags, class.is_interface())
+                .dispatches(value_class, property.visibility),
+        )
     }
 
     /// The narrower backing-field type visible at the declaration site, if this scope belongs to

@@ -424,6 +424,86 @@ fun withOutside(outer: Outer) {\n\
     assert_ne!(result.reference_code, 0);
 }
 
+fn assert_kotlinc_accepts(name: &str, source: &str) {
+    let result = common::compiler_diagnostics(&[(name, source)], &[common::stdlib_jar()]);
+    let mut krusty = located_diagnostics(&result.krusty_stderr);
+    krusty.extend(located_diagnostics(&result.krusty_stdout));
+    let kotlinc = located_diagnostics(&result.reference_stderr);
+    assert_eq!(
+        (krusty, result.krusty_code),
+        (kotlinc, result.reference_code),
+        "{name}\nstdout={}\nstderr={}\nreference={}",
+        result.krusty_stdout,
+        result.krusty_stderr,
+        result.reference_stderr
+    );
+    assert_eq!(
+        result.reference_code, 0,
+        "{name}\n{}",
+        result.reference_stderr
+    );
+    common::expect_box_ok_with_stdlib(source, name);
+}
+
+/// A class declared in a function may have no stable property declaration when it reads its own
+/// explicit backing field. kotlinc 2.4.21 still accepts the read and types it as the field.
+#[test]
+fn a_body_local_class_reads_its_explicit_backing_field() {
+    assert_kotlinc_accepts(
+        "BodyLocalBackingField.kt",
+        "\
+fun box(): String {\n\
+    class Holder {\n\
+        val value: Any\n\
+            field: String = \"OK\"\n\
+        fun read(): String {\n\
+            val seen: String = value\n\
+            return seen\n\
+        }\n\
+    }\n\
+    return Holder().read()\n\
+}\n",
+    );
+}
+
+/// The same read from an anonymous object and from a class inside a local function.
+#[test]
+fn a_body_local_object_or_nested_function_reads_its_explicit_backing_field() {
+    assert_kotlinc_accepts(
+        "BodyLocalObjectBackingField.kt",
+        "\
+fun box(): String {\n\
+    val holder = object {\n\
+        val value: Any\n\
+            field: String = \"OK\"\n\
+        fun read(): String {\n\
+            val seen: String = value\n\
+            return seen\n\
+        }\n\
+    }\n\
+    return holder.read()\n\
+}\n",
+    );
+    assert_kotlinc_accepts(
+        "NestedFunctionBackingField.kt",
+        "\
+fun box(): String {\n\
+    fun nested(): String {\n\
+        class Holder {\n\
+            val value: Any\n\
+                field: String = \"OK\"\n\
+            fun read(): String {\n\
+                val seen: String = value\n\
+                return seen\n\
+            }\n\
+        }\n\
+        return Holder().read()\n\
+    }\n\
+    return nested()\n\
+}\n",
+    );
+}
+
 /// The accessors of an explicit backing field return the property's type, not the field's narrower
 /// one: `getX()` returns `Object` and is `@Nullable`, has a line table, and its metadata signature
 /// names that descriptor.

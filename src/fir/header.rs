@@ -22,6 +22,7 @@ mod flags;
 mod inventory_args;
 mod nested_classifiers;
 mod property_flags;
+pub(crate) use property_flags::from_property;
 mod source_classifiers;
 mod type_use_annotations;
 mod visibility_suppressions;
