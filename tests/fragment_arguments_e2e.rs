@@ -212,7 +212,7 @@ fn a_refined_common_fragment_compiles_as_kotlinc_does() {
 
 #[test]
 fn jvm_fragments_use_builtin_members_of_the_actual_typealias() {
-    let source = include_str!("fixtures/actualAliasBuiltinCrossWidthMembers.kt");
+    let source = include_str!("box_regressions/multimodule/actualAliasBuiltinCrossWidthMembers.kt");
     assert_eq!(builtin_alias_fragment_jvm_answer(source), "OK");
 }
 
