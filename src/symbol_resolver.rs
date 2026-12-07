@@ -502,6 +502,7 @@ pub(super) fn parameter_at_least_as_specific(
     left == right
         || (left == arg.ty() && arg.adapts_integer_literal_to(right))
         || semantic_arg_assignable(src, &right, &left)
+        || crate::numeric_class::is_more_specific(src, left, right)
 }
 
 /// Select the unique most-specific parameter shape from an already-applicable tied family. This is
