@@ -457,7 +457,6 @@ compiler/testData/diagnostics/tests/callableReference/function/ambiguityTopLevel
 compiler/testData/diagnostics/tests/callableReference/function/annotationClassConstructor.kt
 compiler/testData/diagnostics/tests/callableReference/function/empty.kt
 compiler/testData/diagnostics/tests/callableReference/function/extensionInClassDisallowed.kt
-compiler/testData/diagnostics/tests/callableReference/function/extensionToSupertype.kt
 compiler/testData/diagnostics/tests/callableReference/function/importedInnerConstructor.kt
 compiler/testData/diagnostics/tests/callableReference/function/innerConstructorFromClass.kt
 compiler/testData/diagnostics/tests/callableReference/function/innerConstructorFromExtension.kt
