@@ -609,12 +609,13 @@ fn krusty_reports_kotlinc_s_diagnostics_in_its_diagnostics_test_data() {
         "KRUSTY_BLESS_DIAGNOSTICS_EXPECTATIONS is refused under CI: expectations are blessed locally"
     );
     let path = box_ratchet::read_path(MISMATCHES, "jvm", version);
-    let listed = match std::fs::read_to_string(&path) {
-        Ok(text) => box_ratchet::parse(&text)
-            .unwrap_or_else(|error| panic!("invalid expectation {}: {error}", path.display())),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => BTreeSet::new(),
-        Err(error) => panic!("read {}: {error}", path.display()),
-    };
+    let mut listed = box_ratchet::load_path(&path, false);
+    super::kotlin_diagnostics_jvm_conformance::restrict_inherited_diagnostics_paths(
+        &mut listed,
+        &path,
+        version,
+        &root,
+    );
     let problems = judge(&cases, &listed, &path);
     if bless {
         assert!(

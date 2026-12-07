@@ -493,13 +493,23 @@ fn expectation_path(directory: &str, version: KotlinVersion) -> PathBuf {
 }
 
 /// A missing list is empty: a release with nothing to excuse needs no file.
-fn load_expectation(path: &Path) -> BTreeSet<String> {
-    match std::fs::read_to_string(path) {
-        Ok(text) => box_ratchet::parse(&text)
-            .unwrap_or_else(|error| panic!("invalid expectation {}: {error}", path.display())),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => BTreeSet::new(),
-        Err(error) => panic!("read {}: {error}", path.display()),
-    }
+fn load_expectation(path: &Path, version: KotlinVersion, corpus: &Corpus<'_>) -> BTreeSet<String> {
+    let mut keys = box_ratchet::load_path(path, false);
+    let directory = Path::new("compiler/testData/codegen").join(corpus.suite.directory);
+    let checkout = corpus
+        .root
+        .ancestors()
+        .nth(4)
+        .expect("bytecode corpus checkout");
+    box_ratchet::restrict_inherited_paths(
+        &mut keys,
+        path,
+        version,
+        checkout,
+        &[&directory],
+        |key| vec![directory.join(key)],
+    );
+    keys
 }
 
 impl Suite {
@@ -554,7 +564,11 @@ impl Suite {
         let corpus = Corpus::new(self);
         let version = krusty::kotlin_version::environment_release();
         let outcomes = run_corpus(&corpus, krusty_outcome);
-        let not_applicable = load_expectation(&expectation_path(&self.not_applicable(), version));
+        let not_applicable = load_expectation(
+            &expectation_path(&self.not_applicable(), version),
+            version,
+            &corpus,
+        );
         let full = corpus.only().is_none();
         let label = self.label;
         let mut tally = Tally::of(&outcomes, &not_applicable, full);
@@ -585,7 +599,7 @@ impl Suite {
             .unwrap_or_else(|error| panic!("record the {version} {label} expectations: {error}"));
         }
         let failures_path = expectation_path(&self.failures(), version);
-        let expected_failures = load_expectation(&failures_path);
+        let expected_failures = load_expectation(&failures_path, version, &corpus);
         tally.compare_expected_failures(&outcomes, &expected_failures, &not_applicable, full);
 
         let applicable = outcomes.len() - tally.excluded - tally.listed_not_applicable;
@@ -632,7 +646,11 @@ impl Suite {
         let corpus = Corpus::new(self);
         let version = krusty::kotlin_version::environment_release();
         let outcomes = run_corpus(&corpus, reference_outcome);
-        let not_applicable = load_expectation(&expectation_path(&self.not_applicable(), version));
+        let not_applicable = load_expectation(
+            &expectation_path(&self.not_applicable(), version),
+            version,
+            &corpus,
+        );
         let mut problems = Vec::new();
         for (key, outcome) in &outcomes {
             match outcome {

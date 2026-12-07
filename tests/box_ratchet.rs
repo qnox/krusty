@@ -10,7 +10,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::io::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
+use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use krusty::kotlin_version::KotlinVersion;
@@ -138,14 +139,119 @@ pub fn record_in(
     write_atomic(&own, rendered)
 }
 
-pub fn load(platform: Platform, version: KotlinVersion) -> Baseline {
-    Baseline {
+pub fn load(platform: Platform, version: KotlinVersion, corpus: &Path) -> Baseline {
+    let failure_list = failure_path(platform, version);
+    let applicability_list = not_applicable_path(platform, version);
+    let mut baseline = Baseline {
         // JVM has no failure ratchet: absence means exactly the required empty set. Every other
         // lane's failure inventory is part of its committed baseline and may never disappear
         // silently.
-        failures: load_path(&failure_path(platform, version), platform != Platform::Jvm),
-        not_applicable: load_path(&not_applicable_path(platform, version), true),
+        failures: load_path(&failure_list, platform != Platform::Jvm),
+        not_applicable: load_path(&applicability_list, true),
+    };
+    if platform != Platform::Jvm {
+        restrict_inherited_box_paths(&mut baseline.failures, &failure_list, version, corpus);
     }
+    restrict_inherited_box_paths(
+        &mut baseline.not_applicable,
+        &applicability_list,
+        version,
+        corpus,
+    );
+    baseline
+}
+
+/// Restrict a predecessor's box inventory to upstream sources present at `version`. Repository
+/// regressions always retain their rows, including when a regression is missing from discovery.
+pub fn restrict_inherited_box_paths(
+    keys: &mut BTreeSet<String>,
+    list: &Path,
+    version: KotlinVersion,
+    corpus: &Path,
+) {
+    let Ok(checkout) = super::box_inventory::checkout(corpus) else {
+        return;
+    };
+    let relative_box = corpus
+        .strip_prefix(checkout)
+        .expect("box lies under checkout");
+    let codegen = relative_box.parent().expect("box has a codegen parent");
+    restrict_inherited_paths(keys, list, version, checkout, &[codegen], |key| {
+        if key.starts_with("regressions/") {
+            Vec::new()
+        } else if krusty::conformance::is_modern_jdk_case(Path::new(key)) {
+            vec![codegen.join(key)]
+        } else {
+            vec![relative_box.join(key)]
+        }
+    });
+}
+
+/// A release without its own inventory inherits the predecessor's outcomes for cases its exact
+/// upstream tree still contains. Use the commit tree, so an incomplete sparse checkout or an
+/// incomplete lane selection cannot silently drop a tracked case. The owning release still
+/// checks all rows, and custom checkouts without a matching release tag keep the strict check.
+pub fn restrict_inherited_paths(
+    keys: &mut BTreeSet<String>,
+    list: &Path,
+    version: KotlinVersion,
+    checkout: &Path,
+    directories: &[&Path],
+    upstream_paths: impl Fn(&str) -> Vec<PathBuf>,
+) {
+    if keys.is_empty()
+        || list.file_stem().and_then(|stem| stem.to_str()) == Some(&version.to_string())
+    {
+        return;
+    }
+    if !checkout.join(".git").exists() {
+        return;
+    }
+    let git = || {
+        let mut git = Command::new("git");
+        git.arg("-C")
+            .arg(checkout)
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE");
+        git
+    };
+    let tag = format!("refs/tags/v{version}^{{commit}}");
+    let Ok(pins) = git().args(["rev-parse", "HEAD", &tag]).output() else {
+        return;
+    };
+    let ids = String::from_utf8_lossy(&pins.stdout);
+    let mut ids = ids.lines();
+    let (Some(head), Some(tagged)) = (ids.next(), ids.next()) else {
+        return;
+    };
+    if !pins.status.success() || head != tagged {
+        return;
+    }
+    let Ok(tree) = git()
+        .args(["ls-tree", "-r", "-z", "--name-only", "HEAD", "--"])
+        .args(directories)
+        .output()
+    else {
+        return;
+    };
+    if !tree.status.success() || tree.stdout.is_empty() {
+        return;
+    }
+    let tracked: BTreeSet<_> = tree.stdout.split(|byte| *byte == 0).collect();
+    keys.retain(|key| {
+        if Path::new(key)
+            .components()
+            .any(|part| !matches!(part, Component::Normal(_)))
+        {
+            return true;
+        }
+        let paths = upstream_paths(key);
+        paths.is_empty()
+            || paths.iter().any(|path| {
+                tracked.contains(path.as_os_str().as_encoded_bytes())
+                    || !matches!(checkout.join(path).try_exists(), Ok(false))
+            })
+    });
 }
 
 pub fn load_path(path: &Path, required: bool) -> BTreeSet<String> {
@@ -441,6 +547,67 @@ mod tests {
                 "tests/box_expected_not_applicable/wasm-wasi-klib/{version}.txt"
             ))
         );
+    }
+
+    #[test]
+    fn only_a_pinned_upstream_removal_can_disappear_from_an_inherited_inventory() {
+        let version = KotlinVersion::newest();
+        let checkout = std::env::temp_dir().join(format!(
+            "krusty-inherited-corpus-{}-{}",
+            std::process::id(),
+            TEMP_FILE_SEQUENCE.fetch_add(1, Ordering::Relaxed)
+        ));
+        let directory = Path::new("cases");
+        std::fs::create_dir_all(checkout.join(directory)).unwrap();
+        std::fs::write(checkout.join("cases/retained.kt"), "").unwrap();
+        let git = |args: &[&str]| {
+            let result = Command::new("git")
+                .arg("-C")
+                .arg(&checkout)
+                .env_remove("GIT_DIR")
+                .env_remove("GIT_WORK_TREE")
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+        };
+        git(&["init"]);
+        git(&["add", "cases"]);
+        git(&[
+            "-c",
+            "user.name=Tests",
+            "-c",
+            "user.email=tests@example.test",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-m",
+            "Pinned corpus",
+        ]);
+        git(&["tag", &format!("v{version}")]);
+        // A missing working-tree file is still in the pin and must reach the ordinary checks.
+        std::fs::remove_file(checkout.join("cases/retained.kt")).unwrap();
+        let expected = set(&["retained.kt", "removed.kt", "regressions/missing.kt"]);
+        let restrict = |keys: &mut BTreeSet<String>, list: &Path| {
+            restrict_inherited_paths(keys, list, version, &checkout, &[directory], |key| {
+                if key.starts_with("regressions/") {
+                    Vec::new()
+                } else {
+                    vec![directory.join(key)]
+                }
+            });
+        };
+        let mut own = expected.clone();
+        restrict(&mut own, Path::new(&format!("{version}.txt")));
+        assert_eq!(own, expected);
+        let mut inherited = expected;
+        restrict(&mut inherited, Path::new("previous.txt"));
+        assert_eq!(inherited, set(&["retained.kt", "regressions/missing.kt"]));
+        std::fs::remove_dir_all(checkout).unwrap();
     }
 
     #[test]

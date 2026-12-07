@@ -224,6 +224,26 @@ fn run_corpus(corpus: &PluginCorpus) {
         .as_deref()
         .expect("a runnable corpus names its directive");
     let root = corpus_root(corpus, &version.to_string());
+    let source_directories: Vec<_> = corpus.upstream.iter().map(Path::new).collect();
+    let inventories = boxes_dir(corpus);
+    let read_inventory = |name, required| {
+        let path = box_ratchet::read_path_in(&inventories, name, LANE, version);
+        let mut keys = box_ratchet::load_path(&path, required);
+        box_ratchet::restrict_inherited_paths(
+            &mut keys,
+            &path,
+            version,
+            &root,
+            &source_directories,
+            |key| {
+                source_directories
+                    .iter()
+                    .map(|directory| directory.join(key))
+                    .collect()
+            },
+        );
+        keys
+    };
     assert!(
         root.is_dir(),
         "the {} corpus is not provisioned at {}: run `just plugin-corpus {} {version}`",
@@ -342,13 +362,9 @@ fn run_corpus(corpus: &PluginCorpus) {
             std::env::var_os("CI").is_none(),
             "blessing is refused under CI"
         );
-        let dir = boxes_dir(corpus);
         // Blessing records what passes now; a case that was included and no longer passes is a
         // regression to fix, never one to drop from the list.
-        let included_before = box_ratchet::load_path(
-            &box_ratchet::read_path_in(&dir, INCLUDED, LANE, version),
-            false,
-        );
+        let included_before = read_inventory(INCLUDED, false);
         let regressed: Vec<&String> = included_before
             .iter()
             .filter(|key| !passing.contains(*key))
@@ -371,7 +387,7 @@ fn run_corpus(corpus: &PluginCorpus) {
         }
         for (name, paths, what) in inventories {
             box_ratchet::record_in(
-                &dir,
+                &inventories,
                 name,
                 LANE,
                 version,
@@ -396,21 +412,11 @@ fn run_corpus(corpus: &PluginCorpus) {
     ) {
         eprintln!("{line}");
     }
-    let root = boxes_dir(corpus);
-    let included = box_ratchet::load_path(
-        &box_ratchet::read_path_in(&root, INCLUDED, LANE, version),
-        true,
-    );
-    let expected_not_applicable = box_ratchet::load_path(
-        &box_ratchet::read_path_in(&root, NOT_APPLICABLE, LANE, version),
-        true,
-    );
+    let included = read_inventory(INCLUDED, true);
+    let expected_not_applicable = read_inventory(NOT_APPLICABLE, true);
     let mut problems = Vec::new();
     if corpus.check == CaseCheck::Box {
-        let expected = box_ratchet::load_path(
-            &box_ratchet::read_path_in(&root, BYTE_NON_IDENTICAL, LANE, version),
-            true,
-        );
+        let expected = read_inventory(BYTE_NON_IDENTICAL, true);
         for key in non_identical.difference(&expected) {
             problems.push(format!(
                 "{key}: passes with classes that differ from the reference compiler's, and is not in {BYTE_NON_IDENTICAL}"
