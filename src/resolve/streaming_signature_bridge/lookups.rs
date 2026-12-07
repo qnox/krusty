@@ -1,6 +1,8 @@
 //! Resolver-backed classifier, type, and member-extension lookups for signature solving.
 
-use super::super::alias_projection::{star_projected_alias_type, AliasArguments};
+use super::super::alias_projection::{
+    alias_argument_bindings, star_projected_alias_type, AliasArguments,
+};
 use super::super::source_type_resolution::bound_function_type_annotations;
 use super::*;
 
@@ -594,11 +596,7 @@ impl ProductionSignatureSemantics<'_> {
         if formals.is_empty() {
             return Some(expansion);
         }
-        let bindings = formals
-            .into_iter()
-            .map(crate::types::TyParamName::from)
-            .zip(arguments)
-            .collect::<crate::symbol_resolver::GSigBinds>();
+        let bindings = alias_argument_bindings(&formals, arguments);
         Some(crate::types::ty_subst_alias_expansion(expansion, &bindings))
     }
 

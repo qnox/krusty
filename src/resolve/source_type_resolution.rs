@@ -270,12 +270,8 @@ fn apply_alias_expansion(
         // its written argument list (`type_argument_arity`), which this name-keyed table lacks.
         return Ty::Error;
     }
-    let bindings = alias
-        .formals
-        .iter()
-        .map(crate::types::TyParamName::from)
-        .zip(args.iter().copied())
-        .collect::<crate::symbol_resolver::GSigBinds>();
+    let bindings =
+        super::alias_projection::alias_argument_bindings(&alias.formals, args.iter().copied());
     let expansion = crate::types::ty_subst_alias_expansion(alias.expansion, &bindings);
     crate::trace_compiler!(
         "signature",

@@ -36,6 +36,18 @@ impl<'r> AliasArguments<'r> {
     }
 }
 
+/// Bind arguments already resolved for the selected alias, including use-site projections.
+pub(super) fn alias_argument_bindings(
+    formals: &[String],
+    arguments: impl IntoIterator<Item = Ty>,
+) -> crate::symbol_resolver::GSigBinds {
+    formals
+        .iter()
+        .map(crate::types::TyParamName::from)
+        .zip(arguments)
+        .collect()
+}
+
 /// Apply a generated star for every omitted alias parameter, then give every retained classifier
 /// argument the readable bound owned by that expanded classifier. Alias parameters themselves
 /// cannot declare bounds, but `typealias Alias<T> = Box<T>` must still produce `Box<*>` whose star
@@ -46,10 +58,7 @@ pub(super) fn star_projected_alias_type(
     classifier: &mut dyn FnMut(TypeName) -> Option<std::sync::Arc<crate::libraries::LibraryType>>,
 ) -> Ty {
     let star = Ty::star_projection(Ty::nullable(Ty::obj("kotlin/Any")));
-    let bindings = formals
-        .iter()
-        .map(|formal| (crate::types::TyParamName::from(formal), star))
-        .collect::<crate::symbol_resolver::GSigBinds>();
+    let bindings = alias_argument_bindings(formals, std::iter::repeat_n(star, formals.len()));
     let applied = crate::types::ty_subst_alias_expansion(expansion, &bindings);
     alias_target_star_bounds(applied, classifier)
 }
@@ -416,11 +425,7 @@ impl Checker<'_> {
                 )
             })
             .collect::<Vec<_>>();
-        let bindings = formals
-            .iter()
-            .map(crate::types::TyParamName::from)
-            .zip(args.iter().copied())
-            .collect::<crate::symbol_resolver::GSigBinds>();
+        let bindings = alias_argument_bindings(&formals, args.iter().copied());
         let resolved = crate::types::ty_subst_alias_expansion(expansion, &bindings);
         self.check_alias_application_bounds(
             &formals,
@@ -526,11 +531,7 @@ impl Checker<'_> {
                 )
             })
             .collect::<Vec<_>>();
-        let bindings = formals
-            .iter()
-            .map(crate::types::TyParamName::from)
-            .zip(arguments)
-            .collect::<crate::symbol_resolver::GSigBinds>();
+        let bindings = alias_argument_bindings(formals, arguments);
         crate::types::ty_subst_alias_expansion(expansion, &bindings)
     }
 }
