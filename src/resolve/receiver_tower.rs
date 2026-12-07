@@ -547,7 +547,10 @@ impl Checker<'_> {
                 })
                 .flatten(),
             context_binding: None,
-            singleton: self.implicit_singleton_value(receiver.ty, receiver.current),
+            singleton: self.implicit_singleton_value(
+                receiver.ty,
+                receiver.current || self.object_method_dispatch_this(&receiver),
+            ),
             context_parameter: receiver
                 .receiver_role
                 .is_some_and(ReceiverDeclarationRole::is_context_parameter),

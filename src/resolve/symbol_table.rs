@@ -983,7 +983,15 @@ impl SymbolTable {
                     }),
                 )
             })
-            .or_else(|| self.class_by_type_name(internal))
+            .or_else(|| {
+                self.class_by_type_name(internal).filter(|class| {
+                    self.source_fragments.sees(
+                        source,
+                        Some(class.source_file),
+                        class.stable_declaration,
+                    )
+                })
+            })
     }
 
     pub(super) fn class_with_declaration(
@@ -995,8 +1003,8 @@ impl SymbolTable {
             .get(&internal)
             .into_iter()
             .flatten()
+            .chain(self.class_by_type_name(internal))
             .find(|class| class.stable_declaration == Some(declaration))
-            .or_else(|| self.class_by_type_name(internal))
     }
 
     pub(super) fn class_declarations(&self) -> impl Iterator<Item = &ClassSig> {

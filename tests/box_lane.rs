@@ -481,9 +481,34 @@ pub fn compile_with_features<B: Backend>(
         .iter()
         .map(|(stem, source)| SourceInput::kotlin(source).with_file_stem(stem))
         .collect::<Vec<_>>();
-    let stems = sources
+    compile_source_inputs_with_features(
+        &inputs,
+        directive_source,
+        target,
+        backend,
+        module_name,
+        decline_prefix,
+        features,
+    )
+}
+
+pub(crate) fn compile_source_inputs_with_features<B: Backend>(
+    inputs: &[SourceInput<'_>],
+    directive_source: &str,
+    target: TestTarget,
+    backend: &B,
+    module_name: &str,
+    decline_prefix: &str,
+    features: &krusty::features::LangFeatures,
+) -> Result<CompiledProgram, Outcome> {
+    let stems = inputs
         .iter()
-        .map(|(stem, _)| stem.clone())
+        .map(|input| {
+            input
+                .file_stem
+                .expect("a corpus file has a stem")
+                .to_owned()
+        })
         .collect::<Vec<_>>();
     let compilation_target = backend.compilation_target();
     if compilation_target != target.compilation_target() {
@@ -500,7 +525,7 @@ pub fn compile_with_features<B: Backend>(
         .with_native_plugins(directive_plugins(directive_source, compilation_target));
     let mut diags = DiagSink::new();
     let analysis = krusty::frontend::analyze_source_set_streaming(
-        &inputs,
+        inputs,
         platform,
         &Session::new(features.clone(), module_name),
         &mut diags,

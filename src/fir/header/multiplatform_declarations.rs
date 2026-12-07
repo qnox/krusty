@@ -26,8 +26,9 @@ pub(super) fn record(
     }
 }
 
-/// Expect constructors describe an API. Their defaults have separate signature work, and there
-/// is no callable body or delegation to emit even if a parser inventoried a constructor unit.
+/// An expect secondary constructor declares a signature and has no delegation or executable
+/// body. The primary constructor still carries the property declarations of an expect classifier
+/// that emits its own metadata, such as an optional expectation.
 pub(super) fn retain_expect_constructor_signatures(
     stubs: &mut [DeclarationStub],
     declarations: &DeclarationIds,
@@ -40,10 +41,12 @@ pub(super) fn retain_expect_constructor_signatures(
         .iter()
         .map(|(declaration, _)| *declaration)
         .collect::<crate::fx_hash::HashSet<_>>();
-    for stub in stubs
-        .iter_mut()
-        .filter(|stub| stub.kind == DeclarationKind::Constructor)
-    {
+    for stub in stubs.iter_mut().filter(|stub| {
+        stub.kind == DeclarationKind::Constructor
+            && declarations
+                .anchor(stub.id)
+                .is_some_and(|anchor| anchor.sibling != 0)
+    }) {
         let parent = |declaration| {
             declarations
                 .anchor(declaration)
