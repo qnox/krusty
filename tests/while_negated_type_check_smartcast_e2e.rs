@@ -85,17 +85,17 @@ fun lengthAfterContinue(x: Any): Int {\n\
     assert_break_length_stays_unresolved(
         CompilationTarget::Native,
         KlibStdlibSemantics::Native,
-        &rejected,
+        rejected,
     );
     assert_break_length_stays_unresolved(
         CompilationTarget::WasmJs,
         KlibStdlibSemantics::Wasm,
-        &rejected,
+        rejected,
     );
     assert_break_length_stays_unresolved(
         CompilationTarget::WasmWasi,
         KlibStdlibSemantics::Wasm,
-        &rejected,
+        rejected,
     );
     common::expect_box_ok_with_stdlib(source, "whileBreakSkipsNegatedTypeCheck");
     // kotlinc-native answers `"kept"` for the reassignment, the join, the nested function, and
