@@ -1954,13 +1954,7 @@ const TYPE_ALIAS_TYPE_PARAMETER_FIELD: u64 = 3;
 pub use crate::metadata::decode::PackageFragmentDecodeError;
 
 pub fn parse_builtins(data: &[u8]) -> Result<BuiltinPackage, PackageFragmentDecodeError> {
-    let pf = crate::metadata::decode::strip_builtins_header(data).ok_or_else(|| {
-        PackageFragmentDecodeError {
-            offset: 0,
-            detail: "truncated Kotlin builtins version header".to_string(),
-        }
-    })?;
-    builtin_bridge::parse_package_fragment_checked(pf)
+    builtin_bridge::parse_builtins(data)
 }
 
 /// The JVM class access flags a `.kotlin_builtins` `Class.flags` word describes.
@@ -2128,7 +2122,7 @@ mod vararg_signature_tests;
 #[cfg(test)]
 mod module_reader_tests {
     use super::{
-        builtin_bridge, decode_metadata_type, decode_properties, parse_function, parse_type_facts,
+        decode_metadata_type, decode_properties, parse_function, parse_type_facts,
         primary_erasure_bounds, read_kotlin_module, value_parameter_type, MetaCtx,
         ParsedValueParam,
     };
@@ -2908,7 +2902,7 @@ mod module_reader_tests {
         // Exact bytes from Kotlin's checked-in `unpackedExampleKlib` fixture. Keeping them here
         // makes semantic KLIB decoding independent of an installed Kotlin distribution.
         let bytes = b"\x0a\x1d\x0a\x04main\x0a\x06kotlin\x0a\x04Unit\x0a\x07main.kt\x12\x0c\x0a\x02\x10\x01\x0a\x06\x08\x00\x10\x02\x18\x00\x1a\x1c\x1a\x07\x10\x00\x38\x00\xe0\x0a\x03\xf2\x01\x04\x0a\x02\x30\x01\xd8\x0a\xff\xff\xff\xff\xff\xff\xff\xff\xff\x01\xe0\x0a\x00\xea\x0a\x00";
-        let package = builtin_bridge::parse_package_fragment_checked(bytes)
+        let package = crate::metadata::semantic::parse_package_fragment_checked(bytes)
             .expect("repository-owned semantic KLIB fragment");
         assert!(package.classes.is_empty());
         assert_eq!(package.functions.len(), 1);

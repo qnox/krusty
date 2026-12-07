@@ -132,6 +132,12 @@ impl JvmLibraries {
         classifier.declaration_name = declaration_name;
         classifier.companion_object = self.cp.builtin_companion_object(internal);
         classifier.constants = crate::fx_hash::HashMap::default();
+        if kind == crate::libraries::TypeKind::Annotation {
+            let annotations = self.cp.builtin_class_annotations(internal);
+            classifier.retention =
+                Some(crate::libraries::declared_retention(&annotations).to_string());
+            classifier.annotation_targets = Some(crate::libraries::declared_targets(&annotations));
+        }
         // The builtin's own modality, as a class file would state it: `kotlin.Throwable` stays
         // open when no JDK supplies `java/lang/Throwable`.
         classifier.inheritance = classifier_inheritance(class_access, &classifier.constructors);

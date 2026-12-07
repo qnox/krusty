@@ -48,8 +48,8 @@ use crate::libraries::{
     ImplicitClassifierCallable, LibraryMember, LibraryType, ParamList, TypeKind,
 };
 use crate::metadata::semantic::{
-    semantic_bounds_with_identities, semantic_ty_with_identities, AnnotationArgument, KotlinClass,
-    KotlinConstructor, KotlinModality,
+    semantic_bounds_with_identities, semantic_ty_with_identities, AnnotationApplication,
+    AnnotationArgument, KotlinClass, KotlinConstructor, KotlinModality,
 };
 use crate::types::{type_name, Ty, TypeName, TypeParameters, TypeVariance};
 
@@ -292,8 +292,10 @@ pub(crate) fn classifier_shape(
         // contract. Publishing the identity with fabricated empty arguments is semantically false;
         // retention/target policy below continues to consume its narrow decoded enum facts.
         annotations: Vec::new(),
-        retention: (kind == TypeKind::Annotation).then(|| declared_retention(class).to_string()),
-        annotation_targets: (kind == TypeKind::Annotation).then(|| declared_targets(class)),
+        retention: (kind == TypeKind::Annotation)
+            .then(|| declared_retention(&class.annotations).to_string()),
+        annotation_targets: (kind == TypeKind::Annotation)
+            .then(|| declared_targets(&class.annotations)),
         mapped_collection: None,
         mapped_builtin: false,
         annotation_element_defaults: Vec::new(),
@@ -439,10 +441,9 @@ pub(crate) fn enum_entries_getter(owner: TypeName, name: &str) -> LibraryMember 
 /// The class's `@kotlin.annotation.Retention`, as the common model's retention name. Kotlin's
 /// default is `RUNTIME`; `BINARY` is the `CLASS` policy. Only an entry of
 /// `kotlin.annotation.AnnotationRetention` itself is a retention.
-pub(crate) fn declared_retention(declaration: &KotlinClass) -> &'static str {
+pub(crate) fn declared_retention(annotations: &[AnnotationApplication]) -> &'static str {
     let retention = type_name("kotlin/annotation/Retention");
-    let entry = declaration
-        .annotations
+    let entry = annotations
         .iter()
         .find(|annotation| annotation.identity == retention)
         .and_then(|annotation| annotation.argument("value"));
@@ -461,10 +462,11 @@ pub(crate) fn declared_retention(declaration: &KotlinClass) -> &'static str {
 
 /// Where an unprefixed application may land, from the class's `@kotlin.annotation.Target`; a class
 /// that declares none is applicable everywhere.
-pub(crate) fn declared_targets(declaration: &KotlinClass) -> crate::types::AnnotationTargets {
+pub(crate) fn declared_targets(
+    annotations: &[AnnotationApplication],
+) -> crate::types::AnnotationTargets {
     let target = type_name("kotlin/annotation/Target");
-    let Some(allowed) = declaration
-        .annotations
+    let Some(allowed) = annotations
         .iter()
         .find(|annotation| annotation.identity == target)
         .and_then(|annotation| annotation.argument("allowedTargets"))

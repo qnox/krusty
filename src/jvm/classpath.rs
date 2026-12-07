@@ -1080,6 +1080,7 @@ struct BuiltinClass {
     /// The builtin's own JVM class access flags, as an `InnerClasses` entry records them.
     access: u16,
     nullable_member_returns: Vec<(String, usize)>,
+    annotations: Vec<crate::metadata::semantic::AnnotationApplication>,
 }
 
 /// The generic declaration facts decoded from one builtin classifier. They travel together so no
@@ -1209,6 +1210,7 @@ impl BuiltinsFile {
                     is_nested: class.is_nested,
                     access: class.access,
                     nullable_member_returns: class.nullable_member_returns,
+                    annotations: class.annotations,
                 },
             );
         }
@@ -2550,6 +2552,18 @@ impl Classpath {
         let file = self.builtins_file_for_package(Self::builtins_package_for(internal));
         let canonical = file.canonical_name(internal)?;
         file.get_name(canonical)?.companion_object.clone()
+    }
+
+    /// The annotations a Kotlin builtin classifier declares on itself.
+    pub fn builtin_class_annotations(
+        &self,
+        internal: TypeName,
+    ) -> Vec<crate::metadata::semantic::AnnotationApplication> {
+        let file = self.builtins_file_for_package(Self::builtins_package_for(internal));
+        file.canonical_name(internal)
+            .and_then(|canonical| file.get_name(canonical))
+            .map(|class| class.annotations.clone())
+            .unwrap_or_default()
     }
 
     /// Whether `internal` names a type in the Kotlin collection hierarchy (`collections.kotlin_builtins`)

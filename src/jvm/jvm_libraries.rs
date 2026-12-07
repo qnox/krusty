@@ -39,6 +39,8 @@ mod dependency_access_policy;
 mod dependency_deprecation;
 use dependency_deprecation::{ClassifierShape, PropertyDeclaration, PropertyDeprecations};
 #[cfg(test)]
+mod builtin_annotation_target_tests;
+#[cfg(test)]
 mod builtin_declaration_name_tests;
 mod dependency_registration;
 mod generic_signatures;
