@@ -26,14 +26,9 @@ impl Checker<'_> {
         call: ExprId,
         check: impl FnOnce(&mut Self) -> T,
     ) -> T {
-        // A previous walk of this call must not suppress report-mode diagnostics, and the family
-        // yielded during this walk does not outlive it: a later level that already selected has
-        // cleared its own entry, and every other exit drops it here.
-        self.clear_retained_member_extension_rejection(call);
         self.checked_calls.push(call);
         let checked = check(self);
         self.checked_calls.pop();
-        self.clear_retained_member_extension_rejection(call);
         checked
     }
 

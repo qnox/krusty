@@ -22,9 +22,6 @@ impl Checker<'_> {
         args: &[ExprId],
         selected: &crate::symbol_resolver::ResolvedMember,
     ) -> bool {
-        // This member answered the call. Drop a yielded extension before the declaration's body
-        // or the call's arguments are re-checked in report mode.
-        self.clear_retained_member_extension_rejection(call);
         if self.reject_inaccessible_selected_member(self.call_callee_name_span(call), selected) {
             return false;
         }

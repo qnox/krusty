@@ -28,9 +28,9 @@ pub(super) struct MemberExtensionSearch<'r> {
 pub(super) enum RejectedMemberExtensions {
     /// No later level can answer the call, so the rejections are its diagnostics.
     Report,
-    /// Later tower levels follow this one. An inapplicable member extension gives way to an
-    /// applicable extension on this receiver and to every later level, and is reported only when
-    /// the tower declines.
+    /// The receiver's top-level extensions follow this level in the tower. Like any inapplicable
+    /// tower level, the rejected member extensions give way to an applicable extension there and
+    /// are reported only when that level has none.
     YieldToApplicableExtension,
 }
 

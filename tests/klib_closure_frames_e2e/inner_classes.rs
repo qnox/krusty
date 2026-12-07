@@ -1,32 +1,11 @@
 //! PLATFORM: official-producer inner classes whose instances hold their outer instance.
 
-use super::{assert_official_dependency_sources_produced_with, common, DependencyConsumer};
+use super::{assert_official_dependency_sources, common, DependencyConsumer};
 
 /// A library body and a consumer construct inner classes of a library class; their members read
 /// the outer instance, its state and the type parameters the inner class captures.
 #[test]
 fn dependency_inner_classes_hold_their_outer_instance() {
-    inner_class_program_runs(
-        include_str!("../box_regressions/multimodule/dependencyInnerClasses.kt"),
-        &[],
-        "DependencyInnerClasses",
-    );
-}
-
-/// Lambdas in a private inner class's members read the outer class's `this`: one passed to an
-/// inline function the library leaves for its consumer to expand, one the member returns.
-#[test]
-fn dependency_inner_class_lambdas_capture_the_outer_instance() {
-    inner_class_program_runs(
-        include_str!("../box_regressions/multimodule/dependencyInnerClassLambdaOuterReceiver.kt"),
-        &["-Xklib-ir-inliner=disabled"],
-        "DependencyInnerClassLambdaOuterReceiver",
-    );
-}
-
-/// Run the two-module `program` through kotlinc on the JVM, then on Native against its library
-/// produced with `producer_flags`.
-fn inner_class_program_runs(program: &str, producer_flags: &[&str], fixture_name: &str) {
     if std::env::var_os("KRUSTY_KOTLIN_NATIVE").is_none() {
         assert!(
             std::env::var_os("KRUSTY_REQUIRE_KLIB").is_none(),
@@ -34,8 +13,10 @@ fn inner_class_program_runs(program: &str, producer_flags: &[&str], fixture_name
         );
         return;
     }
-    let modules =
-        krusty::conformance::split_modules(program).expect("the complete two-module regression");
+    let modules = krusty::conformance::split_modules(include_str!(
+        "../box_regressions/multimodule/dependencyInnerClasses.kt"
+    ))
+    .expect("the complete two-module regression");
     let [producer, consumer] = modules.as_slice() else {
         panic!("producer and consumer modules")
     };
@@ -55,11 +36,10 @@ fn inner_class_program_runs(program: &str, producer_flags: &[&str], fixture_name
         ),
         "OK"
     );
-    assert_official_dependency_sources_produced_with(
+    assert_official_dependency_sources(
         library,
-        producer_flags,
         &[(stem.as_str(), consumer_text.as_str())],
-        fixture_name,
+        "DependencyInnerClasses",
         &DependencyConsumer::Native,
     );
 }

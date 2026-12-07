@@ -277,38 +277,3 @@ fn member_and_local_boxes_are_not_the_box_entry() {
     assert_eq!(unit.names(), ["outer"]);
     assert_eq!(unit.box_entry, None);
 }
-
-#[test]
-fn an_inferred_box_whose_expect_result_is_actualized_by_a_typealias_is_the_box_entry() {
-    let common = crate::source::SourceFragment::new(0, []);
-    let platform = crate::source::SourceFragment::new(1, [0]);
-    let inputs = [
-        SourceInput::kotlin(
-            "// LANGUAGE: +MultiPlatformProjects\n\
-             expect class S\nexpect fun foo(): S\nfun test(): S = foo()\n",
-        )
-        .with_file_stem("Common")
-        .common()
-        .with_fragment(common),
-        SourceInput::kotlin(
-            "actual typealias S = String\nactual fun foo(): S = \"OK\"\nfun box() = test()\n",
-        )
-        .with_file_stem("Platform")
-        .with_fragment(platform),
-    ];
-    let mut diagnostics = DiagSink::new();
-    let analysis = crate::frontend::analyze_source_set_in(
-        &inputs,
-        crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &Session::from(crate::features::LangFeatures::from_source(inputs[0].text)),
-        &mut diagnostics,
-    );
-    assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
-    let index = analysis
-        .streamed
-        .as_ref()
-        .expect("Pass 1 must finalize")
-        .module
-        .index();
-    assert!(index.source_box_entry(SourceFileId::from_raw(1)).is_some());
-}

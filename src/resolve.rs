@@ -23156,7 +23156,6 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         reflective_callable_references: crate::fx_hash::HashSet::default(),
         misfit_callable_references: crate::fx_hash::HashSet::default(),
         checked_calls: Vec::new(),
-        retained_member_extensions: Default::default(),
         checked_call_argument: None,
         exhaustive_whens: when_exhaustiveness::ExhaustiveWhens::default(),
         when_subject_plans: when_flow::WhenSubjectPlans::default(),
@@ -23194,7 +23193,6 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         import_levels,
         function_import_scope,
         this_unavailable: false,
-        in_property_initializer: false,
         suppress_receiver_capture_accounting: false,
         static_companion_this: None,
         static_singleton_this: None,
@@ -25095,9 +25093,10 @@ struct Checker<'a> {
     /// nearest candidate for the enclosing check (see `misfit_callable_references`). Selection
     /// records one and the same visit consumes it, so a later fitting revisit is unaffected.
     misfit_callable_references: crate::fx_hash::HashSet<ExprId>,
-    /// The calls whose value arguments are being checked, and the argument [`Self::check_argument_expected`] is committing to its parameter, so a misfit reference knows whether it is postponed into a call.
+    /// The calls whose value arguments are being checked and the argument
+    /// [`Self::check_argument_expected`] is committing to its parameter, so a misfit reference
+    /// knows whether it is postponed into a call.
     checked_calls: Vec<ExprId>,
-    retained_member_extensions: member_extension_calls::RetainedMemberExtensions,
     checked_call_argument: Option<ExprId>,
     exhaustive_whens: when_exhaustiveness::ExhaustiveWhens,
     /// See [`TypeInfo::when_subject_plans`].
@@ -25177,10 +25176,12 @@ struct Checker<'a> {
     /// Classifier import rungs. Callable lookup uses [`Self::function_import_scope`]'s order.
     import_levels: Vec<crate::symbol_resolver::ClassifierImportLevel>,
     function_import_scope: crate::symbol_resolver::FunctionImportScope,
-    /// Implicit `this` is unavailable: constructor delegation arguments and parameter defaults.
+    /// `true` while checking expressions where implicit `this` is unavailable or uninitialized — a class's
+    /// `super(…)`/delegation-call arguments and constructor-parameter defaults (the latter are
+    /// evaluated in the CALLER's context). Every implicit-`this` callable-reference shape uses this
+    /// shared state; restricting it to properties would leave `::method` able to capture the same
+    /// unavailable or uninitialized semantic receiver.
     this_unavailable: bool,
-    /// A property initializer is being checked, including the lambdas inside it.
-    in_property_initializer: bool,
     /// Anonymous super-constructor arguments are evaluated at the construction site. Receiver
     /// selections inside them must not count as uses of the anonymous object's enclosing instance.
     suppress_receiver_capture_accounting: bool,
@@ -25200,7 +25201,13 @@ struct Checker<'a> {
     /// every scope boundary, like local flow-narrowings. It names the receiver it narrows: a
     /// receiver lambda inside the branch pushes a nearer receiver that the proof says nothing about.
     this_narrow: Option<ReceiverNarrowing>,
-    /// Labeled receivers in scope, innermost last.
+    /// Stack of labeled receivers in scope, innermost LAST. Each entry is `(label, ty, is_class)`:
+    /// a class body pushes `(ClassName, ty, true)`; a receiver lambda / scope function pushes
+    /// `(fnName, receiverTy, false)`. Resolves `this@Label`. The innermost entry is the current `this`
+    /// (lowered as a bare `this`); a `this@Label` matching the IMMEDIATE outer CLASS (one class level up,
+    /// nothing but classes between) lowers through the current class's captured enclosing-instance
+    /// field. Anything else type-checks but the lowerer skips it (it can't yet reach a captured /
+    /// multi-level outer receiver).
     this_labels: Vec<ReceiverLabel>,
     /// Source class owners of a hoisted anonymous-object declaration, nearest first. They contribute
     /// lexical classifier scope but are not implicit runtime receivers (captures remain a separate ABI).
@@ -25633,7 +25640,6 @@ struct BodyState {
     loop_labels: Vec<String>,
     loop_depth: usize,
     this_unavailable: bool,
-    in_property_initializer: bool,
     suppress_receiver_capture_accounting: bool,
     this_extension_receiver: Option<Span>,
     static_companion_this: Option<crate::symbol_resolver::ClassifierCompanionInstance>,
@@ -26060,7 +26066,6 @@ impl<'a> Checker<'a> {
             // initialized. An enclosing constructor-header restriction still applies at the
             // construction expression, but must not leak into the classifier's member bodies.
             this_unavailable: std::mem::replace(&mut self.this_unavailable, false),
-            in_property_initializer: std::mem::replace(&mut self.in_property_initializer, false),
             suppress_receiver_capture_accounting: std::mem::replace(
                 &mut self.suppress_receiver_capture_accounting,
                 false,
@@ -26088,7 +26093,6 @@ impl<'a> Checker<'a> {
         self.loop_labels = saved.loop_labels;
         self.loop_depth = saved.loop_depth;
         self.this_unavailable = saved.this_unavailable;
-        self.in_property_initializer = saved.in_property_initializer;
         self.suppress_receiver_capture_accounting = saved.suppress_receiver_capture_accounting;
         self.this_extension_receiver = saved.this_extension_receiver;
         self.static_companion_this = saved.static_companion_this;
@@ -27828,8 +27832,11 @@ impl<'a> Checker<'a> {
         self.implicit_receiver_types(scope)
     }
 
-    /// Preserve the receiver selected for a bare member access, including a receiver-lambda capture.
-    /// Lowering must not repeat this lookup.
+    /// Preserve the receiver selected while resolving a BARE member access and account for a
+    /// receiver-lambda capture in one operation. Lowering cannot safely repeat this lookup: an enclosing
+    /// class receiver may be represented by a synthetic field rather than a local `this` slot, and
+    /// provider-backed inheritance can make the declaration owner differ from the receiver's concrete
+    /// type.
     fn mark_implicit_receiver_selection(&mut self, expression: ExprId, receiver: ImplicitReceiver) {
         if receiver.ty != receiver.declared_ty {
             if let Some(owner) = receiver.ty.non_null().obj_internal() {
@@ -27882,10 +27889,7 @@ impl<'a> Checker<'a> {
                 })
                 .flatten(),
             context_binding: None,
-            singleton: self.implicit_singleton_value(
-                receiver.ty,
-                receiver.current || self.object_method_dispatch_this(&receiver),
-            ),
+            singleton: self.implicit_singleton_value(receiver.ty, receiver.current),
             context_parameter: receiver
                 .receiver_role
                 .is_some_and(ReceiverDeclarationRole::is_context_parameter),
@@ -28389,7 +28393,6 @@ impl<'a> Checker<'a> {
             arg_tys,
             argument_names,
         } = arguments;
-        self.clear_retained_member_extension_rejection(call);
         let SelectedCallable {
             info: mut selected,
             call_site_params,
@@ -34930,27 +34933,25 @@ impl<'a> Checker<'a> {
                             });
                         // An initializer has no function to return from: `return` in it is
                         // prohibited.
-                        let it = self.with_property_initializer(|c| {
-                            c.with_ret_allowed(Ty::Unit, false, |c| {
-                                match (prechecked_storage, declared) {
-                                    (Some(storage), _) => storage,
-                                    (None, Some(expected)) => {
-                                        // The declared type is the initializer's committed expected
-                                        // type: an `Int` constant expression adapts to a declared
-                                        // `Long` exactly as it does for a top-level property or a
-                                        // local.
-                                        let nominal =
-                                            c.expr_declared(&initializer_scope, init, expected);
-                                        c.recorded_expression_type_for_expected(
-                                            &initializer_scope,
-                                            init,
-                                            nominal,
-                                            expected,
-                                        )
-                                    }
-                                    (None, None) => c.expr(&initializer_scope, init),
+                        let it = self.with_ret_allowed(Ty::Unit, false, |c| {
+                            match (prechecked_storage, declared) {
+                                (Some(storage), _) => storage,
+                                (None, Some(expected)) => {
+                                    // The declared type is the initializer's committed expected
+                                    // type: an `Int` constant expression adapts to a declared
+                                    // `Long` exactly as it does for a top-level property or a
+                                    // local.
+                                    let nominal =
+                                        c.expr_declared(&initializer_scope, init, expected);
+                                    c.recorded_expression_type_for_expected(
+                                        &initializer_scope,
+                                        init,
+                                        nominal,
+                                        expected,
+                                    )
                                 }
-                            })
+                                (None, None) => c.expr(&initializer_scope, init),
+                            }
                         });
                         if declared.is_none() && it != Ty::Error {
                             let inferred = self.inferred_declaration_value_ty(init, it);
@@ -44260,8 +44261,9 @@ impl<'a> Checker<'a> {
         )
     }
 
-    /// Commit the chosen extension candidate: validate its arguments and record its emit handoff,
-    /// without another lookup or overload pass.
+    /// Commit the exact extension candidate chosen by the shared contextual overload pass.
+    /// This validates/records arguments and materializes its origin-specific emit handoff, but never
+    /// performs name lookup or overload selection again.
     fn record_selected_extension_call(
         &mut self,
         scope: &CheckerScope<'_>,
