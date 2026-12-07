@@ -656,6 +656,12 @@ impl BodyLowering<'_> {
         receivers: CheckedPropertyReceivers<'_>,
         reflective: bool,
     ) -> Result<ExprId, FirLoweringFailure> {
+        let realized =
+            super::expect_realization::realized_property_reference(self.index, reference.target);
+        let reference = super::property_references::CheckedPropertyReference {
+            target: realized.as_ref().unwrap_or(reference.target),
+            ..reference
+        };
         match reference.target {
             FirPropertyReferenceTarget::Module(target) => {
                 self.index
@@ -1617,7 +1623,7 @@ pub(super) fn lower_fir_intrinsic(operation: &crate::fir::FirIntrinsic) -> crate
                 inline_dependency: *inline_dependency,
             }
         }
-        crate::fir::FirIntrinsic::PrimitiveCompare { operand } => {
+        crate::fir::FirIntrinsic::PrimitiveCompare { operand, .. } => {
             crate::ir::IrIntrinsic::PrimitiveCompare {
                 operand: operand.get(),
                 relational_operator: false,

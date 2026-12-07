@@ -341,6 +341,43 @@ impl Lane for NativeLane {
 }
 
 #[test]
+fn native_calls_a_constructor_with_actualized_unsigned_parameters() {
+    let source =
+        include_str!("box_regressions/multimodule/unsignedConstructorAcrossFragmentFiles.kt");
+    let stem = "unsignedConstructorAcrossFragmentFiles";
+    let target = host().expect("Native KLIB/runtime is required for this test");
+    let lane = NativeLane {
+        target: Some(target),
+    };
+    let backend = CraneliftBackend::new(target)
+        .with_entry(Entry::Box)
+        .verified();
+    let features = krusty::features::LangFeatures::from_source_in_environment(source);
+    let program = box_lane::with_two_source_fragments(source, |inputs| {
+        box_lane::compile_source_inputs_with_features(
+            inputs,
+            source,
+            TestTarget::Native,
+            &backend,
+            "box",
+            DECLINE_PREFIX,
+            &features,
+        )
+    })
+    .expect("the shared program compiles");
+    assert_eq!(
+        lane.run_artifacts(
+            &std::env::temp_dir(),
+            stem,
+            "explicit-fragments",
+            source,
+            program
+        ),
+        Outcome::Pass,
+    );
+}
+
+#[test]
 fn kotlin_codegen_box_native_conformance() {
     box_lane::run(&NativeLane { target: host() });
 }
@@ -643,6 +680,106 @@ fun box(): String {
         SOURCE,
     );
     assert_eq!(outcome, Outcome::Pass, "nativeEnumStaticRoots");
+}
+
+/// A Native-only program, which has no JVM oracle: its `box` states the language-defined answer.
+fn expect_native_only_box(source: &str, stem: &str) {
+    let target = host().expect("Native KLIB/runtime is required for this test");
+    let lane = NativeLane {
+        target: Some(target),
+    };
+    let outcome = lane.compile_and_run(
+        &std::env::temp_dir(),
+        stem,
+        &[(format!("{stem}.kt"), source.to_string())],
+        source,
+    );
+    assert_eq!(outcome, Outcome::Pass, "{stem}");
+}
+
+/// PLATFORM-SPECIFIC: `CPointer` exists only on Native. A pointer is an address: `Long.toCPointer`
+/// builds one from the address, `toLong` reads it back, and the null address is the `null`
+/// pointer.
+#[test]
+fn native_a_pointer_is_an_address_and_the_null_address_is_null() {
+    let source = "import kotlinx.cinterop.*\n\
+         @OptIn(ExperimentalForeignApi::class)\n\
+         fun box(): String {\n\
+         \x20   val none = 0L.toCPointer<ByteVar>()\n\
+         \x20   if (none != null) return \"fail 1\"\n\
+         \x20   val some = 4096L.toCPointer<ByteVar>()\n\
+         \x20   if (some == null) return \"fail 2\"\n\
+         \x20   if (some.toLong() != 4096L) return \"fail 3: ${some.toLong()}\"\n\
+         \x20   if (some.rawValue.toLong() != 4096L) return \"fail 4: ${some.rawValue.toLong()}\"\n\
+         \x20   return \"OK\"\n\
+         }\n";
+    expect_native_only_box(source, "nativePointerFromAddress");
+}
+
+/// PLATFORM-SPECIFIC: platform pointer types retain their class when held in an erased slot.
+#[test]
+fn native_pointer_boxes_keep_their_type_and_address_value() {
+    let source = r#"
+        @file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+        import kotlinx.cinterop.*
+
+        fun <T> hide(value: T): Any? = value
+
+        fun box(): String {
+            val address = 0x1234_5678_89AB_CDEF.toCPointer<ByteVar>()!!
+            val same = 0x1234_5678_89AB_CDEF.toCPointer<IntVar>()!!
+            val other = 0x1234_5678_89AB_CDEE.toCPointer<ByteVar>()!!
+            val boxed = hide(address)!!
+            val raw = hide(address.rawValue)!!
+            val zero = hide(NativePtr.NULL)!!
+            if (boxed !is CPointer<*> || boxed.toLong() != address.toLong()) return "pointer cast"
+            if (raw !is NativePtr || raw.toLong() != address.toLong()) return "raw cast"
+            if (zero !is NativePtr || zero.toLong() != 0L) return "zero address"
+            if (boxed != hide(same) || boxed == hide(other) || raw == boxed) return "equality"
+            if (boxed.hashCode() != -1684038761 || raw.hashCode() != boxed.hashCode()) return "hash"
+            if (boxed.toString() != "CPointer(raw=0x1234567889abcdef)") return "pointer text"
+            if (raw.toString() != "0x1234567889abcdef" || zero.toString() != "0x0") return "raw text"
+            val absent: CPointer<ByteVar>? = null
+            if (hide(absent) != null) return "absent pointer"
+            return "OK"
+        }
+    "#;
+    expect_native_only_box(source, "nativePointerBoxes");
+}
+
+/// PLATFORM-SPECIFIC: pointer arithmetic advances the address by whole elements of the pointee.
+#[test]
+fn native_pointer_arithmetic_advances_the_address() {
+    let source = "import kotlinx.cinterop.*\n\
+         @OptIn(ExperimentalForeignApi::class)\n\
+         fun box(): String {\n\
+         \x20   val base = 1000L.toCPointer<ByteVar>()!!\n\
+         \x20   val bytes = (base + 24L)!!\n\
+         \x20   if (bytes.toLong() != 1024L) return \"fail 1: ${bytes.toLong()}\"\n\
+         \x20   val ints = 1000L.toCPointer<IntVar>()!!\n\
+         \x20   val moved = (ints + 3)!!\n\
+         \x20   if (moved.toLong() != 1012L) return \"fail 2: ${moved.toLong()}\"\n\
+         \x20   return \"OK\"\n\
+         }\n";
+    expect_native_only_box(source, "nativePointerArithmetic");
+}
+
+/// PLATFORM-SPECIFIC: `GC.lastGCInfo` reads pool names the runtime hands the library as C strings
+/// (`NativePtr`), which the library turns into `String`s through `CPointer<ByteVar>.toKString()`.
+#[test]
+fn native_the_last_collection_reports_its_pools_by_name() {
+    let source = "@file:OptIn(kotlin.native.runtime.NativeRuntimeApi::class, kotlin.ExperimentalStdlibApi::class)\n\
+         import kotlin.native.runtime.GC\n\
+         fun box(): String {\n\
+         \x20   GC.collect()\n\
+         \x20   val info = GC.lastGCInfo ?: return \"fail 1\"\n\
+         \x20   if (info.memoryUsageBefore.isEmpty()) return \"fail 2\"\n\
+         \x20   if (info.memoryUsageAfter.keys != info.memoryUsageBefore.keys) return \"fail 3\"\n\
+         \x20   if (info.sweepStatistics.keys.any { it.isEmpty() }) return \"fail 4\"\n\
+         \x20   if (info.memoryUsageAfter.values.any { it.totalObjectsSizeBytes < 0 }) return \"fail 5\"\n\
+         \x20   return \"OK\"\n\
+         }\n";
+    expect_native_only_box(source, "nativeGcInfoPoolNames");
 }
 
 /// The receiver-reuse program starts its suspend lambda through the stdlib KLIB's `startCoroutine`.
@@ -1128,6 +1265,18 @@ fn native_cross_module_superclasses_keep_selected_constructor_and_generic_method
         run_native_abi_case(source, stem),
         Outcome::Pass,
         "Native must preserve selected superclass ABI across module boundaries"
+    );
+}
+
+#[test]
+fn native_common_subclass_uses_the_actualized_library_superclass_layout() {
+    let source = include_str!(
+        "box_regressions/multimodule/commonClassExtendsActualizedDependencyThrowable.kt"
+    );
+    assert_eq!(
+        run_native_abi_case(source, "commonClassExtendsActualizedDependencyThrowable"),
+        Outcome::Pass,
+        "a common subclass must use its actual library superclass's layout"
     );
 }
 

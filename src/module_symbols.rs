@@ -49,6 +49,20 @@ impl<'a> ModuleSymbols<'a> {
         }
     }
 
+    /// The `actual typealias` of the `expect` classifier `internal`, whichever source sees the
+    /// alias: a common source types the `expect` classifier as its own, yet every target realizes
+    /// what the alias names.
+    pub(crate) fn expect_actual_alias(
+        &self,
+        internal: TypeName,
+    ) -> Option<crate::libraries::AliasExpansion> {
+        self.syms
+            .source_fragments
+            .is_aliased_expect(internal)
+            .then(|| self.type_alias_binding(internal))
+            .flatten()
+    }
+
     pub(crate) fn type_alias_binding(
         &self,
         identity: TypeName,
@@ -136,7 +150,9 @@ impl<'a> ModuleSymbols<'a> {
     /// Build the classifier half of this provider's single symbol record. Kept private so callers
     /// cannot publish a classifier shape independently of its declaration record.
     fn classifier_record(&self, internal: TypeName) -> Option<std::sync::Arc<LibraryType>> {
-        if self.syms.module_cache_enabled() {
+        let use_cache =
+            self.syms.module_cache_enabled() && !self.syms.has_retained_expect(internal);
+        if use_cache {
             if let Some(shape) = self.syms.module_shape_cache.borrow().get(&internal) {
                 return shape.clone();
             }
@@ -160,7 +176,7 @@ impl<'a> ModuleSymbols<'a> {
                     .source_class_header_shape(internal)
                     .map(std::sync::Arc::new)
             });
-        if self.syms.module_cache_enabled() {
+        if use_cache {
             self.syms
                 .module_shape_cache
                 .borrow_mut()
@@ -170,7 +186,7 @@ impl<'a> ModuleSymbols<'a> {
     }
 
     fn class_by_type_name(&self, internal: TypeName) -> Option<&'a FrontendClassSig> {
-        self.syms.class_by_type_name(internal)
+        self.syms.class_in_source(internal, self.source_file)
     }
 
     fn type_shape_for(&self, c: &'a FrontendClassSig) -> LibraryType {

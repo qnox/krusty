@@ -43,14 +43,8 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
     let compact_local_contexts = pass_one.map(|pass_one| pass_one.local_contexts);
     let replaced_expects = pass_one.map_or(&[][..], |pass_one| pass_one.replaced_expects);
     let stubs_by_source = compact_headers.map(stub_positions_by_source);
-    let (universe, mut generated_classifiers) = plugin_source_type_universe(
-        files,
-        &*libraries,
-        diags,
-        compact_headers,
-        compact_local_contexts,
-        frontend_plugins,
-    );
+    let (universe, mut generated_classifiers) =
+        plugin_source_type_universe(files, &*libraries, diags, pass_one, frontend_plugins);
     let SourceTypeUniverse {
         file_type_aliases,
         source_packages,
@@ -84,12 +78,7 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
     };
 
     // Pass 2: resolve signatures/properties against the now-complete type universe.
-    let mut table = SymbolTable {
-        source_fragments: crate::source::SourceFragments::new(
-            files.iter().map(|file| file.fragment),
-        ),
-        ..SymbolTable::default()
-    };
+    let mut table = SymbolTable::for_sources(files.iter().map(|file| file.fragment), target);
     table
         .source_fragments
         .publish_replaced_expects(replaced_expects.iter().copied());
@@ -2875,6 +2864,20 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                             .or_default()
                             .push(copy.signature());
                     }
+                    let written = split_written(file, c, &classifier_header, diags, |supertype| {
+                        declared_supertype_name(
+                            c,
+                            &supertype.name,
+                            &header_class_names,
+                            &lexical_inheritors,
+                        )
+                        .is_some_and(|internal| {
+                            user_base_classes.contains(&internal)
+                                || libraries
+                                    .classifier(internal)
+                                    .is_some_and(|ty| !ty.is_interface() && !ty.is_object())
+                        })
+                    });
                     let mut resolve_super = |s: &str| -> String {
                         let resolved =
                             declared_supertype_name(c, s, &header_class_names, &lexical_inheritors)
@@ -2896,20 +2899,6 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                             }
                         }
                     };
-                    let written = WrittenSupertypes::split(c, &classifier_header, |supertype| {
-                        declared_supertype_name(
-                            c,
-                            &supertype.name,
-                            &header_class_names,
-                            &lexical_inheritors,
-                        )
-                        .is_some_and(|internal| {
-                            user_base_classes.contains(&internal)
-                                || libraries
-                                    .classifier(internal)
-                                    .is_some_and(|ty| !ty.is_interface() && !ty.is_object())
-                        })
-                    });
                     let mut interfaces: Vec<String> = written
                         .interfaces
                         .iter()
@@ -4121,6 +4110,38 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
             })
             .unwrap_or_default();
         for (alias, formals, target) in &file_type_aliases[file_index] {
+            let declaration = compact_headers.and_then(|headers| {
+                headers.stubs.iter().find(|stub| {
+                    stub.source.raw() as usize == file_index
+                        && stub.kind == crate::fir::DeclarationKind::TypeAlias
+                        && headers
+                            .declarations
+                            .anchor(stub.id)
+                            .is_some_and(|anchor| anchor.owner.is_none())
+                        && stub
+                            .lookup_name
+                            .and_then(|name| headers.lookup_names.get(name))
+                            == Some(alias.as_str())
+                })
+            });
+            let declaration_annotations = match (compact_headers, declaration) {
+                (Some(headers), Some(stub)) => compact_declaration_annotation_identities(
+                    headers,
+                    Some(stub.id),
+                    &table.resolved_annotations,
+                ),
+                _ => files[file_index]
+                    .type_alias_decls
+                    .iter()
+                    .find(|written| written.name == *alias)
+                    .map(|written| {
+                        resolved_annotation_identities(
+                            &written.annotations,
+                            &file_class_names[file_index],
+                        )
+                    })
+                    .unwrap_or_default(),
+            };
             let alias = SourceAlias {
                 identity: crate::types::type_name_child(package, alias),
                 declaration_name: crate::types::ClassifierDeclarationName::TopLevel {
@@ -4130,6 +4151,7 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                 nested_in: None,
                 formals,
                 target,
+                declaration_annotations,
             };
             let scope = SourceAliasScope {
                 visible_aliases: &visible_aliases,
@@ -4222,6 +4244,10 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                     nested_in: Some((alias_owner, &alias.name)),
                     formals: &alias.type_params,
                     target: &alias.target,
+                    declaration_annotations: resolved_annotation_identities(
+                        &alias.annotations,
+                        &nested_names,
+                    ),
                 };
                 let scope = SourceAliasScope {
                     visible_aliases: &nested_visible,

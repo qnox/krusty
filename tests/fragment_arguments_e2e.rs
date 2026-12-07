@@ -286,6 +286,38 @@ fn a_refined_common_fragment_compiles_as_kotlinc_does() {
 }
 
 #[test]
+fn jvm_fragments_use_builtin_members_of_the_actual_typealias() {
+    let source = include_str!("box_regressions/multimodule/actualAliasBuiltinCrossWidthMembers.kt");
+    assert_eq!(builtin_alias_fragment_jvm_answer(source), "OK");
+}
+
+pub(super) fn builtin_alias_fragment_jvm_answer(source: &str) -> String {
+    let modules =
+        krusty::conformance::split_modules(source).expect("the fixture declares its fragments");
+    let [common, platform] = modules.as_slice() else {
+        panic!("the fixture has one common and one platform fragment");
+    };
+    let compiled = compile_sources(&common.files[0].1, &platform.files[0].1, |first, second| {
+        let mut arguments = common_and_jvm(first, second);
+        arguments.push("-Xexpect-actual-classes".into());
+        arguments
+    });
+    let (code, stderr, output) = &compiled.kotlinc;
+    assert_eq!((*code, stderr.as_str()), (0, ""));
+    assert_eq!(output.len(), 3);
+    assert_eq!(compiled.krusty, compiled.kotlinc);
+    let reference_classes = output
+        .iter()
+        .filter_map(|(name, bytes)| {
+            name.strip_suffix(".class")
+                .map(|name| (name.to_owned(), bytes.clone()))
+        })
+        .collect::<Vec<_>>();
+    common::run_box(&reference_classes, "SecondKt", &[common::stdlib_jar()])
+        .expect("JVM kotlinc runs the fragment program")
+}
+
+#[test]
 fn an_unmatched_expect_names_its_declaring_fragment_and_compilation_as_kotlinc_does() {
     let compiled = compile_sources(
         "expect fun helper(): Int\n",
@@ -328,6 +360,60 @@ fn an_actual_in_the_platform_fragment_compiles_as_kotlinc_does() {
         ]
     );
     assert_eq!(compiled.krusty, compiled.kotlinc);
+}
+
+#[test]
+fn aliases_inherit_the_restrictions_of_their_resolved_annotation() {
+    let source = "package p\ntypealias Direct = kotlin.Deprecated\ntypealias Chain = Direct\ntypealias JvmOnly = kotlin.jvm.JvmName\ntypealias Ordinary = kotlin.Suppress\n";
+    for (language, severity, exit) in [("2.3", "WARNING", 0), ("2.4", "ERROR", 1)] {
+        let compiled = compile_sources(source, "package other\n", |_, _| {
+            vec![
+                "-language-version".to_string(),
+                language.to_string(),
+                "-Xrender-internal-diagnostic-names".to_string(),
+            ]
+        });
+        assert_eq!(compiled.kotlinc.0, exit, "{}", compiled.kotlinc.1);
+        assert_eq!(
+            compiled
+                .kotlinc
+                .1
+                .matches(&format!(
+                    "[TYPEALIAS_EXPANDS_TO_COMPILER_REQUIRED_ANNOTATION_{severity}]"
+                ))
+                .count(),
+            3,
+            "{}",
+            compiled.kotlinc.1,
+        );
+        assert_eq!(compiled.krusty, compiled.kotlinc);
+    }
+}
+
+#[test]
+fn a_typealias_suppresses_its_own_compiler_required_annotation_warning() {
+    let source = r#"package p
+@Suppress("TYPEALIAS_EXPANDS_TO_COMPILER_REQUIRED_ANNOTATION_WARNING")
+typealias Suppressed = kotlin.Deprecated
+typealias Visible = kotlin.Deprecated
+"#;
+    let compiled = compile_sources(source, "package other\n", |_, _| {
+        vec![
+            "-language-version".into(),
+            "2.3".into(),
+            "-Xrender-internal-diagnostic-names".into(),
+        ]
+    });
+    let (exit, diagnostics, _) = compiled.kotlinc;
+    assert_eq!(exit, 0, "{diagnostics}");
+    assert_eq!(
+        diagnostics
+            .matches("[TYPEALIAS_EXPANDS_TO_COMPILER_REQUIRED_ANNOTATION_WARNING]")
+            .count(),
+        1,
+        "{diagnostics}",
+    );
+    assert_eq!((compiled.krusty.0, compiled.krusty.1), (exit, diagnostics));
 }
 
 #[test]
@@ -596,6 +682,25 @@ fn a_common_call_of_an_alias_target_member_is_kotlincs_unresolved_reference() {
         "package p\nexpect open class Lock()\nfun c(lock: Lock) { lock.lock() }\nfun d(lock: Lock) = lock.newCondition()\n",
         ALIASED_LOCK,
     );
+}
+
+#[test]
+fn a_common_member_call_distinguishes_expects_with_the_same_actual_type() {
+    let common = "package p\nexpect class First\nexpect class Second\nexpect interface Contract { fun acceptToken(value: First): Int }\nfun rejected(contract: Contract, value: Second): Int = contract.acceptToken(value)\n";
+    let platform = "package p\nclass Shared\nactual typealias First = Shared\nactual typealias Second = Shared\nactual interface Contract { actual fun acceptToken(value: Shared): Int }\n";
+    let compiled = compile_sources(common, platform, |common, platform| {
+        let mut arguments = common_and_jvm(common, platform);
+        arguments.push("-Xrender-internal-diagnostic-names".into());
+        arguments
+    });
+    let (exit, diagnostics, _) = compiled.kotlinc;
+    assert_eq!(exit, 1, "{diagnostics}");
+    assert_eq!(
+        diagnostics.matches("[ARGUMENT_TYPE_MISMATCH]").count(),
+        1,
+        "{diagnostics}"
+    );
+    assert_eq!((compiled.krusty.0, compiled.krusty.1), (exit, diagnostics));
 }
 
 #[test]
@@ -1189,4 +1294,24 @@ fn a_common_subclass_cannot_name_an_actual_only_nested_class() {
         ),
     );
     assert_eq!(compiled.krusty, compiled.kotlinc);
+}
+
+#[test]
+fn common_reads_of_alias_actualized_expect_properties_match_kotlinc() {
+    let source = include_str!("box_regressions/multimodule/actualizedExpectPropertyReads.kt");
+    let modules =
+        krusty::conformance::split_modules(source).expect("the fixture declares its fragments");
+    let [common, platform] = modules.as_slice() else {
+        panic!("the fixture has one common and one platform fragment");
+    };
+    let compiled = compile_sources(&common.files[0].1, &platform.files[0].1, |first, second| {
+        let mut arguments = common_and_jvm(first, second);
+        arguments.push("-Xexpect-actual-classes".into());
+        arguments
+    });
+    assert_eq!(compiled.kotlinc.0, 0, "kotlinc: {}", compiled.kotlinc.1);
+    assert_eq!(
+        (compiled.krusty.0, &compiled.krusty.2),
+        (compiled.kotlinc.0, &compiled.kotlinc.2)
+    );
 }

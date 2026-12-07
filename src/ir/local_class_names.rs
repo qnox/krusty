@@ -128,7 +128,7 @@ impl<'a> IdentityRemap<'a> {
         }
     }
 
-    fn is_identity(&self) -> bool {
+    pub(crate) fn is_identity(&self) -> bool {
         self.classifiers.is_empty() && self.carriers.is_empty()
     }
 }
@@ -166,7 +166,7 @@ fn captured_receiver(receiver: &mut super::IrCapturedReceiver, names: &IdentityR
     }
 }
 
-fn ty(value: Ty, names: &IdentityRemap<'_>) -> Ty {
+pub(crate) fn ty(value: Ty, names: &IdentityRemap<'_>) -> Ty {
     match value.kind() {
         TyKind::Obj(classifier, arguments) => Ty::obj_args_name(
             remapped_name(classifier, names),
@@ -1407,6 +1407,20 @@ impl super::IrFile {
             }
             for annotation in &mut callable.annotations {
                 name(&mut annotation.identity, names);
+            }
+        }
+        // A constructor entry and every calling file read the same declaration carriers.
+        for constructor in self.module_constructions.records.values_mut() {
+            name(&mut constructor.owner, names);
+            constructor
+                .outer
+                .iter_mut()
+                .for_each(|owner| name(owner, names));
+            tys(&mut constructor.parameters, names);
+            for parameter in &mut constructor.owner_type_parameters {
+                for (bound, _) in &mut parameter.bounds {
+                    *bound = ty(*bound, names);
+                }
             }
         }
         for property in self.referenced_module_properties.values_mut() {

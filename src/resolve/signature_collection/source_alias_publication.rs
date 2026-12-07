@@ -17,6 +17,7 @@ pub(in crate::resolve) struct SourceAlias<'a> {
     pub(in crate::resolve) nested_in: Option<(TypeName, &'a str)>,
     pub(in crate::resolve) formals: &'a [String],
     pub(in crate::resolve) target: &'a TypeRef,
+    pub(in crate::resolve) declaration_annotations: Vec<TypeName>,
 }
 
 /// What the alias's right-hand side is resolved against: the aliases and classifiers visible at
@@ -76,6 +77,11 @@ pub(in crate::resolve) fn publish_source_alias(
             expansion,
         },
     );
+    if !alias.declaration_annotations.is_empty() {
+        table
+            .source_alias_annotations
+            .insert(alias.identity, alias.declaration_annotations);
+    }
     // Recorded unconditionally: even a right-hand side that spells no alias carries the formals and
     // expansion a use site needs to place ITS spellings into the parameter positions (`typealias
     // Boxed<T> = PBox<T, T>` spells nothing, yet `Boxed<Cargo>` abbreviates both expanded arguments).
