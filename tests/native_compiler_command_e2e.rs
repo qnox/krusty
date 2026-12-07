@@ -459,8 +459,7 @@ fn native_fragments_use_builtin_members_of_the_actual_typealias() {
         return;
     }
     let source = include_str!("fixtures/actualAliasBuiltinCrossWidthMembers.kt");
-    // The fixture is PLATFORM-SPECIFIC (kotlinc's JVM and Native orderings of -0.0 differ), so
-    // kotlinc-native's own answer is the oracle, and it must exist.
+    // kotlinc-native's own answer for the fragment graph is the oracle, and it must exist.
     let reference = common::kotlin_native_multimodule_outcome(source)
         .expect("the kotlinc-native oracle runs the fixture");
     assert!(
