@@ -1,6 +1,3 @@
-// Portable program: pinned kotlinc prints OK for it on JVM and Native when each source is analyzed
-// in its own fragment. It stays a fixture until the box lanes analyze common code as its own
-// fragment, where it joins the shared inventory.
 // LANGUAGE: +MultiPlatformProjects
 // MODULE: common
 // FILE: Common.kt

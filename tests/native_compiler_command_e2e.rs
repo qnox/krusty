@@ -458,7 +458,7 @@ fn native_fragments_use_builtin_members_of_the_actual_typealias() {
     if !native_compiler_available() {
         return;
     }
-    let source = include_str!("fixtures/actualAliasBuiltinCrossWidthMembers.kt");
+    let source = include_str!("box_regressions/multimodule/actualAliasBuiltinCrossWidthMembers.kt");
     let jvm_answer = super::fragment_arguments_e2e::builtin_alias_fragment_jvm_answer(source);
     assert_eq!(jvm_answer, "OK");
     let reference = common::kotlin_native_multimodule_outcome(source)
