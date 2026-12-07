@@ -655,18 +655,9 @@ impl<'a> FileLowering<'a> {
                         markers.push(self.import_data("kt_type_kcallable")?);
                         markers.push(self.import_data("kt_type_kfunction")?);
                         for identity in reflective_classifiers.iter().copied() {
-                            let Some(classifier) =
-                                krusty::libraries::function_classifiers::classifier(identity)
-                            else {
-                                continue;
-                            };
-                            let Some(symbol) = super::classifier_shapes::reflective_function_symbol(
-                                classifier.arity(),
-                                classifier.is_suspend(),
-                            ) else {
-                                continue;
-                            };
-                            markers.push(self.import_data(&symbol)?);
+                            if let Some(marker) = self.type_descriptor(Ty::obj_name(identity))? {
+                                markers.push(marker);
+                            }
                         }
                     }
                     if let Some(source_arity) = suspend_source_arity {
