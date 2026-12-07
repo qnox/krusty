@@ -32,6 +32,8 @@ enum Observed {
     Answer(&'static str),
     /// The program traps before `box()` answers.
     Trap,
+    /// Both compilers reject the program with this frontend error.
+    Rejected(&'static str),
 }
 
 /// One defect's program, what kotlinc-wasm's program observes, and the targets that have it.
@@ -192,6 +194,51 @@ fn wasi_throwable_names_follow_the_release() {
     );
 }
 
+#[test]
+fn contextual_extension_receiver_follows_the_release() {
+    use krusty::features::LangFeatures;
+    use krusty::kotlin_version::{environment_release, Quirk, QuirkFixes, ReferenceProfile};
+
+    let source = include_str!("kotlinc_defects/contextSensitiveCompanionExtensionReceiver.kt");
+    let quirk = Quirk::ContextSensitiveResolutionAcceptsUnrelatedExtensionReceiver;
+    let reason = "unresolved reference 'unrelatedColor'";
+    let has_defect = ReferenceProfile::of_release(environment_release()).has(quirk);
+    let defect = WasmDefect {
+        stem: "contextSensitiveCompanionExtensionReceiver",
+        source,
+        observed: if has_defect {
+            Observed::Answer("OK")
+        } else {
+            Observed::Rejected(reason)
+        },
+        targets: BOTH,
+    };
+    let named = format!("-Xfix-kotlinc-defects={}", quirk.name());
+    let fixes = QuirkFixes::from_argument(&named).unwrap().unwrap();
+    let features = LangFeatures::from_source_in_environment(source).with_fixes(fixes);
+    let inputs = [(defect.stem.to_owned(), source.to_owned())];
+    for &target in defect.targets {
+        reproduces(&defect, target);
+        let lane = WasmLane { target };
+        let backend = lane.backend("").unwrap();
+        let fixed = super::box_lane::compile_with_features(
+            &inputs,
+            source,
+            lane.test_target(),
+            &backend,
+            "box",
+            super::DECLINE_PREFIX,
+            &features,
+        );
+        assert!(
+            matches!(fixed, Err(Outcome::Frontend(message))
+                if message.to_ascii_lowercase().contains(&reason.to_ascii_lowercase())),
+            "{} with the contextual receiver fix must reject the unrelated extension",
+            target.name()
+        );
+    }
+}
+
 fn reproduces(defect: &WasmDefect, target: WasmTarget) {
     let stem = defect.stem;
     let lane = WasmLane { target };
@@ -252,6 +299,15 @@ fn reproduces(defect: &WasmDefect, target: WasmTarget) {
             );
             "a trap"
         }
+        (Observed::Rejected(reason), Err(error)) => {
+            assert!(
+                error.starts_with("reference KLIB:")
+                    && error.to_ascii_lowercase().contains(&reason.to_ascii_lowercase()),
+                "kotlinc-wasm {} reports the wrong error in {stem}: {error}",
+                target.name()
+            );
+            reason
+        }
         (observed, reference) => panic!(
             "kotlinc-wasm {} no longer has the behaviour {stem} shows: expected {observed:?}, \
              got {reference:?}",
@@ -276,6 +332,12 @@ fn reproduces(defect: &WasmDefect, target: WasmTarget) {
             outcome,
             Outcome::Pass,
             "{stem} on {} against the reference's `{expected}`",
+            target.name()
+        ),
+        Observed::Rejected(reason) => assert!(
+            matches!(&outcome, Outcome::Frontend(message)
+                if message.to_ascii_lowercase().contains(&reason.to_ascii_lowercase())),
+            "{stem} on {} must reject as the reference does, got {outcome:?}",
             target.name()
         ),
         Observed::Trap => assert!(

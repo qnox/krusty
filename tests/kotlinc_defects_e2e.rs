@@ -1047,6 +1047,18 @@ fn kotlinc_outcome(platform: KotlincPlatform, defect: &Defect) -> Option<Outcome
         }
         KotlincPlatform::Native => {
             let arguments = common::language_directives::kotlinc_args(source);
+            if defect.fixed == Outcome::Rejected || defect.with_defect == Outcome::Rejected {
+                let mut compiler_arguments = common::kotlin_native_directive_arguments(source);
+                compiler_arguments.extend(arguments.iter().cloned());
+                let compilation = common::reference_outcome(
+                    CompilationTarget::Native,
+                    &[("box.kt", source)],
+                    &compiler_arguments,
+                )?;
+                if !compilation.accepted {
+                    return Some(Outcome::Rejected);
+                }
+            }
             common::kotlin_native_box_run_with(source, &arguments).map(|run| match run {
                 common::NativeBoxRun::Answer(answer) => Outcome::Answer(answer),
                 common::NativeBoxRun::Signal(signal) => Outcome::Signal(signal),
