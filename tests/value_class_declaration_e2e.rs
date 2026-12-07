@@ -137,21 +137,22 @@ fn an_expect_value_class_omits_its_constructor_only_under_its_feature() {
     let jvm = CompilationTarget::Jvm;
     let without = "// LANGUAGE: +MultiPlatformProjects\nexpect value class V\n";
     let with = "// LANGUAGE: +MultiPlatformProjects +AllowExpectValueClassesWithNoPrimaryConstructor\nexpect value class V\n";
-    // Only the missing `actual` remains: the declaration itself is accepted.
+    let reference = krusty::kotlin_version::ReferenceProfile::of_release(
+        krusty::kotlin_version::environment_release(),
+    );
+    let missing_actual =
+        krusty::diagnostic_wording::no_actual_for_expect(reference, "V", None, "main", "main", jvm);
+    let missing_actual = format!("V.kt:2:1: {missing_actual}");
     assert_eq!(
         krusty_errors(jvm, with),
-        vec![
-            "V.kt:2:1: the 'expect' declaration 'V' has no 'actual' declaration in module '<main> for JVM'."
-                .to_string()
-        ],
+        vec![missing_actual.clone()],
         "{with}"
     );
     assert_eq!(
         krusty_errors(jvm, without),
         vec![
             "V.kt:2:8: primary constructor is required for value classes.".to_string(),
-            "V.kt:2:1: the 'expect' declaration 'V' has no 'actual' declaration in module '<main> for JVM'."
-                .to_string()
+            missing_actual,
         ],
         "{without}"
     );
