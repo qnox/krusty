@@ -337,6 +337,7 @@ pub fn lower_file(
         imports: imported_functions::ImportedFunctions::new(imported_abis),
         data_imports: HashMap::default(),
         type_of_objects: HashMap::default(),
+        type_parameter_classifiers: HashMap::default(),
         static_classes: HashMap::default(),
         comdat_objects: Vec::new(),
         nominal_descriptors: HashMap::default(),
@@ -577,7 +578,8 @@ struct FileLowering<'a> {
     /// Runtime data this file imports (the built-in type descriptors), by symbol.
     data_imports: HashMap<String, DataId>,
     /// The static `KType` object of each distinct type a `typeOf` in this file names.
-    type_of_objects: HashMap<Ty, DataId>,
+    type_of_objects: HashMap<(Ty, Option<krusty::types::TyParamName>), DataId>,
+    type_parameter_classifiers: HashMap<krusty::types::TyParamName, DataId>,
     /// The static `KClass` of each descriptor a `typeOf` classifier names.
     static_classes: HashMap<DataId, DataId>,
     /// The program-wide static objects this file emits, each the COMDAT group of its own section.
