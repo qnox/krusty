@@ -1676,7 +1676,6 @@ compiler/testData/diagnostics/tests/deparenthesize/ParenthesizedVariable.kt
 compiler/testData/diagnostics/tests/deparenthesize/checkDeparenthesizedType.kt
 compiler/testData/diagnostics/tests/dependentContext.kt
 compiler/testData/diagnostics/tests/dependentContextLegacy.kt
-compiler/testData/diagnostics/tests/deprecated/annotationUsage.kt
 compiler/testData/diagnostics/tests/deprecated/candidateBehindHiddenPropertyAccessors.kt
 compiler/testData/diagnostics/tests/deprecated/companionObjectUsage.kt
 compiler/testData/diagnostics/tests/deprecated/componentUsage.kt
@@ -6086,7 +6085,6 @@ compiler/testData/diagnostics/testsWithStdLib/experimental/staticImportOfObjectM
 compiler/testData/diagnostics/testsWithStdLib/experimental/topLevel.kt
 compiler/testData/diagnostics/testsWithStdLib/experimental/typealias.kt
 compiler/testData/diagnostics/testsWithStdLib/experimental/usageNotAsAnnotation.kt
-compiler/testData/diagnostics/testsWithStdLib/experimental/useExperimentalOnFileWithVeryExperimentalMarker.kt
 compiler/testData/diagnostics/testsWithStdLib/experimental/wasExperimental.kt
 compiler/testData/diagnostics/testsWithStdLib/experimental/wasExperimentalCombined.kt
 compiler/testData/diagnostics/testsWithStdLib/experimental/wrongTargetsWithoutExplicitTarget.kt
