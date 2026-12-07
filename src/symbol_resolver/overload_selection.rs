@@ -208,12 +208,11 @@ pub(super) fn select_recorded_exact<'a>(
     }) {
         return CandidateSelectionWithTies::None;
     }
-    // A lambda whose result is postponed matches exactly by its inputs alone.
+    // A lambda literal's result may already reflect a candidate's expected type.
+    // Applicability checks its result separately. Only the input shape is evidence of an exact match.
     let exact =
         |parameter: &Ty, argument: &CallArgKind| match (parameter.kind(), argument.ty().kind()) {
-            (TyKind::Fun(parameter), TyKind::Fun(lambda))
-                if argument.is_lambda_literal() && lambda.ret == Ty::Error =>
-            {
+            (TyKind::Fun(parameter), TyKind::Fun(lambda)) if argument.is_lambda_literal() => {
                 parameter.params == lambda.params
                     && parameter.context_count == lambda.context_count
                     && parameter.has_receiver == lambda.has_receiver
