@@ -32,6 +32,8 @@ impl CallSpans {
                         .lo,
                     span.hi,
                 ),
+                // An unqualified property read is the call of its getter over the name itself.
+                Expr::Name(_) => span,
                 _ => continue,
             };
             spans
@@ -44,16 +46,16 @@ impl CallSpans {
                 .or_insert(Some(ir));
         }
         for (id, stmt) in file.stmt_arena.iter().enumerate() {
-            let Stmt::AssignMember { name, .. } = stmt else {
+            let Stmt::AssignMember { .. } = stmt else {
                 continue;
             };
-            let (Some(&span), Some(target)) = (
+            let (Some(&span), Some(name)) = (
                 file.stmt_spans.get(id),
-                file.assignment_target_spans.get(&(id as u32)),
+                file.assignment_member_name_spans.get(&(id as u32)),
             ) else {
                 continue;
             };
-            let ir = Span::new(target.hi.saturating_sub(name.len() as u32), span.hi);
+            let ir = Span::new(name.lo, span.hi);
             spans
                 .entry(span)
                 .and_modify(|known: &mut Option<Span>| {

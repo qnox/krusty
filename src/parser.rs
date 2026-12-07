@@ -3472,6 +3472,16 @@ impl<'a> Parser<'a> {
         self.file.add_stmt(s, Span::new(start.lo, end.hi))
     }
 
+    /// Keeps where the written member is named in assignment `statement`, which a backticked
+    /// name makes longer than its decoded spelling.
+    fn record_assignment_member_name(&mut self, statement: StmtId, member: ExprId) {
+        if let Some(span) = self.file.exact_member_name_spans.get(&member.0).copied() {
+            self.file
+                .assignment_member_name_spans
+                .insert(statement.0, span);
+        }
+    }
+
     fn finish_assignment_stmt(&mut self, statement: Stmt, start: Span, target: Span) -> StmtId {
         let statement = self.finish_stmt(statement, start);
         self.file

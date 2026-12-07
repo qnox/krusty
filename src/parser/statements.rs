@@ -314,6 +314,7 @@ impl Parser<'_> {
                                 start,
                                 target_span,
                             );
+                            self.record_assignment_member_name(statement, e);
                             self.record_assignment_overload_call(statement, e, value);
                             return statement;
                         }
@@ -341,7 +342,7 @@ impl Parser<'_> {
                             self.skip_semicolons();
                             let value = self.parse_unlabelled_expr();
                             self.file.value_operator_spans.insert(value.0, operator);
-                            return self.finish_assignment_stmt(
+                            let statement = self.finish_assignment_stmt(
                                 Stmt::AssignMember {
                                     receiver,
                                     name,
@@ -351,6 +352,8 @@ impl Parser<'_> {
                                 start,
                                 target_span,
                             );
+                            self.record_assignment_member_name(statement, e);
+                            return statement;
                         }
                         Expr::SafeIndex { .. } => {
                             return self.finish_safe_index_assignment(e, start, target_span);
