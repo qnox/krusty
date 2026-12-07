@@ -44,6 +44,12 @@ fun nested(): String {
     return log
 }
 
+fun assignedInPlace(flag: Boolean): String {
+    val chosen: String
+    run { chosen = if (flag) "yes" else "no" }
+    return chosen
+}
+
 // MODULE: main(library)
 // FILE: Consumer.kt
 package fixture
@@ -54,5 +60,7 @@ fun box(): String {
     val counted = counted(4)
     if (counted != 14) return "counted $counted"
     val nested = nested()
-    return if (nested == "ioio") "OK" else "nested $nested"
+    if (nested != "ioio") return "nested $nested"
+    val assigned = assignedInPlace(true) + assignedInPlace(false)
+    return if (assigned == "yesno") "OK" else "assigned $assigned"
 }

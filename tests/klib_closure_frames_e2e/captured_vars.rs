@@ -4,8 +4,8 @@ use super::{assert_official_dependency_sources_produced_with, common, Dependency
 
 /// Library lambdas read and assign the `var`s around them: one passed to an inline function the
 /// library keeps as a call (built without the first-stage inliner, as a release of an earlier
-/// compiler is), ordinary closures, a `var` assigned after a closure captured it, and a lambda
-/// nested in another.
+/// compiler is), ordinary closures, a `var` assigned after a closure captured it, a lambda
+/// nested in another, and a `val` a lambda called in place initializes.
 #[test]
 fn dependency_lambdas_share_the_vars_they_capture() {
     if std::env::var_os("KRUSTY_KOTLIN_NATIVE").is_none() {

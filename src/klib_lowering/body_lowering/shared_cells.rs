@@ -15,13 +15,15 @@ impl<'a> BodyLowering<'a> {
     }
 
     /// `local`, the slot of `variable`, kept in a shared cell when it is a `var` a nested
-    /// declaration mentions.
+    /// declaration mentions, or a `val` declared without an initializer that one mentions: a
+    /// closure called in place, as `run`'s block is, may assign it.
     pub(super) fn shared_if_captured(
         &self,
         variable: &KlibIrVariable,
         local: super::super::local_values::LocalValue,
     ) -> super::super::local_values::LocalValue {
-        let var = variable.base.flags & super::super::local_values::IS_VAR != 0;
+        let var = variable.base.flags & super::super::local_values::IS_VAR != 0
+            || variable.initializer.is_none();
         super::super::local_values::LocalValue {
             shared: var && self.nested_reads.contains(&variable.base.symbol),
             ..local
