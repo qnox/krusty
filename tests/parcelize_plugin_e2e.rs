@@ -70,6 +70,8 @@ public final class Parcel {
     public char[] createCharArray() { return (char[]) next(); }
     public void writeParcelable(Parcelable value, int flags) { values.add(value); }
     public <T extends Parcelable> T readParcelable(ClassLoader loader) { return (T) next(); }
+    public void writeSerializable(java.io.Serializable value) { values.add(value); }
+    public java.io.Serializable readSerializable() { return (java.io.Serializable) next(); }
 }
 "#;
 
@@ -389,6 +391,92 @@ fn parcelable_subtype_properties_match_kotlinc_and_round_trip() {
     assert_same_classes_and_box(&reference, &krusty, &runtime);
 }
 
+const SERIALIZABLE_PROPERTIES: &str = r#"package demo
+
+import android.os.Parcel
+import android.os.Parcelable
+import java.io.Serializable
+import kotlinx.parcelize.Parcelize
+
+class Point(val x: Int) : Serializable {
+    override fun equals(other: Any?) = other is Point && other.x == x
+    override fun hashCode() = x
+}
+
+open class Shape(val sides: Int) : Serializable {
+    override fun equals(other: Any?) = other is Shape && other.sides == sides
+    override fun hashCode() = sides
+}
+
+interface Marker : Serializable
+
+class Tag(val name: String) : Marker {
+    override fun equals(other: Any?) = other is Tag && other.name == name
+    override fun hashCode() = name.hashCode()
+}
+
+@JvmInline
+value class RoomId(val value: String) : Serializable
+
+@JvmInline
+value class Count(val value: Int) : Serializable
+
+@Parcelize
+class Place(
+    val point: Point,
+    val maybePoint: Point?,
+    val shape: Shape,
+    val marker: Marker,
+    val tag: Tag?,
+    val raw: Serializable,
+    val room: RoomId,
+    val maybeRoom: RoomId?,
+    val count: Count,
+    val date: java.util.Date,
+    val failure: Throwable?,
+    val names: java.util.LinkedList<String>,
+) : Parcelable {
+    override fun equals(other: Any?) = other is Place && point == other.point &&
+        maybePoint == other.maybePoint && shape == other.shape && marker == other.marker &&
+        tag == other.tag && raw == other.raw && room == other.room &&
+        maybeRoom == other.maybeRoom && count == other.count && date == other.date &&
+        failure === other.failure && names == other.names
+
+    override fun hashCode() = point.hashCode()
+}
+
+fun box(): String {
+    val parcel = Parcel.obtain()
+    val failure = IllegalStateException("boom")
+    val place = Place(
+        Point(1), null, Shape(4), Tag("a"), Tag("b"), Point(2), RoomId("r"), null, Count(3),
+        java.util.Date(5L), failure, java.util.LinkedList(listOf("n")),
+    )
+    place.writeToParcel(parcel, 0)
+    parcel.setDataPosition(0)
+    @Suppress("UNCHECKED_CAST")
+    val creator = Place::class.java.getField("CREATOR").get(null) as Parcelable.Creator<Place>
+    if (creator.createFromParcel(parcel) != place) return "place"
+    return "OK"
+}
+"#;
+
+/// A property whose type inherits `java.io.Serializable` and has no serializer of its own, a
+/// `Serializable` value class included, is written with `writeSerializable` and read back through
+/// `readSerializable` cast to its type, like kotlinc.
+#[test]
+fn serializable_properties_match_kotlinc_and_round_trip() {
+    let fixture = PluginFixture::new("parcelize-serializable-properties");
+    let sources = [("Place.kt", SERIALIZABLE_PROPERTIES)];
+    let switches = parcelize_switches();
+    let classpath = android_classpath();
+    let reference = fixture.kotlinc("main", &sources, &classpath, &switches);
+    let krusty = fixture.krusty("main", &sources, &classpath, &switches);
+    let mut runtime = classpath;
+    runtime.push(common::stdlib_jar());
+    assert_same_classes_and_box(&reference, &krusty, &runtime);
+}
+
 const OBJECTS: &str = r#"package demo
 
 import android.os.Parcel
@@ -539,6 +627,23 @@ class Tokens(val token: Token) : Parcelable
 
 @Parcelize
 class Elsewhere(val inner: Other) : Parcelable
+
+object Singleton : java.io.Serializable
+
+@Parcelize
+class Singletons(val single: Singleton) : Parcelable
+
+@Parcelize
+class Boxed(val number: java.lang.Integer) : Parcelable
+
+@Parcelize
+class Linked(val ids: java.util.ArrayList<Int>) : Parcelable
+
+@Parcelize
+class Named(val names: Array<String>) : Parcelable
+
+@Parcelize
+class Shorts(val shorts: ShortArray) : Parcelable
 "#;
 
 const UNSUPPORTED_OTHER_FILE: &str = r#"package demo
@@ -622,6 +727,26 @@ fn unsupported_parcelized_classes_are_refused() {
          <fixture>/main/src/Tags.kt:31:1: error: krusty's Parcelize compiler plugin does not \
          support a property of this type yet; compile this module with kotlinc\n\
          class Elsewhere(val inner: Other) : Parcelable\n\
+         ^\n\
+         <fixture>/main/src/Tags.kt:36:1: error: krusty's Parcelize compiler plugin does not \
+         support a property of this type yet; compile this module with kotlinc\n\
+         class Singletons(val single: Singleton) : Parcelable\n\
+         ^\n\
+         <fixture>/main/src/Tags.kt:39:1: error: krusty's Parcelize compiler plugin does not \
+         support a property of this type yet; compile this module with kotlinc\n\
+         class Boxed(val number: java.lang.Integer) : Parcelable\n\
+         ^\n\
+         <fixture>/main/src/Tags.kt:42:1: error: krusty's Parcelize compiler plugin does not \
+         support a property of this type yet; compile this module with kotlinc\n\
+         class Linked(val ids: java.util.ArrayList<Int>) : Parcelable\n\
+         ^\n\
+         <fixture>/main/src/Tags.kt:45:1: error: krusty's Parcelize compiler plugin does not \
+         support a property of this type yet; compile this module with kotlinc\n\
+         class Named(val names: Array<String>) : Parcelable\n\
+         ^\n\
+         <fixture>/main/src/Tags.kt:48:1: error: krusty's Parcelize compiler plugin does not \
+         support a property of this type yet; compile this module with kotlinc\n\
+         class Shorts(val shorts: ShortArray) : Parcelable\n\
          ^\n"
     );
 }

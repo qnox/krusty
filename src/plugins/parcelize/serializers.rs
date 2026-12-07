@@ -40,6 +40,9 @@ pub(super) enum ParcelValue {
     /// class of the same file, which `Parcel` writes and reads with the class's loader; a
     /// subtype is cast to `Parcelable` to be written and back to itself after it is read.
     Parcelable(TypeName),
+    /// A classifier that inherits `java.io.Serializable` and has no serializer of its own, which
+    /// `Parcel` writes and reads with the class's loader; cast back to itself after it is read.
+    Serializable(TypeName),
 }
 
 /// What the file shows kotlinc's factory about a classifier a property is typed with.
@@ -49,6 +52,7 @@ pub(super) enum ClassifierShape {
     /// A final `@Parcelize` class declared by this file.
     FileParcelize,
     Parcelable,
+    Serializable,
     Other,
 }
 
@@ -71,10 +75,14 @@ impl ParcelValue {
             Ty::UShort => Self::UShort,
             Ty::UInt => Self::UInt,
             Ty::ULong => Self::ULong,
+            // An array is `Serializable` on the JVM, but kotlinc's factory handles every array
+            // type before it reaches that supertype.
+            other if other.is_array() => Self::PrimitiveArray(primitive_array_element(other)?),
             other => match other.nominal_classifier().map(|name| (name, shape(name))) {
                 Some((name, ClassifierShape::Enum)) => Self::Enum(name),
                 Some((name, ClassifierShape::FileParcelize)) => Self::Parcelize(name),
                 Some((name, ClassifierShape::Parcelable)) => Self::Parcelable(name),
+                Some((name, ClassifierShape::Serializable)) => Self::Serializable(name),
                 _ => Self::PrimitiveArray(primitive_array_element(other)?),
             },
         };
@@ -82,7 +90,7 @@ impl ParcelValue {
         // wraps a string or an array.
         let writes_null = matches!(
             value,
-            Self::String | Self::PrimitiveArray(_) | Self::Parcelable(_)
+            Self::String | Self::PrimitiveArray(_) | Self::Parcelable(_) | Self::Serializable(_)
         );
         Some((value, nullable && !writes_null))
     }
@@ -110,6 +118,7 @@ impl ParcelValue {
             Self::PrimitiveArray(element) => ParcelMember::PrimitiveArray(element),
             Self::Enum(_) => ParcelMember::String,
             Self::Parcelable(_) => ParcelMember::Parcelable,
+            Self::Serializable(_) => ParcelMember::Serializable,
             Self::Parcelize(_) => return None,
             _ => ParcelMember::Int,
         })
@@ -127,7 +136,7 @@ impl ParcelValue {
             Self::ULong => Ty::ULong,
             Self::PrimitiveArray(element) => Ty::array(element),
             Self::Enum(name) | Self::Parcelize(name) => Ty::obj_name(name),
-            Self::Parcelable(name) => Ty::obj_name(name),
+            Self::Parcelable(name) | Self::Serializable(name) => Ty::obj_name(name),
             Self::String => Ty::String,
             Self::Byte => Ty::Byte,
             Self::Int => Ty::Int,
@@ -142,6 +151,7 @@ impl ParcelValue {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ParcelMember {
     Parcelable,
+    Serializable,
     String,
     Byte,
     Int,
@@ -189,6 +199,7 @@ fn array_names(element: Ty) -> (&'static str, &'static str) {
 pub(super) fn requirements() -> Vec<RuntimeRequirement> {
     let used = [
         ParcelValue::Parcelable(type_name(PARCELABLE)),
+        ParcelValue::Serializable(type_name(SERIALIZABLE)),
         ParcelValue::String,
         ParcelValue::Byte,
         ParcelValue::Int,
@@ -225,6 +236,7 @@ impl ParcelMember {
             Self::Double => Ty::Double,
             Self::PrimitiveArray(element) => Ty::platform_nullable(Ty::array(element)),
             Self::Parcelable => Ty::platform_nullable(Ty::obj(PARCELABLE)),
+            Self::Serializable => Ty::platform_nullable(Ty::obj(SERIALIZABLE)),
         }
     }
 
@@ -269,8 +281,10 @@ impl ParcelMember {
             let Some(member) = value.member() else {
                 continue;
             };
-            if matches!(member, Self::PrimitiveArray(_) | Self::Parcelable)
-                && !members.contains(&member)
+            if matches!(
+                member,
+                Self::PrimitiveArray(_) | Self::Parcelable | Self::Serializable
+            ) && !members.contains(&member)
             {
                 members.push(member);
             }
@@ -288,6 +302,7 @@ impl ParcelMember {
             Self::Double => "writeDouble",
             Self::PrimitiveArray(element) => array_names(element).0,
             Self::Parcelable => "writeParcelable",
+            Self::Serializable => "writeSerializable",
         }
     }
 
@@ -301,11 +316,13 @@ impl ParcelMember {
             Self::Double => "readDouble",
             Self::PrimitiveArray(element) => array_names(element).1,
             Self::Parcelable => "readParcelable",
+            Self::Serializable => "readSerializable",
         }
     }
 }
 
 const PARCELABLE: &str = "android/os/Parcelable";
+const SERIALIZABLE: &str = "java/io/Serializable";
 const CLASS_LOADER: &str = "java/lang/ClassLoader";
 
 /// A parcelized class of the file a `Parcelize` value calls: its own `writeToParcel`, which
@@ -574,6 +591,12 @@ impl ParcelRuntime {
             ParcelValue::Parcelable(name) if !name.matches(super::PARCELABLE) => ir.add_expr(
                 IrExpr::type_op(IrTypeOp::Cast, arg, Ty::obj(super::PARCELABLE)),
             ),
+            // A `Serializable` class is passed as a `Serializable`, which boxes a value class.
+            ParcelValue::Serializable(_) => ir.add_expr(IrExpr::type_op(
+                IrTypeOp::ImplicitCoercion,
+                arg,
+                Ty::obj(SERIALIZABLE),
+            )),
             _ => arg,
         };
         let member = value
@@ -640,6 +663,10 @@ impl ParcelRuntime {
             )),
             ParcelValue::Parcelable(name) if !name.matches(super::PARCELABLE) => {
                 // `(T) readParcelable(loader)`.
+                ir.add_expr(IrExpr::type_op(IrTypeOp::Cast, read, Ty::obj_name(name)))
+            }
+            ParcelValue::Serializable(name) => {
+                // `(T) readSerializable()`.
                 ir.add_expr(IrExpr::type_op(IrTypeOp::Cast, read, Ty::obj_name(name)))
             }
             _ => read,
