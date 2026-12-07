@@ -1637,7 +1637,7 @@ pub fn run(lane: &dyn Lane) {
         std::env::var_os("CI").is_some(),
     )
     .unwrap_or_else(|error| panic!("{error}: {label}"));
-    let baseline = provisioned.then(|| box_ratchet::load(platform, version));
+    let baseline = provisioned.then(|| box_ratchet::load(platform, version, &corpus));
     let scratch = Scratch::new(platform.name());
     // Panics are recorded per case below; the default hook's backtrace spam would bury the
     // report. The hook keeps the panic's file so the case can be attributed.

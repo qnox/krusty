@@ -809,11 +809,18 @@ fn expectation_path(directory: &str, version: KotlinVersion) -> PathBuf {
     box_ratchet::read_path(directory, "jvm", version)
 }
 
-fn load_expectation(path: &Path) -> BTreeSet<String> {
-    let text = std::fs::read_to_string(path)
-        .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
-    box_ratchet::parse(&text)
-        .unwrap_or_else(|error| panic!("invalid expectation {}: {error}", path.display()))
+fn load_expectation(path: &Path, toolchain: &Toolchain) -> BTreeSet<String> {
+    let mut keys = box_ratchet::load_path(path, true);
+    let directory = Path::new("compiler/testData/cli/jvm");
+    box_ratchet::restrict_inherited_paths(
+        &mut keys,
+        path,
+        toolchain.reference,
+        &toolchain.root,
+        &[directory],
+        |key| vec![directory.join(key)],
+    );
+    keys
 }
 
 fn render_failures(version: KotlinVersion, failures: &BTreeSet<String>) -> String {
@@ -834,8 +841,10 @@ fn krusty_reproduces_kotlincs_cli_test_corpus() {
     let toolchain = Toolchain::new(common::krusty_binary(), None);
     let version = toolchain.reference;
     let outcomes = run_corpus(&toolchain, None);
-    let not_applicable =
-        load_expectation(&expectation_path("cli_expected_not_applicable", version));
+    let not_applicable = load_expectation(
+        &expectation_path("cli_expected_not_applicable", version),
+        &toolchain,
+    );
 
     let mut failed = BTreeMap::new();
     let mut passed = 0;
@@ -888,7 +897,7 @@ fn krusty_reproduces_kotlincs_cli_test_corpus() {
         .unwrap_or_else(|error| panic!("record the {version} CLI expectations: {error}"));
     }
     let failures_path = expectation_path("cli_expected_failures", version);
-    let expected_failures = load_expectation(&failures_path);
+    let expected_failures = load_expectation(&failures_path, &toolchain);
     for key in failing.difference(&expected_failures) {
         problems.push(format!("{key}: newly fails: {}", failed[key]));
     }
@@ -956,10 +965,10 @@ fn the_reference_compiler_reproduces_every_applicable_cli_case() {
         });
     toolchain.jvm_version = jvm_runtime_version(&java_home);
     toolchain.java_home = Some(java_home);
-    let not_applicable = load_expectation(&expectation_path(
-        "cli_expected_not_applicable",
-        toolchain.reference,
-    ));
+    let not_applicable = load_expectation(
+        &expectation_path("cli_expected_not_applicable", toolchain.reference),
+        &toolchain,
+    );
     let outcomes = run_corpus(
         &toolchain,
         Some(&Recording {

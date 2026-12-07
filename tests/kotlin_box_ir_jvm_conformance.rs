@@ -2225,7 +2225,7 @@ fn check_jvm_outcomes(
         );
         return;
     }
-    let expected = box_ratchet::load(Platform::Jvm, version);
+    let expected = box_ratchet::load(Platform::Jvm, version, box_dir);
     assert!(
         expected.failures.is_empty(),
         "JVM expected-failure inventories are obsolete; remove every entry from {}",
@@ -2283,6 +2283,7 @@ fn enforce_byte_identity(
 
 enum TestResult {
     NotApplicable,
+        box_dir,
     Pass,
     Fail(String),
 }

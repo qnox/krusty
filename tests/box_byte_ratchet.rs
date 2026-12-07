@@ -130,6 +130,7 @@ pub fn enforce(
     lane: &str,
     version: KotlinVersion,
     non_identical: &BTreeSet<String>,
+    corpus: &std::path::Path,
     bless: bool,
     full_run: bool,
 ) {
@@ -148,7 +149,9 @@ pub fn enforce(
         );
         return;
     }
-    let mut drift = compare(&load(lane, version), non_identical);
+    let mut expected = load(lane, version);
+    box_ratchet::restrict_inherited_box_paths(&mut expected, &path(lane, version), version, corpus);
+    let mut drift = compare(&expected, non_identical);
     if !full_run {
         // A narrowed run saw only part of the corpus: an unseen listed case is not stale.
         drift.now_identical.clear();

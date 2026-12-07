@@ -624,14 +624,29 @@ fn render_list(header: &str, version: KotlinVersion, keys: &BTreeSet<String>) ->
 }
 
 /// The keys an expectation list records for `version`, or none when no release records one.
-fn read_list(directory: &str, version: KotlinVersion) -> BTreeSet<String> {
+fn read_list(directory: &str, version: KotlinVersion, checkout: &Path) -> BTreeSet<String> {
     let path = box_ratchet::read_path(directory, "jvm", version);
-    match std::fs::read_to_string(&path) {
-        Ok(text) => box_ratchet::parse(&text)
-            .unwrap_or_else(|error| panic!("invalid expectation {}: {error}", path.display())),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => BTreeSet::new(),
-        Err(error) => panic!("read {}: {error}", path.display()),
-    }
+    let mut keys = box_ratchet::load_path(&path, false);
+    restrict_inherited_diagnostics_paths(&mut keys, &path, version, checkout);
+    keys
+}
+
+pub(super) fn restrict_inherited_diagnostics_paths(
+    keys: &mut BTreeSet<String>,
+    list: &Path,
+    version: KotlinVersion,
+    checkout: &Path,
+) {
+    let roots = CORPORA.map(Path::new);
+    box_ratchet::restrict_inherited_paths(keys, list, version, checkout, &roots, |key| {
+        let path = PathBuf::from(key);
+        roots
+            .iter()
+            .any(|root| path.starts_with(root))
+            .then_some(path)
+            .into_iter()
+            .collect()
+    });
 }
 
 pub(super) fn percent(part: usize, whole: usize) -> String {
@@ -743,8 +758,8 @@ fn krusty_rejects_what_kotlinc_rejects_in_its_diagnostics_test_data() {
         "KRUSTY_BLESS_DIAGNOSTICS_EXPECTATIONS is refused under CI: expectations are blessed locally"
     );
     let listed = Expectations {
-        false_accepts: read_list(FALSE_ACCEPTS, version),
-        not_scored: read_list(NOT_SCORED, version),
+        false_accepts: read_list(FALSE_ACCEPTS, version, &root),
+        not_scored: read_list(NOT_SCORED, version, &root),
     };
     let problems = judge(&cases, &fatal, &listed, bless, &mut |directory, keys| {
         let header = if directory == FALSE_ACCEPTS {
