@@ -214,8 +214,7 @@ fn emit_analyzed_into<B: Backend>(
                 source_map.origins(),
                 |id| {
                     reparse_sources
-                        .iter()
-                        .nth(id.raw() as usize)
+                        .get(id.raw() as usize)
                         .map(|source| source.text())
                 },
             )
