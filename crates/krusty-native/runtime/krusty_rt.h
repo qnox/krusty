@@ -209,6 +209,8 @@ void kt_gc_collect(void);
 void Kotlin_native_internal_GC_collect(void *receiver);
 /* The Native standard library's `getTimeNanos`, by the symbol its `@GCUnsafeCall` names. */
 kt_long Kotlin_system_getSteadyTimeNanos(void);
+/* `GCInfoBuilder.fill`: hands the last collection's statistics to the builder's exported setters. */
+void Kotlin_Internal_GC_GCInfoBuilder_Fill(void *builder, int32_t id);
 
 /* Register a global slot that may hold a reference, so it is treated as a root. Static storage
    is not scanned — a freestanding program has no portable way to find its own data section. The
