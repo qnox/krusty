@@ -1171,12 +1171,18 @@ impl BodyFirChecker<'_> {
                     .or_else(|| {
                         let accessor = accessor.as_ref()?;
                         let identity = accessor.external_property_identity?;
-                        let receiver_ty = self
-                            .info
-                            .implicit_receiver_selections
-                            .get(&expression)
-                            .map(|receiver| receiver.ty)
-                            .or_else(|| receiver.map(|receiver| self.info.semantic_ty(receiver)))?;
+                        // The bare member can be selected on a smart-cast receiver whose
+                        // underlying value still has its declared type. The getter frame
+                        // must describe the checked receiver passed to it.
+                        let receiver_ty = match dispatch_receiver.conversion.map(|cast| cast.kind) {
+                            Some(FirConversionKind::SmartCast { to, .. }) => to.get(),
+                            _ => self
+                                .info
+                                .implicit_receiver_selections
+                                .get(&expression)
+                                .map(|receiver| receiver.ty)
+                                .or_else(|| receiver.map(|receiver| self.info.semantic_ty(receiver)))?,
+                        };
                         Some(ExternalPropertyTarget {
                             property: identity,
                             receiver: Some(receiver_ty),
