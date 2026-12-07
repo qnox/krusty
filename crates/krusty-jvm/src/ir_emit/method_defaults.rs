@@ -504,7 +504,15 @@ pub(super) fn emit_default_param_overwrites(
                 emitter.emit_value(*expression, code);
                 ir_ty_to_jvm(&emitter.value_ty(*expression))
             });
-            emit_primitive_box_if_needed(emitter.cw, produced, ty, code);
+            if crate::default_parameter_representation::scalar_stub_value_class(
+                emitter.ir, produced, ty,
+            )
+            .is_some()
+            {
+                emit_box_impl(emitter.ir, emitter.cw, &ty, code);
+            } else {
+                emit_primitive_box_if_needed(emitter.cw, produced, ty, code);
+            }
             // A lambda class, or a `String` stored into `CharSequence`, is narrower than the
             // slot. kotlinc `checkcast`s to the slot's class; `Object` needs none, and `null`
             // is already that type.
@@ -1174,7 +1182,7 @@ impl Emitter<'_> {
 mod catch_marker_tests {
     use super::body_has_reified_markers;
     use krusty::ir::{IrExpr, IrFile};
-    use krusty::types::{type_name, Ty};
+    use krusty::types::{Ty, type_name};
 
     #[test]
     fn a_recorded_reified_catch_marks_its_try() {
