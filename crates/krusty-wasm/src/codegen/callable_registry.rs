@@ -60,6 +60,9 @@ pub(super) struct CallableRegistry {
 
 pub(super) struct FileCallTargets {
     module: HashMap<CallableId, u32>,
+    /// The interface property accessor bodies of other files that a lambda converted to a
+    /// functional interface of this file answers.
+    module_accessors: HashMap<(PropertyId, bool), u32>,
     module_defaults: HashMap<CallableId, u32>,
     external: HashMap<ExternalCallableId, u32>,
     external_defaults: HashMap<ExternalCallableId, u32>,
@@ -265,6 +268,7 @@ impl CallableRegistry {
     ) -> Result<FileCallTargets, Unsupported> {
         let mut targets = FileCallTargets {
             module: HashMap::default(),
+            module_accessors: HashMap::default(),
             module_defaults: HashMap::default(),
             external: HashMap::default(),
             external_defaults: HashMap::default(),
@@ -810,6 +814,38 @@ impl CallableRegistry {
         Ok(())
     }
 
+    /// Reserve the interface property accessor bodies of other files that a lambda of `ir`
+    /// converted to a functional interface answers, which its object's table holds.
+    pub(super) fn reserve_lambda_accessors(
+        &mut self,
+        ir: &IrFile,
+        numbers: &krusty::backend::class_tables::module_interfaces::ModuleInterfaces,
+        wasm: &mut Module,
+        targets: &mut FileCallTargets,
+    ) {
+        use krusty::backend::class_tables::lambda_object::{lambda_object, LambdaEntry};
+        for expression in &ir.exprs {
+            let IrExpr::Lambda {
+                sam: Some(target), ..
+            } = expression
+            else {
+                continue;
+            };
+            // A target that has no object is reported where its lambda is lowered.
+            let Ok(object) = lambda_object(ir, numbers, target) else {
+                continue;
+            };
+            for (_, entry) in object.entries {
+                if let LambdaEntry::ModuleAccessor { property, setter } = entry {
+                    targets.module_accessors.insert(
+                        (property, setter),
+                        self.module_accessor_index(property, setter, wasm),
+                    );
+                }
+            }
+        }
+    }
+
     /// The body of the interface property accessor `property` (its setter when `setter`) of this
     /// source module, reserving its index when the file that declares it has not been lowered
     /// yet.
@@ -852,6 +888,10 @@ impl CallableRegistry {
 impl FileCallTargets {
     pub(super) fn module(&self, target: CallableId) -> Option<u32> {
         self.module.get(&target).copied()
+    }
+
+    pub(super) fn module_accessor(&self, property: PropertyId, setter: bool) -> Option<u32> {
+        self.module_accessors.get(&(property, setter)).copied()
     }
 
     /// The entry answering `instance`, an object, enum constant or enum member another file

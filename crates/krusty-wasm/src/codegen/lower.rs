@@ -224,7 +224,7 @@ pub(super) fn lower_file(
         runtime
             .callable_references
             .begin_file(module_name, ir, dependency_exports)?;
-    let call_targets = callable_registry.file_calls(
+    let mut call_targets = callable_registry.file_calls(
         ir,
         callables,
         module_facts,
@@ -232,6 +232,7 @@ pub(super) fn lower_file(
         laid_out_classes,
         module,
     )?;
+    callable_registry.reserve_lambda_accessors(ir, plan.interfaces(), module, &mut call_targets);
     let inert_singleton_bindings = krusty::backend::inert_staged_singleton_bindings(
         ir,
         |expression| {
