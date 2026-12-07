@@ -92,7 +92,8 @@ pub(super) fn scalar_value_class_bound_box(parameter: Ty, under: &Under) -> Opti
     let TyKind::Obj(classifier, _) = bound.kind() else {
         return None;
     };
-    (!has_native_carrier(classifier) && erase(&bound, under).is_jvm_scalar()).then_some(bound)
+    let carrier = krusty::jvm::physical_type::ir_ty_to_jvm(&erase(&bound, under));
+    (!has_native_carrier(classifier) && carrier.is_jvm_scalar()).then_some(bound)
 }
 
 /// The corresponding box in a default stub whose provider is in another file or module.

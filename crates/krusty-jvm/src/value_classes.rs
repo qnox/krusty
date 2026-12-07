@@ -871,7 +871,21 @@ pub(crate) fn lower_value_classes(
                     let boxed = if vc_underlying_nullable(p, &under) {
                         Some(*p)
                     } else {
-                        scalar_value_class_bound_box(*p, &under)
+                        // Generic parameters may already occupy their value-class bound in the
+                        // physical table. Use the checked signature to distinguish T : V from V.
+                        let semantic = ir
+                            .signatures
+                            .get(&(fid as u32))
+                            .map(|signature| signature.params.as_slice())
+                            .or_else(|| {
+                                ir.member_semantic_sigs
+                                    .get(&(fid as u32))
+                                    .map(|(parameters, _)| parameters.as_slice())
+                            })
+                            .and_then(|parameters| parameters.get(idx))
+                            .copied()
+                            .unwrap_or(*p);
+                        scalar_value_class_bound_box(semantic, &under)
                     };
                     if let Some(boxed) = boxed {
                         default_boxed.push((fid as u32, idx, boxed));
