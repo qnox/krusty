@@ -927,6 +927,40 @@ impl Emitter<'_> {
         (reference_target && implicit && !self.value_ty(arg).is_jvm_scalar()).then_some(arg)
     }
 
+    /// The reference beneath a smart cast to a primitive that is boxed again: `y` read as the `Int`
+    /// it was just assigned (`var y: Any = x; y = 2; y as? String`) is a reference narrowed to a
+    /// scalar and boxed back for the reference slot. kotlinc emits the smart cast as its operand,
+    /// so the slot reads the box the reference already is, and no unbox/box pair is written.
+    fn smart_cast_primitive_box_operand(&self, expression: ExprId) -> Option<ExprId> {
+        let IrExpr::TypeOp {
+            op: IrTypeOp::ImplicitCoercion,
+            arg,
+            type_operand,
+            ..
+        } = *self.ir.expr(expression)
+        else {
+            return None;
+        };
+        let IrExpr::TypeOp {
+            op: narrowing @ (IrTypeOp::Cast | IrTypeOp::ImplicitCoercion),
+            arg: reference,
+            type_operand: scalar,
+            ..
+        } = *self.ir.expr(arg)
+        else {
+            return None;
+        };
+        (!ir_ty_to_jvm(&stored_value_ty(type_operand)).is_jvm_scalar()
+            && ir_ty_to_jvm(&stored_value_ty(scalar)).is_jvm_scalar()
+            && (narrowing == IrTypeOp::ImplicitCoercion || !self.ir.written_casts.contains(&arg))
+            && !self.ir.declaration_result_coercions.contains(&arg)
+            && !self.ir.declaration_result_coercions.contains(&expression)
+            && !self.value_ty(reference).is_jvm_scalar()
+            && !self.is_carried_value(type_operand)
+            && !self.is_carried_value(scalar))
+        .then_some(reference)
+    }
+
     /// The value a consumer that materializes it at its own slot reads in place of `expression`:
     /// the operand beneath every smart cast [`Self::implicit_reference_cast_operand`] finds. A
     /// narrowing to or from a carried value class or unsigned type stays: the value-class adapter
@@ -934,7 +968,10 @@ impl Emitter<'_> {
     pub(super) fn consumed_implicit_cast_operand(&self, expression: ExprId) -> Option<ExprId> {
         let mut uncast = None;
         let mut current = expression;
-        while let Some(operand) = self.implicit_reference_cast_operand(current) {
+        while let Some(operand) = self
+            .implicit_reference_cast_operand(current)
+            .or_else(|| self.smart_cast_primitive_box_operand(current))
+        {
             let IrExpr::TypeOp { type_operand, .. } = *self.ir.expr(current) else {
                 break;
             };
