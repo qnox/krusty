@@ -516,11 +516,13 @@ impl Checker<'_> {
                 return false;
             };
             let marker = type_name("kotlin/coroutines/RestrictsSuspension");
-            self.with_classifier_applied_annotations(classifier, |annotations| {
-                annotations
-                    .iter()
-                    .any(|annotation| annotation.annotation == marker)
-            })
+            self.applied_annotations
+                .classifier_has_annotation(classifier, marker)
+                || self.with_classifier_applied_annotations(classifier, |annotations| {
+                    annotations
+                        .iter()
+                        .any(|annotation| annotation.annotation == marker)
+                })
         });
         self.lambda_body_facts
             .get_mut(&lambda)
