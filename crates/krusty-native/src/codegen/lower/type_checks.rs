@@ -525,8 +525,8 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         declaration_result: bool,
         function_interface: Option<TypeCheckRole>,
     ) -> Result<Option<Value>, Unsupported> {
-        // This exact coercion was placed between a call's declared result and the substitution
-        // selected at the call site. A bare type parameter physically returns a reference, but
+        // This coercion converts a declaration result to its selected use-site type. A getter
+        // read records its declaration type like a call does. A bare type parameter returns a reference, but
         // the operation that reads it depends on the selected result. Kotlin discards a `Unit`
         // result, reads a non-null number through `Number.toX`, and checks every other concrete
         // result against its own runtime type before adapting the representation. A nullable
@@ -729,20 +729,20 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         }
     }
 
-    /// The declaration result attached to the terminal call beneath a result-boundary wrapper.
-    /// Blocks are transparent because argument ordering may have wrapped a checked call in its
-    /// evaluation statements; no other shape is reinterpreted as a call.
+    /// Read the checked declaration carried by a result producer. Operand evaluation may wrap
+    /// that producer in a block.
     fn declared_call_result(&self, mut expression: u32) -> Option<Ty> {
         loop {
-            match self.file.ir.expr(expression) {
-                IrExpr::Call { .. } | IrExpr::MethodCall { .. } => {
-                    return self.file.ir.call_declared_ret.get(&expression).copied();
-                }
-                IrExpr::Block {
-                    value: Some(value), ..
-                } => expression = *value,
-                _ => return None,
+            if let Some(declared) = self.file.ir.call_declared_ret.get(&expression) {
+                return Some(*declared);
             }
+            let IrExpr::Block {
+                value: Some(value), ..
+            } = self.file.ir.expr(expression)
+            else {
+                return None;
+            };
+            expression = *value;
         }
     }
 

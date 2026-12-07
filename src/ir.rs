@@ -2556,6 +2556,10 @@ pub struct IrFile {
     /// `get` declares the type parameter `E`, which remains a type-parameter identity rather than
     /// classifying as a value class. Only NON-NULL declared returns are recorded: a nullable value
     /// class really is boxed.
+    ///
+    /// A property read with no getter call (a checked read or a `GetField`) is recorded the same
+    /// way, so the declaration's result type survives where a target's storage type differs.
+    /// A result boundary also publishes it on an inline expansion with no terminal call.
     pub call_declared_ret: crate::fx_hash::HashMap<u32, Ty>,
     /// The `ImplicitCoercion`s FIR lowering places between a call's or property read's declared
     /// result and its use-site substitution (`fun <T> f(): T` read as `Int`). Which coercion a node is comes from

@@ -1632,9 +1632,12 @@ impl BodyLowering<'_> {
         result: Ty,
         source_line: u32,
     ) -> ExprId {
-        if declared.is_none_or(|declared| declared == result) {
+        let Some(declared) = declared.filter(|declared| *declared != result) else {
             return call;
-        }
+        };
+        // A selected call may already have expanded to an inline block. Its result local has
+        // no call or property operation, so the checked declaration travels with the expansion.
+        self.ir.call_declared_ret.entry(call).or_insert(declared);
         // The conversion remains the same checked source operation. Keep its position on the
         // original producer and on the selected call inside an operand-evaluation block.
         if source_line != 0 {
@@ -1643,11 +1646,37 @@ impl BodyLowering<'_> {
                 self.ir.set_source_line_if_absent(selected, source_line);
             }
         }
+        self.record_declared_property_read(call, declared);
         let coercion = self
             .ir
             .add_expr(IrExpr::type_op(IrTypeOp::ImplicitCoercion, call, result));
         self.ir.declaration_result_coercions.insert(coercion);
         coercion
+    }
+
+    /// A property read has no call to carry the declaration's result type, so the read carries
+    /// it: the conversion beneath it depends on whether the declaration returns a type parameter,
+    /// which the storage type a target gives the read cannot say.
+    fn record_declared_property_read(&mut self, mut read: ExprId, declared: Ty) {
+        while let IrExpr::Block {
+            value: Some(value), ..
+        } = self.ir.expr(read)
+        {
+            read = *value;
+        }
+        let is_read = match self.ir.expr(read) {
+            IrExpr::GetField { .. } | IrExpr::PropertyRead { .. } => true,
+            IrExpr::Checked(operation) => {
+                matches!(
+                    **operation,
+                    crate::ir::IrCheckedOperation::PropertyRead { .. }
+                )
+            }
+            _ => false,
+        };
+        if is_read {
+            self.ir.call_declared_ret.insert(read, declared);
+        }
     }
 
     pub(super) fn expression_with_conversion(

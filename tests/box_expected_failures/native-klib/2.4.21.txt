@@ -18,14 +18,10 @@ basics/superGetterCall.kt
 basics/superSetterCall.kt
 basics/unchecked_cast11.kt
 basics/unchecked_cast12.kt
-basics/unchecked_cast13.kt
-basics/unchecked_cast2.kt
 basics/unchecked_cast5.kt
 basics/unchecked_cast6.kt
 basics/unchecked_cast6x.kt
-basics/unchecked_cast7.kt
 basics/unchecked_cast8.kt
-basics/unchecked_cast9.kt
 boxing/kt84727_if.kt
 bridges/delegationComplexWithList.kt
 bridges/internalMethodOverrideInFriendModule.kt
@@ -34,8 +30,6 @@ bridges/internalMethodOverrideMultipleInheritance.kt
 bridges/internalMethodOverridePublishedApi.kt
 bridges/special.kt
 bridges/test19.kt
-bridges/test20.kt
-bridges/test21.kt
 bridges/test22.kt
 bridges/test23.kt
 bridges/test24.kt
