@@ -160,7 +160,7 @@ impl FileLowering<'_> {
             TyKind::Nothing => (self.import_data("kt_type_nothing")?, Vec::new()),
             TyKind::TyParam(identity, _) => {
                 if recursive_bound_of.is_some_and(|owner| {
-                    identity == owner || self.parameter_bounds_reference(identity, owner)
+                    identity == owner || self.ir.type_parameter_bounds_reach(identity, owner)
                 }) {
                     return self.import_data("kt_recursive_ktype");
                 }
