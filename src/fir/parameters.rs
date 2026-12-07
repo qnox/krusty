@@ -186,6 +186,16 @@ impl ResolvedValueParameterHeader {
 }
 
 impl ResolvedModuleIndex {
+    /// The platform declaration that realizes a checked declaration, or the declaration itself.
+    pub(crate) fn realized_declaration(
+        &self,
+        declaration: crate::fir::DeclarationId,
+    ) -> crate::fir::DeclarationId {
+        self.source_fragments()
+            .actualized_declaration(declaration)
+            .unwrap_or(declaration)
+    }
+
     pub(crate) fn publish_annotation_constructor_defaults(
         &mut self,
         callable: CallableId,

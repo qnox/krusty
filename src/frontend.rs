@@ -417,6 +417,7 @@ struct ActualizedHeaders {
     common_expects: crate::fx_hash::HashMap<crate::fir::DeclarationId, crate::fir::DeclarationId>,
     /// [`Self::common_expects`], each with the source of its `actual`.
     replaced_expects: Vec<crate::source::ReplacedExpect>,
+    actualized_declarations: Vec<crate::fir::ActualizedDeclarationPair>,
     /// The `actual` declarations that actualized something.
     targets: crate::fx_hash::HashSet<crate::fir::DeclarationId>,
     /// Each `actual`, members included, and the source of the `expect` it stands for.
@@ -593,6 +594,7 @@ fn actualize_headers_and_collect_inherited_defaults(
         aliased,
         common_expects,
         replaced_expects,
+        actualized_declarations: pairs,
         targets: actualized_targets,
         expect_sources,
         defaults: work,
@@ -1544,6 +1546,7 @@ where
         matched_expect_declarations,
         actualized_targets,
         (actual_expect_sources, aliased_expects, replaced_expects),
+        actualized_declarations,
         incompatible_expects,
         unactualized_members,
         incompatible_members,
@@ -1558,6 +1561,7 @@ where
             common_expects,
             replaced_expects,
             targets: actualized_targets,
+            actualized_declarations,
             expect_sources,
             defaults,
             unmarked,
@@ -1619,6 +1623,7 @@ where
                     .collect::<Vec<_>>(),
                 replaced_expects,
             ),
+            actualized_declarations,
             incompatible,
             unactualized_members,
             incompatible_members,
@@ -1630,6 +1635,7 @@ where
             crate::fx_hash::HashSet::default(),
             crate::fx_hash::HashSet::default(),
             (Vec::new(), Vec::new(), Vec::new()),
+            Vec::new(),
             crate::fx_hash::HashSet::default(),
             Vec::new(),
             crate::fx_hash::HashMap::default(),
@@ -1681,6 +1687,9 @@ where
     symbols
         .source_fragments
         .publish_expect_sources(actual_expect_sources, aliased_expects);
+    symbols
+        .source_fragments
+        .publish_actualized_declarations(actualized_declarations);
     if multiplatform {
         report_unmatched_expect_roots(
             UnmatchedExpectRoots {
