@@ -311,22 +311,6 @@ pub struct BackendModuleFacts {
     actualized_nested_expects: HashMap<TypeName, TypeName>,
 }
 
-/// The classifier an `expect` classifier stands for: the target of the `actual typealias` naming
-/// it, or, for one nested in such a class, the same-named classifier nested in that target.
-fn actualized_expect_target(
-    index: &crate::fir::ResolvedModuleIndex,
-    classifier: TypeName,
-) -> Option<TypeName> {
-    if let Some(alias) = index.type_alias_by_identity(classifier) {
-        return Some(alias.target);
-    }
-    let target = actualized_expect_target(index, classifier.nested_owner()?)?;
-    Some(crate::types::type_name_nested_child(
-        target,
-        classifier.nested_segment_ref(),
-    ))
-}
-
 impl BackendModuleFacts {
     /// Build the complete current-module backend view from stable, pending-free declaration
     /// headers. No resolver/provider record or Pass-1 parser coordinate participates.
@@ -415,7 +399,7 @@ impl BackendModuleFacts {
             if let Some(target) = declaration_header
                 .flags
                 .has(crate::fir::DeclarationFlags::EXPECT)
-                .then(|| actualized_expect_target(index, classifier.classifier))
+                .then(|| index.actualized_expect_target(classifier.classifier))
                 .flatten()
             {
                 match index.type_alias_by_identity(classifier.classifier) {
