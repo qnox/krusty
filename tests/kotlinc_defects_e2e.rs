@@ -1180,6 +1180,80 @@ fn krusty_jvm_outcome(defect: &Defect, arguments: &[&str]) -> Outcome {
     Outcome::Answer(common::run_box(&classes, &box_class, &classpath).expect("box() answers"))
 }
 
+#[test]
+fn contextual_extension_receiver_reports_the_reference_diagnostics_on_each_target() {
+    use krusty::features::LangFeatures;
+    use krusty::klib_libraries::{KlibLibraries, KlibLibraryInput, KlibStdlibSemantics};
+    use krusty::kotlin_version::QuirkFixes;
+
+    const SOURCE: &str =
+        include_str!("kotlinc_defects/contextSensitiveCompanionExtensionReceiver.kt");
+    const FILE: &str = "ContextualReceiver.kt";
+    const ERROR: &str = "unresolved reference 'unrelatedColor'.";
+
+    let release = ReferenceProfile::of_release(environment_release());
+    let quirk = Quirk::ContextSensitiveResolutionAcceptsUnrelatedExtensionReceiver;
+    let has_defect = release.has(quirk);
+    let flag = format!("-Xfix-kotlinc-defects={}", quirk.name());
+    let fixes = QuirkFixes::from_argument(&flag).unwrap().unwrap();
+    let default = LangFeatures::from_source_in_environment(SOURCE);
+    let fixed = default.clone().with_fixes(fixes);
+
+    for (target, semantics) in [
+        (CompilationTarget::Jvm, None),
+        (CompilationTarget::Native, Some(KlibStdlibSemantics::Native)),
+        (CompilationTarget::WasmJs, Some(KlibStdlibSemantics::Wasm)),
+        (CompilationTarget::WasmWasi, Some(KlibStdlibSemantics::Wasm)),
+    ] {
+        let mut arguments = common::language_directives::kotlinc_args(SOURCE);
+        if target == CompilationTarget::Native {
+            arguments.extend(common::kotlin_native_directive_arguments(SOURCE));
+        }
+        let reference = common::reference_outcome(target, &[(FILE, SOURCE)], &arguments)
+            .unwrap_or_else(|| panic!("{target:?} reference is required"));
+        assert_eq!(reference.accepted, has_defect, "{target:?} reference");
+        let reference_errors = if has_defect {
+            Vec::new()
+        } else {
+            vec![format!("{FILE}:12:28: {ERROR}")]
+        };
+        assert_eq!(reference.errors, reference_errors, "{target:?} reference");
+
+        let klib = semantics.map(|semantics| {
+            let stdlib = krusty::toolchain::kotlin_stdlib_klib(target)
+                .unwrap_or_else(|| panic!("{target:?} stdlib is required"));
+            KlibLibraries::open(&[KlibLibraryInput::platform_stdlib(stdlib, semantics)])
+                .unwrap_or_else(|error| panic!("{target:?} stdlib: {error}"))
+        });
+        let diagnostics = |features: &LangFeatures| {
+            let records = if let Some(libraries) = &klib {
+                common::front_end_diagnostic_records_with_provider(
+                    SOURCE,
+                    krusty::frontend::PlatformProvider::new(
+                        target,
+                        Box::new(libraries.for_compilation()),
+                    ),
+                    features,
+                )
+            } else {
+                common::front_end_diagnostic_records_with_features_for(
+                    target,
+                    SOURCE,
+                    &[common::stdlib_jar()],
+                    Some(&common::jdk_modules()),
+                    features,
+                )
+            };
+            common::diagnostic_locations(SOURCE, &records)
+        };
+
+        let expected = [format!("12:28: error: {ERROR}")];
+        let expected_default: &[String] = if has_defect { &[] } else { &expected };
+        assert_eq!(diagnostics(&default), expected_default, "{target:?} default");
+        assert_eq!(diagnostics(&fixed), expected, "{target:?} with {flag}");
+    }
+}
+
 /// Under `-Xfix-kotlinc-defects`, the two reads of the equal extension properties are ambiguous,
 /// and so is each invoke call the defect lets kotlinc bind (with and without a lambda): the complete
 /// diagnostics, in order.
