@@ -2154,6 +2154,7 @@ mod tests {
             name: String::new(),
             actual_target: Some(selected),
             constructor_vararg: Some(1),
+            constructor_context_count: 0,
             constructor_class_formals: vec!["X".to_string()].into_boxed_slice(),
             ..inherited_function("", &[formal, Ty::array(items)], Ty::obj_name(speaker))
         };
@@ -2163,6 +2164,7 @@ mod tests {
                 ..selected
             }),
             constructor_vararg: None,
+            constructor_context_count: 0,
             ..constructor.clone()
         };
         bindings.bind_inherited_dependency_members(alias("Speaker").id, vec![wrong, constructor]);
@@ -2264,6 +2266,7 @@ mod tests {
             annotation_constructor: None,
             constructor_class_formals: Box::default(),
             constructor_vararg: None,
+            constructor_context_count: 0,
         }
     }
 
@@ -2287,6 +2290,7 @@ mod tests {
             annotation_constructor: None,
             constructor_class_formals: Box::default(),
             constructor_vararg: None,
+            constructor_context_count: 0,
         }
     }
 
@@ -2387,6 +2391,7 @@ mod tests {
             annotation_constructor: None,
             constructor_class_formals: Box::default(),
             constructor_vararg: None,
+            constructor_context_count: 0,
             ..inherited_function("plus", &[token], token)
         };
         let plain = |token: crate::types::Ty| inherited_function("plus", &[token], token);

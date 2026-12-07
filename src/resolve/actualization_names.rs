@@ -474,8 +474,8 @@ fn source_supertypes(
 /// The constructors an `actual typealias` to a dependency class makes available: they are the
 /// target's own, not inherited, and an `expect` constructor is implemented by the one that agrees
 /// on its value parameters. kotlinc gives a Java annotation the constructor of its elements, which
-/// the provider publishes as the annotation's parameter list. Synthetic constructors with an
-/// unsupported context shape stay unprojected.
+/// the provider publishes as the annotation's parameter list. Constructor contexts are the
+/// leading declared parameters, with the value parameters following in declaration order.
 fn dependency_constructors(platform: &dyn SemanticPlatform, target: TypeName) -> InheritedMembers {
     let mut members = InheritedMembers::default();
     let Some(class) = crate::symbol_source::SymbolSource::classifier(platform, target) else {
@@ -495,6 +495,7 @@ fn dependency_constructors(platform: &dyn SemanticPlatform, target: TypeName) ->
             result: crate::types::Ty::obj_name(target),
             constructor_class_formals: class.type_params.clone().into_boxed_slice(),
             constructor_vararg: None,
+            constructor_context_count: 0,
             mutable: false,
             operator: false,
             infix: false,
@@ -513,7 +514,7 @@ fn dependency_constructors(platform: &dyn SemanticPlatform, target: TypeName) ->
         .iter()
         .filter(|constructor| crate::symbol_resolver::member_is_inheritable(constructor.visibility))
     {
-        if constructor.context_count != 0 {
+        if constructor.context_count > constructor.constructor_declaration_params().len() {
             members.unprojected.push(unprojected.clone());
             continue;
         }
@@ -530,6 +531,7 @@ fn dependency_constructors(platform: &dyn SemanticPlatform, target: TypeName) ->
                     receiver: shape.result,
                 });
         shape.constructor_vararg = constructor.call_sig.vararg_index;
+        shape.constructor_context_count = constructor.context_count;
         members.records.push(shape);
     }
 
@@ -649,6 +651,7 @@ fn inherited_members(
                 annotation_constructor: None,
                 constructor_class_formals: Box::default(),
                 constructor_vararg: None,
+                constructor_context_count: 0,
             });
             continue;
         }
@@ -670,6 +673,7 @@ fn inherited_members(
             annotation_constructor: None,
             constructor_class_formals: Box::default(),
             constructor_vararg: None,
+            constructor_context_count: 0,
         });
     }
     for property in callables.properties() {
@@ -698,6 +702,7 @@ fn inherited_members(
                 annotation_constructor: None,
                 constructor_class_formals: Box::default(),
                 constructor_vararg: None,
+                constructor_context_count: 0,
             });
             continue;
         }
@@ -730,6 +735,7 @@ fn inherited_members(
             annotation_constructor: None,
             constructor_class_formals: Box::default(),
             constructor_vararg: None,
+            constructor_context_count: 0,
         });
     }
     members

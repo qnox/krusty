@@ -47,6 +47,7 @@ pub struct InheritedDependencyMember {
     /// A dependency constructor's declared class parameters and value vararg position.
     pub(crate) constructor_class_formals: Box<[String]>,
     pub(crate) constructor_vararg: Option<usize>,
+    pub(crate) constructor_context_count: usize,
 }
 
 /// Which value parameters of a dependency annotation's constructor have a default.
@@ -340,14 +341,23 @@ fn implements(
             context_parameters,
             parameters,
         }) => {
-            if !headers.syntax.parameters(context_parameters).is_empty() {
-                return None;
+            let (contexts, values) = member
+                .parameters
+                .split_at_checked(member.constructor_context_count)?;
+            let expected_contexts = headers.syntax.parameters(context_parameters);
+            if expected_contexts.len() != contexts.len() {
+                return Some(false);
+            }
+            for (written, actual) in expected_contexts.iter().zip(contexts) {
+                if !types(written.ty, *actual)? {
+                    return Some(false);
+                }
             }
             super::constructor_parameters_match(
                 headers.syntax.parameters(parameters),
                 super::annotation_constructor(headers, expect.id),
                 super::ActualParameterCount {
-                    count: member.parameters.len(),
+                    count: values.len(),
                     annotation_constructor: member.annotation_constructor.is_some(),
                     every_parameter_defaulted: member
                         .annotation_constructor
@@ -355,11 +365,11 @@ fn implements(
                         .is_some_and(AnnotationConstructorDefaults::every_parameter_defaulted),
                 },
                 |index, parameter| {
-                    let vararg = member.constructor_vararg == Some(index);
+                    let vararg = member.constructor_vararg == Some(index + contexts.len());
                     if parameter.flags.is_vararg() != vararg {
                         return Some(false);
                     }
-                    let actual = member.parameters[index];
+                    let actual = values[index];
                     types(
                         parameter.ty,
                         if vararg {
