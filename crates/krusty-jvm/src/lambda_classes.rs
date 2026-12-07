@@ -457,11 +457,9 @@ fn site_in_roots(
     })
 }
 
-/// The values of `fid`'s lambda when every one is an argument an inline call splices: no code
-/// calls the lambda, each call places its body.
-pub(super) fn spliced_values(ir: &IrFile, fid: FunId) -> Option<Vec<ExprId>> {
-    let nodes = reachable_lambdas(ir, fid, true);
-    (!nodes.is_empty() && nodes.iter().all(|&node| inline_call_argument(ir, node))).then_some(nodes)
+/// Whether every reachable value is consumed by an inline call.
+pub(super) fn values_are_spliced(ir: &IrFile, nodes: &[ExprId]) -> bool {
+    !nodes.is_empty() && nodes.iter().all(|&node| inline_call_argument(ir, node))
 }
 
 /// The `Lambda` nodes building `fid`'s value that some emitted root still reaches. Earlier passes
@@ -515,18 +513,29 @@ fn reachable_lambda_index(
     every_emitted_root: bool,
 ) -> krusty::fx_hash::HashMap<FunId, Vec<ExprId>> {
     let mut index = krusty::fx_hash::HashMap::<FunId, Vec<ExprId>>::default();
-    for root in emitted_roots(ir, every_emitted_root) {
-        for node in krusty::ir::value_namespace_expressions(ir, root) {
-            if let IrExpr::Lambda { impl_fn, .. } = ir.exprs[node as usize] {
-                index.entry(impl_fn).or_default().push(node);
-            }
+    visit_emitted_values(ir, every_emitted_root, |node| {
+        if let IrExpr::Lambda { impl_fn, .. } = ir.exprs[node as usize] {
+            index.entry(impl_fn).or_default().push(node);
         }
-    }
+    });
     for nodes in index.values_mut() {
         nodes.sort_unstable();
         nodes.dedup();
     }
     index
+}
+
+/// Visit values reachable without entering a lambda's inline template namespace.
+pub(super) fn visit_emitted_values(
+    ir: &IrFile,
+    every_emitted_root: bool,
+    mut visit: impl FnMut(ExprId),
+) {
+    for root in emitted_roots(ir, every_emitted_root) {
+        krusty::ir::value_namespace_expressions(ir, root)
+            .into_iter()
+            .for_each(&mut visit);
+    }
 }
 
 /// The `Lambda` nodes building `fid`'s value inside the `inline_body` template of a lambda that

@@ -881,3 +881,18 @@ fn a_same_module_caller_of_a_relayed_crossinline_copy_runs() {
         "relayed_for_inline",
     );
 }
+
+#[test]
+fn a_named_suspend_machine_and_a_placed_lambda_keep_their_own_suspension_points() {
+    let source = r#"
+import lib.*
+
+suspend fun named(s: Source<Int>): Int = s.next() + s.next()
+
+fun placed(s: Source<Int>): Source<Int> = source { s.next() + s.next() }
+"#;
+    let classes = common::classes_against_kotlinc_lib("MixedMachines", &[("Lib.kt", LIB)], source)
+        .expect("reference kotlinc is provisioned");
+    let differences = classes.differences();
+    assert!(differences.is_empty(), "{}", differences.join("\n\n"));
+}

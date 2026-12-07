@@ -178,14 +178,13 @@ impl<'a> Layout<'a> {
             }
         }
         let mut owner_reach = vec![false; count];
+        let mut named = Reach::new(read);
         for slot in &read.slots {
             reach(read, slot.index, &mut kept);
             if let Holder::Code(method, _) = slot.holder {
                 if by_method.contains_key(&method) {
-                    let mut named = vec![false; count];
-                    reach(read, slot.index, &mut named);
-                    for (index, named) in named.into_iter().enumerate() {
-                        if named && owner[index] == Some(method) {
+                    for &index in named.from(read, slot.index) {
+                        if owner[index] == Some(method) {
                             owner_reach[index] = true;
                         }
                     }
@@ -215,7 +214,6 @@ impl<'a> Layout<'a> {
         // Where in kotlinc's visit order each entry is first named, and each method's code begins.
         let mut first_named = vec![usize::MAX; count];
         let code_starts = method_code_starts(read);
-        let mut named = Reach::new(read);
         for (position, slot) in read.visit_order().enumerate() {
             let rewritten = matches!(
                 slot.holder,
