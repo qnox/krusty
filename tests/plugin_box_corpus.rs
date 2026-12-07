@@ -225,9 +225,9 @@ fn run_corpus(corpus: &PluginCorpus) {
         .expect("a runnable corpus names its directive");
     let root = corpus_root(corpus, &version.to_string());
     let source_directories: Vec<_> = corpus.upstream.iter().map(Path::new).collect();
-    let inventories = boxes_dir(corpus);
+    let inventory_root = boxes_dir(corpus);
     let read_inventory = |name, required| {
-        let path = box_ratchet::read_path_in(&inventories, name, LANE, version);
+        let path = box_ratchet::read_path_in(&inventory_root, name, LANE, version);
         let mut keys = box_ratchet::load_path(&path, required);
         box_ratchet::restrict_inherited_paths(
             &mut keys,
@@ -387,7 +387,7 @@ fn run_corpus(corpus: &PluginCorpus) {
         }
         for (name, paths, what) in inventories {
             box_ratchet::record_in(
-                &inventories,
+                &inventory_root,
                 name,
                 LANE,
                 version,

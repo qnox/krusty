@@ -2276,6 +2276,7 @@ fn enforce_byte_identity(
         "jvm",
         krusty::kotlin_version::environment_release(),
         &non_identical,
+        box_dir,
         bless,
         full_run,
     );
@@ -2283,7 +2284,6 @@ fn enforce_byte_identity(
 
 enum TestResult {
     NotApplicable,
-        box_dir,
     Pass,
     Fail(String),
 }
