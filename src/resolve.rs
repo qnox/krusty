@@ -29867,11 +29867,13 @@ impl<'a> Checker<'a> {
         let bindings = crate::symbol_resolver::classifier_bindings(&base, applied_supertype);
         let mut candidates = Vec::new();
         for constructor in &base.constructors {
-            if !self.callable_accessible(
-                constructor.visibility,
-                owner,
-                constructor.external_identity,
-            ) {
+            if constructor.deprecated_hidden()
+                || !self.callable_accessible(
+                    constructor.visibility,
+                    owner,
+                    constructor.external_identity,
+                )
+            {
                 continue;
             }
             let params = constructor
@@ -34185,6 +34187,7 @@ impl<'a> Checker<'a> {
                         let candidates = c.this_ctor_delegation_candidates(
                             delegation_scope,
                             cl,
+                            stable_classifier_header,
                             &primary_params,
                             &secondary_params,
                             supports_default_abi,
