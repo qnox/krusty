@@ -5,9 +5,9 @@
 //! the parameter has a default. kotlinc's stub takes a parameter without one as the primitive:
 //! `fun <C : Char> f(a: C, b: C = a)` gives `f$default(char, Character, int, Object)`.
 
-use krusty::ir::IrFile;
+use krusty::ir::{ExprId, IrConst, IrExpr, IrFile};
 use krusty::jvm::physical_type::ir_ty_to_jvm;
-use krusty::types::{Ty, TyKind};
+use krusty::types::{Ty, TyKind, TypeName};
 
 /// Record, with the parameters each `$default` stub takes boxed, every defaulted one that is a
 /// primitive-bounded type parameter, as its JDK wrapper.
@@ -68,6 +68,30 @@ pub(super) fn primitive_bounded_type_parameter(declared: Ty) -> Option<(Ty, Ty)>
     }
     let primitive = ir_ty_to_jvm(&bound);
     primitive_wrapper(primitive).map(|wrapper| (primitive, wrapper))
+}
+
+/// A scalar zero passed to this stub is boxed by the value class itself.
+pub(super) fn scalar_stub_value_class(ir: &IrFile, real: Ty, stub: Ty) -> Option<TypeName> {
+    let real = ir_ty_to_jvm(&real);
+    if !real.is_jvm_scalar() {
+        return None;
+    }
+    let class = stub.obj_internal()?;
+    let carrier = super::value_classes::boxed_value_class_carrier(ir, class)?;
+    (ir_ty_to_jvm(&carrier) == real).then_some(class)
+}
+
+/// Build the value-class box of the scalar zero for an omitted stub operand.
+pub(super) fn boxed_scalar_zero(ir: &mut IrFile, real: Ty, stub: Ty) -> Option<ExprId> {
+    let class = scalar_stub_value_class(ir, real, stub)?;
+    let placeholder = ir.add_expr(IrExpr::Const(IrConst::zero_for_value_type(real)));
+    let boxed = ir.add_expr(IrExpr::Call {
+        callee: Box::new(super::value_classes::box_callee(class, real)),
+        dispatch_receiver: None,
+        args: vec![placeholder],
+    });
+    ir.set_physical_type(boxed, stub);
+    Some(boxed)
 }
 
 pub(super) fn primitive_wrapper(primitive: Ty) -> Option<Ty> {

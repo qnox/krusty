@@ -65,6 +65,7 @@ use tail_boxing::{box_nullable_vc_tail, box_ref_tail, box_tail, restore_boxed_su
 mod value_members;
 mod when_merges;
 use crate::operation_relocation::clone_below_representation_wrapper;
+pub(super) use adapter_realization::box_callee;
 use body_scopes::{append_inline_body_scopes, collect_reachable, collect_reachable_scoped};
 use boxing_rewrites::{box_wrap, box_wrap_nullable, to_string_wrap};
 use call_results::CallTypes;
@@ -2365,9 +2366,18 @@ pub(crate) fn lower_value_classes(
                                 .iter()
                                 .find_map(|(index, ty)| (*index == physical_index).then_some(*ty))
                                 .unwrap_or(*parameter);
-                            call_args.push(ir.add_expr(IrExpr::Const(
-                                krusty::ir::IrConst::zero_for_value_type(placeholder_ty),
-                            )));
+                            let placeholder =
+                                super::default_parameter_representation::boxed_scalar_zero(
+                                    ir,
+                                    *parameter,
+                                    placeholder_ty,
+                                )
+                                .unwrap_or_else(|| {
+                                    ir.add_expr(IrExpr::Const(
+                                        krusty::ir::IrConst::zero_for_value_type(placeholder_ty),
+                                    ))
+                                });
+                            call_args.push(placeholder);
                             let source_parameter = physical_index - 1;
                             if let Some(logical) = source_parameter.checked_sub(extension_prefix) {
                                 masks[logical / 32] |= (1u32 << (logical % 32)) as i32;
