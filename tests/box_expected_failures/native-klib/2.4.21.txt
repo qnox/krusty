@@ -195,10 +195,7 @@ ktype/nonReified_recursionInReified.kt
 ktype/nonReified_reifiedUpperBound.kt
 lambda/lambda_kt49360_withFlow.kt
 multiplatform/k2/basic/expectActualIntersectionOverride2.kt
-multiplatform/k2/basic/expectInterfaceInSupertypes.kt
 multiplatform/k2/basic/interfaceMethodFromSuperTypeIsImplementedInOtherExpectSuperClass.kt
-multiplatform/k2/basic/localSubstitutionOverrideInCommonModule.kt
-multiplatform/k2/basic/substitutionOverrideInCommonModule.kt
 multiplatform/k2/hmpp/defaultImplsMultiInheritance.kt
 multiplatform/k2/hmpp/defaultImplsMultiInheritanceConflictDefaults.kt
 multiplatform/k2/hmpp/inheritanceFromLibraryExpectClass.kt
