@@ -1421,10 +1421,10 @@ fn visit_inline_plan(plan: &InlineBodyPlan, visit: &mut impl FnMut(Ty)) {
     }
 }
 
-/// Whether `constructor` is a constructor of an ordinary class that another file builds an
-/// instance through its declaring file's entry: a non-private constructor without context
-/// parameters of a class that is not abstract, `sealed`, an `enum`, an object, an annotation or an
-/// interface. An `inner` class's entry takes its enclosing instance first.
+/// Whether `constructor` is published so another file can construct the class through its
+/// declaring file's entry: a non-private constructor without context
+/// parameters of a class that is not abstract, `sealed`, an `enum`, an object, or an interface.
+/// An `inner` class entry takes its enclosing instance first.
 fn constructible_from_another_file(
     index: &crate::fir::ResolvedModuleIndex,
     constructor: crate::fir::DeclarationId,
@@ -1453,7 +1453,6 @@ fn constructible_from_another_file(
     };
     ![
         Flag::INTERFACE,
-        Flag::ANNOTATION_CLASS,
         Flag::ENUM,
         Flag::SINGLETON,
         Flag::ABSTRACT,

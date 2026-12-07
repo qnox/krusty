@@ -326,11 +326,11 @@ impl BodyFirChecker<'_> {
             owner,
             primary,
             context_args,
-            parameters,
+            mut parameters,
             stable_declaration,
             outer,
             argument_slots,
-            omitted,
+            mut omitted,
             vararg,
         } = request;
         let context_parameter_count = u32::try_from(context_args.len())
@@ -341,7 +341,7 @@ impl BodyFirChecker<'_> {
                 BodyCheckFailureKind::UnsupportedCallShape,
             ));
         }
-        let declaration = stable_declaration
+        let mut declaration = stable_declaration
             .filter(|declaration| self.index.callable_for_declaration(*declaration).is_some())
             .or_else(|| {
                 self.index
@@ -353,6 +353,17 @@ impl BodyFirChecker<'_> {
                     BodyCheckFailureKind::MissingStableCallTarget,
                 )
             })?;
+        // A zero-parameter expect annotation constructor can match an actual whose
+        // members all have defaults. Publish the omissions against the realized signature.
+        if parameters.is_empty()
+            && arguments.is_empty()
+            && let Some((actual, actual_parameters)) =
+                self.actual_annotation_parameters(declaration)
+        {
+            declaration = actual;
+            parameters = actual_parameters;
+            omitted = (0..parameters.len()).collect();
+        }
         let target = self
             .index
             .callable_for_declaration(declaration)
@@ -434,6 +445,31 @@ impl BodyFirChecker<'_> {
             arguments: checked_arguments,
             substitutions: self.constructor_substitutions(expression, declaration)?,
         }))
+    }
+
+    fn actual_annotation_parameters(
+        &self,
+        expect: DeclarationId,
+    ) -> Option<(DeclarationId, Vec<Ty>)> {
+        let actual = self.index.source_fragments().replacing_actual(expect)?;
+        let target = self.index.callable_for_declaration(actual)?.id;
+        let parameters = &self.index.signature(actual)?.parameters;
+        let defaults = self.index.annotation_constructor_defaults(target)?;
+        if parameters.is_empty()
+            || defaults.len() != parameters.len()
+            || !parameters.iter().enumerate().all(|(ordinal, _)| {
+                u32::try_from(ordinal)
+                    .ok()
+                    .and_then(|ordinal| self.index.callable_parameter(target, ordinal))
+                    .is_some_and(|parameter| parameter.flags().has_default())
+            })
+        {
+            return None;
+        }
+        Some((
+            actual,
+            parameters.iter().map(|parameter| parameter.get()).collect(),
+        ))
     }
 
     fn external_constructor_call(
@@ -599,7 +635,7 @@ impl BodyFirChecker<'_> {
         let defaults = self
             .index
             .annotation_constructor_defaults(target)
-            .ok_or_else(|| self.failure(Some(span), BodyCheckFailureKind::UnsupportedCallShape))?;
+            .unwrap_or_default();
         if defaults.len() != signature.parameters.len() {
             return Err(self.failure(Some(span), BodyCheckFailureKind::UnsupportedCallShape));
         }
