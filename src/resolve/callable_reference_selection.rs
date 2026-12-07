@@ -837,14 +837,9 @@ pub(super) fn realize_expected_shape(
     };
     // An inferred intersection constrains which declaration may be selected. The selected
     // declaration still owns the adapter input. Erasing the intersection itself would turn a
-    // primitive input into an Object bridge parameter, for example. A concrete expected
-    // parameter that is only a contravariant use of a wider declaration parameter
-    // (`(String) -> Unit` for `(Any?) -> Unit`) does not retype that input either: the
-    // reference's invoke keeps the declaration's parameter.
+    // primitive input into an Object bridge parameter, for example.
     let realize_input = |shape: Ty, actual: Ty| {
-        if matches!(shape.non_null().kind(), TyKind::Intersection(_))
-            || declared_parameter_owns_input(shape, actual)
-        {
+        if matches!(shape.non_null().kind(), TyKind::Intersection(_)) {
             actual
         } else {
             specialize_occurrence(shape, actual)
@@ -887,19 +882,6 @@ pub(super) fn realize_expected_shape(
         target_ret
     };
     expected.with_components(parameters, result)
-}
-
-/// The declaration parameter is the reference input when it names no type variable and is not
-/// another spelling of the expected classifier. A platform-flexible `String!` against `String`
-/// stays on the substitution path; `Any?` against `String` does not.
-fn declared_parameter_owns_input(shape: Ty, actual: Ty) -> bool {
-    if actual.mentions_ty_param() || shape == actual {
-        return false;
-    }
-    match (shape.non_null().kind(), actual.non_null().kind()) {
-        (TyKind::Obj(expected, _), TyKind::Obj(declared, _)) => expected != declared,
-        _ => true,
-    }
 }
 
 /// Whether one contextual callable-input slot may be supplied by a declaration input. Function
@@ -1566,21 +1548,6 @@ mod tests {
         );
 
         assert_eq!(realized, Ty::fun(vec![Ty::String], Ty::Int));
-    }
-
-    #[test]
-    fn declared_parameter_is_kept_when_the_expected_parameter_is_narrower() {
-        let TyKind::Fun(expected) = Ty::fun(vec![Ty::String], Ty::Unit).kind() else {
-            unreachable!()
-        };
-        let declared = Ty::nullable(Ty::obj("kotlin/Any"));
-        let realized = realize_expected_shape(
-            expected,
-            &[declared],
-            Ty::Unit,
-            &[AdaptedRefArgument::Value(0)],
-        );
-        assert_eq!(realized, Ty::fun(vec![declared], Ty::Unit));
     }
 
     #[test]
