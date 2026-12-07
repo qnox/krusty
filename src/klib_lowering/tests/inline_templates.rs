@@ -550,6 +550,7 @@ fn a_full_signature_mismatch_does_not_reuse_a_same_named_template() {
     assert_eq!(decline.reason(), &KlibBodyDeclineReason::Unjoined);
     assert!(ir.exprs.is_empty());
     assert!(ir.functions.is_empty());
+    assert!(ir.function_facts.is_empty());
     assert!(ir.inline_only_fns.is_empty());
 }
 

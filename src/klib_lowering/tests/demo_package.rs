@@ -1219,6 +1219,7 @@ pub(super) fn assert_unit_is_empty(unit: &DependencyBodyUnit) {
     assert!(ir.callable_scopes.is_empty());
     assert!(ir.negations.is_empty());
     assert!(ir.functions.is_empty());
+    assert!(ir.function_facts.is_empty());
     assert!(ir.singleton_extension_unread_receivers.is_empty());
 }
 

@@ -99,6 +99,11 @@ impl FunctionFactColumn {
         &mut self.functions[index]
     }
 
+    /// Whether no function has a recorded fact.
+    pub fn is_empty(&self) -> bool {
+        self.functions.is_empty()
+    }
+
     /// Every function with its facts, in declaration order.
     pub fn iter(&self) -> impl Iterator<Item = (FunId, &FunctionFacts)> {
         self.functions
