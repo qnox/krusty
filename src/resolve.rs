@@ -26311,12 +26311,31 @@ impl<'a> Checker<'a> {
         .is_some()
     }
 
+    /// `expected` as this source sees it: a platform source types an `expect` classifier that an
+    /// `actual typealias` actualizes by a builtin scalar (`expect value class Unsigned` actualized
+    /// as `UInt`) as that scalar.
+    fn actualized_scalar(&self, expected: Ty) -> Ty {
+        let Some((name, [])) = expected.non_null().obj_parts() else {
+            return expected;
+        };
+        match self
+            .module
+            .actualized_expect(name)
+            .and_then(crate::types::builtin_semantic)
+        {
+            Some(scalar) if expected.is_nullable() => Ty::nullable(scalar),
+            Some(scalar) => scalar,
+            None => expected,
+        }
+    }
+
     fn implicit_integer_coercion_applies(
         &self,
         argument: ExprId,
         expected: Ty,
         marked_parameter: bool,
     ) -> bool {
+        let expected = self.actualized_scalar(expected);
         if !self
             .file
             .language
@@ -26354,6 +26373,7 @@ impl<'a> Checker<'a> {
         if !self.implicit_integer_coercion_applies(argument, expected, marked_parameter) {
             return false;
         }
+        let expected = self.actualized_scalar(expected);
         self.selected_numeric_conversions.insert(argument, expected);
         true
     }
