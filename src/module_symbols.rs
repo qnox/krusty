@@ -1573,6 +1573,16 @@ impl SymbolSource for ModuleSymbols<'_> {
                 classifier.stable_declaration,
             )
         });
+        if std::env::var_os("KRUSTY_FRAGMENT_DIAGNOSTIC_TRACE").is_some()
+            && matches!(name.as_str(), "A" | "B" | "E" | "Base1" | "Base2" | "Derived")
+        {
+            eprintln!(
+                "fragment classifier lookup name={name} file={:?} declared={declaration:?} selected={classifier_name:?} binding={classifier_declaration:?} hidden={classifier_hidden} shape={:?} declaration_class={:?}",
+                self.source_file,
+                classifier.as_ref().map(|shape| (shape.source_file, shape.stable_declaration)),
+                declaration.and_then(|identity| self.syms.class_by_type_name(identity)).map(|class| (class.source_file, class.stable_declaration)),
+            );
+        }
         let (classifier_name, classifier_declaration, classifier) = if classifier_hidden {
             (None, None, None)
         } else {
