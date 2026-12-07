@@ -1285,6 +1285,54 @@ pub struct ModuleUnit {
     pub fragments: Vec<FragmentUnit>,
 }
 
+impl ModuleUnit {
+    /// Kotlin source memberships in file order for a folded depends-on hierarchy. A unit with
+    /// one fragment uses the ordinary compilation route.
+    pub fn source_memberships(&self) -> Result<Vec<crate::source::SourceFragment>, String> {
+        use crate::source::SourceFragment;
+        if self.fragments.len() <= 1 {
+            return Ok(Vec::new());
+        }
+        if self.fragments.len() > SourceFragment::MAX {
+            return Err(format!(
+                "module {} exceeds the supported fragment count",
+                self.name
+            ));
+        }
+        let mut refinement_chain: Vec<Vec<usize>> = Vec::new();
+        let mut memberships = Vec::with_capacity(self.files.len());
+        for (index, fragment) in self.fragments.iter().enumerate() {
+            let mut refined = Vec::new();
+            for parent in &fragment.refines {
+                let parent = self.fragments[..index]
+                    .iter()
+                    .position(|candidate| candidate.name == *parent)
+                    .ok_or_else(|| {
+                        format!(
+                            "fragment {} refines unavailable fragment {parent}",
+                            fragment.name
+                        )
+                    })?;
+                refined.extend(refinement_chain[parent].iter().copied());
+            }
+            refined.sort_unstable();
+            refined.dedup();
+            let membership =
+                SourceFragment::new(index, refined.iter().copied()).with_name(&fragment.name);
+            memberships.extend(std::iter::repeat_n(membership, fragment.kotlin_file_count));
+            refined.push(index);
+            refinement_chain.push(refined);
+        }
+        if memberships.len() != self.files.len() {
+            return Err(format!(
+                "fragment file counts do not match module {}",
+                self.name
+            ));
+        }
+        Ok(memberships)
+    }
+}
+
 /// Fold [`ModuleBlock`]s into build units in declaration order (kotlinc's JVM MPP model: the
 /// platform module and its `dependsOn` chain are ONE compilation).
 ///
