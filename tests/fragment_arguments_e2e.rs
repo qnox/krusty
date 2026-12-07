@@ -524,6 +524,41 @@ fn a_common_call_of_an_alias_actualized_expect_member_binds_the_target_as_kotlin
 }
 
 #[test]
+fn a_common_constructor_call_reaches_its_source_typealias_target() {
+    let compiled = compile_sources(
+        "package p\nexpect class PublicName(value: String)\nfun create() = PublicName(\"OK\")\n",
+        "package p\nclass Impl(val value: String)\nactual typealias PublicName = Impl\n",
+        common_and_jvm,
+    );
+    assert_eq!(compiled.kotlinc.0, 0, "kotlinc: {}", compiled.kotlinc.1);
+    assert_eq!(
+        compiled.krusty.0, compiled.kotlinc.0,
+        "krusty: {}",
+        compiled.krusty.1
+    );
+    assert_eq!(compiled.krusty.2, compiled.kotlinc.2);
+}
+
+// A common subclass (`super(...)` and `this(...)` delegation, and a primary super call) of an
+// `expect` class a source alias actualizes. Separate-module compilation of this shape needs two
+// capabilities the shared multimodule regression cannot use yet: Kotlin metadata abbreviating the
+// alias supertype, and Native laying out a superclass declared in a later file.
+#[test]
+fn a_common_subclass_of_a_source_alias_actualized_expect_class_matches_kotlinc() {
+    let compiled = compile_sources(
+        "package p\nexpect open class PublicName(value: String) {\n    constructor(a: Int, b: Int)\n    val value: String\n}\nclass Derived : PublicName {\n    constructor(value: String) : super(value)\n    constructor(a: Int) : this(a.toString())\n}\nopen class Plain : PublicName(\"x\")\n",
+        "package p\nopen class Impl(val value: String) {\n    constructor(a: Int, b: Int) : this(\"${a + b}\")\n}\nactual typealias PublicName = Impl\n",
+        common_and_jvm,
+    );
+    assert_eq!(compiled.kotlinc.0, 0, "kotlinc: {}", compiled.kotlinc.1);
+    assert_eq!(compiled.krusty.0, 0, "krusty: {}", compiled.krusty.1);
+    assert_eq!(
+        (compiled.krusty.0, &compiled.krusty.2),
+        (compiled.kotlinc.0, &compiled.kotlinc.2)
+    );
+}
+
+#[test]
 fn every_declared_use_of_an_alias_actualized_expect_class_matches_kotlinc() {
     let compiled = compile_sources(
         "package p\nexpect open class Lock()\nclass Holder(val a: Lock?) {\n    constructor(x: Int) : this(null)\n    var b: Lock? = null\n    fun m(l: Lock): Lock? = l\n    fun Lock.ext(): Int = 1\n}\nfun Lock.top(): Map<String, Lock> = mapOf()\nval shared: Lock? = null\nfun d(lock: Lock) = lock\nopen class Sub : Lock()\n",

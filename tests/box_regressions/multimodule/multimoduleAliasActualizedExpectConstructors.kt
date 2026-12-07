@@ -1,0 +1,30 @@
+// MODULE: common
+// FILE: common.kt
+package p
+
+expect open class PublicName(value: String) {
+    constructor(a: Int, b: Int)
+    val value: String
+}
+
+fun direct() = PublicName("O").value
+fun viaReference(): String {
+    val make: (String) -> PublicName = ::PublicName
+    return make("K").value
+}
+
+// MODULE: main()()(common)
+// FILE: main.kt
+package p
+
+open class Impl(val value: String) {
+    constructor(a: Int, b: Int) : this("${a + b}")
+}
+
+actual typealias PublicName = Impl
+
+fun box(): String {
+    if (PublicName(1, 2).value != "3") return "fail pair"
+    val result = direct() + viaReference()
+    return if (result == "OK") "OK" else "fail $result"
+}

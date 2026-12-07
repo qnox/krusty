@@ -1745,6 +1745,12 @@ pub(super) fn check_and_dispatch_constructor_body(
             // Enum name/ordinal forwarding is compiler-supplied representation with no source
             // argument or overload decision. The target backend owns that implicit physical call.
         }
+        // An `expect` class's constructor declares a shape and delegates to nothing: the `actual`
+        // it is realized as carries the delegation.
+        None if matches!(&constructor.delegation, CtorDelegation::None)
+            && index
+                .declaration_header(class_declaration)
+                .is_some_and(|header| header.flags.has(crate::fir::DeclarationFlags::EXPECT)) => {}
         None => return Err(CheckedBodyDriverFailure::MissingCallable),
     }
     if let Some(root) = constructor.body {

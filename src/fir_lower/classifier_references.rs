@@ -71,10 +71,12 @@ impl BodyLowering<'_> {
         let mut adapter_input_types = reference.params.clone();
         let declaration = match target {
             crate::fir::FirConstructorTarget::Module { declaration, .. } => {
+                let declaration =
+                    super::expect_realization::realized_callable(self.index, *declaration);
                 crate::ir::IrConstructorReferenceDeclaration::Module(
                     self.index
-                        .callable(*declaration)
-                        .ok_or(FirLoweringFailure::MissingCallable(*declaration))?
+                        .callable(declaration)
+                        .ok_or(FirLoweringFailure::MissingCallable(declaration))?
                         .declaration,
                 )
             }
@@ -397,14 +399,16 @@ impl BodyLowering<'_> {
     ) -> Result<Vec<Ty>, FirLoweringFailure> {
         let parameters: &[ResolvedTy] = match target {
             crate::fir::FirConstructorTarget::Module { declaration, .. } => {
+                let declaration =
+                    super::expect_realization::realized_callable(self.index, *declaration);
                 let callable = self
                     .index
-                    .callable(*declaration)
-                    .ok_or(FirLoweringFailure::MissingCallable(*declaration))?;
+                    .callable(declaration)
+                    .ok_or(FirLoweringFailure::MissingCallable(declaration))?;
                 &self
                     .index
                     .signature(callable.declaration)
-                    .ok_or(FirLoweringFailure::MissingCallable(*declaration))?
+                    .ok_or(FirLoweringFailure::MissingCallable(declaration))?
                     .parameters
             }
             crate::fir::FirConstructorTarget::External {
@@ -433,9 +437,10 @@ impl BodyLowering<'_> {
                 declaration: target,
                 annotation,
             } => {
+                let target = super::expect_realization::realized_callable(self.index, *target);
                 let primary_in_current_file = self
                     .index
-                    .callable(*target)
+                    .callable(target)
                     .and_then(|callable| self.index.declaration_anchor(callable.declaration))
                     .is_some_and(|anchor| anchor.sibling == 0)
                     && self.ir.class_id_by_name(classifier).is_some();
@@ -445,16 +450,21 @@ impl BodyLowering<'_> {
                     .collect::<Vec<_>>();
                 let declaration = self
                     .index
-                    .callable(*target)
-                    .ok_or(FirLoweringFailure::MissingCallable(*target))?
+                    .callable(target)
+                    .ok_or(FirLoweringFailure::MissingCallable(target))?
                     .declaration;
+                let classifier = self
+                    .index
+                    .enclosing_classifier(declaration)
+                    .ok_or(FirLoweringFailure::MissingCallable(target))?
+                    .classifier;
                 let constructor_target =
                     super::constructors::module_constructor_target(self.index, declaration)
-                        .ok_or(FirLoweringFailure::MissingCallable(*target))?;
+                        .ok_or(FirLoweringFailure::MissingCallable(target))?;
                 let declaration_parameter_types = self
                     .index
                     .signature(declaration)
-                    .ok_or(FirLoweringFailure::MissingCallable(*target))?
+                    .ok_or(FirLoweringFailure::MissingCallable(target))?
                     .parameters
                     .iter()
                     .map(|parameter| parameter.get())
@@ -472,7 +482,7 @@ impl BodyLowering<'_> {
                     arguments,
                     annotation: annotation.as_deref(),
                 })
-                .ok_or(FirLoweringFailure::UnsupportedModuleConstructor(*target))
+                .ok_or(FirLoweringFailure::UnsupportedModuleConstructor(target))
             }
             crate::fir::FirConstructorTarget::External {
                 declaration,
