@@ -2,9 +2,9 @@
 //!
 //! The property keeps its public type for a subclass value and for code outside the declaring
 //! class. Inside that class, an exact owner instance exposes the narrower field type and loads
-//! the field. A nested or inner class keeps that type and calls the getter. These decisions
-//! consume stable receiver and owner identities from the scope tower rather than recovering them
-//! from source spelling.
+//! the field when the property does not dispatch. A nested or inner class keeps that type and
+//! calls the getter. These decisions consume stable receiver and owner identities from the scope
+//! tower rather than recovering them from source spelling.
 
 use super::*;
 
@@ -34,13 +34,7 @@ impl Checker<'_> {
         selection: PropertyReadSelection,
     ) -> Ty {
         let selected = self.record_property_read(scope, expression, selection);
-        self.refine_nested_backing_field_read(
-            scope,
-            expression,
-            receiver_ty,
-            selected,
-            self.expected,
-        )
+        self.refine_nested_backing_field_read(expression, receiver_ty, selected, self.expected)
     }
 
     /// Check explicit backing-field initializer bodies and publish the storage type visible to
@@ -241,7 +235,7 @@ impl Checker<'_> {
     /// `override` that is not `final` is open, so it calls the getter even in the declaring class
     /// and the field type is a cast of the public result.
     pub(super) fn direct_backing_field_load(
-        &self,
+        &mut self,
         scope: &CheckerScope<'_>,
         expression: ExprId,
         selected_dispatch_property: bool,
@@ -258,24 +252,42 @@ impl Checker<'_> {
     }
 
     /// Whether the selected property's access is a field load rather than a dispatched getter.
-    /// Missing declaration facts keep the field load: that is the final-property path already
-    /// matched to kotlinc.
-    fn backing_field_property_loads_directly(&self, expression: ExprId) -> bool {
-        let (declaration, owner) = match self.expr_lowers.get(&expression) {
+    /// Only a declaration whose modifiers say it does not dispatch takes the field load. A read
+    /// that has no selected declaration, no published header, or no known owner kind is a
+    /// frontend error and stays a getter.
+    fn backing_field_property_loads_directly(&mut self, expression: ExprId) -> bool {
+        let selected = match self.expr_lowers.get(&expression) {
             Some(ExprLowering::MemberPropertyRead {
                 stable_declaration: Some(declaration),
                 owner,
                 ..
-            }) => (*declaration, *owner),
-            _ => return true,
+            }) => Some((*declaration, *owner)),
+            _ => None,
+        };
+        let Some((declaration, owner)) = selected else {
+            self.diags.error(
+                self.span(expression),
+                "explicit backing field read has no selected property declaration.",
+            );
+            return false;
         };
         let Some(header) = self
             .resolved_index
             .and_then(|index| index.declaration_header(declaration))
         else {
-            return true;
+            self.diags.error(
+                self.span(expression),
+                "explicit backing field property has no declaration header.",
+            );
+            return false;
         };
-        let in_interface = self.classifier_is_interface(owner).unwrap_or(false);
+        let Some(in_interface) = self.classifier_is_interface(owner) else {
+            self.diags.error(
+                self.span(expression),
+                "explicit backing field owner is neither a class nor an interface.",
+            );
+            return false;
+        };
         let value_class = self.ty_is_value_class(Ty::obj_name(owner));
         !crate::ir::IrPropertyModifiers::from_declaration_flags(header.flags, in_interface)
             .dispatches(value_class, header.visibility)
@@ -313,7 +325,6 @@ impl Checker<'_> {
 
     pub(super) fn refine_nested_backing_field_read(
         &self,
-        scope: &CheckerScope<'_>,
         expression: Option<ExprId>,
         receiver_ty: Ty,
         selected: Ty,
@@ -322,8 +333,7 @@ impl Checker<'_> {
         let Some(expression) = expression else {
             return selected;
         };
-        let Some(storage) =
-            self.nested_explicit_backing_field_read_type(scope, expression, receiver_ty)
+        let Some(storage) = self.nested_explicit_backing_field_read_type(expression, receiver_ty)
         else {
             return selected;
         };
@@ -362,7 +372,6 @@ impl Checker<'_> {
     /// class; outside it, the public type is what the getter returns.
     pub(super) fn nested_explicit_backing_field_read_type(
         &self,
-        _scope: &CheckerScope<'_>,
         expression: ExprId,
         receiver_ty: Ty,
     ) -> Option<Ty> {
