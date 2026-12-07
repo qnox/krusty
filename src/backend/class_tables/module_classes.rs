@@ -341,7 +341,8 @@ impl ModuleClasses {
                 continue;
             };
             let flags = header.flags;
-            if index.is_body_local_declaration(declaration)
+            if index.source_fragments().is_replaced_expect(declaration)
+                || index.is_body_local_declaration(declaration)
                 || flags.has(DeclarationFlags::ANNOTATION_CLASS)
                 || flags.has(DeclarationFlags::ANONYMOUS_OBJECT)
                 || flags.has(DeclarationFlags::LOCAL_CLASS)

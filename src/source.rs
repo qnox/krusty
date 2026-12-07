@@ -133,9 +133,9 @@ pub(crate) struct ReplacedExpect {
     pub(crate) actual_source: u32,
 }
 
-/// The dependency function an actual typealias supplies for one expect member.
+/// The dependency callable an actual typealias supplies for one expect member.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct ActualizedAliasFunction {
+pub(crate) struct ActualizedAliasCallable {
     pub(crate) external: crate::fir::ExternalCallableId,
     pub(crate) receiver: crate::types::Ty,
 }
@@ -157,8 +157,8 @@ pub struct SourceFragments {
     /// declare the same `expect` in several fragments (`ExpectRefinement`).
     expect_sources: crate::fx_hash::HashMap<crate::fir::DeclarationId, Vec<u32>>,
     alias_sources: crate::fx_hash::HashMap<crate::types::TypeName, u32>,
-    actualized_alias_functions:
-        crate::fx_hash::HashMap<crate::fir::DeclarationId, ActualizedAliasFunction>,
+    actualized_alias_callables:
+        crate::fx_hash::HashMap<crate::fir::DeclarationId, ActualizedAliasCallable>,
     /// The identities an `expect` classifier shares with the `actual typealias` actualizing it.
     aliased_expects: crate::fx_hash::HashSet<crate::types::TypeName>,
     /// Complete checked declaration pairs, including declarations inside actualized classifiers.
@@ -186,25 +186,25 @@ impl SourceFragments {
             compiled_leaf_source,
             expect_sources: Default::default(),
             alias_sources: Default::default(),
-            actualized_alias_functions: Default::default(),
+            actualized_alias_callables: Default::default(),
             aliased_expects: Default::default(),
             actualized_declarations: Default::default(),
             replaced_expects: Default::default(),
         }
     }
 
-    pub(crate) fn publish_actualized_alias_functions(
+    pub(crate) fn publish_actualized_alias_callables(
         &mut self,
-        functions: crate::fx_hash::HashMap<crate::fir::DeclarationId, ActualizedAliasFunction>,
+        callables: crate::fx_hash::HashMap<crate::fir::DeclarationId, ActualizedAliasCallable>,
     ) {
-        self.actualized_alias_functions = functions;
+        self.actualized_alias_callables = callables;
     }
 
-    pub(crate) fn actualized_alias_function(
+    pub(crate) fn actualized_alias_callable(
         &self,
         id: crate::fir::DeclarationId,
-    ) -> Option<ActualizedAliasFunction> {
-        self.actualized_alias_functions.get(&id).copied()
+    ) -> Option<ActualizedAliasCallable> {
+        self.actualized_alias_callables.get(&id).copied()
     }
 
     pub(crate) fn has_library_provider(&self, source: u32) -> bool {
@@ -300,6 +300,25 @@ impl SourceFragments {
     /// `actual` is seen: the two are one declaration, not two overloads.
     pub(crate) fn is_replaced_expect(&self, declaration: crate::fir::DeclarationId) -> bool {
         self.replaced_expects.contains_key(&declaration)
+    }
+
+    /// Select the visible expect declaration closest to the use site in the fragment hierarchy.
+    pub(crate) fn visible_expect<T>(
+        &self,
+        from: Option<u32>,
+        candidates: impl IntoIterator<Item = (crate::fir::DeclarationId, u32, T)>,
+    ) -> Option<T> {
+        let mut selected = None;
+        for (declaration, source, candidate) in candidates {
+            if self.sees(from, Some(source), Some(declaration))
+                && selected
+                    .as_ref()
+                    .is_none_or(|(previous, _)| self.sees(Some(source), Some(*previous), None))
+            {
+                selected = Some((source, candidate));
+            }
+        }
+        selected.map(|(_, candidate)| candidate)
     }
 
     /// The `actual` replacing the `expect` `declaration` a common source bound, when it is one.

@@ -26,7 +26,7 @@ impl Checker<'_> {
                 let actual = selected.member.stable_declaration.and_then(|declaration| {
                     self.resolved_index?
                         .source_fragments()
-                        .actualized_alias_function(declaration)
+                        .actualized_alias_callable(declaration)
                 });
                 if let Some(declaration) = actual.and_then(|actual| {
                     self.libraries

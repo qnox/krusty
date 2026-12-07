@@ -299,6 +299,21 @@ fn smartcast_this_member_read_keeps_receiver_coordinate_and_checked_conversion()
 }
 
 #[test]
+fn smartcast_this_as_a_value_keeps_its_refined_type() {
+    let (body, _) = checked_function_body(
+        "enum class Choice { A, B }\nfun Any?.narrowed(): Choice? = if (this is Choice) this else null\n",
+        "narrowed",
+    );
+    let FirExprKind::Conditional { then_branch, .. } =
+        &body.expr(root_expression(&body)).expect("conditional").kind
+    else {
+        panic!("expected a conditional choosing the receiver or null");
+    };
+    let narrowed = body.expr(*then_branch).expect("checked this value");
+    assert_eq!(narrowed.ty.get(), Ty::obj("Choice"));
+}
+
+#[test]
 fn nullable_extension_receiver_smartcast_applies_to_bare_member_read() {
     let (body, _) = checked_function_body(
         "class Value(val text: String)\n\

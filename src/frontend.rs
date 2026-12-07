@@ -412,14 +412,14 @@ struct ActualizedHeaders {
     /// declaration. A common source types them as their own classifiers, so their subtrees stay in
     /// the inventory.
     aliased: crate::fx_hash::HashMap<crate::fir::DeclarationId, crate::fir::DeclarationId>,
-    /// Top-level `expect` functions and properties of a refined fragment hierarchy, each with its
-    /// `actual`. A common source binds the `expect` and types it by its own signature, so these
-    /// stay in the inventory; a source that sees the `actual` sees it in their place.
+    /// Refined-fragment expect roots whose lexical declarations survive in the signature inventory.
+    /// A common source sees the expect signature, and a source that sees the actual binds that
+    /// declaration instead.
     common_expects: crate::fx_hash::HashMap<crate::fir::DeclarationId, crate::fir::DeclarationId>,
-    /// [`Self::common_expects`], each with the source of its `actual`.
+    /// Paired declarations in the retained expect subtrees and the source of each actual.
     replaced_expects: Vec<crate::source::ReplacedExpect>,
-    alias_functions:
-        crate::fx_hash::HashMap<crate::fir::DeclarationId, crate::source::ActualizedAliasFunction>,
+    alias_callables:
+        crate::fx_hash::HashMap<crate::fir::DeclarationId, crate::source::ActualizedAliasCallable>,
     actualized_declarations: Vec<crate::fir::ActualizedDeclarationPair>,
     /// The `actual` declarations that actualized something.
     targets: crate::fx_hash::HashSet<crate::fir::DeclarationId>,
@@ -447,7 +447,7 @@ fn actualize_headers_and_collect_inherited_defaults(
 ) -> ActualizedHeaders {
     let crate::fir::Actualization {
         pairs,
-        alias_functions,
+        alias_callables,
         unmarked,
         incompatible,
         unactualized_members,
@@ -494,26 +494,37 @@ fn actualize_headers_and_collect_inherited_defaults(
                         stub.kind,
                         crate::fir::DeclarationKind::Function
                             | crate::fir::DeclarationKind::Property
+                            | crate::fir::DeclarationKind::Classifier
                     )
                 })
         })
+        .filter(|pair| !aliased.contains_key(&pair.expect))
         .map(|pair| (pair.expect, pair.actual))
         .collect::<crate::fx_hash::HashMap<_, _>>();
-    let replaced_expects = common_expects
-        .iter()
-        .filter_map(|(&expect, &actual)| {
-            Some(crate::source::ReplacedExpect {
-                expect,
-                actual,
-                actual_source: headers.declarations.anchor(actual)?.source.raw(),
-            })
+    let belongs_to_retained_expect = |expect| {
+        std::iter::successors(Some(expect), |&declaration| {
+            headers.declarations.anchor(declaration)?.owner
         })
+        .any(|declaration| common_expects.contains_key(&declaration))
+    };
+    let replaced_expects = pairs
+        .iter()
+        .filter(|pair| belongs_to_retained_expect(pair.expect))
+        .filter_map(
+            |&crate::fir::ActualizedDeclarationPair { expect, actual }| {
+                Some(crate::source::ReplacedExpect {
+                    expect,
+                    actual,
+                    actual_source: headers.declarations.anchor(actual)?.source.raw(),
+                })
+            },
+        )
         .collect();
     let actualized_targets = pairs.iter().map(|pair| pair.actual).collect();
     let expect_sources = pairs
         .iter()
         .filter(|pair| {
-            !aliased.contains_key(&pair.expect) && !common_expects.contains_key(&pair.expect)
+            !aliased.contains_key(&pair.expect) && !belongs_to_retained_expect(pair.expect)
         })
         .filter_map(|pair| {
             let anchor = headers.declarations.anchor(pair.expect)?;
@@ -598,7 +609,7 @@ fn actualize_headers_and_collect_inherited_defaults(
         aliased,
         common_expects,
         replaced_expects,
-        alias_functions,
+        alias_callables,
         actualized_declarations: pairs,
         targets: actualized_targets,
         expect_sources,
@@ -1555,7 +1566,7 @@ where
             actual_expect_sources,
             aliased_expects,
             replaced_expects,
-            alias_functions,
+            alias_callables,
             actualized_declarations,
         ),
         incompatible_expects,
@@ -1573,7 +1584,7 @@ where
             aliased,
             common_expects,
             replaced_expects,
-            alias_functions,
+            alias_callables,
             actualized_declarations,
             targets: actualized_targets,
             expect_sources,
@@ -1636,7 +1647,7 @@ where
                     .filter_map(|alias| pass1_headers.type_alias_identity(alias))
                     .collect::<Vec<_>>(),
                 replaced_expects,
-                alias_functions,
+                alias_callables,
                 actualized_declarations,
             ),
             incompatible,
@@ -1703,7 +1714,7 @@ where
         .publish_expect_sources(actual_expect_sources, aliased_expects);
     symbols
         .source_fragments
-        .publish_actualized_alias_functions(alias_functions);
+        .publish_actualized_alias_callables(alias_callables);
     symbols
         .source_fragments
         .publish_actualized_declarations(actualized_declarations);

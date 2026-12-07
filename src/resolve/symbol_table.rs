@@ -221,6 +221,9 @@ pub struct SymbolTable {
     /// never evicts the other. This is a strict invariant: source aliases live in the separate
     /// declaration-keyed alias index below and never introduce a differently shaped key here.
     pub classes: HashMap<TypeName, ClassSig>,
+    /// Retained expect signatures keyed by nominal classifier and declaration. The leaf's actual
+    /// owns the ordinary class table; a common use selects the visible expect here.
+    retained_expect_classes: HashMap<TypeName, Vec<ClassSig>>,
     /// Authoritative package namespace declared by the source files, including ancestor packages.
     /// Signature collection seeds the complete set before it queries provisional declarations, so
     /// package lookup stays O(1) while the class/callable tables continue to mutate.
@@ -572,6 +575,7 @@ impl Default for SymbolTable {
             conflicting_top_level_key_by_source: HashMap::default(),
             conflicting_top_level_candidates: HashMap::default(),
             classes: HashMap::default(),
+            retained_expect_classes: HashMap::default(),
             source_packages: crate::fx_hash::HashSet::default(),
             source_class_headers: HashMap::default(),
             declared_type_parameter_bounds: type_parameter_bounds::DeclaredBoundsIndex::default(),
@@ -864,6 +868,20 @@ impl SymbolTable {
         debug_assert_eq!(internal, sig.internal);
         self.register_source_package_for_owner(internal);
         self.declared_type_parameter_bounds.record_classifier(&sig);
+        if sig
+            .stable_declaration
+            .is_some_and(|id| self.source_fragments.is_replaced_expect(id))
+        {
+            let signatures = self.retained_expect_classes.entry(internal).or_default();
+            if let Some(previous) = signatures
+                .iter_mut()
+                .find(|class| class.stable_declaration == sig.stable_declaration)
+            {
+                return Some(std::mem::replace(previous, sig));
+            }
+            signatures.push(sig);
+            return None;
+        }
         self.classes.insert(internal, sig)
     }
 
@@ -942,6 +960,53 @@ impl SymbolTable {
 
     pub fn class_by_type_name(&self, internal: TypeName) -> Option<&ClassSig> {
         self.classes.get(&internal)
+    }
+
+    pub(crate) fn class_in_source(
+        &self,
+        internal: TypeName,
+        source: Option<u32>,
+    ) -> Option<&ClassSig> {
+        self.retained_expect_classes
+            .get(&internal)
+            .and_then(|classes| {
+                self.source_fragments.visible_expect(
+                    source,
+                    classes.iter().map(|class| {
+                        (
+                            class
+                                .stable_declaration
+                                .expect("retained expect declaration"),
+                            class.source_file,
+                            class,
+                        )
+                    }),
+                )
+            })
+            .or_else(|| self.class_by_type_name(internal))
+    }
+
+    pub(super) fn class_with_declaration(
+        &self,
+        internal: TypeName,
+        declaration: crate::fir::DeclarationId,
+    ) -> Option<&ClassSig> {
+        self.retained_expect_classes
+            .get(&internal)
+            .into_iter()
+            .flatten()
+            .find(|class| class.stable_declaration == Some(declaration))
+            .or_else(|| self.class_by_type_name(internal))
+    }
+
+    pub(super) fn class_declarations(&self) -> impl Iterator<Item = &ClassSig> {
+        self.classes
+            .values()
+            .chain(self.retained_expect_classes.values().flatten())
+    }
+
+    pub(crate) fn has_retained_expect(&self, internal: TypeName) -> bool {
+        self.retained_expect_classes.contains_key(&internal)
     }
 
     /// Resolve one source file's alias spelling to its target module class. The returned class still

@@ -331,6 +331,25 @@ fn actual_annotation_typealiases_compare_their_declared_defaults() {
 
 /// A common fragment the platform fragment refines compiles into the platform's output.
 #[test]
+fn a_common_member_call_distinguishes_expects_with_the_same_actual_type() {
+    let common = "package p\nexpect class First\nexpect class Second\nexpect interface Contract { fun apply(value: First): Int }\nfun rejected(contract: Contract, value: Second): Int = contract.apply(value)\n";
+    let platform = "package p\nclass Shared\nactual typealias First = Shared\nactual typealias Second = Shared\nactual interface Contract { actual fun apply(value: Shared): Int }\n";
+    let compiled = compile_sources(common, platform, |common, platform| {
+        let mut arguments = common_and_jvm(common, platform);
+        arguments.push("-Xrender-internal-diagnostic-names".into());
+        arguments
+    });
+    let (exit, diagnostics, _) = compiled.kotlinc;
+    assert_eq!(exit, 1, "{diagnostics}");
+    assert_eq!(
+        diagnostics.matches("[ARGUMENT_TYPE_MISMATCH]").count(),
+        1,
+        "{diagnostics}"
+    );
+    assert_eq!((compiled.krusty.0, compiled.krusty.1), (exit, diagnostics));
+}
+
+#[test]
 fn a_refined_common_fragment_compiles_as_kotlinc_does() {
     let compiled = compile(common_and_jvm);
     let (code, stderr, output) = &compiled.kotlinc;
