@@ -370,6 +370,7 @@ mod tests {
                 label: None,
                 form: krusty::ir::IrLambdaForm::Literal,
                 explicit_suspend: false,
+                restricted_receiver: false,
                 class_provenance: None,
             },
         );
@@ -472,6 +473,7 @@ mod tests {
                 label: None,
                 form: krusty::ir::IrLambdaForm::Literal,
                 explicit_suspend: false,
+                restricted_receiver: false,
                 class_provenance: None,
             },
         );

@@ -728,6 +728,17 @@ impl<'a> BodyLowering<'a> {
                 receiver: None,
             }));
         }
+        if let Some((name, initializer)) = self.compiler_alias(symbol) {
+            // Inline argument aliases have no slot in this body. Give the object its own
+            // capture field, initialized through the same alias an ordinary read resolves.
+            return Ok(Some(Capture {
+                symbol: symbol.clone(),
+                name: name.to_owned(),
+                ty: self.ty(self.arena.expr(initializer), "capture")?,
+                crossinline: None,
+                receiver: None,
+            }));
+        }
         Ok(None)
     }
 
@@ -888,6 +899,9 @@ impl<'a> BodyLowering<'a> {
             dispatch_receiver: Some(owner),
             param_checks: vec![None; params.len()],
         });
+        if function.base.flags & crate::metadata::function_flags::IS_SUSPEND != 0 {
+            self.ir.suspend_funs.push(fun);
+        }
         self.ir.fn_source_names.insert(fun, function.name.clone());
         self.ir.fn_params.insert(
             fun,
@@ -1232,7 +1246,7 @@ struct MemberFrame<'a> {
     captures: HashMap<KlibIrSymbol, CaptureField>,
     member_return: Option<KlibIrSymbol>,
     member_result: Option<Ty>,
-    compiler_aliases: HashMap<KlibIrSymbol, crate::metadata::klib_ir::tree::KlibIrExprId>,
+    compiler_aliases: HashMap<KlibIrSymbol, crate::metadata::klib_ir::tree::KlibIrVariableId>,
     returnable_targets: Vec<KlibIrSymbol>,
     returnable_frames: Vec<super::compiler_blocks::ReturnableFrame>,
     null_proven: HashSet<super::safe_calls::NullProvenRead>,

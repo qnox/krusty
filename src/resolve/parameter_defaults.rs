@@ -75,9 +75,9 @@ fn version_argument(arguments: &[(String, AnnotationValue)]) -> Option<&str> {
 
 #[derive(Clone, Copy)]
 pub(super) enum ParameterDefaultFlow<'a> {
-    Function,
+    Function(&'a crate::ast::FunDecl),
     Member(&'a crate::ast::FunDecl),
-    LocalFunction(crate::diag::Span),
+    LocalFunction(&'a crate::ast::FunDecl),
     Constructor {
         annotation: Option<crate::diag::Span>,
     },
@@ -94,6 +94,17 @@ pub(super) struct DeclaredParameter<'p> {
     pub(super) name_span: Option<crate::diag::Span>,
     pub(super) annotations: &'p [AnnotationRef],
     pub(super) annotation_args: &'p [Vec<ExprId>],
+}
+
+impl DeclaredParameter<'_> {
+    /// Whether a checked application belongs to the parameter itself, including `@param:` on a
+    /// constructor property. Explicit accessor and field sites have their own lexical policies.
+    pub(super) fn accepts_use_site(site: Option<crate::types::PropertyAnnotationSite>) -> bool {
+        matches!(
+            site,
+            None | Some(crate::types::PropertyAnnotationSite::ValueParameter)
+        )
+    }
 }
 
 impl<'p> From<&'p crate::ast::Param> for DeclaredParameter<'p> {
@@ -190,6 +201,39 @@ impl Checker<'_> {
             .collect()
     }
 
+    /// A function selected as an override inherits its default arguments from the supertype.
+    pub(super) fn check_override_default_values(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        function: &crate::ast::FunDecl,
+    ) {
+        if function
+            .params
+            .iter()
+            .all(|parameter| parameter.default.is_none())
+        {
+            return;
+        }
+        let depth =
+            self.push_declaration_policies(scope, &function.annotations, &function.annotation_args);
+        for parameter in &function.params {
+            if let Some(default) = parameter.default {
+                self.with_parameter_policies(scope, parameter.into(), |checker| {
+                    let diagnostic = crate::diag::names::DEFAULT_VALUE_NOT_ALLOWED_IN_OVERRIDE;
+                    if checker.suppresses_diagnostic(diagnostic.as_str()) {
+                        return;
+                    }
+                    checker.diags.error_named(
+                        checker.span(default),
+                        diagnostic,
+                        "An overriding function is not allowed to specify default values for its parameters.",
+                    );
+                });
+            }
+        }
+        self.active_lexical_policies.truncate(depth);
+    }
+
     /// Check one callable's defaults in declaration order. All parameter identities shadow outer
     /// values from the beginning of the list, while reads or writes before a parameter's own
     /// declaration point report that exact parameter as uninitialized.
@@ -237,7 +281,7 @@ impl Checker<'_> {
                 },
             )
             .collect::<Vec<_>>();
-        let versions = parameters
+        let mut versions = parameters
             .iter()
             .zip(&identities)
             .enumerate()
@@ -264,7 +308,9 @@ impl Checker<'_> {
                     &parameters,
                     &versions,
                 ));
-        if has_versions && !invalid_owner && !self.signature_defaults_only {
+        self.exclude_versioned_context_parameters(scope, flow, &parameters, &mut versions);
+        let has_value_versions = versions.iter().any(Option::is_some);
+        if has_value_versions && !invalid_owner && !self.signature_defaults_only {
             self.check_introduced_parameter_layout(
                 scope,
                 declaration,
@@ -274,7 +320,7 @@ impl Checker<'_> {
             );
         }
         let versions: Option<Rc<[Option<VersionedParameter>]>> =
-            (has_versions && !invalid_owner).then(|| versions.into());
+            (has_value_versions && !invalid_owner).then(|| versions.into());
         for (position, ((parameter, &ty), identity)) in parameters
             .into_iter()
             .zip(parameter_types)
@@ -366,20 +412,12 @@ impl Checker<'_> {
             .iter()
             .zip(parameter.annotation_args)
             .find(|(annotation, _)| {
-                // A constructor property can also carry annotations for its own accessors.
-                matches!(
-                    annotation.property_site,
-                    None | Some(crate::types::PropertyAnnotationSite::ValueParameter),
-                ) && self
-                    .annotation_identity_in_scope(scope, annotation)
-                    .is_some_and(|resolved| resolved.matches(INTRODUCED_AT))
+                DeclaredParameter::accepts_use_site(annotation.property_site)
+                    && self
+                        .annotation_identity_in_scope(scope, annotation)
+                        .is_some_and(|resolved| resolved.matches(INTRODUCED_AT))
             })?;
-        let end = arguments
-            .iter()
-            .filter_map(|&argument| self.file.expr_span(argument))
-            .map(|span| span.hi)
-            .fold(annotation.name_end, u32::max);
-        let span = Span::new(annotation.at, end);
+        let span = Span::new(annotation.at, annotation.application_end);
         if let Some((index, declaration)) = self.resolved_index.zip(declaration) {
             let position = u32::try_from(position).ok()?;
             if let Some(version) = index

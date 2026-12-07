@@ -43,6 +43,36 @@ impl<'a> BodyLowering<'a, '_, '_> {
         Ok(Some(self.bits_of(value, clif)))
     }
 
+    /// C promotes a signed operand with its sign intact even when the destination is unsigned.
+    fn c_integer_conversion(
+        &mut self,
+        receiver: u32,
+        operand: Ty,
+        ret: Ty,
+    ) -> Result<Option<Value>, Unsupported> {
+        let target = ret.canonical_semantic();
+        if !matches!(
+            target,
+            Ty::Byte
+                | Ty::Short
+                | Ty::Int
+                | Ty::Long
+                | Ty::UByte
+                | Ty::UShort
+                | Ty::UInt
+                | Ty::ULong
+        ) {
+            return Err(declined!("a C integer conversion to `{ret:?}`"));
+        }
+        let Some(value) = self.coerce(receiver, operand)? else {
+            return Err("a C integer conversion of `Unit`".into());
+        };
+        if self.terminated {
+            return Ok(None);
+        }
+        self.convert_carriers(value, Some(operand), target)
+    }
+
     /// Whether a `Char` code unit lies in one half of the UTF-16 surrogate block: one unsigned
     /// comparison of its offset from the half's first code unit.
     fn char_is_surrogate(
@@ -173,6 +203,17 @@ impl<'a> BodyLowering<'a, '_, '_> {
                 accessor,
                 ret,
             ));
+        }
+        if let Some(operand) = realization
+            .declared_signature()
+            .and_then(krusty::backend::DependencyCallableSignature::native_c_integer_conversion)
+        {
+            let Some(receiver) =
+                exact_extension_operand(dispatch_receiver, args, extension_receiver_parameter)
+            else {
+                return Some(Err("a C integer conversion with malformed operands".into()));
+            };
+            return Some(self.c_integer_conversion(receiver, operand, ret));
         }
         let intrinsic = realization
             .compiler_intrinsic

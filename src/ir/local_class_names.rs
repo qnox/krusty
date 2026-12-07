@@ -695,7 +695,8 @@ fn remap_expression(expression: &mut IrExpr, names: &IdentityRemap<'_>) {
                     IrClassActivationStep::OwnStatics(classifier)
                     | IrClassActivationStep::OwnStaticsAfterCompanion(classifier)
                     | IrClassActivationStep::Companion(classifier)
-                    | IrClassActivationStep::Dependency(classifier) => classifier,
+                    | IrClassActivationStep::Dependency(classifier)
+                    | IrClassActivationStep::CheckFailure(classifier) => classifier,
                 };
                 name(classifier, names);
             }
@@ -2543,6 +2544,7 @@ mod tests {
                 label: None,
                 form: crate::ir::IrLambdaForm::Literal,
                 explicit_suspend: false,
+                restricted_receiver: false,
                 class_provenance: None,
             },
         );
@@ -2615,6 +2617,7 @@ mod tests {
                 label: None,
                 form: crate::ir::IrLambdaForm::Literal,
                 explicit_suspend: false,
+                restricted_receiver: false,
                 class_provenance: None,
             },
         );

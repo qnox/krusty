@@ -188,6 +188,18 @@ fn reference_site(expr: &IrExpr) -> Option<(&krusty::fir::PropertyId, Option<u32
 }
 
 impl<'a> FileLowering<'a> {
+    pub(super) fn reference_hash_member(&mut self) -> Result<FuncId, Unsupported> {
+        let hashes_bound_values = self
+            .ir
+            .reference
+            .has(krusty::kotlin_version::Quirk::KlibBoundReferenceHashIncludesBoundValues);
+        self.runtime_member_import(if hashes_bound_values {
+            "kt_reference_hash_code"
+        } else {
+            "kt_reference_declaration_hash_code"
+        })
+    }
+
     /// The Kotlin name of the declaration a callable-reference node names, which `KCallable.name`
     /// answers (`krusty::backend::reference_names`); `None` when the expression is not such a node.
     pub(super) fn reference_declaration_name(&self, id: u32) -> Option<String> {
@@ -697,7 +709,7 @@ impl<'a> FileLowering<'a> {
         // same exact declaration marker and use the common callable-reference equality and hash.
         let marker = self.reference_identity_marker(identity)?;
         vtable[0] = self.runtime_member_import("kt_reference_equals")?;
-        vtable[1] = self.runtime_member_import("kt_reference_hash_code")?;
+        vtable[1] = self.reference_hash_member()?;
         vtable[2] = to_string;
         // A property reference is also the function `(R) -> V` it reads through, which the function
         // protocol reaches by the descriptor's record of the getter below.

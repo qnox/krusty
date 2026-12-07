@@ -589,7 +589,7 @@ impl Checker<'_> {
     /// `visit` over a classifier's annotations with their arguments, borrowed where they are
     /// kept: a current-module classifier's as its declaration published them, a dependency's as
     /// its provider recorded them.
-    fn with_classifier_applied_annotations<R>(
+    pub(super) fn with_classifier_applied_annotations<R>(
         &self,
         classifier: TypeName,
         visit: impl FnOnce(&[crate::types::ResolvedAnnotation]) -> R,
@@ -643,7 +643,7 @@ impl Checker<'_> {
     /// kotlinc accepts `kotlin.ExperimentalCollectionLiteralsApi` wherever `+CollectionLiterals` is
     /// enabled: the feature's own stdlib factories carry that marker.
     fn accepted_by_enabled_feature(&self, marker: TypeName) -> bool {
-        self.file.language.collection_literals_enabled
+        self.file.language.unsupported_collection_literals.is_none()
             && marker == type_name("kotlin/ExperimentalCollectionLiteralsApi")
     }
 

@@ -110,6 +110,7 @@ impl BodyLowering<'_, '_, '_> {
             };
             if let Some(result) = self.published_dependency_member_call(
                 super::super::dispatch::PublishedDependencyCall {
+                    site,
                     target: access.target,
                     key,
                     slot_identity: property.getter,

@@ -458,6 +458,12 @@ KT_THROWABLE_TYPE(kt_type_illegal_state_exception, "kotlin.", "IllegalStateExcep
 KT_THROWABLE_TYPE(kt_type_illegal_argument_exception, "kotlin.", "IllegalArgumentException",
                   &kt_type_runtime_exception)
 KT_THROWABLE_TYPE(kt_type_assertion_error, "kotlin.", "AssertionError", &kt_type_error)
+KT_THROWABLE_TYPE(kt_type_exception_in_initializer_error, "kotlin.",
+                  "ExceptionInInitializerError", &kt_type_error)
+KT_THROWABLE_TYPE(kt_type_no_class_def_found_error, "kotlin.",
+                  "NoClassDefFoundError", &kt_type_error)
+static KT_THROWABLE_TYPE(kt_type_file_failed_to_initialize, "kotlin.native.internal.",
+                         "FileFailedToInitializeException", &kt_type_error)
 KT_THROWABLE_TYPE(kt_type_null_pointer_exception, "kotlin.", "NullPointerException",
                   &kt_type_runtime_exception)
 KT_THROWABLE_TYPE(kt_type_class_cast_exception, "kotlin.", "ClassCastException",
@@ -516,18 +522,19 @@ KRef kt_throwable_new_with_cause(const KType *type, KRef message, KRef cause) {
    program's exception rather than a throwable built around the `null` the rendering came back
    with. */
 KRef kt_throwable_new_from_cause(const KType *type, KRef cause) {
-    KRef message = cause == NULL ? NULL : kt_to_string(cause);
+    KRef message = kt_throwable_render_message(cause);
     if (kt_raised()) {
         return NULL;
     }
     return kt_throwable_new_with_cause(type, message, cause);
 }
 
-/* The message `Throwable(cause)` gives an object the GENERATOR builds rather than this runtime —
-   a class of the program extending `Throwable`, whose fields the constructor writes in place. The
-   rendering is Kotlin's `cause?.toString()`, and it lives here because `toString` does. */
-KRef kt_throwable_message_of_cause(KRef cause) {
-    return cause == NULL ? NULL : kt_to_string(cause);
+KRef kt_throwable_render_message(KRef object) {
+    return object == NULL ? NULL : kt_to_string(object);
+}
+
+KRef kt_throwable_cause_of_message(KRef object) {
+    return kt_is_instance(object, &kt_type_throwable) ? object : NULL;
 }
 
 KRef kt_throwable_message(KRef self) { return ((KThrowable *)self)->message; }
@@ -954,12 +961,20 @@ kt_boolean kt_reference_equals(KRef self, KRef other) {
     return kt_equals(kt_reference_receiver(self), kt_reference_receiver(other));
 }
 
+static uint32_t reference_declaration_hash(KRef self) {
+    return (uint32_t)(uintptr_t)self->header.type->reference_target;
+}
+
+kt_int kt_reference_declaration_hash_code(KRef self) {
+    return (kt_int)reference_declaration_hash(self);
+}
+
 kt_int kt_reference_hash_code(KRef self) {
     /* Equal references must hash alike, so the hash is built from exactly what equality reads. The
        arithmetic is on the unsigned ring, where it wraps as Kotlin's `Int` does: a code address
        times 31 leaves the signed range for nearly every address, and signed overflow is undefined
        in C, which would leave two equal references free to hash differently. */
-    uint32_t hash = (uint32_t)(uintptr_t)self->header.type->reference_target;
+    uint32_t hash = reference_declaration_hash(self);
     const KType *type = self->header.type;
     for (uint32_t index = 0; index < type->reference_context_count; index++) {
         KRef context = *(KRef *)((uint8_t *)self + type->reference_context_offsets[index]);
@@ -1020,6 +1035,25 @@ void kt_throw(KRef thrown) {
 
 /* The in-flight exception, for the check a call site makes and for the clause that matches it. */
 KRef kt_pending_exception(void) { return kt_pending; }
+
+void kt_wrap_initialization_failure(void) {
+    KRef cause = kt_pending_exception();
+    if (cause != NULL && !kt_is_instance(cause, &kt_type_error)) {
+        kt_throw(kt_throwable_new_with_cause(&kt_type_exception_in_initializer_error, NULL, cause));
+    }
+}
+
+void kt_throw_failed_initialization(KRef message) {
+    kt_throw(kt_throwable_new(&kt_type_no_class_def_found_error, message));
+}
+
+/* The pre-2.5 Kotlin/Native wrapper is also used for a failed class or singleton. */
+void kt_throw_legacy_initializer_failure(kt_boolean first_attempt) {
+    KRef cause = first_attempt ? kt_pending_exception() : NULL;
+    const char message[] = "There was an error during file or class initialization";
+    kt_throw(kt_throwable_new_with_cause(&kt_type_file_failed_to_initialize,
+                                        kt_string_utf8(message, (kt_int)(sizeof(message) - 1)), cause));
+}
 
 /* A `catch` clause took it: nothing is in flight any more. */
 void kt_clear_pending(void) { kt_pending = NULL; }

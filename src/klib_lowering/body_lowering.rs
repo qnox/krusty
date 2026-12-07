@@ -639,7 +639,7 @@ pub(super) struct BodyLowering<'a> {
     locals: LocalValues,
     /// Compiler temporaries that name another immutable value, by the initializer each read of
     /// them lowers as.
-    compiler_aliases: HashMap<KlibIrSymbol, KlibIrExprId>,
+    compiler_aliases: HashMap<KlibIrSymbol, crate::metadata::klib_ir::tree::KlibIrVariableId>,
     /// Reads proven non-null where they are lowered: safe-call receiver temporaries inside the
     /// selector their `null` test guards, and fields a compiler-generated `when` tests.
     null_proven: HashSet<NullProvenRead>,
@@ -1176,6 +1176,16 @@ impl<'a> BodyLowering<'a> {
         if is_value_of(actual, expected) {
             return Ok(lowered);
         }
+        // Prepared inline bodies can pass one of their generic function values to a call
+        // serialized with the same function shape at the declaration's erasures. This is a
+        // representation boundary, not a Kotlin function subtype conversion.
+        if matches!(actual.non_null().kind(), crate::types::TyKind::Fun(_))
+            && self.header.erased(actual) == expected
+        {
+            let erased = self.coercion(lowered, expected);
+            self.erasure_coercions.insert(erased);
+            return Ok(erased);
+        }
         if let Some(widened) = self.nullable_widening(lowered, actual, expected) {
             return Ok(widened);
         }
@@ -1259,8 +1269,8 @@ impl<'a> BodyLowering<'a> {
                 index: capture.index,
             }));
         }
-        if let Some(alias) = self.compiler_aliases.get(symbol).copied() {
-            return self.expression(alias);
+        if let Some((_, initializer)) = self.compiler_alias(symbol) {
+            return self.expression(initializer);
         }
         let (index, stability, erased) = if let Some(local) = self.locals.get(symbol) {
             (local.index, Some(local.stability()), None)

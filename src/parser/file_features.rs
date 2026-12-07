@@ -58,8 +58,10 @@ pub(super) fn apply_file_features(file: &mut File, features: &LangFeatures) {
     file.language
         .forbid_inferring_type_variables_into_empty_intersection =
         features.has("ForbidInferringTypeVariablesIntoEmptyIntersection");
-    file.language.collection_literals_enabled = features.has("CollectionLiterals");
+    file.language.unsupported_collection_literals =
+        crate::diag::unsupported_feature(features, "CollectionLiterals");
     file.language.prioritized_enum_entries = features.has("PrioritizedEnumEntries");
+    file.language.lateinit_vals = features.has("LateinitVals");
     file.language.implicit_signed_to_unsigned_integer_conversion =
         features.has("ImplicitSignedToUnsignedIntegerConversion");
     file.language.data_copy_respects_ctor_visibility =
@@ -127,6 +129,8 @@ pub(super) fn apply_file_features(file: &mut File, features: &LangFeatures) {
     // kotlinc binds the generated structural `equals` under `StrictEquals` from the release that
     // introduced strict equality for structural classes; 2.4 leaves it unbound.
     file.language.strict_equality = features.has("StrictEquals");
+    file.language.unsupported_strict_equality =
+        crate::diag::unsupported_feature(features, "StrictEquals");
     file.language.structural_equality_bound = file.language.strict_equality
         && features
             .table()

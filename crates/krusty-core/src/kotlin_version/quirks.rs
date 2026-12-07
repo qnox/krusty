@@ -220,6 +220,22 @@ quirks! {
         kind: Output,
         platforms: [],
     }
+    /// KLIB initializers use the old platform failure protocol before the libraries provide
+    /// the authenticated `ExceptionInInitializerError` and `NoClassDefFoundError` classes.
+    KlibInitializersUseLegacyFailureProtocol {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [Native, WasmJs, WasmWasi],
+    }
+    /// Kotlin/Native and Kotlin/Wasm leave the message of `AssertionError(null as Any?)`
+    /// absent. The JVM's Java constructor renders that operand as the string `"null"`.
+    NullAssertionErrorObjectMessageIsAbsent {
+        since: None,
+        fixed_in: None,
+        kind: PlatformBehavior,
+        platforms: [Native, WasmJs, WasmWasi],
+    }
     /// Kotlin/Native throws its integer divide-by-zero exception without a message.
     NativeIntegerDivisionByZeroHasNoMessage {
         since: None,
@@ -233,6 +249,13 @@ quirks! {
         fixed_in: None,
         kind: PlatformBehavior,
         platforms: [WasmJs, WasmWasi],
+    }
+    /// Before Kotlin 2.5, Wasm WASI prints the simple class name in `Throwable.toString()`.
+    WasmWasiThrowableUsesSimpleName {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: PlatformBehavior,
+        platforms: [WasmWasi],
     }
     /// JVM, JS and WASI fold a string constant's `length` in an ordinary body before 2.5.
     /// A `const val` initializer folds it in every release.
@@ -702,6 +725,14 @@ quirks! {
         kind: PlatformBehavior,
         platforms: [WasmJs, WasmWasi],
     }
+    /// Kotlin/Native and Kotlin/Wasm call hashCode on bound values and include the results in a
+    /// callable reference's hash. JVM callable references hash the declaration alone.
+    KlibBoundReferenceHashIncludesBoundValues {
+        since: None,
+        fixed_in: None,
+        kind: Defect,
+        platforms: [Native, WasmJs, WasmWasi],
+    }
     /// Kotlin/Wasm 2.4 can construct the same singleton twice when its superclass initializer
     /// reads the singleton before publication. From 2.5 the recursive read sees null.
     WasmReentersSingletonConstruction {
@@ -719,6 +750,14 @@ quirks! {
         fixed_in: None,
         kind: Defect,
         platforms: [WasmJs, WasmWasi],
+    }
+    /// Kotlin/Native and Kotlin/Wasm use a new identity closure for a conversion to a suspend
+    /// function. The JVM retains a callable reference that compares its bound function.
+    KlibSuspendConversionProducesIdentityClosure {
+        since: None,
+        fixed_in: None,
+        kind: Defect,
+        platforms: [Native, WasmJs, WasmWasi],
     }
     /// A Kotlin subclass of a Java class that realizes a builtin under another JVM name and also
     /// declares a method under the builtin's Kotlin name (`charAt(int)` beside its own
@@ -905,6 +944,22 @@ quirks! {
         since: None,
         fixed_in: None,
         kind: Defect,
+        platforms: [Jvm, Native, WasmJs, WasmWasi],
+    }
+    /// Before Kotlin 2.5, protected companion-block members are only accessible from the owning
+    /// classifier's lexical scope. Later releases also admit subclasses.
+    ProtectedCompanionBlockAccessIsOwnerOnly {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [Jvm, Native, WasmJs, WasmWasi],
+    }
+    /// Earlier implementations of companion blocks reject internal callables inside an interface's
+    /// block. Kotlin 2.5 accepts them while still rejecting internal ordinary interface members.
+    InternalInterfaceCompanionBlockMemberIsRejected {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
         platforms: [Jvm, Native, WasmJs, WasmWasi],
     }
     /// A stored property of an interface's `companion { … }` block keeps its field in the

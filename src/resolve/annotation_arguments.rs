@@ -5,6 +5,7 @@ use super::deprecation_phase::DeprecationNames;
 use super::*;
 
 mod required_enum;
+mod required_literal;
 
 type AnnotationElements = Vec<(String, Ty)>;
 type AnnotationShape = (AnnotationElements, ParamList, AnnotationParameterPolicy);
@@ -265,6 +266,9 @@ impl Checker<'_> {
             // entry inside one is never resolved, and an element-typed expectation (a vararg element
             // passed positionally) could accept an array and write the wrong constant tag.
             self.check_annotation_argument_value(scope, argument, expected);
+            if nested_call.is_none() {
+                self.report_required_annotation_literal(owner, parameter, argument);
+            }
             if let Some((required_parameter, enum_owner)) = required {
                 if parameter == required_parameter {
                     self.report_required_enum_argument(argument, enum_owner);

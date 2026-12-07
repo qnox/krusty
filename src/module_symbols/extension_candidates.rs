@@ -126,8 +126,8 @@ impl ModuleSymbols<'_> {
                     .unwrap_or_else(|| type_name(""));
                 // An associated property's accessors take no classifier parameter.
                 let receiver = associated_classifier.is_none().then_some(property.receiver);
-                let mut getter_params = receiver.into_iter().collect::<Vec<_>>();
-                getter_params.extend(property.context_params.iter().copied());
+                let mut getter_params = property.context_params.clone();
+                getter_params.extend(receiver);
                 let mut getter = source_property_getter(
                     owner,
                     property.getter_name.clone(),

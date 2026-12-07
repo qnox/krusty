@@ -897,6 +897,41 @@ fn native_official_dependency_file_private_class_inherited_property_runs() {
 fn run_native_against_official_producer(source: &str, stem: &str) {
     super::box_reference_classes::checked_box(source, stem)
         .expect("pinned kotlinc must run the whole producer and consumer");
+    compile_native_against_official_producer(source, stem);
+}
+
+// PLATFORM-SPECIFIC: kotlinx.cinterop.convert is provided by Kotlin/Native.
+#[test]
+fn native_c_integer_conversions_link_from_an_official_klib_body() {
+    let producer = r#"
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+import kotlinx.cinterop.convert
+
+@Suppress("NOTHING_TO_INLINE")
+inline fun widenSigned(value: Int): Long = value.convert<Long>()
+
+@Suppress("NOTHING_TO_INLINE")
+inline fun widenUnsigned(value: UInt): Long = value.convert<Long>()
+"#;
+    let consumer = r#"
+fun box(): String {
+    if (widenSigned(-3) != -3L) return "signed widening"
+    if (widenUnsigned(0xFFFFFFFDu) != 4294967293L) return "unsigned widening"
+    return "OK"
+}
+"#;
+    let source = format!("// MODULE: lib\n{producer}// MODULE: main(lib)\n{consumer}");
+    use super::kotlin_native_multimodule_support::{
+        kotlin_native_multimodule_outcome, NativeModulesOutcome,
+    };
+    assert_eq!(
+        kotlin_native_multimodule_outcome(&source),
+        Some(NativeModulesOutcome::Answer("OK".into())),
+    );
+    compile_native_against_official_producer(&source, "integerConversionsFromOfficialKlib");
+}
+
+fn compile_native_against_official_producer(source: &str, stem: &str) {
     let Some(target) = host() else {
         if std::env::var_os("KRUSTY_REQUIRE_NATIVE_CONFORMANCE").is_some() {
             panic!("required Native target/KLIB setup is unavailable");
@@ -1057,13 +1092,13 @@ fn native_a_declined_required_inline_body_rejects_the_caller() {
     );
 }
 
-/// A required stdlib inline function whose template declines rejects its caller.
-// PLATFORM-SPECIFIC: this tests the Native KLIB template-decline contract, not Kotlin behavior.
+/// A required stdlib inline template must run with its receiver and caller's continuation.
+// PLATFORM-SPECIFIC: this tests the Native KLIB inline entry and its continuation ABI.
 #[test]
-fn native_a_declined_required_stdlib_template_rejects_the_caller() {
-    super::dependency_template_rejections::verify_declined_stdlib_source_with_kotlinc();
-    let src = super::dependency_template_rejections::DECLINED_STDLIB_INLINE_BODY;
-    let stem = "declinedRequiredStdlibTemplate";
+fn native_starts_a_suspend_extension_through_the_required_stdlib_template() {
+    let src = super::dependency_template_rejections::STDLIB_SUSPEND_EXTENSION;
+    let stem = "stdlibSuspendExtension";
+    super::dependency_template_rejections::verify_stdlib_inline_with_kotlinc(stem, src);
     let Some(target) = host() else {
         if std::env::var_os("KRUSTY_REQUIRE_NATIVE_CONFORMANCE").is_some() {
             panic!("{stem}: required Native target/KLIB setup is unavailable");
@@ -1079,10 +1114,38 @@ fn native_a_declined_required_stdlib_template_rejects_the_caller() {
         &[(format!("{stem}.kt"), src.to_string())],
         src,
     );
-    super::dependency_template_rejections::assert_required_inline_rejection(
-        stem,
+    assert_eq!(outcome, Outcome::Pass, "{stem}");
+}
+
+// PLATFORM-SPECIFIC: pins the Native backend's exact decline after expanding the stdlib template.
+#[test]
+fn native_declines_the_unresolved_type_test_in_a_stdlib_sequence_template() {
+    let case = super::dependency_template_rejections::STDLIB_SEQUENCE_FILTER;
+    super::dependency_template_rejections::verify_stdlib_inline_with_kotlinc(
+        case.stem,
+        case.source,
+    );
+    let Some(target) = host() else {
+        if std::env::var_os("KRUSTY_REQUIRE_NATIVE_CONFORMANCE").is_some() {
+            panic!(
+                "{}: required Native target/KLIB setup is unavailable",
+                case.stem
+            );
+        }
+        return;
+    };
+    let lane = NativeLane {
+        target: Some(target),
+    };
+    let outcome = lane.compile_and_run(
+        &std::env::temp_dir(),
+        case.stem,
+        &[(format!("{}.kt", case.stem), case.source.to_owned())],
+        case.source,
+    );
+    super::dependency_template_rejections::assert_stdlib_sequence_filter_declines(
         &outcome,
-        &super::dependency_template_rejections::declined_start_coroutine("stdlib"),
+        "an `is` check",
     );
 }
 
@@ -1514,6 +1577,14 @@ fn native_links_a_library_s_enum_classes_from_its_klib() {
     expect_native_klib_route(
         include_str!("box_regressions/multimodule/libraryEnumClasses.kt"),
         "nativeLibraryEnumClasses",
+    );
+}
+
+#[test]
+fn native_links_a_library_s_enum_synthetic_members_from_its_klib() {
+    expect_native_klib_route(
+        include_str!("box_regressions/multimodule/libraryEnumSyntheticMembers.kt"),
+        "nativeLibraryEnumSyntheticMembers",
     );
 }
 

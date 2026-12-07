@@ -74,6 +74,7 @@ pub(in super::super) fn initializer_header(
         identities,
         context_count: 0,
         extension_receiver: false,
+        suspend: false,
         dispatch_receiver: None,
         receiver_slot: Some(header.contract.classifier),
         value_receiver: None,
@@ -118,6 +119,7 @@ pub(in super::super) fn constructor_template_header(
         identities,
         context_count: 0,
         extension_receiver: false,
+        suspend: false,
         dispatch_receiver: None,
         receiver_slot: None,
         value_receiver: None,
@@ -247,6 +249,7 @@ pub(in super::super) fn local_member_header(
         types.clone(),
     );
     header.extension_receiver = function.extension_receiver.is_some();
+    header.suspend = function.base.flags & crate::metadata::function_flags::IS_SUSPEND != 0;
     Ok(header)
 }
 
@@ -294,6 +297,7 @@ fn member_header(
         identities: bound.identities,
         context_count: 0,
         extension_receiver: false,
+        suspend: false,
         dispatch_receiver: Some(receiver_ty),
         receiver_slot: None,
         value_receiver: Some(receiver_ty),
