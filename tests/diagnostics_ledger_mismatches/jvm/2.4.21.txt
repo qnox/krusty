@@ -1545,7 +1545,6 @@ compiler/testData/diagnostics/tests/declarationChecks/kt1141.kt
 compiler/testData/diagnostics/tests/declarationChecks/kt1193.kt
 compiler/testData/diagnostics/tests/declarationChecks/kt2096.kt
 compiler/testData/diagnostics/tests/declarationChecks/kt2397.kt
-compiler/testData/diagnostics/tests/declarationChecks/kt47245.kt
 compiler/testData/diagnostics/tests/declarationChecks/kt559.kt
 compiler/testData/diagnostics/tests/declarationChecks/localDeclarationModifiers.kt
 compiler/testData/diagnostics/tests/declarationChecks/localFunctionNoInheritVisibility.kt
