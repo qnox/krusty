@@ -558,6 +558,11 @@ pub fn ty_replace_formals_along(
     }
 }
 
+/// The identity [`ty_canonicalize_params`] gives one formal. It is not a source or metadata
+/// parameter: those identities also start with NUL, and a parameter stays one argument with its
+/// `T & Any` face.
+const DECLARATION_SHAPE_PARAMETER_PREFIX: &str = "\0signature-parameter:";
+
 /// Canonicalize declaration-owned type-parameter identities by their ordinal. This is used for
 /// declaration-shape equality: two independently declared `<T>` parameters have different semantic
 /// identities during inference, but occupy the same slot when comparing callable signatures.
@@ -568,11 +573,21 @@ pub fn ty_canonicalize_params<F: TyParamKey>(ty: Ty, formals: &[F]) -> Ty {
         .map(|(ordinal, formal)| {
             (
                 formal.borrow(),
-                intern(&format!("\0signature-parameter:{ordinal}")),
+                intern(&format!("{DECLARATION_SHAPE_PARAMETER_PREFIX}{ordinal}")),
             )
         })
         .collect::<HashMap<_, _>>();
     ty_rename_params(ty, &identities)
+}
+
+/// Whether `name` is a declaration-shape slot from [`ty_canonicalize_params`].
+///
+/// Those slots share one identity per ordinal so two declarations can be compared. A source
+/// parameter (`\0tp:…`) and a metadata parameter are not these slots: each stays one argument
+/// with its `T & Any` face.
+pub fn declaration_shape_parameter(name: TyParamName) -> bool {
+    name.as_str()
+        .starts_with(DECLARATION_SHAPE_PARAMETER_PREFIX)
 }
 
 pub fn ty_subst_keep_unbound<K: TyParamKey>(ty: Ty, bindings: &HashMap<K, Ty>) -> Ty {

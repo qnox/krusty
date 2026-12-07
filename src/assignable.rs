@@ -706,12 +706,15 @@ fn obj_assignable(cx: &TyCtx, oracle: &dyn TypeOracle, sub: Ty, sup: Ty) -> bool
 fn same_type_argument_with(oracle: &dyn TypeOracle, left: Ty, right: Ty) -> bool {
     match (left.kind(), right.kind()) {
         // A parameter is one argument with another of the same name. A recursive bound such as
-        // `T : Comparable<T>` stays that parameter across declarations, so the bound's shape is
-        // not compared. An occurrence that excludes null is part of the identity: `T & Any` is a
-        // different argument from `T`.
+        // `T : Comparable<T>` stays that parameter across declarations. A source parameter and
+        // its `T & Any` face are that same argument: inference joins them, and `Enum<T>` is met
+        // by the face. Declaration-shape comparison renames each formal onto one slot, and there
+        // `K & Any` is a different parameter type from `K`.
         (TyKind::TyParam(a, a_bound), TyKind::TyParam(b, b_bound))
         | (TyKind::Var(a, a_bound), TyKind::Var(b, b_bound)) => {
-            a == b && a_bound.upper_bound_admits_null() == b_bound.upper_bound_admits_null()
+            a == b
+                && (!crate::types::declaration_shape_parameter(a)
+                    || a_bound.upper_bound_admits_null() == b_bound.upper_bound_admits_null())
         }
         // `T & Any` has two spellings: the provenance wrapper a nullable binding leaves and the
         // compact parameter whose occurrence bound excludes null. They are one argument.
@@ -1511,19 +1514,27 @@ mod tests {
             Ty::ty_param("T", nullable_any),
             wrapped
         ));
-        // Source `T & Any` is the compact parameter, not the provenance wrapper. It is still a
-        // different argument from `T`, including inside an invariant type argument.
-        assert!(!same_flexible_type(
-            compact,
-            Ty::ty_param("T", nullable_any)
-        ));
-        assert!(!same_flexible_type(
-            Ty::ty_param("T", nullable_any),
-            compact
-        ));
-        assert!(!same_flexible_type(
+        // A declaration-owned `T & Any` is the compact parameter. It remains one argument with
+        // `T`, including inside an invariant type argument. The declaration-shape slot used to
+        // compare overloads keeps the two faces apart; a source identity that also starts with
+        // NUL does not.
+        let source = crate::types::declaration_type_parameter(1, 2, 3, 0, "T");
+        let plain = Ty::ty_param(source, nullable_any);
+        let compact = plain.definitely_non_null();
+        assert!(same_flexible_type(compact, plain));
+        assert!(same_flexible_type(plain, compact));
+        assert!(same_flexible_type(
             Ty::obj_args("app/Box", &[compact]),
-            Ty::obj_args("app/Box", &[Ty::ty_param("T", nullable_any)]),
+            Ty::obj_args("app/Box", &[plain]),
+        ));
+        let slot = "\0signature-parameter:0";
+        let plain_slot = Ty::ty_param(slot, nullable_any);
+        let compact_slot = plain_slot.definitely_non_null();
+        assert!(!same_flexible_type(compact_slot, plain_slot));
+        assert!(!same_flexible_type(plain_slot, compact_slot));
+        assert!(!same_flexible_type(
+            Ty::obj_args("app/Box", &[compact_slot]),
+            Ty::obj_args("app/Box", &[plain_slot]),
         ));
 
         // Two declarations of `T : Comparable<T>` carry different bound types. They remain one
