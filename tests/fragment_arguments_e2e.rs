@@ -11,6 +11,40 @@ const FIRST: &str =
     "package p\nclass A(val x: Int) { fun f() = x + 1 }\nfun top(): String = \"a\"\n";
 const SECOND: &str = "package p\nfun useA() = A(1).f()\n";
 
+#[test]
+fn an_expect_value_class_omits_its_constructor_only_under_its_feature() {
+    let source =
+        include_str!("box_regressions/multimodule/expectValueClassWithActualConstructor.kt");
+    let (_, fragment) = source.split_once("// FILE: Common.kt\n").unwrap();
+    let (common, platform) = fragment
+        .split_once("// MODULE: platform()()(common)\n// FILE: Platform.kt\n")
+        .unwrap();
+    let platform = platform.replace("OPTIONAL_JVM_INLINE_ANNOTATION", "@JvmInline");
+    for feature_enabled in [false, true] {
+        let compiled = compile_sources(common, &platform, |common, platform| {
+            let mut arguments = common_and_jvm(common, platform);
+            if feature_enabled {
+                arguments
+                    .push("-XXLanguage:+AllowExpectValueClassesWithNoPrimaryConstructor".into());
+            }
+            arguments
+        });
+        if feature_enabled {
+            assert_eq!(compiled.kotlinc.0, 0, "{}", compiled.kotlinc.1);
+            assert!(!compiled.kotlinc.2.is_empty());
+            assert_eq!(compiled.krusty.0, 0, "{}", compiled.krusty.1);
+            assert_eq!(compiled.krusty.2, compiled.kotlinc.2);
+        } else {
+            assert_eq!(compiled.kotlinc.0, 1, "{}", compiled.kotlinc.1);
+            assert!(compiled
+                .kotlinc
+                .1
+                .contains("primary constructor is required for value classes."));
+            assert_eq!(compiled.krusty, compiled.kotlinc);
+        }
+    }
+}
+
 fn files(dir: &Path) -> Vec<(String, Vec<u8>)> {
     let mut found = Vec::new();
     let mut pending = vec![dir.to_path_buf()];
