@@ -62,9 +62,7 @@ impl ValueClassDeclaration {
             jvm_inline,
             final_class: classifier_flags.has(ClassFlags::FINAL),
             singleton,
-            constructor_optional: is_expect
-                && !singleton
-                && file.language.expect_value_classes_without_primary_constructor,
+            constructor_optional: declaration.defers_value_representation(file, is_expect),
         })
     }
 

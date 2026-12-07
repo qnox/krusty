@@ -1039,6 +1039,7 @@ fn extract_file_stub_inventory(
         let ClassStubKind {
             companion: is_companion,
             classifier_member,
+            is_expect,
         } = kind;
         let source = build.source;
         let ids = &mut *build.ids;
@@ -1115,6 +1116,7 @@ fn extract_file_stub_inventory(
                 ClassStubKind {
                     companion: true,
                     classifier_member: true,
+                    is_expect: false,
                 },
                 Some(class_id),
                 0,
@@ -1198,7 +1200,9 @@ fn extract_file_stub_inventory(
         // class. `componentN`/`copy` stay data-only. An abstract or sealed value class has no
         // constructor properties and does not generate the trio, so a regular subclass keeps
         // `Any`'s identity members. A target realizes the trio of an unboxed class over its carrier.
-        if class.is_data || (class.is_value && class.is_final()) {
+        let structural_value_class =
+            class.is_value && class.is_final() && !class.defers_value_representation(file, is_expect);
+        if class.is_data || structural_value_class {
             for (ordinal, (name, parameter_count)) in
                 [("toString", 0), ("hashCode", 0), ("equals", 1)]
                     .into_iter()
@@ -1432,6 +1436,10 @@ fn extract_file_stub_inventory(
             continue;
         }
         let first_stub = stubs.len();
+        let written_expect = file
+            .expect_decls
+            .iter()
+            .find(|expect| expect.declaration == *declaration);
         match file.decl(*declaration) {
             Decl::Fun(function) => stubs.push(function_stub(
                 file,
@@ -1470,6 +1478,7 @@ fn extract_file_stub_inventory(
                     ClassStubKind {
                         companion: false,
                         classifier_member,
+                        is_expect: written_expect.is_some(),
                     },
                     nested_owners.get(declaration).copied(),
                     u32::try_from(index).expect("too many file declarations"),
@@ -1500,11 +1509,7 @@ fn extract_file_stub_inventory(
                 .flags
                 .with(DeclarationFlags::ANONYMOUS_OBJECT, true);
         }
-        if let Some(expect) = file
-            .expect_decls
-            .iter()
-            .find(|expect| expect.declaration == *declaration)
-        {
+        if let Some(expect) = written_expect {
             stubs[first_stub].flags = stubs[first_stub].flags.with(DeclarationFlags::EXPECT, true);
             expect_keywords.push((stubs[first_stub].id, expect.keyword));
         }
