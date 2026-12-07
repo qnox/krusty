@@ -128,11 +128,6 @@ impl Body<'_> {
                 }
                 (Classifier::Parameter(parameter), Vec::new())
             }
-            TyKind::Unit => (Classifier::Declared(krusty::types::wk::unit()), Vec::new()),
-            TyKind::Nothing => (
-                Classifier::Declared(krusty::types::wk::nothing()),
-                Vec::new(),
-            ),
             TyKind::Fun(signature) => {
                 if signature.suspend {
                     return Err(format!(
@@ -150,7 +145,11 @@ impl Body<'_> {
                     .map_err(|_| format!("`typeOf` of the function type `{}`", describe(ty)))?;
                 (Classifier::Function(arity), arguments)
             }
-            _ => return Err(format!("`typeOf` of `{}`", describe(ty))),
+            _ => {
+                let name = super::class_literals::builtin_reflection_classifier(inner)
+                    .ok_or_else(|| format!("`typeOf` of `{}`", describe(ty)))?;
+                (Classifier::Declared(name), Vec::new())
+            }
         };
         Ok(TypeDescription {
             classifier,

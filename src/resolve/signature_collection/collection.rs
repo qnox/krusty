@@ -84,12 +84,7 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
     };
 
     // Pass 2: resolve signatures/properties against the now-complete type universe.
-    let mut table = SymbolTable {
-        source_fragments: crate::source::SourceFragments::new(
-            files.iter().map(|file| file.fragment),
-        ),
-        ..SymbolTable::default()
-    };
+    let mut table = SymbolTable::for_sources(files.iter().map(|file| file.fragment), target);
     table
         .source_fragments
         .publish_replaced_expects(replaced_expects.iter().copied());
@@ -357,7 +352,7 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
         };
         for &d in &file.decls {
             let compact_declaration = compact_headers.and_then(|headers| {
-                compact_parser_declaration_stub(headers, compact_local_contexts, i, d)
+                checked_compact_stub(headers, compact_local_contexts, (i, d), file, diags)
             });
             if compact_headers.is_some() && compact_declaration.is_none() {
                 continue;

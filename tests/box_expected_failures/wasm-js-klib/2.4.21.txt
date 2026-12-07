@@ -7,7 +7,6 @@ annotations/instances/AnnotationInstantiationWithArray.kt
 annotations/instances/annotationFromStdlib.kt
 annotations/instances/annotationInstancesEmptyDefaultLowered.kt
 annotations/instances/inInlineFunction.kt
-annotations/instances/multifileEqHc.kt
 annotations/instances/multimoduleTypeParams.kt
 arrays/kt47483.kt
 associatedObjects/associatedObjectNested.kt

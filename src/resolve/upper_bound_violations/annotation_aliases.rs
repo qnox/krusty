@@ -3,28 +3,8 @@
 use crate::ast::{ModifierKeyword, TypeAliasDecl};
 use crate::diag::{names, Span};
 use crate::features::DeprecationMigration;
-use crate::kotlin_version::KotlinVersion;
 use crate::resolve::{Checker, DeprecationNames};
 use crate::types::{Ty, TypeName};
-
-fn common_required_annotation(classifier: TypeName, reference: KotlinVersion) -> bool {
-    let common = [
-        "kotlin/Deprecated",
-        "kotlin/annotation/Target",
-        "kotlin/DeprecatedSinceKotlin",
-        "kotlin/SinceKotlin",
-        "kotlin/WasExperimental",
-    ];
-    let release: &[&str] = if reference >= KotlinVersion::V2_5_0 {
-        &["kotlin/NumericClass", "kotlin/EqualityBound"]
-    } else {
-        &["kotlin/IntroducedAt"]
-    };
-    common
-        .into_iter()
-        .chain(release.iter().copied())
-        .any(|name| classifier.matches(name))
-}
 
 impl Checker<'_> {
     pub(in crate::resolve) fn check_type_alias_annotation_target(
@@ -70,9 +50,7 @@ impl Checker<'_> {
                 format!("'actual typealias' to annotation which affects code compilation can lead to incorrect behavior. Instead, use '{qualified}' annotation directly."),
             );
         }
-        if !common_required_annotation(classifier, self.session.features().reference().release())
-            && !self.libraries.requires_platform_annotation(classifier)
-        {
+        if self.compiler_required_annotation(classifier).is_none() {
             return;
         }
         let policy = self

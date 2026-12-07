@@ -530,10 +530,6 @@ impl SymbolSource for DependencyPlatform {
 }
 
 impl SemanticPlatform for DependencyPlatform {
-    fn requires_platform_annotation(&self, classifier: TypeName) -> bool {
-        self.platform.requires_platform_annotation(classifier)
-    }
-
     fn klib_dependency_body_facts(&self) -> Option<crate::libraries::DependencyBodyFacts<'_>> {
         self.platform.klib_dependency_body_facts()
     }

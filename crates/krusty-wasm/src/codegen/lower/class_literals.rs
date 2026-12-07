@@ -16,6 +16,15 @@ use crate::class_tokens::{emit_runtime_info, QUALIFIED_NAME_FIELD, SIMPLE_NAME_F
 
 use super::*;
 
+/// Source classifier identities for built-ins represented by dedicated semantic types.
+pub(super) fn builtin_reflection_classifier(ty: Ty) -> Option<TypeName> {
+    match ty.kind() {
+        TyKind::Unit => Some(wk::unit()),
+        TyKind::Nothing => Some(wk::nothing()),
+        _ => None,
+    }
+}
+
 impl Body<'_> {
     /// `::class` over the type `classifier` or the value `value`.
     pub(super) fn class_literal(
@@ -60,7 +69,7 @@ impl Body<'_> {
                 }
                 let classifier = target
                     .kotlin_class_internal()
-                    .or_else(|| (target == Ty::Unit).then(wk::unit))
+                    .or_else(|| builtin_reflection_classifier(target))
                     .ok_or_else(|| format!("a class literal of `{}`", describe(target)))?;
                 let info = self.type_info(classifier)?;
                 self.register_class_test(info, target);

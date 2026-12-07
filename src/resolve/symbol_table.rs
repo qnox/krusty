@@ -198,6 +198,7 @@ pub struct SymbolTable {
     /// Opaque identity of this compilation. Declaration-owned generic variables include it so two
     /// concurrent modules with identical file offsets cannot alias in the process-wide type interner.
     pub(super) compilation_id: u64,
+    pub(super) compilation_target: crate::compilation_target::CompilationTarget,
     /// Module-owned declaration-query cache. It is never shared with another compilation session;
     /// dependency providers own their caches separately. The optional file component preserves
     /// private top-level visibility.
@@ -384,6 +385,7 @@ pub struct SymbolTable {
 /// reparsed.
 pub(crate) struct PassTwoSymbols {
     pub(super) compilation_id: u64,
+    pub(super) compilation_target: crate::compilation_target::CompilationTarget,
     pub(super) libraries: std::rc::Rc<dyn SemanticPlatform>,
     coroutine_runtime: Option<crate::ir::IrCoroutineRuntime>,
     range_runtime: crate::ir::IrRangeRuntime,
@@ -455,6 +457,17 @@ impl PassTwoSymbols {
 }
 
 impl SymbolTable {
+    pub(super) fn for_sources(
+        fragments: impl IntoIterator<Item = Option<crate::source::SourceFragment>>,
+        compilation_target: crate::compilation_target::CompilationTarget,
+    ) -> Self {
+        Self {
+            compilation_target,
+            source_fragments: crate::source::SourceFragments::new(fragments),
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn native_plugins(&self) -> &crate::plugins::registry::NativePlugins {
         &self.native_plugins
     }
@@ -528,6 +541,7 @@ impl SymbolTable {
         let enum_entries_factory = enum_entries_factory::selected(&*self.libraries);
         PassTwoSymbols {
             compilation_id: self.compilation_id,
+            compilation_target: target,
             libraries: std::rc::Rc::from(self.libraries),
             coroutine_runtime,
             range_runtime,
@@ -547,6 +561,7 @@ impl Default for SymbolTable {
             std::sync::atomic::AtomicU64::new(1);
         SymbolTable {
             compilation_id: NEXT_COMPILATION_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            compilation_target: crate::compilation_target::CompilationTarget::Jvm,
             module_symbol_cache: Default::default(),
             source_fragments: Default::default(),
             module_shape_cache: Default::default(),
