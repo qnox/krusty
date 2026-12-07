@@ -3455,12 +3455,7 @@ impl<'a> Parser<'a> {
             self.bump();
             // A qualified type name — a nested class `Outer.Inner` (registered as `Outer.Inner`) or a
             // package-qualified type (`kotlin.reflect.KClass`). Consume the dotted path.
-            while self.at(TokenKind::Dot)
-                && self
-                    .t
-                    .get(self.i + 1)
-                    .is_some_and(|t| t.kind == TokenKind::Ident)
-            {
+            while self.at_qualified_type_segment() {
                 self.bump(); // '.'
                 name.push('.');
                 name.push_str(self.text());
@@ -3477,12 +3472,7 @@ impl<'a> Parser<'a> {
             // final classifier's semantic application is ordered own arguments then captured
             // arguments, nearest owner first: `[C, B, A]`. Descriptors erase these, but resolution
             // must retain them so an inner classifier/property is specialized before FIR.
-            while self.at(TokenKind::Dot)
-                && self
-                    .t
-                    .get(self.i + 1)
-                    .is_some_and(|t| t.kind == TokenKind::Ident)
-            {
+            while self.at_qualified_type_segment() {
                 self.bump(); // '.'
                 name.push('.');
                 name.push_str(self.text());
