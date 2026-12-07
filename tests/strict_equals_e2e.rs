@@ -507,3 +507,75 @@ fun suppressed(x: Any, y: Any): Boolean {
         expected
     );
 }
+
+#[test]
+fn an_equals_override_reports_an_intersection_of_unrelated_inherited_bounds() {
+    if !kotlinc_admits_equality_bound() {
+        return;
+    }
+    let source = include_str!("fixtures/InheritedEqualityIntersection.kt");
+    let mut args = common::language_directives::kotlinc_args(source);
+    args.push("-Xrender-internal-diagnostic-names".into());
+    common::assert_error_blocks_match_kotlinc(
+        &[("InheritedEqualityIntersection.kt", source)],
+        &args,
+    );
+}
+
+#[test]
+fn structural_equality_diagnostics_match_for_source_and_dependency_classes() {
+    if !generated_equals_is_bound() {
+        return;
+    }
+    let library = common::compile_libs_build(
+        "StructuralEqualityDependency",
+        &[(
+            "Dependency.kt",
+            "package lib\ndata class Remote(val value: Int)\nannotation class Tag",
+        )],
+    )
+    .expect("compile the structural equality dependency");
+
+    let comparisons = r#"import lib.Remote
+import lib.Tag
+
+data class Local(val value: Int)
+open class Other
+
+fun crossesDependency(local: Local, remote: Remote) = local == remote
+fun checksAnAnnotation(tag: Tag, other: Other) = tag != other
+fun usesSmartCast(value: Any, remote: Remote): Boolean {
+    if (value !is Local) return false
+    return value == remote
+}
+fun permitsOverlap(local: Local, unknown: Any) = local == unknown
+"#;
+    for (feature, warning_count) in [
+        ("+StrictEqualsForStructuralClasses", 3),
+        ("-StrictEqualsForStructuralClasses", 0),
+    ] {
+        let source = format!("// LANGUAGE: -StrictEquals {feature}\n{comparisons}");
+        let args = common::language_directives::kotlinc_args(&source);
+        let diagnostics = common::compiler_diagnostics_with_reference_args(
+            &[("StructuralComparisons.kt", &source)],
+            &[library.krusty_out().to_path_buf(), common::stdlib_jar()],
+            &args,
+        );
+        assert_eq!(
+            diagnostics.reference_code, 0,
+            "{}",
+            diagnostics.reference_stderr
+        );
+        assert_eq!(diagnostics.krusty_code, 0, "{}", diagnostics.krusty_stderr);
+        assert_eq!(
+            common::render_errors(&diagnostics.krusty_stderr),
+            common::render_errors(&diagnostics.reference_stderr),
+        );
+        let expected = common::compiler_warnings(&diagnostics.reference_stderr);
+        assert_eq!(expected.len(), warning_count, "{expected:#?}");
+        assert_eq!(
+            common::compiler_warnings(&diagnostics.krusty_stderr),
+            expected,
+        );
+    }
+}

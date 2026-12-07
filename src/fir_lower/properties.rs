@@ -1823,27 +1823,7 @@ pub(super) fn member_property_modifiers(
     flags: crate::fir::DeclarationFlags,
     in_interface: bool,
 ) -> crate::ir::IrPropertyModifiers {
-    use crate::ir::IrPropertyModality;
-    let delegated = flags.has(DeclarationFlags::DELEGATED);
-    let declared_getter = flags.has(DeclarationFlags::CUSTOM_GETTER) || delegated;
-    let modality = if flags.has(DeclarationFlags::ABSTRACT) || (in_interface && !declared_getter) {
-        IrPropertyModality::Abstract
-    } else if flags.has(DeclarationFlags::OPEN) || in_interface {
-        IrPropertyModality::Open
-    } else {
-        IrPropertyModality::Final
-    };
-    crate::ir::IrPropertyModifiers {
-        modality,
-        declared_getter,
-        declared_setter: flags.has(DeclarationFlags::SETTER_HAS_BODY)
-            || (delegated && flags.has(DeclarationFlags::MUTABLE)),
-        delegated,
-        lateinit: flags.has(DeclarationFlags::LATEINIT),
-        member_kind: crate::ir::IrMemberKind::Declaration,
-        getter_inline: false,
-        setter_inline: false,
-    }
+    crate::ir::IrPropertyModifiers::from_declaration_flags(flags, in_interface)
 }
 
 /// The setter declaration source wrote for `declaration`, if any.

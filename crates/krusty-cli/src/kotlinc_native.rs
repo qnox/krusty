@@ -125,6 +125,15 @@ pub fn parse(arguments: &[String]) -> Result<Invocation, String> {
             // The compilation's standard library is always the distribution's, so the one a command
             // line names with `-library` beside this is the same KLIB, not a replacement.
             "-nostdlib" => {}
+            "-Xbinary" => {
+                let selected = value()?;
+                let Some((option, setting)) = selected.split_once('=') else {
+                    return Err("-Xbinary requires an option and value".to_owned());
+                };
+                if !krusty_native::supports_binary_option(option, setting) {
+                    return Err(format!("unsupported Native binary option {selected}"));
+                }
+            }
             other if other.starts_with('-') => {
                 let occupancy = if SHARED_ARGUMENTS.contains(&other) {
                     crate::cli::argument_occupancy(release, argument)
