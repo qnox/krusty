@@ -658,18 +658,17 @@ impl<'a> FileLowering<'a> {
                         markers.push(self.import_data(&format!("kt_type_function{arity}"))?);
                         markers.push(self.import_data("kt_type_function")?);
                     }
-                    // A function REFERENCE is a `KFunction`, and so a `KCallable`; a lambda is neither.
-                    if reference_name.is_some() {
+                    // The common publication identifies reflective functions, including
+                    // contextual references with no numbered interface.
+                    let reflective_classifiers = match &self.ir.exprs[index] {
+                        IrExpr::CallableReference(reference) => {
+                            reference.reflective_classifiers.clone()
+                        }
+                        _ => None,
+                    };
+                    if let Some(reflective_classifiers) = reflective_classifiers {
                         markers.push(self.import_data("kt_type_kcallable")?);
                         markers.push(self.import_data("kt_type_kfunction")?);
-                        // Common lowering recorded the numbered reflective classifiers. This side
-                        // only maps each identity onto the runtime marker of that family and arity.
-                        let reflective_classifiers = match &self.ir.exprs[index] {
-                            IrExpr::CallableReference(reference) => {
-                                reference.reflective_classifiers.clone()
-                            }
-                            _ => Box::new([]),
-                        };
                         for identity in reflective_classifiers.iter().copied() {
                             let Some(classifier) =
                                 krusty::libraries::function_classifiers::classifier(identity)

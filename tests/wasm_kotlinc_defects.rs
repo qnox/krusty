@@ -114,7 +114,7 @@ const DEFECTS: &[WasmDefect] = &[
     WasmDefect {
         stem: "wasmSuspendConversionIdentity",
         source: include_str!("kotlinc_defects/suspendConversionIdentity.kt"),
-        observed: Observed::Answer("false/null/value"),
+        observed: Observed::Answer("false/null/false/value"),
         targets: BOTH,
     },
     WasmDefect {

@@ -2,6 +2,7 @@
 class Message(val text: String)
 
 // FILE: Main.kt
+import kotlin.reflect.KFunction
 import kotlin.reflect.KFunction0
 import kotlin.reflect.KFunction2
 import kotlin.reflect.KSuspendFunction1
@@ -67,7 +68,22 @@ private fun matchesSuspendReferenceMarkers(): Boolean {
         lambda !is KSuspendFunction1<*, *> && lambda !is KFunction2<*, *, *>
 }
 
+private val propertyValue = "OK"
+
+private fun holdFunction(operation: () -> String): Any = operation
+
+private fun holdSuspendFunction(operation: suspend (Int) -> String): Any = operation
+
+private fun formatNumber(number: Int): String = number.toString()
+
+private fun hasOnlyReflectiveFunctionMarkers(): Boolean {
+    val property = holdFunction(::propertyValue)
+    val adapted = holdSuspendFunction(::formatNumber)
+    return property !is KFunction<*> && adapted !is KSuspendFunction1<*, *>
+}
+
 fun box(): String {
+    if (!hasOnlyReflectiveFunctionMarkers()) return "non-reflective callable has function markers"
     if (!matchesSuspendReferenceMarkers()) return "suspend callable markers differ"
     if (localAndCapturedReferences() != "OK") return "callable reference rejected"
     if (!rejectsPlainLambda()) return "ordinary lambda accepted as KFunction0"
