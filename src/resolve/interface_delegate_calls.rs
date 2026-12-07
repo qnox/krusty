@@ -85,12 +85,19 @@ impl Checker<'_> {
         else {
             return;
         };
-        let calls = super::interface_delegation::delegate_member_calls(
-            &self.fed_source(),
-            index,
-            delegation,
-            delegate,
-        );
+        let normal = self.fed_source();
+        let actual = delegation
+            .actual_surface_source
+            .map(|file| crate::fir::StreamedModuleSymbols::for_file(index, file));
+        let actual_symbols = actual.as_ref().map(|actual| {
+            crate::symbol_source::CompositeSource::new(vec![actual, self.libraries])
+                .with_numeric_classes(self.numeric_classes_convert())
+        });
+        let source = actual_symbols
+            .as_ref()
+            .map_or(&normal as &dyn SymbolSource, |actual| actual);
+        let calls =
+            super::interface_delegation::delegate_member_calls(source, index, delegation, delegate);
         match calls {
             Some(calls) => {
                 self.interface_delegate_calls.insert(value, calls);
