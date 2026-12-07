@@ -89,10 +89,9 @@ impl Checker<'_> {
         let actual = delegation
             .actual_surface_source
             .map(|file| crate::fir::StreamedModuleSymbols::for_file(index, file));
-        let actual_symbols = actual.as_ref().map(|actual| {
-            crate::symbol_source::CompositeSource::new(vec![actual, self.libraries])
-                .with_numeric_classes(self.numeric_classes_convert())
-        });
+        let actual_symbols = actual
+            .as_ref()
+            .map(|actual| crate::symbol_source::CompositeSource::new(vec![actual, self.libraries]));
         let source = actual_symbols
             .as_ref()
             .map_or(&normal as &dyn SymbolSource, |actual| actual);
