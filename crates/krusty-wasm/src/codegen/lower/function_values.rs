@@ -166,7 +166,8 @@ impl Body<'_> {
             FunctionEquality::Identity => self.runtime.identity.hash_code,
             FunctionEquality::Declaration { .. } => self.runtime.callable_references.hash_code,
         };
-        let to_string = match function_value_names::named_shape(self.ir.expr(site), instance) {
+        let named_shape = function_value_names::named_shape(self.ir.expr(site), instance);
+        let to_string = match named_shape {
             Some(shape) => {
                 let codes: Vec<String> = params[..captures.len()]
                     .iter()
@@ -217,6 +218,20 @@ impl Body<'_> {
             objects
                 .interfaces
                 .implement(class, shape.protocol, invoke)?;
+        }
+        if let Some(reference) = named_shape.filter(|shape| shape.reference && shape.suspend) {
+            use krusty::libraries::function_classifiers::reflective_function_classifier_identity;
+
+            // A suspend reference exposes both its source suspend interface and its physical
+            // reflective function interface (whose last parameter is the continuation).
+            for marker in [
+                reflective_function_classifier_identity(reference.arity, true),
+                reflective_function_classifier_identity(own.len(), false),
+            ] {
+                for classifier in classifier_and_supertypes(self.classifiers, marker) {
+                    objects.interfaces.instance_of(class, classifier);
+                }
+            }
         }
         // A value of a classifier type (`KProperty0<Int>`) is an instance of every classifier
         // above it, whose members it implements with nothing yet.
