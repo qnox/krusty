@@ -91,12 +91,16 @@ fn a_class_token_is_a_kclass_to_an_erased_test() {
 fn type_of_with_recursive_bounds_declines_on_both_hosts() {
     use krusty::compilation_target::CompilationTarget;
 
+    // Enable the common frontend's recursive-type support to exercise the Wasm backend rejection.
+    const FEATURE: &str = "JvmSupportRecursiveTypeOf";
+    let reference_options = [format!("-XXLanguage:+{FEATURE}")];
     for (stem, declaration, arguments) in [
         ("directBound", "<T : Comparable<T>>", "<Int>"),
         ("reachableBound", "<T : U, U : Comparable<U>>", "<Int, Int>"),
     ] {
         let source = format!(
-            "import kotlin.reflect.typeOf\n\
+            "// LANGUAGE: +{FEATURE}\n\
+             import kotlin.reflect.typeOf\n\
              fun {declaration} describe(): String = typeOf<List<T>>().toString()\n\
              fun box(): String = describe{arguments}()\n"
         );
@@ -111,10 +115,11 @@ fn type_of_with_recursive_bounds_declines_on_both_hosts() {
             let path = work.join(&name);
             std::fs::write(&path, format!("{source}fun main() {{ print(box()) }}\n"))
                 .expect("write Wasm reference program");
-            let error = crate::reference_wasm_program::run_wasm_reference_program(
+            let error = crate::reference_wasm_program::run_wasm_reference_program_with(
                 reference_target,
                 &work,
                 &[path],
+                &reference_options,
             )
             .expect("the exact Kotlin/Wasm compiler is provisioned")
             .expect_err("kotlinc was expected to reject the recursive bounds");
