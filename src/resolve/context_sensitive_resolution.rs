@@ -224,7 +224,10 @@ impl Checker<'_> {
                     .or(access.property.receiver)?,
             ),
         };
-        if let Some(declared) = declaration_receiver {
+        let allows_unrelated = self.file.language.reference.has(
+            crate::kotlin_version::Quirk::ContextSensitiveResolutionAcceptsUnrelatedExtensionReceiver,
+        );
+        if let Some(declared) = declaration_receiver.filter(|_| !allows_unrelated) {
             let classifier = declared.non_null().obj_internal()?;
             if classifier != owner && Some(classifier) != receiver.ty.obj_internal() {
                 return None;

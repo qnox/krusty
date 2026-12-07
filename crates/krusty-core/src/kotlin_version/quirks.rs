@@ -165,6 +165,13 @@ macro_rules! quirks {
 }
 
 quirks! {
+    /// Context-sensitive resolution accepts an extension on an unrelated receiver (KT-82461).
+    ContextSensitiveResolutionAcceptsUnrelatedExtensionReceiver {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Defect,
+        platforms: [Jvm, Native, WasmJs, WasmWasi],
+    }
     /// Atomicfu accepts value parameters whose declared classifier is atomic through Kotlin 2.4.
     AtomicfuAllowsAtomicValueParameters {
         since: None,
