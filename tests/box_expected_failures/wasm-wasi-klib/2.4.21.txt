@@ -42,8 +42,6 @@ bridges/test24.kt
 bridges/test3.kt
 bridges/test5.kt
 builtinStubMethods/extendJavaClasses/overrideAbstractSetMethod.kt
-callableReference/adaptedReferences/suspendConversion/inlineWithContextParameterAsAPropertyType.kt
-callableReference/adaptedReferences/suspendConversion/inlineWithExtensionProperty.kt
 callableReference/arrayOfNulls.kt
 callableReference/callableReferenceOfCompanionConst.kt
 callableReference/function/booleanNotIntrinsic.kt
