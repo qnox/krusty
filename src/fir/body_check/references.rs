@@ -1315,10 +1315,7 @@ impl BodyFirChecker<'_> {
         adaptation: Option<FirReferenceAdaptation>,
     ) -> Result<FirExprKind, BodyCheckFailure> {
         let span = self.file.expr_span(expression);
-        let reified_type_parameter_ordinals = getter.reified_type_parameter_ordinals.as_ref();
-        let declaration = getter
-            .external_identity
-            .ok_or_else(|| self.failure(span, BodyCheckFailureKind::MissingStablePropertyTarget))?;
+        let (getter_callable, setter_callable, property_type_ty) = (getter, setter, property_type);
         let getter = self.external_property_reference_accessor(
             expression,
             receiver,
@@ -1342,6 +1339,28 @@ impl BodyFirChecker<'_> {
             .transpose()
             .map_err(|error| self.failure(span, BodyCheckFailureKind::UnpublishableType(error)))?;
         let mutable = setter.is_some();
+        // A callable reference has no selected generic-call record, so each accessor's type
+        // arguments are reconstructed from the specialized receiver and result and keyed to that
+        // accessor's own identity: one instantiation of the property, two accessor declarations.
+        let getter_substitutions = self.selected_accessor_substitutions(
+            expression,
+            None,
+            getter_callable,
+            receiver,
+            property_type_ty,
+            false,
+        )?;
+        let setter_substitutions = match setter_callable {
+            Some(setter) => self.selected_accessor_substitutions(
+                expression,
+                None,
+                setter,
+                receiver,
+                property_type_ty,
+                true,
+            )?,
+            None => Box::new([]),
+        };
         Ok(FirExprKind::PropertyReference {
             target: FirPropertyReferenceTarget::External {
                 reflection_owner,
@@ -1349,6 +1368,7 @@ impl BodyFirChecker<'_> {
                 setter: setter.map(Box::new),
                 extension_receiver: extension_receiver_target,
                 property_type,
+                setter_substitutions,
             },
             function_type: self.reference_function_type(expression)?,
             reflective: self.reference_is_reflective(expression),
@@ -1357,11 +1377,7 @@ impl BodyFirChecker<'_> {
             extension_receiver,
             context_arguments: Box::new([]),
             mutable,
-            substitutions: self.external_reference_substitutions(
-                expression,
-                declaration,
-                reified_type_parameter_ordinals,
-            )?,
+            substitutions: getter_substitutions,
             adaptation: adaptation.map(Box::new),
         })
     }
@@ -1435,39 +1451,6 @@ impl BodyFirChecker<'_> {
             metadata_constant_read: false,
             semantic_role: None,
         })
-    }
-
-    fn external_reference_substitutions(
-        &self,
-        expression: ExprId,
-        declaration: ExternalCallableId,
-        reified_type_parameter_ordinals: &[u32],
-    ) -> Result<Box<[FirTypeSubstitution]>, BodyCheckFailure> {
-        let span = self.file.expr_span(expression);
-        let resolved = |ty| {
-            ResolvedTy::new(ty)
-                .map_err(|error| self.failure(span, BodyCheckFailureKind::UnpublishableType(error)))
-        };
-        self.info
-            .materialized_call_type_arguments(expression)
-            .map(|(ordinal, value)| {
-                let ordinal = u32::try_from(ordinal)
-                    .map_err(|_| self.failure(span, BodyCheckFailureKind::UnsupportedCallShape))?;
-                let reified = reified_type_parameter_ordinals.contains(&ordinal);
-                let value = resolved(value)?;
-                Ok(FirTypeSubstitution {
-                    parameter: FirTypeParameterRef::External {
-                        callable: declaration,
-                        ordinal,
-                    },
-                    reified,
-                    value,
-                    reified_runtime: self.reified_substitution_runtime(reified, value, None),
-                    additional_bounds: Box::new([]),
-                })
-            })
-            .collect::<Result<Vec<_>, BodyCheckFailure>>()
-            .map(Vec::into_boxed_slice)
     }
 
     fn reference_adaptation(
