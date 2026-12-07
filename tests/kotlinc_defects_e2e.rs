@@ -1249,7 +1249,11 @@ fn contextual_extension_receiver_reports_the_reference_diagnostics_on_each_targe
 
         let expected = [format!("12:28: error: {ERROR}")];
         let expected_default: &[String] = if has_defect { &[] } else { &expected };
-        assert_eq!(diagnostics(&default), expected_default, "{target:?} default");
+        assert_eq!(
+            diagnostics(&default),
+            expected_default,
+            "{target:?} default"
+        );
         assert_eq!(diagnostics(&fixed), expected, "{target:?} with {flag}");
     }
 }
@@ -1259,7 +1263,8 @@ fn contextual_associated_properties_require_a_unique_applicable_declaration() {
     const SOURCE: &str = include_str!("kotlinc_defects/contextualAssociatedPropertySelection.kt");
     const FILE: &str = "ContextualAssociated.kt";
     let args = common::language_directives::kotlinc_args(SOURCE);
-    let diagnostics = common::compiler_diagnostics_with_reference_args(&[(FILE, SOURCE)], &[], &args);
+    let diagnostics =
+        common::compiler_diagnostics_with_reference_args(&[(FILE, SOURCE)], &[], &args);
     common::expect_identical_rejection(&diagnostics, "contextual associated properties");
     assert_eq!(
         common::compiler_errors(&diagnostics.reference_stderr),
