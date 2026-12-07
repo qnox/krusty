@@ -1395,6 +1395,8 @@ pub struct ResolvedModuleIndex {
     /// frontend diagnostic rather than becoming an arbitrary declaration selection or an internal
     /// assertion while the recovering signature pass publishes the rest of the module.
     classifier_declarations: HashMap<TypeName, Option<DeclarationId>>,
+    /// A classifier's retained expect headers, checked in the source fragments that see them.
+    expected_classifier_declarations: HashMap<TypeName, Vec<DeclarationId>>,
     /// Complete applied semantic hierarchy for each source classifier, including the classifier
     /// itself at depth zero. Pass 1 computes this while providers are live; lowering and backends
     /// must consume this closed fact instead of reopening source/module/classpath lookup.
@@ -2020,6 +2022,32 @@ impl ResolvedModuleIndex {
             .flatten()
     }
 
+    /// Resolve a source-visible expect header before the implementation that realizes its name.
+    pub(crate) fn classifier_declaration_from(
+        &self,
+        classifier: TypeName,
+        source: Option<u32>,
+    ) -> Option<DeclarationId> {
+        if let Some(source) = source {
+            let mut candidates = self
+                .expected_classifier_declarations
+                .get(&classifier)
+                .into_iter()
+                .flatten()
+                .copied()
+                .filter(|&declaration| {
+                    let declaring = self
+                        .declaration_anchor(declaration)
+                        .map(|anchor| anchor.source.raw());
+                    self.source_sees(Some(source), declaring, Some(declaration))
+                });
+            if let Some(expect) = candidates.next() {
+                return candidates.next().is_none().then_some(expect);
+            }
+        }
+        self.classifier_declaration(classifier)
+    }
+
     /// `declaration` and the classifiers that lexically contain it, nearest first.
     ///
     /// Non-classifier owners (a function containing a local class, for example) are traversed but
@@ -2282,6 +2310,20 @@ impl ResolvedModuleIndex {
                 existing, classifier,
                 "a stable classifier declaration cannot change semantic identity"
             );
+        }
+        if self
+            .source_fragments
+            .replacing_actual(declaration)
+            .is_some()
+        {
+            let declarations = self
+                .expected_classifier_declarations
+                .entry(classifier)
+                .or_default();
+            if !declarations.contains(&declaration) {
+                declarations.push(declaration);
+            }
+            return;
         }
         match self.classifier_declarations.get(&classifier).copied() {
             None => {

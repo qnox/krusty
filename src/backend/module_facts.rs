@@ -366,6 +366,13 @@ impl BackendModuleFacts {
             let Some(classifier) = index.classifier_header(declaration) else {
                 continue;
             };
+            if index
+                .source_fragments()
+                .replacing_actual(declaration)
+                .is_some()
+            {
+                continue;
+            }
             declaration_names
                 .entry(crate::libraries::ClassifierDeclarationKey::Ordinary(
                     classifier.classifier,

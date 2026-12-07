@@ -487,21 +487,29 @@ fn actualize_headers_and_collect_inherited_defaults(
                 .declarations
                 .anchor(pair.expect)
                 .is_some_and(|anchor| anchor.owner.is_none())
+                && !aliased.contains_key(&pair.expect)
                 && headers.stub(pair.expect).is_some_and(|stub| {
                     matches!(
                         stub.kind,
-                        crate::fir::DeclarationKind::Function
+                        crate::fir::DeclarationKind::Classifier
+                            | crate::fir::DeclarationKind::Function
                             | crate::fir::DeclarationKind::Property
                     )
                 })
         })
         .map(|pair| (pair.expect, pair.actual))
         .collect::<crate::fx_hash::HashMap<_, _>>();
+    let has_common_expect = |declaration| {
+        std::iter::successors(Some(declaration), |&member| {
+            headers.declarations.anchor(member)?.owner
+        })
+        .any(|owner| common_expects.contains_key(&owner))
+    };
     let replaced_expects = pairs
         .iter()
         .filter_map(
             |&crate::fir::ActualizedDeclarationPair { expect, actual }| {
-                let actual_source = if common_expects.contains_key(&expect) {
+                let actual_source = if has_common_expect(expect) {
                     headers.declarations.anchor(actual)?.source
                 } else {
                     // A source typealias target implements the member even while the common
@@ -529,9 +537,7 @@ fn actualize_headers_and_collect_inherited_defaults(
     let actualized_targets = pairs.iter().map(|pair| pair.actual).collect();
     let expect_sources = pairs
         .iter()
-        .filter(|pair| {
-            !aliased.contains_key(&pair.expect) && !common_expects.contains_key(&pair.expect)
-        })
+        .filter(|pair| !aliased.contains_key(&pair.expect) && !has_common_expect(pair.expect))
         .filter_map(|pair| {
             let anchor = headers.declarations.anchor(pair.expect)?;
             Some(crate::source::ExpectStandIn {

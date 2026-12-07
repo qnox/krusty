@@ -3725,6 +3725,7 @@ pub(crate) fn finalized_streamed_signature_index(
         }
     }
     let (mut index, mut finalization_failures) = solver.finalize_recovering(&evaluator);
+    index.publish_source_fragments(table.source_fragments.clone());
     type_parameter_publication::publish_declared_counts(headers, &mut index);
     finalization_failures.extend(auxiliary_failures);
     finalization_failures.sort_by_key(|(declaration, _)| declaration.raw());
