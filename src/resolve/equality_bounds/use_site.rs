@@ -15,6 +15,75 @@ enum BoundComparison {
 }
 
 impl Checker<'_> {
+    /// The structural-equality feature is independent from user-declared equality bounds.
+    pub(in crate::resolve) fn check_structural_equality_comparison(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        expression: ExprId,
+        original: [Ty; 2],
+        narrowed: [Ty; 2],
+    ) -> bool {
+        let diagnostic = names::INCOMPATIBLE_STRUCTURAL_CLASS_COMPARISON;
+        if !self.file.language.strict_equality_for_structural_classes
+            || diagnostic
+                .severity(self.file.language.reference.release())
+                .is_none()
+        {
+            return false;
+        }
+        let source = self.fed_source();
+        let context = TyCtx::new();
+        let classify = |ty: Ty| {
+            let classifier = ty
+                .kotlin_class_internal()
+                .and_then(|name| source.classifier(name));
+            let structural = classifier.as_ref().is_some_and(|class| {
+                class.is_annotation() || class.is_final() && (class.is_data || class.is_full_value)
+            });
+            let semantic = ty.canonical_semantic();
+            let has_builtin_check = semantic.is_numeric_or_char()
+                || matches!(semantic, Ty::Boolean | Ty::String | Ty::Unit)
+                || classifier
+                    .is_some_and(|class| class.is_enum() || class.value_underlying.is_some());
+            (structural, has_builtin_check)
+        };
+        let incompatible = |pair: [Ty; 2]| {
+            if pair.iter().any(|ty| {
+                ty.mentions_error()
+                    || ty.mentions_pending()
+                    || matches!(*ty, Ty::Nothing | Ty::Null)
+            }) {
+                return false;
+            }
+            let [left, right] =
+                pair.map(|ty| self.equality_comparison_head(scope, ty, &mut HashSet::default()));
+            let [(left_structural, left_builtin), (right_structural, right_builtin)] =
+                [left, right].map(classify);
+            (left_structural || right_structural)
+                && !(left_builtin || right_builtin)
+                && !is_subtype(&context, self, left, right)
+                && !is_subtype(&context, self, right, left)
+        };
+        let operands = if incompatible(original) {
+            original
+        } else if original != narrowed && incompatible(narrowed) {
+            narrowed
+        } else {
+            return false;
+        };
+        if !self.suppresses_diagnostic(diagnostic.as_str()) {
+            let [left, right] = operands.map(|ty| self.diagnostic_type_name(ty, &operands));
+            self.diags.warning_named(
+                self.span(expression),
+                diagnostic,
+                format!(
+                    "Comparison is always unsuccessful because '{left}' and '{right}' are incompatible types with structural equality."
+                ),
+            );
+        }
+        true
+    }
+
     pub(in crate::resolve) fn check_equality_bound_comparison(
         &mut self,
         scope: &CheckerScope<'_>,

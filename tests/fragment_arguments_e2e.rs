@@ -53,12 +53,26 @@ fn compile_sources(
     second_source: &str,
     fragment_arguments: impl Fn(&str, &str) -> Vec<String>,
 ) -> Compiled {
+    compile_sources_with_java(first_source, second_source, None, fragment_arguments)
+}
+
+fn compile_sources_with_java(
+    first_source: &str,
+    second_source: &str,
+    java_source: Option<(&str, &str)>,
+    fragment_arguments: impl Fn(&str, &str) -> Vec<String>,
+) -> Compiled {
     let work = common::scratch_dir().expect("allocate a scratch directory");
     let path = |name: &str| -> PathBuf { work.join(name) };
     let text = |path: &Path| path.to_string_lossy().into_owned();
     std::fs::write(path("First.kt"), first_source).expect("write the first source");
     std::fs::write(path("Second.kt"), second_source).expect("write the second source");
     let (first, second) = (text(&path("First.kt")), text(&path("Second.kt")));
+    let java = java_source.map(|(name, source)| {
+        let source_path = path(name);
+        std::fs::write(&source_path, source).expect("write the Java source");
+        text(&source_path)
+    });
     let arguments = |output: &str| {
         let mut arguments = vec![
             first.clone(),
@@ -67,6 +81,7 @@ fn compile_sources(
             text(&path(output)),
         ];
         arguments.extend(fragment_arguments(&first, &second));
+        arguments.extend(java.iter().cloned());
         arguments
     };
     let (code, stderr) =
@@ -200,6 +215,32 @@ fn common_and_jvm(first: &str, second: &str) -> Vec<String> {
     ]
 }
 
+#[test]
+fn actual_annotation_typealiases_compare_their_declared_defaults() {
+    let common = "package p\nexpect annotation class Defaulted(val count: Int = 42, val label: String = \"OK\")\n@Defaulted fun useDefault() {}\n";
+    let platform = "package p\nactual typealias Defaulted = JavaDefaulted\n";
+    for (count, expected_exit) in [(42, 0), (239, 1)] {
+        let java = format!(
+            "package p; public @interface JavaDefaulted {{ int count() default {count}; String label() default \"OK\"; }}"
+        );
+        let compiled = compile_sources_with_java(
+            common,
+            platform,
+            Some(("JavaDefaulted.java", &java)),
+            |first, second| {
+                let mut arguments = common_and_jvm(first, second);
+                arguments.extend([
+                    "-nowarn".to_string(),
+                    "-Xrender-internal-diagnostic-names".to_string(),
+                ]);
+                arguments
+            },
+        );
+        assert_eq!(compiled.kotlinc.0, expected_exit, "{}", compiled.kotlinc.1);
+        assert_eq!(compiled.krusty, compiled.kotlinc);
+    }
+}
+
 /// A common fragment the platform fragment refines compiles into the platform's output.
 #[test]
 fn a_refined_common_fragment_compiles_as_kotlinc_does() {
@@ -251,6 +292,42 @@ fn an_actual_in_the_platform_fragment_compiles_as_kotlinc_does() {
             "p/FirstKt.class",
             "p/SecondKt.class"
         ]
+    );
+    assert_eq!(compiled.krusty, compiled.kotlinc);
+}
+
+#[test]
+fn the_actual_value_class_supplies_the_jvm_inline_annotation() {
+    let compiled = compile_sources(
+        r#"package shape
+expect value class Value(val number: Int)
+fun common(): Int = Value(42).number
+"#,
+        r#"package shape
+@JvmInline
+actual value class Value actual constructor(actual val number: Int)
+fun box(): String = if (common() == 42) "OK" else "wrong value"
+fun main() { check(box() == "OK") }
+"#,
+        |first, second| {
+            let mut arguments = common_and_jvm(first, second);
+            arguments.push("-Xexpect-actual-classes".to_string());
+            arguments
+        },
+    );
+    let (code, stderr, output) = &compiled.kotlinc;
+    assert_eq!((*code, stderr.as_str()), (0, ""));
+    assert_eq!(
+        output
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "META-INF/main.kotlin_module",
+            "shape/FirstKt.class",
+            "shape/SecondKt.class",
+            "shape/Value.class"
+        ],
     );
     assert_eq!(compiled.krusty, compiled.kotlinc);
 }
@@ -1003,6 +1080,58 @@ fn an_unindexed_middle_fragment_dependency_is_unresolved_as_in_kotlinc() {
     }
     assert_eq!(compiled.kotlinc.0, 1, "kotlinc: {}", compiled.kotlinc.1);
     assert_eq!(compiled.krusty, compiled.kotlinc);
+}
+
+#[test]
+fn a_context_property_expect_has_no_default_accessor_storage() {
+    let compiled = compile_sources(
+        "context(value: String)\nexpect val text: String\nfun read() = with(\"O\"){ text }\n",
+        "context(value: String)\nactual val text: String get() = value\nfun box() = read() + with(\"K\"){ text }\n",
+        |common, platform| {
+            vec![
+                "-Xmulti-platform".to_string(),
+                "-Xfragments=common,jvm".to_string(),
+                format!("-Xfragment-sources=common:{common}"),
+                format!("-Xfragment-sources=jvm:{platform}"),
+                "-Xfragment-refines=jvm:common".to_string(),
+            ]
+        },
+    );
+    assert_eq!(compiled.kotlinc.0, 0, "kotlinc: {}", compiled.kotlinc.1);
+    assert_eq!(compiled.krusty.0, 0, "krusty: {}", compiled.krusty.1);
+    assert_eq!(compiled.krusty.2, compiled.kotlinc.2);
+}
+
+#[test]
+fn annotation_applications_report_deprecation_in_the_using_scope() {
+    let annotated = "package p\n@Old fun tagged() {}\n@Suppress(\"DEPRECATION_ERROR\")\n@Old fun suppressed() {}\n";
+    let declarations = "package p\n@Deprecated(\"use replacement\", level = DeprecationLevel.ERROR)\nannotation class Old\n";
+    let compiled = compile_sources(annotated, declarations, |_, _| {
+        vec!["-Xrender-internal-diagnostic-names".to_string()]
+    });
+    assert_eq!(compiled.kotlinc.0, 1, "{}", compiled.kotlinc.1);
+    assert_eq!(compiled.kotlinc.1.matches("[DEPRECATION_ERROR]").count(), 1);
+    assert_eq!(compiled.krusty, compiled.kotlinc);
+}
+
+#[test]
+fn file_suppression_applies_to_the_file_annotation_and_declaration_uses() {
+    let source = r#"@file:Old
+@file:Suppress("DEPRECATION_ERROR")
+package p
+@Old fun tagged() {}
+"#;
+    let declarations = r#"package p
+@Target(AnnotationTarget.FILE, AnnotationTarget.FUNCTION)
+@Deprecated("use replacement", level = DeprecationLevel.ERROR)
+annotation class Old
+"#;
+    let compiled = compile_sources(source, declarations, |_, _| {
+        vec!["-Xrender-internal-diagnostic-names".to_string()]
+    });
+    assert_eq!(compiled.kotlinc.0, 0, "{}", compiled.kotlinc.1);
+    assert_eq!(compiled.krusty.0, 0, "{}", compiled.krusty.1);
+    assert_eq!(compiled.krusty.1, compiled.kotlinc.1);
 }
 
 #[test]

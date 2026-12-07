@@ -161,6 +161,45 @@ fn valid_aliased_classifier_import_is_silent() {
 }
 
 #[test]
+fn callable_imports_require_the_original_classifier_name() {
+    let source = r#"package api
+enum class Mode { ON, OFF }
+object Factory {
+    fun make() = "value"
+    class Nested
+}
+typealias EnumAlias = Mode
+typealias ObjectAlias = Factory
+"#;
+    let imports = r#"package use
+import api.EnumAlias.ON
+import api.ObjectAlias.make as build
+import api.ObjectAlias.Nested
+import api.Mode.OFF
+fun consume(x: Nested) = Triple(ON, OFF, build())
+"#;
+    let args = ["-Xrender-internal-diagnostic-names".to_string()];
+    let result = common::compiler_diagnostics_with_shared_args(
+        &[("Types.kt", source), ("Using.kt", imports)],
+        &[common::stdlib_jar()],
+        &args,
+    );
+    let krusty = common::compiler_errors(&result.krusty_stderr);
+    let kotlin = common::compiler_errors(&result.reference_stderr);
+    assert_eq!(krusty, kotlin, "{}", result.krusty_stderr);
+    let qualified_aliases = kotlin
+        .iter()
+        .filter(|report| {
+            report
+                .message
+                .contains("TYPEALIAS_AS_CALLABLE_QUALIFIER_IN_IMPORT_ERROR")
+        })
+        .map(|report| (report.line, report.column))
+        .collect::<Vec<_>>();
+    assert_eq!(qualified_aliases, [(2, 12), (3, 12)]);
+}
+
+#[test]
 fn source_top_level_callable_and_property_imports_are_silent() {
     let diags = diagnostics_files(&[
         "package api\nfun answer() = 42\nconst val FLAG = 1\n",
