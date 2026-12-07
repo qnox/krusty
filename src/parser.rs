@@ -1445,10 +1445,7 @@ impl<'a> Parser<'a> {
     /// `class`-body/`object`-body/`enum`-body grammar doesn't support nested types, so the caller
     /// discards the result; a *reference* to the (dropped) nested type then fails to resolve and the
     /// file is cleanly skipped, never miscompiled.
-    /// Whether the statement at the cursor begins a local TYPE declaration: a `class` keyword, an
-    /// `interface Name`, or a soft-keyword class form (`data`/`enum`/`sealed`/`annotation`/`value` +
-    /// `class`, possibly through modifiers like `open`/`abstract`/`inner`/`private`). Lookahead only —
-    /// doesn't consume. Excludes `object` (a bare `object` may be an anonymous-object expression).
+    /// Look ahead through annotations and modifiers for a named local classifier declaration.
     fn looks_like_local_type_decl(&self) -> bool {
         let mut j = self.i;
         loop {
@@ -1458,16 +1455,18 @@ impl<'a> Parser<'a> {
             if tk.kind == TokenKind::KwClass {
                 return true;
             }
+            if tk.kind == TokenKind::At {
+                let Some(end) = self.annotation_end_at(j) else {
+                    return false;
+                };
+                j = end;
+                continue;
+            }
             if tk.kind != TokenKind::Ident {
                 return false;
             }
-            // `interface Name` — a named local interface (the next token is the name).
-            if self.token_keyword_text(*tk, "interface") {
-                return matches!(self.t.get(j + 1), Some(n) if n.kind == TokenKind::Ident);
-            }
-            // `object Name` — a named local object DECLARATION. A bare `object :`/`object {` is an
-            // anonymous-object EXPRESSION (no name), which stays on the expression path.
-            if self.token_keyword_text(*tk, "object") {
+            // A bare `object :` or `object {` starts an expression.
+            if self.token_keyword_text(*tk, "interface") || self.token_keyword_text(*tk, "object") {
                 return matches!(self.t.get(j + 1), Some(n) if n.kind == TokenKind::Ident);
             }
             // A class-introducing soft keyword or a declaration modifier (`open`/`abstract`/`private`/
