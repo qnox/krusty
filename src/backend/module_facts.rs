@@ -640,6 +640,25 @@ impl BackendModuleFacts {
             );
             classifiers.insert(classifier.classifier, Arc::new(fact));
         }
+        let names = crate::ir::actualized_classifier_identities(
+            &actualized_expects,
+            &actualized_nested_expects,
+        );
+        if !names.is_empty() {
+            let realizes = crate::ir::IdentityRemap::classifiers(&names);
+            for fact in classifiers.values_mut() {
+                if fact.supertypes.iter().any(|name| names.contains_key(name)) {
+                    for supertype in &mut Arc::make_mut(fact).supertypes {
+                        *supertype = realizes.classifier(*supertype);
+                    }
+                }
+            }
+            for (_, supertypes) in source_supertypes.values_mut() {
+                for supertype in supertypes {
+                    *supertype = realizes.classifier(*supertype);
+                }
+            }
+        }
         Ok(Self {
             classifiers,
             declaration_names,
