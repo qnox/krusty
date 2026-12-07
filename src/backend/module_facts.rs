@@ -650,6 +650,22 @@ impl BackendModuleFacts {
             );
             classifiers.insert(classifier.classifier, Arc::new(fact));
         }
+        let names = combine_actualized_classifiers(&actualized_expects, &actualized_nested_expects);
+        if !names.is_empty() {
+            let realizes = crate::ir::IdentityRemap::classifiers(&names);
+            for fact in classifiers.values_mut() {
+                if fact.supertypes.iter().any(|name| names.contains_key(name)) {
+                    for supertype in &mut Arc::make_mut(fact).supertypes {
+                        *supertype = realizes.classifier(*supertype);
+                    }
+                }
+            }
+            for (_, supertypes) in source_supertypes.values_mut() {
+                for supertype in supertypes {
+                    *supertype = realizes.classifier(*supertype);
+                }
+            }
+        }
         Ok(Self {
             classifiers,
             declaration_names,
@@ -797,11 +813,9 @@ impl BackendModuleFacts {
         index: &crate::fir::ResolvedModuleIndex,
         represents: &dyn Fn(TypeName) -> bool,
     ) -> Self {
-        let mut names = self.actualized_expects.clone();
-        names.extend(
-            self.actualized_nested_expects
-                .iter()
-                .map(|(&from, &to)| (from, to)),
+        let names = combine_actualized_classifiers(
+            &self.actualized_expects,
+            &self.actualized_nested_expects,
         );
         let realizes = crate::ir::IdentityRemap::classifiers(&names);
         self.classes = super::class_tables::module_classes::ModuleClasses::from_resolved_index(
@@ -933,6 +947,16 @@ pub struct DependencyImplementor {
 
 /// For each dependency classifier a source class reaches through its own and its source
 /// supertypes' declarations, each instantiable source class that reaches it.
+/// The realized classifier identities shared by emitted IR and backend hierarchy views.
+fn combine_actualized_classifiers(
+    expects: &HashMap<TypeName, TypeName>,
+    nested: &HashMap<TypeName, TypeName>,
+) -> HashMap<TypeName, TypeName> {
+    let mut names = expects.clone();
+    names.extend(nested.iter().map(|(&from, &to)| (from, to)));
+    names
+}
+
 fn dependency_implementors(
     source_supertypes: &HashMap<TypeName, (Option<crate::fir::SourceFileId>, Box<[TypeName]>)>,
 ) -> HashMap<TypeName, Box<[DependencyImplementor]>> {
