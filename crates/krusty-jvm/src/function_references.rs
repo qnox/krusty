@@ -1594,6 +1594,7 @@ mod tests {
             adaptation: None,
             adapter_input_types: Box::default(),
             reflection_owner: None,
+            reflective_classifiers: Box::new([]),
         };
         own_invoke_realizable(&ir, &reference)
     }

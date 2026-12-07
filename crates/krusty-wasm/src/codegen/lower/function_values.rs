@@ -219,20 +219,6 @@ impl Body<'_> {
                 .interfaces
                 .implement(class, shape.protocol, invoke)?;
         }
-        if let Some(reference) = named_shape.filter(|shape| shape.reference && shape.suspend) {
-            use krusty::libraries::function_classifiers::reflective_function_classifier_identity;
-
-            // A suspend reference exposes both its source suspend interface and its physical
-            // reflective function interface (whose last parameter is the continuation).
-            for marker in [
-                reflective_function_classifier_identity(reference.arity, true),
-                reflective_function_classifier_identity(own.len(), false),
-            ] {
-                for classifier in classifier_and_supertypes(self.classifiers, marker) {
-                    objects.interfaces.instance_of(class, classifier);
-                }
-            }
-        }
         // A value of a classifier type (`KProperty0<Int>`) is an instance of every classifier
         // above it, whose members it implements with nothing yet.
         if let Some(TyKind::Obj(classifier, _)) = instance.map(|ty| ty.non_null().kind()) {
@@ -426,6 +412,16 @@ impl Body<'_> {
             },
             None,
         )?;
+        // The reference's reflective classifiers were recorded on the node. Map each identity,
+        // and the classifiers above it, onto this object's interface set.
+        for identity in reference.reflective_classifiers.iter().copied() {
+            for classifier in classifier_and_supertypes(self.classifiers, identity) {
+                self.runtime
+                    .objects
+                    .interfaces
+                    .instance_of(class, classifier);
+            }
+        }
         // A reference answers `KCallable.name` with its declaration's name, whatever type the
         // program reads it through. One that cannot say its name gets no `name` member.
         if let Some(name) = krusty::backend::reference_names::callable_reference_name(

@@ -207,6 +207,45 @@ pub struct IrCallableReference {
     /// Classifier an unbound inherited instance member was written on. Realization uses this
     /// identity directly. Every other reference, including a member extension, leaves it empty.
     pub reflection_owner: Option<crate::types::TypeName>,
+    /// Reflective function classifiers this reference implements. Recorded once from the checked
+    /// function type ([`record_reflective_classifiers`]); a backend maps these identities onto its
+    /// own markers and does not choose the arities again. Empty until that recording, and empty
+    /// afterwards when the function type has context parameters or is not a function type.
+    pub reflective_classifiers: Box<[crate::types::TypeName]>,
+}
+
+/// The reflective classifiers `function_type` implements.
+///
+/// A non-suspend reference implements `KFunction` at its source arity. A suspend reference
+/// implements `KSuspendFunction` at that source arity and `KFunction` at the physical arity, which
+/// counts the continuation after the source parameters. A function type with context parameters
+/// has no numbered reflective classifier.
+fn reflective_classifier_identities(function_type: Ty) -> Box<[crate::types::TypeName]> {
+    let TyKind::Fun(signature) = function_type.non_null().kind() else {
+        return Box::new([]);
+    };
+    if signature.context_count != 0 {
+        return Box::new([]);
+    }
+    let source = signature.params.len();
+    let identity = crate::libraries::function_classifiers::reflective_function_classifier_identity;
+    if !signature.suspend {
+        return Box::new([identity(source, false)]);
+    }
+    let Some(physical) = source.checked_add(1) else {
+        return Box::new([identity(source, true)]);
+    };
+    Box::new([identity(source, true), identity(physical, false)])
+}
+
+/// Write each callable reference's reflective classifiers onto the node.
+pub fn record_reflective_classifiers(ir: &mut IrFile) {
+    for expression in &mut ir.exprs {
+        if let IrExpr::CallableReference(reference) = expression {
+            reference.reflective_classifiers =
+                reflective_classifier_identities(reference.function_type);
+        }
+    }
 }
 
 impl IrCallableReference {
@@ -677,5 +716,76 @@ impl IrFile {
             } => self.is_delegated_property_operand(*arg),
             _ => false,
         }
+    }
+}
+
+#[cfg(test)]
+mod reflective_classifier_tests {
+    use super::*;
+    use crate::types::Ty;
+
+    fn reference(function_type: Ty) -> IrCallableReference {
+        IrCallableReference {
+            target: IrCallableReferenceTarget::FunctionValueConversion { ordinal: 0 },
+            adapter: 0,
+            captures: Vec::new(),
+            bound_receiver: None,
+            bound_contexts: 0,
+            function_type,
+            declaration_parameters: Box::new([]),
+            declaration_result: Ty::Unit,
+            declaration_suspend: false,
+            adaptation: None,
+            adapter_input_types: Box::default(),
+            reflection_owner: None,
+            reflective_classifiers: Box::new([]),
+        }
+    }
+
+    fn identity(arity: usize, suspend: bool) -> crate::types::TypeName {
+        crate::libraries::function_classifiers::reflective_function_classifier_identity(
+            arity, suspend,
+        )
+    }
+
+    #[test]
+    fn a_suspend_reference_implements_both_reflective_families() {
+        let function_type = Ty::fun_suspend(vec![Ty::Int], Ty::Int);
+        assert_eq!(
+            reflective_classifier_identities(function_type).as_ref(),
+            &[identity(1, true), identity(2, false)]
+        );
+    }
+
+    #[test]
+    fn a_plain_reference_implements_only_its_source_classifier() {
+        let function_type = Ty::fun(vec![Ty::Int], Ty::String);
+        assert_eq!(
+            reflective_classifier_identities(function_type).as_ref(),
+            &[identity(1, false)]
+        );
+    }
+
+    #[test]
+    fn context_parameters_have_no_numbered_reflective_classifier() {
+        let function_type = Ty::fun_suspend_context(vec![Ty::String, Ty::Int], Ty::Unit, 1);
+        assert!(reflective_classifier_identities(function_type).is_empty());
+    }
+
+    #[test]
+    fn recording_writes_the_identities_onto_the_reference() {
+        let mut ir = IrFile::default();
+        let function_type = Ty::fun_suspend(vec![Ty::Int], Ty::Unit);
+        let id = ir.add_expr(IrExpr::CallableReference(Box::new(reference(
+            function_type,
+        ))));
+        record_reflective_classifiers(&mut ir);
+        let IrExpr::CallableReference(recorded) = ir.expr(id) else {
+            panic!("the node is a callable reference");
+        };
+        assert_eq!(
+            recorded.reflective_classifiers.as_ref(),
+            reflective_classifier_identities(function_type).as_ref()
+        );
     }
 }

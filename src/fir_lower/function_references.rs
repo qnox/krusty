@@ -252,6 +252,7 @@ impl BodyLowering<'_> {
                     adaptation: None,
                     adapter_input_types,
                     reflection_owner: None,
+                    reflective_classifiers: Box::new([]),
                 }))))
         } else {
             let lambda = self.ir.add_expr(IrExpr::Lambda {

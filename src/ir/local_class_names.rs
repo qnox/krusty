@@ -2106,6 +2106,7 @@ mod tests {
             })),
             adapter_input_types: Box::default(),
             reflection_owner: Some(source),
+            reflective_classifiers: Box::new([]),
         }));
         remap_expression(&mut callable, &IdentityRemap::classifiers(&names));
         let IrExpr::CallableReference(callable) = callable else {
