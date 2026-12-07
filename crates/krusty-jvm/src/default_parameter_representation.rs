@@ -5,7 +5,7 @@
 //! the parameter has a default. kotlinc's stub takes a parameter without one as the primitive:
 //! `fun <C : Char> f(a: C, b: C = a)` gives `f$default(char, Character, int, Object)`.
 
-use krusty::ir::{ExprId, IrConst, IrExpr, IrFile};
+use krusty::ir::{Callee, ExprId, IrConst, IrExpr, IrFile};
 use krusty::jvm::physical_type::ir_ty_to_jvm;
 use krusty::types::{Ty, TyKind, TypeName};
 
@@ -82,11 +82,16 @@ pub(super) fn scalar_stub_value_class(ir: &IrFile, real: Ty, stub: Ty) -> Option
 }
 
 /// Build the value-class box of the scalar zero for an omitted stub operand.
-pub(super) fn boxed_scalar_zero(ir: &mut IrFile, real: Ty, stub: Ty) -> Option<ExprId> {
+pub(super) fn boxed_scalar_zero(
+    ir: &mut IrFile,
+    real: Ty,
+    stub: Ty,
+    box_callee: impl FnOnce(TypeName, Ty) -> Callee,
+) -> Option<ExprId> {
     let class = scalar_stub_value_class(ir, real, stub)?;
     let placeholder = ir.add_expr(IrExpr::Const(IrConst::zero_for_value_type(real)));
     let boxed = ir.add_expr(IrExpr::Call {
-        callee: Box::new(super::value_classes::box_callee(class, real)),
+        callee: Box::new(box_callee(class, real)),
         dispatch_receiver: None,
         args: vec![placeholder],
     });

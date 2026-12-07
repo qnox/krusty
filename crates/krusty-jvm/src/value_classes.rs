@@ -2344,7 +2344,9 @@ pub(crate) fn lower_value_classes(
                     extension_receiver,
                 );
                 let uses_default_stub = !masks.is_empty();
-                if !uses_default_stub {
+                if uses_default_stub {
+                    impl_call_parameters::box_stub_slots(ir, id, &default_boxed_parameters);
+                } else {
                     ir.record_realized_member_target(id, function, module_target);
                 }
                 // The `-impl` of an override whose primitive result is boxed returns the wrapper.

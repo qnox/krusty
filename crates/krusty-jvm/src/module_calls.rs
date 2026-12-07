@@ -366,13 +366,17 @@ pub(super) fn realize_default_arguments(
                 .iter()
                 .find_map(|&(index, stub)| (index == parameter as usize).then_some(stub))
                 .unwrap_or(ty);
-            let placeholder =
-                super::default_parameter_representation::boxed_scalar_zero(ir, produced, stub)
-                    .unwrap_or_else(|| {
-                        ir.add_expr(IrExpr::Const(krusty::ir::IrConst::zero_for_value_type(
-                            produced,
-                        )))
-                    });
+            let placeholder = super::default_parameter_representation::boxed_scalar_zero(
+                ir,
+                produced,
+                stub,
+                super::value_classes::box_callee,
+            )
+            .unwrap_or_else(|| {
+                ir.add_expr(IrExpr::Const(krusty::ir::IrConst::zero_for_value_type(
+                    produced,
+                )))
+            });
             physical.push(placeholder);
             plan.push(DefaultCallOperand::synthesized_default(
                 placeholder,

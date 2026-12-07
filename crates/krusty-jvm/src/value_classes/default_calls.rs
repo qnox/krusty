@@ -1,7 +1,7 @@
 //! Stable provider projection for value-class adaptation of inherited default calls.
 
 use krusty::fir::{CallableId, ResolvedFunctionOverrideTarget};
-use krusty::ir::{Callee, ExprId, IrConst, IrExpr, IrFile, IrGenericSig};
+use krusty::ir::{Callee, ExprId, IrConst, IrExpr, IrFile, IrGenericSig, ValueClassAdapter};
 use krusty::types::{Ty, TypeName};
 
 pub(super) fn module_provider(
@@ -107,10 +107,16 @@ pub(super) fn impl_arguments(
                 if let Some(logical) = (index - 1).checked_sub(extension_prefix) {
                     masks[logical / 32] |= (1u32 << (logical % 32)) as i32;
                 }
-                crate::default_parameter_representation::boxed_scalar_zero(ir, carrier, stub)
-                    .unwrap_or_else(|| {
-                        ir.add_expr(IrExpr::Const(IrConst::zero_for_value_type(stub)))
-                    })
+                crate::default_parameter_representation::boxed_scalar_zero(
+                    ir,
+                    carrier,
+                    stub,
+                    |owner, _| Callee::ValueClassAdapter {
+                        adapter: ValueClassAdapter::Box,
+                        owner,
+                    },
+                )
+                .unwrap_or_else(|| ir.add_expr(IrExpr::Const(IrConst::zero_for_value_type(stub))))
             }
         };
         physical.push(value);
