@@ -366,11 +366,11 @@ impl BackendModuleFacts {
             let Some(classifier) = index.classifier_header(declaration) else {
                 continue;
             };
-            if index
-                .source_fragments()
-                .replacing_actual(declaration)
-                .is_some()
-            {
+            let actualized = index
+                .declaration_header(declaration)
+                .filter(|header| header.flags.has(crate::fir::DeclarationFlags::EXPECT))
+                .and_then(|_| actualized_expect_target(index, classifier.classifier));
+            if actualized.is_none() && index.source_fragments().is_replaced_expect(declaration) {
                 continue;
             }
             declaration_names
@@ -412,12 +412,7 @@ impl BackendModuleFacts {
             )?;
             // An `expect` an `actual typealias` actualized is realized as the alias target. An
             // `@OptionalExpectation` annotation without an actual stays a classifier of its own.
-            if let Some(target) = declaration_header
-                .flags
-                .has(crate::fir::DeclarationFlags::EXPECT)
-                .then(|| actualized_expect_target(index, classifier.classifier))
-                .flatten()
-            {
+            if let Some(target) = actualized {
                 match index.type_alias_by_identity(classifier.classifier) {
                     Some(_) => actualized_expects.insert(classifier.classifier, target),
                     None => actualized_nested_expects.insert(classifier.classifier, target),
