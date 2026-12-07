@@ -25,6 +25,7 @@ use crate::spelling::Spelled;
 use crate::symbol_source::SymbolSource as _;
 use crate::types::{Ty, TyKind, TypeName};
 
+mod annotation_aliases;
 mod typealias_exposure;
 
 #[cfg(test)]
@@ -101,6 +102,11 @@ pub(crate) fn check_finalized_top_level_type_alias_bounds(
         );
         checker.push_file_policies(index.file_lexical_policies(source));
         for (syntax, header) in declarations {
+            checker.check_type_alias_annotation_target(
+                syntax,
+                header.expansion.get(),
+                header.expansion_spelling.alias.is_none(),
+            );
             checker.check_type_alias_exposure(
                 header.declaration_name.as_ref(),
                 syntax.visibility,
@@ -717,6 +723,11 @@ impl<'a> Checker<'a> {
             })
             .collect::<Vec<_>>();
         for (syntax, header) in aliases {
+            self.check_type_alias_annotation_target(
+                &syntax,
+                header.expansion.get(),
+                header.expansion_spelling.alias.is_none(),
+            );
             self.check_type_alias_exposure(
                 header.declaration_name.as_ref(),
                 syntax.visibility,

@@ -30935,6 +30935,7 @@ impl<'a> Checker<'a> {
             self.report_unresolved_type_ref(&alias.target);
             return None;
         }
+        self.check_type_alias_annotation_target(alias, expansion, false);
         let target = crate::libraries::type_alias_target_classifier(expansion)?;
         let formals = alias
             .type_params
