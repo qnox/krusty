@@ -231,7 +231,16 @@ impl Checker<'_> {
         scope: &CheckerScope<'_>,
         parameter: super::parameter_defaults::DeclaredParameter<'_>,
     ) -> usize {
-        self.push_declaration_policies(scope, parameter.annotations, parameter.annotation_args)
+        self.push_selected_declaration_policies(
+            scope,
+            parameter.annotations,
+            parameter.annotation_args,
+            &|annotation| {
+                super::parameter_defaults::DeclaredParameter::accepts_use_site(
+                    annotation.property_site,
+                )
+            },
+        )
     }
 
     /// [`Self::push_declaration_policies`] for only the applications `include` selects. An

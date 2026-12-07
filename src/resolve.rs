@@ -418,7 +418,6 @@ mod source_type_resolution;
 mod standalone_qualifier_type_arguments;
 mod static_access_type_arguments;
 mod symbol_display;
-mod type_test_planning;
 mod type_use_annotation_publication;
 use source_fragment::SourceFragmentMode;
 use source_generic_signatures::{
@@ -549,8 +548,8 @@ use lambda_expectation::{
     functional_argument_expectation, module_member_lambda_shape, shaped_argument_inlining,
     written_inline_modifier, FunctionalArgumentExpectation, MemberLambdaShape,
 };
-pub use lambda_returns::ReturnTarget;
 use lambda_returns::{call_implicit_lambda_label, LambdaResultConstraint, LambdaReturnScopes};
+pub use lambda_returns::{LambdaBodyFacts, ReturnTarget};
 use local_class_scope::EnclosingTypeParameterDeclaration;
 pub(crate) use local_class_scope::{pass_one_local_class_context, PassOneLocalClassContext};
 use loop_flow::collect_all_reassigned;
@@ -1351,11 +1350,8 @@ pub struct TypeInfo {
     /// the checker resolves through imports (`var res: Result<T>? = null`) keeps its (value-)class type
     /// instead of collapsing to the initializer's type. Absent for an inferred (no-annotation) local.
     pub local_decl_types: HashMap<StmtId, Ty>,
-    /// Every checked lambda body's inferred result before coercion to the selected function type's
-    /// return, keyed by the lambda expression. Checked FIR publishes it with the lambda's callable
-    /// so a target specializing the implementation method's signature reads the body's own type,
-    /// not the caller-facing boundary.
-    pub lambda_body_results: HashMap<ExprId, Ty>,
+    /// Checked implementation facts, keyed by the source lambda expression.
+    pub lambda_body_facts: HashMap<ExprId, LambdaBodyFacts>,
     /// Checker-resolved property declaration types, keyed by the declaration span. Property lowering
     /// consumes this exact type; it must not re-resolve an annotation or replace it with the getter/body
     /// expression type, because that can change an overriding accessor's JVM descriptor.
@@ -2673,6 +2669,7 @@ pub enum ExprLowering {
     /// checks when `T` is a type parameter.
     RuntimeCast {
         erased: Option<Ty>,
+        same_erased_upper_bound: bool,
     },
     /// `receiver.(callable)` after the callable has been proven to have an extension-function type.
     /// `target` is the complete unbound function shape (context parameters, extension receiver, value
@@ -14672,7 +14669,7 @@ impl<'a> Checker<'a> {
                 f.params.iter().map(DeclaredParameter::from),
                 &semantic_params,
                 None,
-                ParameterDefaultFlow::LocalFunction(f.name_span),
+                ParameterDefaultFlow::LocalFunction(f),
             );
         }
 
@@ -23468,7 +23465,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         return_allowed: true,
         lambda_returns: LambdaReturnScopes::default(),
         local_function_execution: None,
-        lambda_body_results: HashMap::default(),
+        lambda_body_facts: HashMap::default(),
     };
     if resolved_index.is_none() {
         let (annotations, arguments): (Vec<_>, Vec<_>) =
@@ -24370,7 +24367,7 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
         checked_local_classifier_type_arguments,
         failed_local_declaration_bindings,
         checked_operator_equals_relations,
-        lambda_body_results,
+        lambda_body_facts,
         inferred_expression_intersections,
         intersection_override_calls,
         ..
@@ -24694,7 +24691,7 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
         delegate_provide_targets,
         delegated_property_references,
         context_args,
-        lambda_body_results,
+        lambda_body_facts,
     }
 }
 
@@ -25682,7 +25679,7 @@ struct Checker<'a> {
     /// Every checked lambda body's inferred result before coercion to the selected function type's
     /// return, keyed by the lambda expression. A rechecked lambda's committed result overwrites a
     /// probing one. Body state (`take_body_state`) deliberately does not swap this published fact.
-    lambda_body_results: HashMap<ExprId, Ty>,
+    lambda_body_facts: HashMap<ExprId, LambdaBodyFacts>,
 }
 
 /// What a local class reads from its enclosing scope, split by whether the reference is modelled.
@@ -39832,7 +39829,7 @@ impl<'a> Checker<'a> {
             }
             let source = self.fed_source();
             let same_erased_upper_bound =
-                type_test_planning::same_erased_upper_bound(&source, ot, runtime_type);
+                crate::erased_upper_bound::same_erased_upper_bound(&source, ot, runtime_type);
             self.expr_lowers.insert(
                 e,
                 ExprLowering::RuntimeTypeTest {
@@ -39929,9 +39926,7 @@ impl<'a> Checker<'a> {
             // A safe cast `x as? T` has type `T?` — `null` on a runtime mismatch. For a primitive `T`
             // (`as? Int`) that nullable form is the boxed wrapper (`Int?`). A plain `x as T` keeps `T`.
             let tt = self.cast_target_with_operand_arguments(operand_ty, tt);
-            let erased = self.runtime_cast_erasure(scope, tt, nullable);
-            self.expr_lowers
-                .insert(e, ExprLowering::RuntimeCast { erased });
+            self.plan_runtime_cast(scope, e, operand_ty, tt, nullable);
             if nullable {
                 Ty::nullable(tt)
             } else {
@@ -46503,6 +46498,7 @@ impl<'a> Checker<'a> {
                 mode.coerce_return_to_unit || unit_from_exits,
                 mode.result_constraint,
             );
+            self.record_lambda_receiver(e, extension_receiver.filter(|_| mode.suspend));
             let ty = Ty::fun_with_shape(
                 pts,
                 ret,

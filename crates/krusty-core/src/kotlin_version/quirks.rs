@@ -837,6 +837,14 @@ quirks! {
         kind: Defect,
         platforms: [WasmJs, WasmWasi],
     }
+    /// Native reflection throws when a KType uses a parameter with recursive bounds. The JVM
+    /// exposes the parameter and its bounds, including the reference back to the same parameter.
+    NativeReflectionRejectsRecursiveTypeParameterBounds {
+        since: None,
+        fixed_in: None,
+        kind: Defect,
+        platforms: [Native],
+    }
     /// kotlinc-native's atomicfu plugin lowers `addAndGet(delta)` as `getAndAdd(delta) + delta`
     /// with a copy of the argument, so the delta expression is evaluated a second time after the
     /// atomic update. The JVM and Wasm plugins evaluate it once.

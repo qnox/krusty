@@ -299,7 +299,7 @@ fn guarded_and_asserted_receivers_capture_their_non_null_flow_type() {
                         call.arguments.as_ref(),
                         [FirCallArgument::Expression {
                             conversion: Some(FirConversion {
-                                kind: FirConversionKind::SmartCast { to },
+                                kind: FirConversionKind::SmartCast { to, .. },
                                 ..
                             }),
                             ..
@@ -826,7 +826,7 @@ fn selected_sam_recheck_keeps_members_from_every_type_parameter_bound() {
             let receiver = call.dispatch_receiver.as_ref()?;
             let receiver_ty = match receiver.conversion {
                 Some(FirConversion {
-                    kind: FirConversionKind::SmartCast { to },
+                    kind: FirConversionKind::SmartCast { to, .. },
                     ..
                 }) => to.get(),
                 None => lambda_body.expr(receiver.value)?.ty.get(),
