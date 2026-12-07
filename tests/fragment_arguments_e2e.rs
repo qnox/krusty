@@ -1059,3 +1059,49 @@ fn a_common_subclass_cannot_name_an_actual_only_nested_class() {
     );
     assert_eq!(compiled.krusty, compiled.kotlinc);
 }
+
+const EXPECT_WITH_PROPERTY: &str =
+    "package p\nexpect class Box {\n    fun o(): String\n    val k: String\n}\n";
+const ACTUAL_BOX: &str = "package p\nclass Target {\n    fun o(): String = \"O\"\n    val k: String = \"K\"\n}\nactual typealias Box = Target\n";
+
+fn assert_compiles_as_kotlinc(compiled: &Compiled) {
+    assert_eq!(compiled.kotlinc.0, 0, "kotlinc: {}", compiled.kotlinc.1);
+    assert_eq!(
+        (compiled.krusty.0, &compiled.krusty.2),
+        (compiled.kotlinc.0, &compiled.kotlinc.2)
+    );
+}
+
+#[test]
+fn a_common_read_of_an_alias_actualized_expect_property_matches_kotlinc() {
+    let compiled = compile_sources(
+        &format!("{EXPECT_WITH_PROPERTY}fun read(box: Box): String = box.k\n"),
+        ACTUAL_BOX,
+        common_and_jvm,
+    );
+    assert_compiles_as_kotlinc(&compiled);
+}
+
+#[test]
+fn a_common_local_class_overriding_a_member_extension_property_of_two_interfaces_matches_kotlinc() {
+    let compiled = compile_sources(
+        &format!(
+            "{EXPECT_WITH_PROPERTY}interface Left {{\n    fun foo(x: Box): String\n    val Box.bar: String\n}}\ninterface Right {{\n    fun foo(x: Box): String\n    val Box.bar: String\n}}\ninterface Both : Left, Right\nfun testCommon(box: Box): String {{\n    class Local : Both {{\n        override fun foo(x: Box): String = x.o()\n        override val Box.bar: String get() = this.k\n    }}\n    val local = Local()\n    return local.foo(box) + with(local) {{ box.bar }}\n}}\n"
+        ),
+        ACTUAL_BOX,
+        common_and_jvm,
+    );
+    assert_compiles_as_kotlinc(&compiled);
+}
+
+#[test]
+fn a_common_interface_inheriting_a_substituted_member_extension_property_matches_kotlinc() {
+    let compiled = compile_sources(
+        &format!(
+            "{EXPECT_WITH_PROPERTY}interface Generic<E> {{\n    fun foo(x: Box): String = x.o()\n    val Box.bar: String get() = this.k\n}}\ninterface Specific : Generic<Any?>\n"
+        ),
+        &format!("{ACTUAL_BOX}class Impl : Specific\n"),
+        common_and_jvm,
+    );
+    assert_compiles_as_kotlinc(&compiled);
+}

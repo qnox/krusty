@@ -502,6 +502,10 @@ pub struct IrModuleProperty {
     /// The annotations that land on the setter (written on it or targeted with `@set:`).
     pub setter_annotations: Box<[super::IrHeaderAnnotation]>,
     pub flags: crate::fir::DeclarationFlags,
+    /// Whether the property is, or belongs to, an `expect` declaration an `actual` realizes. Common
+    /// code selects it by its own declaration, but nothing of it is lowered: a backend realizes the
+    /// selection from this fact, never from a layout of this file.
+    pub actualized_expect: bool,
     /// Provider-normalized payload of a `const val`. Uses consume the value without reopening the
     /// declaration or selecting target storage by owner/spelling.
     pub compile_time_constant: Option<IrConst>,
