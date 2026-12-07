@@ -156,7 +156,7 @@ impl ProductionSignatureSemantics<'_> {
     ) -> Option<&ClassSig> {
         self.classifier_types
             .get(&declaration)
-            .and_then(|classifier| self.table.class_by_type_name(*classifier))
+            .and_then(|classifier| self.table.class_by_declaration(*classifier, declaration))
     }
 
     fn enclosing_constructor_parameter(

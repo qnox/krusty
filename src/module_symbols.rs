@@ -136,6 +136,11 @@ impl<'a> ModuleSymbols<'a> {
     /// Build the classifier half of this provider's single symbol record. Kept private so callers
     /// cannot publish a classifier shape independently of its declaration record.
     fn classifier_record(&self, internal: TypeName) -> Option<std::sync::Arc<LibraryType>> {
+        if let Some(expect) = self.syms.visible_expect_class(internal, self.source_file) {
+            // The shared cache carries the implementation's shape. The common fragment's
+            // declaration projection must never populate that entry.
+            return Some(std::sync::Arc::new(self.type_shape_for(expect)));
+        }
         if self.syms.module_cache_enabled() {
             if let Some(shape) = self.syms.module_shape_cache.borrow().get(&internal) {
                 return shape.clone();
@@ -170,7 +175,9 @@ impl<'a> ModuleSymbols<'a> {
     }
 
     fn class_by_type_name(&self, internal: TypeName) -> Option<&'a FrontendClassSig> {
-        self.syms.class_by_type_name(internal)
+        self.syms
+            .visible_expect_class(internal, self.source_file)
+            .or_else(|| self.syms.class_by_type_name(internal))
     }
 
     fn type_shape_for(&self, c: &'a FrontendClassSig) -> LibraryType {
