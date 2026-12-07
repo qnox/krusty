@@ -2670,6 +2670,10 @@ pub enum ExprLowering {
         target: Ty,
         same_erased_upper_bound: bool,
     },
+    /// Runtime plan of a checked cast `x as T` or `x as? T`. `erased` is the erasure the cast
+    /// checks when `T` is a type parameter. `trusts_smart_cast` is set when the operand's smart
+    /// cast to `T` is a fact only a kotlinc defect publishes (`WhileBreakPublishesFalseEdge`), which
+    /// the defect's kotlinc does not re-check.
     RuntimeCast {
         erased: Option<Ty>,
         trusts_smart_cast: bool,
@@ -23286,7 +23290,6 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         field_ty: None,
         field_receiver_identity: None,
         expr_lowers: selected_external_members::SelectionTable::new(&selected_external_members),
-        defect_cast_targets: loop_flow::DefectCastTargets::new(),
         selected_callable_reference_diagnostics: HashMap::default(),
         selected_callable_reference_parameters: HashMap::default(),
         resolved_sam_conversions: selected_external_members::SelectionTable::new(
@@ -25297,7 +25300,6 @@ struct Checker<'a> {
     /// Every dependency declaration the unit's committed selections name.
     selected_external_members: selected_external_members::SelectedExternalMembers,
     expr_lowers: selected_external_members::SelectionTable<ExprId, ExprLowering>,
-    defect_cast_targets: loop_flow::DefectCastTargets,
     selected_callable_reference_diagnostics:
         HashMap<ExprId, callable_reference_publication::SelectedReferenceDiagnostic>,
     selected_callable_reference_parameters:
@@ -39893,9 +39895,7 @@ impl<'a> Checker<'a> {
             // must fail in lowering instead of making the frontend reject Kotlin (`42 as T`).
             // A safe cast `x as? T` has type `T?` — `null` on a runtime mismatch. For a primitive `T`
             // (`as? Int`) that nullable form is the boxed wrapper (`Int?`). A plain `x as T` keeps `T`.
-            let tt = self.cast_target_with_operand_arguments(operand_ty, tt);
-            let erased = self.runtime_cast_erasure(scope, tt, nullable);
-            self.record_runtime_cast(e, operand, tt, nullable, erased);
+            let tt = self.record_runtime_cast(scope, e, operand, operand_ty, tt, nullable);
             if nullable {
                 Ty::nullable(tt)
             } else {

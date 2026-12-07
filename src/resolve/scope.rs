@@ -312,6 +312,11 @@ pub(crate) struct Flow {
     /// Implications of stable values bound in this frame, by the value's access path. They live
     /// as long as the binding and lose a fact when the value it talks about is written.
     value_implications: HashMap<NarrowPath, ValueImplications>,
+    /// `as?` targets a `while`/`break` false edge would have proved, kept only so Kotlin/Native's
+    /// `WhileBreakPublishesFalseEdge` can skip the check. They are not smart casts: `x.length`
+    /// stays unresolved. A write of the root, a join that lacks the fact, and the end of this
+    /// frame drop them, and a function rung does not see an enclosing frame's.
+    defect_casts: HashMap<NarrowPath, Ty>,
 }
 
 /// A short-lived copy of the flow frames on one lexical scope chain. Control-flow constructs use
@@ -539,6 +544,9 @@ impl<'p, B> Scope<'p, B> {
                     .paths
                     .retain(|path, fact| other.paths.get(path) == Some(fact));
                 frame
+                    .defect_casts
+                    .retain(|path, fact| other.defect_casts.get(path) == Some(fact));
+                frame
                     .intersections
                     .retain(|path, facts| other.intersections.get(path) == Some(facts));
                 frame
@@ -613,6 +621,11 @@ impl<'p, B> Scope<'p, B> {
             .zip(&effect_exit.frames)
         {
             apply_map_delta(&mut target.paths, &entry.paths, &exit.paths);
+            apply_map_delta(
+                &mut target.defect_casts,
+                &entry.defect_casts,
+                &exit.defect_casts,
+            );
             apply_map_delta(
                 &mut target.intersections,
                 &entry.intersections,
@@ -1053,6 +1066,36 @@ impl<'p, B> Scope<'p, B> {
         })
     }
 
+    /// Record an unpublished `as?` target in THIS frame. It dies with the frame, like a narrowing.
+    pub(super) fn note_defect_cast(&self, path: NarrowPath, ty: Ty) {
+        self.flow.borrow_mut().defect_casts.insert(path, ty);
+    }
+
+    /// Unpublished `as?` targets proved in this frame, not facts inherited from an enclosing one.
+    pub(super) fn own_defect_casts(&self) -> Vec<(NarrowPath, Ty)> {
+        self.flow
+            .borrow()
+            .defect_casts
+            .iter()
+            .map(|(path, ty)| (path.clone(), *ty))
+            .collect()
+    }
+
+    /// The unpublished `as?` target visible in this function. A function rung is a boundary: the
+    /// enclosing function is another execution, and a receiver coordinate is not an identity that
+    /// can cross it.
+    pub(super) fn defect_cast(&self, path: &NarrowPath) -> Option<Ty> {
+        for rung in self.ancestors() {
+            if matches!(rung.kind, ScopeKind::Function { .. }) {
+                return None;
+            }
+            if let Some(ty) = rung.flow.borrow().defect_casts.get(path).copied() {
+                return Some(ty);
+            }
+        }
+        None
+    }
+
     /// Drop every path fact rooted at `root` in the whole chain: a write replaced that value.
     pub(crate) fn forget_paths_rooted_at(&self, root: &PathRoot) {
         for rung in self.ancestors() {
@@ -1062,6 +1105,7 @@ impl<'p, B> Scope<'p, B> {
                 .retain(|path, _| path.root != *root);
             flow.intersections.retain(|path, _| path.root != *root);
             flow.exclusions.retain(|path, _| path.root != *root);
+            flow.defect_casts.retain(|path, _| path.root != *root);
         }
     }
 

@@ -275,7 +275,30 @@ const WHILE_BREAK_FALSE_EDGE: &str = "fun afterBreak(x: Any): String {\n\
     while (x !is String) break\n\
     return (x as? String) ?: \"kept\"\n\
 }\n\
-fun box(): String = afterBreak(1)\n";
+fun afterReassign(x: Any): String {\n\
+    var y = x\n\
+    while (y !is String) break\n\
+    y = 2\n\
+    return (y as? String) ?: \"kept\"\n\
+}\n\
+fun afterJoin(x: Any): String {\n\
+    var y = x\n\
+    if (y == x) {\n\
+        while (y !is String) break\n\
+    }\n\
+    return (y as? String) ?: \"kept\"\n\
+}\n\
+fun afterInner(x: Any): String {\n\
+    while (x !is String) break\n\
+    fun inner(): String = (x as? String) ?: \"kept\"\n\
+    return inner()\n\
+}\n\
+fun box(): String {\n\
+    if (afterReassign(1) != \"kept\") return \"reassign\"\n\
+    if (afterJoin(1) != \"kept\") return \"join\"\n\
+    if (afterInner(1) != \"kept\") return \"inner\"\n\
+    return afterBreak(1)\n\
+}\n";
 
 /// `LinkBindsASignatureToTheLastLibraryDeclaringIt`: two libraries each declare `shared.answer`,
 /// under different parameter names, and each of two others calls its own dependency's by name.
