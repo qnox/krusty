@@ -10416,38 +10416,29 @@ impl<'a> Checker<'a> {
                     scope_constructors,
                     competing_constructors,
                 } = self.receiverless_call_family(scope, call, &fname, bare_constructor_classifier);
-                let eager_family = |checker: &mut Self, family| match toplevel_partial.as_deref() {
-                    Some(partial) if has_lambda_argument && known_sig.is_none() => checker
-                        .eager_lambda_family(
-                            scope,
-                            eager_lambda_analysis::EagerLambdaCall {
-                                shape: untyped_lambda_call(partial),
-                                label: call_fn_name.as_deref(),
-                            },
-                            family,
-                        ),
-                    _ => family,
+                let lambda_call = toplevel_partial
+                    .as_deref()
+                    .filter(|_| has_lambda_argument && known_sig.is_none())
+                    .map(untyped_lambda_call);
+                let eager = |checker: &mut Self, family| {
+                    checker.eager_lambda_family(scope, lambda_call, call_fn_name.as_deref(), family)
                 };
-                let top_level_family = eager_family(self, receiverless_functions);
-                let scope_constructors = eager_family(self, scope_constructors);
-                let lambda_shape_family = if scope_constructors.is_empty() {
-                    &top_level_family
+                let (top_level_family, eager_top_level) = eager(self, receiverless_functions);
+                let (scope_constructors, eager_constructors) = eager(self, scope_constructors);
+                let (lambda_shape_family, eager) = if scope_constructors.is_empty() {
+                    (&top_level_family, eager_top_level)
                 } else {
-                    &scope_constructors
+                    (&scope_constructors, eager_constructors)
                 };
-                let toplevel_lambda_shape = match toplevel_partial
-                    .as_ref()
-                    .filter(|_| has_lambda_argument)
-                    // A library top-level function only when no user function shadows it.
-                    .filter(|_| known_sig.is_none())
-                    .map(|partial| {
-                        self.receiverless_lambda_shape(
-                            scope,
-                            lambda_shape_family,
-                            &fname,
-                            untyped_lambda_call(partial),
-                        )
-                    }) {
+                let toplevel_lambda_shape = match lambda_call.map(|untyped| {
+                    self.receiverless_lambda_shape(
+                        scope,
+                        lambda_shape_family,
+                        &fname,
+                        untyped,
+                        eager.then_some(call),
+                    )
+                }) {
                     Some(Err(candidates)) => {
                         return self.reject_ambiguous_lambda_call(scope, call, &fname, &candidates);
                     }

@@ -155,25 +155,28 @@ fn without_eliminated<T>(
 }
 
 impl Checker<'_> {
-    /// Narrow the receiver-less overload family `family` of a call with lambda arguments. The
-    /// family is returned unchanged when the language feature is off or the analysis does not
-    /// apply.
+    /// Narrow the receiver-less overload family before checking the selected lambda shape.
+    /// The flag records whether at least one lambda was checked against every candidate.
     pub(super) fn eager_lambda_family(
         &mut self,
         scope: &CheckerScope<'_>,
-        call: EagerLambdaCall<'_>,
+        shape: Option<super::lambda_call_shapes::UntypedLambdaCall<'_>>,
+        label: Option<&str>,
         family: Vec<FunctionInfo>,
-    ) -> Vec<FunctionInfo> {
-        if !self.file.language.eager_lambda_analysis {
-            return family;
-        }
+    ) -> (Vec<FunctionInfo>, bool) {
+        let Some(shape) = shape.filter(|_| self.file.language.eager_lambda_analysis) else {
+            return (family, false);
+        };
+        let call = EagerLambdaCall { shape, label };
         let candidates = family
             .iter()
             .map(|function| self.eager_top_level_candidate(scope, &call, function))
             .collect::<Vec<_>>();
         match self.eager_lambda_survivors(scope, &call, candidates) {
-            Some((positions, survivors)) => without_eliminated(family, &positions, &survivors),
-            None => family,
+            Some((positions, survivors)) => {
+                (without_eliminated(family, &positions, &survivors), true)
+            }
+            None => (family, false),
         }
     }
 
@@ -317,6 +320,9 @@ impl Checker<'_> {
             if candidates.is_empty() {
                 return Some((positions, vec![first]));
             }
+        }
+        if analyzed.is_empty() {
+            return None;
         }
         if candidates
             .iter()

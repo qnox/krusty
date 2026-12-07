@@ -1617,6 +1617,7 @@ impl Checker<'_> {
         overloads: &[crate::libraries::FunctionInfo],
         name: &str,
         call: UntypedLambdaCall<'_>,
+        eager: Option<ExprId>,
     ) -> Result<Option<crate::symbol_resolver::LambdaCallShape>, Vec<crate::libraries::FunctionInfo>>
     {
         // A bound on an explicit type argument is decided once. While another top-level overload
@@ -1657,6 +1658,41 @@ impl Checker<'_> {
                 CallResultConstraint::direct(call.expected),
             ));
         };
+        if let Some(expression) = eager.filter(|_| shaped.len() > 1) {
+            // Eager analysis checked the lambda bodies before choosing a declaration. Compare
+            // the surviving declarations before typing those bodies with one candidate's result.
+            let argument_types = call
+                .partial
+                .iter()
+                .zip(call.args)
+                .map(|(ty, argument)| ty.unwrap_or(self.expr_types[argument.0 as usize]))
+                .collect::<Vec<_>>();
+            match self.select_callable_candidate(
+                lexical_scope,
+                CallArgs {
+                    call: expression,
+                    args: call.args,
+                    arg_tys: &argument_types,
+                },
+                call.type_args,
+                None,
+                CallResultConstraint::direct(call.expected),
+                shaped
+                    .iter()
+                    .map(|(overload, _)| (*overload).clone())
+                    .collect(),
+            ) {
+                Some(CallableCandidateSelection::Ambiguous(candidates, _)) => {
+                    return Err(candidates);
+                }
+                Some(CallableCandidateSelection::Selected(selected)) => {
+                    if let Some(position) = selected.candidate_index {
+                        return Ok(shaped.into_iter().nth(position).map(|(_, shape)| shape));
+                    }
+                }
+                _ => {}
+            }
+        }
         if shaped
             .iter()
             .any(|(_, other)| self.untyped_lambda_inputs_differ(call.args, first, other))
