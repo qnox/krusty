@@ -73,6 +73,82 @@ pub fn plan(versions: &[Option<&str>]) -> Vec<VersionOverload> {
     overloads
 }
 
+pub const INTRODUCED_AT: &str = "kotlin/IntroducedAt";
+const DEPRECATED: &str = "kotlin/Deprecated";
+const DEPRECATION_LEVEL: &str = "kotlin/DeprecationLevel";
+
+/// The version each physical parameter of `fid` was introduced at, `None` for one nothing
+/// introduced.
+pub fn parameter_versions(
+    declared: &super::IrDeclaredParameters,
+    arity: usize,
+) -> Vec<Option<String>> {
+    (0..arity)
+        .map(|parameter| {
+            declared
+                .annotations_of(parameter)
+                .and_then(parameter_version)
+        })
+        .collect()
+}
+
+pub(super) fn parameter_version(annotations: &super::DeclarationAnnotations) -> Option<String> {
+    let annotation = annotations
+        .applications()
+        .find(|annotation| annotation.internal.matches(INTRODUCED_AT))?;
+    annotation
+        .values
+        .iter()
+        .find_map(|(name, value)| match (name.as_str(), value) {
+            ("version", super::AnnoValue::Const(super::IrConst::String(text))) => {
+                text.as_str().map(str::to_string)
+            }
+            _ => None,
+        })
+}
+
+/// The annotations of the wrapper for `version`: the declaration's, then the deprecation that hides
+/// it from Kotlin callers.
+pub fn wrapper_annotations(
+    declared: &super::DeclarationAnnotations,
+    version: Option<&str>,
+) -> super::DeclarationAnnotations {
+    let corresponds = match version {
+        Some(version) => format!("version {version}"),
+        None => "the initial version".to_string(),
+    };
+    let message = format!(
+        "This method is kept for binary compatibility purposes, please use the main overload. \
+         This overload corresponds to {corresponds}."
+    );
+    let mut annotations = declared.clone();
+    annotations.push_metadata_visible(super::RetainedAnnotation {
+        retention: crate::types::AnnotationRetention::Runtime,
+        annotation: super::AppliedAnnotation {
+            internal: crate::types::type_name(DEPRECATED),
+            values: vec![
+                (
+                    "message".to_string(),
+                    super::AnnoValue::Const(super::IrConst::String(message.as_str().into())),
+                ),
+                (
+                    "level".to_string(),
+                    super::AnnoValue::Enum(
+                        crate::types::type_name(DEPRECATION_LEVEL),
+                        "ERROR".to_string(),
+                    ),
+                ),
+            ],
+            written_order: None,
+        },
+        facts: crate::types::AnnotationSemanticFacts {
+            deprecated_error: true,
+            ..Default::default()
+        },
+    });
+    annotations
+}
+
 #[cfg(test)]
 mod tests {
     use super::{plan, VersionOverload};

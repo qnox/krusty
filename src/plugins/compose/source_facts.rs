@@ -34,6 +34,7 @@ use inline_library_calls::{
 
 /// The Compose facts of one file.
 pub struct ComposeFileFacts {
+    pub(super) file_name: String,
     pub(super) functions: Vec<RestartableFunction>,
     /// The functions that are not composable but take composable lambdas, which the transform
     /// types as the functions they are called as.
@@ -192,6 +193,7 @@ pub(super) enum Memoization {
 }
 
 /// One value parameter of a restartable function.
+#[derive(Clone)]
 pub(super) struct TrackedParameter {
     pub(super) name: String,
     pub(super) ty: Ty,
@@ -1168,6 +1170,7 @@ refusal: true,
             // comes first: by where each ends.
             composable_lambdas.sort_by_key(|lambda| (lambda.offsets.1, lambda.offsets.0));
             ir.compose = Some(Box::new(ComposeFileFacts {
+                file_name: source.file_name.to_owned(),
                 functions,
                 lambda_takers,
                 lambdas: composable_lambdas,

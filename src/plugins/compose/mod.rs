@@ -28,6 +28,7 @@ mod restart_groups;
 mod runtime;
 mod singleton_lambdas;
 mod source_facts;
+mod version_wrappers;
 
 pub use options::ComposeOptions;
 pub use source_facts::ComposeFileFacts;

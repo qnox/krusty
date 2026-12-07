@@ -133,10 +133,7 @@ impl Slots {
             changed: parameters + 1,
             changed_ints,
             default,
-            dirty: facts
-                .parameters
-                .iter()
-                .any(|parameter| parameter.used)
+            dirty: (facts.restartable && facts.parameters.iter().any(|parameter| parameter.used))
                 .then_some(next),
         }
     }
@@ -206,9 +203,12 @@ fn default_bit(index: u32) -> i32 {
 }
 
 pub(super) fn transform(ir: &mut IrFile) {
-    let Some(facts) = ir.compose.take() else {
+    let Some(mut facts) = ir.compose.take() else {
         return;
     };
+    let originals = facts.functions.len();
+    let wrappers = super::version_wrappers::synthesize(ir, &facts.functions, &facts.file_name);
+    facts.functions.extend(wrappers);
     let callees = facts
         .functions
         .iter()
@@ -224,8 +224,11 @@ pub(super) fn transform(ir: &mut IrFile) {
             (function.function, shape)
         })
         .collect::<crate::fx_hash::HashMap<_, _>>();
-    for function in &facts.functions {
+    for (index, function) in facts.functions.iter_mut().enumerate() {
         add_composer_parameters(ir, function);
+        if index >= originals {
+            function.key = super::version_wrappers::source_key(ir, function);
+        }
     }
     for taker in &facts.lambda_takers {
         // An extension receiver precedes the declared parameters in the physical ones.
@@ -1230,9 +1233,7 @@ fn changed_argument(
             ArgumentState::Static => constant |= bits_for_slot(STATIC, slot),
             ArgumentState::Uncertain | ArgumentState::Omitted => {}
             ArgumentState::Forwarded(parent) => {
-                let dirty = caller
-                    .dirty_int(parent / SLOTS_PER_INT as u32)
-                    .expect("a caller that passes on a parameter reads it");
+                let dirty = caller.decided(parent / SLOTS_PER_INT as u32);
                 let parent = parent % SLOTS_PER_INT as u32;
                 let mask = ir.add_expr(IrExpr::Const(IrConst::Int(bits_for_slot(SLOT_MASK, slot))));
                 let bits = ir.add_expr(IrExpr::GetValue(dirty));

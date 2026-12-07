@@ -14,84 +14,13 @@ use super::super::method_defaults::{
 };
 use super::super::*;
 use super::FunctionOverloads;
-use krusty::ir::version_overloads::{plan, VersionOverload};
+use krusty::ir::version_overloads::{plan, wrapper_annotations, VersionOverload};
 
-const INTRODUCED_AT: &str = "kotlin/IntroducedAt";
-const DEPRECATED: &str = "kotlin/Deprecated";
-const DEPRECATION_LEVEL: &str = "kotlin/DeprecationLevel";
-
-/// The version each physical parameter of `fid` was introduced at, `None` for one nothing
-/// introduced.
 pub(super) fn parameter_versions(ir: &IrFile, fid: u32) -> Vec<Option<String>> {
-    let declared = ir.declared_parameters(fid);
-    (0..jvm_function_params(ir, fid).len())
-        .map(|parameter| {
-            declared
-                .annotations_of(parameter)
-                .and_then(parameter_version)
-        })
-        .collect()
-}
-
-pub(super) fn parameter_version(
-    annotations: &krusty::ir::DeclarationAnnotations,
-) -> Option<String> {
-    let annotation = annotations
-        .applications()
-        .find(|annotation| annotation.internal.matches(INTRODUCED_AT))?;
-    annotation
-        .values
-        .iter()
-        .find_map(|(name, value)| match (name.as_str(), value) {
-            ("version", krusty::ir::AnnoValue::Const(krusty::ir::IrConst::String(text))) => {
-                text.as_str().map(str::to_string)
-            }
-            _ => None,
-        })
-}
-
-/// The annotations of the wrapper for `version`: the declaration's, then the deprecation that hides
-/// it from Kotlin callers.
-pub(super) fn wrapper_annotations(
-    declared: &krusty::ir::DeclarationAnnotations,
-    version: Option<&str>,
-) -> krusty::ir::DeclarationAnnotations {
-    let corresponds = match version {
-        Some(version) => format!("version {version}"),
-        None => "the initial version".to_string(),
-    };
-    let message = format!(
-        "This method is kept for binary compatibility purposes, please use the main overload. \
-         This overload corresponds to {corresponds}."
-    );
-    let mut annotations = declared.clone();
-    annotations.push_metadata_visible(krusty::ir::RetainedAnnotation {
-        retention: krusty::types::AnnotationRetention::Runtime,
-        annotation: krusty::ir::AppliedAnnotation {
-            internal: krusty::types::type_name(DEPRECATED),
-            values: vec![
-                (
-                    "message".to_string(),
-                    krusty::ir::AnnoValue::Const(krusty::ir::IrConst::String(
-                        message.as_str().into(),
-                    )),
-                ),
-                (
-                    "level".to_string(),
-                    krusty::ir::AnnoValue::Enum(
-                        krusty::types::type_name(DEPRECATION_LEVEL),
-                        "ERROR".to_string(),
-                    ),
-                ),
-            ],
-            written_order: None,
-        },
-        facts: krusty::types::AnnotationSemanticFacts {
-            deprecated_error: true,
-            ..Default::default()
-        },
-    });
-    annotations
+    krusty::ir::version_overloads::parameter_versions(
+        ir.declared_parameters(fid),
+        jvm_function_params(ir, fid).len(),
+    )
 }
 
 /// Emit every wrapper of `overloads`' function whose parameters `versions` introduces, newest first,
