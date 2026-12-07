@@ -48,12 +48,9 @@ pub(super) fn dependency_superclasses(
             .filter(|ancestor| ancestor.depth != 0)
             .flat_map(move |ancestor| {
                 let name = ancestor.classifier;
-                let aliased_expect =
-                    std::iter::successors(Some(name), |owner| owner.nested_owner())
-                        .any(|owner| index.source_fragments().is_aliased_expect(owner));
-                let realized = aliased_expect
-                    .then(|| index.actualized_expect_target(name))
-                    .flatten();
+                let realized = crate::symbol_source::realized_classifier(name, &|classifier| {
+                    source.actualized_expect(classifier)
+                });
                 // The module's checked common hierarchy names the expect. The dispatch plan
                 // also needs the actual alias target and its own possibly different ancestors.
                 let realized_hierarchy = realized
