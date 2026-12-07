@@ -268,8 +268,9 @@ fn realize_declared_function_names(ir: &mut IrFile) -> Result<(), ModuleRealizat
             .map_err(|()| ModuleRealizationTarget::Function(function))?;
         if let Some(physical) = physical {
             let source_name = ir
-                .fn_source_names
-                .get(&function)
+                .facts(function)
+                .source_name
+                .as_ref()
                 .cloned()
                 .ok_or(ModuleRealizationTarget::Function(function))?;
             names.push((function, source_name, physical.to_owned()));
@@ -294,7 +295,7 @@ fn realize_declared_function_names(ir: &mut IrFile) -> Result<(), ModuleRealizat
         }
     }
     for (function, source_name, name) in names {
-        debug_assert_eq!(ir.fn_source_names.get(&function), Some(&source_name));
+        debug_assert_eq!(ir.facts(function).source_name.as_ref(), Some(&source_name));
         let declaration = ir
             .functions
             .get_mut(function as usize)

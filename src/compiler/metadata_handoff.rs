@@ -406,8 +406,7 @@ fn attach_function_metadata(
         ir.declared_parameters_mut(function_id).annotations = parameter_annotations;
     }
     if let Some(spelling) = published_declaration_spellings(declaration, info, index) {
-        ir.fn_declared_spellings
-            .insert(function_id, spelling.clone());
+        ir.facts_mut(function_id).declared_spellings = Some(spelling.clone());
         if let Some(published) = ir
             .package_functions
             .iter_mut()

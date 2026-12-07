@@ -175,7 +175,12 @@ fn serialized_closure_frames_separate_captures_from_own_parameters() {
             ir.functions[*implementation as usize].params,
             vec![Ty::Int, Ty::String, Ty::Int, Ty::Int]
         );
-        let identities = &ir.fn_params[implementation].identities;
+        let identities = &ir
+            .facts(*implementation)
+            .params
+            .as_ref()
+            .unwrap()
+            .identities;
         for identity in &identities[..2] {
             let IrParameterRole::CapturedValue { capture, .. } = identity.role else {
                 panic!("these captures are values")

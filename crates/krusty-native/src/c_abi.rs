@@ -70,8 +70,9 @@ pub(super) fn file_records(ir: &IrFile, symbols: &mut HashSet<String>) -> Vec<Re
         .filter(|index| is_file_level(ir, *index))
         .collect();
     indexes.sort_by_key(|index| {
-        ir.fn_source_order
-            .get(&(*index as u32))
+        ir.facts((*index as u32))
+            .source_order
+            .as_ref()
             .copied()
             .unwrap_or(u32::MAX)
     });
@@ -206,8 +207,9 @@ fn prototype(symbol: &str, ir: &IrFile, function: u32, params: &[Ty], ret: Ty) -
 }
 
 fn parameter_name(ir: &IrFile, function: u32, index: usize) -> String {
-    ir.fn_params
-        .get(&function)
+    ir.facts(function)
+        .params
+        .as_ref()
         .and_then(|info| info.identities.get(index))
         .and_then(|identity| identity.source_name.clone())
         .filter(|name| is_c_identifier(name))

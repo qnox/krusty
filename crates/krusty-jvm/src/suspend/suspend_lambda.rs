@@ -363,7 +363,7 @@ fn layout(
     site: &Site,
 ) -> Option<(Vec<Capture>, Vec<Parameter>, SuspendLambdaParameters)> {
     let function = &ir.functions[fid as usize];
-    let parameter_info = ir.fn_params.get(&fid)?;
+    let parameter_info = ir.facts(fid).params.as_ref()?;
     let identities = &parameter_info.identities;
     let own_from = site.captures.len();
     if ir.lambda_own_params_from.get(&fid).copied() != Some(own_from as u32)
@@ -715,13 +715,12 @@ fn adopt_lifted_callables(ir: &mut IrFile, fid: u32, class: ClassId) {
 
 fn become_invoke_suspend(ir: &mut IrFile, fid: u32, class: TypeName) {
     let object = Ty::nullable(Ty::obj("kotlin/Any"));
-    ir.fn_params.insert(
-        fid,
-        krusty::ir::FnParamInfo::identities(vec![krusty::ir::IrParameterIdentity::generated(
+    ir.facts_mut(fid).params = Some(krusty::ir::FnParamInfo::identities(vec![
+        krusty::ir::IrParameterIdentity::generated(
             krusty::ir::IrGeneratedParameterRole::Positional { ordinal: 0 },
             Some("$result".to_string()),
-        )]),
-    );
+        ),
+    ]));
     for owner in &mut ir.classes {
         owner.methods.retain(|&method| method != fid);
     }
@@ -743,7 +742,7 @@ fn become_invoke_suspend(ir: &mut IrFile, fid: u32, class: TypeName) {
     ir.lifted_names.remove(&fid);
     ir.shared_capture_parameters
         .retain(|&(function, _), _| function != fid);
-    ir.fn_debug_locals.insert(fid);
+    ir.facts_mut(fid).debug_locals = true;
     // kotlinc writes no nullability annotations on a lambda class's members.
     ir.jvm_nullability_unannotated_methods.insert(fid);
 }

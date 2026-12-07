@@ -947,7 +947,12 @@ impl Emitter<'_> {
                 let length = end.saturating_sub(local.start);
                 local.record(Some(length), &mut scratch);
             }
-            let identities = self.ir.fn_params.get(&impl_fn).map(|info| &info.identities);
+            let identities = self
+                .ir
+                .facts(impl_fn)
+                .params
+                .as_ref()
+                .map(|info| &info.identities);
             let reference_parameters = callable_reference_template(self.ir, argument).is_some();
             let context_local_names = if reference_parameters {
                 None
@@ -1113,7 +1118,12 @@ impl Emitter<'_> {
         count: usize,
         suspend: bool,
     ) -> Vec<Option<String>> {
-        let identities = self.ir.fn_params.get(&impl_fn).map(|info| &info.identities);
+        let identities = self
+            .ir
+            .facts(impl_fn)
+            .params
+            .as_ref()
+            .map(|info| &info.identities);
         let bound_receiver = match self.ir.expr(argument) {
             IrExpr::CallableReference(reference) => {
                 reference.bound_receiver.map(|_| reference.captures.len())

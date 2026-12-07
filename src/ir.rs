@@ -18,6 +18,8 @@ use crate::kt_string::KtString;
 use crate::types::{Ty, TypeName, TypeNameList};
 
 mod checked_klib_facts;
+mod function_facts;
+pub use function_facts::{FunctionFactColumn, FunctionFacts};
 mod checked_klib_sam;
 pub(crate) use checked_klib_facts::{CheckedKlibDependencyFacts, CheckedKlibTypeFacts};
 pub(crate) use checked_klib_sam::{CheckedKlibSamDeclaration, KlibSamKey};
@@ -389,7 +391,7 @@ pub struct IrCheckedClassInitializer {
     pub declaration: crate::fir::DeclarationId,
     pub initialization_order: u32,
     /// The declaration's source position, the key properties (`IrStatic::source_order`,
-    /// `IrCheckedProperty::source_order`) and functions (`IrFile::fn_source_order`) order by.
+    /// `IrCheckedProperty::source_order`) and functions (`FunctionFacts::source_order`) order by.
     pub source_order: u32,
     pub class: ClassId,
     pub body: ExprId,
@@ -2023,21 +2025,6 @@ pub struct IrFile {
     /// function of this file. A target whose companion getter runs first calls it before building
     /// the companion, so touching the companion builds the constants first.
     pub(crate) enum_initializers: crate::fx_hash::HashMap<ClassId, FunId>,
-    /// `FunId` → source parameter names and, when present, default-value expressions.
-    pub fn_params: crate::fx_hash::HashMap<u32, FnParamInfo>,
-    /// How SOURCE spelled a member's declared types, by `FunId` — see [`crate::spelling`].
-    ///
-    /// Class `@Metadata` is built from the IR alone (no AST, no `FrontendSymbols`), so a declared
-    /// type's `typealias` spelling reaches it the same way a parameter's declared `?` does: on a
-    /// side table filled at lowering, where the AST member is still in hand. Only members that
-    /// actually spell an alias get an entry.
-    pub fn_declared_spellings: crate::fx_hash::HashMap<u32, crate::spelling::DeclaredSpellings>,
-    /// Exact source declaration name for every checked function realization. Common lowering
-    /// publishes it while the stable declaration identity is live; a backend may then replace
-    /// [`IrFunction::name`] with a physical spelling such as JVM `@JvmName` or a value-class mangle.
-    /// Metadata, reflection, and receiver-name projection consume this semantic name and never
-    /// recover it from the realized function spelling.
-    pub fn_source_names: crate::fx_hash::HashMap<u32, String>,
     /// Bodyless dependency functions the target imports from its host ([`IrHostImport`]).
     pub host_imports: crate::fx_hash::HashMap<FunId, IrHostImport>,
     /// The same, for a CLASS HEADER (supertypes, primary-constructor parameters, type-parameter
@@ -2183,8 +2170,6 @@ pub struct IrFile {
     /// exact static storage that will own them.
     pub(crate) companion_block_field_annotations:
         crate::fx_hash::HashMap<crate::fir::PropertyId, DeclarationAnnotations>,
-    /// Function id → checked non-default Kotlin return-value status, which Kotlin metadata records.
-    pub fn_return_value_statuses: crate::fx_hash::HashMap<u32, crate::types::ReturnValueStatus>,
     /// Class identity → per-primary-constructor-parameter checked default expression (`None` =
     /// required). This is the target-neutral constructor contract. A target backend consumes it when
     /// choosing that class's physical default-argument ABI; common lowering does not distinguish value
@@ -2440,30 +2425,10 @@ pub struct IrFile {
     pub prop_decl_lines: crate::fx_hash::HashMap<(TypeName, String), u32>,
     /// The source position of every function declaration (`src/ir/function_positions.rs`).
     pub(crate) function_positions: function_positions::IrFunctionPositions,
+    /// The declaration facts of every function, by [`FunId`] (`src/ir/function_facts.rs`).
+    pub function_facts: FunctionFactColumn,
     /// The declared parameter facts of every function (`src/ir/declared_parameters.rs`).
     pub(crate) declared_parameters: declared_parameters::IrDeclaredParameterColumn,
-    /// Functions whose debug representation retains receiver/parameter bindings even when the body
-    /// deliberately has no executable source line. Generated declarations use this explicit
-    /// source/debug contract instead of inventing a line merely to retain their binding names.
-    pub fn_debug_locals: crate::fx_hash::HashSet<FunId>,
-    /// FunId → the SOURCE BYTE OFFSET of the declaration a class member realizes (a property's
-    /// accessors carry the property's offset). kotlinc emits class members in DECLARATION order,
-    /// interleaving property accessors among functions; lowering groups them by kind, so the JVM
-    /// emitter re-sorts its emission (only) by this key. A method with no entry (a data-class
-    /// synthetic, an appended lambda impl, an access bridge) keeps its position after the declared
-    /// members. Resolution-facing indexes never see the sorted order.
-    pub fn_source_order: crate::fx_hash::HashMap<u32, u32>,
-    /// FunId → the position this `suspend` function's continuation class takes in the
-    /// generated-class sequence its enclosing scope numbers, 1-based in declaration order.
-    ///
-    /// That sequence is shared with the anonymous objects those bodies declare, and the pass that
-    /// names them is the only one that can say which positions it left free. This is that answer,
-    /// carried as provenance; the JVM backend is where it becomes a class name. A suspend function
-    /// with no entry has no source declaration behind it.
-    pub fn_continuation_ordinal: crate::fx_hash::HashMap<u32, u32>,
-    /// The declared `contract { … }` of a member function, a Kotlin declaration fact the class's
-    /// metadata records. A package function carries its own on [`IrPackageFunction`].
-    pub fn_contracts: crate::fx_hash::HashMap<u32, crate::contracts::ResolvedContract>,
     /// Class fq-internal-name → its generic-signature SHAPE (type parameters + bounds), for a generic
     /// class. The JVM backend formats it into the class `Signature` attribute.
     class_signatures: crate::fx_hash::HashMap<TypeName, IrGenericSig>,
@@ -2886,7 +2851,7 @@ impl IrFile {
     }
 
     pub fn param_defaults(&self, fid: u32) -> Option<&Vec<Option<ExprId>>> {
-        self.fn_params.get(&fid)?.defaults.as_ref()
+        self.facts(fid).params.as_ref()?.defaults.as_ref()
     }
     pub fn has_param_defaults(&self, fid: u32) -> bool {
         self.param_defaults(fid).is_some()
@@ -2894,7 +2859,10 @@ impl IrFile {
     /// Whether `fid`'s registered defaults are STUB-ONLY (see [`FnParamInfo::stub_only`]): call-site
     /// routing that would evaluate or delegate to them outside the `$default` stub must decline.
     pub fn param_defaults_stub_only(&self, fid: u32) -> bool {
-        self.fn_params.get(&fid).is_some_and(|info| info.stub_only)
+        self.facts(fid)
+            .params
+            .as_ref()
+            .is_some_and(|info| info.stub_only)
     }
     pub fn expr(&self, id: ExprId) -> &IrExpr {
         &self.exprs[id as usize]
@@ -2932,6 +2900,27 @@ impl IrFile {
         }
         self.exprs.push(e);
         id
+    }
+    /// The declaration facts of function `function`.
+    pub fn facts(&self, function: FunId) -> &FunctionFacts {
+        self.function_facts.get(function)
+    }
+    pub fn facts_mut(&mut self, function: FunId) -> &mut FunctionFacts {
+        self.function_facts.get_mut(function)
+    }
+    /// Every function with its exact source declaration name, in declaration order.
+    pub fn source_named_functions(&self) -> impl Iterator<Item = (FunId, &String)> {
+        self.function_facts
+            .iter()
+            .filter_map(|(function, facts)| Some((function, facts.source_name.as_ref()?)))
+    }
+    /// Every function whose declared types spell a `typealias`, in declaration order.
+    pub fn declared_spelling_functions(
+        &self,
+    ) -> impl Iterator<Item = (FunId, &crate::spelling::DeclaredSpellings)> {
+        self.function_facts
+            .iter()
+            .filter_map(|(function, facts)| Some((function, facts.declared_spellings.as_ref()?)))
     }
     pub fn add_fun(&mut self, f: IrFunction) -> FunId {
         let id = self.functions.len() as u32;

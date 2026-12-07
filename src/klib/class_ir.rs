@@ -369,7 +369,7 @@ fn prepared_class(
             class_parameters,
         )?;
         body_members.push((
-            Some(*ir.fn_source_order.get(&function)?),
+            Some(*ir.facts(function).source_order.as_ref()?),
             None,
             PreparedMember::Function(prepared),
         ));

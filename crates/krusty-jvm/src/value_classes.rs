@@ -825,8 +825,10 @@ pub(crate) fn lower_value_classes(
         let receivers = usize::from(f.is_static && f.dispatch_receiver.is_some())
             + usize::from(ir.extension_receiver_fns.contains(&(fid as u32)));
         let defaults = ir
-            .fn_params
-            .get(&(fid as u32))
+            .function_facts
+            .get(fid as u32)
+            .params
+            .as_ref()
             .and_then(|p| p.defaults.as_ref());
         for (idx, p) in f.params.iter_mut().enumerate() {
             // A lifted lambda's OWN value-class parameter arrives BOXED through the `FunctionN`

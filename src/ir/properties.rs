@@ -174,7 +174,7 @@ pub struct IrCheckedProperty {
     /// present. A representation-dependent clash belongs to the accessor, not the whole property.
     pub getter_diagnostic_span: Option<crate::diag::Span>,
     pub setter_diagnostic_span: Option<crate::diag::Span>,
-    /// The declaration's stable source position, the key its accessors take in `fn_source_order`.
+    /// The declaration's stable source position, the key its accessors take in `FunctionFacts::source_order`.
     pub source_order: u32,
     /// Source declaration line accepted while the bounded Pass-2 syntax unit is live. This is
     /// output metadata, not a source locator: property realization copies it to the common-IR

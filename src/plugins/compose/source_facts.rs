@@ -898,8 +898,9 @@ refusal: true,
             }
             answered_lambdas.extend(lambda_arguments.iter().map(|argument| argument.lambda));
             let name = ir
-                .fn_source_names
-                .get(&function)
+                .facts(function)
+                .source_name
+                .as_ref()
                 .cloned()
                 .unwrap_or_else(|| declared.name.clone());
             // An extension receiver leads the physical parameters; the declared values follow it.
@@ -1798,8 +1799,9 @@ fn callee_name<'a>(
     }
     let function = callee.source_function()?;
     Some(
-        ir.fn_source_names
-            .get(&function)
+        ir.facts(function)
+            .source_name
+            .as_ref()
             .unwrap_or(&ir.functions[function as usize].name),
     )
 }
@@ -1887,8 +1889,9 @@ impl FunctionNames {
         lambdas: &[Option<u32>],
     ) -> Self {
         let name = ir
-            .fn_source_names
-            .get(&declaration.function)
+            .facts(declaration.function)
+            .source_name
+            .as_ref()
             .cloned()
             .unwrap_or_else(|| declaration.name.clone());
         let qualified = if package.is_empty() {
@@ -2542,8 +2545,9 @@ fn composable_arity(
         return None;
     };
     let spelled = ir
-        .fn_declared_spellings
-        .get(&function)
+        .facts(function)
+        .declared_spellings
+        .as_ref()
         .and_then(|spellings| spellings.params.get(index))?;
     (matches!(signature.ret.kind(), TyKind::Unit)
         && signature.context_count == 0
@@ -2679,8 +2683,9 @@ fn lambda_parameters(
     let declared = &ir.functions[implementation as usize].params[captures as usize..];
     let used = used_parameters(ir, &[block], captures, declared.len() as u32);
     let identities = ir
-        .fn_params
-        .get(&implementation)
+        .facts(implementation)
+        .params
+        .as_ref()
         .map(|parameters| &parameters.identities[captures as usize..]);
     declared
         .iter()
@@ -2852,9 +2857,8 @@ fn reject_composable_types(
 ) {
     let names_composable = |spelled: &crate::ir::Spelled| spelled_mentions(spelled, composable);
     let functions = ir
-        .fn_declared_spellings
-        .iter()
-        .filter(|(&function, spellings)| {
+        .declared_spelling_functions()
+        .filter(|&(function, spellings)| {
             names_composable(&spellings.ret)
                 || names_composable(&spellings.receiver)
                 || (0..)
@@ -2871,7 +2875,7 @@ fn reject_composable_types(
         })
         .map(|_| "a property");
     let mut names = functions
-        .map(|(&function, _)| ir.functions[function as usize].name.as_str())
+        .map(|(function, _)| ir.functions[function as usize].name.as_str())
         .chain(properties)
         .map(str::to_string)
         .collect::<Vec<_>>();

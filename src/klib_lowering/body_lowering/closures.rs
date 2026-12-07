@@ -62,8 +62,9 @@ impl BodyLowering<'_> {
                 capturer,
                 &self
                     .ir
-                    .fn_params
-                    .get(&self.function.function)
+                    .facts(self.function.function)
+                    .params
+                    .as_ref()
                     .expect("a body publishes its parameters")
                     .captured_receivers,
                 self.ir
@@ -167,8 +168,9 @@ impl BodyLowering<'_> {
         self.ir
             .set_method_visibility(implementation, crate::types::Visibility::Private);
         self.ir
-            .fn_params
-            .get_mut(&implementation)
+            .facts_mut(implementation)
+            .params
+            .as_mut()
             .expect("a closure publishes its parameters")
             .captured_receivers = receivers;
         // The body may return from this declaration when the closure is inlined into it. An
