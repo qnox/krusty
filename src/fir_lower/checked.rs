@@ -1600,7 +1600,20 @@ impl BodyLowering<'_> {
 }
 
 pub(super) fn lower_substitutions(values: &[FirTypeSubstitution]) -> Vec<IrCheckedSubstitution> {
-    IrCheckedSubstitution::lower(values)
+    values
+        .iter()
+        .map(|substitution| IrCheckedSubstitution {
+            parameter: substitution.parameter,
+            reified: substitution.reified,
+            value: substitution.value.get(),
+            reified_runtime: substitution.reified_runtime.get(),
+            additional_bounds: substitution
+                .additional_bounds
+                .iter()
+                .map(|bound| bound.get())
+                .collect(),
+        })
+        .collect()
 }
 
 pub(super) fn lower_fir_intrinsic(operation: &crate::fir::FirIntrinsic) -> crate::ir::IrIntrinsic {

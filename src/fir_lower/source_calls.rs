@@ -431,27 +431,7 @@ impl BodyLowering<'_> {
             .iter()
             .map(|parameter| parameter.get())
             .collect::<Vec<_>>();
-        // The JVM inlines a suspending literal into the current method before transforming its
-        // coroutine. Keep the structural expansion when the body itself is an inline template
-        // (its caller still owns the source map), or when the literal exits its caller's frame.
-        let compiled_suspend_lambda = self.ir.same_module_inlining()
-            == crate::ir::SameModuleInlining::CompiledBodies
-            && self.inline_declaration.is_none()
-            && inline.can_inline()
-            && matches!(inline_plan, Some(crate::fir::FirInlineBodyPlan::InvokeLambda { lambda_parameter, .. })
-            if arguments.iter().any(|argument| {
-                let IrCheckedArgument::Expression { parameter, value, .. } = *argument else {
-                    return false;
-                };
-                if parameter != *lambda_parameter {
-                    return false;
-                }
-                let IrExpr::Lambda { inline_body: Some(body), .. } = *self.ir.expr(value) else {
-                    return false;
-                };
-                self.operand_suspends(body) && !self.ir.record_lambda_exit(body)
-            }));
-        if let Some(plan) = inline_plan.filter(|_| !compiled_suspend_lambda) {
+        if let Some(plan) = inline_plan {
             // A checked plan is an obligation, not an optimization hint. If its already-validated
             // operands cannot be materialized, propagate failure to `checked_call` as an unsupported
             // external call; never retry the same source as an ordinary dependency invocation.

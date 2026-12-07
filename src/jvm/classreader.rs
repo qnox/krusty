@@ -6,7 +6,7 @@
 //! Also reads the `@kotlin.Metadata` annotation (RuntimeVisibleAnnotations) to extract the `d2`
 //! string table, which contains type-alias targets used by `classpath.rs` for type resolution.
 
-use super::java_nullability_qualifiers::descriptor_nullability;
+use super::java_nullability_qualifiers::descriptor_nullability_qualifier;
 use crate::kt_string::KtString;
 use crate::language_version::LanguageVersion;
 use crate::libraries::AnnotationElementDefault;
@@ -221,13 +221,6 @@ struct RawMember {
 /// does not evaluate. It carries no value: the element declares a default, and none is known.
 pub(crate) const UNEVALUATED_ANNOTATION_DEFAULT: &str = "krusty/UnevaluatedAnnotationDefault";
 
-/// A declaration-site nullability annotation and the qualifier identity that stated it.
-#[derive(Default)]
-struct StatedNullability {
-    value: Option<JavaNullability>,
-    identity: Option<TypeName>,
-}
-
 #[derive(Default)]
 struct MemberAttributes {
     signature: Option<String>,
@@ -236,10 +229,7 @@ struct MemberAttributes {
     annotation_default: Option<AnnotationElementDefault>,
     const_value: Option<ConstVal>,
     parameter_nullability: Vec<Option<JavaNullability>>,
-    /// The declaration annotation's identity, parallel to [`Self::parameter_nullability`], so a
-    /// type-use copy of that same annotation can be told from a different qualifier.
-    parameter_nullability_identity: Vec<Option<TypeName>>,
-    declaration_nullability: StatedNullability,
+    declaration_nullability: Option<JavaNullability>,
     /// The qualifiers on the types written inside the member's result and parameter types.
     type_argument_nullability: TypeArgumentQualifiers,
     parameter_access: Vec<u16>,
@@ -1198,7 +1188,7 @@ pub fn parse_class(bytes: &[u8]) -> Result<ClassInfo, ReadError> {
                 .const_value
                 .filter(|_| member.access & ACC_FINAL != 0),
             signature: member.attributes.signature,
-            nullability: member.attributes.declaration_nullability.value,
+            nullability: member.attributes.declaration_nullability,
             type_argument_nullability: member.attributes.type_argument_nullability.result,
             deprecation: member.attributes.deprecation.declared(kotlin_class),
             annotated: !member.attributes.annotations.identities.is_empty(),
@@ -1263,7 +1253,7 @@ pub fn parse_class(bytes: &[u8]) -> Result<ClassInfo, ReadError> {
             signature: member.attributes.signature,
             parameter_nullability: member.attributes.parameter_nullability,
             parameter_names: member.attributes.parameter_names,
-            return_nullability: member.attributes.declaration_nullability.value,
+            return_nullability: member.attributes.declaration_nullability,
             type_argument_nullability: member.attributes.type_argument_nullability,
             deprecated_hidden: member.attributes.deprecated_hidden,
             deprecated_hidden_since: member.attributes.deprecated_hidden_since,
@@ -1902,12 +1892,7 @@ fn read_member_attributes(r: &mut Reader, cp: &[C]) -> Result<MemberAttributes, 
                     || s == "RuntimeInvisibleParameterAnnotations" =>
             {
                 let body = r.take(len)?;
-                read_parameter_nullability(
-                    body,
-                    cp,
-                    &mut attributes.parameter_nullability,
-                    &mut attributes.parameter_nullability_identity,
-                )?;
+                read_parameter_nullability(body, cp, &mut attributes.parameter_nullability)?;
             }
             Some(C::Utf8(s))
                 if s == "RuntimeVisibleTypeAnnotations"
@@ -1955,60 +1940,30 @@ fn read_member_attributes(r: &mut Reader, cp: &[C]) -> Result<MemberAttributes, 
             }
         }
     }
-    // Kotlin flattens a qualifier on any nested-class segment onto the member result. A declaration
-    // annotation still takes precedence over a type-use annotation on that same outer type. javac
-    // also copies a declaration annotation onto the type path that is its real position (an array
-    // component or a type argument). That copy is the same annotation, so it does not qualify the
-    // member type a second time. A different annotation on the member type still does.
+    // Kotlin flattens a qualifier on any nested-class segment onto the member result. Declaration
+    // annotations still take precedence when both encodings are present.
     let type_use = std::mem::take(&mut attributes.type_use_nullability);
     attributes.type_argument_nullability = type_use.arguments;
-    if duplicated_inner_qualifier(
-        attributes.declaration_nullability.identity,
-        &type_use.inner_member_identities,
-    ) {
-        attributes.declaration_nullability.value = None;
-    }
-    attributes.declaration_nullability.value =
-        attributes.declaration_nullability.value.or(type_use.member);
-    let parameter_count = attributes
-        .parameter_nullability
-        .len()
-        .max(type_use.parameters.len());
-    if attributes.parameter_nullability.len() < parameter_count {
+    attributes.declaration_nullability = attributes.declaration_nullability.or(type_use.member);
+    if attributes.parameter_nullability.len() < type_use.parameters.len() {
         attributes
             .parameter_nullability
-            .resize(parameter_count, None);
+            .resize(type_use.parameters.len(), None);
     }
-    // A component annotation has no outer parameter entry. Walk every parameter, not only the
-    // ones that also carry a type-use annotation on the parameter type itself.
-    for (index, slot) in attributes.parameter_nullability.iter_mut().enumerate() {
-        let identity = attributes
-            .parameter_nullability_identity
-            .get(index)
-            .copied()
-            .flatten();
-        let inner = type_use
-            .inner_parameter_identities
-            .get(index)
-            .map(Vec::as_slice)
-            .unwrap_or(&[]);
-        if duplicated_inner_qualifier(identity, inner) {
-            *slot = None;
-        }
-        *slot = slot.or(type_use.parameters.get(index).copied().flatten());
+    for (slot, type_use) in attributes
+        .parameter_nullability
+        .iter_mut()
+        .zip(type_use.parameters)
+    {
+        *slot = slot.or(type_use);
     }
     Ok(attributes)
-}
-
-/// Whether `identity` is a declaration annotation javac also wrote on a type inside the member.
-fn duplicated_inner_qualifier(identity: Option<TypeName>, inner: &[TypeName]) -> bool {
-    identity.is_some_and(|identity| inner.contains(&identity))
 }
 
 fn read_declaration_annotations(
     body: &[u8],
     cp: &[C],
-    nullability_out: &mut StatedNullability,
+    nullability_out: &mut Option<JavaNullability>,
     deprecated_hidden_out: &mut bool,
     deprecated_hidden_since_out: &mut Option<LanguageVersion>,
     deprecation_out: &mut DeprecationAttributes,
@@ -2023,8 +1978,7 @@ fn read_declaration_annotations(
     for _ in 0..annotation_count {
         let start = r.i;
         let annotation = utf8(r.u2()?);
-        let recognized = descriptor_nullability(annotation);
-        let stated = recognized.is_none();
+        let stated = descriptor_nullability_qualifier(annotation).is_none();
         let deprecating = DeprecationAttributes::states_deprecation(annotation);
         if stated {
             annotations_out
@@ -2049,14 +2003,15 @@ fn read_declaration_annotations(
             deprecation_out.note(&annotation);
             continue;
         }
+        let nullability =
+            descriptor_nullability_qualifier(annotation).map(|qualifier| qualifier.nullability);
         let pair_count = r.u2()?;
         for _ in 0..pair_count {
             r.u2()?;
             read_element_value(&mut r, cp, ElementValueExtract::Skip)?;
         }
-        if let Some((identity, qualifier)) = recognized {
-            nullability_out.value = Some(qualifier.nullability);
-            nullability_out.identity = Some(identity);
+        if nullability.is_some() {
+            *nullability_out = nullability;
         }
     }
     Ok(())

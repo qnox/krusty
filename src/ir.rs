@@ -323,24 +323,6 @@ pub struct IrCheckedSubstitution {
 }
 
 impl IrCheckedSubstitution {
-    /// The common-IR form of checked FIR type arguments.
-    pub fn lower(values: &[crate::fir::FirTypeSubstitution]) -> Vec<Self> {
-        values
-            .iter()
-            .map(|substitution| Self {
-                parameter: substitution.parameter,
-                reified: substitution.reified,
-                value: substitution.value.get(),
-                reified_runtime: substitution.reified_runtime.get(),
-                additional_bounds: substitution
-                    .additional_bounds
-                    .iter()
-                    .map(|bound| bound.get())
-                    .collect(),
-            })
-            .collect()
-    }
-
     /// This substitution for the same-ordinal type parameter of `callable`, when it binds a type
     /// parameter of a dependency function: a call rewritten to another generic dependency function
     /// that declares its parameters in the same order.

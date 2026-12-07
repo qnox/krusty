@@ -4,7 +4,7 @@
 //! A Java result additionally records how kotlinc's signature enhancement may treat it
 //! ([`ResultEnhancement`]).
 
-use super::super::classreader::{TypeArgumentQualifier, TypeArgumentQualifiers, TypePathStep};
+use super::super::classreader::{TypeArgumentQualifier, TypePathStep};
 use super::super::JavaNullability;
 use crate::libraries::ResultEnhancement;
 use crate::types::{Ty, TyKind, TypeName};
@@ -29,36 +29,6 @@ pub(super) fn java_field_type(
 
 pub(super) fn java_type_nullability(ty: Ty, nullability: Option<JavaNullability>) -> Ty {
     java_qualified_type(ty, nullability, &[])
-}
-
-/// Qualify a Java method's descriptor types. A method without a generic `Signature` still carries
-/// type-use annotations: an array component is argument 0 of `kotlin.Array`, and the same
-/// annotations on written type arguments. `raw` publishes an erased classifier when the method
-/// wrote no signature.
-pub(super) fn qualify_descriptor_types(
-    params: &mut [Ty],
-    ret: &mut Ty,
-    parameter_nullability: &[Option<JavaNullability>],
-    return_nullability: Option<JavaNullability>,
-    qualifiers: &TypeArgumentQualifiers,
-    raw: &impl Fn(Ty) -> Ty,
-) {
-    for (index, parameter) in params.iter_mut().enumerate() {
-        let argument_qualifiers = qualifiers
-            .parameters
-            .get(index)
-            .map_or(&[][..], Vec::as_slice);
-        *parameter = raw(java_qualified_type(
-            super::return_types::java_collection_return_lower_bound(*parameter),
-            parameter_nullability.get(index).copied().flatten(),
-            argument_qualifiers,
-        ));
-    }
-    *ret = raw(java_qualified_type(
-        super::return_types::java_collection_return_lower_bound(*ret),
-        return_nullability,
-        &qualifiers.result,
-    ));
 }
 
 /// A Java member type with the nullability `TYPE_USE` annotations state on it

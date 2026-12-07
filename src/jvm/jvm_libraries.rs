@@ -1292,15 +1292,17 @@ impl JvmLibraries {
                         Some(_) => ty,
                         None => self.java_raw_occurrences(ty),
                     };
-                    java_nullability::qualify_descriptor_types(
-                        &mut params,
-                        &mut ret,
-                        &m.parameter_nullability,
-                        m.return_nullability,
-                        &m.type_argument_nullability,
-                        &raw,
-                    );
+                    for (index, parameter) in params.iter_mut().enumerate() {
+                        *parameter = raw(java_type_nullability(
+                            java_collection_return_lower_bound(*parameter),
+                            m.parameter_nullability.get(index).copied().flatten(),
+                        ));
+                    }
                     params.drain(..constructor_enclosing_prefix);
+                    ret = raw(java_type_nullability(
+                        java_collection_return_lower_bound(ret),
+                        m.return_nullability,
+                    ));
                 }
                 // Kotlin metadata defines the SOURCE declarations. The class file only realizes
                 // those declarations physically. An unmatched method in a Kotlin class is compiler

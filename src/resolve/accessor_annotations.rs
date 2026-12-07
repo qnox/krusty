@@ -62,10 +62,12 @@ impl Checker<'_> {
                     .internal
                     .matches(super::parameter_defaults::INTRODUCED_AT)
             });
-        if versioned {
-            self.check_introduced_parameter_requiredness(
+        let diagnostic = crate::diag::names::INVALID_VERSIONING_ON_NON_OPTIONAL;
+        if versioned && !self.suppresses_diagnostic(diagnostic.as_str()) {
+            self.diags.error_named(
                 Span::new(annotation.at, annotation.application_end),
-                false,
+                diagnostic,
+                "'@IntroducedAt' annotation can only be added to parameters with default values.",
             );
         }
     }

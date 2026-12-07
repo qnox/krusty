@@ -2,7 +2,7 @@
 
 use crate::types::TypeName;
 
-use super::{CallableId, DeclarationId, FirTypeSubstitution, PropertyId, ResolvedTy};
+use super::{CallableId, DeclarationId, PropertyId, ResolvedTy};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum FirPropertyDispatch {
@@ -109,11 +109,6 @@ pub enum FirPropertyReferenceTarget {
         setter: Option<Box<FirPropertyTarget>>,
         extension_receiver: bool,
         property_type: ResolvedTy,
-        /// The reference's type arguments keyed to the setter declaration. A reference carries
-        /// one instantiation of its property; the checked substitutions of the node name the
-        /// getter, and a write through the setter names the setter's own type parameters. Empty
-        /// without a setter.
-        setter_substitutions: Box<[FirTypeSubstitution]>,
     },
 }
 

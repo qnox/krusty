@@ -46,22 +46,6 @@ pub(super) fn emitted_dependency_targets(
                         targets.push((expression, callable, false));
                     }
                 }
-                IrCheckedOperation::PropertyReference {
-                    target: crate::fir::FirPropertyReferenceTarget::External { getter, setter, .. },
-                    ..
-                } => {
-                    let accessors = std::iter::once((getter, false))
-                        .chain(setter.iter().map(|setter| (setter, true)));
-                    for (accessor, write) in accessors {
-                        let crate::fir::FirPropertyTarget::External { property, .. } = &**accessor
-                        else {
-                            continue;
-                        };
-                        if let Some(callable) = property_accessor(*property, write)? {
-                            targets.push((expression, callable, false));
-                        }
-                    }
-                }
                 _ => {}
             },
             _ => {}
@@ -71,7 +55,7 @@ pub(super) fn emitted_dependency_targets(
 }
 
 /// The exact external callables `source` emits a use of, its property reads and writes through
-/// their selected accessors, and its property references through the accessors they call.
+/// their selected accessors.
 fn emitted_file_targets(
     source: &CheckedIrFile<'_>,
 ) -> Result<Vec<(crate::ir::ExprId, crate::fir::ExternalCallableId, bool)>, String> {

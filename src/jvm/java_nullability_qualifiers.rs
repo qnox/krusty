@@ -74,18 +74,18 @@ fn qualifiers() -> &'static [(TypeName, NullabilityQualifier); 4] {
 /// this boundary and never becomes semantic lookup input afterward. The qualifier identities are
 /// interned before the descriptor is looked up, so a descriptor whose identity was never interned
 /// names none of them and is answered without interning it.
-pub(crate) fn descriptor_nullability(descriptor: &str) -> Option<(TypeName, NullabilityQualifier)> {
+pub(crate) fn descriptor_nullability_qualifier(descriptor: &str) -> Option<NullabilityQualifier> {
     let internal = descriptor.strip_prefix('L')?.strip_suffix(';')?;
-    // Intern the qualifier table before the lookup. A descriptor whose identity was never interned
-    // names none of them and must not be interned by the question itself.
-    let _ = qualifiers();
+    let qualifiers = qualifiers();
     let identity = existing_type_name(internal)?;
-    nullability_qualifier(identity).map(|facts| (identity, facts))
+    qualifiers
+        .iter()
+        .find_map(|&(qualifier, facts)| (qualifier == identity).then_some(facts))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{descriptor_nullability, JavaNullability};
+    use super::{descriptor_nullability_qualifier, JavaNullability};
     use crate::types::existing_type_name;
 
     #[test]
@@ -113,7 +113,7 @@ mod tests {
             ),
         ];
         for (descriptor, nullability, permits_declaration_site) in recognized {
-            let (_, qualifier) = descriptor_nullability(descriptor).expect(descriptor);
+            let qualifier = descriptor_nullability_qualifier(descriptor).expect(descriptor);
             assert_eq!(qualifier.nullability, nullability, "{descriptor}");
             assert_eq!(
                 qualifier.permits_declaration_site, permits_declaration_site,
@@ -122,8 +122,8 @@ mod tests {
         }
 
         let unrecognized = "nullability/qualifier/test/NeverInterned";
-        assert!(descriptor_nullability(&format!("L{unrecognized};")).is_none());
+        assert!(descriptor_nullability_qualifier(&format!("L{unrecognized};")).is_none());
         assert_eq!(existing_type_name(unrecognized), None);
-        assert!(descriptor_nullability("I").is_none());
+        assert!(descriptor_nullability_qualifier("I").is_none());
     }
 }

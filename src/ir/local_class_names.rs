@@ -349,7 +349,6 @@ fn property_reference_target(
             getter,
             setter,
             property_type,
-            setter_substitutions,
             ..
         } => {
             if let Some(owner) = reflection_owner {
@@ -360,13 +359,6 @@ fn property_reference_target(
                 property_target(setter, names);
             }
             resolved_ty(property_type, names);
-            for substitution in setter_substitutions.iter_mut() {
-                resolved_ty(&mut substitution.value, names);
-                resolved_ty(&mut substitution.reified_runtime, names);
-                for bound in substitution.additional_bounds.iter_mut() {
-                    resolved_ty(bound, names);
-                }
-            }
         }
     }
 }

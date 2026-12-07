@@ -273,7 +273,6 @@ pub(super) fn realize(
                 setter,
                 extension_receiver,
                 property_type,
-                setter_substitutions: _,
             } => external_property(
                 callables,
                 reflection_owner.map(krusty::fir::ResolvedTy::get),
