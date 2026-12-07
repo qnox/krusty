@@ -403,9 +403,7 @@ pub(super) fn record(
             .collect::<Vec<_>>();
         let parameter_count = lambdas.len() as u32;
         if plain {
-            if let Some(what) =
-                unsupported_plain_body(ir, declaration.function, &body, &calls, &lambdas)
-            {
+            if let Some(what) = unsupported_plain_body(ir, &body, &calls, &lambdas) {
                 rejections.push(PluginRejection {
                     refusal: true,
                     span,
@@ -1310,23 +1308,16 @@ fn unsupported_declaration(
 }
 
 /// What a composable function with a result does that the pass does not cover yet. The function
-/// has no group, so its body makes no composable call and writes no lambda, takes no default
-/// argument, and its one `return` ends the body.
+/// has no group, so its body makes no composable call and writes no lambda. Its one `return` ends
+/// the body.
 fn unsupported_plain_body(
     ir: &IrFile,
-    function: FunId,
     body: &FunctionBody,
     calls: &HashMap<ExprId, ComposableCall>,
     lambdas: &[Option<u32>],
 ) -> Option<&'static str> {
     if lambdas.iter().any(Option::is_some) {
         return Some("a composable function with a result and a composable lambda parameter");
-    }
-    if ir
-        .param_defaults(function)
-        .is_some_and(|defaults| defaults.iter().any(Option::is_some))
-    {
-        return Some("a composable function with a result and a default argument");
     }
     let Some((&last, leading)) = body.statements.split_last() else {
         return Some("a composable function with a result and no `return`");
