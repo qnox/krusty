@@ -214,7 +214,7 @@ pub(super) fn score_with_declaration(
                 && checker.collection_literal_target_available(expected);
         let contextual_name = checker
             .postponed_context_sensitive_name(scope, argument)
-            .is_some_and(|name| checker.context_sensitive_name_matches(name, expected));
+            .is_some_and(|name| checker.context_sensitive_name_matches(scope, name, expected));
         crate::trace_compiler!(
                 "expected_call",
                 "score argument={argument:?} parameter={parameter} expected={expected:?} actual={semantic_actual:?} exact={}",
