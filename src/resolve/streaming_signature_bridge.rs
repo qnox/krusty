@@ -3737,6 +3737,12 @@ pub(crate) fn finalized_streamed_signature_index(
     );
     let solver_diagnostics = semantics.diagnostics.borrow().len();
     if !failed.is_empty() || !finalization_failures.is_empty() {
+        if std::env::var_os("KRUSTY_FRAGMENT_DIAGNOSTIC_TRACE").is_some() {
+            for id in failed.iter().copied().chain(finalization_failures.iter().map(|(id, _)| *id)) {
+                eprintln!("fragment signature failure: {id:?}: {:?} / {:?}", headers.stub(id), headers.syntax.declaration(id));
+            }
+            eprintln!("fragment signature diagnostics: {finalization_failures:?}");
+        }
         crate::trace_compiler!(
             "fir",
             "signature publication declined before_solver={failed:?} solver={finalization_failures:?}",
