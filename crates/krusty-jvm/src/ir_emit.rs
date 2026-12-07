@@ -208,7 +208,7 @@ use class_metadata::build_class_metadata;
 #[cfg(test)]
 use class_metadata::build_class_metadata_with_facts;
 mod constructor_delegation_arguments;
-mod jvm_overloads;
+pub(super) mod jvm_overloads;
 pub(super) mod jvm_static_members;
 mod method_copies;
 mod method_placement;

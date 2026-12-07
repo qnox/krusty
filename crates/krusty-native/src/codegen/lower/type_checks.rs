@@ -167,6 +167,19 @@ impl<'a> FileLowering<'a> {
         {
             return self.import_data(symbol).map(Some);
         }
+        if let Some(classifier) = target
+            .obj_internal()
+            .and_then(krusty::libraries::function_classifiers::classifier)
+            .filter(|classifier| classifier.is_reflective())
+        {
+            return match super::classifier_shapes::reflective_function_symbol(
+                classifier.arity(),
+                classifier.is_suspend(),
+            ) {
+                Some(symbol) => self.import_data(&symbol).map(Some),
+                None => Ok(None),
+            };
+        }
         let symbol = match target {
             Ty::String => "kt_type_string",
             Ty::Boolean => "kt_type_boolean",
@@ -417,6 +430,28 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         else {
             return Ok(value);
         };
+        self.checked_reference(value, ty, descriptor)
+    }
+
+    /// Check the argument a boxed function invocation gives to its typed body. The argument
+    /// stays boxed here so that the ordinary carrier conversion can also read a primitive.
+    pub(super) fn check_function_argument(
+        &mut self,
+        value: Value,
+        tested: Ty,
+    ) -> Result<Value, Unsupported> {
+        let Some(descriptor) = self.instance_check_descriptor(tested)? else {
+            return Ok(value);
+        };
+        self.checked_reference(value, tested, descriptor)
+    }
+
+    fn checked_reference(
+        &mut self,
+        value: Value,
+        ty: Ty,
+        descriptor: DataId,
+    ) -> Result<Value, Unsupported> {
         // The bound of a type parameter keeps its own nullability: `T : CharSequence?` admits null
         // although the bare `T` does not say so.
         let helper = if ty.is_nullable() {
@@ -533,8 +568,8 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         declaration_result: bool,
         function_interface: Option<TypeCheckRole>,
     ) -> Result<Option<Value>, Unsupported> {
-        // This exact coercion was placed between a call's declared result and the substitution
-        // selected at the call site. A bare type parameter physically returns a reference, but
+        // This coercion converts a declaration result to its selected use-site type. A getter
+        // read records its declaration type like a call does. A bare type parameter returns a reference, but
         // the operation that reads it depends on the selected result. Kotlin discards a `Unit`
         // result, reads a non-null number through `Number.toX`, and checks every other concrete
         // result against its own runtime type before adapting the representation. A nullable
@@ -737,20 +772,46 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         }
     }
 
-    /// The declaration result attached to the terminal call beneath a result-boundary wrapper.
-    /// Blocks are transparent because argument ordering may have wrapped a checked call in its
-    /// evaluation statements; no other shape is reinterpreted as a call.
+    /// The declaration result a result-boundary wrapper has to check.
+    ///
+    /// A call or property read carries that type on itself. Blocks are transparent because
+    /// argument ordering may have wrapped the producer in its evaluation statements. An inlined
+    /// function whose result is an unreified type parameter records that parameter on the frame
+    /// instead: the copied body may already be the template's own result coercion, or a producer
+    /// whose recorded type was specialized, and neither of those still says the result is erased.
     fn declared_call_result(&self, mut expression: u32) -> Option<Ty> {
+        let mut erased_inline = None;
         loop {
+            if erased_inline.is_none() {
+                erased_inline = self.file.ir.erased_inline_declaration_type(expression);
+            }
             match self.file.ir.expr(expression) {
-                IrExpr::Call { .. } | IrExpr::MethodCall { .. } => {
-                    return self.file.ir.call_declared_ret.get(&expression).copied();
+                IrExpr::Call { .. }
+                | IrExpr::MethodCall { .. }
+                | IrExpr::GetField { .. }
+                | IrExpr::PropertyRead { .. } => {
+                    return self.erased_or_recorded(expression, erased_inline);
+                }
+                IrExpr::Checked(operation)
+                    if matches!(**operation, IrCheckedOperation::PropertyRead { .. }) =>
+                {
+                    return self.erased_or_recorded(expression, erased_inline);
                 }
                 IrExpr::Block {
                     value: Some(value), ..
                 } => expression = *value,
-                _ => return None,
+                _ => return erased_inline,
             }
+        }
+    }
+
+    /// A recorded type parameter is the declaration result. Once specialization has replaced it
+    /// with the call's substitution, the frame's erased parameter is the one the check still uses.
+    fn erased_or_recorded(&self, expression: u32, erased_inline: Option<Ty>) -> Option<Ty> {
+        let recorded = self.file.ir.call_declared_ret.get(&expression).copied();
+        match recorded {
+            Some(recorded) if recorded.non_null().is_ty_param() => Some(recorded),
+            _ => erased_inline.or(recorded),
         }
     }
 

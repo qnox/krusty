@@ -1,6 +1,6 @@
 //! Runtime identity of function-value conversions on Kotlin/Native and Kotlin/Wasm.
 
-use crate::ir::{IrCallableReferenceTarget, IrExpr, IrFile};
+use crate::ir::{IrExpr, IrFile};
 use crate::types::TyKind;
 
 /// Adding suspension to a function value creates a closure on KLIB targets. Its existing adapter
@@ -11,25 +11,13 @@ pub(crate) fn realize_suspend_closures(ir: &mut IrFile) {
         let IrExpr::CallableReference(reference) = &ir.exprs[id] else {
             continue;
         };
-        if !matches!(
-            reference.target,
-            IrCallableReferenceTarget::FunctionValueConversion { .. }
-        ) {
+        if !reference.adds_suspension_to_value() {
             continue;
         }
-        let Some(source) = reference.declaration_parameters.first() else {
-            continue;
-        };
-        let TyKind::Fun(source) = source.non_null().kind() else {
-            continue;
-        };
         let function_type = reference.function_type;
         let TyKind::Fun(target) = function_type.non_null().kind() else {
-            continue;
+            unreachable!("a suspend function value conversion has a suspend function type");
         };
-        if source.suspend || !target.suspend {
-            continue;
-        }
         // A suspend lambda counts the continuation in its physical invoke frame.
         let arity =
             u8::try_from(target.params.len() + 1).expect("too many suspend closure parameters");

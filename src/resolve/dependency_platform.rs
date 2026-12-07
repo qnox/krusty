@@ -750,6 +750,7 @@ mod tests {
             declaration_name: None,
             is_kotlin: true,
             is_data: false,
+            is_full_value: false,
             access: if is_public {
                 crate::libraries::ClassifierAccess::Public
             } else {

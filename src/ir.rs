@@ -74,6 +74,7 @@ mod fresh_values;
 mod host_imports;
 pub use host_imports::IrHostImport;
 mod expect_actualization;
+pub(crate) use expect_actualization::actualized_classifier_identities;
 mod expression_copy;
 pub(crate) use expression_copy::{
     rebind_declaration_argument_boundaries, truncate_expression_facts,
@@ -102,7 +103,7 @@ pub use suspension_points::{IrIntrinsicSuspensionPoint, IrValueClassSuspendResul
 mod body_constant_folding;
 mod intrinsic;
 mod klib_checks;
-pub use klib_checks::{IrKlibChecks, IrTypeCheck};
+pub use klib_checks::{IrKlibChecks, IrTypeCheck, NullablePrimitiveUnbox};
 mod jvm_accessor_names;
 pub use jvm_accessor_names::{JvmAccessorNames, JvmAccessorSide};
 mod jvm_delegate_realization;
@@ -111,6 +112,7 @@ mod lambda_classes;
 pub(crate) mod lambda_exits;
 mod lifting_sequences;
 mod local_class_names;
+pub(crate) use local_class_names::IdentityRemap;
 mod local_delegates;
 mod loop_exits;
 mod site_class_names;
@@ -118,6 +120,7 @@ pub use local_delegates::IrLocalDelegateAccess;
 pub use local_delegates::{IrInlineDeclaration, IrLocalDelegateAccessorPlan, IrLocalDelegatePlan};
 mod declared_parameters;
 pub use declared_parameters::IrDeclaredParameters;
+mod function_bridge_parameters;
 mod function_positions;
 pub use function_positions::IrFunctionPosition;
 pub mod local_property_references;
@@ -230,9 +233,9 @@ pub use properties::{
 };
 pub use property_layouts::IrLocalPropertyLayout;
 pub use references::{
-    BoundContextUnbox, FuncRef, IrCallableReference, IrCallableReferenceTarget,
-    IrClassifierCallable, IrConstructorReferenceDeclaration, IrPropertyFunctionReference,
-    IrReferencedProperty, PropRef, ReflectedCallable,
+    record_reflective_classifiers, BoundContextUnbox, FuncRef, IrCallableReference,
+    IrCallableReferenceTarget, IrClassifierCallable, IrConstructorReferenceDeclaration,
+    IrPropertyFunctionReference, IrReferencedProperty, PropRef, ReflectedCallable,
 };
 pub use sam_target::{
     IrSamMethod, IrSamMethodFrame, IrSamPlacement, IrSamTarget, IrSamTypeParameter,
@@ -319,6 +322,24 @@ pub struct IrCheckedSubstitution {
 }
 
 impl IrCheckedSubstitution {
+    /// The common-IR form of checked FIR type arguments.
+    pub fn lower(values: &[crate::fir::FirTypeSubstitution]) -> Vec<Self> {
+        values
+            .iter()
+            .map(|substitution| Self {
+                parameter: substitution.parameter,
+                reified: substitution.reified,
+                value: substitution.value.get(),
+                reified_runtime: substitution.reified_runtime.get(),
+                additional_bounds: substitution
+                    .additional_bounds
+                    .iter()
+                    .map(|bound| bound.get())
+                    .collect(),
+            })
+            .collect()
+    }
+
     /// This substitution for the same-ordinal type parameter of `callable`, when it binds a type
     /// parameter of a dependency function: a call rewritten to another generic dependency function
     /// that declares its parameters in the same order.
@@ -1508,6 +1529,8 @@ pub struct IrFile {
     /// Guards the active-unit metadata handoff when a source is checked in several body groups.
     pub(crate) file_annotations_attached: bool,
     pub functions: Vec<IrFunction>,
+    /// Per-parameter runtime types checked at the erased entry to a function-value adapter.
+    pub(crate) function_bridge_parameters: crate::fx_hash::HashMap<FunId, Box<[Option<Ty>]>>,
     /// Target-neutral selected-call templates for local delegated properties. These are semantic
     /// plans, not function declarations: a backend may realize them without repeating resolution.
     pub local_delegate_plans: Vec<IrLocalDelegatePlan>,
@@ -2556,6 +2579,9 @@ pub struct IrFile {
     /// `get` declares the type parameter `E`, which remains a type-parameter identity rather than
     /// classifying as a value class. Only NON-NULL declared returns are recorded: a nullable value
     /// class really is boxed.
+    ///
+    /// A property read with no getter call (a checked read or a `GetField`) is recorded the same
+    /// way, so the declaration's result type survives where a target's storage type differs.
     pub call_declared_ret: crate::fx_hash::HashMap<u32, Ty>,
     /// The `ImplicitCoercion`s FIR lowering places between a call's or property read's declared
     /// result and its use-site substitution (`fun <T> f(): T` read as `Int`). Which coercion a node is comes from

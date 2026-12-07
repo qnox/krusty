@@ -197,6 +197,9 @@ const NULL_CAST_TO_NON_NULL_TYPE: &str = include_str!("kotlinc_defects/nullCastT
 const NULL_CAST_TO_NON_NULL_TYPE_PARAMETER: &str =
     include_str!("kotlinc_defects/nullCastToNonNullTypeParameter.kt");
 
+/// `NullablePrimitiveUnboxTraps`: a null `Array<Int?>` element unboxed to `Int`.
+const NULL_ARRAY_ELEMENT_UNBOX: &str = include_str!("kotlinc_defects/nullArrayElementUnbox.kt");
+
 /// `ReadOnlyCollectionIsNoMutableCollection`: a read-only `listOf` asked whether it is a
 /// `MutableList`.
 const READ_ONLY_LIST_IS_MUTABLE_LIST: &str =
@@ -295,6 +298,16 @@ const INTERFACE_BLOCK_STORED_PROPERTY: &str = "// LANGUAGE: +CompanionBlocksAndE
 /// new one has to say here which program shows it, unless it is an output detail.
 fn defect(quirk: Quirk) -> Option<Defect> {
     match quirk {
+        Quirk::ContextSensitiveResolutionAcceptsUnrelatedExtensionReceiver => Some(Defect {
+            fixed_on: &[],
+            source: include_str!("kotlinc_defects/contextSensitiveCompanionExtensionReceiver.kt"),
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Answer("OK".to_string()),
+            fixed: Outcome::Rejected,
+            wasm: None,
+            otherwise: &[],
+        }),
         Quirk::WasmWasiThrowableUsesSimpleName => Some(Defect {
             fixed_on: &[],
             source: include_str!("wasm_regressions/wasiThrowableNames.kt"),
@@ -614,8 +627,8 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             source: include_str!("kotlinc_defects/suspendConversionIdentity.kt"),
             java: &[],
             separate_fragments: false,
-            with_defect: Outcome::Answer("false/null/value".to_string()),
-            fixed: Outcome::Answer("true/suspendConversion0/value".to_string()),
+            with_defect: Outcome::Answer("false/null/false/value".to_string()),
+            fixed: Outcome::Answer("true/suspendConversion0/true/value".to_string()),
             wasm: None,
             otherwise: &[],
         }),
@@ -688,6 +701,16 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             separate_fragments: false,
             with_defect: Outcome::Answer("accepted".to_string()),
             fixed: Outcome::Answer("null pointer".to_string()),
+            wasm: None,
+            otherwise: &[],
+        }),
+        Quirk::NullablePrimitiveUnboxTraps => Some(Defect {
+            fixed_on: &[KotlincPlatform::Jvm],
+            source: NULL_ARRAY_ELEMENT_UNBOX,
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Trap,
+            fixed: Outcome::Answer("OK".to_string()),
             wasm: None,
             otherwise: &[],
         }),
@@ -814,6 +837,14 @@ fn every_fixable_quirk_and_only_one_has_a_program() {
     }
 }
 
+/// JVM kotlinc reads a null erased scalar result through the null-cast profile the Wasm defect
+/// program pins separately.
+#[test]
+fn jvm_oracle_for_null_erased_scalar_results() {
+    let source = include_str!("kotlinc_defects/nullErasedPrimitiveResult.kt");
+    assert_eq!(common::kotlinc_box_result(source), "NPE/NPE/CCE");
+}
+
 /// kotlinc gives the defect's outcome where the table says the release has it, and the fixed one
 /// elsewhere.
 #[test]
@@ -891,6 +922,32 @@ fn the_flag_of_each_quirks_kind_fixes_it() {
                 assert_eq!(outcome, reference, "{quirk:?} on {platform:?} {other}");
             }
         }
+    }
+}
+
+/// A null `Array<Int?>` element unboxed to `Int` throws a catchable `NullPointerException` on the
+/// JVM, including when `-Xfix-kotlinc-defects` names the Wasm trap.
+#[test]
+fn a_null_array_element_unbox_throws_a_catchable_npe_on_the_jvm() {
+    let defect = defect(Quirk::NullablePrimitiveUnboxTraps).expect("the defect has a program");
+    let fixed = defect.fixed.clone();
+    assert_eq!(
+        kotlinc_outcome(KotlincPlatform::Jvm, &defect),
+        Some(fixed.clone())
+    );
+    assert_eq!(
+        krusty_outcome(KotlincPlatform::Jvm, &defect, &[]),
+        Some(fixed.clone())
+    );
+    for flag in [
+        "-Xfix-kotlinc-defects",
+        "-Xfix-kotlinc-defects=NullablePrimitiveUnboxTraps",
+    ] {
+        assert_eq!(
+            krusty_outcome(KotlincPlatform::Jvm, &defect, &[flag]),
+            Some(fixed.clone()),
+            "{flag}"
+        );
     }
 }
 
@@ -1019,6 +1076,18 @@ fn kotlinc_outcome(platform: KotlincPlatform, defect: &Defect) -> Option<Outcome
         }
         KotlincPlatform::Native => {
             let arguments = common::language_directives::kotlinc_args(source);
+            if defect.fixed == Outcome::Rejected || defect.with_defect == Outcome::Rejected {
+                let mut compiler_arguments = common::kotlin_native_directive_arguments(source);
+                compiler_arguments.extend(arguments.iter().cloned());
+                let compilation = common::reference_outcome(
+                    CompilationTarget::Native,
+                    &[("box.kt", source)],
+                    &compiler_arguments,
+                )?;
+                if !compilation.accepted {
+                    return Some(Outcome::Rejected);
+                }
+            }
             common::kotlin_native_box_run_with(source, &arguments).map(|run| match run {
                 common::NativeBoxRun::Answer(answer) => Outcome::Answer(answer),
                 common::NativeBoxRun::Signal(signal) => Outcome::Signal(signal),
@@ -1156,6 +1225,108 @@ fn krusty_jvm_outcome(defect: &Defect, arguments: &[&str]) -> Outcome {
     let mut classpath = vec![common::stdlib_jar()];
     classpath.extend(java);
     Outcome::Answer(common::run_box(&classes, &box_class, &classpath).expect("box() answers"))
+}
+
+#[test]
+fn contextual_extension_receiver_reports_the_reference_diagnostics_on_each_target() {
+    use krusty::features::LangFeatures;
+    use krusty::klib_libraries::{KlibLibraries, KlibLibraryInput, KlibStdlibSemantics};
+    use krusty::kotlin_version::QuirkFixes;
+
+    const SOURCE: &str =
+        include_str!("kotlinc_defects/contextSensitiveCompanionExtensionReceiver.kt");
+    const FILE: &str = "ContextualReceiver.kt";
+    const ERROR: &str = "unresolved reference 'unrelatedColor'.";
+
+    let release = ReferenceProfile::of_release(environment_release());
+    let quirk = Quirk::ContextSensitiveResolutionAcceptsUnrelatedExtensionReceiver;
+    let has_defect = release.has(quirk);
+    let flag = format!("-Xfix-kotlinc-defects={}", quirk.name());
+    let fixes = QuirkFixes::from_argument(&flag).unwrap().unwrap();
+    let default = LangFeatures::from_source_in_environment(SOURCE);
+    let fixed = default.clone().with_fixes(fixes);
+
+    for (target, semantics) in [
+        (CompilationTarget::Jvm, None),
+        (CompilationTarget::Native, Some(KlibStdlibSemantics::Native)),
+        (CompilationTarget::WasmJs, Some(KlibStdlibSemantics::Wasm)),
+        (CompilationTarget::WasmWasi, Some(KlibStdlibSemantics::Wasm)),
+    ] {
+        let mut arguments = common::language_directives::kotlinc_args(SOURCE);
+        if target == CompilationTarget::Native {
+            arguments.extend(common::kotlin_native_directive_arguments(SOURCE));
+        }
+        let reference = common::reference_outcome(target, &[(FILE, SOURCE)], &arguments)
+            .unwrap_or_else(|| panic!("{target:?} reference is required"));
+        assert_eq!(reference.accepted, has_defect, "{target:?} reference");
+        let reference_errors = if has_defect {
+            Vec::new()
+        } else {
+            vec![format!("{FILE}:12:28: {ERROR}")]
+        };
+        assert_eq!(reference.errors, reference_errors, "{target:?} reference");
+
+        let klib = semantics.map(|semantics| {
+            let stdlib = krusty::toolchain::kotlin_stdlib_klib(target)
+                .unwrap_or_else(|| panic!("{target:?} stdlib is required"));
+            KlibLibraries::open(&[KlibLibraryInput::platform_stdlib(stdlib, semantics)])
+                .unwrap_or_else(|error| panic!("{target:?} stdlib: {error}"))
+        });
+        let diagnostics = |features: &LangFeatures| {
+            let records = if let Some(libraries) = &klib {
+                common::front_end_diagnostic_records_with_provider(
+                    SOURCE,
+                    krusty::frontend::PlatformProvider::new(
+                        target,
+                        Box::new(libraries.for_compilation()),
+                    ),
+                    features,
+                )
+            } else {
+                common::front_end_diagnostic_records_with_features_for(
+                    target,
+                    SOURCE,
+                    &[common::stdlib_jar()],
+                    Some(&common::jdk_modules()),
+                    features,
+                )
+            };
+            common::diagnostic_locations(SOURCE, &records)
+        };
+
+        let expected = [format!("12:28: error: {ERROR}")];
+        let expected_default: &[String] = if has_defect { &[] } else { &expected };
+        assert_eq!(
+            diagnostics(&default),
+            expected_default,
+            "{target:?} default"
+        );
+        assert_eq!(diagnostics(&fixed), expected, "{target:?} with {flag}");
+    }
+}
+
+#[test]
+fn contextual_associated_properties_require_a_unique_applicable_declaration() {
+    const SOURCE: &str = include_str!("kotlinc_defects/contextualAssociatedPropertySelection.kt");
+    const FILE: &str = "ContextualAssociated.kt";
+    let args = common::language_directives::kotlinc_args(SOURCE);
+    let diagnostics =
+        common::compiler_diagnostics_with_reference_args(&[(FILE, SOURCE)], &[], &args);
+    common::expect_identical_rejection(&diagnostics, "contextual associated properties");
+    assert_eq!(
+        common::compiler_errors(&diagnostics.reference_stderr),
+        [
+            (10, 26, "unresolved reference 'required'."),
+            (11, 13, "unresolved reference 'required'."),
+            (12, 10, "no context argument for 'label: String' found."),
+        ]
+        .map(|(line, column, message)| common::CompilerError {
+            file: FILE.to_owned(),
+            line,
+            column,
+            message: message.to_owned(),
+        })
+    );
 }
 
 /// Under `-Xfix-kotlinc-defects`, the two reads of the equal extension properties are ambiguous,

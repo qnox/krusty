@@ -165,6 +165,13 @@ macro_rules! quirks {
 }
 
 quirks! {
+    /// Context-sensitive resolution accepts an extension on an unrelated receiver (KT-82461).
+    ContextSensitiveResolutionAcceptsUnrelatedExtensionReceiver {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Defect,
+        platforms: [Jvm, Native, WasmJs, WasmWasi],
+    }
     /// Atomicfu accepts value parameters whose declared classifier is atomic through Kotlin 2.4.
     AtomicfuAllowsAtomicValueParameters {
         since: None,
@@ -908,6 +915,16 @@ quirks! {
         since: None,
         fixed_in: None,
         kind: PlatformBehavior,
+        platforms: [WasmJs, WasmWasi],
+    }
+    /// Kotlin/Wasm unboxes a null value whose type is already the nullable primitive
+    /// (`arrayOfNulls<Int>(1)[0] as Int`) by reading through the null, so the program traps,
+    /// where the JVM throws a catchable `NullPointerException`. A cast from a wider reference
+    /// (`null as Int`) still checks the box. Only the Wasm backend tests it.
+    NullablePrimitiveUnboxTraps {
+        since: None,
+        fixed_in: None,
+        kind: Defect,
         platforms: [WasmJs, WasmWasi],
     }
     /// Kotlin/Native's function reference `equals` compares the referenced declaration and then

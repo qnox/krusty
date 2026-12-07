@@ -1292,17 +1292,15 @@ impl JvmLibraries {
                         Some(_) => ty,
                         None => self.java_raw_occurrences(ty),
                     };
-                    for (index, parameter) in params.iter_mut().enumerate() {
-                        *parameter = raw(java_type_nullability(
-                            java_collection_return_lower_bound(*parameter),
-                            m.parameter_nullability.get(index).copied().flatten(),
-                        ));
-                    }
-                    params.drain(..constructor_enclosing_prefix);
-                    ret = raw(java_type_nullability(
-                        java_collection_return_lower_bound(ret),
+                    java_nullability::qualify_descriptor_types(
+                        &mut params,
+                        &mut ret,
+                        &m.parameter_nullability,
                         m.return_nullability,
-                    ));
+                        &m.type_argument_nullability,
+                        &raw,
+                    );
+                    params.drain(..constructor_enclosing_prefix);
                 }
                 // Kotlin metadata defines the SOURCE declarations. The class file only realizes
                 // those declarations physically. An unmatched method in a Kotlin class is compiler
@@ -2316,10 +2314,7 @@ impl JvmLibraries {
                 .map_or(ci.access, |shape| shape.3);
             let inheritance =
                 builtin_classifier_shapes::classifier_inheritance(class_access, &constructors);
-            let members = members
-                .into_iter()
-                .chain(builtin_members)
-                .collect::<Vec<_>>();
+            let members: Vec<_> = members.into_iter().chain(builtin_members).collect();
             let callable_signature =
                 callable_signature.or_else(|| function_interface_signature(&supertypes, &members));
             if let Some(callable) = callable_signature {
@@ -2359,6 +2354,7 @@ impl JvmLibraries {
                 },
                 is_kotlin: has_kotlin_metadata,
                 is_data: ci.meta.is_data,
+                is_full_value: ci.meta.is_value && ci.meta.inline.is_none(),
                 access: classifier_facts::classifier_access(&ci),
                 source_file: None,
                 stable_declaration: None,

@@ -265,10 +265,18 @@ fn with_directory_defaults(key: &str, mut source: Assembled, release: KotlinVers
                     .splice(0..0, Assembled::added("// API_VERSION: 2.5\n"));
             }
         }
-        if release >= KotlinVersion::V2_5_0 && path.starts_with("collectionLiterals/") {
+        if release >= KotlinVersion::V2_5_0 {
+            let language_default = match path.split_once('/').map(|(directory, _)| directory) {
+                Some("collectionLiterals") => "// LANGUAGE: +CollectionLiterals\n",
+                Some("contextSensitiveResolutionUsingExpectedType") => {
+                    "// LANGUAGE: +ContextSensitiveResolutionUsingExpectedType\n"
+                }
+                Some("richErrors") => "// LANGUAGE: +RichErrors\n",
+                _ => "",
+            };
             source
                 .chunks
-                .splice(0..0, Assembled::added("// LANGUAGE: +CollectionLiterals\n"));
+                .splice(0..0, Assembled::added(language_default));
         }
     }
 
@@ -909,7 +917,7 @@ mod tests {
         let equality = "compiler/testData/diagnostics/tests/strictEquals/enabled/body/a.kt";
         let disabled = "compiler/testData/diagnostics/tests/strictEquals/disabled/a.kt";
         let source = "// LANGUAGE: -CollectionLiterals\nfun f() {}\n";
-        let configured = |key, release| {
+        let configured = |key: &str, release| {
             let case = with_directory_defaults(key, Assembled::of_case(source), release);
             assert!(case.line_origins().ends_with(&[Some(0), Some(1)]));
             case.text()
@@ -919,6 +927,23 @@ mod tests {
             modern.contains("// LANGUAGE: +CollectionLiterals\n// LANGUAGE: -CollectionLiterals")
         );
         assert_eq!(configured(collection, KotlinVersion::V2_4_21), source);
+        for (directory, feature) in [
+            (
+                "contextSensitiveResolutionUsingExpectedType",
+                "ContextSensitiveResolutionUsingExpectedType",
+            ),
+            ("richErrors", "RichErrors"),
+        ] {
+            let key = format!("compiler/testData/diagnostics/tests/{directory}/nested/a.kt");
+            let modern = configured(&key, KotlinVersion::V2_5_0);
+            assert_eq!(
+                modern,
+                format!(
+                    "// RETURN_VALUE_CHECKER_MODE: DISABLED\n// LANGUAGE: +{feature}\n{source}"
+                )
+            );
+            assert_eq!(configured(&key, KotlinVersion::V2_4_21), source);
+        }
         let modern = configured(equality, KotlinVersion::V2_5_0);
         assert!(modern.contains("// LANGUAGE: +StrictEquals"));
         assert!(!modern.contains("// API_VERSION:"));

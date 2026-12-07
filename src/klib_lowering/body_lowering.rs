@@ -29,10 +29,12 @@ mod enum_members;
 mod instance_storage;
 mod loops;
 mod object_literals;
+mod property_references;
 mod safe_calls;
 mod sam_conversions;
 use safe_calls::NullProvenRead;
 mod string_templates;
+pub(super) mod termination;
 mod try_catch;
 mod type_operators;
 
@@ -211,6 +213,12 @@ pub(super) trait CallLinker {
         _callee: &crate::libraries::KlibDeclarationSignature,
     ) -> Lowered<Option<super::continuation_intrinsics::ContinuationIntrinsicCall>> {
         Ok(None)
+    }
+
+    /// What decides whether a call of an inline function never returns. A linker that expands
+    /// no dependency inline function proves none.
+    fn inline_completion(&self) -> &dyn termination::InlineCompletion {
+        &termination::NoInlineExpansion
     }
 
     /// Whether a checked source edge or retained external export needs this exact declaration.
@@ -430,6 +438,17 @@ pub(super) trait CallLinker {
         callee: &KlibAccessorIdSignature,
     ) -> Lowered<LinkedAccessorCall>;
 
+    /// The dependency property a property reference names through its accessor `callee`, as its
+    /// provider declares it: the reference reflects the declaration and reads and writes it
+    /// through the accessors the provider selects, whatever body the unit emits for them.
+    fn link_reflected_accessor(
+        &mut self,
+        _ir: &mut IrFile,
+        _callee: &KlibAccessorIdSignature,
+    ) -> Lowered<LinkedAccessor> {
+        unsupported("a property reference without an exact provider property")
+    }
+
     /// The static storage of the top-level property whose backing field is `field`, which a body
     /// of that property's own library reads or writes. `None` leaves the access to the body's
     /// instance storage frame. Template linkers materialize no storage.
@@ -546,6 +565,9 @@ pub(super) struct LinkedAccessor {
     pub(super) params: Vec<Ty>,
     pub(super) ret: Ty,
     pub(super) context_count: usize,
+    /// The accessor's leading parameter after its context parameters is the property's extension
+    /// receiver.
+    pub(super) extension_receiver: bool,
     /// As [`LinkedCallee::class_type_parameters`].
     pub(super) class_type_parameters: Vec<String>,
     /// The exact provider-selected external accessor called by this property operation, when the
@@ -869,10 +891,18 @@ impl<'a> BodyLowering<'a> {
                 }
                 (self.closure(*invoke, ty, origin.as_deref())?, ty)
             }
+            // A reference to a property of this member's class designates its field for the
+            // atomic access that consumes it, directly or as a lambda's result; the class's
+            // properties are this unit's storage, not dependency properties. A reference to any
+            // other property is a `KProperty` value.
             KlibIrExprKind::RichPropertyReference { .. }
             | KlibIrExprKind::PropertyReference { .. } => {
                 let ty = self.ty(expression, "property reference")?;
-                return self.field_designation(expression, ty);
+                return if self.designates_field(expression) {
+                    self.field_designation(expression, ty)
+                } else {
+                    self.property_reference(expression, ty)
+                };
             }
             KlibIrExprKind::LocalDelegatedPropertyReference { .. } => {
                 return unsupported("a local delegated property reference")

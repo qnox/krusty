@@ -100,19 +100,23 @@ pub struct IrLocalClassNameProvenance {
 /// The identities a backend-boundary rewrite replaces throughout common IR: semantic classifier
 /// identities become target physical ones, and a type-parameter occurrence takes the carrier bound
 /// its target selected from the declaration. Both maps are exact and declaration-produced.
-pub(super) struct IdentityRemap<'a> {
+pub(crate) struct IdentityRemap<'a> {
     classifiers: &'a HashMap<TypeName, TypeName>,
     /// Semantic type-parameter identity -> the bound its occurrences carry.
     carriers: &'a HashMap<String, Ty>,
 }
 
 impl<'a> IdentityRemap<'a> {
-    pub(super) fn classifiers(classifiers: &'a HashMap<TypeName, TypeName>) -> Self {
+    pub(crate) fn classifiers(classifiers: &'a HashMap<TypeName, TypeName>) -> Self {
         static NO_CARRIERS: std::sync::OnceLock<HashMap<String, Ty>> = std::sync::OnceLock::new();
         Self {
             classifiers,
             carriers: NO_CARRIERS.get_or_init(HashMap::default),
         }
+    }
+
+    pub(crate) fn classifier(&self, classifier: TypeName) -> TypeName {
+        remapped_name(classifier, self)
     }
 
     fn carriers(carriers: &'a HashMap<String, Ty>) -> Self {
@@ -345,6 +349,7 @@ fn property_reference_target(
             getter,
             setter,
             property_type,
+            setter_substitutions,
             ..
         } => {
             if let Some(owner) = reflection_owner {
@@ -355,6 +360,13 @@ fn property_reference_target(
                 property_target(setter, names);
             }
             resolved_ty(property_type, names);
+            for substitution in setter_substitutions.iter_mut() {
+                resolved_ty(&mut substitution.value, names);
+                resolved_ty(&mut substitution.reified_runtime, names);
+                for bound in substitution.additional_bounds.iter_mut() {
+                    resolved_ty(bound, names);
+                }
+            }
         }
     }
 }
@@ -2106,6 +2118,7 @@ mod tests {
             })),
             adapter_input_types: Box::default(),
             reflection_owner: Some(source),
+            reflective_classifiers: None,
         }));
         remap_expression(&mut callable, &IdentityRemap::classifiers(&names));
         let IrExpr::CallableReference(callable) = callable else {

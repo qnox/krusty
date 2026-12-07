@@ -41,6 +41,7 @@ mod object_instances;
 mod plugin_function;
 mod primitive_calls;
 mod private_signature_classes;
+mod property_references;
 mod receiver_members;
 mod same_library_class;
 mod site_containers;
@@ -78,6 +79,7 @@ pub(crate) const EMITTED_CALL_FORMS: crate::metadata::klib_ir::tree::EmittedCall
         folded_calls: for_loops::folded_loop_calls,
         implied_callee: array_content_members::implied_callee,
         converted_closure: closure_forms::converted_closure,
+        reflected_accessors: property_references::reflected_accessor_symbols,
     };
 pub use decline::{KlibBodyDecline, KlibBodyDeclineReason};
 pub(crate) use inline_templates::lower_serialized_inline_template;
