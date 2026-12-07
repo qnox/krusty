@@ -110,7 +110,6 @@ coroutines/kt28844.kt
 coroutines/kt45377.kt
 coroutines/kt51530.kt
 coroutines/longRangeInSuspendCall.kt
-coroutines/multiModule/inlineMultiModuleOverride.kt
 coroutines/nestedTryCatch.kt
 coroutines/returnsNothing1.kt
 coroutines/stopAfter.kt
