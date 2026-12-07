@@ -200,18 +200,6 @@ fn common_and_jvm(first: &str, second: &str) -> Vec<String> {
     ]
 }
 
-#[test]
-fn annotation_applications_report_deprecation_in_the_using_scope() {
-    let annotated = "package p\n@Old fun tagged() {}\n@Suppress(\"DEPRECATION_ERROR\")\n@Old fun suppressed() {}\n";
-    let declarations = "package p\n@Deprecated(\"use replacement\", level = DeprecationLevel.ERROR)\nannotation class Old\n";
-    let compiled = compile_sources(annotated, declarations, |_, _| {
-        vec!["-Xrender-internal-diagnostic-names".to_string()]
-    });
-    assert_eq!(compiled.kotlinc.0, 1, "{}", compiled.kotlinc.1);
-    assert_eq!(compiled.kotlinc.1.matches("[DEPRECATION_ERROR]").count(), 1);
-    assert_eq!(compiled.krusty, compiled.kotlinc);
-}
-
 /// A common fragment the platform fragment refines compiles into the platform's output.
 #[test]
 fn a_refined_common_fragment_compiles_as_kotlinc_does() {
@@ -1071,6 +1059,38 @@ fn a_context_property_expect_has_no_default_accessor_storage() {
     assert_eq!(compiled.kotlinc.0, 0, "kotlinc: {}", compiled.kotlinc.1);
     assert_eq!(compiled.krusty.0, 0, "krusty: {}", compiled.krusty.1);
     assert_eq!(compiled.krusty.2, compiled.kotlinc.2);
+}
+
+#[test]
+fn annotation_applications_report_deprecation_in_the_using_scope() {
+    let annotated = "package p\n@Old fun tagged() {}\n@Suppress(\"DEPRECATION_ERROR\")\n@Old fun suppressed() {}\n";
+    let declarations = "package p\n@Deprecated(\"use replacement\", level = DeprecationLevel.ERROR)\nannotation class Old\n";
+    let compiled = compile_sources(annotated, declarations, |_, _| {
+        vec!["-Xrender-internal-diagnostic-names".to_string()]
+    });
+    assert_eq!(compiled.kotlinc.0, 1, "{}", compiled.kotlinc.1);
+    assert_eq!(compiled.kotlinc.1.matches("[DEPRECATION_ERROR]").count(), 1);
+    assert_eq!(compiled.krusty, compiled.kotlinc);
+}
+
+#[test]
+fn file_suppression_applies_to_the_file_annotation_and_declaration_uses() {
+    let source = r#"@file:Old
+@file:Suppress("DEPRECATION_ERROR")
+package p
+@Old fun tagged() {}
+"#;
+    let declarations = r#"package p
+@Target(AnnotationTarget.FILE, AnnotationTarget.FUNCTION)
+@Deprecated("use replacement", level = DeprecationLevel.ERROR)
+annotation class Old
+"#;
+    let compiled = compile_sources(source, declarations, |_, _| {
+        vec!["-Xrender-internal-diagnostic-names".to_string()]
+    });
+    assert_eq!(compiled.kotlinc.0, 0, "{}", compiled.kotlinc.1);
+    assert_eq!(compiled.krusty.0, 0, "{}", compiled.krusty.1);
+    assert_eq!(compiled.krusty.1, compiled.kotlinc.1);
 }
 
 #[test]

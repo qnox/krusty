@@ -12,6 +12,7 @@ use crate::fir::DeclarationKind;
 /// deprecated declaration reports its level and message.
 pub(crate) fn publish_checked_declaration_annotations(
     files: &[File],
+    target: crate::compilation_target::CompilationTarget,
     index: &mut crate::fir::ResolvedModuleIndex,
     table: &mut SymbolTable,
     diags: &mut DiagSink,
@@ -233,6 +234,15 @@ pub(crate) fn publish_checked_declaration_annotations(
     for property in constructor_properties {
         property.publish(index);
     }
+    for class in table.classes.values() {
+        if let Some(declaration) = class.stable_declaration {
+            index.publish_declaration_applied_annotations(
+                declaration,
+                class.applied_annotations.iter().cloned(),
+            );
+        }
+    }
+    super::lexical_policies::publish_file_annotations(files, table, target, index, diags);
     for (file_index, uses) in annotation_uses {
         super::annotation_applications::emit_annotation_deprecations(
             &files[file_index as usize],
