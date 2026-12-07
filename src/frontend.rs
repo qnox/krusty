@@ -497,15 +497,33 @@ fn actualize_headers_and_collect_inherited_defaults(
         })
         .map(|pair| (pair.expect, pair.actual))
         .collect::<crate::fx_hash::HashMap<_, _>>();
-    let replaced_expects = common_expects
+    let replaced_expects = pairs
         .iter()
-        .filter_map(|(&expect, &actual)| {
-            Some(crate::source::ReplacedExpect {
-                expect,
-                actual,
-                actual_source: headers.declarations.anchor(actual)?.source.raw(),
-            })
-        })
+        .filter_map(
+            |&crate::fir::ActualizedDeclarationPair { expect, actual }| {
+                let actual_source = if common_expects.contains_key(&expect) {
+                    headers.declarations.anchor(actual)?.source
+                } else {
+                    // A source typealias target implements the member even while the common
+                    // fragment checks against the nominal expect classifier.
+                    let owner = headers.declarations.anchor(expect)?.owner?;
+                    let alias = *aliased.get(&owner)?;
+                    if !matches!(
+                        headers.stub(expect)?.kind,
+                        crate::fir::DeclarationKind::Function
+                            | crate::fir::DeclarationKind::Property
+                    ) {
+                        return None;
+                    }
+                    headers.declarations.anchor(alias)?.source
+                };
+                Some(crate::source::ReplacedExpect {
+                    expect,
+                    actual,
+                    actual_source: actual_source.raw(),
+                })
+            },
+        )
         .collect();
     let actualized_targets = pairs.iter().map(|pair| pair.actual).collect();
     let expect_sources = pairs
