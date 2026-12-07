@@ -12,12 +12,7 @@ use crate::fir::{CallableId, PropertyId, ResolvedModuleIndex};
 pub(super) fn realized_callable(index: &ResolvedModuleIndex, callable: CallableId) -> CallableId {
     index
         .callable(callable)
-        .and_then(|header| {
-            index
-                .source_fragments()
-                .replacing_actual(header.declaration)
-        })
-        .and_then(|actual| index.callable_for_declaration(actual))
+        .and_then(|header| index.actual_callable_for_expect(header.declaration))
         .map_or(callable, |actual| actual.id)
 }
 

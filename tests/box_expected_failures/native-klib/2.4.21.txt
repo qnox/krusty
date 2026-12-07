@@ -7,7 +7,6 @@ annotations/instances/AnnotationInstantiationWithArray.kt
 annotations/instances/annotationFromStdlib.kt
 annotations/instances/annotationInstancesEmptyDefaultLowered.kt
 annotations/instances/inInlineFunction.kt
-annotations/instances/multifileEqHc.kt
 annotations/instances/multimoduleTypeParams.kt
 associatedObjects/associatedObjectNested.kt
 associatedObjects/findAssociatedObject.kt
@@ -197,8 +196,6 @@ ktype/nonReified_reifiedUpperBound.kt
 lambda/lambda_kt49360_withFlow.kt
 multiplatform/k2/basic/expectActualIntersectionOverride2.kt
 multiplatform/k2/basic/interfaceMethodFromSuperTypeIsImplementedInOtherExpectSuperClass.kt
-multiplatform/k2/defaultArguments/kt67488.kt
-multiplatform/k2/delegation/delegationToExpectInterface_noNewMembers.kt
 multiplatform/k2/hmpp/defaultImplsMultiInheritance.kt
 multiplatform/k2/hmpp/defaultImplsMultiInheritanceConflictDefaults.kt
 multiplatform/k2/hmpp/inheritanceFromLibraryExpectClass.kt
