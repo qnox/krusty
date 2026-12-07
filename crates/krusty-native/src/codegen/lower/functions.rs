@@ -647,11 +647,16 @@ impl<'a> FileLowering<'a> {
                     if reference_name.is_some() {
                         markers.push(self.import_data("kt_type_kcallable")?);
                         markers.push(self.import_data("kt_type_kfunction")?);
-                        let source_arity = suspend_source_arity.unwrap_or(arity);
-                        if let Some(symbol) = super::classifier_shapes::reflective_function_symbol(
-                            source_arity,
-                            suspend_source_arity.is_some(),
-                        ) {
+                        // A suspend reference implements KFunction at its physical arity and
+                        // KSuspendFunction at its source arity.
+                        if let Some(symbol) =
+                            super::classifier_shapes::reflective_function_symbol(arity, false)
+                        {
+                            markers.push(self.import_data(&symbol)?);
+                        }
+                        if let Some(symbol) = suspend_source_arity.and_then(|source_arity| {
+                            super::classifier_shapes::reflective_function_symbol(source_arity, true)
+                        }) {
                             markers.push(self.import_data(&symbol)?);
                         }
                     }
