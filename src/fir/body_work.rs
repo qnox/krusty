@@ -403,6 +403,7 @@ impl StreamedHeaderModule {
         } = self;
         let mut units = stubs
             .iter()
+            .filter(|stub| !index.within_actualized_away_declaration(stub.id))
             .filter_map(|stub| {
                 stub.body.map(|kind| BodyWorkItem {
                     declaration: stub.id,

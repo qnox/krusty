@@ -485,10 +485,11 @@ fn dependency_constructors(platform: &dyn SemanticPlatform, target: TypeName) ->
     let annotation = class.kind == crate::libraries::TypeKind::Annotation;
     let record = |parameters: &[crate::types::Ty],
                   names: &[String],
-                  defaults: crate::libraries::ParamFlags| {
+                  defaults: crate::libraries::ParamFlags,
+                  actual_target| {
         crate::fir::InheritedDependencyMember {
             kind: crate::fir::DeclarationKind::Constructor,
-            actual_target: None,
+            actual_target,
             name: String::new(),
             parameters: parameters.into(),
             parameter_names: names.into(),
@@ -521,10 +522,25 @@ fn dependency_constructors(platform: &dyn SemanticPlatform, target: TypeName) ->
         {
             members.unprojected.push(unprojected.clone());
         } else {
+            let actual_target = constructor.external_identity.and_then(|external| {
+                let declared_parameters = constructor
+                    .constructor_declaration_params()
+                    .iter()
+                    .copied()
+                    .map(crate::fir::ResolvedTy::new)
+                    .collect::<Result<_, _>>()
+                    .ok()?;
+                Some(crate::source::ActualizedAliasMember::Constructor {
+                    external,
+                    classifier: target,
+                    declared_parameters,
+                })
+            });
             members.records.push(record(
                 &constructor.params,
                 &source_parameter_names(&constructor.call_sig),
                 constructor.call_sig.param_defaults,
+                actual_target,
             ));
         }
     }
@@ -539,7 +555,7 @@ fn dependency_constructors(platform: &dyn SemanticPlatform, target: TypeName) ->
             } else {
                 members
                     .records
-                    .push(record(&list.types, &list.names, list.defaults));
+                    .push(record(&list.types, &list.names, list.defaults, None));
             }
         }
     }
@@ -648,10 +664,9 @@ fn inherited_members(
         members.records.push(crate::fir::InheritedDependencyMember {
             kind: crate::fir::DeclarationKind::Function,
             name: name.to_owned(),
-            actual_target: function
-                .callable
-                .external_identity
-                .map(|external| crate::source::ActualizedAliasFunction { external, receiver }),
+            actual_target: function.callable.external_identity.map(|external| {
+                crate::source::ActualizedAliasMember::Function { external, receiver }
+            }),
             parameters: function.callable.params.clone().into_boxed_slice(),
             parameter_names: source_parameter_names(&function.call_sig).into_boxed_slice(),
             result: function.callable.ret,

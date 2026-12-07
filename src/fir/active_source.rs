@@ -723,6 +723,7 @@ impl ActiveSourceDeclarations {
                     .map(|declaration| (declaration, kind))
             })
             .filter(|(declaration, _)| index.declaration_header(*declaration).is_some())
+            .filter(|(declaration, _)| !index.within_actualized_away_declaration(*declaration))
             .filter(|(declaration, _)| !retained_by_inline_owner(*declaration))
             .map(|(declaration, kind)| {
                 if index.declaration_anchor(declaration).is_none() {

@@ -81,9 +81,17 @@ pub(in crate::resolve) fn plugin_source_type_universe(
     diags: &mut DiagSink,
     compact_headers: Option<&crate::fir::StreamedHeaderModule>,
     compact_local_contexts: Option<&[PassOneLocalClassContext]>,
+    replaced_expects: &[crate::source::ReplacedExpect],
     plugins: &crate::plugins::PluginHost,
 ) -> (SourceTypeUniverse, GeneratedClassifiers) {
-    let universe = source_type_universe(files, libraries, diags, compact_headers, &[]);
+    let universe = source_type_universe(
+        files,
+        libraries,
+        diags,
+        compact_headers,
+        replaced_expects,
+        &[],
+    );
     let generated = plugin_generated_classifiers(
         files,
         compact_headers,
@@ -101,6 +109,7 @@ pub(in crate::resolve) fn plugin_source_type_universe(
         libraries,
         &mut DiagSink::new(),
         compact_headers,
+        replaced_expects,
         &generated.reachable,
     );
     (universe, generated)

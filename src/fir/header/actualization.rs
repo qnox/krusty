@@ -83,9 +83,9 @@ pub struct ActualizedDeclarationPair {
 #[derive(Clone, Debug, Default)]
 pub struct Actualization {
     pub pairs: Vec<ActualizedDeclarationPair>,
-    /// The provider declarations that implement expect functions of actual typealiases.
-    pub(crate) alias_functions:
-        crate::fx_hash::HashMap<DeclarationId, crate::source::ActualizedAliasFunction>,
+    /// The provider declarations that implement expect members of actual typealiases.
+    pub(crate) alias_members:
+        crate::fx_hash::HashMap<DeclarationId, crate::source::ActualizedAliasMember>,
     /// Top-level implementations that did NOT write `actual`.
     ///
     /// A declaration sharing an `expect`'s package, kind, name, receiver and arity is the
@@ -1302,7 +1302,7 @@ pub fn actualization(
     }
     let mut incompatible = crate::fx_hash::HashSet::default();
     let mut unactualized_members: Vec<UnactualizedMembers> = Vec::new();
-    let mut alias_functions = crate::fx_hash::HashMap::default();
+    let mut alias_members = crate::fx_hash::HashMap::default();
     let mut incompatible_members = crate::fx_hash::HashMap::default();
     let mut incompatible_actuals = Vec::new();
     let mut select_top_level = |stub: &DeclarationStub, aliases: &[ActualizedAlias]| {
@@ -1603,8 +1603,8 @@ pub fn actualization(
             ) {
                 dependency_members::Discharge::Implemented(member) => {
                     if dependency_alias_target {
-                        if let Some(target) = member.actual_target {
-                            alias_functions.insert(child.id, target);
+                        if let Some(target) = &member.actual_target {
+                            alias_members.insert(child.id, target.clone());
                         }
                     }
                     true
@@ -1741,7 +1741,7 @@ pub fn actualization(
         .collect::<Vec<_>>();
     Actualization {
         pairs,
-        alias_functions,
+        alias_members,
         unmarked,
         unactualized_members,
         incompatible_members,
@@ -2058,12 +2058,16 @@ mod tests {
         };
         let expect_to_string = generated(0, "toString").expect("expect toString");
         let actual_to_string = generated(1, "toString").expect("actual toString");
-        assert!(expect_to_string
-            .flags
-            .has(DeclarationFlags::GENERATED_STRUCTURAL_MEMBER));
-        assert!(actual_to_string
-            .flags
-            .has(DeclarationFlags::GENERATED_STRUCTURAL_MEMBER));
+        assert!(
+            expect_to_string
+                .flags
+                .has(DeclarationFlags::GENERATED_STRUCTURAL_MEMBER)
+        );
+        assert!(
+            actual_to_string
+                .flags
+                .has(DeclarationFlags::GENERATED_STRUCTURAL_MEMBER)
+        );
         assert!(
             headers.syntax.declaration(expect_to_string.id).is_none(),
             "a generated value-class member has no compact header"

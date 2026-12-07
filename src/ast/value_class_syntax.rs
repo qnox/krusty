@@ -15,6 +15,14 @@ pub struct ValueClassKeyword {
 }
 
 impl ClassDecl {
+    /// A constructorless expect value class gets its representation from its actual declaration.
+    pub(crate) fn defers_value_representation(&self, file: &File, is_expect: bool) -> bool {
+        is_expect
+            && !self.is_singleton()
+            && self.primary_constructor_parameters_span.is_none()
+            && file.language.expect_value_classes_without_primary_constructor
+    }
+
     /// The keyword that makes this declaration a value class, when it is one.
     ///
     /// Under `+ExplicitInlineValueClassesSyntax` an `inline value class` declares itself inline,

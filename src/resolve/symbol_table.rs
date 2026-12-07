@@ -220,6 +220,8 @@ pub struct SymbolTable {
     /// never evicts the other. This is a strict invariant: source aliases live in the separate
     /// declaration-keyed alias index below and never introduce a differently shaped key here.
     pub classes: HashMap<TypeName, ClassSig>,
+    /// Classifier contracts retained for source fragments that cannot see their implementation.
+    pub(super) expected_classes: HashMap<TypeName, Vec<ClassSig>>,
     /// Authoritative package namespace declared by the source files, including ancestor packages.
     /// Signature collection seeds the complete set before it queries provisional declarations, so
     /// package lookup stays O(1) while the class/callable tables continue to mutate.
@@ -557,6 +559,7 @@ impl Default for SymbolTable {
             conflicting_top_level_key_by_source: HashMap::default(),
             conflicting_top_level_candidates: HashMap::default(),
             classes: HashMap::default(),
+            expected_classes: HashMap::default(),
             source_packages: crate::fx_hash::HashSet::default(),
             source_class_headers: HashMap::default(),
             declared_type_parameter_bounds: type_parameter_bounds::DeclaredBoundsIndex::default(),
@@ -849,6 +852,30 @@ impl SymbolTable {
         debug_assert_eq!(internal, sig.internal);
         self.register_source_package_for_owner(internal);
         self.declared_type_parameter_bounds.record_classifier(&sig);
+        if let Some(actual) = sig
+            .stable_declaration
+            .and_then(|declaration| self.source_fragments.replacing_actual(declaration))
+        {
+            let contracts = self.expected_classes.entry(internal).or_default();
+            // Signature collection publishes callable headers before the full class shape.
+            // Both publications refer to the same declaration and refine the same contract.
+            if let Some(contract) = contracts
+                .iter_mut()
+                .find(|contract| contract.stable_declaration == sig.stable_declaration)
+            {
+                *contract = sig.clone();
+            } else {
+                contracts.push(sig.clone());
+            }
+            if self
+                .classes
+                .get(&internal)
+                .and_then(|class| class.stable_declaration)
+                == Some(actual)
+            {
+                return None;
+            }
+        }
         self.classes.insert(internal, sig)
     }
 
@@ -927,6 +954,55 @@ impl SymbolTable {
 
     pub fn class_by_type_name(&self, internal: TypeName) -> Option<&ClassSig> {
         self.classes.get(&internal)
+    }
+
+    /// The declaration-owned collection view, including retained common contracts.
+    pub(super) fn collected_source_classes(&self) -> impl Iterator<Item = &ClassSig> {
+        self.classes
+            .values()
+            .chain(self.expected_classes.iter().flat_map(|(name, contracts)| {
+                let canonical = self
+                    .classes
+                    .get(name)
+                    .and_then(|signature| signature.stable_declaration);
+                contracts
+                    .iter()
+                    .filter(move |contract| contract.stable_declaration != canonical)
+            }))
+    }
+
+    /// The common contract visible from this source, if its actual is in another fragment.
+    pub(crate) fn visible_expect_class(
+        &self,
+        internal: TypeName,
+        from: Option<u32>,
+    ) -> Option<&ClassSig> {
+        let from = from?;
+        let classes = self.expected_classes.get(&internal)?;
+        let declarations = classes.iter().filter_map(|class| {
+            Some((class.stable_declaration?, class.source_file))
+        });
+        let selected = self.source_fragments.select_expect_declaration(from, declarations).ok()??;
+        self.class_by_declaration(internal, selected)
+    }
+
+    /// The exact retained class for a compact declaration header.
+    pub(crate) fn class_by_declaration(
+        &self,
+        internal: TypeName,
+        declaration: crate::fir::DeclarationId,
+    ) -> Option<&ClassSig> {
+        self.expected_classes
+            .get(&internal)
+            .and_then(|classes| {
+                classes
+                    .iter()
+                    .find(|class| class.stable_declaration == Some(declaration))
+            })
+            .or_else(|| {
+                self.class_by_type_name(internal)
+                    .filter(|class| class.stable_declaration == Some(declaration))
+            })
     }
 
     /// Resolve one source file's alias spelling to its target module class. The returned class still

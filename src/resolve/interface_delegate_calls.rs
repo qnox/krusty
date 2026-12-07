@@ -85,12 +85,36 @@ impl Checker<'_> {
         else {
             return;
         };
-        let calls = super::interface_delegation::delegate_member_calls(
-            &self.fed_source(),
-            index,
-            delegation,
-            delegate,
-        );
+        let implementation_file = index
+            .source_fragments()
+            .implementation_file(self.file_index);
+        let calls = if implementation_file == self.file_index {
+            super::interface_delegation::delegate_member_calls(
+                &self.fed_source(),
+                index,
+                delegation,
+                delegate,
+            )
+        } else {
+            // Generated forwarders use the same implementing fragment as their plan.
+            let module = crate::fir::StreamedModuleSymbols::for_file(index, implementation_file);
+            let libraries = index
+                .source_fragments()
+                .libraries(implementation_file, self.platform_libraries);
+            let cache = crate::symbol_source::SymbolQueryCache::default();
+            let symbols = crate::symbol_source::CachedCompositeSource::new(
+                vec![&module as &dyn SymbolSource, libraries as &dyn SymbolSource],
+                &cache,
+            )
+            .with_precise_flexible_lower(
+                self.file
+                    .language
+                    .precise_simplification_to_flexible_lower_constraint,
+            );
+            super::interface_delegation::delegate_member_calls(
+                &symbols, index, delegation, delegate,
+            )
+        };
         match calls {
             Some(calls) => {
                 self.interface_delegate_calls.insert(value, calls);

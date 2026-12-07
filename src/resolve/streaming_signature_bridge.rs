@@ -156,7 +156,7 @@ impl ProductionSignatureSemantics<'_> {
     ) -> Option<&ClassSig> {
         self.classifier_types
             .get(&declaration)
-            .and_then(|classifier| self.table.class_by_type_name(*classifier))
+            .and_then(|classifier| self.table.class_by_declaration(*classifier, declaration))
     }
 
     fn enclosing_constructor_parameter(
@@ -2559,8 +2559,10 @@ fn stable_function_signature<'a>(
                 .declarations
                 .anchor(declaration)
                 .and_then(|anchor| anchor.owner)
-                .and_then(|owner| classifier_types.get(&owner))
-                .and_then(|classifier| table.class_by_type_name(*classifier));
+                .and_then(|owner| {
+                    let classifier = classifier_types.get(&owner)?;
+                    table.class_by_declaration(*classifier, owner)
+                });
             match owner_class {
                 Some(class) => {
                     if let Some(signature) =
@@ -3070,8 +3072,10 @@ pub(crate) fn finalized_streamed_signature_index(
                     (anchor.sibling == 0)
                         .then_some(anchor.owner)
                         .flatten()
-                        .and_then(|owner| classifier_types.get(&owner))
-                        .and_then(|owner| table.class_by_type_name(*owner))
+                        .and_then(|owner| {
+                            let classifier = classifier_types.get(&owner)?;
+                            table.class_by_declaration(*classifier, owner)
+                        })
                         .map(|class| {
                             (
                                 class
@@ -3725,6 +3729,7 @@ pub(crate) fn finalized_streamed_signature_index(
         }
     }
     let (mut index, mut finalization_failures) = solver.finalize_recovering(&evaluator);
+    index.publish_source_fragments(table.source_fragments.clone());
     type_parameter_publication::publish_declared_counts(headers, &mut index);
     finalization_failures.extend(auxiliary_failures);
     finalization_failures.sort_by_key(|(declaration, _)| declaration.raw());
@@ -3898,7 +3903,7 @@ pub(crate) fn finalized_streamed_signature_index(
             DeclarationKind::Constructor => stable_members.constructor_annotations(stub.id),
             DeclarationKind::Classifier => classifier_types
                 .get(&stub.id)
-                .and_then(|name| table.class_by_type_name(*name))
+                .and_then(|name| table.class_by_declaration(*name, stub.id))
                 .map(|class| class.annotations.as_slice()),
             _ => None,
         };
@@ -4009,7 +4014,7 @@ pub(crate) fn finalized_streamed_signature_index(
         }
         let Some(classifier) = classifier_types
             .get(&stub.id)
-            .and_then(|classifier| table.class_by_type_name(*classifier))
+            .and_then(|classifier| table.class_by_declaration(*classifier, stub.id))
         else {
             crate::trace_compiler!(
                 "fir",
@@ -4286,7 +4291,7 @@ pub(crate) fn finalized_streamed_signature_index(
         }
         let Some(classifier) = classifier_types
             .get(&stub.id)
-            .and_then(|classifier| table.class_by_type_name(*classifier))
+            .and_then(|classifier| table.class_by_declaration(*classifier, stub.id))
         else {
             stop_with_failure!(stub.id);
         };

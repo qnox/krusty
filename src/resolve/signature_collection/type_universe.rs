@@ -125,6 +125,7 @@ pub(in crate::resolve) fn source_type_universe(
     libraries: &dyn SemanticPlatform,
     diags: &mut DiagSink,
     compact_headers: Option<&crate::fir::StreamedHeaderModule>,
+    replaced_expects: &[crate::source::ReplacedExpect],
     generated_classifiers: &[GeneratedSourceClassifier],
 ) -> SourceTypeUniverse {
     let file_type_aliases = compact_headers.map_or_else(
@@ -240,6 +241,9 @@ pub(in crate::resolve) fn source_type_universe(
     let mut classifier_aliases: crate::fx_hash::HashSet<TypeName> =
         crate::fx_hash::HashSet::default();
     if let Some(headers) = compact_headers {
+        let retained_expects: crate::fx_hash::HashSet<_> =
+            replaced_expects.iter().map(|pair| pair.expect).collect();
+        let mut implementations = crate::fx_hash::HashSet::default();
         for stub in headers
             .stubs
             .iter()
@@ -248,7 +252,8 @@ pub(in crate::resolve) fn source_type_universe(
             diags.set_file(stub.source.raw());
             let (source_name, internal) = compact_classifier_identity(headers, stub)
                 .expect("a compact classifier must retain its lookup name and source package");
-            if !user_defined.insert(internal) {
+            user_defined.insert(internal);
+            if !retained_expects.contains(&stub.id) && !implementations.insert(internal) {
                 diags.error(
                     stub.range,
                     format!("conflicting declarations: {source_name}"),

@@ -219,6 +219,84 @@ impl ModuleInterface {
 }
 
 impl ModuleClasses {
+    /// Use the same classifier realizations as the source files whose dispatch tables are planned
+    /// here. The nominal expect headers participate in checking; they publish no physical tables.
+    pub(crate) fn actualize(&mut self, remap: &crate::ir::IdentityRemap<'_>) {
+        let classifier = |name| remap.classifier(name);
+        let value = |ty| remap.value_type(ty);
+        let parameters = |types: &mut [Ty]| types.iter_mut().for_each(|ty| *ty = value(*ty));
+        let overrides = |functions: &mut [ModuleFunctionOverride],
+                         properties: &mut [ModulePropertyOverride]| {
+            for edge in functions {
+                edge.overridden_owner = classifier(edge.overridden_owner);
+            }
+            for edge in properties {
+                edge.declared_type = value(edge.declared_type);
+                edge.implementation_type = value(edge.implementation_type);
+                edge.declared_receiver = edge.declared_receiver.map(value);
+                edge.implementation_receiver = edge.implementation_receiver.map(value);
+                parameters(&mut edge.declared_contexts);
+                parameters(&mut edge.implementation_contexts);
+            }
+        };
+        self.classes.retain(|&name, _| classifier(name) == name);
+        for class in self.classes.values_mut() {
+            class.superclass = class
+                .superclass
+                .map(classifier)
+                .filter(|&name| name != crate::types::wk::any());
+            overrides(&mut class.function_overrides, &mut class.property_overrides);
+            for member in &mut class.members {
+                match member {
+                    ModuleMember::Function {
+                        parameters: args,
+                        result,
+                        ..
+                    } => {
+                        parameters(args);
+                        *result = value(*result);
+                    }
+                    ModuleMember::Property {
+                        accessor_parameters,
+                        value: public,
+                        getter_value,
+                        ..
+                    } => {
+                        parameters(accessor_parameters);
+                        *public = value(*public);
+                        *getter_value = value(*getter_value);
+                    }
+                }
+            }
+            for forwarder in &mut class.forwarders {
+                parameters(&mut forwarder.parameters);
+                forwarder.result = value(forwarder.result);
+            }
+        }
+        self.interfaces
+            .retain(|(name, _)| classifier(*name) == *name);
+        for (_, interface) in &mut self.interfaces {
+            for name in &mut interface.interfaces {
+                *name = classifier(*name);
+            }
+            overrides(
+                &mut interface.function_overrides,
+                &mut interface.property_overrides,
+            );
+            for member in &mut interface.members {
+                if let ModuleInterfaceMember::Function {
+                    parameters: args,
+                    result,
+                    ..
+                } = member
+                {
+                    parameters(args);
+                    *result = value(*result);
+                }
+            }
+        }
+    }
+
     pub(crate) fn class(&self, classifier: TypeName) -> Option<&ModuleClass> {
         self.classes.get(&classifier)
     }
@@ -336,7 +414,11 @@ impl ModuleClasses {
                 continue;
             };
             let flags = header.flags;
-            if index.is_body_local_declaration(declaration)
+            if index
+                .source_fragments()
+                .replacing_actual(declaration)
+                .is_some()
+                || index.is_body_local_declaration(declaration)
                 || flags.has(DeclarationFlags::ANNOTATION_CLASS)
                 || flags.has(DeclarationFlags::ANONYMOUS_OBJECT)
                 || flags.has(DeclarationFlags::LOCAL_CLASS)

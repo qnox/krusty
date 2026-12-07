@@ -100,19 +100,27 @@ pub struct IrLocalClassNameProvenance {
 /// The identities a backend-boundary rewrite replaces throughout common IR: semantic classifier
 /// identities become target physical ones, and a type-parameter occurrence takes the carrier bound
 /// its target selected from the declaration. Both maps are exact and declaration-produced.
-pub(super) struct IdentityRemap<'a> {
+pub(crate) struct IdentityRemap<'a> {
     classifiers: &'a HashMap<TypeName, TypeName>,
     /// Semantic type-parameter identity -> the bound its occurrences carry.
     carriers: &'a HashMap<String, Ty>,
 }
 
 impl<'a> IdentityRemap<'a> {
-    pub(super) fn classifiers(classifiers: &'a HashMap<TypeName, TypeName>) -> Self {
+    pub(crate) fn classifiers(classifiers: &'a HashMap<TypeName, TypeName>) -> Self {
         static NO_CARRIERS: std::sync::OnceLock<HashMap<String, Ty>> = std::sync::OnceLock::new();
         Self {
             classifiers,
             carriers: NO_CARRIERS.get_or_init(HashMap::default),
         }
+    }
+
+    pub(crate) fn classifier(&self, classifier: TypeName) -> TypeName {
+        remapped_name(classifier, self)
+    }
+
+    pub(crate) fn value_type(&self, value: Ty) -> Ty {
+        ty(value, self)
     }
 
     fn carriers(carriers: &'a HashMap<String, Ty>) -> Self {
@@ -1403,6 +1411,21 @@ impl super::IrFile {
             }
             for annotation in &mut callable.annotations {
                 name(&mut annotation.identity, names);
+            }
+        }
+        // Construction calls and the declaring file's constructor must agree on the remapped
+        // ABI, just like module function calls and their declarations.
+        for constructor in self.module_constructions.records.values_mut() {
+            name(&mut constructor.owner, names);
+            constructor
+                .outer
+                .iter_mut()
+                .for_each(|owner| name(owner, names));
+            tys(&mut constructor.parameters, names);
+            for parameter in &mut constructor.owner_type_parameters {
+                for (bound, _) in &mut parameter.bounds {
+                    *bound = ty(*bound, names);
+                }
             }
         }
         for property in self.referenced_module_properties.values_mut() {

@@ -21,6 +21,7 @@ pub(super) fn stub_build<'a>(
 pub(super) struct ClassStubKind {
     pub(super) companion: bool,
     pub(super) classifier_member: bool,
+    pub(super) is_expect: bool,
 }
 
 /// Mutable arenas that record one file's header syntax.

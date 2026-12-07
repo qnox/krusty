@@ -1220,7 +1220,8 @@ pub(super) fn resolve_interface_delegation(
     interface: Ty,
     source: ResolvedInterfaceDelegateSource,
 ) -> Option<ResolvedInterfaceDelegation> {
-    let module = crate::module_symbols::ModuleSymbols::for_file(table, source_file);
+    let implementation_file = table.source_fragments.implementation_file(source_file);
+    let module = crate::module_symbols::ModuleSymbols::for_file(table, implementation_file);
     let symbols = CompositeSource::new(vec![
         &module as &dyn SymbolSource,
         table.libraries.as_ref() as &dyn SymbolSource,
@@ -1242,7 +1243,8 @@ pub(super) fn resolve_streamed_interface_delegation(
     interface: Ty,
     source: ResolvedInterfaceDelegateSource,
 ) -> Option<ResolvedInterfaceDelegation> {
-    let module = crate::fir::StreamedModuleSymbols::for_file(index, source_file);
+    let implementation_file = index.source_fragments().implementation_file(source_file);
+    let module = crate::fir::StreamedModuleSymbols::for_file(index, implementation_file);
     let symbols = CompositeSource::new(vec![
         &module as &dyn SymbolSource,
         platform as &dyn SymbolSource,
