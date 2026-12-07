@@ -211,6 +211,38 @@ fn a_refined_common_fragment_compiles_as_kotlinc_does() {
 }
 
 #[test]
+fn jvm_fragments_use_builtin_members_of_the_actual_typealias() {
+    let source = include_str!("box_regressions/multimodule/actualAliasBuiltinCrossWidthMembers.kt");
+    assert_eq!(builtin_alias_fragment_jvm_answer(source), "OK");
+}
+
+pub(super) fn builtin_alias_fragment_jvm_answer(source: &str) -> String {
+    let modules =
+        krusty::conformance::split_modules(source).expect("the fixture declares its fragments");
+    let [common, platform] = modules.as_slice() else {
+        panic!("the fixture has one common and one platform fragment");
+    };
+    let compiled = compile_sources(&common.files[0].1, &platform.files[0].1, |first, second| {
+        let mut arguments = common_and_jvm(first, second);
+        arguments.push("-Xexpect-actual-classes".into());
+        arguments
+    });
+    let (code, stderr, output) = &compiled.kotlinc;
+    assert_eq!((*code, stderr.as_str()), (0, ""));
+    assert_eq!(output.len(), 3);
+    assert_eq!(compiled.krusty, compiled.kotlinc);
+    let reference_classes = output
+        .iter()
+        .filter_map(|(name, bytes)| {
+            name.strip_suffix(".class")
+                .map(|name| (name.to_owned(), bytes.clone()))
+        })
+        .collect::<Vec<_>>();
+    common::run_box(&reference_classes, "SecondKt", &[common::stdlib_jar()])
+        .expect("JVM kotlinc runs the fragment program")
+}
+
+#[test]
 fn an_unmatched_expect_names_its_declaring_fragment_and_compilation_as_kotlinc_does() {
     let compiled = compile_sources(
         "expect fun helper(): Int\n",
