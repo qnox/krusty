@@ -274,6 +274,11 @@ pub(super) fn score_with_declaration(
         if contextual_name {
             return Some(2);
         }
+        // A `@kotlin.NumericClass` conversion is never an exact fit: a candidate needing one ranks
+        // below every candidate whose parameter takes the argument as it is.
+        if checker.numeric_class_conversion(argument, actual, expected) {
+            return Some(0);
+        }
         // A lambda/function-shaped value is not nominally assignable to its SAM classifier;
         // the conversion is precisely what makes the argument applicable. Evaluate that
         // semantic conversion before the ordinary nominal rejection below. Its score remains
