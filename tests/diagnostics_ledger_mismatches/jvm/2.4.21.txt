@@ -5411,13 +5411,6 @@ compiler/testData/diagnostics/tests/typealias/functionalTypeWithParameterNameVis
 compiler/testData/diagnostics/tests/typealias/illegalTypeInTypeAliasExpansion.kt
 compiler/testData/diagnostics/tests/typealias/illegalTypeInTypeAliasExpansionDisabled.kt
 compiler/testData/diagnostics/tests/typealias/import.kt
-compiler/testData/diagnostics/tests/typealias/importFromTypeAliasExtendedInvokableObject.kt
-compiler/testData/diagnostics/tests/typealias/importFromTypeAliasFunctionReference.kt
-compiler/testData/diagnostics/tests/typealias/importFromTypeAliasInvokableObject.kt
-compiler/testData/diagnostics/tests/typealias/importFromTypeAliasNestedObjectFunMember.kt
-compiler/testData/diagnostics/tests/typealias/importFromTypeAliasObject.kt
-compiler/testData/diagnostics/tests/typealias/importFromTypeAliasObjectProperties.kt
-compiler/testData/diagnostics/tests/typealias/importMemberFromJavaViaAlias.kt
 compiler/testData/diagnostics/tests/typealias/inSupertypesList.kt
 compiler/testData/diagnostics/tests/typealias/inheritedNestedTypeAlias.kt
 compiler/testData/diagnostics/tests/typealias/inhreritedTypeAliasQualifiedByDerivedClass.kt
