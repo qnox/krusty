@@ -70,6 +70,8 @@ pub(super) fn apply_file_features(file: &mut File, features: &LangFeatures) {
         } else {
             crate::types::PropertyAnnotationDefaultTargetMode::FirstOnly
         };
+    file.language.numeric_class_conversions =
+        features.release() >= crate::kotlin_version::KotlinVersion::V2_5_0;
     file.language.unit_conversions_on_arbitrary_expressions =
         features.has("UnitConversionsOnArbitraryExpressions");
     file.language.legacy_captured_type_approximation =
@@ -232,6 +234,20 @@ mod tests {
         features.apply_directive("-ImprovedCapturedTypeApproximationInInference");
         apply_file_features(&mut file, &features);
         assert!(file.language.legacy_captured_type_approximation);
+    }
+
+    #[test]
+    fn numeric_classes_convert_from_the_release_that_gives_their_annotation_a_meaning() {
+        let converts = |release| {
+            let mut file = File::default();
+            apply_file_features(
+                &mut file,
+                &LangFeatures::for_release(release, LanguageVersion::V2_4, LanguageVersion::V2_4),
+            );
+            file.language.numeric_class_conversions
+        };
+        assert!(!converts(KotlinVersion::V2_4_21));
+        assert!(converts(KotlinVersion::V2_5_0));
     }
 
     #[test]
