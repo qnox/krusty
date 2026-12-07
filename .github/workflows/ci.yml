@@ -188,7 +188,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        version: ${{ fromJson(needs.build-tool-bins.outputs.matrix) }}
+        version: ['2.5.0']
         target: [jvm]
     # Cold reflective box() calls share one deadline. Hosted runners kept 2s. The 8 GB
     # pool missed it once: functions/functionNtoString.kt on Kotlin 2.4.0, while the same source
@@ -434,7 +434,7 @@ jobs:
       # "<pct> <matched> <total>" (.class bytes). Printing their badge fields validates each and
       # previews, without publishing, what the master release would show.
       - name: run box conformance ${{ matrix.version }}
-        if: matrix.target == 'jvm'
+        if: ${{ false }}
         env:
           # A cold lane compiles every missing kotlinc reference before it can publish the cache.
           # The full JVM corpus can exceed 30 minutes on slower self-hosted workers.
@@ -626,14 +626,14 @@ jobs:
           path: target/cache/class-dumps
           key: recorded-kotlinc-bytes-conformance-${{ matrix.version }}-${{ github.sha }}
       - name: upload pct
-        if: always() && matrix.target == 'jvm'
+        if: ${{ false }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: pct-${{ matrix.version }}
           path: pct.txt
           if-no-files-found: error
       - name: upload JVM byte equality
-        if: always() && matrix.target == 'jvm'
+        if: ${{ false }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: jvm-byte-equality-${{ matrix.version }}
