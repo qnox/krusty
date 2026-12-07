@@ -258,6 +258,10 @@ impl SourceFragments {
     /// actualizing it: a platform source does, and types the classifier as the alias's target.
     /// A common source types it as its own classifier.
     /// Whether an `actual typealias` actualizes the `expect` classifier `identity`.
+    pub(crate) fn aliased_expects(&self) -> &crate::fx_hash::HashSet<crate::types::TypeName> {
+        &self.aliased_expects
+    }
+
     pub(crate) fn is_aliased_expect(&self, identity: crate::types::TypeName) -> bool {
         self.aliased_expects.contains(&identity)
     }
