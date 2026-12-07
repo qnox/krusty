@@ -856,10 +856,17 @@ impl SymbolTable {
             .stable_declaration
             .and_then(|declaration| self.source_fragments.replacing_actual(declaration))
         {
-            self.expected_classes
-                .entry(internal)
-                .or_default()
-                .push(sig.clone());
+            let contracts = self.expected_classes.entry(internal).or_default();
+            // Signature collection publishes callable headers before the full class shape.
+            // Both publications refer to the same declaration and refine the same contract.
+            if let Some(contract) = contracts
+                .iter_mut()
+                .find(|contract| contract.stable_declaration == sig.stable_declaration)
+            {
+                *contract = sig.clone();
+            } else {
+                contracts.push(sig.clone());
+            }
             if self
                 .classes
                 .get(&internal)
