@@ -169,6 +169,13 @@ impl ResolvedModuleIndex {
         self.actualized_away_declarations.contains(&declaration)
     }
 
+    /// Whether ordinary execution belongs to another declaration after actualization.
+    /// Signature defaults are checked separately in the retained provider's own scope.
+    pub(in crate::fir) fn within_actualized_away_declaration(&self, declaration: DeclarationId) -> bool {
+        std::iter::successors(Some(declaration), |&owner| self.declaration_anchor(owner)?.owner)
+            .any(|owner| self.is_actualized_away(owner))
+    }
+
     pub(crate) fn publish_actualized_away_declarations(
         &mut self,
         declarations: &crate::fx_hash::HashSet<DeclarationId>,

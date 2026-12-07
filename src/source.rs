@@ -323,6 +323,33 @@ impl SourceFragments {
             .map(|&(actual, _)| actual)
     }
 
+    /// Select the visible expect declaration that refines every other visible contract.
+    /// A declaration without a visible contract uses its ordinary lookup. Independent visible
+    /// contracts are ambiguous.
+    pub(crate) fn select_expect_declaration(
+        &self,
+        from: u32,
+        declarations: impl IntoIterator<Item = (crate::fir::DeclarationId, u32)>,
+    ) -> Result<Option<crate::fir::DeclarationId>, ()> {
+        let visible = declarations
+            .into_iter()
+            .filter(|&(declaration, source)| self.sees(Some(from), Some(source), Some(declaration)))
+            .collect::<Vec<_>>();
+        if visible.is_empty() {
+            return Ok(None);
+        }
+        let sees = |from, source| self.sees(Some(from), Some(source), None);
+        visible
+            .iter()
+            .find(|&&(candidate, refined)| {
+                visible.iter().all(|&(other, base)| {
+                    candidate == other || (sees(refined, base) && !sees(base, refined))
+                })
+            })
+            .map(|&(declaration, _)| Some(declaration))
+            .ok_or(())
+    }
+
     /// Whether a reference in source `from` sees the `typealias` `identity`.
     pub(crate) fn sees_alias(&self, from: Option<u32>, identity: crate::types::TypeName) -> bool {
         self.sees(from, self.alias_sources.get(&identity).copied(), None)

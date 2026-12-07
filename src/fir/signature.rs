@@ -2028,21 +2028,15 @@ impl ResolvedModuleIndex {
         classifier: TypeName,
         source: Option<u32>,
     ) -> Option<DeclarationId> {
-        if let Some(source) = source {
-            let mut candidates = self
-                .expected_classifier_declarations
-                .get(&classifier)
-                .into_iter()
-                .flatten()
-                .copied()
-                .filter(|&declaration| {
-                    let declaring = self
-                        .declaration_anchor(declaration)
-                        .map(|anchor| anchor.source.raw());
-                    self.source_sees(Some(source), declaring, Some(declaration))
-                });
-            if let Some(expect) = candidates.next() {
-                return candidates.next().is_none().then_some(expect);
+        if let (Some(source), Some(candidates)) =
+            (source, self.expected_classifier_declarations.get(&classifier))
+        {
+            let declarations = candidates.iter().filter_map(|&declaration| {
+                let anchor = self.declaration_anchor(declaration)?;
+                Some((declaration, anchor.source.raw()))
+            });
+            if let Some(expect) = self.source_fragments.select_expect_declaration(source, declarations).ok()? {
+                return Some(expect);
             }
         }
         self.classifier_declaration(classifier)

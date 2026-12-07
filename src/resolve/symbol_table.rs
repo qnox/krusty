@@ -978,27 +978,12 @@ impl SymbolTable {
         from: Option<u32>,
     ) -> Option<&ClassSig> {
         let from = from?;
-        let visible = self
-            .expected_classes
-            .get(&internal)?
-            .iter()
-            .filter(|class| {
-                self.source_fragments.sees(
-                    Some(from),
-                    Some(class.source_file),
-                    class.stable_declaration,
-                )
-            });
-        let sees = |from, declaration| self.source_fragments.sees(Some(from), Some(declaration), None);
-        // A refined expect wins over the base contract in any source that sees both.
-        // Independent visible contracts remain ambiguous.
-        visible.clone().find(|candidate| {
-            visible.clone().all(|other| {
-                candidate.stable_declaration == other.stable_declaration
-                    || (sees(candidate.source_file, other.source_file)
-                        && !sees(other.source_file, candidate.source_file))
-            })
-        })
+        let classes = self.expected_classes.get(&internal)?;
+        let declarations = classes.iter().filter_map(|class| {
+            Some((class.stable_declaration?, class.source_file))
+        });
+        let selected = self.source_fragments.select_expect_declaration(from, declarations).ok()??;
+        self.class_by_declaration(internal, selected)
     }
 
     /// The exact retained class for a compact declaration header.
