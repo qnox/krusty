@@ -65,7 +65,7 @@ impl StableMemberIndex {
                 );
             }
         }
-        for class in table.classes.values() {
+        for class in table.collected_source_classes() {
             for (name, property) in &class.declared_props {
                 let Some(declaration) = property.stable_declaration else {
                     continue;
@@ -129,7 +129,7 @@ impl StableMemberIndex {
         }
 
         let mut constructors = HashMap::default();
-        for class in table.classes.values() {
+        for class in table.collected_source_classes() {
             if let Some(declaration) = class.primary_constructor_declaration {
                 constructors
                     .entry(declaration)

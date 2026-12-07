@@ -949,6 +949,21 @@ impl SymbolTable {
         self.classes.get(&internal)
     }
 
+    /// The declaration-owned collection view, including retained common contracts.
+    pub(super) fn collected_source_classes(&self) -> impl Iterator<Item = &ClassSig> {
+        self.classes
+            .values()
+            .chain(self.expected_classes.iter().flat_map(|(name, contracts)| {
+                let canonical = self
+                    .classes
+                    .get(name)
+                    .and_then(|signature| signature.stable_declaration);
+                contracts
+                    .iter()
+                    .filter(move |contract| contract.stable_declaration != canonical)
+            }))
+    }
+
     /// The common contract visible from this source, if its actual is in another fragment.
     pub(crate) fn visible_expect_class(
         &self,
