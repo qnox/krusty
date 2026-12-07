@@ -1154,7 +1154,7 @@ impl Checker<'_> {
         let enclosing = names
             .into_iter()
             .filter(|name| {
-                crate::types::call_site_variable(crate::types::TyParamName::new(*name)).is_some()
+                crate::types::call_site_variable(crate::types::TyParamName::new(name)).is_some()
             })
             .map(crate::types::TyParamName::new)
             .collect::<Vec<_>>();

@@ -838,11 +838,7 @@ fn enclosing_variable(
     enclosing: &[crate::types::TyParamName],
 ) -> Option<crate::types::TyParamName> {
     match ty.kind() {
-        TyKind::TyParam(name, _) | TyKind::Var(name, _)
-            if enclosing.iter().any(|formal| formal == &name) =>
-        {
-            Some(name)
-        }
+        TyKind::TyParam(name, _) | TyKind::Var(name, _) if enclosing.contains(&name) => Some(name),
         _ => None,
     }
 }
