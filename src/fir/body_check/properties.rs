@@ -1181,7 +1181,9 @@ impl BodyFirChecker<'_> {
                                 .implicit_receiver_selections
                                 .get(&expression)
                                 .map(|receiver| receiver.ty)
-                                .or_else(|| receiver.map(|receiver| self.info.semantic_ty(receiver)))?,
+                                .or_else(|| {
+                                    receiver.map(|receiver| self.info.semantic_ty(receiver))
+                                })?,
                         };
                         Some(ExternalPropertyTarget {
                             property: identity,
