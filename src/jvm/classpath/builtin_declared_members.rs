@@ -73,6 +73,41 @@ impl Classpath {
             .collect()
     }
 
+    /// The entries a classless Kotlin builtin enum (`kotlin.annotation.AnnotationTarget`) declares,
+    /// in declaration order.
+    pub fn builtin_enum_entries(&self, internal: TypeName) -> Vec<String> {
+        let file = self.builtins_file_for_package(Self::builtins_package_for(internal));
+        file.get_name(internal)
+            .map(|class| class.enum_entries.clone())
+            .unwrap_or_default()
+    }
+
+    /// The source parameter lists of the constructors a classless Kotlin builtin declares, as the
+    /// metadata path publishes them for a class read from a class file. An annotation builtin
+    /// (`kotlin.annotation.Target`) is applied through them.
+    pub fn builtin_constructor_parameter_lists(
+        &self,
+        internal: TypeName,
+    ) -> Vec<crate::libraries::ParamList> {
+        let file = self.builtins_file_for_package(Self::builtins_package_for(internal));
+        let Some(class) = file.get_name(internal) else {
+            return Vec::new();
+        };
+        class
+            .constructors
+            .iter()
+            .map(|constructor| crate::libraries::ParamList {
+                visibility: constructor.visibility,
+                names: constructor.param_names.clone(),
+                defaults: constructor.param_defaults.as_slice().into(),
+                types: constructor.params.clone(),
+                recv_fun: Vec::new().into(),
+                vararg: constructor.vararg,
+                annotation: None,
+            })
+            .collect()
+    }
+
     /// The members the Kotlin builtin `internal` declares, in fragment order. `None` when the
     /// fragment declares no such classifier, or when the classifier declares a nested one: the
     /// fragment keeps nested classifiers in no order.
