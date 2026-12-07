@@ -868,6 +868,13 @@ pub(crate) fn lower_value_classes(
                     .checked_sub(receivers)
                     .and_then(|i| defaults?.get(i)?.as_ref());
                 if defaulted.is_some() {
+                    krusty::trace_compiler!(
+                        "value_classes",
+                        "default stub parameter: {} index={idx} physical={p:?} declared={:?} bounds={:?}",
+                        f.name,
+                        declared_params[fid].get(idx),
+                        member_names::value_class_bound_occurrence(*p, &under),
+                    );
                     let boxed = if vc_underlying_nullable(p, &under) {
                         Some(*p)
                     } else {

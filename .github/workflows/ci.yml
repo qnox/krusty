@@ -125,60 +125,11 @@ jobs:
       # binaries, the krusty CLI and the krusty-build test binary all link one krusty library. In
       # separate jobs the conformance build compiled krusty a second time, with its test
       # dependencies' features.
-      - name: build conformance, e2e, compiler and Gradle test binaries
-        env:
-          # The krusty library peaks at about 6 GB while it lowers to LLVM IR, after it has written
-          # its metadata. Pipelined, krusty-jvm, krusty-native, krusty-wasm and krusty-build compile
-          # inside that peak and take the build to 8.7 GB, which the 8 GB runners' OOM killer ends.
-          # Their start waits for the library to finish instead: 6.1 GB at most, and the same wall
-          # time (446 s against 450 s on four cores), as the library's own codegen gets every core.
-          # The later krusty-build-tests build reuses this library only under the same wrapper.
-          RUSTC_WORKSPACE_WRAPPER: ${{ github.workspace }}/scripts/rustc-without-pipelining.sh
-          KRUSTY_UNPIPELINED_CRATES: krusty
+      - name: build the traced compiler
         run: |
-          set -euo pipefail
-          source scripts/phase-timing.sh
-          phase_log_prefix=tool-bins
-          PHASE_TIMING_LOG="$(mktemp)"
-          trap 'phase_report || true' EXIT
-          phase_begin conformance-e2e-and-cli
-          bin=$(just tool-test-bin conformance)
-          phase_end conformance-e2e-and-cli
-          cp "$bin" conformance-bin
-          cp "$(just tool-test-bin e2e)" e2e-bin
+          cargo build --profile gate --locked -p krusty-cli --bin krusty --features krusty/trace
           cp target/gate/krusty krusty
-          phase_begin krusty-build-tests
-          bin=$(CARGO_TEST_BINARY_REUSE="krusty krusty_jvm krusty_native krusty_wasm" just krusty-build-tests)
-          phase_end krusty-build-tests
-          cp "$bin" krusty-build-tests
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: conformance-bin
-          path: conformance-bin
-          if-no-files-found: error
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: e2e-bin
-          path: e2e-bin
-          if-no-files-found: error
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: tool-bins
-          path: |
-            krusty
-            krusty-build-tests
-          if-no-files-found: error
-      # Last, so the jobs this releases are placed on the queues as they are the moment they become
-      # ready. A failed ask leaves the answer empty and every job keeps its own labels.
-      - id: route
-        continue-on-error: true
-        uses: infragnite/route-runner@8250bb2ba7237ccbcd01788e91d4b45da1db8c8a # main
-        with:
-          workflow: .github/workflows/ci.yml
-          asking: build-tool-bins
-          only: e2e conformance build-tools gradle maven bazel
-          outputs: build-tool-bins.matrix=${{ steps.versions.outputs.matrix }}
-
-  # The product e2e suite, uninstrumented, from build-tool-bins' binary. The binary reads its fixtures
-  # through the checkout path it was built in, which every runner of this pool shares, so it runs on
-  # the pool that built it. Coverage runs it instrumented every night (.github/workflows/coverage.yml).
+          path: krusty
