@@ -1970,17 +1970,18 @@ fn read_member_attributes(r: &mut Reader, cp: &[C]) -> Result<MemberAttributes, 
     }
     attributes.declaration_nullability.value =
         attributes.declaration_nullability.value.or(type_use.member);
-    if attributes.parameter_nullability.len() < type_use.parameters.len() {
+    let parameter_count = attributes
+        .parameter_nullability
+        .len()
+        .max(type_use.parameters.len());
+    if attributes.parameter_nullability.len() < parameter_count {
         attributes
             .parameter_nullability
-            .resize(type_use.parameters.len(), None);
+            .resize(parameter_count, None);
     }
-    for (index, (slot, type_use_nullability)) in attributes
-        .parameter_nullability
-        .iter_mut()
-        .zip(type_use.parameters)
-        .enumerate()
-    {
+    // A component annotation has no outer parameter entry. Walk every parameter, not only the
+    // ones that also carry a type-use annotation on the parameter type itself.
+    for (index, slot) in attributes.parameter_nullability.iter_mut().enumerate() {
         let identity = attributes
             .parameter_nullability_identity
             .get(index)
@@ -1994,7 +1995,7 @@ fn read_member_attributes(r: &mut Reader, cp: &[C]) -> Result<MemberAttributes, 
         if duplicated_inner_qualifier(identity, inner) {
             *slot = None;
         }
-        *slot = slot.or(type_use_nullability);
+        *slot = slot.or(type_use.parameters.get(index).copied().flatten());
     }
     Ok(attributes)
 }
