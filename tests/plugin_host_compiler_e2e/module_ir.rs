@@ -450,7 +450,7 @@ fn a_property_getter_call_a_plugin_adds_comes_back_naming_the_property() {
     let mut host = host_with(
         &runtime,
         &[rewrite_plugin(&runtime)],
-        &[format!("plugin:fixture.rewrite:mode=accessor")],
+        &["plugin:fixture.rewrite:mode=accessor".to_string()],
     );
     let returned = host
         .generate(&sample())
