@@ -1216,3 +1216,23 @@ fn a_common_subclass_cannot_name_an_actual_only_nested_class() {
     );
     assert_eq!(compiled.krusty, compiled.kotlinc);
 }
+
+#[test]
+fn common_reads_of_alias_actualized_expect_properties_match_kotlinc() {
+    let source = include_str!("box_regressions/multimodule/actualizedExpectPropertyReads.kt");
+    let modules =
+        krusty::conformance::split_modules(source).expect("the fixture declares its fragments");
+    let [common, platform] = modules.as_slice() else {
+        panic!("the fixture has one common and one platform fragment");
+    };
+    let compiled = compile_sources(&common.files[0].1, &platform.files[0].1, |first, second| {
+        let mut arguments = common_and_jvm(first, second);
+        arguments.push("-Xexpect-actual-classes".into());
+        arguments
+    });
+    assert_eq!(compiled.kotlinc.0, 0, "kotlinc: {}", compiled.kotlinc.1);
+    assert_eq!(
+        (compiled.krusty.0, &compiled.krusty.2),
+        (compiled.kotlinc.0, &compiled.kotlinc.2)
+    );
+}

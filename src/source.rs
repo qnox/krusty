@@ -152,6 +152,7 @@ pub(crate) struct ExpectStandIn {
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct SourceFragments {
     fragments: Vec<Option<SourceFragment>>,
+    compiled_leaf_source: Option<u32>,
     /// Each `actual` and the sources of every `expect` it actualizes: a refined hierarchy can
     /// declare the same `expect` in several fragments (`ExpectRefinement`).
     expect_sources: crate::fx_hash::HashMap<crate::fir::DeclarationId, Vec<u32>>,
@@ -169,8 +170,20 @@ pub struct SourceFragments {
 
 impl SourceFragments {
     pub fn new(fragments: impl IntoIterator<Item = Option<SourceFragment>>) -> Self {
+        let fragments: Vec<_> = fragments.into_iter().collect();
+        let members = fragments
+            .iter()
+            .flatten()
+            .fold(0, |members, fragment| members | fragment.member);
+        let compiled_leaf_source = fragments
+            .iter()
+            .position(|fragment| {
+                fragment.is_some_and(|fragment| fragment.visible & members == members)
+            })
+            .map(|index| u32::try_from(index).expect("too many source files"));
         Self {
-            fragments: fragments.into_iter().collect(),
+            fragments,
+            compiled_leaf_source,
             expect_sources: Default::default(),
             alias_sources: Default::default(),
             actualized_alias_functions: Default::default(),
@@ -295,6 +308,12 @@ impl SourceFragments {
         self.replaced_expects
             .get(&declaration)
             .map(|&(actual, _)| actual)
+    }
+
+    /// A source of the compiled leaf sees every fragment of this compilation. Source-level
+    /// checking keeps its own fragment; generated declarations can use the leaf's actual surface.
+    pub(crate) fn compiled_leaf_source(&self) -> Option<u32> {
+        self.compiled_leaf_source
     }
 
     /// Whether a reference in source `from` sees the `typealias` `identity`.
