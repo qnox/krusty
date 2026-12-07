@@ -376,7 +376,7 @@ impl Checker<'_> {
                 .map(|property| {
                     (
                         crate::fir::header::property_flags::from_property(
-                            &self.file, property, None,
+                            self.file, property, None,
                         ),
                         class.is_interface(),
                         property.visibility,
