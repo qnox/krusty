@@ -295,7 +295,16 @@ class Suppressed
     assert!(common::compiler_errors(&result.reference_stderr).is_empty());
     assert!(common::compiler_errors(&actual_output).is_empty());
     let reference = common::compiler_warnings(&result.reference_stderr);
-    let expected_count = if environment_release() >= KotlinVersion::V2_5_0 { 7 } else { 9 };
-    assert_eq!(reference.len(), expected_count, "{}", result.reference_stderr);
+    let expected_count = if environment_release() >= KotlinVersion::V2_5_0 {
+        7
+    } else {
+        9
+    };
+    assert_eq!(
+        reference.len(),
+        expected_count,
+        "{}",
+        result.reference_stderr
+    );
     assert_eq!(common::compiler_warnings(&actual_output), reference);
 }
