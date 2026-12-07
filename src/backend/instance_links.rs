@@ -190,8 +190,9 @@ pub fn link_constructor_reads<V: Clone>(
     reads
 }
 
-/// The link of each type test against another file's class that `ir` emits: an `is`, `!is`,
-/// `as?` or checked `as` whose class `ir` does not declare and `module` certifies a file declares.
+/// Link each type test against another file's class that `ir` emits. These include explicit
+/// tests and casts and checked reads of a generic declaration's result. The module certifies
+/// that another file declares the class.
 /// One `module` does not certify has no link, and the target declines it. A class literal names
 /// its class, and so does a call of `KClass.isInstance` on one, whose receiver is that literal.
 pub fn link_type_test_reads<V: Clone>(
@@ -216,6 +217,11 @@ pub fn link_type_test_reads<V: Clone>(
                 type_operand,
                 ..
             } => *type_operand,
+            IrExpr::TypeOp {
+                op: crate::ir::IrTypeOp::ImplicitCoercion,
+                type_operand,
+                ..
+            } if ir.declaration_result_coercions.contains(&expression) => *type_operand,
             IrExpr::KClassLiteral {
                 classifier: Some(tested),
                 value: None,

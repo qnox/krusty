@@ -626,6 +626,21 @@ impl<'a> FileLowering<'a> {
                         vtable.push(thunk);
                         vtable.push(name);
                         self.define_reference_name(name, &base, declared)?;
+                        let IrExpr::CallableReference(reference) = self.ir.expr(index as u32)
+                        else {
+                            return Err("a callable name without its checked reference".into());
+                        };
+                        let result = match &reference.target {
+                            krusty::ir::IrCallableReferenceTarget::Module(callable) => {
+                                self.ir
+                                    .referenced_module_callables
+                                    .get(callable)
+                                    .ok_or("a callable return type without its module declaration")?
+                                    .result
+                            }
+                            _ => reference.declaration_result,
+                        };
+                        vtable.push(self.reference_return_type(&base, result)?);
                     }
                     // `toString` on a function value prints this name, as `Function1` would on the
                     // JVM.
@@ -647,6 +662,13 @@ impl<'a> FileLowering<'a> {
                     if reference_name.is_some() {
                         markers.push(self.import_data("kt_type_kcallable")?);
                         markers.push(self.import_data("kt_type_kfunction")?);
+                        let source_arity = suspend_source_arity.unwrap_or(arity);
+                        if let Some(symbol) = super::classifier_shapes::reflective_function_symbol(
+                            source_arity,
+                            suspend_source_arity.is_some(),
+                        ) {
+                            markers.push(self.import_data(&symbol)?);
+                        }
                     }
                     if let Some(source_arity) = suspend_source_arity {
                         if source_arity <= 22 {

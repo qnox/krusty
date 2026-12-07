@@ -370,6 +370,18 @@ pub(super) fn collection_check_descriptor(
     }
 }
 
+/// The reflection marker a callable reference wears for its source arity.
+pub(super) fn reflective_function_symbol(arity: usize, suspend: bool) -> Option<String> {
+    (arity <= 22).then(|| {
+        let family = if suspend {
+            "ksuspend_function"
+        } else {
+            "kfunction"
+        };
+        format!("kt_type_{family}{arity}")
+    })
+}
+
 /// The native runtime marker for a checked function role. Suspend markers use source arity;
 /// function markers use the physical `FunctionN` arity.
 pub(super) fn function_check_descriptor(role: TypeCheckRole) -> Option<&'static str> {
