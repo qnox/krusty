@@ -667,10 +667,6 @@ pub fn compare(
 mod tests {
     use super::*;
 
-    fn set(paths: &[&str]) -> BTreeSet<String> {
-        paths.iter().map(|path| path.to_string()).collect()
-    }
-
     #[test]
     fn inherited_scope_changes_preserve_compiler_failures_and_exact_case_requirements() {
         assert!(scope_changed(
@@ -777,6 +773,10 @@ mod tests {
         restrict(&mut inherited, Path::new("previous.txt"));
         assert_eq!(inherited, set(&["retained.kt", "regressions/missing.kt"]));
         std::fs::remove_dir_all(checkout).unwrap();
+    }
+
+    fn set(paths: &[&str]) -> BTreeSet<String> {
+        paths.iter().map(|path| path.to_string()).collect()
     }
 
     #[test]
