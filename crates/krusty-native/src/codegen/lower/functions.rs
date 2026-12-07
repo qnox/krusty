@@ -333,19 +333,6 @@ fn layout(
 }
 
 impl<'a> FileLowering<'a> {
-    /// Source and function-typed references share the declaration's marker across files.
-    pub(super) fn module_property_reference_identity(
-        &self,
-        property: krusty::fir::PropertyId,
-        bound: bool,
-    ) -> ReferenceIdentity {
-        let declaration = match self.dependency_signatures.property_declaration(property) {
-            Some(identity) => ReferenceDeclaration::dependency(identity),
-            None => ReferenceDeclaration::property(self.module_name, property),
-        };
-        ReferenceIdentity::Program(declaration.marker(bound))
-    }
-
     pub(super) fn scoped_reference_identity_marker(
         &mut self,
         identity: &ReferenceIdentity,

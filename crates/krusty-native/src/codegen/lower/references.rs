@@ -21,6 +21,7 @@
 //! fields of the object after its receiver; its descriptor lists their offsets, which equality and
 //! hashing read.
 
+use super::super::ReferenceDeclaration;
 use super::functions::ReferenceIdentity;
 use super::type_checks::ErasureOwner;
 use super::*;
@@ -196,6 +197,19 @@ fn reference_site(expr: &IrExpr) -> Option<(&krusty::fir::PropertyId, Option<u32
 }
 
 impl<'a> FileLowering<'a> {
+    /// Source and function-typed references share the declaration's marker across files.
+    pub(super) fn module_property_reference_identity(
+        &self,
+        property: krusty::fir::PropertyId,
+        bound: bool,
+    ) -> ReferenceIdentity {
+        let declaration = match self.dependency_signatures.property_declaration(property) {
+            Some(identity) => ReferenceDeclaration::dependency(identity),
+            None => ReferenceDeclaration::property(self.module_name, property),
+        };
+        ReferenceIdentity::Program(declaration.marker(bound))
+    }
+
     pub(super) fn reference_hash_member(&mut self) -> Result<FuncId, Unsupported> {
         let hashes_bound_values = self
             .ir
