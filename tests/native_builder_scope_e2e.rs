@@ -84,28 +84,11 @@ fn a_builder_block_captures_and_runs_once_over_the_subject() {
 }
 
 /// The set and map builders. Kotlin declares `buildSet` and `buildMap` over the stdlib's own
-/// `HashSet`/`HashMap`, whose `build()` ends the block and answers the builder itself.
+/// `HashSet`/`HashMap`, whose `build()` ends the block and answers the builder itself. The program
+/// is the shared box regression, so every backend and version runs it too.
 #[test]
 fn build_set_and_build_map_answer_what_the_block_filled() {
-    let source = "fun box(): String {\n\
-         \x20   val set = buildSet {\n\
-         \x20       add(\"a\")\n\
-         \x20       add(\"b\")\n\
-         \x20       add(\"a\")\n\
-         \x20   }\n\
-         \x20   if (set.size != 2 || !set.contains(\"a\") || !set.contains(\"b\")) return \"fail set: \" + set\n\
-         \x20   val sized = buildSet(4) { add(1); add(2) }\n\
-         \x20   if (sized.size != 2 || !sized.contains(2)) return \"fail sized: \" + sized\n\
-         \x20   if (buildSet<Int> { }.size != 0) return \"fail empty set\"\n\
-         \x20   val map = buildMap {\n\
-         \x20       put(\"a\", 1)\n\
-         \x20       put(\"b\", 2)\n\
-         \x20       put(\"a\", 3)\n\
-         \x20   }\n\
-         \x20   if (map.size != 2 || map[\"a\"] != 3 || map[\"b\"] != 2) return \"fail map: \" + map\n\
-         \x20   if (buildMap<String, Int> { }.size != 0) return \"fail empty map\"\n\
-         \x20   return \"OK\"\n\
-         }\n";
+    let source = include_str!("box_regressions/buildSetAndMapBuilders.kt");
     expect_box_ok_with_stdlib(source, "BuildSetAndMapScope");
     expect_native_box(source, "BuildSetAndMapScope", "OK");
 }
