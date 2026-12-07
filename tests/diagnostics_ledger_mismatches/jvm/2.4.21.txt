@@ -3054,7 +3054,6 @@ compiler/testData/diagnostics/tests/inline/virtualValInEnum.kt
 compiler/testData/diagnostics/tests/inline/when.kt
 compiler/testData/diagnostics/tests/inline/wrongUsage.kt
 compiler/testData/diagnostics/tests/inlineClasses/basicInlineClassDeclaration.kt
-compiler/testData/diagnostics/tests/inlineClasses/delegatedPropertyInInlineClass.kt
 compiler/testData/diagnostics/tests/inlineClasses/identityComparisonWithInlineClasses.kt
 compiler/testData/diagnostics/tests/inlineClasses/inefficientEqualsOverridingInInlineClass.kt
 compiler/testData/diagnostics/tests/inlineClasses/inlineClassCanImplementInterfaceByDelegation.kt
@@ -3073,7 +3072,6 @@ compiler/testData/diagnostics/tests/inlineClasses/jvmExposeBoxed/private.kt
 compiler/testData/diagnostics/tests/inlineClasses/jvmExposeBoxed/simple.kt
 compiler/testData/diagnostics/tests/inlineClasses/kt51366.kt
 compiler/testData/diagnostics/tests/inlineClasses/lateinitInlineClassesOff.kt
-compiler/testData/diagnostics/tests/inlineClasses/propertiesWithBackingFieldsInsideInlineClass.kt
 compiler/testData/diagnostics/tests/inlineClasses/recursiveInlineClasses.kt
 compiler/testData/diagnostics/tests/inlineClasses/recursiveTypeParameters.kt
 compiler/testData/diagnostics/tests/inlineClasses/reifiedGenericUnderlyingType.kt
@@ -5521,12 +5519,10 @@ compiler/testData/diagnostics/tests/unsignedTypes/wrongLongSuffixForULong.kt
 compiler/testData/diagnostics/tests/upperBoundViolatedImplicitTypeArgumentsWithBuilders.kt
 compiler/testData/diagnostics/tests/upperBoundsViolatedInLhsOfGetClass.kt
 compiler/testData/diagnostics/tests/valueClasses/basicValueClassDeclaration.kt
-compiler/testData/diagnostics/tests/valueClasses/delegatedPropertyInValueClass.kt
 compiler/testData/diagnostics/tests/valueClasses/identityComparisonWithValueClasses.kt
 compiler/testData/diagnostics/tests/valueClasses/jvmInlineApplicability.kt
 compiler/testData/diagnostics/tests/valueClasses/kt57527.kt
 compiler/testData/diagnostics/tests/valueClasses/lateinitValueClasses.kt
-compiler/testData/diagnostics/tests/valueClasses/propertiesWithBackingFieldsInsideValueClass.kt
 compiler/testData/diagnostics/tests/valueClasses/recursiveValueClasses.kt
 compiler/testData/diagnostics/tests/valueClasses/unsignedLiteralsWithoutArtifactOnClasspath.kt
 compiler/testData/diagnostics/tests/valueClasses/valueClassCanOnlyImplementInterfaces.kt

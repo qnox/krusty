@@ -140,7 +140,7 @@ pub(super) fn apply_file_features(file: &mut File, features: &LangFeatures) {
             .is_some();
     file.language.companion_extensions =
         features.has("CompanionExtensions") || features.has("CompanionBlocksAndExtensions");
-    file.language.interface_companion_block_members_are_static =
+    file.language.companion_blocks_use_static_members =
         features.table().get("CompanionBlocks").is_some();
     file.language
         .forbid_upper_bounds_violation_on_type_operator_and_parameter_bounds =
