@@ -1,0 +1,152 @@
+//! A transform of a whole checked module before any of it is lowered for the target.
+//!
+//! kotlinc runs an IR plugin over the module's IR, after every file is checked and before any
+//! lowering. Pass 2 otherwise lowers and emits each source file as it is checked, so a module that
+//! asks for a transform has its checked files kept until the transform has run, once, over all of
+//! them. Without one, nothing is kept and nothing changes.
+
+use crate::diag::DiagSink;
+use crate::fir::SourceFileId;
+use crate::ir::IrFile;
+
+/// One checked source file of the module a [`CheckedModuleTransform`] rewrites.
+pub struct ModuleFile<'a> {
+    pub source: SourceFileId,
+    pub ir: &'a mut IrFile,
+}
+
+/// Rewrites the checked IR of a module. A failure is reported to `diags`, and then nothing of the
+/// module is lowered.
+pub trait CheckedModuleTransform {
+    fn transform(&mut self, files: &mut [ModuleFile<'_>], diags: &mut DiagSink);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backend::{Artifact, Backend, CheckedIrFile};
+    use crate::compilation_target::CompilationTarget;
+    use crate::features::Session;
+    use crate::libraries::EmptySymbolSource;
+    use crate::source::SourceInput;
+    use std::cell::RefCell;
+
+    /// Records, in order, the events of a compilation: the transform's view of the module and each
+    /// file lowered for the target.
+    struct RecordingTarget<'e> {
+        events: &'e RefCell<Vec<String>>,
+    }
+
+    impl Backend for RecordingTarget<'_> {
+        type State = ();
+
+        fn compilation_target(&self) -> CompilationTarget {
+            CompilationTarget::Native
+        }
+
+        fn lower_ir_file(
+            &self,
+            file: CheckedIrFile<'_>,
+            _state: &mut Self::State,
+            _diags: &mut DiagSink,
+        ) -> Vec<Artifact> {
+            let stem = file.stems[file.source.raw() as usize].clone();
+            self.events.borrow_mut().push(format!("lowered {stem}"));
+            Vec::new()
+        }
+
+        fn finalize(&self, _state: Self::State, _module_name: &str) -> Vec<Artifact> {
+            Vec::new()
+        }
+    }
+
+    struct Recording<'e> {
+        events: &'e RefCell<Vec<String>>,
+        stems: Vec<String>,
+    }
+
+    impl CheckedModuleTransform for Recording<'_> {
+        fn transform(&mut self, files: &mut [ModuleFile<'_>], _diags: &mut DiagSink) {
+            let seen = files
+                .iter()
+                .map(|file| {
+                    let stem = &self.stems[file.source.raw() as usize];
+                    format!("{stem}:{}", file.ir.functions.len())
+                })
+                .collect::<Vec<_>>();
+            self.events
+                .borrow_mut()
+                .push(format!("transformed {}", seen.join(",")));
+        }
+    }
+
+    fn analysis(
+        sources: &[(&str, &str)],
+        diags: &mut DiagSink,
+    ) -> crate::frontend::StreamingSourceSetAnalysis {
+        let inputs = sources
+            .iter()
+            .map(|(stem, text)| SourceInput::kotlin(text).with_file_stem(stem))
+            .collect::<Vec<_>>();
+        crate::frontend::analyze_source_set_in(
+            &inputs,
+            crate::frontend::PlatformProvider::new(
+                CompilationTarget::Native,
+                Box::new(EmptySymbolSource),
+            ),
+            &Session::new(crate::features::LangFeatures::new(), "app"),
+            diags,
+        )
+        .into()
+    }
+
+    const SOURCES: [(&str, &str); 2] = [
+        ("One", "package demo\nfun one(): Int = 1"),
+        (
+            "Two",
+            "package demo\nfun two(): Int = 2\nfun three(): Int = 3",
+        ),
+    ];
+
+    fn run(transform: bool) -> Vec<String> {
+        let events = RefCell::new(Vec::new());
+        let backend = RecordingTarget { events: &events };
+        let mut diags = DiagSink::new();
+        let analysis = analysis(&SOURCES, &mut diags);
+        let stems = SOURCES.map(|(stem, _)| stem.to_string()).to_vec();
+        let mut recording = Recording {
+            events: &events,
+            stems: stems.clone(),
+        };
+        super::super::emit_analyzed_transforming(
+            analysis,
+            &stems,
+            &backend,
+            transform.then_some(&mut recording as &mut dyn CheckedModuleTransform),
+            &mut diags,
+            &mut |_, _| {},
+        );
+        assert!(diags.diags.is_empty(), "{:#?}", diags.diags);
+        events.into_inner()
+    }
+
+    #[test]
+    fn a_transform_runs_once_over_every_file_before_any_is_lowered() {
+        assert_eq!(
+            run(true),
+            [
+                "transformed One:1,Two:2".to_string(),
+                "lowered One".to_string(),
+                "lowered Two".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn without_a_transform_each_file_is_lowered_as_it_is_checked() {
+        assert_eq!(
+            run(false),
+            ["lowered One".to_string(), "lowered Two".to_string()]
+        );
+    }
+}
