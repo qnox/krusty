@@ -1122,8 +1122,11 @@ fn cross_file_member_defaults_use_the_provider_frame_before_coercing_the_result(
     let element = Ty::ty_param("provider-element", any);
     let mut record = member_record(owner, vec![element, element], element, vec![1]);
     record.owner_type_parameters = vec![crate::ir::IrCallableTypeParameter {
+        name: "T".into(),
         semantic_name: "provider-element".into(),
         bounds: vec![(any, false)].into_boxed_slice(),
+        variance: crate::types::TypeVariance::Invariant,
+        reified: false,
     }]
     .into_boxed_slice();
     ir.referenced_module_callables.insert(provider, record);
