@@ -14,18 +14,23 @@ use crate::ir::{
     IrPropertyOverride,
 };
 use crate::metadata::klib_ir::tree::{
-    KlibIrClass, KlibIrExprKind, KlibIrField, KlibIrFunction, KlibIrMember, KlibIrMemberAccess,
-    KlibIrStatement,
+    KlibIrClass, KlibIrClassId, KlibIrExprId, KlibIrExprKind, KlibIrField, KlibIrFunction,
+    KlibIrMember, KlibIrMemberAccess, KlibIrStatement,
 };
 use crate::metadata::klib_ir::KlibIrSymbol;
 use crate::types::{ContextParameterKind, Ty, TypeName};
 
-/// One enclosing value stored in an object literal's constructor.
+/// One enclosing value a class's instance stores: a value an object literal's constructor
+/// captures, or the outer instance an inner class's constructor receives.
 #[derive(Clone, Copy)]
 pub(super) struct CaptureField {
     pub(super) class: ClassId,
     pub(super) index: u32,
     pub(super) class_name: TypeName,
+    /// The field holds the instance of the class enclosing an inner class.
+    pub(super) outer_instance: bool,
+    /// The element type of the shared cell the field holds, for a captured `var`.
+    pub(super) cell: Option<Ty>,
 }
 
 /// An object literal's delegation to a superclass constructor: the operands evaluated where the
@@ -48,6 +53,15 @@ impl SuperclassForwards {
             external: None,
         }
     }
+}
+
+/// A local class whose members are lowered: what one construction of it passes.
+#[derive(Clone)]
+pub(super) struct LocalClass {
+    owner: TypeName,
+    captures: Vec<Capture>,
+    operands: Vec<(ExprId, Ty)>,
+    prefix_count: u32,
 }
 
 /// The fields an object literal's properties with storage add after its captured values.
@@ -88,6 +102,7 @@ impl ObjectMember {
     }
 }
 
+#[derive(Clone)]
 struct Capture {
     symbol: KlibIrSymbol,
     name: String,
@@ -95,16 +110,77 @@ struct Capture {
     crossinline: Option<u32>,
     /// What the capture is when it holds a receiver rather than a value.
     receiver: Option<crate::ir::IrCapturedReceiver>,
+    /// The capture holds the shared cell of a captured `var`, whose element is of type `ty`.
+    cell: bool,
 }
 
 impl<'a> BodyLowering<'a> {
     pub(super) fn object_literal(&mut self, statements: &[KlibIrStatement]) -> Lowered<ExprId> {
+        if let [KlibIrStatement::Expression(composite), KlibIrStatement::Expression(construction)] =
+            statements
+        {
+            if matches!(
+                &self.arena.expr(*composite).kind,
+                KlibIrExprKind::Composite { statements, .. } if statements.is_empty()
+            ) {
+                return self.construct_declared_local_class(*construction);
+            }
+        }
         let [KlibIrStatement::Class(class_id), KlibIrStatement::Expression(construction)] =
             statements
         else {
             return unsupported("an object literal of another shape");
         };
-        match &self.arena.expr(*construction).kind {
+        self.require_argumentless_construction(*construction)?;
+        let local = self.declare_local_class(*class_id)?;
+        self.construct_local_class(&local)
+    }
+
+    /// A local class declared as a statement of its own: its members are lowered where it is
+    /// declared and each later construction of it, which may sit inside another local class's
+    /// member, passes the values it captures.
+    pub(super) fn local_class_statement(&mut self, class_id: KlibIrClassId) -> Lowered<ExprId> {
+        let local = self.declare_local_class(class_id)?;
+        if !local.operands.is_empty() {
+            return unsupported("a local class whose superclass constructor takes arguments");
+        }
+        let constructor = self
+            .arena
+            .class(class_id)
+            .members
+            .iter()
+            .find_map(|member| match member {
+                KlibIrMember::Function(id) if self.arena.function(*id).constructor => {
+                    Some(self.arena.function(*id).base.symbol.signature.clone())
+                }
+                _ => None,
+            })
+            .ok_or_else(|| mismatch("a local class declares no constructor"))?;
+        self.local_classes.insert(constructor, local);
+        Ok(self.ir.add_expr(IrExpr::Block {
+            stmts: Vec::new(),
+            value: None,
+        }))
+    }
+
+    /// The construction of a local class an earlier statement of this body declared.
+    pub(super) fn construct_declared_local_class(
+        &mut self,
+        construction: KlibIrExprId,
+    ) -> Lowered<ExprId> {
+        self.require_argumentless_construction(construction)?;
+        let KlibIrExprKind::ConstructorCall { access, .. } = &self.arena.expr(construction).kind
+        else {
+            return unsupported("an object literal of another shape");
+        };
+        let Some(local) = self.local_classes.get(&access.symbol.signature).cloned() else {
+            return unsupported("a construction of a local class declared elsewhere");
+        };
+        self.construct_local_class(&local)
+    }
+
+    fn require_argumentless_construction(&self, construction: KlibIrExprId) -> Lowered<()> {
+        match &self.arena.expr(construction).kind {
             KlibIrExprKind::ConstructorCall { access, .. }
                 if matches!(
                     access.arguments,
@@ -117,12 +193,21 @@ impl<'a> BodyLowering<'a> {
                         extension_receiver: None,
                         ref values,
                     } if values.is_empty()
-                ) => {}
-            KlibIrExprKind::ConstructorCall { .. } => {
-                return unsupported("an object literal constructor passes arguments")
+                ) =>
+            {
+                Ok(())
             }
-            _ => return unsupported("an object literal of another shape"),
+            KlibIrExprKind::ConstructorCall { .. } => {
+                unsupported("an object literal constructor passes arguments")
+            }
+            _ => unsupported("an object literal of another shape"),
         }
+    }
+
+    /// Declares the local class `class_id` and lowers its members, which read the values the
+    /// class captures through its constructor fields.
+    fn declare_local_class(&mut self, class_id: KlibIrClassId) -> Lowered<LocalClass> {
+        let class_id = &class_id;
         let arena = self.arena;
         let class = arena.class(*class_id);
         let delegation = self.prepared_constructor(class)?;
@@ -140,7 +225,9 @@ impl<'a> BodyLowering<'a> {
         declared.declaration_context = Some(crate::ir::IrClassDeclarationContext::Executable);
         declared.enclosure = Some(crate::ir::IrEnclosure::Function(self.function.function));
         declared.is_source_declared = true;
-        declared.is_anonymous_object = true;
+        let source_name = (class.name != crate::ir::IrSiteClassName::ANONYMOUS_OBJECT)
+            .then_some(class.name.as_str());
+        declared.is_anonymous_object = source_name.is_none();
         declared.site_name =
             self.linker
                 .site_container()
@@ -234,7 +321,7 @@ impl<'a> BodyLowering<'a> {
         // The object is typed as its bare class wherever this lowering constructs or receives it.
         self.ir
             .record_declared_class_self_type(class_name, Ty::obj_name(class_name));
-        if let Some(provenance) = self.anonymous_object_provenance() {
+        if let Some(provenance) = self.local_classifier_provenance(source_name) {
             self.ir
                 .local_class_name_provenance
                 .insert(class_id, provenance);
@@ -248,8 +335,19 @@ impl<'a> BodyLowering<'a> {
                     class: class_id,
                     index: u32::try_from(index).expect("a field index fits u32"),
                     class_name: owner,
+                    outer_instance: false,
+                    cell: capture.cell.then_some(capture.ty),
                 },
             );
+            if capture.cell {
+                self.ir.shared_class_capture_fields.insert(
+                    (
+                        class_id,
+                        u32::try_from(index).expect("a field index fits u32"),
+                    ),
+                    capture.ty,
+                );
+            }
         }
         let storage = stored
             .iter()
@@ -273,20 +371,9 @@ impl<'a> BodyLowering<'a> {
         self.linker
             .implement_inherited_members(self.ir, &class.base.symbol.signature, owner)?;
         self.initialize_object(class, class_id, owner, &capture_fields, &storage, &stored)?;
-        let mut args = Vec::with_capacity(captures.len());
-        let mut params = Vec::with_capacity(captures.len());
-        for capture in &captures {
-            args.push(self.read(&capture.symbol)?);
-            params.push(capture.ty);
-        }
-        let mut forwarded_reads = Vec::with_capacity(forwarded.operands.len());
-        for (operand, ty) in &forwarded.operands {
-            args.push(*operand);
-            params.push(*ty);
-            forwarded_reads.push(*ty);
-        }
+        let operands = forwarded.operands.clone();
         {
-            let reads = (0..forwarded_reads.len())
+            let reads = (0..operands.len())
                 .map(|ordinal| {
                     let slot = 1 + capture_count + u32::try_from(ordinal).expect("fits u32");
                     self.ir.add_expr(IrExpr::GetValue(slot))
@@ -300,6 +387,33 @@ impl<'a> BodyLowering<'a> {
                 self.ir.external_super_constructors.insert(name, external);
             }
         }
+        Ok(LocalClass {
+            owner,
+            captures,
+            operands,
+            prefix_count,
+        })
+    }
+
+    /// One construction of a declared local class: its captured values read where it is
+    /// constructed, then the superclass operands evaluated there.
+    fn construct_local_class(&mut self, local: &LocalClass) -> Lowered<ExprId> {
+        let mut args = Vec::with_capacity(local.captures.len());
+        let mut params = Vec::with_capacity(local.captures.len());
+        for capture in &local.captures {
+            // A captured `var` passes its cell, which the object reads and writes through.
+            let operand = match self.cell_holder(&capture.symbol) {
+                Some((holder, _)) if capture.cell => holder,
+                _ => self.read(&capture.symbol)?,
+            };
+            args.push(operand);
+            params.push(capture.ty);
+        }
+        for (operand, ty) in &local.operands {
+            args.push(*operand);
+            params.push(*ty);
+        }
+        let owner = local.owner;
         let constructed = self.ir.add_expr(IrExpr::New {
             internal: owner,
             args,
@@ -308,15 +422,29 @@ impl<'a> BodyLowering<'a> {
             ctor_desc: None,
             external_target: None,
             defaults: Box::new([]),
-            default_prefix_count: prefix_count,
+            default_prefix_count: local.prefix_count,
         });
+        // The primary constructor is the one this construction just built. Inline specialization
+        // instantiates its parameters, so they need not still spell the class's declared ones.
+        if self
+            .ir
+            .class_id_by_name(owner)
+            .is_some_and(|class| self.ir.classes[class as usize].has_primary_ctor)
+        {
+            self.ir.construction_targets.insert(
+                constructed,
+                crate::ir::IrConstructorTarget::UNRESTRICTED_PRIMARY,
+            );
+        }
         Ok(self.typed(constructed, Ty::obj_name(owner)))
     }
 
-    /// How Kotlin names an object literal the body of a published function declares: in the
-    /// function's class, or its package for a top-level one, below the function, numbered after
-    /// the ones it already declared. A body of any other declaration names none here.
-    fn anonymous_object_provenance(&self) -> Option<crate::ir::IrLocalClassNameProvenance> {
+    /// The public declaration's source chain. An object literal takes the next ordinal in its
+    /// function's sequence. A named local class appends its own declared name to that chain.
+    fn local_classifier_provenance(
+        &self,
+        name: Option<&str>,
+    ) -> Option<crate::ir::IrLocalClassNameProvenance> {
         let crate::metadata::klib_ir::KlibIrSignature::Public(signature) =
             &self.function.symbol.signature
         else {
@@ -344,24 +472,29 @@ impl<'a> BodyLowering<'a> {
             }
         };
         let source = crate::ir::IrLocalClassNameRoot::Dependency { package };
-        let segments: Box<[String]> = Box::new([function.clone()]);
-        let ordinal = self
-            .ir
-            .local_class_name_provenance
-            .values()
-            .filter(|known| {
-                known.source == source
-                    && known.lexical_owner == lexical_owner
-                    && known.segments == segments
-            })
-            .filter_map(|known| known.ordinal)
-            .max()
-            .map_or(1, |ordinal| ordinal.saturating_add(1));
+        let mut segments = vec![function.clone()];
+        let ordinal = if let Some(name) = name {
+            segments.push(name.to_owned());
+            None
+        } else {
+            let last = self
+                .ir
+                .local_class_name_provenance
+                .values()
+                .filter(|known| {
+                    known.source == source
+                        && known.lexical_owner == lexical_owner
+                        && known.segments.as_ref() == segments.as_slice()
+                })
+                .filter_map(|known| known.ordinal)
+                .max();
+            Some(last.map_or(1, |ordinal| ordinal.saturating_add(1)))
+        };
         Some(crate::ir::IrLocalClassNameProvenance {
             source,
             lexical_owner,
-            segments,
-            ordinal: Some(ordinal),
+            segments: segments.into_boxed_slice(),
+            ordinal,
             parents: Box::new([]),
         })
     }
@@ -498,44 +631,75 @@ impl<'a> BodyLowering<'a> {
     fn captures_of(&self, class: &KlibIrClass) -> Lowered<Vec<Capture>> {
         let mut seen = HashSet::default();
         let mut captures = Vec::new();
+        let mut add_captures =
+            |(symbols, constructors): (Vec<&KlibIrSymbol>, Vec<&KlibIrSymbol>)| -> Lowered<()> {
+                // A constructor call forwards the captures required by the local class it builds.
+                for constructor in constructors {
+                    if let Some(local) = self.local_classes.get(&constructor.signature) {
+                        for capture in &local.captures {
+                            if seen.insert(capture.symbol.clone()) {
+                                captures.push(capture.clone());
+                            }
+                        }
+                    }
+                }
+                for symbol in symbols {
+                    if seen.insert(symbol.clone()) {
+                        captures.extend(self.capture(symbol)?);
+                    }
+                }
+                Ok(())
+            };
         for member in &class.members {
-            let mut symbols = Vec::new();
             match member {
                 KlibIrMember::Function(id) => {
-                    symbols.extend(self.arena.lexical_value_symbols(self.arena.function(*id)));
+                    add_captures(
+                        self.arena
+                            .lexical_references_in_body(self.arena.function(*id)),
+                    )?;
                 }
                 KlibIrMember::Property(property) => {
-                    // The stored value is read through its initializer, as the getter reads it.
                     if let Some(initializer) = property
                         .backing_field
                         .as_ref()
                         .and_then(|field| field.initializer)
                     {
-                        symbols.extend(self.arena.lexical_value_symbols_of_expression(initializer));
+                        add_captures(self.arena.lexical_references_in_expression(initializer))?;
                     }
                     for accessor in property.getter.iter().chain(&property.setter) {
-                        symbols.extend(
+                        add_captures(
                             self.arena
-                                .lexical_value_symbols(self.arena.function(*accessor)),
-                        );
+                                .lexical_references_in_body(self.arena.function(*accessor)),
+                        )?;
                     }
                 }
                 _ => {}
-            }
-            for symbol in symbols {
-                if !seen.insert((*symbol).clone()) {
-                    continue;
-                }
-                let Some(capture) = self.capture(symbol)? else {
-                    continue;
-                };
-                captures.push(capture);
             }
         }
         Ok(captures)
     }
 
     fn capture(&self, symbol: &KlibIrSymbol) -> Lowered<Option<Capture>> {
+        // A captured `var` the frame reaches through a shared cell stores that cell.
+        if let Some(element) = self.cell_element(symbol) {
+            let name = self
+                .locals
+                .name(symbol)
+                .or_else(|| {
+                    self.header
+                        .parameter_identity(symbol)
+                        .and_then(|(_, identity)| identity.source_name.clone())
+                })
+                .ok_or_else(|| mismatch("an object literal captures an unnamed `var`"))?;
+            return Ok(Some(Capture {
+                symbol: symbol.clone(),
+                name,
+                ty: element,
+                crossinline: None,
+                receiver: None,
+                cell: true,
+            }));
+        }
         if let Some((slot, identity)) = self.header.parameter_identity(symbol) {
             // A receiver has no source name; its declaration fact names the capture, and a target
             // spells it.
@@ -549,8 +713,9 @@ impl<'a> BodyLowering<'a> {
                         crate::ir::IrCapturingCallable::LocalFunction,
                         &self
                             .ir
-                            .fn_params
-                            .get(&self.function.function)
+                            .facts(self.function.function)
+                            .params
+                            .as_ref()
                             .expect("a body publishes its parameters")
                             .captured_receivers,
                         false,
@@ -573,6 +738,7 @@ impl<'a> BodyLowering<'a> {
                 ty: self.header.slot_type(slot),
                 crossinline,
                 receiver,
+                cell: false,
             }));
         }
         // The instance a member's body reads as `this` is no declared parameter, yet an object
@@ -586,8 +752,9 @@ impl<'a> BodyLowering<'a> {
                     crate::ir::IrCapturingCallable::LocalFunction,
                     &self
                         .ir
-                        .fn_params
-                        .get(&self.function.function)
+                        .facts(self.function.function)
+                        .params
+                        .as_ref()
                         .expect("a body publishes its parameters")
                         .captured_receivers,
                     false,
@@ -602,6 +769,7 @@ impl<'a> BodyLowering<'a> {
                 ty: self.header.slot_type(value.index),
                 crossinline: None,
                 receiver,
+                cell: false,
             }));
         }
         if let Some(local) = self.locals.get(symbol) {
@@ -617,13 +785,26 @@ impl<'a> BodyLowering<'a> {
                 ty: local.ty,
                 crossinline: None,
                 receiver: None,
+                cell: false,
+            }));
+        }
+        if let Some((name, initializer)) = self.compiler_alias(symbol) {
+            // Inline argument aliases have no slot in this body. Give the object its own
+            // capture field, initialized through the same alias an ordinary read resolves.
+            return Ok(Some(Capture {
+                symbol: symbol.clone(),
+                name: name.to_owned(),
+                ty: self.ty(self.arena.expr(initializer), "capture")?,
+                crossinline: None,
+                receiver: None,
+                cell: false,
             }));
         }
         Ok(None)
     }
 
     fn crossinline_parameter(&self, slot: u32) -> Option<u32> {
-        let info = self.ir.fn_params.get(&self.function.function)?;
+        let info = self.ir.facts(self.function.function).params.as_ref()?;
         let offset = self.header.parameter_count() - self.header.params().len();
         let index = usize::try_from(slot).ok()?.checked_sub(offset)?;
         matches!(
@@ -779,16 +960,16 @@ impl<'a> BodyLowering<'a> {
             dispatch_receiver: Some(owner),
             param_checks: vec![None; params.len()],
         });
-        self.ir.fn_source_names.insert(fun, function.name.clone());
-        self.ir.fn_params.insert(
-            fun,
-            crate::ir::FnParamInfo::identities(
-                identities
-                    .iter()
-                    .map(crate::ir::IrParameterIdentity::resolved)
-                    .collect(),
-            ),
-        );
+        if function.base.flags & crate::metadata::function_flags::IS_SUSPEND != 0 {
+            self.ir.suspend_funs.push(fun);
+        }
+        self.ir.facts_mut(fun).source_name = Some(function.name.clone());
+        self.ir.facts_mut(fun).params = Some(crate::ir::FnParamInfo::identities(
+            identities
+                .iter()
+                .map(crate::ir::IrParameterIdentity::resolved)
+                .collect(),
+        ));
         Ok(ObjectMember {
             fun,
             owner,
@@ -1123,7 +1304,7 @@ struct MemberFrame<'a> {
     captures: HashMap<KlibIrSymbol, CaptureField>,
     member_return: Option<KlibIrSymbol>,
     member_result: Option<Ty>,
-    compiler_aliases: HashMap<KlibIrSymbol, crate::metadata::klib_ir::tree::KlibIrExprId>,
+    compiler_aliases: HashMap<KlibIrSymbol, crate::metadata::klib_ir::tree::KlibIrVariableId>,
     returnable_targets: Vec<KlibIrSymbol>,
     returnable_frames: Vec<super::compiler_blocks::ReturnableFrame>,
     null_proven: HashSet<super::safe_calls::NullProvenRead>,
@@ -1149,9 +1330,15 @@ fn property_declaration(
         KotlinModality::Open => crate::ir::IrPropertyModality::Open,
         KotlinModality::Abstract => crate::ir::IrPropertyModality::Abstract,
     };
+    let modifiers = crate::ir::IrPropertyModifiers {
+        modality,
+        declared_getter: true,
+        ..crate::ir::IrPropertyModifiers::default()
+    };
     Ok(IrProperty {
         name: name.to_owned(),
         origin: crate::ir::IrPropertyOrigin::Declaration,
+        declaration_span: None,
         diagnostic_span: None,
         getter_diagnostic_span: None,
         setter_diagnostic_span: None,
@@ -1169,11 +1356,9 @@ fn property_declaration(
         backing_field: None,
         is_var: setter.is_some(),
         is_open: modality != crate::ir::IrPropertyModality::Final,
-        modifiers: crate::ir::IrPropertyModifiers {
-            modality,
-            declared_getter: true,
-            ..crate::ir::IrPropertyModifiers::default()
-        },
+        // An object literal's class is never a value class.
+        dispatched: modifiers.dispatches(false, crate::types::Visibility::Public),
+        modifiers,
         delegate_field: None,
         has_constant_initializer: false,
         is_private: false,

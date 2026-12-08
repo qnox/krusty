@@ -8,11 +8,11 @@
 //! owner as the classifier that applies the substitution: the nearest class on the path whose
 //! direct supertype carries type arguments, or the declaring classifier when no supertype does.
 
-use crate::ast::{ClassDecl, DeclId};
+use crate::ast::{ClassDecl, DeclId, FunDecl};
 use crate::libraries::{FunctionInfo, SourceMember};
 use crate::types::{Ty, TyKind, TypeName, Visibility};
 
-use super::{declaration_rendering, selected_result_publication, Checker};
+use super::{declaration_rendering, selected_result_publication, Checker, CheckerScope};
 
 /// One overriding method of the class being checked.
 pub(super) struct OverrideResult {
@@ -119,6 +119,13 @@ impl Checker<'_> {
                 &candidate.callable,
                 candidate.ret.apply(candidate.callable.ret),
             );
+            let expected = if candidate.call_sig.result_enhancement
+                == crate::libraries::ResultEnhancement::NotNull
+            {
+                expected.non_null_keeping_mutability()
+            } else {
+                expected
+            };
             if expected == Ty::Error
                 || crate::symbol_resolver::checked_function_result_refines(
                     &source,
@@ -193,6 +200,127 @@ impl Checker<'_> {
             }
         }
         super::access_control::owner_display(declaring)
+    }
+
+    pub(super) fn check_resolved_function_override(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        (class, owner): (&ClassDecl, TypeName),
+        function: &FunDecl,
+        implementation: Option<&FunctionInfo>,
+        mut overrides_super: bool,
+        candidates: &[FunctionInfo],
+    ) {
+        // An override of a final member is reported even when the frozen plan records
+        // an edge to an open declaration further up the hierarchy: the final member
+        // is the one the override replaces.
+        let declarations = candidates
+            .iter()
+            .filter(|candidate| candidate.visibility != Visibility::Private)
+            .collect::<Vec<_>>();
+        let final_owner = (!overrides_super)
+            .then(|| self.final_overridden_owner(implementation, &declarations))
+            .flatten();
+        // A body group may be checked again after publishing a local classifier's
+        // inherited visibility. Its frozen override plan is then authoritative: do
+        // not try to rediscover the same edge from the transient local scope, whose
+        // providers were consumed by the first traversal. Bind this parser method to
+        // its stable declaration and consume the exact recorded implementation edge.
+        if !overrides_super && final_owner.is_none() {
+            overrides_super = self
+                .resolved_index
+                .zip(self.active_declarations)
+                .is_some_and(|(index, active)| {
+                    super::override_plans::published_function_override_matches(
+                        index, active, self.file, owner, function,
+                    )
+                });
+        }
+        if !overrides_super {
+            self.report_unmatched_function_override(class, function, final_owner, &declarations);
+        }
+        if overrides_super || final_owner.is_some() {
+            self.check_override_default_values(scope, function);
+        }
+    }
+
+    /// The owner of a final declaration `implementation` would replace: an override of it is
+    /// reported even when a plan edge reaches an open declaration further up the hierarchy.
+    pub(super) fn final_overridden_owner(
+        &self,
+        implementation: Option<&FunctionInfo>,
+        declarations: &[&FunctionInfo],
+    ) -> Option<TypeName> {
+        let implementation = implementation?;
+        let source = self.fed_source();
+        declarations
+            .iter()
+            .find(|candidate| {
+                candidate.flags.is_final
+                    && crate::symbol_resolver::function_input_shapes_match(
+                        &source,
+                        candidate,
+                        implementation,
+                    )
+            })
+            .map(|candidate| candidate.callable.owner)
+    }
+
+    /// An `override` that matches no overridable member. A declared supertype that did not resolve
+    /// explains the miss: kotlinc reports that unresolved reference and does not also say the
+    /// member overrides nothing.
+    pub(super) fn report_unmatched_function_override(
+        &mut self,
+        class: &ClassDecl,
+        method: &FunDecl,
+        final_owner: Option<TypeName>,
+        declarations: &[&FunctionInfo],
+    ) {
+        if final_owner.is_none() && self.declared_supertype_unresolved(class) {
+            return;
+        }
+        let (name, message) = if let Some(owner) = final_owner {
+            (
+                Some(crate::diag::names::OVERRIDING_FINAL_MEMBER),
+                format!(
+                    "'{}' in '{}' is final and cannot be overridden.",
+                    method.name,
+                    owner.segment().replace('$', ".")
+                ),
+            )
+        } else {
+            let source = self.fed_source();
+            let potential = declaration_rendering::potential_overrides(
+                &source,
+                self.resolved_index,
+                declarations
+                    .iter()
+                    .copied()
+                    .filter(|candidate| !candidate.flags.is_final),
+            );
+            (
+                Some(crate::diag::names::NOTHING_TO_OVERRIDE),
+                format!("'{}' overrides nothing.{potential}", method.name),
+            )
+        };
+        self.diags.report_finding(
+            method
+                .override_span
+                .expect("an override function must retain its modifier span"),
+            crate::diag::Finding { name, message },
+        );
+    }
+
+    fn declared_supertype_unresolved(&self, class: &ClassDecl) -> bool {
+        let failed = |span: crate::diag::Span| {
+            self.unresolved_type_segments
+                .contains_key(&(span.lo, span.hi))
+        };
+        class.base_class_span.is_some_and(failed)
+            || class
+                .supertypes
+                .iter()
+                .any(|supertype| failed(supertype.span))
     }
 }
 

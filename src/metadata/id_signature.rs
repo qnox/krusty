@@ -182,6 +182,20 @@ impl KlibPublicIdSignature {
         }
     }
 
+    /// The identity of the entry `name` of the enum class `classifier`: the class's paths with the
+    /// entry's name appended, and neither a member id nor a mask, as kotlinc serializes it.
+    pub(crate) fn enum_entry(classifier: crate::types::TypeName, name: &str) -> Self {
+        let class = Self::classifier(classifier);
+        let mut declaration = class.declaration.segments.to_vec();
+        declaration.push(name.to_owned());
+        Self {
+            declaration: KlibNamePath {
+                segments: declaration.into_boxed_slice(),
+            },
+            ..class
+        }
+    }
+
     /// Whether this is one exact externally serialized declaration identity.
     ///
     /// This is intentionally stricter than matching a declaration spelling: both qualified paths,

@@ -26,17 +26,23 @@ impl Parser<'_> {
         let signature_end = self.t[self.i.saturating_sub(1)].span.hi;
         let mut delegation = CtorDelegation::None;
         let mut delegation_offset = 0;
+        let mut delegation_keyword = Span::new(0, 0);
+        let mut delegation_argument_name_spans = Vec::new();
         if self.eat(TokenKind::Colon) {
             self.skip_semicolons();
             let target = if self.at(TokenKind::Ident) {
                 let target = self.text().to_string();
-                delegation_offset = self.tok().span.lo;
+                delegation_keyword = self.tok().span;
+                delegation_offset = delegation_keyword.lo;
                 self.bump();
                 target
             } else {
                 String::new()
             };
-            let (args, names) = self.parse_call_arguments_with_names();
+            let (args, names, name_spans) = self.parse_delegation_arguments();
+            if names.iter().any(|name| name.is_some()) {
+                delegation_argument_name_spans = name_spans;
+            }
             let call = CtorDelegationCall {
                 args,
                 names,
@@ -46,7 +52,7 @@ impl Parser<'_> {
                 "this" => CtorDelegation::This(call),
                 "super" => CtorDelegation::Super(call),
                 _ => {
-                    self.diags.error(
+                    self.diags.syntax_error(
                         keyword,
                         "expected 'this' or 'super' in constructor delegation",
                     );
@@ -77,9 +83,24 @@ impl Parser<'_> {
             // other declaration's; the delegation carries its OFFSET until then.
             decl_line: 0,
             delegation_line: delegation_offset,
+            delegation_keyword,
+            delegation_argument_name_spans,
             decl_end_line: 0,
             visibility: visibility_of(modifiers),
             visibility_written: has_visibility_modifier(modifiers),
         }
+    }
+
+    /// A constructor delegation's parenthesized arguments, with each argument's name and the span
+    /// of its `name =` label.
+    fn parse_delegation_arguments(
+        &mut self,
+    ) -> (Vec<ExprId>, Vec<Option<String>>, Vec<Option<Span>>) {
+        if !self.eat(TokenKind::LParen) {
+            return (Vec::new(), Vec::new(), Vec::new());
+        }
+        let arguments = self.parse_call_argument_list();
+        self.expect(TokenKind::RParen, "')'");
+        arguments
     }
 }

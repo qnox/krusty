@@ -358,7 +358,8 @@ fn inherited_lateinit_initialization_test_uses_the_current_subclass_receiver() {
 #[test]
 fn companion_extension_function_reference_is_static_and_receiverless() {
     let (body, index) = checked_function_body(
-        "class C\n\
+        "// LANGUAGE: +CompanionBlocksAndExtensions\n\
+         class C\n\
          companion fun C.answer(): String = \"OK\"\n\
          fun reference(): () -> String = C::answer\n",
         "reference",
@@ -430,7 +431,8 @@ fn contextual_companion_reference_skips_inapplicable_instance_member() {
 #[test]
 fn companion_extension_property_reference_is_static_and_receiverless() {
     let (body, index) = checked_function_body_with_platform(
-        "class C\n\
+        "// LANGUAGE: +CompanionBlocksAndExtensions\n\
+         class C\n\
          companion val C.answer: String = \"OK\"\n\
          fun reference(): () -> String = C::answer\n",
         "reference",
@@ -1749,11 +1751,14 @@ fn generic_reference_result_infers_through_expected_supertype() {
     else {
         panic!("the generic function must become checked callable-reference FIR")
     };
+    // The expected `Map<String, String>` infers `K` and `V`, but the reference keeps its declared
+    // `MutableMap` result, as kotlinc's `MutableList` result under an expected `List` shows in the
+    // carrier's `Function1<Integer, List<Integer>>` header (javaStaticReferenceFixedByResult.kt).
     assert_eq!(
         function_type.get(),
         Ty::fun(
             Vec::new(),
-            Ty::obj_args("kotlin/collections/Map", &[Ty::String, Ty::String]),
+            Ty::obj_args("kotlin/collections/MutableMap", &[Ty::String, Ty::String]),
         )
     );
 }

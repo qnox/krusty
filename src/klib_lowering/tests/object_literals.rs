@@ -48,6 +48,7 @@ fn continuation_factory_lowers_as_an_anonymous_object() {
             references: libraries.reference_bindings(),
             source: &libraries,
             dependency_facts: &hierarchy,
+            compiler_implemented: &|_| false,
         },
     )
     .expect("a klib declaration")

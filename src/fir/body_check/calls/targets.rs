@@ -45,8 +45,8 @@ pub(super) struct ExternalCallTarget<'a> {
     pub(super) inline: crate::libraries::InlineKind,
     pub(super) inline_plan: Option<&'a crate::libraries::InlineBodyPlan>,
     pub(super) inline_receiver_parameter: Option<usize>,
-    /// Unsubstituted type-parameter receiver the inline plan stores as its erased bound.
-    pub(super) inline_declared_receiver: Option<Ty>,
+    /// Declaration signature whose unsubstituted receiver and parameters the inline plan keeps.
+    pub(super) inline_signature: Option<&'a crate::libraries::GenericSig>,
     pub(super) reified_type_parameter_ordinals: &'a [u32],
 }
 

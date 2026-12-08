@@ -12,7 +12,9 @@
 
 mod builtin_declared_members;
 mod builtin_inventory;
+mod builtin_member_record;
 mod builtin_signatures;
+use builtin_member_record::BuiltinMember;
 use builtin_members::BuiltinPackageFunction;
 mod archive_entries;
 mod builtins_selection;
@@ -55,7 +57,6 @@ mod alias_declaration_names_tests;
 mod test_support;
 mod value_class_erasure;
 
-use crate::language_version::LanguageVersion;
 pub(crate) use crate::libraries::ExternalPropertyRealization;
 pub use crate::libraries::{ExternalCallableKind, ExternalCallableRealization};
 pub use call_metadata::MetadataCallFacts;
@@ -355,11 +356,11 @@ macro_rules! cache_stat {
 mod atomic_exchange;
 mod builtin_members;
 mod inline_plan_cache;
-mod versioned_records;
+pub(in crate::jvm) mod versioned_records;
 
 pub(super) use inline_plan_cache::InlinePlanCacheInput;
 use inline_plan_cache::{global_plan_cache, PlanCache, PlanMemo};
-use versioned_records::{ResolvedTypeCache, SymbolsMemo};
+use versioned_records::{ClassView, ResolvedTypeCache, SymbolsMemo};
 
 /// Hit/miss counter for one cache, aggregated across every `Classpath` and worker thread (per-instance
 /// caches are short-lived, so only a process-global tally shows whole-run efficiency).
@@ -1055,6 +1056,7 @@ struct BuiltinFunction {
     is_infix: bool,
     context_count: usize,
     annotations: Vec<TypeName>,
+    return_value_status: crate::types::ReturnValueStatus,
 }
 
 struct BuiltinClass {
@@ -1090,29 +1092,6 @@ pub(super) struct BuiltinClassSignature {
     pub(super) supertypes: Vec<Ty>,
 }
 
-/// A decoded `.kotlin_builtins` member's non-derivable, unerased declaration signature. It retains
-/// formals, type parameters and type arguments so returns can bind against receiver arguments; no
-/// JVM `Signature` string exists for this declaration.
-///
-/// This is not a `LibraryMember`; [`Classpath::builtin_members_name`] joins erasure and classpath facts.
-struct BuiltinMember {
-    name: String,
-    generic_sig: GenericSig,
-    is_property: bool,
-    is_var: bool,
-    is_operator: bool,
-    is_infix: bool,
-    is_abstract: bool,
-    modality: crate::metadata::semantic::KotlinModality,
-    visibility: crate::types::Visibility,
-    return_value_status: crate::types::ReturnValueStatus,
-    ret_nullable: bool,
-    annotations: Vec<crate::types::TypeName>,
-    param_names: Vec<String>,
-    param_defaults: Vec<bool>,
-    vararg: Option<usize>,
-}
-
 struct BuiltinConstructor {
     params: Vec<Ty>,
     param_names: Vec<String>,
@@ -1123,30 +1102,14 @@ struct BuiltinConstructor {
 
 impl BuiltinsFile {
     fn from_package(package: super::metadata::BuiltinPackage) -> Self {
-        let mut file = BuiltinsFile::default();
-        for function in package.functions {
-            file.functions.push(BuiltinFunction {
-                generic_sig: crate::libraries::function_generic_sig(&function),
-                only_input_type_formals: crate::libraries::only_input_type_formals(
-                    &function.formals,
-                ),
-                reified_type_parameter_ordinals: crate::libraries::reified_type_parameter_ordinals(
-                    &function.formals,
-                ),
-                name: function.name,
-                param_names: function.param_names,
-                param_defaults: function.param_defaults,
-                vararg: function.vararg,
-                visibility: function.visibility,
-                is_inline: function.is_inline,
-                has_reified_type_params: function.has_reified_type_params,
-                is_suspend: function.is_suspend,
-                is_operator: function.is_operator,
-                is_infix: function.is_infix,
-                context_count: function.context_count,
-                annotations: function.annotations,
-            });
-        }
+        let mut file = BuiltinsFile {
+            functions: package
+                .functions
+                .into_iter()
+                .map(BuiltinFunction::from)
+                .collect(),
+            ..BuiltinsFile::default()
+        };
         for (internal, class) in package.classes {
             let declaration_name = crate::libraries::metadata_declaration_name(&internal);
             let companion_object = class
@@ -1207,6 +1170,7 @@ impl BuiltinsFile {
                         return_value_status: m.return_value_status,
                         ret_nullable: m.ret_nullable,
                         annotations: m.annotations,
+                        annotation_applications: m.annotation_applications,
                         param_names: m.param_names,
                         param_defaults: m.param_defaults,
                         vararg: m.vararg,
@@ -1336,6 +1300,9 @@ pub struct Classpath {
     /// Compilation-session access policy parallel to `entries`. Declaration metadata caches stay
     /// independent of friendship; only the frontend accessibility query reads these bits.
     friend_entries: Vec<bool>,
+    /// Per-source overrides for separately analyzed fragments. Entries still share the same
+    /// classpath catalog and checked external identities.
+    source_friend_entries: HashMap<u32, std::rc::Rc<[bool]>>,
     snapshot: Vec<Option<EntryStamp>>,
     cache_key: Vec<EntryKey>,
     /// Common-expectation metadata paired with the selected stdlib. Discovery performs filesystem
@@ -1397,7 +1364,7 @@ pub struct Classpath {
     /// rebuilding each `LibraryType` (descriptor parses + `@Metadata` decodes) from cold every file.
     /// One LRU per compilation API version: a record withholds `@SinceKotlin` members newer than
     /// the API version it was built for, so one compile's view never serves another's.
-    resolved_types: RefCell<HashMap<LanguageVersion, ResolvedTypeCache>>,
+    resolved_types: RefCell<HashMap<ClassView, ResolvedTypeCache>>,
     /// Parsed `.kotlin_builtins` fragments by package name.
     builtins: RefCell<HashMap<TypeName, SelectedBuiltinsFile>>,
     /// Complete-catalog validation succeeded once. Failures stay unset and are retried.
@@ -1425,7 +1392,7 @@ pub struct Classpath {
     /// same-named classifier cannot collide; the nested LRU accepts `&str` leaves without allocating on
     /// cache hits. The API version is part of that first key for the same reason as
     /// [`Self::resolved_types`].
-    symbols_memo: RefCell<HashMap<(LanguageVersion, SymbolNamespace), SymbolsMemo>>,
+    symbols_memo: RefCell<HashMap<(ClassView, SymbolNamespace), SymbolsMemo>>,
     /// JVM realizations behind checked identities, shared by the symbol provider and backend.
     external_callables: RefCell<Vec<ExternalCallableRealization>>,
     external_callable_ids: RefCell<HashMap<ExternalCallableKey, crate::fir::ExternalCallableId>>,
@@ -1618,6 +1585,7 @@ impl Classpath {
         Classpath {
             entries,
             friend_entries,
+            source_friend_entries: Default::default(),
             snapshot,
             cache_key: cache_key.clone(),
             common_expectation_klib,
@@ -2013,7 +1981,6 @@ impl Classpath {
                 desc_params,
                 desc_ret,
                 value_underlying,
-                &|ty| self.function_classifier_arity(ty),
                 &|name| {
                     self.find_name(name)
                         .is_some_and(|class| class.is_interface())
@@ -4116,6 +4083,7 @@ mod fq_tests {
     };
     use super::value_class_erasure::meta_param_exact;
     use super::*;
+    use crate::language_version::LanguageVersion;
 
     mod classpath_snapshots;
 
@@ -5871,17 +5839,17 @@ mod fq_tests {
         assert!(libs.symbols(collections, MISSING_LEAF).is_empty());
         assert!(crate::types::existing_type_name(MISSING).is_none());
         let cached_miss = cp
-            .cached_symbols(LanguageVersion::default(), collections, MISSING_LEAF)
+            .cached_symbols(LanguageVersion::default().into(), collections, MISSING_LEAF)
             .expect("empty symbol lookup is memoized");
         assert!(cached_miss.is_empty());
         assert!(crate::types::existing_type_name(MISSING).is_none());
         // Memoized (LRU): the same fqn returns the same `Rc` from the classpath's top-level memo.
         libs.symbols(kotlin, "Pair");
         let a = cp
-            .cached_symbols(LanguageVersion::default(), kotlin, "Pair")
+            .cached_symbols(LanguageVersion::default().into(), kotlin, "Pair")
             .expect("memoized");
         let b = cp
-            .cached_symbols(LanguageVersion::default(), kotlin, "Pair")
+            .cached_symbols(LanguageVersion::default().into(), kotlin, "Pair")
             .expect("memoized");
         assert!(std::rc::Rc::ptr_eq(&a, &b));
     }
@@ -6082,7 +6050,7 @@ mod fq_tests {
         let cp = Classpath::new(vec![]);
         let kotlin = SymbolNamespace::Package(type_name("kotlin"));
         let package_p = SymbolNamespace::Package(type_name("p"));
-        let api = LanguageVersion::default();
+        let api: ClassView = LanguageVersion::default().into();
         let warm_symbols = cp.memoize_symbols(
             api,
             kotlin,

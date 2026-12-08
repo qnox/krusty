@@ -422,21 +422,15 @@ pub(crate) fn publish_stable_declaration_metadata(
     }
     publish_declared_spellings(index, table);
     for class in table.classes.values() {
-        if let Some(declaration) = class.stable_declaration {
-            index.publish_declaration_applied_annotations(
-                declaration,
-                class.applied_annotations.iter().cloned(),
-            );
-            if class.is_annotation() {
-                let constructor = class
-                    .primary_constructor_declaration
-                    .and_then(|constructor| index.callable_for_declaration(constructor));
-                if let Some(constructor) = constructor {
-                    index.publish_annotation_constructor_defaults(
-                        constructor.id,
-                        class.ctor_defaults.iter().cloned(),
-                    );
-                }
+        if class.stable_declaration.is_some() && class.is_annotation() {
+            let constructor = class
+                .primary_constructor_declaration
+                .and_then(|constructor| index.callable_for_declaration(constructor));
+            if let Some(constructor) = constructor {
+                index.publish_annotation_constructor_defaults(
+                    constructor.id,
+                    class.ctor_defaults.iter().cloned(),
+                );
             }
         }
         let (Some(declaration), Some(companion)) =
@@ -613,4 +607,48 @@ fn single_abbreviation_spelling(
                 })
         })
         .expect("an inferred abbreviation path must belong to its resolved result")
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::features::Session;
+    use crate::libraries::EmptySymbolSource;
+    use crate::source::SourceInput;
+
+    /// An inline anonymous object whose supertype does not resolve stops signature finalization
+    /// before source property shapes are published. A `const val` whose own signature already
+    /// finalized still publishes the property identity its folded payload is stored on.
+    #[test]
+    fn a_finalized_const_keeps_its_property_identity_when_another_signature_fails() {
+        let source = "\
+const val EMPTY_CTOR_SIGNATURE: String = \"()V\"\n\
+private inline fun visit(element: PsiElement, crossinline onCall: (PsiMethodCallExpression) -> Unit) {\n\
+    element.accept(object : JavaRecursiveElementVisitor() {\n\
+        override fun visitMethodCallExpression(expression: PsiMethodCallExpression) { onCall(expression) }\n\
+    })\n\
+}\n\
+";
+        let inputs = [SourceInput::kotlin(source).with_file_stem("ConstIdentity")];
+        let mut diagnostics = crate::diag::DiagSink::new();
+        let analysis = crate::frontend::analyze_source_set_in(
+            &inputs,
+            crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
+            &Session::default(),
+            &mut diagnostics,
+        );
+        let index = analysis
+            .streamed
+            .as_ref()
+            .expect("recovery still publishes a stable index")
+            .module
+            .index();
+        let property = index.property_headers().find(|header| {
+            index.declaration_name(header.declaration) == Some("EMPTY_CTOR_SIGNATURE")
+        });
+        let property = property.expect("the const val publishes a property identity");
+        assert!(
+            index.compile_time_constant(property.declaration).is_some(),
+            "the folded const payload is stored on that identity"
+        );
+    }
 }

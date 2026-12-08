@@ -1,10 +1,10 @@
 //! JVM realization of checked instance-field reads.
 
 use super::{
-    instance_field_jvm_name, jvm_value_ty, slot_words, static_accessors, static_storage,
+    field_in_static_storage, instance_field_jvm_name, jvm_value_ty, slot_words, static_accessors,
     type_descriptor, Emitter,
 };
-use krusty::ir::ClassId;
+use krusty::ir::{ClassId, IrCtorParameterProvenance, IrExpr};
 use krusty::jvm::classfile::{ClassWriter, CodeBuilder};
 
 impl Emitter<'_> {
@@ -16,6 +16,24 @@ impl Emitter<'_> {
         code: &mut CodeBuilder,
     ) {
         let class_decl = &self.ir.classes[class as usize];
+        // The constructor still owns the original captured value when an initializer constructs
+        // another closure or local class. Reads of this receiver's capture use that parameter
+        // even when a member also needs the same value stored in the field.
+        if self.constructor_initializer_class == Some(class)
+            && matches!(self.ir.expr(receiver), IrExpr::GetValue(0))
+        {
+            let capture = class_decl.ctor_args.iter().position(|argument| {
+                argument.provenance == IrCtorParameterProvenance::Capture
+                    && argument.field_index == Some(index)
+            });
+            if let Some((slot, ty)) = capture
+                .and_then(|parameter| self.slots.get(&(parameter as u32 + 1)))
+                .copied()
+            {
+                super::load(ty, slot, code);
+                return;
+            }
+        }
         let field = &class_decl.fields[index as usize];
         let source_name = field.name.clone();
         let name = instance_field_jvm_name(self.ir, self.run, class_decl, index as usize);
@@ -44,7 +62,7 @@ impl Emitter<'_> {
         if let Some(method) = method {
             self.emit_value(receiver, code);
             code.invokestatic(method, 1, slot_words(field_ty) as i32);
-        } else if static_storage(self.ir, class_decl) {
+        } else if field_in_static_storage(self.ir, class_decl, index as usize) {
             // A static-storage object field has no instance operand. Evaluate a non-trivial
             // receiver only for its effects.
             if !self.reads_local_value(receiver) && !self.reads_singleton_receiver(receiver) {

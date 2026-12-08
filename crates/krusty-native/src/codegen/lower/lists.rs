@@ -45,6 +45,15 @@ pub(super) fn collection_add_all_symbol(
     }
 }
 
+/// The runtime's `addAll(index, elements)`, read as [`add_all_grows_first`] says.
+fn list_add_all_at_symbol(profile: krusty::kotlin_version::ReferenceProfile) -> &'static str {
+    if add_all_grows_first(profile) {
+        "kt_mutable_list_add_all_at"
+    } else {
+        "kt_mutable_list_add_all_at_reading_first"
+    }
+}
+
 /// The runtime's `list += elements`, read as [`add_all_grows_first`] says.
 fn list_add_all_symbol(profile: krusty::kotlin_version::ReferenceProfile) -> &'static str {
     if add_all_grows_first(profile) {
@@ -267,6 +276,11 @@ fn list_symbol(
             "kt_mutable_list_add_at",
             vec![any(), Ty::Int, any()],
             Ty::Unit,
+        ),
+        ("addAll", [Ty::Int, elements], Ty::Boolean) if mutates && elements.is_reference() => (
+            list_add_all_at_symbol(profile),
+            vec![any(), Ty::Int, any()],
+            Ty::Boolean,
         ),
         ("set", [Ty::Int, element], ret)
             if mutates && element.is_reference() && ret.is_reference() =>
@@ -1162,7 +1176,16 @@ impl BodyLowering<'_, '_, '_> {
             .iter()
             .filter_map(|&class| self.external_override_slot(class, target, signature.params))
             .collect();
-        if implementors.is_empty() || implementors.len() != declared.len() {
+        if implementors.len() != declared.len() {
+            return None;
+        }
+        // With no class of the program left to tell apart, the runtime's order answers alone. A
+        // `Comparable` another unit of the program declares is not among this file's implementors,
+        // so the table dispatch stays.
+        if implementors.is_empty()
+            && !(super::super::super::intrinsics::is_comparable_compare_to(signature)
+                && !self.file.declares_its_own_comparable)
+        {
             return None;
         }
         let runtime = RuntimeEntry {

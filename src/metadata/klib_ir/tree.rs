@@ -11,12 +11,13 @@
 //! `global_coordinates`/`local_coordinates` offsets on declarations, statements and
 //! expressions). Those feed debug information only, and the native target emits none yet; a
 //! consumer that needs them extends the decoder rather than recovering positions elsewhere.
-//! The facts of the `IrFile` that holds a declaration (its package name, file annotations and
-//! file entry) belong to the file rather than to any tree and are not part of this model.
+//! The file containing a declaration belongs to the module index. Prepared templates and inlined
+//! blocks also record the original source file their bodies came from.
 
 use super::symbols::KlibIrSymbol;
 use super::KlibIrConstant;
 use crate::metadata::klib_ir::KlibIrSignature;
+use std::sync::Arc;
 
 mod emitted_callables;
 pub(crate) use emitted_callables::EmittedCallForms;
@@ -192,6 +193,33 @@ impl KlibIrArena {
             }
         }
         calls.into_iter()
+    }
+
+    /// The loops of `function`'s body that a `break` names, including one in a lambda the body
+    /// passes to an inline function.
+    pub(crate) fn broken_loops(&self, function: &KlibIrFunction) -> crate::fx_hash::HashSet<u32> {
+        let mut pending = Vec::new();
+        let mut broken = crate::fx_hash::HashSet::default();
+        let mut bodies = vec![function];
+        while let Some(body) = bodies.pop() {
+            if let Some(KlibIrBody::Block(statements)) = &body.body {
+                push_statement_expressions(self, statements, &mut pending);
+            }
+            while let Some(id) = pending.pop() {
+                let kind = &self.expr(id).kind;
+                match kind {
+                    KlibIrExprKind::Break { loop_id, .. } => {
+                        broken.insert(*loop_id);
+                    }
+                    KlibIrExprKind::FunctionExpression { function, .. } => {
+                        bodies.push(self.function(*function));
+                    }
+                    _ => {}
+                }
+                push_child_expressions(self, kind, &mut pending);
+            }
+        }
+        broken
     }
 
     /// The number of `return`s naming `target` among `statements` and the expressions nested in
@@ -692,7 +720,7 @@ pub enum KlibIrExprKind {
     InlinedFunctionBlock {
         inlined_function: Option<KlibIrSymbol>,
         /// The file that declared the inlined function, and its offsets there.
-        file: KlibIrFileEntry,
+        file: Arc<KlibIrFileEntry>,
         start_offset: i32,
         end_offset: i32,
         statements: Vec<KlibIrStatement>,
@@ -796,12 +824,13 @@ pub struct KlibIrAnnotation {
     pub constructor_type_arguments: u32,
 }
 
-/// Where an inlined function's offsets point: an entry of the KLIB's `fileEntries.knf` table,
-/// or, before Kotlin 2.3, a file name stored in place.
+/// A source file and the line table used to interpret offsets in it.
 #[derive(Clone, Debug, PartialEq)]
-pub enum KlibIrFileEntry {
-    Id(u32),
-    Named(String),
+pub struct KlibIrFileEntry {
+    pub name: String,
+    pub line_start_offsets: Vec<i32>,
+    /// The zero-based index of the first line retained in `line_start_offsets`.
+    pub first_relevant_line_index: i32,
 }
 
 /// A value parameter or receiver of a function.
@@ -885,7 +914,7 @@ pub struct KlibIrFunction {
     pub companion_extension_class: Option<KlibIrSymbol>,
     /// For an inline function prepared for cross-module inlining, the file entry its body's
     /// offsets refer to.
-    pub prepared_inline_file: Option<u32>,
+    pub prepared_inline_file: Option<Arc<KlibIrFileEntry>>,
     pub body: Option<KlibIrBody>,
 }
 
@@ -1278,10 +1307,10 @@ mod tests {
                             KlibIrExprKind::FunctionExpression { function, .. } => Some(function),
                             _ => None,
                         },
-                        folded_call: |_, _| false,
                         folded_calls: |_, _| Vec::new(),
                         implied_callee: |_, _| None,
                         converted_closure: |_, _| None,
+                        reflected_accessors: |_, _| Vec::new(),
                     }
                 )
                 .into_iter()
@@ -1295,10 +1324,10 @@ mod tests {
                     selected,
                     EmittedCallForms {
                         closure: |_, _| None,
-                        folded_call: |_, _| false,
                         folded_calls: |_, _| Vec::new(),
                         implied_callee: |_, _| None,
                         converted_closure: |_, _| None,
+                        reflected_accessors: |_, _| Vec::new(),
                     }
                 )
                 .into_iter()

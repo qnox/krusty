@@ -330,7 +330,7 @@ fn smart_cast_increment_publishes_read_and_write_representation_boundaries() {
         .expect("the postfix temporary must be declared");
     assert!(matches!(
         read_conversion.map(|conversion| conversion.kind),
-        Some(FirConversionKind::SmartCast { to }) if to.get() == Ty::Int
+        Some(FirConversionKind::SmartCast { to, .. }) if to.get() == Ty::Int
     ));
     assert_eq!(
         body.expr(initializer).expect("raw storage read").ty.get(),

@@ -20,7 +20,8 @@ use crate::types::{existing_type_name_child, type_name, type_name_child, TypeNam
 
 /// A companion extension (`companion fun C.name()`, `companion val C.name`), joined with the
 /// package that declares it. It is named through the classifier `C` itself, not through a value of
-/// `C`, so it belongs to `C`'s namespace rather than to its package's.
+/// `C`, and only where its package's declaration is in scope, so it is published with that
+/// package's record rather than as one of the package's callables.
 pub(super) struct CompanionExtension<T> {
     pub(super) package: TypeName,
     pub(super) signed: T,
@@ -244,7 +245,11 @@ impl PackageInventory {
                 .functions
                 .into_iter()
                 .partition(|function| function.visibility == Visibility::Private);
-            for function in private.into_iter().filter(|function| function.is_external) {
+            for function in private.into_iter().filter(|function| {
+                function.is_external
+                    || (intrinsic_platform == Some(TargetIntrinsicPlatform::Wasm)
+                        && super::target_intrinsics::is_wasm_operation(function))
+            }) {
                 let mut signed = sign_package_function(
                     &segments,
                     function,
@@ -270,7 +275,15 @@ impl PackageInventory {
                     signed.direct_c_function.take(),
                     signed.target_intrinsic.is_some(),
                 );
-                inventory.intrinsics.insert(&signed);
+                if !signed.declaration.is_external {
+                    // A private function with a body is published only as the compiler operation
+                    // its stdlib spells it as; body linking reaches it by its file-local identity.
+                    if signed.target_intrinsic.is_none() {
+                        continue;
+                    }
+                } else {
+                    inventory.intrinsics.insert(&signed);
+                }
                 inventory.private_externals.push((identity, signed));
             }
             let signed = functions
@@ -463,7 +476,24 @@ impl PackageInventory {
         trees: &crate::metadata::klib_ir::KlibIrModuleTrees,
     ) {
         for (arena, function) in trees.all_functions() {
-            self.intrinsics.insert_ir(module, platform, arena, function);
+            self.intrinsics
+                .insert_ir(module, platform, trees, arena, function);
+        }
+        // A file-private function is called by the file-local identity its body names, which its
+        // published realization carries.
+        for (file_local, public) in self.intrinsics.file_private_identities() {
+            let (
+                crate::libraries::KlibDeclarationSignature::FileLocal { file, slot },
+                crate::libraries::KlibDeclarationSignature::Public(signature),
+            ) = (&file_local.declaration, &public.declaration)
+            else {
+                continue;
+            };
+            for (_, signed) in &mut self.private_externals {
+                if signed.module.as_deref() == Some(module) && &signed.signature == signature {
+                    signed.file_local = Some((*file, *slot));
+                }
+            }
         }
     }
 
@@ -655,6 +685,11 @@ impl PackageInventory {
         &self,
         identity: &crate::libraries::KlibDependencyCallable,
     ) -> Option<(crate::libraries::CallablePlacement, &SignedFunction)> {
+        // A file-private intrinsic is published under the public identity its metadata declares.
+        let identity = self
+            .intrinsics
+            .file_private_public_identity(identity)
+            .unwrap_or(identity);
         let crate::libraries::KlibDeclarationSignature::Public(signature) = &identity.declaration
         else {
             return None;
@@ -746,6 +781,17 @@ impl PackageInventory {
             crate::libraries::KlibDeclarationSignature::FileLocal { .. } => None,
         }?;
         Some((owner, &self.classifiers[&owner]))
+    }
+
+    /// Whether the inventory holds a declaration serialized under exactly `identity`.
+    pub(super) fn declares_dependency(
+        &self,
+        identity: &crate::libraries::KlibDependencyCallable,
+    ) -> bool {
+        self.dependency_function(identity).is_some()
+            || self.dependency_property(identity).is_some()
+            || self.dependency_constructor(identity).is_some()
+            || self.dependency_enum_member(identity).is_some()
     }
 
     /// The constructor serialized under exactly `identity`, with the class that declares it.
@@ -908,30 +954,59 @@ impl PackageInventory {
         self.type_aliases.get(&identity)
     }
 
-    /// The companion extension functions named `name` that are named through `classifier`.
+    /// The companion extension functions `package` declares under `name`, each with the classifier
+    /// it is named through.
     pub(super) fn companion_functions<'a>(
         &'a self,
-        classifier: TypeName,
+        package: TypeName,
         name: &'a str,
-    ) -> impl Iterator<Item = &'a CompanionExtension<SignedFunction>> {
-        self.companion_functions
-            .get(&classifier)
-            .into_iter()
-            .flatten()
-            .filter(move |extension| extension.signed.declaration.name == name)
+    ) -> impl Iterator<Item = (TypeName, &'a CompanionExtension<SignedFunction>)> {
+        declared_companion_extensions(&self.companion_functions, package, name)
     }
 
-    /// The companion extension properties named `name` that are named through `classifier`.
+    /// The companion extension properties `package` declares under `name`, each with the
+    /// classifier it is named through.
     pub(super) fn companion_properties<'a>(
         &'a self,
-        classifier: TypeName,
+        package: TypeName,
         name: &'a str,
-    ) -> impl Iterator<Item = &'a CompanionExtension<SignedProperty>> {
-        self.companion_properties
-            .get(&classifier)
-            .into_iter()
-            .flatten()
-            .filter(move |extension| extension.signed.declaration.name == name)
+    ) -> impl Iterator<Item = (TypeName, &'a CompanionExtension<SignedProperty>)> {
+        declared_companion_extensions(&self.companion_properties, package, name)
+    }
+}
+
+/// The extensions in `by_classifier` that `package` declares under `name`, with their classifier.
+fn declared_companion_extensions<'a, T: CompanionDeclaration>(
+    by_classifier: &'a HashMap<TypeName, Vec<CompanionExtension<T>>>,
+    package: TypeName,
+    name: &'a str,
+) -> impl Iterator<Item = (TypeName, &'a CompanionExtension<T>)> {
+    by_classifier
+        .iter()
+        .flat_map(move |(classifier, extensions)| {
+            extensions
+                .iter()
+                .filter(move |extension| {
+                    extension.package == package && extension.signed.declared_name() == name
+                })
+                .map(move |extension| (*classifier, extension))
+        })
+}
+
+/// The source name of a signed companion extension declaration.
+trait CompanionDeclaration {
+    fn declared_name(&self) -> &str;
+}
+
+impl CompanionDeclaration for SignedFunction {
+    fn declared_name(&self) -> &str {
+        &self.declaration.name
+    }
+}
+
+impl CompanionDeclaration for SignedProperty {
+    fn declared_name(&self) -> &str {
+        &self.declaration.name
     }
 }
 

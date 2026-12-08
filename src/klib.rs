@@ -31,9 +31,12 @@ pub mod backend;
 mod body_encoding;
 mod body_tree;
 mod class_ir;
+pub(crate) mod dependency_inline_bodies;
+mod enum_special_members;
 mod inline_ir;
 mod ir_tables;
 mod prepared_inline;
+mod property_ir;
 pub mod write;
 
 use std::collections::BTreeMap;

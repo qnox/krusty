@@ -1,12 +1,17 @@
 //! Classifier selection contributed by an expression or type position's expected type.
 //!
-//! This module owns only the additional classifier-scope rung. Value/property selection stays in
-//! the ordinary checker so it records the same semantic targets as explicitly qualified source.
+//! Contextual candidates use the ordinary classifier and property selectors. This rung
+//! checks that the selected declaration belongs to the expected classifier's scope.
 
+use super::{
+    Checker, CheckerScope, ExprLowering, ImplicitReceiver, PropertyReadSelection,
+    ResolvedPropertyAccess, TopLevelPropertySelection,
+};
+use crate::ast::{Expr, ExprId};
 use crate::symbol_resolver::InheritedNestedClassifier;
 use crate::symbol_resolver::{direct_supertypes, inherited_nested_classifier_name};
 use crate::symbol_source::SymbolSource;
-use crate::types::{Ty, TyKind, TypeName};
+use crate::types::{Ty, TypeName};
 
 pub(super) fn expected_nested_classifier(
     source: &dyn SymbolSource,
@@ -29,12 +34,222 @@ pub(super) fn expected_nested_classifier(
     )
 }
 
-/// Attach the represented classifier to the reflection-class base selected by normal resolution.
-pub(super) fn parameterized_class_literal_type(base: Ty, represented: Ty) -> Ty {
-    match base.kind() {
-        TyKind::Obj(internal, args) if args.is_empty() => {
-            Ty::obj_args_name(internal, &[represented])
+impl Checker<'_> {
+    pub(super) fn context_sensitive_name_ty(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        expression: ExprId,
+        name: &str,
+        expected: Option<Ty>,
+    ) -> Option<Ty> {
+        if !self
+            .file
+            .language
+            .context_sensitive_resolution_using_expected_type
+        {
+            return None;
         }
-        _ => base,
+        let expected = expected?.non_null();
+        let owner = expected.obj_internal()?;
+
+        let is_enum_entry = self.classifier_has_enum_entry(owner, name);
+        if is_enum_entry {
+            self.record_enum_entry(expression, owner, name);
+            return Some(Ty::obj_name(owner));
+        }
+
+        let source = self.fed_source();
+        match expected_nested_classifier(&source, expected, name) {
+            InheritedNestedClassifier::Found(classifier) => {
+                let value = self.classifier_value_ty(expression, classifier, false)?;
+                self.receiver_is_assignable(value, expected)
+                    .then_some(value)
+            }
+            InheritedNestedClassifier::Ambiguous => {
+                self.diags.error(
+                    self.span(expression),
+                    format!("overload resolution ambiguity for classifier value '{name}'"),
+                );
+                Some(Ty::Error)
+            }
+            InheritedNestedClassifier::NotFound => {
+                if let Some(property) = self
+                    .context_sensitive_associated_property(scope, owner, name, expected)
+                    .ok()?
+                {
+                    return self.record_receiverless_property_read(
+                        expression,
+                        name,
+                        TopLevelPropertySelection::Selected(property),
+                    );
+                }
+                if let Some((owner, property)) = self.classifier_property_for_owner(owner, name) {
+                    let ty = property.ty;
+                    if !self.receiver_is_assignable(ty, expected) {
+                        return None;
+                    }
+                    self.expr_lowers.insert(
+                        expression,
+                        ExprLowering::ClassifierPropertyRead {
+                            owner,
+                            property: Box::new(property),
+                        },
+                    );
+                    return Some(ty);
+                }
+                if let Some(constant) = self.classifier_companion_constant(owner, name) {
+                    let ty = constant.ty;
+                    if !self.receiver_is_assignable(ty, expected) {
+                        return None;
+                    }
+                    self.resolved_constants.insert(expression, constant);
+                    return Some(ty);
+                }
+                let (receiver, property) =
+                    self.context_sensitive_companion_property(scope, owner, name, expected)?;
+                let ty = self.record_property_read(scope, Some(expression), property);
+                self.mark_implicit_receiver_selection(expression, receiver);
+                Some(ty)
+            }
+        }
+    }
+
+    /// A classifier-scope value under `ContextSensitiveResolutionUsingExpectedType` is not an
+    /// ordinary unqualified value until a candidate parameter supplies its owner. Preserve the
+    /// normal scope tower: lexical values and top-level properties with the same spelling are never
+    /// postponed. Candidate applicability still requires a declaration on the exact expected-type
+    /// classifier rung, so homonymous enum entries, objects, and associated properties do not create
+    /// a match merely from their spelling.
+    pub(super) fn postponed_context_sensitive_name(
+        &self,
+        scope: &CheckerScope<'_>,
+        expression: ExprId,
+    ) -> Option<&str> {
+        if !self
+            .file
+            .language
+            .context_sensitive_resolution_using_expected_type
+        {
+            return None;
+        }
+        let Expr::Name(name) = self.file.expr(expression) else {
+            return None;
+        };
+        let lexical = self.lookup(scope, name).is_some();
+        let top_level = !self.resolver().top_level_properties(name).is_empty();
+        crate::trace_compiler!(
+            "expected_call",
+            "context-sensitive name probe expression={expression:?} name={name} lexical={lexical} top_level={top_level}",
+        );
+        if lexical || top_level {
+            return None;
+        }
+        Some(name)
+    }
+
+    pub(super) fn context_sensitive_name_matches(
+        &self,
+        scope: &CheckerScope<'_>,
+        name: &str,
+        expected: Ty,
+    ) -> bool {
+        let Some(owner) = expected.non_null().obj_internal() else {
+            return false;
+        };
+        if self.classifier_has_enum_entry(owner, name) {
+            return true;
+        }
+
+        let source = self.fed_source();
+        if let InheritedNestedClassifier::Found(classifier) =
+            expected_nested_classifier(&source, expected, name)
+        {
+            if let Some(singleton) = self.classifier_singleton_value(classifier) {
+                if self.receiver_is_assignable(Ty::obj_name(singleton.classifier), expected) {
+                    return true;
+                }
+            }
+        }
+        match self.context_sensitive_associated_property(scope, owner, name, expected) {
+            Ok(Some(_)) => return true,
+            Ok(None) => {}
+            Err(()) => return false,
+        }
+        if self
+            .classifier_property_for_owner(owner, name)
+            .is_some_and(|(_, property)| self.receiver_is_assignable(property.ty, expected))
+        {
+            return true;
+        }
+        if self
+            .classifier_companion_constant(owner, name)
+            .is_some_and(|constant| self.receiver_is_assignable(constant.ty, expected))
+        {
+            return true;
+        }
+        self.context_sensitive_companion_property(scope, owner, name, expected)
+            .is_some()
+    }
+
+    /// An expected type contributes a receiverless name only with one applicable property.
+    /// A failed selection leaves the unqualified name unresolved, as in kotlinc. A qualified
+    /// read instead reports the selector's missing context or ambiguity as its own diagnostic.
+    fn context_sensitive_associated_property(
+        &self,
+        scope: &CheckerScope<'_>,
+        owner: TypeName,
+        name: &str,
+        expected: Ty,
+    ) -> Result<Option<Box<ResolvedPropertyAccess>>, ()> {
+        match self.select_qualified_associated_property(scope, owner, name) {
+            TopLevelPropertySelection::None => Ok(None),
+            TopLevelPropertySelection::Selected(property)
+                if self.receiver_is_assignable(property.property.ty, expected) =>
+            {
+                Ok(Some(property))
+            }
+            TopLevelPropertySelection::Selected(_)
+            | TopLevelPropertySelection::Ambiguous
+            | TopLevelPropertySelection::MissingContext(..) => Err(()),
+        }
+    }
+
+    /// Select on the expected classifier's companion just as an explicit qualifier would.
+    /// Then check the selected extension's declaration. A higher-priority extension on another
+    /// type cannot become available by treating the expected type as an implicit receiver.
+    fn context_sensitive_companion_property(
+        &self,
+        scope: &CheckerScope<'_>,
+        owner: TypeName,
+        name: &str,
+        expected: Ty,
+    ) -> Option<(ImplicitReceiver, PropertyReadSelection)> {
+        let receiver = self.classifier_companion_receiver(owner)?;
+        let selected = self.select_property_read(scope, receiver.ty, name).ok()??;
+        let declaration_receiver = match &selected {
+            PropertyReadSelection::Member(_) => None,
+            PropertyReadSelection::MemberExtension(property) => Some(property.declared_receiver),
+            PropertyReadSelection::Extension(access, _) => Some(
+                access
+                    .property
+                    .getter
+                    .generic_sig
+                    .as_ref()
+                    .and_then(|signature| signature.receiver)
+                    .or(access.property.receiver)?,
+            ),
+        };
+        let allows_unrelated = self.file.language.reference.has(
+            crate::kotlin_version::Quirk::ContextSensitiveResolutionAcceptsUnrelatedExtensionReceiver,
+        );
+        if let Some(declared) = declaration_receiver.filter(|_| !allows_unrelated) {
+            let classifier = declared.non_null().obj_internal()?;
+            if classifier != owner && Some(classifier) != receiver.ty.obj_internal() {
+                return None;
+            }
+        }
+        (self.hidden_property_read(&selected, receiver.ty).is_none()
+            && self.receiver_is_assignable(selected.ty(), expected))
+        .then_some((receiver, selected))
     }
 }

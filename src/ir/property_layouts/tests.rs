@@ -102,6 +102,7 @@ fn copy(ir: &mut IrFile, source: u32, name: &str, field: u32) -> u32 {
             caller_source_name: "caller".into(),
             inline_callee: IrInlineCallee::Module(CallableId::from_raw(0)),
             inline_callee_source_name: "callee".into(),
+            inline_callee_default_entry: false,
             crossinline_operands: Vec::new(),
             parent: None,
             method_clones,
@@ -371,6 +372,7 @@ fn a_copied_anonymous_class_keeps_its_inherited_storage_and_accessors_on_the_bas
 fn copied_override(explicit: bool) -> (IrFile, u32) {
     let (mut ir, _) = fixture();
     ir.classes[0].properties[0].is_open = true;
+    ir.classes[0].properties[0].dispatched = true;
     if explicit {
         let body = ir.add_expr(IrExpr::Const(IrConst::String("declared".into())));
         let getter = ir.add_fun(IrFunction {
@@ -401,6 +403,7 @@ fn copied_override(explicit: bool) -> (IrFile, u32) {
     base.is_open = true;
     let mut property = IrProperty::stored_value("value".into(), Ty::String, 0);
     property.is_open = true;
+    property.dispatched = true;
     base.properties.push(property);
     base.fields.push(IrField::new("value".into(), Ty::String));
     let base = ir.add_class(base);

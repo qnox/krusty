@@ -170,13 +170,7 @@ impl ProductionSignatureSemantics<'_> {
                     Ty::nullable(Ty::obj("kotlin/Any")),
                 )
             };
-            common.push(Ty::fun_with_shape(
-                first.params.clone(),
-                result,
-                first.context_count,
-                first.has_receiver,
-                first.suspend,
-            ));
+            common.push(first.with_components(first.params.clone(), result));
         }
         Some(common)
     }
@@ -356,10 +350,11 @@ impl ProductionSignatureSemantics<'_> {
                             type_arguments,
                             projected.callables(),
                         );
-                        if shapes.len() != 1 {
-                            return None;
+                        match shapes.len() {
+                            0 => return Some(None), // the arguments contradict it: no shape
+                            1 => shapes.remove(0),
+                            _ => return None,
                         }
-                        shapes.pop()?
                     }
                 };
                 let mut source_parameters = vec![Ty::obj("kotlin/Any"); arguments.len()];
@@ -387,9 +382,12 @@ impl ProductionSignatureSemantics<'_> {
                 assigned
                     .iter()
                     .all(|assigned| *assigned)
-                    .then_some(source_parameters)
+                    .then_some(Some(source_parameters))
             })
-            .collect::<Option<Vec<_>>>()?;
+            .collect::<Option<Vec<_>>>()?
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>();
         crate::trace_compiler!(
             "signature",
             "candidate-mapped expectation {spelling} common-shape candidates={}",
@@ -750,6 +748,7 @@ mod tests {
             spread: false,
             integer_literal: None,
             lambda: false,
+            trailing_lambda: false,
             contextual_call,
             wrapped_contextual_call,
         })

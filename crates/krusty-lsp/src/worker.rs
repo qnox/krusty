@@ -25,6 +25,7 @@ use serde::{Deserialize, Serialize};
 use crate::compiler_analysis::{
     self, CompletionSymbols, DefinitionSymbols, HighlightSymbols, LibraryRef, SignatureHelpSymbols,
 };
+use crate::jvm_analysis::JavaStubMemo;
 use crate::worker_resident::{WorkerResidentPolicy, DEFAULT_WORKER_RSS_BYTES};
 use crate::{
     finalize_navigation, read_framed, write_framed, AnalysisBudgets, CompletionIndex,
@@ -34,9 +35,6 @@ use crate::{
 };
 
 mod deadline;
-mod java_stub_memo;
-
-use java_stub_memo::JavaStubMemo;
 
 pub const DEFAULT_ANALYSES_PER_WORKER: usize = 64;
 const MAX_WORKER_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
@@ -1309,7 +1307,12 @@ pub fn run_analysis_worker<R: BufRead, W: Write>(
             .collect::<Vec<_>>();
         let language = WireLanguage::settings(request.language.as_ref())?;
         let classpath = prepared.for_request(request.classpath.as_deref());
-        let stub_overlay_set = java_stubs.install(&classpath, &request.java_sources);
+        let stub_overlay_set = java_stubs.install(
+            &classpath,
+            &request.java_sources,
+            &inputs,
+            &language.features,
+        );
         let platform = JvmLibraries::new(classpath.clone());
         let source_set = compiler_analysis::analyze_source_inputs_prefix_with_features(
             &inputs,
@@ -1509,7 +1512,12 @@ fn render_dump_request(
         .unwrap_or(sources.len())
         .max(result_count)
         .min(sources.len());
-    let stub_overlay_set = java_stubs.install(&classpath, &request.analysis.java_sources);
+    let stub_overlay_set = java_stubs.install(
+        &classpath,
+        &request.analysis.java_sources,
+        &inputs,
+        &language.features,
+    );
     let platform = JvmLibraries::new(classpath.clone());
     let analysis = compiler_analysis::analyze_source_inputs_prefix_with_features(
         &inputs,

@@ -289,3 +289,15 @@ pub(super) fn primary_constructor_access(
     };
     access | primary_constructor_varargs(class)
 }
+
+/// A private primary `<init>` carries no synthesized parameter nullability. kotlinc omits those
+/// annotations on the private constructor of a sealed class, an enum, a value class, and a class
+/// with an explicit private constructor.
+pub(super) fn primary_constructor_is_private(
+    ir: &IrFile,
+    class: &krusty::ir::IrClass,
+    is_continuation: bool,
+    value_param_ctor: bool,
+) -> bool {
+    primary_constructor_access(ir, class, is_continuation, value_param_ctor) & ACC_PRIVATE != 0
+}

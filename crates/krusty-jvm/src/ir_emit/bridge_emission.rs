@@ -243,7 +243,7 @@ fn emit_interface_entry_checks(
 /// implementation has none.
 fn bridge_position(ir: &IrFile, c: &krusty::ir::IrClass, b: &krusty::ir::Bridge) -> u32 {
     b.target_function
-        .and_then(|function| ir.fn_source_order.get(&function).copied())
+        .and_then(|function| ir.facts(function).source_order.as_ref().copied())
         .or_else(|| {
             let implementation = b.property_implementation.as_ref()?;
             let property = ir.checked_properties.get(&implementation.property)?;
@@ -551,6 +551,21 @@ fn emit_bridge(
     }
     let pw: u16 = ep.iter().map(|t| slot_words(*t)).sum();
     let mut code = CodeBuilder::new(1 + pw);
+    // kotlinc copies the annotations of the declaration a bridge forwards to onto the bridge.
+    let target_annotations = entry.is_none().then(|| {
+        b.target_function
+            .and_then(|function| ir.function_annotations.get(&function))
+    });
+    if let Some(annotations) = target_annotations.flatten() {
+        cw.reserve_method_pool_with_annotations(
+            &b.name,
+            &erased_desc,
+            signature.as_deref(),
+            &[],
+            annotations,
+            &[],
+        );
+    }
     if let Some(header) = entry {
         cw.reserve_method_pool_with_annotations(
             &b.name,
@@ -847,6 +862,9 @@ fn emit_bridge(
             owner_is_interface: c.is_interface,
         },
     );
+    if let Some(annotations) = target_annotations.flatten() {
+        super::function_annotations::emit_declared(cw, annotations, &b.name, &erased_desc);
+    }
     attach_bridge_debug_tables(ir, c, cw, b, packs_arguments, &erased_desc, offsets);
 }
 

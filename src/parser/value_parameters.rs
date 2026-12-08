@@ -57,13 +57,14 @@ impl Parser<'_> {
             // reference compiler still inlines the body, so such a parameter owns no local either.
             let is_materialized_lambda = pmods.iter().any(|modifier| modifier == "noinline");
             let is_crossinline = pmods.iter().any(|modifier| modifier == "crossinline");
-            let pname = if self.at(TokenKind::Ident) {
-                let n = self.text().to_string();
+            let (pname, name_span) = if self.at(TokenKind::Ident) {
+                let name = (self.text().to_string(), Some(self.tok().span));
                 self.bump();
-                n
+                name
             } else {
-                self.diags.error(self.tok().span, "expected parameter name");
-                "<error>".to_string()
+                self.diags
+                    .syntax_error(self.tok().span, "expected parameter name");
+                ("<error>".to_string(), None)
             };
             self.expect(TokenKind::Colon, "':'");
             let ty = self.parse_vararg_aware_type(is_vararg);
@@ -83,6 +84,7 @@ impl Parser<'_> {
             );
             params.push(Param {
                 name: pname,
+                name_span,
                 ty,
                 span,
                 context_kind: crate::types::ContextParameterKind::None,
@@ -103,16 +105,16 @@ impl Parser<'_> {
         }
         if closed_by_enclosing {
             self.diags
-                .error(Span::new(open.hi, open.hi), "syntax error: Expecting ')'.");
+                .syntax_error(Span::new(open.hi, open.hi), "Syntax error: Expecting ')'.");
         } else if expecting_parameter && self.at(TokenKind::Eof) {
             // The list ended while a parameter was still required. kotlinc reports these three
             // syntax errors at the EOF token, not a parameter-name / ':' / type cascade.
             let at = self.tok().span;
             self.diags
-                .error(at, "syntax error: Parameter name expected.");
+                .syntax_error(at, "Syntax error: Parameter name expected.");
             self.diags
-                .error(at, "syntax error: Expecting comma or ')'.");
-            self.diags.error(at, "syntax error: Expecting ')'.");
+                .syntax_error(at, "Syntax error: Expecting comma or ')'.");
+            self.diags.syntax_error(at, "Syntax error: Expecting ')'.");
         } else {
             self.expect(TokenKind::RParen, "')'");
         }

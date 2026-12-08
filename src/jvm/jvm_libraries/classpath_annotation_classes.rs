@@ -136,6 +136,7 @@ pub(super) fn java_annotation_element_properties(
         getter.name = crate::names::property_getter_name(name);
         getter.ret = ty;
         properties.push(PropertyInfo {
+            stores_backing_field: false,
             return_value_status: None,
             name: name.to_owned(),
             kind: PropKind::Member,

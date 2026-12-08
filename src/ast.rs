@@ -30,7 +30,7 @@ mod operators;
 mod property_initializers;
 mod property_shape;
 mod type_refs;
-pub use language_policy::FileLanguagePolicy;
+pub use language_policy::{FeatureDeprecation, FileLanguagePolicy};
 pub use type_refs::{QualifierArgumentLists, QualifierSegmentArguments, TrFlags, TypeRef};
 mod use_site_annotations;
 mod value_class_syntax;
@@ -486,6 +486,8 @@ pub struct TypeAliasDecl {
     pub name_span: Span,
     /// The whole declaration, from its first annotation or modifier through its target.
     pub declaration_span: Span,
+    /// Declared visibility. A nested alias records it in `@Metadata`; a local alias does not.
+    pub visibility: Visibility,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -526,6 +528,8 @@ pub struct AnnotationRef {
     pub at: u32,
     /// The end of the written classifier, including all qualifier segments.
     pub name_end: u32,
+    /// The end of the application, including its argument list when written.
+    pub application_end: u32,
     /// The leading classifier token; resolved identities are keyed by this occurrence.
     pub span: Span,
     /// An explicit property use-site target retained with the semantic annotation occurrence.
@@ -547,6 +551,8 @@ pub struct AnnotatedTypeParameter {
 #[derive(Clone, Debug)]
 pub struct Param {
     pub name: String,
+    /// The token naming this parameter, when written.
+    pub name_span: Option<Span>,
     pub ty: TypeRef,
     /// The whole parameter as written: its annotations and modifiers, name, type and default. This
     /// is the range kotlinc gives the parameter's IR.
@@ -709,6 +715,8 @@ pub struct FunDecl {
     pub body: FunBody,
     /// Generic type-parameter names (`fun <T, U> …`), erased to `Any`/`Object`.
     pub type_params: Vec<String>,
+    /// The complete written `<...>` type-parameter list, including its delimiters.
+    pub type_parameter_list_span: Option<Span>,
     /// Declared non-`Any` upper bounds (`fun <T: Int> …` → `("T", Int)`). A PRIMITIVE bound makes the
     /// parameter specialized to that primitive (kotlinc emits `(I)I`, not `(Object)Object`), like a
     /// value class's underlying type — see `ClassDecl::type_param_bounds`.
@@ -1125,6 +1133,8 @@ pub struct CompanionBlockMember {
     /// The member's own `private` modifier: kotlinc reports there a private member its classifier
     /// cannot declare.
     pub private_modifier: Option<Span>,
+    /// The property modifier rejected on interface companion block members.
+    pub lateinit_modifier: Option<Span>,
 }
 
 #[derive(Clone, Debug)]
@@ -1354,6 +1364,8 @@ pub struct PropDecl {
     pub init: Option<ExprId>,
     /// `true` if declared `lateinit`.
     pub is_lateinit: bool,
+    /// The written `lateinit` modifier, when this property came from source.
+    pub lateinit_span: Option<Span>,
     /// `true` if the source declaration carried the `external` modifier.
     pub is_external: bool,
     /// `true` if the source declaration carried the `expect` modifier.
@@ -1413,6 +1425,15 @@ pub struct PropDecl {
 }
 
 impl PropDecl {
+    /// The setter parameter a signature can publish. Invalid written setters remain in the
+    /// syntax tree so declaration checking can diagnose them at their source ranges.
+    pub(crate) fn legal_setter_parameter(&self) -> Option<&str> {
+        self.setter
+            .as_ref()
+            .filter(|_| self.is_var)
+            .and_then(|setter| setter.param.as_deref())
+    }
+
     /// Named context values are a prefix in the callable ABI; legacy context receivers use the
     /// parser-only `_` spelling and are materialized from receiver slots instead.
     pub(crate) fn context_value_count(&self) -> usize {
@@ -1440,6 +1461,10 @@ pub struct PropAccessor {
     /// Byte offset of the first annotation, modifier, or keyword in this accessor declaration.
     /// [`Self::span`] deliberately remains the keyword-based diagnostic span.
     pub declaration_start: u32,
+    /// The entire accessor, including its body, when it has one.
+    pub declaration_span: Span,
+    /// Exact token of the written visibility, when present.
+    pub visibility_span: Option<Span>,
     /// `None` = default accessor body (just a visibility change); `Some` = explicit body.
     pub body: Option<FunBody>,
     /// The visibility modifier written on the accessor (`private set`, `protected set`); `None`
@@ -1586,6 +1611,8 @@ pub struct File {
     /// The language-feature decisions the parser derives for this file.
     pub language: FileLanguagePolicy,
     pub package: Option<String>,
+    /// The package directive's keyword, when the file writes a package.
+    pub package_keyword_span: Option<Span>,
     pub is_script: bool,
     /// Common-source role supplied by the source-set driver, not parsed from Kotlin syntax.
     pub is_common: bool,
@@ -1701,7 +1728,9 @@ pub struct File {
     /// Sparse: a positional argument has no entry. Annotation elements have defaults and may be
     /// written in any order, so folding an applied annotation must bind by NAME where one is
     /// given — a positional zip would attach the value to the wrong element.
-    pub annotation_arg_names: crate::fx_hash::HashMap<u32, String>,
+    /// Each name is kept with the source span of its label, where kotlinc reports a name no
+    /// element declares.
+    pub annotation_arg_names: crate::fx_hash::HashMap<u32, (String, Span)>,
     /// Per-`Expr::Call` argument names: keyed by the call's `ExprId`, parallel to its `args`
     /// (`None` = positional, `Some(name)` = `name = expr`). Absent ⇒ all positional.
     pub call_arg_names: crate::fx_hash::HashMap<u32, Vec<Option<String>>>,
@@ -1912,6 +1941,9 @@ pub struct File {
     /// segment, keyed by that reference's type span. Diagnostics about the written arguments report
     /// at the list itself, which the reference's span does not cover.
     pub type_argument_list_spans: crate::fx_hash::HashMap<Span, Span>,
+    /// The full source range of a written type, keyed by its shorter classifier anchor.
+    /// A type whose anchor already covers the full range needs no entry.
+    pub written_type_spans: crate::fx_hash::HashMap<Span, Span>,
     /// Every `typealias Name<T…> = Target`: the alias name, its declared type-parameter names, and
     /// the complete source target shape. Resolution binds this once for semantic use and metadata.
     pub type_alias_fun: Vec<(String, Vec<String>, TypeRef)>,

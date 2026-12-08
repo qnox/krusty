@@ -44,7 +44,7 @@ pub(crate) fn publish_checked_type_use_annotations(
         // applications it owns may report here.
         let owned_ranges = applications
             .iter()
-            .map(|annotation| application_range(file, annotation))
+            .map(|annotation| Span::new(annotation.at, annotation.application_end))
             .collect::<Vec<_>>();
         let selected = file
             .decls
@@ -53,7 +53,7 @@ pub(crate) fn publish_checked_type_use_annotations(
             .collect::<crate::fx_hash::HashSet<_>>();
         let no_bodies = crate::fx_hash::HashSet::default();
         diags.set_file(file_index);
-        let info = diags.with_authoritative_ranges(&owned_ranges, |diags| {
+        let mut info = diags.with_authoritative_ranges(&owned_ranges, |diags| {
             check_file_at_impl_mode_with_index(IndexedFileCheck {
                 file,
                 file_index,
@@ -70,6 +70,16 @@ pub(crate) fn publish_checked_type_use_annotations(
                 fragment: SourceFragmentMode::TypeUseAnnotations,
                 streamed_cache: None,
             })
+        });
+        diags.with_authoritative_ranges(&owned_ranges, |diags| {
+            super::annotation_applications::emit_annotation_deprecations(
+                file,
+                file_index,
+                std::mem::take(&mut info.applied_annotations.deprecation_uses),
+                index,
+                table,
+                diags,
+            );
         });
         for annotation in applications {
             let Some(applied) = info.applied_annotation(annotation) else {
@@ -172,17 +182,6 @@ fn declaration_span(file: &File, declaration: DeclId) -> Span {
         Decl::Class(class) => class.span,
         Decl::Property(property) => property.span,
     }
-}
-
-/// The source range of one application: its classifier reference through its last argument.
-fn application_range(file: &File, annotation: &AnnotationRef) -> Span {
-    let hi = application_arguments(file, annotation)
-        .iter()
-        .filter_map(|&argument| file.expr_span(argument))
-        .map(|span| span.hi)
-        .fold(annotation.span.hi, u32::max);
-    // A diagnostic about the application itself starts at its `@`.
-    Span::new(annotation.at.min(annotation.span.lo), hi)
 }
 
 fn application_arguments<'f>(file: &'f File, annotation: &AnnotationRef) -> &'f [ExprId] {

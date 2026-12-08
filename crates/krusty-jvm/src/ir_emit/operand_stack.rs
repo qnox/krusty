@@ -422,6 +422,17 @@ impl Emitter<'_> {
                 // operand has its slot. Only an operand that is not an erased scalar result bound
                 // for a reference slot takes the ordinary materialization.
                 let slot = slots[operand_index];
+                // A reference slot takes an array element or a call that already returned its
+                // wrapper. Unboxing that value and boxing a new one is not what kotlinc emits,
+                // and the producer is not a proof the value is non-null.
+                if !ir_ty_to_jvm(&slot).is_jvm_scalar() {
+                    if let Some(wrapper) = self.emit_retained_array_element(o, code) {
+                        return wrapper;
+                    }
+                    if let Some(wrapper) = self.emit_retained_wrapper(o, code) {
+                        return wrapper;
+                    }
+                }
                 match self.emit_erased_scalar_box(o, slot, code) {
                     Some(erased) => erased,
                     None => self.emit_consumed_operand(o, code),

@@ -1,5 +1,6 @@
-//! `super` calls of an interface default: the member runs without dispatch, so a unit that emits
-//! the default for the call itself declares it as a method no class table numbers.
+//! `super` calls: the member, a function or a property accessor, runs without dispatch, so its
+//! serialized declaration must carry a body, and a unit that emits an interface default for the
+//! call itself declares it as a method no class table numbers.
 
 use super::*;
 
@@ -29,5 +30,49 @@ impl Linker<'_, '_> {
             )))
         })?;
         self.value_member(ir, &identity, selected, arena, declaration)
+    }
+
+    /// Whether the serialized declaration of the member a `super` call names carries a body.
+    pub(super) fn super_member_has_body(
+        &self,
+        member: &KlibDeclarationSignature,
+    ) -> Result<bool, KlibBodyDeclineReason> {
+        let identity = match member {
+            KlibDeclarationSignature::Public(callee) => self.callee_identity(callee)?,
+            KlibDeclarationSignature::Accessor(accessor) => match self
+                .sources
+                .bodies
+                .linked_origin(&self.active_module, member)
+            {
+                KlibCalleeOrigin::Exact(identity) => identity,
+                KlibCalleeOrigin::Missing => {
+                    return Err(KlibBodyDeclineReason::UnsupportedOperation(
+                        "a `super` call of an accessor no library serializes",
+                    ))
+                }
+                KlibCalleeOrigin::Ambiguous => {
+                    return Err(KlibBodyDeclineReason::AmbiguousCalleeOrigin(Box::new(
+                        accessor.property().clone(),
+                    )))
+                }
+            },
+            KlibDeclarationSignature::FileLocal { .. } => {
+                return Err(KlibBodyDeclineReason::UnsupportedOperation(
+                    "a `super` call of a file-local member",
+                ))
+            }
+        };
+        let declined = || match member {
+            KlibDeclarationSignature::Public(callee) => {
+                KlibBodyDeclineReason::UnsupportedCallee(Box::new(callee.clone()))
+            }
+            _ => KlibBodyDeclineReason::UnsupportedOperation(
+                "a `super` call of an accessor whose declaration this unit cannot read",
+            ),
+        };
+        self.sources
+            .bodies
+            .function_has_body(&identity)
+            .ok_or_else(declined)
     }
 }

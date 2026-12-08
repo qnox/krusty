@@ -59,7 +59,7 @@ pub(super) fn finish_tailrec_body(
             roots,
             result,
             unit && implicit_return,
-            false,
+            super::CallableBodyShape::DECLARED,
             Some(super::UnitReturnLine::ExpressionEnd),
             origin,
         );
@@ -108,6 +108,7 @@ pub(super) fn finish_tailrec_body(
             // jumps back to the top.
             post_test: true,
             label: Some(LOOP_LABEL.to_owned()),
+            inline_return_frame: false,
         },
         origin,
     );
@@ -488,8 +489,9 @@ fn capture_parameters(ir: &mut IrFile, uncaptured: &UncapturedParameters) {
         let index = captures.len();
         let ty = ir.functions[parameter.numbering as usize].params[parameter.index];
         let source_name = ir
-            .fn_params
-            .get(&parameter.numbering)
+            .facts(parameter.numbering)
+            .params
+            .as_ref()
             .and_then(|info| info.identities.get(parameter.index))
             .and_then(|identity| identity.source_name.clone());
         let read = ir.add_expr(IrExpr::GetValue(parameter.slot));
@@ -503,7 +505,7 @@ fn capture_parameters(ir: &mut IrFile, uncaptured: &UncapturedParameters) {
         if function.param_checks.len() >= index && !function.param_checks.is_empty() {
             function.param_checks.insert(index, None);
         }
-        if let Some(info) = ir.fn_params.get_mut(&impl_fn) {
+        if let Some(info) = ir.facts_mut(impl_fn).params.as_mut() {
             info.identities.insert(
                 index,
                 crate::ir::IrParameterIdentity::captured_value(

@@ -49,6 +49,7 @@ impl Checker<'_> {
                 context_types,
                 extension_receiver: Some(receiver),
                 value_types,
+                expected_function: None,
             },
             implicit_label,
             LambdaCheckMode {

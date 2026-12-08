@@ -174,7 +174,7 @@ pub struct IrCheckedProperty {
     /// present. A representation-dependent clash belongs to the accessor, not the whole property.
     pub getter_diagnostic_span: Option<crate::diag::Span>,
     pub setter_diagnostic_span: Option<crate::diag::Span>,
-    /// The declaration's stable source position, the key its accessors take in `fn_source_order`.
+    /// The declaration's stable source position, the key its accessors take in `FunctionFacts::source_order`.
     pub source_order: u32,
     /// Source declaration line accepted while the bounded Pass-2 syntax unit is live. This is
     /// output metadata, not a source locator: property realization copies it to the common-IR
@@ -238,6 +238,7 @@ impl IrCheckedProperty {
 #[derive(Clone, Debug)]
 pub struct MemberExtProp {
     pub name: String,
+    pub declaration_span: Option<crate::diag::Span>,
     /// Exact source spans for diagnostics about the declaration and its accessors. Dependency and
     /// compiler-generated member extensions have no source location.
     pub diagnostic_span: Option<crate::diag::Span>,
@@ -293,6 +294,53 @@ pub struct IrPropertyModifiers {
     pub setter_inline: bool,
 }
 
+impl IrPropertyModifiers {
+    /// Modality and accessor shape Kotlin metadata records for a source property.
+    ///
+    /// An `override` that is not marked `final` carries [`crate::fir::DeclarationFlags::OPEN`].
+    /// An interface member is open when it has a getter and abstract when it does not.
+    pub(crate) fn from_declaration_flags(
+        flags: crate::fir::DeclarationFlags,
+        in_interface: bool,
+    ) -> Self {
+        let delegated = flags.has(crate::fir::DeclarationFlags::DELEGATED);
+        let declared_getter = flags.has(crate::fir::DeclarationFlags::CUSTOM_GETTER) || delegated;
+        let modality = if flags.has(crate::fir::DeclarationFlags::ABSTRACT)
+            || (in_interface && !declared_getter)
+        {
+            IrPropertyModality::Abstract
+        } else if flags.has(crate::fir::DeclarationFlags::OPEN) || in_interface {
+            IrPropertyModality::Open
+        } else {
+            IrPropertyModality::Final
+        };
+        Self {
+            modality,
+            declared_getter,
+            declared_setter: flags.has(crate::fir::DeclarationFlags::SETTER_HAS_BODY)
+                || (delegated && flags.has(crate::fir::DeclarationFlags::MUTABLE)),
+            delegated,
+            lateinit: flags.has(crate::fir::DeclarationFlags::LATEINIT),
+            member_kind: IrMemberKind::Declaration,
+            getter_inline: false,
+            setter_inline: false,
+        }
+    }
+
+    /// Whether an access to a member property declared with these modifiers dispatches on its
+    /// receiver's class: its modality is open or abstract (an interface member, and an `override`
+    /// not marked `final`, included). A private property and a value class's property are final,
+    /// whatever modality they would otherwise have. This is the one place the rule is written;
+    /// [`IrProperty::dispatched`] records its answer.
+    pub fn dispatches(
+        &self,
+        value_class_owner: bool,
+        visibility: crate::types::Visibility,
+    ) -> bool {
+        !value_class_owner && !visibility.is_private() && self.modality != IrPropertyModality::Final
+    }
+}
+
 /// How a class member came to be, as Kotlin metadata's `MEMBER_KIND` records it.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum IrMemberKind {
@@ -324,6 +372,8 @@ pub enum IrPropertyOrigin {
 pub struct IrProperty {
     pub name: String,
     pub origin: IrPropertyOrigin,
+    /// Written declaration including annotations and modifiers. Generated properties have no span.
+    pub declaration_span: Option<crate::diag::Span>,
     /// Exact source property span for a representation-dependent declaration diagnostic. Generated
     /// properties have no source declaration and leave this absent.
     pub diagnostic_span: Option<crate::diag::Span>,
@@ -370,6 +420,10 @@ pub struct IrProperty {
     pub is_var: bool,
     /// Non-final: the accessor a backend emits for it must be overridable.
     pub is_open: bool,
+    /// Whether an access dispatches on its receiver's class, as
+    /// [`IrPropertyModifiers::dispatches`] decides it. The checker records it; a backend only maps
+    /// it onto its own dispatch slots.
+    pub dispatched: bool,
     pub modifiers: IrPropertyModifiers,
     /// Index into [`IrClass::fields`] of a delegated property's `x$delegate` field, which Kotlin
     /// metadata names as the property's JVM field.
@@ -405,6 +459,7 @@ impl IrProperty {
         Self {
             name,
             origin: IrPropertyOrigin::Declaration,
+            declaration_span: None,
             diagnostic_span: None,
             getter_diagnostic_span: None,
             setter_diagnostic_span: None,
@@ -423,6 +478,7 @@ impl IrProperty {
             backing_field: Some(field),
             is_var: false,
             is_open: false,
+            dispatched: false,
             modifiers: Default::default(),
             delegate_field: None,
             is_private: false,
@@ -478,6 +534,10 @@ pub struct IrModuleProperty {
     /// The annotations that land on the setter (written on it or targeted with `@set:`).
     pub setter_annotations: Box<[super::IrHeaderAnnotation]>,
     pub flags: crate::fir::DeclarationFlags,
+    /// Whether the property is, or belongs to, an `expect` declaration an `actual` realizes. Common
+    /// code selects it by its own declaration, but nothing of it is lowered: a backend realizes the
+    /// selection from this fact, never from a layout of this file.
+    pub actualized_expect: bool,
     /// Provider-normalized payload of a `const val`. Uses consume the value without reopening the
     /// declaration or selecting target storage by owner/spelling.
     pub compile_time_constant: Option<IrConst>,

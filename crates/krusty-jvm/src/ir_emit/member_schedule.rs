@@ -1,6 +1,7 @@
 //! Source-owned class-member scheduling for JVM emission.
 
 use super::secondary_constructor::defer_serialization_constructor;
+use super::EmitEnv;
 use krusty::ir::{IrClass, IrFile, IrProperty, IrSecondaryCtor};
 
 /// One entry of a file facade's method table.
@@ -48,8 +49,9 @@ pub(super) fn facade_source_ordered_members(
                 return ((order, 2), FacadeMember::Function(function));
             }
             let order = ir
-                .fn_source_order
-                .get(&function)
+                .facts(function)
+                .source_order
+                .as_ref()
                 .copied()
                 .unwrap_or(u32::MAX);
             // A property's `get<X>$delegate` follows both of its accessors.
@@ -130,6 +132,30 @@ pub(super) enum SourceOrderedMember<'a> {
     SecondaryConstructor(usize, &'a IrSecondaryCtor),
 }
 
+/// Reorder the forwarders of a mutable mapped delegation among the slots they occupy, by the
+/// plan's rank; every other member keeps its place.
+pub(super) fn delegated_members_in_java_order<'a>(
+    ir: &'a IrFile,
+    class: &'a IrClass,
+    deferred_serialization_constructor: Option<u32>,
+    env: &EmitEnv,
+) -> Vec<SourceOrderedMember<'a>> {
+    let members = source_ordered_members(ir, class, deferred_serialization_constructor);
+    let plan = &env.collection_members.delegation_order;
+    let rank_of = |member: &SourceOrderedMember<'a>| match member {
+        SourceOrderedMember::Function(function) => plan.rank(*function),
+        SourceOrderedMember::Property(property) => property
+            .getter
+            .or(property.setter)
+            .and_then(|accessor| plan.rank(accessor)),
+        _ => None,
+    };
+    if plan.is_empty() {
+        return members;
+    }
+    plan.reorder(members, rank_of)
+}
+
 /// Interleave source declarations through one stable ordering key. Generated constructors are
 /// excluded only when their producer recorded an exact later placement; JVM access flags never
 /// participate in this semantic schedule.
@@ -139,8 +165,9 @@ pub(super) fn source_ordered_members<'a>(
     deferred_serialization_constructor: Option<u32>,
 ) -> Vec<SourceOrderedMember<'a>> {
     let function_order = |function: u32| {
-        ir.fn_source_order
-            .get(&function)
+        ir.facts(function)
+            .source_order
+            .as_ref()
             .copied()
             .unwrap_or(u32::MAX)
     };
@@ -198,29 +225,14 @@ pub(super) fn source_ordered_members<'a>(
                 )
             }),
     );
-    for (index, property) in ir.statics.iter().enumerate() {
-        let index = index as u32;
-        if !ir.companion_blocks.is_storage(index) || property.owner != Some(class.fq_name_id()) {
-            continue;
-        }
-        for (accessor, present) in [
+    ordered.extend(
+        static_default_accessors(ir, class).map(|(key, index, accessor)| {
             (
-                StaticAccessor::Getter,
-                ir.has_jvm_default_static_getter(index),
-            ),
-            (
-                StaticAccessor::Setter,
-                ir.has_jvm_default_static_setter(index),
-            ),
-        ] {
-            if present {
-                ordered.push((
-                    (property.source_order, slot(accessor)),
-                    SourceOrderedMember::StaticDefaultAccessor(index, accessor),
-                ));
-            }
-        }
-    }
+                key,
+                SourceOrderedMember::StaticDefaultAccessor(index, accessor),
+            )
+        }),
+    );
     ordered.extend(
         class
             .methods
@@ -337,6 +349,39 @@ fn follow_generated_any_impls(ir: &IrFile, ordered: &mut Vec<SourceOrderedMember
     }
 }
 
+/// The compiler-default accessors of the `companion { … }` block properties `class` stores, each
+/// keyed at its property's place among the class's members, the getter before the setter.
+pub(super) fn static_default_accessors<'a>(
+    ir: &'a IrFile,
+    class: &'a IrClass,
+) -> impl Iterator<Item = ((u32, u8), u32, super::static_fields::StaticAccessor)> + 'a {
+    use super::static_fields::StaticAccessor;
+    (0..ir.statics.len() as u32)
+        .filter(move |&index| {
+            ir.companion_blocks.is_storage(index)
+                && ir.statics[index as usize].owner == Some(class.fq_name_id())
+        })
+        .flat_map(move |index| {
+            let order = ir.statics[index as usize].source_order;
+            [
+                (
+                    StaticAccessor::Getter,
+                    0,
+                    ir.has_jvm_default_static_getter(index),
+                ),
+                (
+                    StaticAccessor::Setter,
+                    1,
+                    ir.has_jvm_default_static_setter(index),
+                ),
+            ]
+            .into_iter()
+            .filter_map(move |(accessor, slot, present)| {
+                present.then_some(((order, slot), index, accessor))
+            })
+        })
+}
+
 /// The schedule key of an `interface by` forwarder. kotlinc generates delegated members after the
 /// class's source declarations and after the structural members it synthesizes itself (a data or
 /// value class's `toString`, `hashCode` and `equals`), so they follow every member without a source
@@ -360,7 +405,7 @@ const LIFTED_FUNCTION_KEY: (u32, u8) = (u32::MAX, 5);
 /// has generated its members (a serializable class's `write$Self` and deserialization constructor),
 /// so they follow every member without a source position, constructors included.
 fn lowered_after_generated_members(ir: &IrFile, function: u32) -> bool {
-    ir.lifted_functions.contains_key(&function) && !ir.fn_source_order.contains_key(&function)
+    ir.lifted_functions.contains_key(&function) && !ir.facts(function).source_order.is_some()
 }
 
 /// The schedule keys of a data class's members a compiler plugin declares and of its generated
@@ -384,7 +429,7 @@ fn plugin_and_structural_member_keys(
             IrDataClassMemberRole::Equals,
         ])
         .filter_map(|role| ir.data_class_member(owner, role))
-        .filter_map(|function| Some((function, *ir.fn_source_order.get(&function)?)))
+        .filter_map(|function| Some((function, *ir.facts(function).source_order.as_ref()?)))
         .collect();
     let Some(first) = structural.iter().map(|&(_, order)| order).min() else {
         return std::collections::HashMap::new();
@@ -489,7 +534,11 @@ pub(super) fn is_lifted_lambda(ir: &IrFile, function: u32) -> bool {
     ir.lambda_origins.contains_key(&function)
         || ir.lifted_functions.get(&function).is_some_and(|(_, site)| {
             site.path.last().is_some_and(|step| {
-                step.kind == krusty::lifting_provenance::LiftingCallableKind::Lambda
+                matches!(
+                    step.kind,
+                    krusty::lifting_provenance::LiftingCallableKind::Lambda
+                        | krusty::lifting_provenance::LiftingCallableKind::SamReference
+                )
             })
         })
 }
@@ -607,7 +656,9 @@ fn declaring_member_order(ir: &IrFile, function: &u32) -> Option<u32> {
     let function_order = own_position(&site.path)
         .and_then(|position| ir.lifting_sequences.get(sequence)?.get(&position))
         .and_then(|entry| match entry.container? {
-            krusty::ir::IrEnclosure::Function(member) => ir.fn_source_order.get(&member).copied(),
+            krusty::ir::IrEnclosure::Function(member) => {
+                ir.facts(member).source_order.as_ref().copied()
+            }
             _ => None,
         });
     function_order.or_else(|| ir.lifting_sequence_source_order.get(sequence).copied())

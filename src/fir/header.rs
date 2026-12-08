@@ -21,7 +21,7 @@ mod executable_owners;
 mod flags;
 mod inventory_args;
 mod nested_classifiers;
-mod property_flags;
+pub(crate) mod property_flags;
 mod source_classifiers;
 mod type_use_annotations;
 mod visibility_suppressions;
@@ -2047,9 +2047,7 @@ pub fn extract_file_header_syntax(
         );
         let annotations = annotation_types(headers, names, &property.annotations);
         let setter_parameter_name = property
-            .setter
-            .as_ref()
-            .and_then(|setter| setter.param.as_deref())
+            .legal_setter_parameter()
             .map(|name| names.intern(name));
         let declared_type = property.ty.as_ref().map(|ty| headers.add_type(ty, names));
         let getter_type = property
@@ -2501,7 +2499,7 @@ pub struct StreamedHeaderModule {
     pub(super) detached_types: Vec<(SourceFileId, HeaderTypeId)>,
     annotation_strings: HeaderAnnotationStringArena,
     visibility_suppressions: HeaderVisibilitySuppressionArena,
-    type_use_annotations: HeaderTypeUseAnnotationArena,
+    pub(crate) type_use_annotations: HeaderTypeUseAnnotationArena,
     /// Read freely; append through [`StreamedHeaderModule::push_stub`] so the identity index below
     /// covers the new stub (a direct push is still found — by a scan of the un-indexed tail).
     pub stubs: Vec<DeclarationStub>,
@@ -2678,48 +2676,6 @@ impl StreamedHeaderModule {
             .copied()
     }
 
-    /// Remove declaration subtrees selected out of the module before signature extraction. Stable
-    /// anchors remain interned, but no excluded header can contribute lookup candidates,
-    /// constraints, or ordinary body-unit work. This is used by expect/actual actualization after compact
-    /// matching has selected an actual declaration and before ordinary signature resolution runs.
-    pub fn exclude_declaration_subtrees(&mut self, roots: &crate::fx_hash::HashSet<DeclarationId>) {
-        fn is_excluded(
-            declarations: &DeclarationIds,
-            roots: &crate::fx_hash::HashSet<DeclarationId>,
-            declaration: DeclarationId,
-        ) -> bool {
-            let mut current = Some(declaration);
-            let mut remaining = declarations.len().saturating_add(1);
-            while let Some(candidate) = current {
-                if roots.contains(&candidate) {
-                    return true;
-                }
-                if remaining == 0 {
-                    panic!("stable declaration ownership graph contains a cycle");
-                }
-                remaining -= 1;
-                current = declarations
-                    .anchor(candidate)
-                    .and_then(|anchor| anchor.owner);
-            }
-            false
-        }
-
-        let excluded = self
-            .stubs
-            .iter()
-            .filter(|stub| is_excluded(&self.declarations, roots, stub.id))
-            .map(|stub| stub.id)
-            .collect::<Vec<_>>();
-        self.excluded.extend(excluded);
-        self.stubs.retain(|stub| !self.excluded.contains(&stub.id));
-        self.reindex_stubs();
-        // `source_declarations` is positional with the transient parser's `File::decls` array.
-        // Keep excluded identities in that positional map; consumers cross-check `stubs`, where
-        // exclusion is authoritative. Removing an element here would shift every later source
-        // declaration onto the preceding parser sibling during compact signature publication.
-    }
-
     /// Persistent payload controlled by this header inventory. Source text and transient AST arenas
     /// are absent, so ordinary body growth cannot affect the result.
     pub fn storage_payload_bytes(&self) -> usize {
@@ -2862,10 +2818,9 @@ pub fn stream_file_stub_inventory(
             SourceKind::KotlinScript => crate::frontend::parse_script(
                 source.text,
                 source.file_stem,
-                &source
-                    .script_definition
-                    .cloned()
-                    .unwrap_or_else(crate::script_definitions::ScriptDefinition::standard),
+                &source.script_definition.cloned().unwrap_or_else(|| {
+                    crate::script_definitions::ScriptDefinition::standard_for(features.reference())
+                }),
                 &features,
                 diags,
             ),

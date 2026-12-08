@@ -4,13 +4,16 @@
 //! warnings and errors kotlinc reports about them.
 
 use krusty::features::{
-    BehaviorAfterSinceVersion, FeatureSetting, FeatureTable, LangFeatures, LanguageFeature,
-    LanguageVersionPolicy,
+    BehaviorAfterSinceVersion, CompilationTarget, FeatureSetting, FeatureTable, LangFeatures,
+    LanguageFeature, LanguageVersionPolicy, ReferenceProfile,
 };
+use krusty::kotlin_version::KotlinVersion;
 use krusty::language_version::LanguageVersion;
 
 use super::{ArgumentProblem, CliWarning};
-use crate::kotlinc_arguments::{ArgumentSpec, Disposition, Origin, Recorded, ValueKind};
+use crate::kotlinc_arguments::{
+    lifecycle_version_reached, ArgumentSpec, Disposition, Origin, Recorded, ValueKind,
+};
 
 /// One `-XXLanguage:` argument kotlinc accepted (`ManualLanguageFeatureSetting`).
 pub(super) struct ManualSetting {
@@ -145,12 +148,13 @@ pub(super) fn common_settings(arguments: &[(&ArgumentSpec, &str)]) -> Vec<Featur
 pub(super) fn unmodeled_feature_errors(
     arguments: &[(&ArgumentSpec, &str)],
     features: &LangFeatures,
+    target: CompilationTarget,
 ) -> Vec<String> {
     let mut errors = Vec::new();
     for &(spec, value) in arguments {
         if let Some(toggle) = spec.enables.iter().find(|toggle| {
             toggle_applies(toggle.if_value_is.as_deref(), value)
-                && !features.models_enabled(&toggle.feature)
+                && !features.models_enabled(&toggle.feature, target)
         }) {
             errors.push(format!(
                 "krusty does not implement the language feature '{}' selected by '{}'",
@@ -212,10 +216,13 @@ fn cannot_be_disabled(
 pub(super) fn unmodeled_progressive_error(
     progressive: &[FeatureSetting],
     before: &LangFeatures,
+    target: CompilationTarget,
 ) -> Option<String> {
     progressive
         .iter()
-        .find(|setting| !LangFeatures::models(&setting.feature) && !before.has(&setting.feature))
+        .find(|setting| {
+            !before.models_enabled(&setting.feature, target) && !before.has(&setting.feature)
+        })
         .map(|setting| {
             format!(
                 "krusty does not implement the language feature '{}' selected by '-progressive'",
@@ -231,6 +238,7 @@ pub(super) fn manual_setting_checks(
     manual: &[ManualSetting],
     table: &FeatureTable,
     versions: &LanguageVersionPolicy,
+    reference: ReferenceProfile,
     language_version: LanguageVersion,
 ) -> (Option<String>, Option<CliWarning>) {
     let mut pre_release = Vec::new();
@@ -240,7 +248,7 @@ pub(super) fn manual_setting_checks(
             .get(&manual.setting.feature)
             .expect("a manual setting names a known feature");
         if manual.setting.enabled
-            && feature.forces_pre_release_binaries_if_enabled(versions, language_version)
+            && feature.forces_pre_release_binaries_if_enabled(versions, reference, language_version)
         {
             pre_release.push(feature.name.as_str());
         }
@@ -282,6 +290,15 @@ pub(super) fn redundancy_warnings(
     };
     let mut warnings = Vec::new();
     for &(spec, value) in arguments {
+        // Kotlin 2.5 gives a deprecated or removed feature argument its lifecycle diagnostic
+        // only. The argument still participates in selecting the language settings.
+        let release = defaults.release();
+        if release >= KotlinVersion::V2_5_0
+            && (lifecycle_version_reached(spec.deprecated_in.as_deref(), release)
+                || lifecycle_version_reached(spec.removed_in.as_deref(), release))
+        {
+            continue;
+        }
         if spec
             .enables
             .iter()
@@ -319,4 +336,60 @@ pub(super) fn redundancy_warnings(
         });
     }
     warnings
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn progressive(feature: &str) -> Vec<FeatureSetting> {
+        vec![FeatureSetting {
+            feature: feature.to_string(),
+            enabled: true,
+        }]
+    }
+
+    fn refusal(feature: &str) -> String {
+        format!(
+            "krusty does not implement the language feature '{feature}' selected by '-progressive'"
+        )
+    }
+
+    /// `-progressive` turns on a feature only the JS checkers consult: no other compilation
+    /// changes with it, but a JS one would, so only that target refuses it.
+    #[test]
+    fn a_progressive_feature_only_js_consults_is_refused_for_js_alone() {
+        // Enabled by default from language 2.4, so `-progressive` changes it at 2.3.
+        let feature = "ForbidCaptureInlinableLambdasInJsCode";
+        let before =
+            LangFeatures::for_versions(LanguageVersion::new(2, 3), LanguageVersion::new(2, 3));
+        for target in [CompilationTarget::Jvm, CompilationTarget::Native] {
+            assert_eq!(
+                unmodeled_progressive_error(&progressive(feature), &before, target),
+                None
+            );
+        }
+        assert_eq!(
+            unmodeled_progressive_error(&progressive(feature), &before, CompilationTarget::Js),
+            Some(refusal(feature))
+        );
+    }
+
+    /// `kotlinc-native` reads the same arguments: a feature only the JVM checkers consult is inert
+    /// for it, and one the JVM consults is refused for the JVM.
+    #[test]
+    fn a_progressive_feature_only_the_jvm_consults_is_refused_for_the_jvm_alone() {
+        // Enabled by default from language 2.3, so `-progressive` changes it at 2.2.
+        let feature = "ForbidJvmSerializableLambdaOnInlinedFunctionLiterals";
+        let before =
+            LangFeatures::for_versions(LanguageVersion::new(2, 2), LanguageVersion::new(2, 2));
+        assert_eq!(
+            unmodeled_progressive_error(&progressive(feature), &before, CompilationTarget::Native),
+            None
+        );
+        assert_eq!(
+            unmodeled_progressive_error(&progressive(feature), &before, CompilationTarget::Jvm),
+            Some(refusal(feature))
+        );
+    }
 }

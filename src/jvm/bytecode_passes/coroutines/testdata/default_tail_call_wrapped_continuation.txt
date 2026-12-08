@@ -1,0 +1,15 @@
+0: iconst_0
+1: ldc "BKt"
+2: ldc "callsDefault"
+3: ldc "B.kt"
+4: iconst_4
+5: iconst_0
+6: anewarray java/lang/Object
+7: aload 0
+8: invokestatic kotlin/coroutines/jvm/internal/TailCallAsyncStackTraceEntryKt.wrapContinuation(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;I[Ljava/lang/Object;Lkotlin/coroutines/Continuation;)Lkotlin/coroutines/Continuation;
+9: iconst_1
+10: aconst_null
+11: invokestatic BKt.withDefault$default(ILkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
+12: areturn
+line 4: 0
+local $completion Lkotlin/coroutines/Continuation; 0..13 slot 0

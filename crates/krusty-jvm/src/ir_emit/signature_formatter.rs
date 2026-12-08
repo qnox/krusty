@@ -274,6 +274,8 @@ impl<'a> JvmSignatureFormatter<'a> {
                     None
                 };
                 (variances, outer)
+            } else if crate::shared_captures::is_object_cell(current) {
+                (vec![TypeVariance::Invariant], None)
             } else {
                 let Some(classifier) = self.symbols.classifier(current) else {
                     self.run.set_emit_error(format!(
@@ -402,6 +404,9 @@ impl<'a> JvmSignatureFormatter<'a> {
                         && !classifier.is_abstract
                         && !classifier.is_open),
             );
+        }
+        if crate::shared_captures::is_object_cell(owner) {
+            return Some(true);
         }
         let Some(classifier) = self.symbols.classifier(owner) else {
             self.run.set_emit_error(format!(
@@ -616,7 +621,9 @@ impl<'a> JvmSignatureFormatter<'a> {
         }
         let semantic = ty.non_null();
         match semantic.kind() {
-            TyKind::TyParam(..) | TyKind::Fun(_) => self.ty_at(ty, wildcards),
+            TyKind::TyParam(..) | TyKind::Fun(_) | TyKind::DefinitelyNotNull(_) => {
+                self.ty_at(ty, wildcards)
+            }
             TyKind::Intersection(_) => {
                 let approximated = self.declaration_approximation(semantic)?;
                 self.method_ty(&approximated, wildcards)
@@ -654,7 +661,8 @@ impl<'a> JvmSignatureFormatter<'a> {
     pub(super) fn ty_at(&self, ty: &Ty, wildcards: Wildcards) -> Option<String> {
         if let TyKind::Nullable(inner)
         | TyKind::PlatformNullable(inner)
-        | TyKind::MutabilityFlexible(inner) = ty.kind()
+        | TyKind::MutabilityFlexible(inner)
+        | TyKind::DefinitelyNotNull(inner) = ty.kind()
         {
             return self.ty_at(&inner, wildcards);
         }

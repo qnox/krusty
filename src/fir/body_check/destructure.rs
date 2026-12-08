@@ -189,13 +189,7 @@ impl BodyFirChecker<'_> {
                         inline_plan: super::inline_body_plan::publish(
                             member.member.inline_body_plan.as_deref(),
                             None,
-                            super::inline_body_plan::type_parameter_receiver(
-                                member
-                                    .member
-                                    .generic_sig
-                                    .as_ref()
-                                    .and_then(|signature| signature.receiver),
-                            ),
+                            member.member.generic_sig.as_ref(),
                         )
                         .map_err(|_| {
                             self.failure(span, BodyCheckFailureKind::UnsupportedCallShape)
@@ -262,12 +256,7 @@ impl BodyFirChecker<'_> {
                         inline_plan: super::inline_body_plan::publish(
                             callable.inline_body_plan.as_deref(),
                             Some(0),
-                            super::inline_body_plan::type_parameter_receiver(
-                                callable
-                                    .generic_sig
-                                    .as_deref()
-                                    .and_then(|signature| signature.receiver),
-                            ),
+                            callable.generic_sig.as_deref(),
                         )
                         .map_err(|_| {
                             self.failure(span, BodyCheckFailureKind::UnsupportedCallShape)
@@ -444,7 +433,7 @@ impl BodyFirChecker<'_> {
             .or_else(|| {
                 (actual != target).then_some(FirConversion {
                     origin,
-                    kind: FirConversionKind::SmartCast { to: target },
+                    kind: super::arguments::checked_smart_cast(actual, target),
                 })
             });
         Ok(FirReceiver { value, conversion })

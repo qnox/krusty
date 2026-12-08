@@ -18,11 +18,11 @@ pub(crate) fn any_slot(role: Option<crate::types::SemanticCallRole>) -> Option<u
         Some(crate::types::SemanticCallRole::KotlinAnyToString) => Some(2),
         Some(
             crate::types::SemanticCallRole::KotlinArrayAllocation
-            | crate::types::SemanticCallRole::KotlinComparableCompareTo
             | crate::types::SemanticCallRole::KotlinFunctionInvoke
             | crate::types::SemanticCallRole::KotlinCallableReferenceName
             | crate::types::SemanticCallRole::KotlinStringLength
             | crate::types::SemanticCallRole::KotlinStringCompareTo
+            | crate::types::SemanticCallRole::KotlinUnsignedCompareTo
             | crate::types::SemanticCallRole::KotlinEnumName
             | crate::types::SemanticCallRole::KotlinEnumValues
             | crate::types::SemanticCallRole::KotlinEnumValueOf
@@ -32,6 +32,7 @@ pub(crate) fn any_slot(role: Option<crate::types::SemanticCallRole>) -> Option<u
             | crate::types::SemanticCallRole::KotlinCharSequenceIterator
             | crate::types::SemanticCallRole::DataClassCopy
             | crate::types::SemanticCallRole::IntrinsicConstNumeric(_)
+            | crate::types::SemanticCallRole::IntrinsicConstString(_)
             | crate::types::SemanticCallRole::KotlinSuspendCoroutine,
         ) => None,
         None => None,

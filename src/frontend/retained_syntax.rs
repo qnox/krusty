@@ -519,7 +519,7 @@ fn declaration_annotation_arguments(declaration: &Decl) -> impl Iterator<Item = 
         .chain(constructors)
 }
 
-/// The arguments of a property's own annotations and of those written on its accessors.
+/// The arguments of the property's, accessors' and setter parameter's annotations.
 fn property_annotation_arguments(property: &PropDecl) -> impl Iterator<Item = ExprId> + '_ {
     property.annotation_args.iter().flatten().copied().chain(
         property
@@ -529,7 +529,7 @@ fn property_annotation_arguments(property: &PropDecl) -> impl Iterator<Item = Ex
                 property
                     .setter
                     .iter()
-                    .flat_map(|setter| &setter.annotations),
+                    .flat_map(|setter| setter.annotations.iter().chain(&setter.param_annotations)),
             )
             .flat_map(|annotation| annotation.arguments.iter().copied()),
     )
@@ -1343,6 +1343,43 @@ mod tests {
                 .all(|delegation| (delegation.value.0 as usize) < file.expr_arena.len()),
             "interface-delegation values must be retained",
         );
+    }
+
+    #[test]
+    fn declaration_fragment_retains_the_setter_parameter_annotation_argument() {
+        let source = r#"
+annotation class Label(val value: String)
+@setparam:Label("property site")
+var subject: Int = 0
+    @Label("setter site")
+    set(@Label("value parameter") value) { field = value }
+"#;
+        let mut diagnostics = crate::diag::DiagSink::new();
+        let mut file =
+            crate::frontend::parse_source_with_detected_features(source, &mut diagnostics);
+        assert!(!diagnostics.has_errors(), "{:#?}", diagnostics.diags);
+
+        compact(&mut file);
+
+        let Decl::Property(property) = file.decl(file.decls[1]) else {
+            panic!("expected annotated property");
+        };
+        let setter = property.setter.as_ref().unwrap();
+        let expressions = [
+            property.annotation_args[0][0],
+            setter.annotations[0].arguments[0],
+            setter.param_annotations[0].arguments[0],
+        ];
+        for (expression, expected) in
+            expressions
+                .into_iter()
+                .zip(["property site", "setter site", "value parameter"])
+        {
+            assert_eq!(
+                file.const_string_value(expression).unwrap().to_lossy(),
+                expected
+            );
+        }
     }
 
     #[test]

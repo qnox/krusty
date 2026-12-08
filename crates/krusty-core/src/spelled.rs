@@ -285,9 +285,9 @@ impl Spelled {
 
     /// Merge checker-owned publication attributes into an existing declaration spelling.
     ///
-    /// Aliases, type-use annotations, parameter names, and definitely-non-null spelling belong to
-    /// the written declaration. Flexible upper faces and Java enhancement marks belong to the
-    /// checked inferred value. Joining the sidecars occurrence by occurrence preserves both
+    /// The written declaration retains aliases, type-use annotations, and definitely-non-null
+    /// spelling. Flexible upper faces, Java enhancement, and the exposed names of an inferred
+    /// callable reference come from the checked inferred value. Joining the sidecars preserves both
     /// owners; replacing the declaration spelling wholesale would erase an explicit typealias.
     pub fn merge_inferred_publication(&mut self, inferred: &Spelled) {
         if let Some(upper) = inferred.flexible_upper_bound {
@@ -295,6 +295,9 @@ impl Spelled {
         }
         if let Some(upper) = inferred.mutability_upper_bound {
             self.mutability_upper_bound = Some(upper);
+        }
+        if self.parameter_name.is_none() {
+            self.parameter_name.clone_from(&inferred.parameter_name);
         }
         self.enhanced_nullability |= inferred.enhanced_nullability;
         if self.args.len() < inferred.args.len() {
@@ -450,6 +453,17 @@ impl Spelled {
 }
 
 impl DeclaredSpellings {
+    /// Keep the expect identity in a common signature whose alias was already expanded.
+    pub fn record_actualized_aliases(&mut self, expects: &crate::fx_hash::HashSet<TypeName>) {
+        for spelled in std::iter::once(&mut self.receiver)
+            .chain(&mut self.params)
+            .chain(std::iter::once(&mut self.ret))
+        {
+            spelled.actualized_expect |=
+                spelled.alias.is_some_and(|alias| expects.contains(&alias));
+        }
+    }
+
     /// Whether the receiver, a value parameter or the result is an actualized expect class: a
     /// reader derives its descriptor from the expect class, so kotlinc records the physical one.
     pub fn names_actualized_expect(&self) -> bool {
@@ -912,6 +926,7 @@ mod tests {
             flexible_upper_bound: Some(Ty::obj("kotlin/collections/List")),
             args: vec![Spelled {
                 enhanced_nullability: true,
+                parameter_name: Some("value".into()),
                 ..Spelled::default()
             }],
             ..Spelled::default()
@@ -923,6 +938,7 @@ mod tests {
         assert_eq!(declared.flexible_upper_bound, inferred.flexible_upper_bound);
         assert_eq!(declared.arg(0).alias, Some(nested_alias));
         assert!(declared.arg(0).enhanced_nullability);
+        assert_eq!(declared.arg(0).parameter_name.as_deref(), Some("value"));
     }
 
     #[test]

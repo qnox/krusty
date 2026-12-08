@@ -1,7 +1,7 @@
 //! Return emission, including the control transfer through active `finally` blocks.
 
 use crate::suspend::SuspendedResultReturn;
-use krusty::ir::ExprId;
+use krusty::ir::{ExprId, IrExpr, IrTypeOp};
 use krusty::jvm::classfile::CodeBuilder;
 
 use super::frame_map::TempRole;
@@ -118,6 +118,22 @@ impl Emitter<'_> {
         }
     }
 
+    /// Whether a returned value is the no-result completion, possibly under the implicit coercion
+    /// to the callable's boxed result that wraps every returned value.
+    fn completes_without_result(&self, mut value: ExprId) -> bool {
+        loop {
+            match self.ir.expr(value) {
+                IrExpr::NoResult => return true,
+                IrExpr::TypeOp {
+                    op: IrTypeOp::ImplicitCoercion,
+                    arg,
+                    ..
+                } => value = *arg,
+                _ => return false,
+            }
+        }
+    }
+
     pub(super) fn emit_return_node(
         &mut self,
         returned: ExprId,
@@ -151,6 +167,11 @@ impl Emitter<'_> {
             return;
         };
         let ret = self.ret;
+        // A completion that is no value of the body's own takes the return's line itself.
+        let completes_without_result = self.completes_without_result(value);
+        if completes_without_result {
+            self.mark_return(returned, code);
+        }
         // `visitReturn` marks its line once the value is on the stack.
         if ret == krusty::types::Ty::Unit {
             // A void function's `return <Unit expression>` evaluates that expression as a
@@ -167,7 +188,9 @@ impl Emitter<'_> {
             self.emit_suspended_result_return(result, code);
         }
         let survives = self.emit_finalizers_before_return(code);
-        self.mark_return(returned, code);
+        if !completes_without_result {
+            self.mark_return(returned, code);
+        }
         if survives {
             emit_return(ret, code);
         }

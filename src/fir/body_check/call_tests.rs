@@ -24,10 +24,6 @@ impl crate::symbol_source::SymbolSource for DependencyDefaultSource {
             == crate::symbol_source::SymbolNamespace::Package(crate::types::TypeName::ROOT)
             && name == self.name;
         std::rc::Rc::new(crate::libraries::ResolvedSymbols {
-            builtin_classifier: false,
-            classifier_name: None,
-            classifier_declaration: None,
-            classifier: None,
             callables: if matches {
                 crate::libraries::Callables::Functions(crate::libraries::FunctionSet {
                     overloads: vec![self.callable.clone()],
@@ -36,6 +32,7 @@ impl crate::symbol_source::SymbolSource for DependencyDefaultSource {
                 crate::libraries::Callables::None
             },
             importable_declaration: matches,
+            ..Default::default()
         })
     }
 }
@@ -1522,7 +1519,7 @@ fn smartcast_primitive_binary_receiver_keeps_its_unbox_boundary() {
         body.expr(lhs).expect("converted left operand").kind,
         FirExprKind::ImplicitConversion {
             conversion: FirConversion {
-                kind: FirConversionKind::SmartCast { to },
+                kind: FirConversionKind::SmartCast { to, .. },
                 ..
             },
             ..
@@ -1601,7 +1598,7 @@ fn generic_call_solves_mixed_lower_constraints_with_its_declared_bound() {
         value,
         conversion:
             FirConversion {
-                kind: FirConversionKind::SmartCast { to },
+                kind: FirConversionKind::SmartCast { to, .. },
                 ..
             },
     } = &root.kind
@@ -2178,7 +2175,8 @@ fn top_level_extension_call_keeps_its_stable_target_and_extension_receiver() {
 #[test]
 fn companion_extension_calls_keep_associated_targets_without_runtime_receivers() {
     let (body, index) = checked_function_body(
-        "class C\n\
+        "// LANGUAGE: +CompanionBlocksAndExtensions\n\
+         class C\n\
          companion fun C.func(value: String): String = value\n\
          companion fun C.getOk(): String = \"OK\"\n\
          fun box(): String = C.func(C.getOk())\n",
@@ -3255,7 +3253,7 @@ fn smart_casted_implicit_receiver_call_retains_its_conversion() {
         .dispatch_receiver
         .and_then(|receiver| receiver.conversion)
         .expect("narrowed implicit receiver must publish a conversion");
-    let FirConversionKind::SmartCast { to } = conversion.kind else {
+    let FirConversionKind::SmartCast { to, .. } = conversion.kind else {
         panic!("narrowed implicit receiver must use a smart-cast conversion")
     };
     assert_eq!(to.get(), Ty::obj("Create"));
@@ -4075,7 +4073,6 @@ fn java_sam_platform_number_is_explicitly_narrowed_before_primitive_operator() {
         "test",
         jvm_stdlib_semantics(),
     );
-
     let lambda = (0..body.expression_count())
         .find_map(|raw| {
             let expression = body.expr(FirExprId::from_raw(raw as u32))?;
@@ -4101,7 +4098,7 @@ fn java_sam_platform_number_is_explicitly_narrowed_before_primitive_operator() {
                 value,
                 conversion:
                     FirConversion {
-                        kind: FirConversionKind::SmartCast { to },
+                        kind: FirConversionKind::SmartCast { to, .. },
                         ..
                     },
             } = converted.kind
@@ -4111,7 +4108,8 @@ fn java_sam_platform_number_is_explicitly_narrowed_before_primitive_operator() {
             Some((lambda.expr(value)?.ty.get(), to.get()))
         })
         .expect("the selected primitive plus must own its platform-value conversion");
-    assert_eq!(source, Ty::platform_nullable(Ty::Int));
+    assert_eq!(source, Ty::enhanced_flexible(Ty::Int));
+    assert!(source.spells_enhanced_flexible());
     assert_eq!(target, Ty::Int);
 }
 

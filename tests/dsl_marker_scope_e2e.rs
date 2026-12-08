@@ -41,6 +41,22 @@ fn nearer_receiver_with_the_same_marker_hides_the_outer_one() {
     );
 }
 
+#[test]
+fn a_callable_reference_binding_a_hidden_receiver_is_rejected_at_its_name() {
+    assert_matches_kotlinc(
+        "fun takes(block: () -> Unit) = block()\n\
+        fun test() {\n\
+        \x20   outer {\n\
+        \x20       takes(::outerMember)\n\
+        \x20       inner {\n\
+        \x20           takes(::outerMember)\n\
+        \x20           takes(this@outer::outerMember)\n\
+        \x20       }\n\
+        \x20   }\n\
+        }\n",
+    );
+}
+
 fn assert_box_same_as_kotlinc(body: &str, stem: &str) {
     let source = format!("{SCOPES}{body}");
     common::expect_box_same_as_kotlinc(&source, stem);
@@ -94,4 +110,121 @@ fn a_context_argument_filled_from_a_hidden_receiver_is_rejected() {
         \x20   }\n\
         }\n",
     );
+}
+
+const TYPE_USE_SCOPES: &str = "@DslMarker\n\
+    @Target(AnnotationTarget.TYPE)\n\
+    annotation class TypeDsl\n\
+    class A { fun a() {} }\n\
+    class B { fun b() {} }\n";
+
+fn assert_type_use_matches_kotlinc(body: &str) {
+    let source = format!("{TYPE_USE_SCOPES}{body}");
+    common::assert_error_blocks_match_kotlinc(&[("test.kt", source.as_str())], &[]);
+}
+
+#[test]
+fn a_receiver_annotated_in_its_function_type_hides_the_outer_receiver() {
+    assert_type_use_matches_kotlinc(
+        "fun withA(block: (@TypeDsl A).() -> Unit) {}\n\
+        fun withB(block: (@TypeDsl B).() -> Unit) {}\n\
+        fun test() {\n\
+        \x20   withA {\n\
+        \x20       a()\n\
+        \x20       withB {\n\
+        \x20           a()\n\
+        \x20           this@withA.a()\n\
+        \x20           b()\n\
+        \x20       }\n\
+        \x20   }\n\
+        }\n",
+    );
+}
+
+#[test]
+fn an_annotated_function_type_hides_the_outer_receiver() {
+    assert_type_use_matches_kotlinc(
+        "fun withA(block: @TypeDsl A.() -> Unit) {}\n\
+        fun withB(block: @TypeDsl B.() -> Unit) {}\n\
+        fun test() {\n\
+        \x20   withA {\n\
+        \x20       withB {\n\
+        \x20           a()\n\
+        \x20           b()\n\
+        \x20       }\n\
+        \x20   }\n\
+        }\n",
+    );
+}
+
+#[test]
+fn a_substituted_annotated_receiver_hides_the_outer_receiver() {
+    assert_type_use_matches_kotlinc(
+        "fun <T> with(block: (@TypeDsl T).() -> Unit) {}\n\
+        fun <E> withOther(block: (@TypeDsl E).() -> Unit) {}\n\
+        fun test() {\n\
+        \x20   with<A> {\n\
+        \x20       a()\n\
+        \x20       withOther<B> {\n\
+        \x20           a()\n\
+        \x20           this@with.a()\n\
+        \x20           b()\n\
+        \x20       }\n\
+        \x20   }\n\
+        }\n",
+    );
+}
+
+#[test]
+fn a_type_use_annotation_on_a_function_type_does_not_distinguish_overloads() {
+    common::assert_error_blocks_match_kotlinc(
+        &[(
+            "Main.kt",
+            "@Target(AnnotationTarget.TYPE)\n\
+            annotation class Ann\n\
+            fun f(block: @Ann () -> Unit) {}\n\
+            fun f(block: () -> Unit) {}\n\
+            class Host {\n\
+            \x20   fun g(block: (@Ann Int) -> Unit) {}\n\
+            \x20   fun g(block: (Int) -> Unit) {}\n\
+            }\n",
+        )],
+        &[],
+    );
+}
+
+const LIBRARY_DSL: &str = "package lib\n\
+    @DslMarker\n\
+    @Target(AnnotationTarget.TYPE)\n\
+    annotation class TypeDsl\n\
+    class A { fun a() {} }\n\
+    class B { fun b() {} }\n\
+    fun withA(block: (@TypeDsl A).() -> Unit) {}\n\
+    fun withB(block: (@TypeDsl B).() -> Unit) {}\n\
+    fun withWholeA(block: @TypeDsl A.() -> Unit) {}\n\
+    fun withWholeB(block: @TypeDsl B.() -> Unit) {}\n";
+
+/// A library's function type carries its type-use annotations in `@Metadata`, so a consumer's
+/// nested lambdas hide the outer receiver exactly as when the functions are declared in source.
+#[test]
+fn a_library_function_type_annotation_hides_the_outer_receiver() {
+    let library = common::kotlinc_library(LIBRARY_DSL).expect("reference toolchain");
+    let consumer = "import lib.*\n\
+        fun test() {\n\
+        \x20   withA {\n\
+        \x20       a()\n\
+        \x20       withB {\n\
+        \x20           a()\n\
+        \x20           this@withA.a()\n\
+        \x20           b()\n\
+        \x20       }\n\
+        \x20   }\n\
+        \x20   withWholeA {\n\
+        \x20       withWholeB {\n\
+        \x20           a()\n\
+        \x20           b()\n\
+        \x20       }\n\
+        \x20   }\n\
+        }\n";
+    common::assert_error_blocks_match_kotlinc_against(&[("test.kt", consumer)], &library);
 }
