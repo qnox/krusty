@@ -75,3 +75,25 @@ fn a_data_object_hashes_its_qualified_name_and_discards_the_narrowed_value() {
         "data-object equals instruction sequence"
     );
 }
+
+#[test]
+fn data_objects_reject_overrides_of_any_equals_and_hash_code() {
+    let source = r#"open class Parent {
+    override fun equals(other: Any?) = super.equals(other)
+    override fun hashCode() = 0
+    open fun hashCode(value: Int) = value
+}
+
+data object Allowed : Parent() {
+    override fun hashCode(value: Int) = value
+    fun equals(other: Any?, tag: String) = false
+}
+
+data object Rejected : Parent() {
+    typealias NullableAny = Any?
+    override fun equals(other: NullableAny) = super.equals(other)
+    override fun hashCode(): Int = 0
+}
+"#;
+    common::assert_named_error_blocks_match_kotlinc(&[("DataObjectOverrides.kt", source)]);
+}
