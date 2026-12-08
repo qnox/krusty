@@ -97,3 +97,46 @@ data object Rejected : Parent() {
 "#;
     common::assert_named_error_blocks_match_kotlinc(&[("DataObjectOverrides.kt", source)]);
 }
+
+#[test]
+fn context_parameters_do_not_make_a_data_object_member_an_any_override() {
+    let source = r#"data object ContextOnly {
+    context(value: Any?)
+    override fun equals(): Boolean = false
+}
+
+data object ContextAndValue {
+    context(value: String)
+    override fun equals(other: Any?): Boolean = false
+}
+
+data object ContextHash {
+    context(value: String)
+    override fun hashCode(): Int = 0
+}
+"#;
+    let result = common::compiler_diagnostics_with_shared_args(
+        &[("ContextualDataObject.kt", source)],
+        &[common::stdlib_jar()],
+        &[
+            "-XXLanguage:+ContextParameters".to_owned(),
+            "-Xrender-internal-diagnostic-names".to_owned(),
+        ],
+    );
+    let named_errors = |stderr: &str| {
+        common::compiler_errors(stderr)
+            .into_iter()
+            .map(|report| {
+                let (name, _) = report.message.split_once(']').expect("named diagnostic");
+                (report.line, report.column, name.to_owned())
+            })
+            .collect::<Vec<_>>()
+    };
+    let expected = named_errors(&result.reference_stderr);
+    assert_eq!(
+        expected,
+        [3, 8, 13].map(|line| (line, 5, "[NOTHING_TO_OVERRIDE".to_owned()))
+    );
+    assert_eq!(result.krusty_code, result.reference_code);
+    assert_eq!(named_errors(&result.krusty_stderr), expected);
+}
