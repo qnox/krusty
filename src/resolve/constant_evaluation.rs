@@ -12,7 +12,7 @@ use crate::fx_hash::HashMap;
 use crate::ast::{BinOp, Expr, ExprId, File, TemplatePart, UnOp};
 use crate::kt_string::{self, KtString, KtStringBuf};
 use crate::libraries::{CompilerIntrinsic, LibConst, LibraryConst, PrimitiveBinaryIntrinsic};
-use crate::types::{ConstStringOperation, SemanticCallRole, Ty};
+use crate::types::{ConstStringOperation, SemanticCallRole, SemanticCallableOwner, Ty};
 
 use super::{ExprLowering, ResolvedCall, ResolvedEnumEntry, SyntheticOperatorCall};
 
@@ -324,7 +324,6 @@ impl<'a> Evaluator<'a> {
             .get(&expression)
             .and_then(ordinary_property_declaration)
             .is_some()
-            && self.selected_role(expression).is_none()
         {
             return self.reject(expression, ConstantFailureKind::PropertyRead);
         }
@@ -347,7 +346,7 @@ impl<'a> Evaluator<'a> {
                     self.context.resolved_calls.get(&expression) =>
             {
                 if self.context.file.language.intrinsic_const_evaluation
-                    && call.callable.semantic_role == Some(SemanticCallRole::IntrinsicConstCharCode)
+                    && is_character_factory(call)
                 {
                     let [code] = args.as_slice() else { return None };
                     let code = self.evaluate(*code, None)?;
@@ -486,7 +485,11 @@ impl<'a> Evaluator<'a> {
                 let intrinsic = if is_string_get(selected) {
                     None
                 } else {
-                    Some(selected.compiler_intrinsic()?)
+                    let intrinsic = selected.compiler_intrinsic()?;
+                    if ty.is_unsigned() && !is_unsigned_bitwise_call(selected, intrinsic, ty) {
+                        return None;
+                    }
+                    Some(intrinsic)
                 };
                 let Expr::Member { receiver, .. } = self.context.file.expr(*callee) else {
                     return None;
@@ -639,14 +642,24 @@ pub(super) fn ordinary_property_declaration(
 ) -> Option<Option<crate::fir::DeclarationId>> {
     match lowering {
         ExprLowering::TopLevelPropertyGet(access)
-        | ExprLowering::ExtensionPropertyGet { access } => (!access.property.is_const
-            && access.property.getter.compiler_intrinsic.is_none())
-        .then_some(access.property.stable_declaration),
+        | ExprLowering::ExtensionPropertyGet { access } => {
+            let property = &access.property;
+            (!property.is_const
+                && !property.metadata_constant_read
+                && !is_character_code_property(property))
+            .then_some(property.stable_declaration)
+        }
         ExprLowering::MemberPropertyRead {
-            compiler_intrinsic: Some(_),
+            accessor: Some(accessor),
+            name,
+            declaration_ty,
+            ..
+        } if is_intrinsic_constant_member_property(accessor, name, *declaration_ty) => None,
+        ExprLowering::MemberPropertyRead {
+            metadata_constant_read: true,
             ..
         }
-        | ExprLowering::MemberPropertyRead {
+        | ExprLowering::AssociatedPropertyRead {
             metadata_constant_read: true,
             ..
         } => None,
@@ -662,6 +675,83 @@ pub(super) fn ordinary_property_declaration(
         ExprLowering::ClassifierPropertyRead { .. } => Some(None),
         _ => None,
     }
+}
+
+fn is_character_factory(call: &super::ResolvedTopLevelCall) -> bool {
+    let callable = &call.callable;
+    callable.declaration_owner
+        == Some(SemanticCallableOwner::Package(
+            crate::types::wk::kotlin_package(),
+        ))
+        && callable.name == "Char"
+        && callable.params == [Ty::Int]
+        && callable.ret == Ty::Char
+        && callable.context_count == 0
+        && callable.source_receiver.is_none()
+        && callable.vararg_index.is_none()
+        && !callable.suspend
+        && callable
+            .generic_sig
+            .as_ref()
+            .is_none_or(|sig| sig.formals.is_empty())
+}
+
+fn is_character_code_property(property: &crate::libraries::PropertyInfo) -> bool {
+    let Some(SemanticCallableOwner::Package(package)) = property.getter.declaration_owner else {
+        return false;
+    };
+    crate::libraries::builtin_top_level_realization::normalized_property_realization(
+        package,
+        &property.name,
+        property,
+    ) == Some(CompilerIntrinsic::CharCode)
+}
+
+fn is_intrinsic_constant_member_property(
+    accessor: &crate::libraries::LibraryCallable,
+    name: &str,
+    ty: Ty,
+) -> bool {
+    use crate::types::wk;
+
+    let Some(SemanticCallableOwner::Classifier(owner)) = accessor.declaration_owner else {
+        return false;
+    };
+    accessor.params.is_empty()
+        && accessor.context_count == 0
+        && !accessor.suspend
+        && match (name, ty) {
+            ("length", Ty::Int) => owner == wk::string(),
+            ("name", Ty::String) => {
+                owner == wk::kotlin_enum() || owner.matches("kotlin/reflect/KCallable")
+            }
+            _ => false,
+        }
+}
+
+fn is_unsigned_bitwise_call(selected: &ResolvedCall, intrinsic: CompilerIntrinsic, ty: Ty) -> bool {
+    use crate::types::wk;
+
+    let ResolvedCall::Member(call) = selected else {
+        return false;
+    };
+    let owner = match ty {
+        Ty::UInt => wk::uint(),
+        Ty::ULong => wk::ulong(),
+        _ => return false,
+    };
+    let name = match intrinsic {
+        CompilerIntrinsic::PrimitiveBitAnd => "and",
+        CompilerIntrinsic::PrimitiveBitOr => "or",
+        CompilerIntrinsic::PrimitiveBitXor => "xor",
+        _ => return false,
+    };
+    call.member.declaration_owner == Some(SemanticCallableOwner::Classifier(owner))
+        && call.member.name == name
+        && call.member.params == [ty]
+        && call.member.ret == ty
+        && call.member.context_count == 0
+        && !call.suspend
 }
 
 /// The language role of the member declaration selected at `expression`: a property read's
