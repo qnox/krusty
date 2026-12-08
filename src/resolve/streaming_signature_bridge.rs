@@ -2880,24 +2880,24 @@ pub(crate) fn finalized_streamed_signature_index(
             .declarations
             .anchor(stub.id)
             .and_then(|anchor| anchor.owner);
-        let classifier = loop {
+        let classifier_declaration = loop {
             let Some(declaration) = owner else { break None };
             let Some(anchor) = headers.declarations.anchor(declaration) else {
                 break None;
             };
             if anchor.kind == DeclarationKind::Classifier {
                 if let Some(classifier) = classifier_types.get(&declaration).copied() {
-                    break Some(classifier);
+                    break Some((classifier, declaration));
                 }
             }
             owner = anchor.owner;
         };
-        let Some(classifier) = classifier else {
+        let Some((classifier, declaration)) = classifier_declaration else {
             continue;
         };
-        let class = table.classes.get_mut(&classifier);
-        class
-            .expect("a collected enum")
+        table
+            .class_with_declaration_mut(classifier, declaration)
+            .expect("a collected enum declaration")
             .declare_enum_entry(spelling);
     }
     let empty_extension_receivers = HashMap::default();
