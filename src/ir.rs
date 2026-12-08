@@ -114,7 +114,7 @@ mod lambda_classes;
 pub(crate) mod lambda_exits;
 mod lifting_sequences;
 mod local_class_names;
-pub(crate) use local_class_names::IdentityRemap;
+pub(crate) use local_class_names::{ty as remap_type, IdentityRemap};
 mod local_delegates;
 mod loop_exits;
 mod site_class_names;
