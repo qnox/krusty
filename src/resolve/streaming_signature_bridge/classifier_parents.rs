@@ -46,6 +46,8 @@ pub(super) fn resolve_graph_parents(
 /// anonymous exposure counts written parents, while header publication needs the full hierarchy.
 pub(super) struct CanonicalParents {
     pub(super) superclass: Option<crate::fir::DeclaredSuperclass>,
+    /// Ordinal of a written superclass without a constructor call, among the source operands.
+    pub(super) listed_superclass: Option<usize>,
     pub(super) interfaces: Vec<Ty>,
     pub(super) source_supertypes: Vec<Ty>,
     pub(super) declared: Vec<Ty>,
@@ -169,7 +171,7 @@ pub(super) fn compact_classifier_parents(
         let owner = parent.non_null().kotlin_class_internal()?;
         semantics
             .table
-            .class_by_type_name(owner)
+            .class_in_source(owner, Some(source.raw()))
             .map(ClassSig::is_interface)
             .or_else(|| {
                 semantics
@@ -246,43 +248,27 @@ pub(super) fn compact_classifier_parents(
                 }
             })
     };
-    let superclass_slot =
-        crate::fir::superclass_slot(&headers.syntax, source_syntax, base, source_superclass)?;
-    let source_interfaces = resolved_source_supertypes
-        .iter()
-        .copied()
-        .enumerate()
-        .filter(|(ordinal, parent)| Some(*ordinal) != source_superclass && retained_parent(*parent))
-        .collect::<Vec<_>>();
-    let written_before = source_interfaces
-        .iter()
-        .filter(|(ordinal, _)| *ordinal < superclass_slot)
-        .count();
-    let written_superclass = explicit_base
-        .or_else(|| source_superclass.map(|ordinal| resolved_source_supertypes[ordinal]))
-        .filter(|parent| retained_parent(*parent));
-    let superclass = written_superclass
-        .map(|ty| crate::fir::DeclaredSuperclass::after(ty, written_before))
-        .or_else(|| {
-            let owner = classifier.super_internal?;
-            let implicit = semantic_type_with_classifier_captures(
-                semantics.table,
-                Ty::obj_args_name(owner, &classifier.super_type_args),
-            );
-            (!implicit.mentions_error()).then(|| crate::fir::DeclaredSuperclass::after(implicit, 0))
-        });
-
-    let mut declared = source_interfaces
-        .iter()
-        .map(|(_, parent)| *parent)
-        .collect::<Vec<_>>();
+    let (written_superclass, mut interfaces) = crate::fir::written_classifier_parents(
+        &headers.syntax,
+        source_syntax,
+        &resolved_source_supertypes,
+        base,
+        explicit_base,
+        source_superclass,
+        retained_parent,
+    )?;
+    let superclass = written_superclass.or_else(|| {
+        let owner = classifier.super_internal?;
+        let implicit = semantic_type_with_classifier_captures(
+            semantics.table,
+            Ty::obj_args_name(owner, &classifier.super_type_args),
+        );
+        (!implicit.mentions_error()).then(|| crate::fir::DeclaredSuperclass::after(implicit, 0))
+    });
+    let mut declared = interfaces.clone();
     if let Some(parent) = written_superclass {
-        declared.insert(written_before, parent);
+        declared.insert(parent.interfaces_before as usize, parent.ty);
     }
-    let mut interfaces = source_interfaces
-        .into_iter()
-        .map(|(_, parent)| parent)
-        .collect::<Vec<_>>();
     // Add validated implicit language parents from ClassSig. Source interfaces already carry their
     // compact applied arguments above; compare by resolved identity rather than relying on an
     // ordinal, because cycle removal can shrink the validated source-interface list.
@@ -315,6 +301,7 @@ pub(super) fn compact_classifier_parents(
     }
     Some(CanonicalParents {
         superclass,
+        listed_superclass: source_superclass.filter(|_| written_superclass.is_some()),
         interfaces,
         source_supertypes: resolved_source_supertypes,
         declared,
