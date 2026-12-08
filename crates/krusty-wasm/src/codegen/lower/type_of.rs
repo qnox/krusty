@@ -4,8 +4,7 @@
 //! The described classifier is its identity: a declared classifier's name, or the arity of a
 //! `FunctionN`, which a function type and its `FunctionN` spelling share. Its Kotlin qualified
 //! name is only what Kotlin/Wasm prints. A local class or an anonymous object
-//! has none, and a type parameter's classifier is a `KTypeParameter`, which this target does not
-//! build; each declines, as does a suspend function type.
+//! has none. A type parameter keeps its declaration identity independently of its written name.
 
 use super::super::super::type_objects::{Classifier, Projection, TypeDescription};
 use super::*;
@@ -100,9 +99,24 @@ impl Body<'_> {
     fn type_description(&self, ty: Ty) -> Result<TypeDescription, Unsupported> {
         let (inner, nullable) = match ty.kind() {
             TyKind::Nullable(inner) => (inner, true),
+            TyKind::DefinitelyNotNull(inner) => return self.type_description(inner),
             _ => (ty, false),
         };
         let (classifier, arguments) = match inner.kind() {
+            TyKind::TyParam(parameter, _) => {
+                if self.ir.type_parameter_has_recursive_bounds(parameter) {
+                    let declaration = self
+                        .ir
+                        .type_parameter_declaration(parameter)
+                        .expect("a recursive bound has a checked parameter declaration");
+                    let nullability = if nullable { "?" } else { "" };
+                    return Err(format!(
+                        "a `typeOf` of a type parameter with recursive bounds: `{}{nullability}`",
+                        declaration.name
+                    ));
+                }
+                (Classifier::Parameter(parameter), Vec::new())
+            }
             TyKind::Obj(name, arguments) => {
                 if let Some(class) = self.ir.class_id_by_name(name) {
                     let class = &self.ir.classes[class as usize];
