@@ -275,6 +275,28 @@ fn actual_annotation_typealiases_compare_their_declared_defaults() {
     }
 }
 
+#[test]
+fn actual_java_annotation_defaults_compare_the_class_of_nested_arrays() {
+    let common = "package p\nexpect annotation class Defaulted(val type: kotlin.reflect.KClass<*> = Array<Array<Array<Int>>>::class)\n@Defaulted fun useDefault() {}\n";
+    let platform = "package p\nactual typealias Defaulted = JavaDefaulted\n";
+    let java = "package p; public @interface JavaDefaulted { Class<?> type() default Integer[][][].class; }";
+    let compiled = compile_sources_with_java(
+        common,
+        platform,
+        Some(("JavaDefaulted.java", java)),
+        |first, second| {
+            let mut arguments = common_and_jvm(first, second);
+            arguments.extend([
+                "-nowarn".to_string(),
+                "-Xrender-internal-diagnostic-names".to_string(),
+            ]);
+            arguments
+        },
+    );
+    assert_eq!(compiled.kotlinc.0, 0, "{}", compiled.kotlinc.1);
+    assert_eq!(compiled.krusty, compiled.kotlinc);
+}
+
 /// A common fragment the platform fragment refines compiles into the platform's output.
 #[test]
 fn a_refined_common_fragment_compiles_as_kotlinc_does() {
