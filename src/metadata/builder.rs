@@ -471,9 +471,12 @@ pub(super) fn annotation_value_pb(st: &mut StringTable<'_>, value: &crate::ir::A
             // Unsigned array value classes and boxed arrays both carry a metadata dimension.
             // Signed specialized arrays keep their own classifier.
             while represented.is_reference_array() || represented.is_unsigned_array() {
-                let element = represented
+                let Some(element) = represented
                     .array_elem()
-                    .expect("a checked array class literal retains its element type");
+                    .filter(|ty| !ty.is_star_projection())
+                else {
+                    break;
+                };
                 dimensions += 1;
                 represented = element.projection_inner().unwrap_or(element);
             }

@@ -2979,6 +2979,7 @@ pub enum ExprLowering {
     /// models the result as `java/lang/Class` (its identity makes `==` agree with kotlinc's `KClass`).
     ClassLiteral {
         unbound: Option<Ty>,
+        bare_array: bool,
     },
     /// Invocation of a receiver-function value selected after ordinary member resolution.
     ReceiverFnInvoke {
@@ -16076,7 +16077,7 @@ fun rejected(owner: Owner) { owner.hidden() }
         };
         let Some(TyKind::TyParam(actual, _)) =
             info.expr_lowers.get(&literal).and_then(|lowering| {
-                let ExprLowering::ClassLiteral { unbound } = lowering else {
+                let ExprLowering::ClassLiteral { unbound, .. } = lowering else {
                     return None;
                 };
                 unbound.map(|ty| ty.kind())
@@ -42901,7 +42902,9 @@ impl<'a> Checker<'a> {
                 let Some(recv) = receiver else {
                     return unsupported(self);
                 };
-                let unbound = self.class_literal_unbound_receiver(scope, e, recv);
+                let (unbound, bare_array) = self
+                    .class_literal_unbound_receiver(scope, e, recv)
+                    .map_or((None, false), |(ty, bare_array)| (Some(ty), bare_array));
                 if unbound == Some(Ty::Error) {
                     return self.set(e, Ty::Error);
                 }
@@ -42924,8 +42927,13 @@ impl<'a> Checker<'a> {
                 }) else {
                     return unsupported(self);
                 };
-                self.expr_lowers
-                    .insert(e, ExprLowering::ClassLiteral { unbound });
+                self.expr_lowers.insert(
+                    e,
+                    ExprLowering::ClassLiteral {
+                        unbound,
+                        bare_array,
+                    },
+                );
                 return self.set(e, ty);
             }
             // A top-level reference without an expected type requires a unique overload.

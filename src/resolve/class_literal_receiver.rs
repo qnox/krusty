@@ -11,10 +11,18 @@ use crate::types::{Ty, TyKind, TypeName};
 impl ExprLowering {
     /// The classifier and represented type of a checked compile-time class literal.
     pub(super) fn class_literal_constant(&self) -> Option<(TypeName, Ty)> {
-        let Self::ClassLiteral { unbound: Some(ty) } = self else {
+        let Self::ClassLiteral {
+            unbound: Some(ty),
+            bare_array,
+        } = self
+        else {
             return None;
         };
-        let ty = crate::types::stored_value_ty(*ty);
+        let ty = if *bare_array {
+            Ty::obj_name(crate::types::wk::array())
+        } else {
+            crate::types::stored_value_ty(*ty)
+        };
         Some((ty.kotlin_class_internal()?, ty))
     }
 }
