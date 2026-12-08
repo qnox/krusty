@@ -170,7 +170,7 @@ impl Checker<'_> {
                     "Comparison is always unsuccessful because '{left}' and '{right}' are incompatible types with structural equality."
                 ),
             };
-            let span = self.span(expression);
+            let span = self.equality_expression_span(expression);
             if diagnostic == names::EQUALITY_NOT_APPLICABLE {
                 self.diags.error_named_kind(
                     span,
@@ -189,6 +189,22 @@ impl Checker<'_> {
         } else {
             Ty::Boolean
         }
+    }
+
+    fn equality_expression_span(&self, expression: ExprId) -> Span {
+        let span = self.span(expression);
+        let crate::ast::Expr::Binary { lhs, rhs, .. } = self.file.expr(expression) else {
+            return span;
+        };
+        let parentheses = &self.file.parenthesized_expression_spans;
+        Span::new(
+            parentheses
+                .get(&lhs.0)
+                .map_or(span.lo, |operand| operand.lo),
+            parentheses
+                .get(&rhs.0)
+                .map_or(span.hi, |operand| operand.hi),
+        )
     }
 
     fn check_equality_bound_comparison(
@@ -216,7 +232,7 @@ impl Checker<'_> {
             }
         };
         let Some(result) = result else { return };
-        let span: Span = self.span(expression);
+        let span = self.equality_expression_span(expression);
         let [left, right] = narrowed;
         let display = |ty, related: &[Ty]| self.diagnostic_type_name(ty, related);
         let (name, message) = match result {
