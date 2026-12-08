@@ -31,43 +31,6 @@ impl Checker<'_> {
         }
     }
 
-    /// Report mixed function supertypes from the checked types of the written parent references.
-    pub(super) fn check_class_function_supertypes(&mut self, class: &ClassDecl) {
-        if self.discover_anonymous_captures || self.signature_defaults_only {
-            return;
-        }
-        let written = class
-            .supertypes
-            .iter()
-            .map(|reference| reference.span)
-            .chain(class.base_class_span);
-        let Some(span) = written
-            .clone()
-            .map(|span| span.lo)
-            .min()
-            .and_then(|anchor| self.file.written_supertype_lists.get(&anchor))
-            .copied()
-        else {
-            return;
-        };
-        let parents = written.filter_map(|span| {
-            let key = (span.lo, span.hi);
-            let ty = self
-                .resolved_declaration_types
-                .get(&key)
-                .or_else(|| self.resolved_type_tys.get(&key))
-                .copied()?;
-            (!ty.mentions_error()).then_some(ty)
-        });
-        if crate::symbol_resolver::mixes_function_supertypes(self, parents) {
-            self.diags.error_named(
-                span,
-                crate::diag::names::MIXING_SUSPEND_AND_NON_SUSPEND_SUPERTYPES,
-                "Mixing suspend and non-suspend supertypes is not allowed.",
-            );
-        }
-    }
-
     /// `enum` does not apply to a local class. The report sits on the `enum` keyword.
     fn report_local_enum(&mut self, class: &ClassDecl) {
         if !class.is_enum() {
