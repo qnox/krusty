@@ -2,7 +2,8 @@
 
 use super::super::{NarrowPath, ResolvedCall};
 use super::{Checker, CheckerScope, ExprId, Span, Ty};
-use crate::assignable::{is_subtype, TyCtx};
+use crate::assignable::{TyCtx, is_subtype};
+use crate::ast::Expr;
 use crate::diag::names;
 use crate::fx_hash::HashSet;
 use crate::symbol_source::SymbolSource;
@@ -58,8 +59,10 @@ impl Checker<'_> {
             }
             let [left, right] =
                 pair.map(|ty| self.equality_comparison_head(scope, ty, &mut HashSet::default()));
-            let [(left_structural, left_builtin), (right_structural, right_builtin)] =
-                [left, right].map(classify);
+            let [
+                (left_structural, left_builtin),
+                (right_structural, right_builtin),
+            ] = [left, right].map(classify);
             (left_structural || right_structural)
                 && !(left_builtin || right_builtin)
                 && !is_subtype(&context, self, left, right)
@@ -208,9 +211,39 @@ impl Checker<'_> {
         )
     }
 
+    /// A successful checked equality call proves the bound, including in an executed safe
+    /// selector. The condition collector calls this only when the expression returned true.
+    pub(in crate::resolve) fn direct_equality_bound_narrowing(
+        &self,
+        scope: &CheckerScope<'_>,
+        expression: ExprId,
+    ) -> Option<(NarrowPath, Ty)> {
+        if !self.is_checked_equality_call(expression) {
+            return None;
+        }
+        let (receiver, args) = match self.file.expr(expression) {
+            Expr::Call { callee, args } => {
+                let Expr::Member { receiver, .. } = self.file.expr(*callee) else {
+                    return None;
+                };
+                (*receiver, args)
+            }
+            Expr::SafeCall {
+                receiver,
+                args: Some(args),
+                ..
+            } => (*receiver, args),
+            _ => return None,
+        };
+        let [operand] = args.as_slice() else {
+            return None;
+        };
+        self.equality_bound_narrowing(scope, receiver, *operand, true)
+    }
+
     /// Test the declaration selected for this call. The stable override relation carries the
     /// same proof when an intersection dispatch view did not retain the inherited semantic role.
-    pub(in crate::resolve) fn is_checked_equality_call(&self, expression: ExprId) -> bool {
+    fn is_checked_equality_call(&self, expression: ExprId) -> bool {
         let Some(ResolvedCall::Member(selected)) = self.resolved_calls.get(&expression) else {
             return false;
         };
@@ -231,7 +264,10 @@ impl Checker<'_> {
     ) -> Option<(NarrowPath, Ty)> {
         let checked_ty = *self.expr_types.get(receiver.0 as usize)?;
         let receiver_ty = if direct_call {
-            self.receiver_intersection_view(scope, receiver)
+            self.checked_read_intersections
+                .get(&receiver)
+                .copied()
+                .or_else(|| self.receiver_intersection_view(scope, receiver))
                 .unwrap_or(checked_ty)
         } else {
             checked_ty
