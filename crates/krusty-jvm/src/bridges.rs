@@ -518,6 +518,31 @@ fn superclass_method_bridges(
         // A bridge carries the overridden declaration's signature, so kotlinc names its parameters
         // after that declaration's, not the override's.
         let mut parameter_identities = edge.overridden_parameter_identities.clone();
+        // A compiler plugin appends the same generated parameters to a declaration and to its
+        // override (Compose's composer and `$changed`), so they belong to both signatures and make
+        // no difference between them.
+        if let Some(function) = own_fid.filter(|function| {
+            ir.plugin_extended_signatures.contains(function)
+                && concrete_params.len() > declared_parameters.len()
+        }) {
+            let generated = concrete_params.len() - declared_parameters.len();
+            base_params.extend(
+                concrete_params[concrete_params.len() - generated..]
+                    .iter()
+                    .copied()
+                    .map(bridge_erasure),
+            );
+            declared_parameters
+                .extend_from_slice(&concrete_params[concrete_params.len() - generated..]);
+            if let Some(facts) = ir.facts(function).params.as_ref() {
+                parameter_identities.extend(
+                    facts.identities[facts.identities.len().saturating_sub(generated)..]
+                        .iter()
+                        .filter_map(|identity| identity.source_name.clone())
+                        .map(|name| krusty::fir::ResolvedParameterIdentity::Source(name.into())),
+                );
+            }
+        }
         let suspend_function_supertype =
             krusty::libraries::function_classifiers::classifier(edge.overridden_owner)
                 .is_some_and(|function| function.is_suspend() && !function.is_reflective());
