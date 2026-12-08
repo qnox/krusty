@@ -313,27 +313,44 @@ impl Checker<'_> {
         }
         let source = self.fed_source();
         let header = index.classifier_header(classifier)?;
-        header
-            .interface_delegations
-            .iter()
-            .flat_map(|delegation| delegation.members.iter())
-            .find_map(|member| {
+        header.interface_delegations.iter().find_map(|delegation| {
+            let delegated_owners =
+                crate::symbol_resolver::applied_hierarchy(&source, delegation.interface.get())
+                    .into_iter()
+                    .map(|(owner, _, _)| owner)
+                    .collect::<crate::fx_hash::HashSet<_>>();
+            delegation.members.iter().find_map(|member| {
                 let ResolvedDelegatedMember::Function(function) = member else {
                     return None;
                 };
                 let (forwarded, overridden) = function.overridden.split_first()?;
-                let conflicting = overridden.iter().find(|obligation| {
-                    declared_equality_bound(index, &source, obligation.target).is_some_and(
-                        |required| {
-                            let bound = declared_equality_bound(index, &source, forwarded.target)
-                                .unwrap_or_else(|| Ty::nullable(Ty::obj("kotlin/Any")));
-                            !self.receiver_is_assignable(
-                                self.equality_bound_type(bound),
-                                self.equality_bound_type(required),
-                            )
-                        },
-                    )
-                })?;
+                // A fake override in the delegated interface can stand for several inherited
+                // declarations. The generated body carries the intersection of those bounds.
+                let inherited = function
+                    .overridden
+                    .iter()
+                    .filter(|declaration| delegated_owners.contains(&declaration.owner))
+                    .filter_map(|declaration| declared_equality_bound(index, &source, declaration.target))
+                    .map(|bound| self.equality_bound_type(bound))
+                    .collect::<Vec<_>>();
+                let bound = if inherited.is_empty() {
+                    Ty::nullable(Ty::obj("kotlin/Any"))
+                } else {
+                    Ty::intersection(&inherited)
+                };
+                let conflicting = overridden
+                    .iter()
+                    .filter(|obligation| !delegated_owners.contains(&obligation.owner))
+                    .find(|obligation| {
+                        declared_equality_bound(index, &source, obligation.target).is_some_and(
+                            |required| {
+                                !self.receiver_is_assignable(
+                                    bound,
+                                    self.equality_bound_type(required),
+                                )
+                            },
+                        )
+                    })?;
                 let forwarder = self.equality_declaration_text(
                     owner,
                     &function.parameter_identities,
@@ -350,6 +367,7 @@ impl Checker<'_> {
                     "{forwarder} clashes with {conflicting} from delegation: equality bounds are incompatible."
                 ))
             })
+        })
     }
 
     fn equality_declaration_text(
