@@ -4,7 +4,7 @@ use crate::ast::{Expr, ExprId};
 use crate::types::Ty;
 
 use super::scope::NarrowPath;
-use super::{Checker, CheckerScope};
+use super::{Checker, CheckerScope, DeclinedFlowNarrowing};
 
 impl Checker<'_> {
     /// Narrowings from a `!= null`/`== null` proof on `operand`: the operand's whole ACCESS PATH
@@ -19,7 +19,7 @@ impl Checker<'_> {
         scope: &CheckerScope<'_>,
         operand: ExprId,
         out: &mut Vec<(NarrowPath, Ty)>,
-        declined: &mut Vec<(String, Ty)>,
+        declined: &mut Vec<DeclinedFlowNarrowing>,
     ) {
         let _ = self.collect_non_null_narrowings(scope, operand, out, declined);
     }
@@ -30,7 +30,7 @@ impl Checker<'_> {
         scope: &CheckerScope<'_>,
         operand: ExprId,
         out: &mut Vec<(NarrowPath, Ty)>,
-        declined: &mut Vec<(String, Ty)>,
+        declined: &mut Vec<DeclinedFlowNarrowing>,
     ) -> Option<NarrowPath> {
         let Some(path) = self.expr_access_path(operand) else {
             // A call's non-null result proves its contract's `returnsNotNull() implies …`.

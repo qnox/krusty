@@ -799,3 +799,53 @@ fun assign() {
     assert_eq!(common::compiler_errors(&result.krusty_stderr), expected);
     assert!(result.krusty_stdout.is_empty());
 }
+
+#[test]
+fn denied_property_type_tests_report_the_unstable_read() {
+    let source = "\
+class Properties {
+    var mutable: Any = \"OK\"
+    val custom: Any get() = \"OK\"
+    val stable: Any = \"OK\"
+}
+
+fun consume(value: String) = value
+fun use(p: Properties) {
+    if (p.mutable is String) p.mutable.length
+    if (p.custom is String) p.custom.length
+    if (p.stable is String) p.stable.length
+    if (p.mutable is String) consume(p.mutable)
+}
+";
+    let result = common::compiler_diagnostics_with_shared_args(
+        &[("DeniedPropertyTypeTests.kt", source)],
+        &[common::stdlib_jar(), common::jdk_modules()],
+        &[
+            "-Xrender-internal-diagnostic-names".to_owned(),
+            "-no-reflect".to_owned(),
+        ],
+    );
+    let reference = common::compiler_errors(&result.reference_stderr);
+    let diagnostics = reference
+        .iter()
+        .map(|report| {
+            (
+                report.line,
+                report.column,
+                report.message.split_once(']').map(|(name, _)| name),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        diagnostics,
+        [
+            (9, 30, Some("[SMARTCAST_IMPOSSIBLE")),
+            (10, 29, Some("[SMARTCAST_IMPOSSIBLE")),
+            (12, 38, Some("[SMARTCAST_IMPOSSIBLE")),
+        ]
+    );
+    assert_eq!(result.reference_code, 1);
+    assert_eq!(result.krusty_code, 1);
+    assert_eq!(common::compiler_errors(&result.krusty_stderr), reference);
+    assert!(result.krusty_stdout.is_empty());
+}
