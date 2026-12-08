@@ -633,7 +633,7 @@ fn publish_inherited_interface_function_plans(
                             && !candidate.flags.is_abstract
                             && may_supply_inherited_implementation(
                                 source,
-                                candidate.callable.owner,
+                                crate::symbol_resolver::function_declaration_identity(candidate).owner,
                                 supertype.classifier,
                             )
                             && function_target(index, candidate)
@@ -661,8 +661,10 @@ fn publish_inherited_interface_function_plans(
                 let Some(implementation_target) = function_target(index, &implementation) else {
                     continue;
                 };
+                let implementation_owner =
+                    crate::symbol_resolver::function_declaration_identity(&implementation).owner;
                 let implementation_declarations = declarations_by_target(
-                    declared_functions(source, Ty::obj_name(implementation.callable.owner), name),
+                    declared_functions(source, Ty::obj_name(implementation_owner), name),
                     |function| function_target(index, function),
                 );
                 let Some(implementation_declared) =
@@ -677,7 +679,7 @@ fn publish_inherited_interface_function_plans(
                     declaration_parameters_with_receiver(implementation_declared);
                 overrides.push(ResolvedFunctionOverride {
                     implementation: implementation_target,
-                    implementation_owner: implementation.callable.owner,
+                    implementation_owner,
                     overridden,
                     overridden_owner: supertype.classifier,
                     overridden_semantic_role: declared.callable.semantic_role,
