@@ -341,6 +341,43 @@ impl Lane for NativeLane {
 }
 
 #[test]
+fn native_calls_a_constructor_with_actualized_unsigned_parameters() {
+    let source =
+        include_str!("box_regressions/multimodule/unsignedConstructorAcrossFragmentFiles.kt");
+    let stem = "unsignedConstructorAcrossFragmentFiles";
+    let target = host().expect("Native KLIB/runtime is required for this test");
+    let lane = NativeLane {
+        target: Some(target),
+    };
+    let backend = CraneliftBackend::new(target)
+        .with_entry(Entry::Box)
+        .verified();
+    let features = krusty::features::LangFeatures::from_source_in_environment(source);
+    let program = box_lane::with_two_source_fragments(source, |inputs| {
+        box_lane::compile_source_inputs_with_features(
+            inputs,
+            source,
+            TestTarget::Native,
+            &backend,
+            "box",
+            DECLINE_PREFIX,
+            &features,
+        )
+    })
+    .expect("the shared program compiles");
+    assert_eq!(
+        lane.run_artifacts(
+            &std::env::temp_dir(),
+            stem,
+            "explicit-fragments",
+            source,
+            program
+        ),
+        Outcome::Pass,
+    );
+}
+
+#[test]
 fn kotlin_codegen_box_native_conformance() {
     box_lane::run(&NativeLane { target: host() });
 }

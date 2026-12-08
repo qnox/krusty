@@ -1413,6 +1413,20 @@ impl super::IrFile {
                 name(&mut annotation.identity, names);
             }
         }
+        // A constructor entry and every calling file read the same declaration carriers.
+        for constructor in self.module_constructions.records.values_mut() {
+            name(&mut constructor.owner, names);
+            constructor
+                .outer
+                .iter_mut()
+                .for_each(|owner| name(owner, names));
+            tys(&mut constructor.parameters, names);
+            for parameter in &mut constructor.owner_type_parameters {
+                for (bound, _) in &mut parameter.bounds {
+                    *bound = ty(*bound, names);
+                }
+            }
+        }
         for property in self.referenced_module_properties.values_mut() {
             name(&mut property.source.package, names);
             property.ty = ty(property.ty, names);
