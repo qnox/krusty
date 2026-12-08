@@ -238,15 +238,32 @@ fn assert_provider_identity(
 }
 
 #[test]
-fn the_wasm_stdlib_selects_its_internal_coroutine_base_class() {
+fn each_target_stdlib_selects_its_internal_coroutine_base_class() {
     let mut checked = 0;
-    for (target, semantics, expected) in [
-        (CompilationTarget::WasmJs, KlibStdlibSemantics::Wasm, true),
-        (CompilationTarget::WasmWasi, KlibStdlibSemantics::Wasm, true),
+    for (target, semantics, class, owner, entry, takes_result) in [
+        (
+            CompilationTarget::WasmJs,
+            KlibStdlibSemantics::Wasm,
+            "kotlin/coroutines/CoroutineImpl",
+            "kotlin/coroutines/CoroutineImpl",
+            "doResume",
+            false,
+        ),
+        (
+            CompilationTarget::WasmWasi,
+            KlibStdlibSemantics::Wasm,
+            "kotlin/coroutines/CoroutineImpl",
+            "kotlin/coroutines/CoroutineImpl",
+            "doResume",
+            false,
+        ),
         (
             CompilationTarget::Native,
             KlibStdlibSemantics::Native,
-            false,
+            "kotlin/coroutines/native/internal/ContinuationImpl",
+            "kotlin/coroutines/native/internal/BaseContinuationImpl",
+            "invokeSuspend",
+            true,
         ),
     ] {
         let Some(stdlib) = crate::toolchain::kotlin_stdlib_klib(target) else {
@@ -260,16 +277,17 @@ fn the_wasm_stdlib_selects_its_internal_coroutine_base_class() {
         let provider = KlibLibraries::open(&[KlibLibraryInput::platform_stdlib(stdlib, semantics)])
             .expect("open the configured target stdlib");
         let runtime = selected(&provider).expect("one exact coroutine runtime");
-        assert_eq!(runtime.base.is_some(), expected, "{target:?}");
-        let Some(base) = runtime.base else { continue };
-        assert_eq!(base.class, type_name("kotlin/coroutines/CoroutineImpl"));
+        let base = runtime.base.expect("the target stdlib's base class");
+        assert_eq!(base.class, type_name(class), "{target:?}");
+        assert_eq!(base.resume_entry_owner, type_name(owner), "{target:?}");
+        assert_eq!(base.resume_entry_parameter.is_some(), takes_result);
         assert_eq!(
             provider
                 .external_callable(base.resume_entry)
                 .unwrap()
                 .callable
                 .name,
-            "doResume"
+            entry
         );
         assert_provider_identity(&provider, base.constructor);
         assert_provider_identity(&provider, base.resume_entry);
