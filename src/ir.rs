@@ -380,6 +380,8 @@ pub struct IrCheckedConstructorBody {
     /// metadata handoff attaches them by stable declaration identity before finalization turns a
     /// secondary constructor into its durable common-IR form.
     pub annotations: DeclarationAnnotations,
+    /// Checked annotations in written value parameter order.
+    pub parameter_annotations: Vec<DeclarationAnnotations>,
     pub parameters: Vec<(String, Ty)>,
     pub defaults: Vec<Option<ExprId>>,
     pub delegation: Option<ExprId>,
