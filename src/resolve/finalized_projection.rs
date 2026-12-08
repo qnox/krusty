@@ -421,7 +421,7 @@ pub(crate) fn publish_stable_declaration_metadata(
         index.publish_classifier_hierarchy(declaration, hierarchy);
     }
     publish_declared_spellings(index, table);
-    for class in table.classes.values() {
+    for class in table.class_declarations() {
         if class.stable_declaration.is_some() && class.is_annotation() {
             let constructor = class
                 .primary_constructor_declaration
@@ -433,6 +433,8 @@ pub(crate) fn publish_stable_declaration_metadata(
                 );
             }
         }
+    }
+    for class in table.classes.values() {
         let (Some(declaration), Some(companion)) =
             (class.stable_declaration, class.companion_internal)
         else {
