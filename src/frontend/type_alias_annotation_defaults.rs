@@ -1,7 +1,7 @@
 //! Check the defaults on a matched expect annotation and its dependency actual typealias.
 
 use crate::ast::{File, ModifierKeyword};
-use crate::diag::{names, DiagSink, Span};
+use crate::diag::{DiagSink, Span, names};
 use crate::fir::{
     ActualizedDeclarationPair, DeclarationFlags, DeclarationId, DeclarationKind,
     ResolvedModuleIndex, StreamedHeaderModule,
@@ -158,9 +158,9 @@ fn same_default(expect: &DefaultValue, actual: &DefaultValue, java_annotation: b
         (DefaultValue::KClass(expect), DefaultValue::KClass(actual)) if java_annotation => {
             // Java annotation defaults name JVM classes. Kotlin's generic reference arrays and
             // Java's wrapper arrays can spell the same class through different semantic types.
-            let expected = crate::types::stored_value_ty(*expect);
-            let actual = crate::types::stored_value_ty(*actual);
-            crate::jvm::names::same_type_descriptor(expected, actual)
+            use crate::jvm::names::annotation_class_literal_descriptor;
+            annotation_class_literal_descriptor(*expect)
+                == annotation_class_literal_descriptor(*actual)
         }
         (DefaultValue::Float(expect), DefaultValue::Float(actual)) => {
             expect.to_bits() == actual.to_bits() || (expect.is_nan() && actual.is_nan())

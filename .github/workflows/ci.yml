@@ -121,17 +121,13 @@ jobs:
         run: |
           echo "matrix=$(just matrix-json)" >> "$GITHUB_OUTPUT"
           echo "max=$(just max-version)" >> "$GITHUB_OUTPUT"
-      - name: build the conformance test binary
+      - name: build the Krusty CLI
         env:
           RUSTC_WORKSPACE_WRAPPER: ${{ github.workspace }}/scripts/rustc-without-pipelining.sh
           KRUSTY_UNPIPELINED_CRATES: krusty
-        run: |
-          set -euo pipefail
-          cargo test --profile gate --test conformance --no-run --message-format=json > conformance-build.json
-          path=$(jq -er 'select(.reason == "compiler-artifact" and .target.name == "conformance" and .executable != null) | .executable' conformance-build.json)
-          cp "$path" conformance-bin
+        run: cargo build --profile gate --bin krusty
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: conformance-bin
-          path: conformance-bin
+          name: checked-cli
+          path: target/gate/krusty
           if-no-files-found: error
