@@ -451,26 +451,8 @@ impl<'a> Checker<'a> {
     /// could have been `const`; a dependency's declaration carries no initializer, so its reads are
     /// simply not constant.
     fn non_constant_property_read(&self, expression: ExprId) -> Option<NonConstantArgument> {
-        let declaration = match self.expr_lowers.get(&expression)? {
-            ExprLowering::TopLevelPropertyGet(access)
-            | ExprLowering::ExtensionPropertyGet { access } => access.property.stable_declaration,
-            // kotlinc evaluates an intrinsic member (`"a".length`); folding it is krusty's gap.
-            ExprLowering::MemberPropertyRead {
-                compiler_intrinsic: Some(_),
-                ..
-            } => return None,
-            ExprLowering::MemberPropertyRead {
-                stable_declaration, ..
-            }
-            | ExprLowering::AssociatedPropertyRead {
-                stable_declaration, ..
-            }
-            | ExprLowering::MemberExtensionPropertyRead {
-                stable_declaration, ..
-            } => *stable_declaration,
-            ExprLowering::ClassifierPropertyRead { .. } => None,
-            _ => return None,
-        };
+        let declaration =
+            constant_evaluation::ordinary_property_declaration(self.expr_lowers.get(&expression)?)?;
         let ty = self.expr_types[expression.0 as usize];
         if ty.kotlin_class_internal() == Some(crate::types::wk::kclass()) {
             return Some(NonConstantArgument::NotKClassLiteral);
@@ -478,22 +460,13 @@ impl<'a> Checker<'a> {
         if self.expression_has_enum_type(expression) {
             return Some(NonConstantArgument::NotEnumConstant);
         }
-        let flags = declaration
-            .and_then(|declaration| self.resolved_index?.declaration_header(declaration))
-            .map(|header| header.flags);
-        use crate::fir::DeclarationFlags as F;
-        Some(match flags {
-            Some(flags) if flags.has(F::CONST) => return None,
-            Some(flags)
-                if flags.has(F::LITERAL_INITIALIZER)
-                    && !flags.has(F::MUTABLE)
-                    && !flags.has(F::CUSTOM_GETTER)
-                    && !flags.has(F::DELEGATED) =>
-            {
-                NonConstantArgument::NonConstVal
+        match self.source_property_flags(declaration) {
+            Some(flags) if flags.has(crate::fir::DeclarationFlags::CONST) => None,
+            flags if Self::is_literal_val_candidate(flags) => {
+                Some(NonConstantArgument::NonConstVal)
             }
-            _ => NonConstantArgument::NotConst,
-        })
+            _ => Some(NonConstantArgument::NotConst),
+        }
     }
 
     /// Whether checking gave this expression an enum classifier. Source and dependency enums are
