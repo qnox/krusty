@@ -21,6 +21,8 @@ pub(super) struct ValueClassDeclaration {
     pub(super) parameter_count: usize,
     pub(super) jvm_inline: bool,
     pub(super) is_expect: bool,
+    /// The actual declaration supplies the representation for this constructorless expect.
+    pub(super) constructor_optional: bool,
     pub(super) final_class: bool,
     /// `value object`: a singleton has no primary constructor and is a full value class.
     pub(super) singleton: bool,
@@ -33,6 +35,8 @@ pub(super) enum ValueClassRepresentation {
     Inline,
     /// A boxed full value class with structural `equals`/`hashCode`/`toString`.
     Full,
+    /// The common declaration leaves its representation to the actual.
+    Expected,
     /// Rejected with a diagnostic; collected as an ordinary class.
     Rejected,
 }
@@ -63,9 +67,59 @@ impl ValueClassDeclaration {
             parameter_count,
             jvm_inline,
             is_expect,
+            constructor_optional: is_expect
+                && file
+                    .language
+                    .expect_value_classes_without_primary_constructor,
             final_class: classifier_flags.has(ClassFlags::FINAL),
             singleton: declaration.is_singleton(),
         })
+    }
+
+    /// Constructorless expect declarations are omitted after matching, but their required
+    /// source constructor must still be checked in language modes without full value classes.
+    pub(super) fn check_excluded_primary_constructor(
+        file: &File,
+        parser: crate::ast::DeclId,
+        diags: &mut DiagSink,
+    ) {
+        let crate::ast::Decl::Class(class) = file.decl(parser) else {
+            return;
+        };
+        let Some(declaration) = Self::of(
+            class,
+            file,
+            class.props.len(),
+            false,
+            (crate::resolve::source_class_flags(class), None),
+        ) else {
+            return;
+        };
+        let _ = declaration.required_primary_constructor(
+            file.language.unsupported_full_value_classes.is_none(),
+            diags,
+        );
+    }
+
+    fn required_primary_constructor(
+        &self,
+        full_value_classes: bool,
+        diags: &mut DiagSink,
+    ) -> Option<ValueClassRepresentation> {
+        if self.parameters.is_some() {
+            return None;
+        }
+        if self.constructor_optional {
+            return Some(ValueClassRepresentation::Expected);
+        }
+        if full_value_classes {
+            return None;
+        }
+        diags.error(
+            self.keyword.span,
+            "primary constructor is required for value classes.",
+        );
+        Some(ValueClassRepresentation::Rejected)
     }
 
     pub(super) fn representation(
@@ -75,14 +129,15 @@ impl ValueClassDeclaration {
         diags: &mut DiagSink,
     ) -> ValueClassRepresentation {
         let full_value_classes = unsupported_full_value_classes.is_none();
+        if let Some(representation) = self.required_primary_constructor(full_value_classes, diags) {
+            return representation;
+        }
         let annotation_required = target.inline_value_classes_require_jvm_inline();
         // Only the JVM reads the annotation; elsewhere it is not part of the representation. An
         // `inline` modifier declares the class inline on every target.
         let jvm_inline = self.keyword.declares_inline || (annotation_required && self.jvm_inline);
         let Some(parameters) = self.parameters else {
-            let missing = if !full_value_classes {
-                "primary constructor is required for value classes."
-            } else if self.singleton {
+            let missing = if self.singleton {
                 return ValueClassRepresentation::Full;
             } else if jvm_inline {
                 "primary constructor is required for @JvmInline value classes."

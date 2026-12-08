@@ -644,8 +644,7 @@ fn complete_class_members(
         ir.open_methods.insert(marker);
         ir.synthetic_methods.insert(marker);
         ir.deprecated_methods.insert(marker);
-        ir.fn_params
-            .insert(marker, crate::ir::FnParamInfo::identities(identities));
+        ir.facts_mut(marker).params = Some(crate::ir::FnParamInfo::identities(identities));
         ir.classes[class_id as usize].methods.push(marker);
         ir.property_annotation_markers
             .insert((class_identity, source_order), marker);

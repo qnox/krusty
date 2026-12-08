@@ -232,6 +232,24 @@ fn emit_analyzed_into<B: Backend>(
         return None;
     }
     let (mut index, mut inline_bodies, mut default_arguments, mut source_map) = module.into_parts();
+    let common_expect_aliases = index
+        .source_fragments()
+        .actual_declarations()
+        .filter_map(|actual| index.type_alias_header(actual).map(|alias| alias.identity))
+        .collect();
+    let source_annotation_defaults = (target == crate::compilation_target::CompilationTarget::Jvm)
+        .then(|| {
+            backend_handoff::SourceAnnotationDefaults::collect(
+                &index,
+                &default_arguments,
+                source_map.origins(),
+                |id| {
+                    reparse_sources
+                        .get(id.raw() as usize)
+                        .map(|source| source.text())
+                },
+            )
+        });
     let dispatched_classes = backend.dispatched_dependency_classes();
     let backend_module_facts = match crate::backend::BackendModuleFacts::from_resolved_index(&index)
     {
@@ -538,6 +556,8 @@ fn emit_analyzed_into<B: Backend>(
                 text: source.text(),
                 stems,
                 origins: source_map.origins(),
+                source_annotation_defaults: source_annotation_defaults.as_ref(),
+                common_expect_aliases: source.is_common().then_some(&common_expect_aliases),
                 common_ir_coroutines: common_ir_preparation.is_some(),
                 dispatched_classes: &dispatched_classes,
                 appends_char_sequences_by_index: backend.appends_char_sequences_by_index(),

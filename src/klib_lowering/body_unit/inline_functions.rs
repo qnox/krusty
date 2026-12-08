@@ -143,6 +143,19 @@ impl<'a, 's> Candidate<'a, 's> {
         is_interface: &mut dyn FnMut(TypeName) -> Result<bool, KlibBodyDeclineReason>,
     ) -> Result<(), KlibBodyDeclineReason> {
         let root = root.is_some_and(|root| root.identity() == identity);
+        // A reified type parameter has no value outside an expansion: the header admits it only
+        // for a body every call expands.
+        if root
+            && self
+                .function
+                .type_parameters
+                .iter()
+                .any(|parameter| parameter.is_reified())
+        {
+            return Err(KlibBodyDeclineReason::UnsupportedDeclaration(
+                "reified type parameters",
+            ));
+        }
         if root || !declares_inline(self.function) {
             return Ok(());
         }
@@ -182,8 +195,9 @@ pub(super) fn declare(
     };
     let modes = expansion_modes(header.params(), receiver, &modifiers)?;
     let info = ir
-        .fn_params
-        .get_mut(&function)
+        .facts_mut(function)
+        .params
+        .as_mut()
         .expect("a declared function publishes its parameters");
     info.inline_modifiers = modifiers_with_receiver(&modifiers, receiver);
     info.expansion_modes = modes;

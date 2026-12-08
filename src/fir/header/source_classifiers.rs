@@ -36,13 +36,28 @@ impl StreamedHeaderModule {
                 name: name.into(),
             }),
             Some(owner) => {
-                let owner = self.classifier_declaration_name(self.stub(owner)?)?;
+                let owner = self.owner_declaration_name(self.stub(owner)?)?;
                 Some(ClassifierDeclarationName::Nested {
                     owner: identity(&owner),
                     name: name.into(),
                 })
             }
         }
+    }
+
+    /// The declaration name of the declaration that owns a nested classifier. An enum entry with a
+    /// body is a nominal class of its enum, so a classifier declared in that body is its member
+    /// (`E$ENTRY$Inner`), exactly as a classifier declared in a class body is.
+    fn owner_declaration_name(&self, owner: &DeclarationStub) -> Option<ClassifierDeclarationName> {
+        if owner.kind != DeclarationKind::EnumEntry {
+            return self.classifier_declaration_name(owner);
+        }
+        let enum_class = self.declarations.anchor(owner.id)?.owner?;
+        let enum_class = self.classifier_declaration_name(self.stub(enum_class)?)?;
+        Some(ClassifierDeclarationName::Nested {
+            owner: identity(&enum_class),
+            name: self.lookup_names.get(owner.lookup_name?)?.into(),
+        })
     }
 
     /// Qualified, JVM-neutral identities of non-local Kotlin classifiers published by this
@@ -121,6 +136,27 @@ mod tests {
             [(type_name_child(package, "Only$Literal"), Visibility::Public)]
         );
         assert_eq!(existing_type_name_child(package, "Only"), None);
+    }
+
+    #[test]
+    fn a_classifier_in_an_enum_entry_body_is_a_member_of_the_entry_class() {
+        let module = inventory(
+            "package headerentrybody\nenum class E { A { inner class Inner } ; open fun f() {} }\n",
+        );
+        let package = module
+            .sources
+            .get(crate::fir::SourceFileId::from_raw(0))
+            .unwrap()
+            .package;
+        let owner = type_name_child(package, "E");
+        let entry = crate::types::type_name_nested_child(owner, "A");
+        let member = crate::types::type_name_nested_child(entry, "Inner");
+        assert_eq!(
+            module.source_classifiers(),
+            [(owner, Visibility::Public), (member, Visibility::Public)]
+        );
+        assert_eq!(member.nested_owner(), Some(entry));
+        assert_eq!(member.nested_segment_within(entry), Some("Inner"));
     }
 
     #[test]

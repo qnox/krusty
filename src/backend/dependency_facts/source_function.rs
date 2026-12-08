@@ -31,8 +31,10 @@ impl BackendCallableFact {
             return Err(format!("the member function `{}`", declared.name));
         }
         let parameter_identities = ir
-            .fn_params
-            .get(&function)
+            .function_facts
+            .get(function)
+            .params
+            .as_ref()
             .map(|info| info.identities.as_slice())
             .unwrap_or_default()
             .iter()

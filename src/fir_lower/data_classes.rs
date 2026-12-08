@@ -296,13 +296,10 @@ fn synthesize_components_and_copy(
             Some(field.read(ir, class, this))
         })
         .collect();
-    ir.fn_params.insert(
-        copy,
-        FnParamInfo::source_defaults(
-            fields.iter().map(|field| field.name.clone()).collect(),
-            defaults,
-        ),
-    );
+    ir.facts_mut(copy).params = Some(FnParamInfo::source_defaults(
+        fields.iter().map(|field| field.name.clone()).collect(),
+        defaults,
+    ));
     if !ir.method_visibility(copy).is_private() {
         ir.functions[copy as usize].param_checks = fields
             .iter()

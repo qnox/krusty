@@ -19,7 +19,7 @@ mod method_annotations;
 pub use field_annotations::{field_annotations, FieldAnnotations};
 
 pub use method_annotations::{
-    method_annotations, read_method_annotation_applications, read_method_annotations,
+    method_annotations, read_method_annotation_applications, MethodAnnotationTable,
     MethodAnnotations,
 };
 
@@ -1705,6 +1705,13 @@ fn class_literal_type(descriptor: &str) -> Option<crate::types::Ty> {
         // classifier is a scalar (`[Ljava/lang/Integer;` is `Array<Int>`, not `IntArray`).
         return Some(
             if element_descriptor.starts_with('L') || element_descriptor.starts_with('[') {
+                let element = element
+                    .obj_internal()
+                    .and_then(crate::jvm::jvm_class_map::wrapper_to_kotlin_prim_name)
+                    .and_then(|primitive| {
+                        crate::types::builtin_semantic(crate::types::type_name(primitive))
+                    })
+                    .unwrap_or(element);
                 Ty::obj_args_name(wk::array(), &[element])
             } else {
                 Ty::array(element)
@@ -2619,6 +2626,13 @@ mod tests {
             Ty::obj_name(type_name("kotlin/collections/MutableList"))
         );
         assert_eq!(read("[I"), Ty::array(Ty::Int));
+        let boxed_int_array = Ty::obj_args_name(crate::types::wk::array(), &[Ty::Int]);
+        assert_eq!(read("[Ljava/lang/Integer;"), boxed_int_array);
+        assert_eq!(
+            read("[[Ljava/lang/Integer;"),
+            Ty::obj_args_name(crate::types::wk::array(), &[boxed_int_array]),
+        );
+        assert_eq!(read("Lkotlin/UIntArray;"), Ty::obj("kotlin/UIntArray"),);
         assert_eq!(
             read("[Ljava/lang/String;"),
             Ty::obj_args_name(crate::types::wk::array(), &[Ty::String])

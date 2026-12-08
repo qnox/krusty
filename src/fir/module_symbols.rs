@@ -49,6 +49,30 @@ fn property_read_stability(
     )
 }
 
+/// Whether a member property declaration cannot be overridden. The one finality rule for source
+/// properties, shared by the provider-published member and the body-local read.
+fn member_property_is_final(flags: DeclarationFlags, is_interface: bool) -> bool {
+    flags.has(DeclarationFlags::FINAL)
+        || (!is_interface
+            && !flags.has(DeclarationFlags::OPEN)
+            && !flags.has(DeclarationFlags::ABSTRACT)
+            && !flags.has(DeclarationFlags::OVERRIDE))
+}
+
+/// The stability of a member property read from its declaration header: an overridable default
+/// getter is stable only through a final receiver, exactly as for a provider-published member.
+pub(crate) fn member_property_read_stability(
+    flags: DeclarationFlags,
+    is_interface: bool,
+    contextual: bool,
+) -> crate::libraries::PropertyReadStability {
+    property_read_stability(
+        flags,
+        !member_property_is_final(flags, is_interface),
+        contextual,
+    )
+}
+
 /// Pass-2 current-module provider. Its type deliberately cannot retain the Pass-1 symbol table.
 pub(crate) struct StreamedModuleSymbols<'a> {
     index: &'a ResolvedModuleIndex,
@@ -77,7 +101,7 @@ impl StreamedModuleProjectionCacheRef<'_> {
 pub(crate) struct StreamedModuleProjectionCache {
     declaration_count: std::cell::Cell<usize>,
     classifiers: std::cell::RefCell<
-        crate::fx_hash::HashMap<TypeName, std::sync::Arc<crate::libraries::LibraryType>>,
+        crate::fx_hash::HashMap<DeclarationId, std::sync::Arc<crate::libraries::LibraryType>>,
     >,
 }
 
@@ -160,6 +184,29 @@ impl<'a> StreamedModuleSymbols<'a> {
             expansion: header.expansion.get(),
             expansion_spelling: header.expansion_spelling.clone(),
         })
+    }
+
+    /// The `actual typealias` of the `expect` classifier `internal`, whichever source sees the
+    /// alias: a common source types the `expect` classifier as its own, yet every target realizes
+    /// what the alias names.
+    pub(crate) fn expect_actual_alias(
+        &self,
+        internal: TypeName,
+    ) -> Option<crate::libraries::AliasExpansion> {
+        self.index
+            .source_fragments()
+            .is_aliased_expect(internal)
+            .then(|| self.type_alias_binding(internal))
+            .flatten()
+    }
+
+    pub(crate) fn actualized_alias_callable(
+        &self,
+        declaration: DeclarationId,
+    ) -> Option<crate::source::ActualizedAliasCallable> {
+        self.index
+            .source_fragments()
+            .actualized_alias_callable(declaration)
     }
 
     /// The type-alias declaration occupying one provider key. Top-level aliases use the package's
@@ -327,10 +374,12 @@ impl<'a> StreamedModuleSymbols<'a> {
     ) -> Option<std::sync::Arc<crate::libraries::LibraryType>> {
         let cache = self.cache.get();
         cache.prepare(self.index.declaration_count());
-        if let Some(classifier) = cache.classifiers.borrow().get(&internal) {
+        let owner = self
+            .index
+            .classifier_in_source(internal, self.source_file)?;
+        if let Some(classifier) = cache.classifiers.borrow().get(&owner) {
             return Some(classifier.clone());
         }
-        let owner = self.index.classifier_declaration(internal)?;
         let declaration_header = self.index.declaration_header(owner)?;
         // A declaration identity alone is sufficient for lexical binding, but hierarchy and member
         // projection require the complete semantic classifier header. Deferred body-local shapes
@@ -383,6 +432,7 @@ impl<'a> StreamedModuleSymbols<'a> {
             !flags.has(DeclarationFlags::INTERFACE) && !flags.has(DeclarationFlags::FINAL);
         projected.sam_eligible = flags.has(DeclarationFlags::FUN_INTERFACE);
         projected.is_data = flags.has(DeclarationFlags::DATA);
+        projected.is_full_value = flags.has(DeclarationFlags::FULL_VALUE);
         projected.annotations = self
             .index
             .declaration_annotations(owner)
@@ -688,7 +738,7 @@ impl<'a> StreamedModuleSymbols<'a> {
         cache
             .classifiers
             .borrow_mut()
-            .insert(internal, projected.clone());
+            .insert(owner, projected.clone());
         Some(projected)
     }
 
@@ -1124,11 +1174,7 @@ impl<'a> StreamedModuleSymbols<'a> {
             let deprecated_hidden = self.declaration_is_hidden_at_use(declaration);
             // Kotlin members are final by default. An override stays open unless it writes
             // `final`; interface declarations are likewise overridable without an `open` token.
-            let is_final = header.flags.has(DeclarationFlags::FINAL)
-                || (!is_interface
-                    && !header.flags.has(DeclarationFlags::OPEN)
-                    && !header.flags.has(DeclarationFlags::ABSTRACT)
-                    && !header.flags.has(DeclarationFlags::OVERRIDE));
+            let is_final = member_property_is_final(header.flags, is_interface);
             let Some(callable_header) = self.index.callable_for_declaration(declaration) else {
                 continue;
             };
@@ -1454,11 +1500,7 @@ impl<'a> StreamedModuleSymbols<'a> {
                 .owned_declaration(declaration, DeclarationKind::Accessor, 1)
                 .and_then(|setter| self.index.declaration_header(setter))
                 .map_or(header.visibility, |setter| setter.visibility);
-            let is_final = header.flags.has(DeclarationFlags::FINAL)
-                || (!is_interface
-                    && !header.flags.has(DeclarationFlags::OPEN)
-                    && !header.flags.has(DeclarationFlags::ABSTRACT)
-                    && !header.flags.has(DeclarationFlags::OVERRIDE));
+            let is_final = member_property_is_final(header.flags, is_interface);
             properties.push(PropertyInfo {
                 stores_backing_field: crate::fir::property_stores_field(
                     DeclarationFlags::default().with(DeclarationFlags::INTERFACE, is_interface),
@@ -1538,7 +1580,8 @@ impl<'a> StreamedModuleSymbols<'a> {
         owner: TypeName,
         name: &str,
     ) -> (Vec<FunctionInfo>, Vec<PropertyInfo>) {
-        let Some(owner_declaration) = self.index.classifier_declaration(owner) else {
+        let Some(owner_declaration) = self.index.classifier_in_source(owner, self.source_file)
+        else {
             return (Vec::new(), Vec::new());
         };
         let Some((companion_declaration, companion)) = self.companion_classifier(owner_declaration)
@@ -1969,9 +2012,11 @@ impl SymbolSource for StreamedModuleSymbols<'_> {
     }
 
     fn symbols(&self, namespace: SymbolNamespace, name: &str) -> std::rc::Rc<ResolvedSymbols> {
-        let ordinary_classifier = namespace
-            .existing_classifier(name)
-            .filter(|internal| self.index.classifier_declaration(*internal).is_some());
+        let ordinary_classifier = namespace.existing_classifier(name).filter(|internal| {
+            self.index
+                .classifier_in_source(*internal, self.source_file)
+                .is_some()
+        });
         let type_alias = self.type_alias_at(namespace, name);
         let stable_classifier_name = type_alias
             .as_ref()

@@ -294,6 +294,28 @@ impl ResolvedModuleIndex {
         }
     }
 
+    /// The semantic names of every published type parameter written
+    /// `@kotlin.internal.OnlyInputTypes`, grouped by the declaration that owns them.
+    pub(crate) fn only_input_type_parameters(&self) -> Vec<(DeclarationId, String)> {
+        let mut marked = self
+            .type_parameters
+            .iter()
+            .filter(|(_, id)| {
+                self.type_parameter_header(**id)
+                    .is_some_and(|header| header.flags.is_only_input_types())
+            })
+            .filter_map(|(&(declaration, ordinal), &id)| {
+                let name = self.type_parameter_semantic_name(id)?;
+                Some((declaration, ordinal, name.to_owned()))
+            })
+            .collect::<Vec<_>>();
+        marked.sort_unstable_by_key(|(declaration, ordinal, _)| (declaration.raw(), *ordinal));
+        marked
+            .into_iter()
+            .map(|(declaration, _, name)| (declaration, name))
+            .collect()
+    }
+
     pub fn type_parameter_header(
         &self,
         parameter: TypeParameterId,

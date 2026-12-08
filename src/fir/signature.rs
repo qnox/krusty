@@ -1395,6 +1395,7 @@ pub struct ResolvedModuleIndex {
     /// frontend diagnostic rather than becoming an arbitrary declaration selection or an internal
     /// assertion while the recovering signature pass publishes the rest of the module.
     classifier_declarations: HashMap<TypeName, Option<DeclarationId>>,
+    retained_expect_classifiers: HashMap<TypeName, Vec<DeclarationId>>,
     /// Complete applied semantic hierarchy for each source classifier, including the classifier
     /// itself at depth zero. Pass 1 computes this while providers are live; lowering and backends
     /// must consume this closed fact instead of reopening source/module/classpath lookup.
@@ -1478,7 +1479,7 @@ pub struct ResolvedModuleIndex {
     pub(super) declaration_type_parameter_counts: HashMap<DeclarationId, u32>,
     pub(super) type_parameter_owners: Vec<(DeclarationId, u32)>,
     pub(super) type_parameter_headers: Vec<super::ResolvedTypeParameterHeader>,
-    pub(super) package_function_origins: super::source_coordinates::PackageFunctionSourceOrigins,
+    pub(super) callable_origins: super::source_coordinates::CallableSourceOrigins,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -2269,45 +2270,6 @@ impl ResolvedModuleIndex {
         }
     }
 
-    /// Publish only a classifier's stable semantic identity. Ordinary body-local parent types may
-    /// depend on statement-local aliases and are completed by `publish_classifier_header` after the
-    /// authoritative Pass-2 lexical check; no provisional parent edge is stored here.
-    pub(crate) fn publish_classifier_identity(
-        &mut self,
-        declaration: DeclarationId,
-        classifier: TypeName,
-    ) {
-        if let Some(existing) = self.classifier_identities.insert(declaration, classifier) {
-            assert_eq!(
-                existing, classifier,
-                "a stable classifier declaration cannot change semantic identity"
-            );
-        }
-        match self.classifier_declarations.get(&classifier).copied() {
-            None => {
-                self.classifier_declarations
-                    .insert(classifier, Some(declaration));
-            }
-            Some(Some(existing)) if existing == declaration => {}
-            Some(Some(existing)) => {
-                let is_source_classifier = |declaration| {
-                    self.declaration_headers
-                        .get(declaration)
-                        .is_some_and(|header| {
-                            header.kind == DeclarationKind::Classifier
-                                && !header.flags.has(DeclarationFlags::COMPILER_GENERATED)
-                        })
-                };
-                assert!(
-                    is_source_classifier(existing) && is_source_classifier(declaration),
-                    "distinct generated classifiers cannot share one stable semantic identity"
-                );
-                self.classifier_declarations.insert(classifier, None);
-            }
-            Some(None) => {}
-        }
-    }
-
     /// Complete the generated forwarding surface after callable/property identities have been
     /// published. Classifier identity and inheritance are available earlier, but delegation closure
     /// consumes those stable member identities and therefore has this explicit second header step.
@@ -2867,7 +2829,7 @@ impl ResolvedModuleIndex {
                 .map(|declarations| declarations.len() * std::mem::size_of::<DeclarationId>())
                 .sum::<usize>()
             + self.source_orders.storage_payload_bytes()
-            + self.package_function_origins.storage_payload_bytes()
+            + self.callable_origins.storage_payload_bytes()
             + self.declaration_headers.storage_payload_bytes()
             + self.local_class_declarations.len() * std::mem::size_of::<DeclarationId>()
             + self.body_local_ownership.storage_payload_bytes()

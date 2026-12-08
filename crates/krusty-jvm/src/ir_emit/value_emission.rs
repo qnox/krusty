@@ -840,8 +840,9 @@ impl super::Emitter<'_> {
                         }
                     }
                     krusty::ir::IrIntrinsic::ArrayGet { .. } => {
-                        let result = self.value_ty(e);
-                        self.emit_array_get(dispatch_receiver.unwrap(), args[0], result, code)
+                        let array = dispatch_receiver.unwrap();
+                        let result = self.array_get_result(e, array);
+                        self.emit_array_get(array, args[0], result, code)
                     }
                     krusty::ir::IrIntrinsic::ArraySet => {
                         self.emit_array_set(dispatch_receiver.unwrap(), args[0], args[1], code)
@@ -1543,7 +1544,7 @@ impl super::Emitter<'_> {
                         &impl_name,
                         &impl_owner,
                         &self.facade,
-                        self.lambda_modes,
+                        super::LambdaClassLookup::Finalized(self.class_lambda_methods),
                     );
                     self.run.lambda_classes.borrow_mut().push(LambdaClassPlan {
                         internal: internal.clone(),

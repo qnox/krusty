@@ -38,7 +38,7 @@ pub(in crate::resolve) fn publish_compact_nested_aliases(
         table, headers, source,
     );
 
-    for (_, owner, alias, formals, target) in &aliases {
+    for (declaration, owner, alias, formals, target) in &aliases {
         let Some(owner_stub) = headers.stub(*owner) else {
             continue;
         };
@@ -101,12 +101,18 @@ pub(in crate::resolve) fn publish_compact_nested_aliases(
             nested_in: Some((owner_identity, alias)),
             formals,
             target,
+            declaration_annotations:
+                crate::resolve::signature_collection::compact_declaration_annotation_identities(
+                    headers,
+                    Some(*declaration),
+                    &table.resolved_annotations,
+                ),
         };
         let scope = crate::resolve::signature_collection::SourceAliasScope {
             visible_aliases: &visible_aliases,
             names: &names,
             annotations: &annotations,
         };
-        crate::resolve::signature_collection::publish_source_alias(table, alias, scope, diags);
+        crate::resolve::signature_collection::publish_source_alias(table, alias, &scope, diags);
     }
 }

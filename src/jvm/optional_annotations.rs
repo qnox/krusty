@@ -181,6 +181,7 @@ fn annotation_type(class: &OptionalAnnotationClass) -> LibraryType {
         access: declaration.visibility.into(),
         is_kotlin: true,
         is_data: false,
+        is_full_value: false,
         source_file: None,
         stable_declaration: None,
         is_nested: declaration.is_nested,

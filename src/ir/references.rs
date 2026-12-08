@@ -493,10 +493,8 @@ impl IrFile {
                     )
                 })
                 .collect();
-            self.fn_params.insert(
-                implementation,
-                crate::ir::FnParamInfo::identities(identities),
-            );
+            self.facts_mut(implementation).params =
+                Some(crate::ir::FnParamInfo::identities(identities));
             self.lambda_own_params_from.insert(implementation, 0);
             self.record_lambda_class_provenance(
                 implementation,

@@ -1,5 +1,6 @@
 //! Diagnostics for equality operands with a declared equality bound.
 
+use super::super::{NarrowPath, ResolvedCall};
 use super::{Checker, CheckerScope, ExprId, Span, Ty};
 use crate::assignable::{is_subtype, TyCtx};
 use crate::diag::names;
@@ -15,6 +16,75 @@ enum BoundComparison {
 }
 
 impl Checker<'_> {
+    /// The structural-equality feature is independent from user-declared equality bounds.
+    pub(in crate::resolve) fn check_structural_equality_comparison(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        expression: ExprId,
+        original: [Ty; 2],
+        narrowed: [Ty; 2],
+    ) -> bool {
+        let diagnostic = names::INCOMPATIBLE_STRUCTURAL_CLASS_COMPARISON;
+        if !self.file.language.strict_equality_for_structural_classes
+            || diagnostic
+                .severity(self.file.language.reference.release())
+                .is_none()
+        {
+            return false;
+        }
+        let source = self.fed_source();
+        let context = TyCtx::new();
+        let classify = |ty: Ty| {
+            let classifier = ty
+                .kotlin_class_internal()
+                .and_then(|name| source.classifier(name));
+            let structural = classifier.as_ref().is_some_and(|class| {
+                class.is_annotation() || class.is_final() && (class.is_data || class.is_full_value)
+            });
+            let semantic = ty.canonical_semantic();
+            let has_builtin_check = semantic.is_numeric_or_char()
+                || matches!(semantic, Ty::Boolean | Ty::String | Ty::Unit)
+                || classifier
+                    .is_some_and(|class| class.is_enum() || class.value_underlying.is_some());
+            (structural, has_builtin_check)
+        };
+        let incompatible = |pair: [Ty; 2]| {
+            if pair.iter().any(|ty| {
+                ty.mentions_error()
+                    || ty.mentions_pending()
+                    || matches!(*ty, Ty::Nothing | Ty::Null)
+            }) {
+                return false;
+            }
+            let [left, right] =
+                pair.map(|ty| self.equality_comparison_head(scope, ty, &mut HashSet::default()));
+            let [(left_structural, left_builtin), (right_structural, right_builtin)] =
+                [left, right].map(classify);
+            (left_structural || right_structural)
+                && !(left_builtin || right_builtin)
+                && !is_subtype(&context, self, left, right)
+                && !is_subtype(&context, self, right, left)
+        };
+        let operands = if incompatible(original) {
+            original
+        } else if original != narrowed && incompatible(narrowed) {
+            narrowed
+        } else {
+            return false;
+        };
+        if !self.suppresses_diagnostic(diagnostic.as_str()) {
+            let [left, right] = operands.map(|ty| self.diagnostic_type_name(ty, &operands));
+            self.diags.warning_named(
+                self.span(expression),
+                diagnostic,
+                format!(
+                    "Comparison is always unsuccessful because '{left}' and '{right}' are incompatible types with structural equality."
+                ),
+            );
+        }
+        true
+    }
+
     pub(in crate::resolve) fn check_equality_bound_comparison(
         &mut self,
         scope: &CheckerScope<'_>,
@@ -136,6 +206,71 @@ impl Checker<'_> {
                 right: right_bound,
             },
         )
+    }
+
+    /// Only the checked override relation of the selected declaration can prove this bound.
+    pub(in crate::resolve) fn is_checked_equality_call(&self, expression: ExprId) -> bool {
+        let Some(ResolvedCall::Member(selected)) = self.resolved_calls.get(&expression) else {
+            return false;
+        };
+        let member = &selected.member;
+        if let Some(declaration) = member.stable_declaration {
+            return self.selected_any_equals_override(declaration).is_some();
+        }
+        let any = crate::types::wk::any();
+        member.external_identity.is_some()
+            && member.overridden_declarations.iter().any(|overridden| {
+                overridden.owner == any
+                    && overridden.name.as_ref() == "equals"
+                    && overridden.receiver.is_none()
+                    && overridden.params.as_ref() == [Ty::nullable(Ty::obj_name(any))]
+                    && overridden.ret == Ty::Boolean
+            })
+    }
+
+    pub(in crate::resolve) fn equality_bound_narrowing(
+        &self,
+        scope: &CheckerScope<'_>,
+        receiver: ExprId,
+        operand: ExprId,
+        direct_call: bool,
+    ) -> Option<(NarrowPath, Ty)> {
+        let checked_ty = *self.expr_types.get(receiver.0 as usize)?;
+        let receiver_ty = if direct_call {
+            self.receiver_intersection_view(scope, receiver)
+                .unwrap_or(checked_ty)
+        } else {
+            checked_ty
+        };
+        let bound = self.equality_bound_for_flow(scope, receiver_ty)?;
+        let path = self.expr_access_path(operand)?;
+        let declared = self.stable_path_ty(scope, &path, self.span(operand))?;
+        let bound = if !direct_call && declared.upper_bound_admits_null() {
+            bound
+        } else {
+            bound.non_null()
+        };
+        self.receiver_is_assignable(bound, declared)
+            .then_some((path, bound))
+    }
+
+    /// The bound proved by equality also applies when the receiver's type has several conjuncts.
+    /// A nullable receiver can compare equal to null without dispatching to `equals`.
+    pub(in crate::resolve) fn equality_bound_for_flow(
+        &self,
+        scope: &CheckerScope<'_>,
+        receiver: Ty,
+    ) -> Option<Ty> {
+        if !self.file.language.strict_equality {
+            return None;
+        }
+        let head = self.equality_comparison_head(scope, receiver, &mut HashSet::default());
+        let bound = self.comparison_bound(receiver, head)?;
+        Some(if receiver.upper_bound_admits_null() {
+            Ty::nullable(bound)
+        } else {
+            bound
+        })
     }
 
     fn comparison_bound(&self, receiver: Ty, head: Ty) -> Option<Ty> {

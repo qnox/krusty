@@ -10,7 +10,9 @@
 
 use crate::fx_hash::{HashMap, HashSet};
 
-use crate::fir::{CallableId, ResolvedFunctionOverrideTarget, ResolvedPropertyOverrideTarget};
+use crate::fir::{
+    CallableId, PropertyId, ResolvedFunctionOverrideTarget, ResolvedPropertyOverrideTarget,
+};
 use crate::ir::{ClassId, FunId, IrFile, IrLocalPropertyLayout};
 use crate::types::{Ty, TypeName};
 
@@ -28,6 +30,9 @@ pub enum InterfaceEntry {
     /// The body an interface another file of the module declares, which that file defines under
     /// the member's module symbol.
     ModuleFunction(CallableId),
+    /// The body of a property accessor an interface another file of the module declares, which
+    /// that file defines under the accessor's module symbol.
+    ModuleAccessor { property: PropertyId, setter: bool },
     /// What the interface table of the class's superclass laid out by another file holds at this
     /// number, where that is no class slot's member: an interface default, or a bridge.
     Inherited,
@@ -474,11 +479,23 @@ pub(super) fn supplied(
     }) else {
         return Ok(InterfaceEntry::Slot(Slot::Abstract));
     };
-    if let PlanKey::Callable(callable) = declaration.member {
-        let elsewhere = !ir.checked_callable_functions.contains_key(&callable);
-        if (instantiable || template) && elsewhere && declaration.bridged_from.is_none() {
-            return Ok(InterfaceEntry::ModuleFunction(callable));
+    match declaration.member {
+        PlanKey::Callable(callable) => {
+            let elsewhere = !ir.checked_callable_functions.contains_key(&callable);
+            if (instantiable || template) && elsewhere && declaration.bridged_from.is_none() {
+                return Ok(InterfaceEntry::ModuleFunction(callable));
+            }
         }
+        PlanKey::Getter(property) | PlanKey::Setter(property) => {
+            let elsewhere = !ir.local_property_layouts.contains_key(&property);
+            if (instantiable || template) && elsewhere && declaration.bridged_from.is_none() {
+                return Ok(InterfaceEntry::ModuleAccessor {
+                    property,
+                    setter: matches!(declaration.member, PlanKey::Setter(_)),
+                });
+            }
+        }
+        _ => {}
     }
     declared_body(ir, declaration, instantiable).map(InterfaceEntry::Slot)
 }
@@ -490,7 +507,7 @@ fn declared_body(
 ) -> Result<Slot, Unsupported> {
     let interface = || declaration.interface.render().replace('/', ".");
     let method = |fid: FunId| {
-        if ir.functions[fid as usize].body.is_some() {
+        if ir.has_implementation(fid) {
             Slot::Function(fid)
         } else {
             Slot::Abstract
@@ -585,4 +602,40 @@ fn declared_body(
             Ok(body)
         }
     }
+}
+
+/// Every accessor body of an interface property this file declares, with the property and
+/// whether the function is its setter: the defaults another file's class reaches through
+/// [`InterfaceEntry::ModuleAccessor`], which this file defines under the accessor's module
+/// identity. Ordered by property, getter first.
+pub fn interface_accessor_bodies(ir: &IrFile) -> Vec<(FunId, PropertyId, bool)> {
+    let mut bodies = Vec::new();
+    for (&property, layout) in &ir.local_property_layouts {
+        let (getter, setter) = match layout {
+            IrLocalPropertyLayout::Member {
+                interface: true,
+                getter,
+                setter,
+                ..
+            } => (*getter, *setter),
+            IrLocalPropertyLayout::MemberExtension {
+                interface: true,
+                getter,
+                setter,
+                ..
+            } => (Some(*getter), *setter),
+            _ => continue,
+        };
+        for (function, is_setter) in getter
+            .map(|getter| (getter, false))
+            .into_iter()
+            .chain(setter.map(|setter| (setter, true)))
+        {
+            if ir.functions[function as usize].body.is_some() {
+                bodies.push((function, property, is_setter));
+            }
+        }
+    }
+    bodies.sort_by_key(|&(_, property, setter)| (property.raw(), setter));
+    bodies
 }

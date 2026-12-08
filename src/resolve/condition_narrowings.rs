@@ -92,21 +92,21 @@ impl Checker<'_> {
                     let Expr::BoolLit(literal) = self.file.expr(literal) else {
                         continue;
                     };
-                    if self.expr_types[condition.0 as usize].non_null() != Ty::Boolean {
+                    let condition_ty = self.expr_types[condition.0 as usize];
+                    if condition_ty.non_null() != Ty::Boolean {
                         continue;
                     }
-                    let condition_truth = if (op == BinOp::Eq) == truth {
-                        *literal
-                    } else {
-                        !*literal
-                    };
-                    self.collect_condition_narrowings(
-                        scope,
-                        condition,
-                        condition_truth,
-                        out,
-                        declined,
-                    );
+                    let equals_literal = (op == BinOp::Eq) == truth;
+                    // A nullable Boolean can differ from either literal by being null.
+                    if equals_literal || !condition_ty.upper_bound_admits_null() {
+                        self.collect_condition_narrowings(
+                            scope,
+                            condition,
+                            *literal == equals_literal,
+                            out,
+                            declined,
+                        );
+                    }
                     // Projecting the Boolean value must not discard facts established by the
                     // equality expression itself. In particular, a true `x?.p == true` also
                     // proves that the safe-call receiver `x` was non-null.

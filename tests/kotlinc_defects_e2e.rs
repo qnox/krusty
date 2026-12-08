@@ -197,6 +197,9 @@ const NULL_CAST_TO_NON_NULL_TYPE: &str = include_str!("kotlinc_defects/nullCastT
 const NULL_CAST_TO_NON_NULL_TYPE_PARAMETER: &str =
     include_str!("kotlinc_defects/nullCastToNonNullTypeParameter.kt");
 
+/// `NullablePrimitiveUnboxTraps`: a null `Array<Int?>` element unboxed to `Int`.
+const NULL_ARRAY_ELEMENT_UNBOX: &str = include_str!("kotlinc_defects/nullArrayElementUnbox.kt");
+
 /// `ReadOnlyCollectionIsNoMutableCollection`: a read-only `listOf` asked whether it is a
 /// `MutableList`.
 const READ_ONLY_LIST_IS_MUTABLE_LIST: &str =
@@ -328,6 +331,19 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             separate_fragments: false,
             with_defect: Outcome::Answer("<absent>".to_string()),
             fixed: Outcome::Answer("null".to_string()),
+            wasm: None,
+            otherwise: &[],
+        }),
+        Quirk::NativeReflectionRejectsRecursiveTypeParameterBounds => Some(Defect {
+            fixed_on: &[KotlincPlatform::Jvm],
+            source: include_str!("kotlinc_defects/recursiveCallableReturnType.kt"),
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Answer(
+                "Type parameters with recursive bounds are not yet supported in reflection"
+                    .to_string(),
+            ),
+            fixed: Outcome::Answer("OK".to_string()),
             wasm: None,
             otherwise: &[],
         }),
@@ -701,6 +717,16 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             wasm: None,
             otherwise: &[],
         }),
+        Quirk::NullablePrimitiveUnboxTraps => Some(Defect {
+            fixed_on: &[KotlincPlatform::Jvm],
+            source: NULL_ARRAY_ELEMENT_UNBOX,
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Trap,
+            fixed: Outcome::Answer("OK".to_string()),
+            wasm: None,
+            otherwise: &[],
+        }),
         Quirk::ReadOnlyCollectionIsNoMutableCollection => Some(Defect {
             fixed_on: &[KotlincPlatform::Jvm],
             source: READ_ONLY_LIST_IS_MUTABLE_LIST,
@@ -760,6 +786,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         | Quirk::CompanionExtensionMetadataUsesStaticFlag
         | Quirk::TailrecDotlessCallReportedAtOperator
         | Quirk::BoundFunctionReferenceNumbersReceiver
+        | Quirk::ContextualFunctionReferenceUsesReceiverSlot
         | Quirk::TailrecUnitObjectReturnFollowsCall
         | Quirk::NamedArgumentsMoveUnboundCallableReferences
         | Quirk::ValueMismatchUsesOuterExpressionSpan
@@ -783,6 +810,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         | Quirk::ReturnValueCheckerHasNoDefaultMode
         | Quirk::LambdaContextParametersOmittedFromLocals
         | Quirk::StringLengthIsFoldedInBodies
+        | Quirk::CharCodeOfConstantIsFolded
         | Quirk::FeaturePreReleaseBoundIsInclusive
         | Quirk::ConstantGotoNotThreadedToComparison
         | Quirk::NanResultFoldedToConstant
@@ -912,6 +940,32 @@ fn the_flag_of_each_quirks_kind_fixes_it() {
     }
 }
 
+/// A null `Array<Int?>` element unboxed to `Int` throws a catchable `NullPointerException` on the
+/// JVM, including when `-Xfix-kotlinc-defects` names the Wasm trap.
+#[test]
+fn a_null_array_element_unbox_throws_a_catchable_npe_on_the_jvm() {
+    let defect = defect(Quirk::NullablePrimitiveUnboxTraps).expect("the defect has a program");
+    let fixed = defect.fixed.clone();
+    assert_eq!(
+        kotlinc_outcome(KotlincPlatform::Jvm, &defect),
+        Some(fixed.clone())
+    );
+    assert_eq!(
+        krusty_outcome(KotlincPlatform::Jvm, &defect, &[]),
+        Some(fixed.clone())
+    );
+    for flag in [
+        "-Xfix-kotlinc-defects",
+        "-Xfix-kotlinc-defects=NullablePrimitiveUnboxTraps",
+    ] {
+        assert_eq!(
+            krusty_outcome(KotlincPlatform::Jvm, &defect, &[flag]),
+            Some(fixed.clone()),
+            "{flag}"
+        );
+    }
+}
+
 /// On a platform without the quirk, such as the JVM for a platform behavior, kotlinc and krusty
 /// already give the fixed outcome.
 #[test]
@@ -1011,18 +1065,15 @@ fn kotlinc_outcome(platform: KotlincPlatform, defect: &Defect) -> Option<Outcome
     let source = defect.source;
     match platform {
         KotlincPlatform::Jvm => {
-            let java = java_classes(defect);
+            let classpath = jvm_dependencies(defect);
             let mut arguments = common::language_directives::kotlinc_args(source);
-            if let Some(java) = &java {
-                arguments.extend(["-cp".to_string(), path_text(java)]);
-            }
+            arguments.extend(classpath_flag(&classpath).into_iter().flatten());
             let (code, _) = common::reference_compiler_run(&[("Main.kt", source)], &arguments);
             Some(if code != 0 {
                 Outcome::Rejected
             } else {
                 Outcome::Answer(common::kotlinc_box_result_with_classpath(
-                    source,
-                    java.as_slice(),
+                    source, &classpath,
                 ))
             })
         }
@@ -1129,18 +1180,32 @@ fn krusty_outcome(
     }
 }
 
-/// The directory javac compiles `defect`'s Java sources into, when it has any.
-fn java_classes(defect: &Defect) -> Option<std::path::PathBuf> {
-    if defect.java.is_empty() {
-        return None;
+/// Dependencies the fixture requires for both JVM compilation and execution.
+fn jvm_dependencies(defect: &Defect) -> Vec<std::path::PathBuf> {
+    let mut dependencies = Vec::new();
+    if krusty::conformance::extra_libs(defect.source).reflect {
+        dependencies.push(
+            krusty::toolchain::dist_jar("kotlin-reflect.jar")
+                .expect("the fixture requests the pinned kotlin-reflect.jar"),
+        );
     }
-    let sources = defect
-        .java
-        .iter()
-        .map(|(name, text)| (name.to_string(), text.to_string()))
-        .collect::<Vec<_>>();
-    let (classes, _) = common::javac_compile(&sources, &[]).expect("javac compiles the Java");
-    Some(classes)
+    if !defect.java.is_empty() {
+        let sources = defect
+            .java
+            .iter()
+            .map(|(name, text)| (name.to_string(), text.to_string()))
+            .collect::<Vec<_>>();
+        let (classes, _) = common::javac_compile(&sources, &[]).expect("javac compiles the Java");
+        dependencies.push(classes);
+    }
+    dependencies
+}
+
+fn classpath_flag(classpath: &[std::path::PathBuf]) -> Option<[String; 2]> {
+    (!classpath.is_empty()).then(|| {
+        let paths = std::env::join_paths(classpath).expect("join the JVM fixture classpath");
+        ["-cp".to_owned(), path_text(Path::new(&paths))]
+    })
 }
 
 /// The source directive spellings that the Krusty CLI accepts for either release.
@@ -1159,17 +1224,14 @@ fn path_text(path: &Path) -> String {
 
 fn krusty_jvm_outcome(defect: &Defect, arguments: &[&str]) -> Outcome {
     let source = defect.source;
-    let java = java_classes(defect);
+    let dependencies = jvm_dependencies(defect);
     let work = common::scratch_dir().expect("allocate the CLI fixture");
     let path = work.join("Main.kt");
     let output = work.join("out");
     std::fs::write(&path, source).expect("write the CLI fixture");
     let result = std::process::Command::new(common::krusty_binary())
         .args(["-d", output.to_str().expect("UTF-8 output"), "-no-reflect"])
-        .args(
-            java.iter()
-                .flat_map(|java| ["-cp".to_string(), path_text(java)]),
-        )
+        .args(classpath_flag(&dependencies).into_iter().flatten())
         .args(language_arguments(source))
         .args(arguments)
         .arg(&path)
@@ -1184,7 +1246,7 @@ fn krusty_jvm_outcome(defect: &Defect, arguments: &[&str]) -> Outcome {
     let _ = std::fs::remove_dir_all(work);
     let box_class = common::find_box_class(&classes).expect("a box() class");
     let mut classpath = vec![common::stdlib_jar()];
-    classpath.extend(java);
+    classpath.extend(dependencies);
     Outcome::Answer(common::run_box(&classes, &box_class, &classpath).expect("box() answers"))
 }
 
