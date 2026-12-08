@@ -37,21 +37,10 @@ pub(super) fn finalize_inherited_superclass_members(
             if !ir.target_represents(member.superclass) {
                 continue;
             }
-            let owner = ir.classes[class as usize].fq_name;
-            let declared = ir.function_overrides.get(&owner).is_some_and(|edges| {
-                edges.iter().any(|edge| {
-                    member
-                        .forwarder
-                        .overridden
-                        .iter()
-                        .any(|overridden| overridden.target == edge.overridden)
-                })
-            });
-            if declared {
-                continue;
-            }
+            // The same published members number the class's forwarder slots. An existing
+            // override edge records the inherited declaration and supplies no body for its slot.
             let receiver = ir.add_expr(IrExpr::GetValue(0));
-            let result = delegated_call(index, ir, &member.forwarder.call, receiver)?;
+            let result = delegated_call(ir, &member.forwarder.call, receiver)?;
             add_function_forwarder(
                 index,
                 ir,
