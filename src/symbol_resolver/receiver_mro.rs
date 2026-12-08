@@ -90,7 +90,7 @@ fn receiver_type_args_match(
         .iter()
         .zip(recv.type_args().iter())
         .all(|(&d, &r)| {
-            if declared_wildcard(d) || nullable_declared_wildcard(d) || erased_top(r) {
+            if declared_wildcard(d) || nullable_declared_wildcard(d) || r.is_raw_projection() {
                 return true;
             }
             match d.kind() {

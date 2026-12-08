@@ -37,6 +37,29 @@ fn receiver_operator_and_callable_reference_errors_match_kotlinc_exactly() {
 }
 
 #[test]
+fn projected_receivers_reject_inapplicable_extension_properties() {
+    assert_error_parity(&[r#"package p
+
+class Box<T>
+class Other
+
+val Box<String>.only: Int get() = 0
+val Box<String>.shared: Int get() = 0
+val Other.shared: Int get() = 0
+var Box<String>.mutable: Int
+    get() = 0
+    set(value) {}
+
+fun probe(box: Box<*>) {
+    box.only
+    box.shared
+    box.mutable
+    box.missing
+}
+"#]);
+}
+
+#[test]
 fn an_empty_upper_bound_intersection_keeps_the_callable_reference_adapter() {
     use super::common;
     use krusty::kotlin_version::{environment_release, KotlinVersion};
