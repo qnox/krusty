@@ -352,8 +352,7 @@ impl<'a> Evaluator<'a> {
                     .context
                     .resolved_calls
                     .get(&expression)
-                    .and_then(ResolvedCall::compiler_intrinsic)
-                    == Some(CompilerIntrinsic::StringGet) =>
+                    .is_some_and(is_string_get) =>
             {
                 let [index] = indices.as_slice() else {
                     return None;
@@ -363,20 +362,22 @@ impl<'a> Evaluator<'a> {
                 self.string_index(expression, receiver, index, ty)
             }
             Expr::Call { callee, args } if args.len() == 1 => {
-                let intrinsic = self
-                    .context
-                    .resolved_calls
-                    .get(&expression)
-                    .and_then(ResolvedCall::compiler_intrinsic)?;
+                let selected = self.context.resolved_calls.get(&expression)?;
+                let intrinsic = if is_string_get(selected) {
+                    None
+                } else {
+                    Some(selected.compiler_intrinsic()?)
+                };
                 let Expr::Member { receiver, .. } = self.context.file.expr(*callee) else {
                     return None;
                 };
                 let receiver = self.evaluate(*receiver, None)?;
                 let argument = self.evaluate(args[0], None)?;
-                if intrinsic == CompilerIntrinsic::StringGet {
-                    self.string_index(expression, receiver, argument, ty)
-                } else {
-                    evaluate_primitive_intrinsic(intrinsic, receiver, argument, ty)
+                match intrinsic {
+                    Some(intrinsic) => {
+                        evaluate_primitive_intrinsic(intrinsic, receiver, argument, ty)
+                    }
+                    None => self.string_index(expression, receiver, argument, ty),
                 }
             }
             _ => None,
@@ -533,6 +534,16 @@ pub(super) fn intrinsic_const_enum_entry<'a>(
         .intrinsic_const_evaluation
         .then(|| context.resolved_enum_entries.get(&receiver))
         .flatten()
+}
+
+/// Match the selected declaration; an extension named `get` is a different callable.
+fn is_string_get(selected: &ResolvedCall) -> bool {
+    matches!(selected, ResolvedCall::Member(call)
+        if call.member.declaration_owner
+            == Some(crate::types::SemanticCallableOwner::Classifier(crate::types::wk::string()))
+            && call.member.name == "get"
+            && call.member.params.as_slice() == [Ty::Int]
+            && call.member.ret == Ty::Char)
 }
 
 /// The value of a `String` extension kotlinc's evaluator folds, over a constant receiver and the
