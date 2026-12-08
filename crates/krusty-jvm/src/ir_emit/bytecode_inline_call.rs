@@ -1712,7 +1712,7 @@ impl Emitter<'_> {
                     }
                     bound_at[label.index()] = Some(code.bytes.len());
                 }
-                Node::Line { line, .. } => code.inlined_line(*line),
+                Node::Line { line, start } => code.copy_inlined_line(*line, labels[start.index()]),
                 Node::Insn(_) if is_before_inline_marker(node) => {
                     let saves = shapes[at]
                         .as_ref()

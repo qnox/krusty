@@ -94,6 +94,13 @@ impl Emitter<'_> {
             true,
             code,
         );
+        let mut discard_after_frame = discard_after_frame;
+        if discard_after_frame.is_some() && self.active_safe_call_selector_contains(block) {
+            // The guard restores the caller's line after the copied selector discards its result.
+            if let Some(words) = discard_after_frame.take() {
+                discard_stack_words(words, code);
+            }
+        }
         let mut anchored = false;
         if !self.ir.callable_scopes.contains(&block) {
             self.close_external_inline_frame(block, code);

@@ -1262,7 +1262,7 @@ impl Emitter<'_> {
             locals: &locals,
         };
         self.cw
-            .read_emitted_code(ACC_STATIC, "invoke", descriptor, &code)
+            .read_emitted_code(ACC_STATIC, "invoke", descriptor, &code, scratch)
     }
 }
 
