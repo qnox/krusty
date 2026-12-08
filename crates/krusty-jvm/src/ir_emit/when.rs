@@ -279,6 +279,10 @@ impl Emitter<'_> {
         // of comparisons. Everything above (the result type, the statement/value decision, the entry
         // height) applies unchanged; only the dispatch differs.
         if let Some(mut plan) = self.switch_plan(branches) {
+            // A nullable Unit join uses the same class descriptor as boxed Unit. Its arms still
+            // supply their own values, including null.
+            let coerces_to_unit = result_ty == Ty::Unit
+                || self.ir.when_result_type(expression) == Some(krusty::types::Ty::Unit);
             let (is_stmt, result_ty, keeps_value, terminal_target) =
                 if discarded && exhaustive && result_ty == Ty::Unit {
                     (false, Ty::obj("kotlin/Unit"), !keeps_unit, None)
@@ -290,6 +294,7 @@ impl Emitter<'_> {
             }
             self.emit_switch(
                 &plan,
+                coerces_to_unit,
                 Emission::new(is_stmt, result_ty, entry_height, end, terminal_target),
                 code,
             );

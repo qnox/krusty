@@ -22,10 +22,24 @@ fun distinctSubjects() = when {
     else -> 3
 }
 
+private fun unitValue() {}
+
+fun nullableUnitNoMatch() = when ("A") {
+    "B" -> unitValue()
+    else -> null
+}
+
+fun nullableUnitMatch() = when ("A") {
+    "A" -> unitValue()
+    else -> null
+}
+
 fun box(): String {
     if (single() != 1) return "single"
     if (noMatch() != 2) return "noMatch"
     if (collision() != 2) return "collision"
     if (distinctSubjects() != 2) return "distinctSubjects"
+    if (nullableUnitNoMatch() != null) return "nullableUnitNoMatch"
+    if (nullableUnitMatch() == null) return "nullableUnitMatch"
     return "OK"
 }

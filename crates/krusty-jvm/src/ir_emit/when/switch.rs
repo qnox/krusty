@@ -198,6 +198,7 @@ impl Emitter<'_> {
     pub(in crate::ir_emit) fn emit_switch(
         &mut self,
         plan: &SwitchPlan,
+        coerces_to_unit: bool,
         emission: Emission,
         code: &mut CodeBuilder,
     ) {
@@ -226,7 +227,7 @@ impl Emitter<'_> {
         for (label, body) in branch_labels.iter().zip(&plan.bodies) {
             self.bind(*label, code);
             code.set_stack(emission.entry_height);
-            if self.emit_switch_body(*body, &emission, code) {
+            if self.emit_switch_body(*body, coerces_to_unit, &emission, code) {
                 code.goto(merge);
             }
         }
@@ -234,7 +235,7 @@ impl Emitter<'_> {
         code.set_stack(emission.entry_height);
         match plan.default {
             Some(body) => {
-                if self.emit_switch_body(body, &emission, code)
+                if self.emit_switch_body(body, coerces_to_unit, &emission, code)
                     && emission.terminal_target.is_some()
                 {
                     code.goto(merge);
@@ -317,7 +318,13 @@ impl Emitter<'_> {
     }
 
     /// Emit one case body and report whether it reaches the merge.
-    fn emit_switch_body(&mut self, body: u32, emission: &Emission, code: &mut CodeBuilder) -> bool {
+    fn emit_switch_body(
+        &mut self,
+        body: u32,
+        coerces_to_unit: bool,
+        emission: &Emission,
+        code: &mut CodeBuilder,
+    ) -> bool {
         if emission.is_stmt {
             self.emit(body, code);
             !self.discarding_diverges(body)
@@ -328,7 +335,7 @@ impl Emitter<'_> {
             let unit = self.cw.fieldref("kotlin/Unit", "INSTANCE", "Lkotlin/Unit;");
             code.getstatic(unit, 1);
             true
-        } else if emission.result_ty == Ty::obj("kotlin/Unit") && !self.yields_unit(body) {
+        } else if coerces_to_unit && !self.yields_unit(body) {
             // A `when` ending in an open `else -> if` is `Unit` without changing its other arms'
             // types: kotlinc discards such an arm's value and materializes the join's `Unit`.
             self.emit(body, code);
