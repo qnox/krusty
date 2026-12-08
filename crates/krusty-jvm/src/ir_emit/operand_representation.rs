@@ -553,8 +553,10 @@ impl Emitter<'_> {
                     arg,
                     ..
                 } => expression = *arg,
+                // A suspension the coroutine transformer closes is already unboxed at its result.
                 IrExpr::InvokeFunction { args, .. } => {
-                    return krusty::jvm::names::uses_function_n(args.len());
+                    return krusty::jvm::names::uses_function_n(args.len())
+                        && self.transformed_result(expression).is_none();
                 }
                 _ => return false,
             }
