@@ -102,6 +102,21 @@ struct ClassRole {
     sam: Option<Box<krusty::ir::IrSamTarget>>,
     /// A checked callable-reference adapter implements the SAM directly in explicit class mode.
     sam_reference: bool,
+    /// `-Xlambdas=class` is the strategy: a function type wider than `Function22` then still
+    /// extends `kotlin.jvm.internal.Lambda`, which `indy` leaves to a plain `Object` subclass.
+    class_lambdas: bool,
+}
+
+/// Whether a source lambda class extends `kotlin.jvm.internal.Lambda`. kotlinc's lambda for a
+/// function type wider than `Function22` (a `FunctionN`) extends `Object` instead, except under
+/// an explicit `-Xlambdas=class`; a SAM-converted lambda always extends `Object`.
+pub(crate) fn extends_kotlin_lambda(
+    has_source_origin: bool,
+    is_sam: bool,
+    arity: usize,
+    class_lambdas: bool,
+) -> bool {
+    has_source_origin && !is_sam && (class_lambdas || !krusty::jvm::names::uses_function_n(arity))
 }
 
 #[derive(Clone, Copy)]
@@ -1043,6 +1058,7 @@ pub(super) fn realize(
                         lambda_origin: kotlin_lambda,
                         sam: None,
                         sam_reference: false,
+                        class_lambdas,
                     },
                 );
             }
@@ -1495,15 +1511,16 @@ fn declare_class(
         lambda_origin,
         sam,
         sam_reference,
+        class_lambdas,
     } = role;
     let mut class = krusty::ir::IrClass::synthetic(site.class);
-    // A function type wider than `Function22` is a `FunctionN`, which kotlinc's lambda class
-    // implements directly over `Object`: `Lambda` carries only the numbered function arities.
     class.superclass = krusty::types::type_name(
-        if lambda_origin.is_some()
-            && sam.is_none()
-            && !krusty::jvm::names::uses_function_n(signature.params.len())
-        {
+        if extends_kotlin_lambda(
+            lambda_origin.is_some(),
+            sam.is_some(),
+            signature.params.len(),
+            class_lambdas,
+        ) {
             "kotlin/jvm/internal/Lambda"
         } else {
             "java/lang/Object"
