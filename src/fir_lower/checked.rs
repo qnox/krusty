@@ -259,6 +259,7 @@ impl BodyLowering<'_> {
                 super::external_references::ExternalReferenceReceivers {
                     dispatch: dispatch_receiver,
                     extension: extension_receiver,
+                    contexts: context_arguments,
                 },
                 substitutions,
                 adaptation,
