@@ -106,7 +106,6 @@ coroutines/kt51530.kt
 coroutines/longRangeInSuspendCall.kt
 coroutines/nestedTryCatch.kt
 coroutines/returnsNothing1.kt
-coroutines/stopAfter.kt
 coroutines/suspendFunctionAsCoroutine/handleException.kt
 coroutines/suspendFunctionAsCoroutine/superCall.kt
 coroutines/suspendFunctionAsCoroutine/superCallAbstractClass.kt
