@@ -51,6 +51,7 @@ pub(super) use lists::realizes_dependency_getter;
 mod local_delegates;
 mod maps;
 mod module_abi;
+mod native_pointers;
 mod nominal_descriptors;
 mod object_entries;
 mod objects;
@@ -62,6 +63,7 @@ mod scope;
 mod statics;
 mod strings;
 mod type_checks;
+use type_checks::CastFacts;
 mod type_of;
 mod unsigned;
 
@@ -71,7 +73,6 @@ use cranelift_codegen::ir::{
     types, Block, BlockArg, InstBuilder, Signature, StackSlotData, StackSlotKind, TrapCode,
 };
 use cranelift_codegen::ir::{FuncRef, Inst, Type, Value};
-use cranelift_codegen::isa::CallConv;
 use cranelift_codegen::settings::{self, Configurable};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_module::{DataDescription, DataId, FuncId, Linkage, Module};
@@ -335,6 +336,7 @@ pub fn lower_file(
         imports: imported_functions::ImportedFunctions::new(imported_abis),
         data_imports: HashMap::default(),
         type_of_objects: HashMap::default(),
+        type_parameter_classifiers: HashMap::default(),
         static_classes: HashMap::default(),
         comdat_objects: Vec::new(),
         nominal_descriptors: HashMap::default(),
@@ -575,7 +577,8 @@ struct FileLowering<'a> {
     /// Runtime data this file imports (the built-in type descriptors), by symbol.
     data_imports: HashMap<String, DataId>,
     /// The static `KType` object of each distinct type a `typeOf` in this file names.
-    type_of_objects: HashMap<Ty, DataId>,
+    type_of_objects: HashMap<(Ty, Option<krusty::types::TyParamName>), DataId>,
+    type_parameter_classifiers: HashMap<krusty::types::TyParamName, DataId>,
     /// The static `KClass` of each descriptor a `typeOf` classifier names.
     static_classes: HashMap<DataId, DataId>,
     /// The program-wide static objects this file emits, each the COMDAT group of its own section.
@@ -681,17 +684,13 @@ struct FileLowering<'a> {
 
 impl<'a> FileLowering<'a> {
     fn signature_of(&self, params: &[Ty], ret: Ty) -> Result<Signature, Unsupported> {
-        let mut signature = Signature::new(CallConv::SystemV);
-        for param in params {
-            match self.carrier(parameter_slot(*param)).abi_param() {
-                Some(abi) => signature.params.push(abi),
-                None => return Err("a `Unit` parameter".into()),
-            }
-        }
-        if let Some(abi) = self.carrier(ret).abi_param() {
-            signature.returns.push(abi);
-        }
-        Ok(signature)
+        carrier::signature(
+            self.module.target_config(),
+            params
+                .iter()
+                .map(|&param| self.carrier(parameter_slot(param))),
+            self.carrier(ret),
+        )
     }
 
     /// The signature of an IR function: a method takes its receiver first.
@@ -1979,6 +1978,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 arg,
                 type_operand,
                 erased,
+                same_erased_upper_bound,
                 klib,
                 ..
             } => {
@@ -2001,7 +2001,10 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                         op,
                         arg,
                         type_operand,
-                        erased,
+                        CastFacts {
+                            erased,
+                            same_erased_upper_bound,
+                        },
                         self.file.ir.declaration_result_coercions.contains(&id),
                         klib.native.function_interface,
                     )
@@ -2252,6 +2255,17 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                     && self.is_array_size(*target) =>
             {
                 self.intrinsic(IrIntrinsic::ArraySize, *result, Some(*receiver), &[])
+            }
+            IrExpr::Checked(ref checked_op)
+                if let IrCheckedOperation::ExternalPropertyRead {
+                    target,
+                    receiver: Some(receiver),
+                    result,
+                    ..
+                } = &**checked_op
+                    && self.is_address_value_read(*target) =>
+            {
+                self.address_value_read(*receiver, *result)
             }
             IrExpr::Checked(ref checked_op)
                 if let IrCheckedOperation::ExternalPropertyRead {
@@ -2827,9 +2841,16 @@ mod tests {
 
     #[test]
     fn only_a_verified_build_runs_the_cranelift_verifier() {
-        let target = NativeTarget::host().expect("a supported host");
-        assert!(!isa_for(target, false).unwrap().flags().enable_verifier());
-        assert!(isa_for(target, true).unwrap().flags().enable_verifier());
+        for &target in NativeTarget::ALL {
+            assert!(
+                !isa_for(target, false).unwrap().flags().enable_verifier(),
+                "{target}"
+            );
+            assert!(
+                isa_for(target, true).unwrap().flags().enable_verifier(),
+                "{target}"
+            );
+        }
     }
 }
 

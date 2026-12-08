@@ -3,7 +3,6 @@
 
 use super::*;
 use crate::diag::names::AMBIGUOUS_ANNOTATION_ARGUMENT;
-use crate::kotlin_version::KotlinVersion;
 use crate::symbol_resolver::ScopedValue;
 
 impl Checker<'_> {
@@ -11,19 +10,8 @@ impl Checker<'_> {
         &self,
         annotation: TypeName,
     ) -> Option<(&'static str, TypeName)> {
-        if !self.file.language.reference.at_least(KotlinVersion::V2_5_0) {
-            return None;
-        }
-        let (parameter, classifier) = if annotation == type_name("kotlin/annotation/Target") {
-            ("allowedTargets", "kotlin/annotation/AnnotationTarget")
-        } else if annotation == type_name("kotlin/Deprecated") {
-            ("level", "kotlin/DeprecationLevel")
-        } else if annotation == type_name("java/lang/annotation/Target") {
-            ("value", "java/lang/annotation/ElementType")
-        } else {
-            return None;
-        };
-        Some((parameter, type_name(classifier)))
+        self.compiler_required_annotation(annotation)?
+            .enum_parameter(self.file.language.reference.release())
     }
 
     pub(super) fn report_required_enum_argument(&mut self, argument: ExprId, expected: TypeName) {

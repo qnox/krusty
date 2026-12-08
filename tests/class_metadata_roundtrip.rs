@@ -49,6 +49,7 @@ fn class_info_within(
         meta: decode_metadata_within(&raw, internal, enclosing)
             .expect("round-trip metadata decodes"),
         signature: None,
+        class_type_nullability: None,
         retention: None,
         annotations: Vec::new(),
         kotlin_targets: Vec::new(),

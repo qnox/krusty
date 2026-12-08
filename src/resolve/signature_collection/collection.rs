@@ -20,13 +20,9 @@ use crate::resolve::local_class_scope::inner_class_enclosing_type_parameters;
 /// Stub positions grouped by source file. Signature collection used to scan every stub in the
 /// module once per classifier; a file only needs its own declarations.
 fn stub_positions_by_source(headers: &crate::fir::StreamedHeaderModule) -> Vec<Vec<usize>> {
-    let mut by_source = Vec::new();
+    let mut by_source = vec![Vec::new(); headers.sources.len()];
     for (position, stub) in headers.stubs.iter().enumerate() {
-        let source = stub.source.raw() as usize;
-        if by_source.len() <= source {
-            by_source.resize(source + 1, Vec::new());
-        }
-        by_source[source].push(position);
+        by_source[stub.source.raw() as usize].push(position);
     }
     by_source
 }
@@ -43,14 +39,8 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
     let compact_local_contexts = pass_one.map(|pass_one| pass_one.local_contexts);
     let replaced_expects = pass_one.map_or(&[][..], |pass_one| pass_one.replaced_expects);
     let stubs_by_source = compact_headers.map(stub_positions_by_source);
-    let (universe, mut generated_classifiers) = plugin_source_type_universe(
-        files,
-        &*libraries,
-        diags,
-        compact_headers,
-        compact_local_contexts,
-        frontend_plugins,
-    );
+    let (universe, mut generated_classifiers) =
+        plugin_source_type_universe(files, &*libraries, diags, pass_one, frontend_plugins);
     let SourceTypeUniverse {
         file_type_aliases,
         source_packages,
@@ -84,12 +74,7 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
     };
 
     // Pass 2: resolve signatures/properties against the now-complete type universe.
-    let mut table = SymbolTable {
-        source_fragments: crate::source::SourceFragments::new(
-            files.iter().map(|file| file.fragment),
-        ),
-        ..SymbolTable::default()
-    };
+    let mut table = SymbolTable::for_sources(files.iter().map(|file| file.fragment), target);
     table
         .source_fragments
         .publish_replaced_expects(replaced_expects.iter().copied());
@@ -268,54 +253,13 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
             }
         }
     }
-    // Pre-seed identity-keyed declaration headers from ALL files so lightweight initializer
-    // inference is independent of declaration order. These are the exact flags later moved onto
-    // each canonical `ClassSig`, not a parallel simple-name object index.
-    if let Some(headers) = compact_headers {
-        publish_compact_parser_classifier_identities(
-            compact_local_contexts,
-            files.len(),
-            &mut table,
-        );
-        for stub in headers
-            .stubs
-            .iter()
-            .filter(|stub| stub.kind == crate::fir::DeclarationKind::Classifier)
-        {
-            let (_, internal) = compact_classifier_identity(headers, stub)
-                .expect("a compact classifier must retain its stable identity");
-            table.source_class_headers.insert(
-                internal,
-                SourceClassHeader {
-                    flags: streamed_source_class_flags(headers, stub),
-                    direct_supertypes: source_direct_supertypes
-                        .get(&internal)
-                        .cloned()
-                        .unwrap_or_default()
-                        .into(),
-                },
-            );
-        }
-    } else {
-        for file in files {
-            for &declaration in &file.decls {
-                if let Decl::Class(class) = file.decl(declaration) {
-                    let internal = type_name(&class_internal(file, &class.name));
-                    table.source_class_headers.insert(
-                        internal,
-                        SourceClassHeader {
-                            flags: source_class_flags(class),
-                            direct_supertypes: source_direct_supertypes
-                                .get(&internal)
-                                .cloned()
-                                .unwrap_or_default()
-                                .into(),
-                        },
-                    );
-                }
-            }
-        }
-    }
+    publish_source_classifier_headers(
+        &mut table,
+        files,
+        compact_headers,
+        compact_local_contexts,
+        &source_direct_supertypes,
+    );
     // Same-name top-level functions are kept as overloads; a real "conflicting declarations" clash
     // is a same-*package* same-erasure duplicate. Keyed by (package, name, erased params) so a
     // cross-package homonym (a star-imported function shadowed by a local one) is not a conflict.
@@ -4032,7 +3976,9 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                             visibility: property_visibility,
                             setter_visibility: property_header.setter_visibility,
                             setter_parameter_name: property_header.setter_parameter_name.clone(),
-                            read_stability: if property_header.mutable
+                            read_stability: if is_lateinit {
+                                crate::libraries::PropertyReadStability::Mutable
+                            } else if property_header.mutable
                                 || has_custom_getter
                                 || is_delegated
                                 || is_external
@@ -4083,10 +4029,10 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
     // than after resolution for the same reason `libraries` is — a table the checker reads
     // must be complete before the checker runs.
 
-    // Retain source aliases as per-file name-resolution edges. A copied `ClassSig` under a simple
-    // alias key would violate the class table's internal-name invariant and make hierarchy walks,
-    // module providers, and direct lookups disagree about the same table.
+    // Per-file alias edges. The walk above leaves the diagnostic sink on the last file, so each
+    // alias's right-hand side is reported against the file that declares it.
     for file_index in 0..source_packages.len() {
+        diags.set_file(file_index as u32);
         for (alias, _, _) in &file_type_aliases[file_index] {
             if let Some(internal) = file_class_names[file_index]
                 .get_class(alias)
@@ -4111,33 +4057,23 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
             },
             file_index,
         );
-        // Compact headers carry the checked type-use annotations of every compiled source. Only
-        // the editor's declaration-only support sources arrive without headers: they are a
-        // dependency module's API, never emitted, so no `@Metadata` consumes their spellings.
-        let annotations = compact_headers
-            .map(|headers| {
-                let source = crate::fir::SourceFileId::from_raw(file_index as u32);
-                compact_source_type_annotations(&table, headers, source)
-            })
-            .unwrap_or_default();
-        for (alias, formals, target) in &file_type_aliases[file_index] {
-            let alias = SourceAlias {
-                identity: crate::types::type_name_child(package, alias),
-                declaration_name: crate::types::ClassifierDeclarationName::TopLevel {
-                    package,
-                    name: alias.as_str().into(),
-                },
-                nested_in: None,
-                formals,
-                target,
-            };
-            let scope = SourceAliasScope {
-                visible_aliases: &visible_aliases,
-                names: &file_class_names[file_index],
-                annotations: &annotations,
-            };
-            publish_source_alias(&mut table, alias, scope, diags);
-        }
+        let source = crate::fir::SourceFileId::from_raw(file_index as u32);
+        let inventory = match compact_headers {
+            Some(headers) => TopLevelSourceAliases::Compact {
+                headers,
+                source,
+                positions: &stubs_by_source.as_ref().expect("compact stub positions")[file_index],
+            },
+            None => TopLevelSourceAliases::Parsed(&files[file_index]),
+        };
+        publish_top_level_source_aliases(
+            &mut table,
+            package,
+            inventory,
+            &visible_aliases,
+            &file_class_names[file_index],
+            diags,
+        );
         // Nested aliases inhabit their declaring classifier's lexical namespace. Their semantic
         // identity follows the slash-separated path recorded by an explicit import; the expansion,
         // not that namespace coordinate, supplies the classifier used by construction and type use.
@@ -4147,13 +4083,14 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                 headers,
                 compact_local_contexts,
                 &file_class_names,
-                crate::fir::SourceFileId::from_raw(file_index as u32),
+                source,
                 &visible_aliases,
                 diags,
             );
             continue;
         }
         let file = &files[file_index];
+        let annotations = crate::spelling::RecordedTypeAnnotations::default();
         for (class_declaration, class) in file
             .decls
             .iter()
@@ -4222,13 +4159,17 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                     nested_in: Some((alias_owner, &alias.name)),
                     formals: &alias.type_params,
                     target: &alias.target,
+                    declaration_annotations: resolved_annotation_identities(
+                        &alias.annotations,
+                        &nested_names,
+                    ),
                 };
                 let scope = SourceAliasScope {
                     visible_aliases: &nested_visible,
                     names: &nested_names,
                     annotations: &annotations,
                 };
-                publish_source_alias(&mut table, source_alias, scope, diags);
+                publish_source_alias(&mut table, source_alias, &scope, diags);
             }
         }
     }

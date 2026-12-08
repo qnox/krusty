@@ -1445,7 +1445,7 @@ impl SignatureConstraintExtractor {
                 origin,
                 node_origin,
             )?,
-            Expr::When { subject, arms } => {
+            Expr::When { subject, arms, .. } => {
                 if let Some(subject) = subject {
                     let _ = self.expression(file, *subject, scope, origin);
                 }

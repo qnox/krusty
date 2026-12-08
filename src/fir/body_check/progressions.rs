@@ -378,7 +378,7 @@ impl BodyFirChecker<'_> {
         let receiver = *receiver;
         let receiver_ty = match receiver.conversion.map(|conversion| conversion.kind) {
             Some(
-                FirConversionKind::SmartCast { to }
+                FirConversionKind::SmartCast { to, .. }
                 | FirConversionKind::NullabilityWidening { to }
                 | FirConversionKind::PlatformNarrowing { to, .. },
             ) => Some(to.get()),
