@@ -226,6 +226,17 @@ pub fn cannot_infer_parameter_type(type_parameter: &str) -> NamedMessage {
     }
 }
 
+/// `TYPE_INFERENCE_ONLY_INPUT_TYPES_ERROR`: an `@OnlyInputTypes` type parameter solved to a type
+/// no input of the call has.
+pub fn type_inference_only_input_types(type_parameter: &str) -> NamedMessage {
+    NamedMessage {
+        name: names::TYPE_INFERENCE_ONLY_INPUT_TYPES_ERROR,
+        message: format!(
+            "Type inference failed. The value of the type parameter '{type_parameter}' must be mentioned in input types (argument types, receiver type, or expected type). Try to specify it explicitly."
+        ),
+    }
+}
+
 /// `ABSTRACT_SUPER_CALL`: `super.f()` where every `f` on that supertype is abstract.
 pub fn abstract_super_call() -> NamedMessage {
     NamedMessage {
