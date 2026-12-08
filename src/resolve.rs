@@ -283,6 +283,7 @@ mod inner_constructor_calls;
 mod member_call_bindings;
 mod member_slot_calls;
 mod nested_producer_bindings;
+mod selected_extension_slots;
 mod tailrec_calls;
 mod try_expression;
 use inner_constructor_calls::BoundInnerConstruction;
@@ -44449,45 +44450,8 @@ impl<'a> Checker<'a> {
             self.expect_assignable(selected_receiver, rt, span, "extension receiver");
         }
         if selected.source_key.is_none() && selected.stable_declaration.is_none() {
-            let slots = self
-                .resolved_call_arg_slots
-                .get(&e)
-                .expect("selected call arguments were recorded");
-            let slot_tys = slots
-                .iter()
-                .enumerate()
-                .map(|(parameter, slot)| {
-                    slot.map(|argument| {
-                        let nominal = self.expr_types[argument.0 as usize];
-                        shape
-                            .params
-                            .get(parameter)
-                            .copied()
-                            .map_or(nominal, |expected| {
-                                // A selected SAM conversion changes the value passed across the
-                                // call boundary: realization sees the constructed interface, not
-                                // the source lambda's `FunctionN` type. This distinction matters
-                                // when the target carries nested projections that the callable
-                                // provider must match exactly (`Comparator<in A<out T>>`).
-                                if self.resolved_sam_conversions.contains_key(&argument) {
-                                    expected
-                                } else {
-                                    self.argument_type_for_expected(
-                                        scope, argument, nominal, expected,
-                                    )
-                                }
-                            })
-                    })
-                })
-                .collect::<Vec<_>>();
-            let whole_array_vararg = selected
-                .call_sig
-                .vararg_index
-                .and_then(|vararg| slots.get(vararg).copied().flatten())
-                .is_some_and(|argument| {
-                    self.file.is_spread_arg(argument)
-                        || self.resolved_whole_array_vararg_args.contains(&argument)
-                });
+            let (slot_tys, whole_array_vararg) =
+                self.selected_extension_slots(scope, e, &selected, &shape.params);
             let Some(mut callable) = self.resolver().build_extension_callable_for_slots(
                 name,
                 selected_receiver,
