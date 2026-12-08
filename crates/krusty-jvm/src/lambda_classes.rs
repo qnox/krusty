@@ -1659,9 +1659,13 @@ pub(super) fn rename_specialized_lambda_classes(
         .collect::<Vec<_>>();
     let mut all_names = krusty::fx_hash::HashMap::default();
     for (function, from) in pending {
-        let name =
-            crate::ir_emit::lambda_class_names::specialized_name(ir, function, facade, modes)
-                .expect("a specialized reified lambda retains complete caller provenance");
+        let name = crate::ir_emit::lambda_class_names::specialized_name(
+            ir,
+            function,
+            facade,
+            crate::ir_emit::LambdaClassLookup::Lowering(modes),
+        )
+        .expect("a specialized reified lambda retains complete caller provenance");
         let names = krusty::fx_hash::HashMap::from_iter([(from, krusty::types::type_name(&name))]);
         ir.remap_classifier_identities(&names);
         all_names.extend(names);
