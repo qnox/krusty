@@ -146,6 +146,20 @@ impl super::Checker<'_> {
             initializer
         };
         let (name, message) = match failure.kind {
+            ConstantFailureKind::PropertyRead
+                if self
+                    .expr_lowers
+                    .get(&failure.expression)
+                    .and_then(ordinary_property_declaration)
+                    .is_some_and(|declaration| {
+                        Self::is_literal_val_candidate(self.source_property_flags(declaration))
+                    }) =>
+            {
+                (
+                    names::NON_CONST_VAL_USED_IN_CONSTANT_EXPRESSION,
+                    "Only 'const val' can be used in constant expressions.",
+                )
+            }
             ConstantFailureKind::ConditionalBranch if precise => (
                 names::CONST_VAL_WITH_CONTROL_FLOW_IN_INITIALIZER,
                 "Const 'val' initializer cannot contain controlflow.",
@@ -156,6 +170,27 @@ impl super::Checker<'_> {
             ),
         };
         self.diags.error_named(self.span(at), name, message);
+    }
+
+    pub(super) fn source_property_flags(
+        &self,
+        declaration: Option<crate::fir::DeclarationId>,
+    ) -> Option<crate::fir::DeclarationFlags> {
+        self.resolved_index?
+            .declaration_header(declaration?)
+            .map(|header| header.flags)
+    }
+
+    pub(super) fn is_literal_val_candidate(flags: Option<crate::fir::DeclarationFlags>) -> bool {
+        use crate::fir::DeclarationFlags as F;
+
+        flags.is_some_and(|flags| {
+            flags.has(F::LITERAL_INITIALIZER)
+                && !flags.has(F::CONST)
+                && !flags.has(F::MUTABLE)
+                && !flags.has(F::CUSTOM_GETTER)
+                && !flags.has(F::DELEGATED)
+        })
     }
 
     /// The checked facts this checker has recorded so far, for evaluating a constant expression.
@@ -191,6 +226,7 @@ pub(crate) fn checked_constant_expression(
 enum ConstantFailureKind {
     StringIndexOutOfBounds,
     ConditionalBranch,
+    PropertyRead,
     NonConstant,
 }
 
@@ -282,6 +318,16 @@ impl<'a> Evaluator<'a> {
         if let Some(literal) = source_literal_constant(self.context.file, expression, ty) {
             return Some(literal);
         }
+        if self
+            .context
+            .expr_lowers
+            .get(&expression)
+            .and_then(ordinary_property_declaration)
+            .is_some()
+            && self.selected_role(expression).is_none()
+        {
+            return self.reject(expression, ConstantFailureKind::PropertyRead);
+        }
         match self.context.file.expr(expression) {
             Expr::If { .. } | Expr::When { .. } => {
                 self.reject(expression, ConstantFailureKind::ConditionalBranch)
@@ -295,6 +341,29 @@ impl<'a> Evaluator<'a> {
             Expr::Try { .. } => self.reject(expression, ConstantFailureKind::NonConstant),
             Expr::Call { .. } if self.invokes_function_value(expression) => {
                 self.reject(expression, ConstantFailureKind::NonConstant)
+            }
+            Expr::Call { args, .. }
+                if let Some(ResolvedCall::TopLevel(call)) =
+                    self.context.resolved_calls.get(&expression) =>
+            {
+                if self.context.file.language.intrinsic_const_evaluation
+                    && call.callable.semantic_role == Some(SemanticCallRole::IntrinsicConstCharCode)
+                {
+                    let [code] = args.as_slice() else { return None };
+                    let code = self.evaluate(*code, None)?;
+                    let value = constant_i32(&code).and_then(|code| u16::try_from(code).ok());
+                    if let Some(unit) = value {
+                        return Some(LibraryConst {
+                            ty,
+                            value: LibConst::Int(i32::from(unit)),
+                        });
+                    }
+                    return self.reject(expression, ConstantFailureKind::NonConstant);
+                }
+                if call.source_decl.is_some() {
+                    return self.reject(expression, ConstantFailureKind::NonConstant);
+                }
+                None
             }
             Expr::Unary { op, operand } => {
                 let operand = self.evaluate(*operand, None)?;
@@ -563,6 +632,32 @@ impl<'a> Evaluator<'a> {
     }
 }
 
+/// The source declaration, if available, behind a selected ordinary property access.
+/// Intrinsic properties are evaluated by their selected accessor instead.
+pub(super) fn ordinary_property_declaration(
+    lowering: &ExprLowering,
+) -> Option<Option<crate::fir::DeclarationId>> {
+    match lowering {
+        ExprLowering::TopLevelPropertyGet(access)
+        | ExprLowering::ExtensionPropertyGet { access } => Some(access.property.stable_declaration),
+        ExprLowering::MemberPropertyRead {
+            compiler_intrinsic: Some(_),
+            ..
+        } => None,
+        ExprLowering::MemberPropertyRead {
+            stable_declaration, ..
+        }
+        | ExprLowering::AssociatedPropertyRead {
+            stable_declaration, ..
+        }
+        | ExprLowering::MemberExtensionPropertyRead {
+            stable_declaration, ..
+        } => Some(*stable_declaration),
+        ExprLowering::ClassifierPropertyRead { .. } => Some(None),
+        _ => None,
+    }
+}
+
 /// The language role of the member declaration selected at `expression`: a property read's
 /// selected accessor, as checked FIR takes it, else the selected member call's declaration.
 pub(super) fn selected_member_role(
@@ -658,22 +753,22 @@ fn evaluate_primitive_intrinsic(
     ty: Ty,
 ) -> Option<LibraryConst> {
     let value = match (ty.non_null(), intrinsic) {
-        (Ty::Int | Ty::Boolean, CompilerIntrinsic::PrimitiveBitAnd) => {
+        (Ty::Int | Ty::UInt | Ty::Boolean, CompilerIntrinsic::PrimitiveBitAnd) => {
             LibConst::Int(constant_i32(&receiver)? & constant_i32(&argument)?)
         }
-        (Ty::Int | Ty::Boolean, CompilerIntrinsic::PrimitiveBitOr) => {
+        (Ty::Int | Ty::UInt | Ty::Boolean, CompilerIntrinsic::PrimitiveBitOr) => {
             LibConst::Int(constant_i32(&receiver)? | constant_i32(&argument)?)
         }
-        (Ty::Int | Ty::Boolean, CompilerIntrinsic::PrimitiveBitXor) => {
+        (Ty::Int | Ty::UInt | Ty::Boolean, CompilerIntrinsic::PrimitiveBitXor) => {
             LibConst::Int(constant_i32(&receiver)? ^ constant_i32(&argument)?)
         }
-        (Ty::Long, CompilerIntrinsic::PrimitiveBitAnd) => {
+        (Ty::Long | Ty::ULong, CompilerIntrinsic::PrimitiveBitAnd) => {
             LibConst::Long(constant_i64(&receiver)? & constant_i64(&argument)?)
         }
-        (Ty::Long, CompilerIntrinsic::PrimitiveBitOr) => {
+        (Ty::Long | Ty::ULong, CompilerIntrinsic::PrimitiveBitOr) => {
             LibConst::Long(constant_i64(&receiver)? | constant_i64(&argument)?)
         }
-        (Ty::Long, CompilerIntrinsic::PrimitiveBitXor) => {
+        (Ty::Long | Ty::ULong, CompilerIntrinsic::PrimitiveBitXor) => {
             LibConst::Long(constant_i64(&receiver)? ^ constant_i64(&argument)?)
         }
         (Ty::Int, CompilerIntrinsic::PrimitiveShiftLeft) => {
