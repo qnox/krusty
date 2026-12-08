@@ -1884,7 +1884,7 @@ impl BodyLowering<'_> {
                     && !linked
                         .receiver
                         .is_some_and(|receiver| names(receiver, name))
-                    && self.bounds_admit_capture(linked, name, projected);
+                    && self.bounds_admit_capture(linked, access, name, projected);
                 if !sole {
                     return Err(mismatch(
                         "a call captures a projection its other operands or bounds also constrain",
@@ -1900,13 +1900,15 @@ impl BodyLowering<'_> {
     /// Whether the selected declaration's complete authenticated bound ledger, not only the
     /// first bound a type-parameter type carries, admits the captured type for its type parameter
     /// `name`, the capture of `projection`: every bound of `name`, read at the capture itself
-    /// (`T : Comparable<T>` reads `Comparable<CapturedType(out String)>`), names no other type
-    /// parameter and is a supertype of the capture, and no bound of any other type parameter names
+    /// (`T : Comparable<T>` reads `Comparable<CapturedType(out String)>`, `T : S` reads at `S`'s
+    /// serialized type argument) is a supertype of the capture, and no bound of any other type
+    /// parameter names
     /// `name`, since that peer would constrain the capture too. A selection with no complete
     /// ledger is no proof.
     fn bounds_admit_capture(
         &self,
         linked: &LinkedCallee,
+        access: &KlibIrMemberAccess,
         name: crate::types::TyParamName,
         projection: Ty,
     ) -> bool {
@@ -1915,7 +1917,19 @@ impl BodyLowering<'_> {
             projection,
             Ty::nullable(Ty::obj("kotlin/Any")),
         );
-        let own = crate::fx_hash::HashMap::from_iter([(name, capture)]);
+        // A bound naming a peer formal reads at the peer's serialized type argument, as the
+        // producer inferred it (`reduce`'s `T : S`), and the captured formal at its capture.
+        let mut own = crate::fx_hash::HashMap::default();
+        for (parameter, argument) in linked.type_parameters.iter().zip(&access.type_arguments) {
+            let Some(argument) = argument else {
+                return false;
+            };
+            let Ok(value) = self.semantic(*argument) else {
+                return false;
+            };
+            own.insert(*parameter, value);
+        }
+        own.insert(name, capture);
         let Some(ledger) = linked
             .type_parameter_bounds
             .as_ref()
@@ -1932,11 +1946,6 @@ impl BodyLowering<'_> {
                     return bounds.iter().all(|&bound| !names(bound, name));
                 }
                 bounds.iter().all(|&bound| {
-                    // A bound naming a peer formal declines: substituting it would replace that
-                    // peer with its carried bound and hide the dependency.
-                    if crate::types::ty_mentions_undeclared_param(bound, &[name]) {
-                        return false;
-                    }
                     let bound = crate::types::ty_subst(bound, &own);
                     !bound.mentions_ty_param()
                         && self
