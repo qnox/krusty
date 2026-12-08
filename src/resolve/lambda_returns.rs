@@ -710,7 +710,12 @@ impl Checker<'_> {
                 .params
                 .iter()
                 .zip(sam.params.iter())
-                .any(|(checked, expected)| !same_enhanced_sam_input(*checked, *expected))
+                .any(|(&checked, &expected)| {
+                    !same_enhanced_sam_input(
+                        checked,
+                        super::sam_argument_fit::sam_lambda_argument_parameter(expected),
+                    )
+                })
             || signature.context_count != sam.context_count
             || signature.has_receiver != sam.has_receiver
             || signature.suspend != sam.suspend
