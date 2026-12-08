@@ -24,7 +24,6 @@ basics/unchecked_cast8.kt
 boxing/kt84727_if.kt
 bridges/delegationComplexWithList.kt
 bridges/internalMethodOverrideInFriendModule.kt
-bridges/internalMethodOverrideInOtherModule.kt
 bridges/internalMethodOverrideMultipleInheritance.kt
 bridges/internalMethodOverridePublishedApi.kt
 bridges/special.kt
