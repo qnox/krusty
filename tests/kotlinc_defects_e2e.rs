@@ -773,6 +773,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         | Quirk::CompanionExtensionMetadataUsesStaticFlag
         | Quirk::TailrecDotlessCallReportedAtOperator
         | Quirk::BoundFunctionReferenceNumbersReceiver
+        | Quirk::ContextualFunctionReferenceUsesReceiverSlot
         | Quirk::TailrecUnitObjectReturnFollowsCall
         | Quirk::NamedArgumentsMoveUnboundCallableReferences
         | Quirk::ValueMismatchUsesOuterExpressionSpan
