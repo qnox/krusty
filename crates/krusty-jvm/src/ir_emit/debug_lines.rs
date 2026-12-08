@@ -13,7 +13,7 @@ use super::Emitter;
 pub(super) struct OperandLines {
     /// The `&&`/`||` operand whose line is marked again before the jump that consumes it.
     pub(super) short_circuit_operand_line: Option<ExprId>,
-    /// A plain local operand of an unsigned bitwise member is being loaded, so it records no line.
+    /// A plain local supplied in place to an inline call loads without its own line.
     pub(super) suppress_unsigned_local_line: bool,
     /// The variable being emitted binds an operand of a library inline expansion, before the
     /// expansion's lambda frame opens.
@@ -225,6 +225,11 @@ impl Emitter<'_> {
     /// [`crate::line_numbers::marks_line_at_start`] names
     /// ([`Self::mark_value_expression_start`]), the instruction that completes it otherwise.
     pub(super) fn mark_expression_start(&mut self, expression: ExprId, code: &mut CodeBuilder) {
+        // An in-place expansion marks after its operands (`emit_value_expression`), never at its
+        // start or at the invoke that ends the expanded body.
+        if crate::line_numbers::is_in_place_expansion(self.ir, expression) {
+            return;
+        }
         if let Some(line) = self.expression_start_line(expression, code) {
             code.mark_line(line);
         }
