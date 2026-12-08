@@ -27,6 +27,7 @@ mod constructions;
 mod elvis_blocks;
 mod enum_members;
 mod instance_storage;
+mod local_functions;
 mod loops;
 mod object_literals;
 mod property_references;
@@ -686,6 +687,10 @@ pub(super) struct BodyLowering<'a> {
         HashMap<crate::metadata::klib_ir::KlibIrSignature, object_literals::ObjectMember>,
     /// The local classes declared as statements of this body, by constructor signature.
     local_classes: HashMap<crate::metadata::klib_ir::KlibIrSignature, object_literals::LocalClass>,
+    /// The local functions declared as statements of this body or an enclosing one, by
+    /// signature.
+    local_functions:
+        HashMap<crate::metadata::klib_ir::KlibIrSignature, local_functions::LocalFunction>,
     /// The member function whose `return`s are being lowered, when that is not the template.
     member_return: Option<KlibIrSymbol>,
     /// The result type of [`Self::member_return`].
@@ -728,6 +733,7 @@ impl<'a> BodyLowering<'a> {
             object_members: HashMap::default(),
             enclosing_returns: Vec::new(),
             local_classes: HashMap::default(),
+            local_functions: HashMap::default(),
             nested_reads: HashSet::default(),
         }
     }
@@ -763,7 +769,7 @@ impl<'a> BodyLowering<'a> {
         match statement {
             KlibIrStatement::Expression(expression) => self.discarded(*expression),
             KlibIrStatement::Variable(variable) => self.variable(*variable),
-            KlibIrStatement::Function(_) => unsupported("a local function"),
+            KlibIrStatement::Function(function) => self.local_function_statement(*function),
             KlibIrStatement::Class(class) => self.local_class_statement(*class),
             KlibIrStatement::LocalDelegatedProperty(_) => unsupported("a local delegated property"),
             KlibIrStatement::TypeAlias(_) => unsupported("a local type alias"),

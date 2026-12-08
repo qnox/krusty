@@ -67,6 +67,18 @@ impl KlibIrArena {
         &self.functions[id.index()]
     }
 
+    /// The local function this arena declares under `symbol`: a function a body declares as one
+    /// of its statements. Only a file-local signature names one.
+    pub(crate) fn local_function(&self, symbol: &KlibIrSymbol) -> Option<&KlibIrFunction> {
+        if !matches!(symbol.signature, KlibIrSignature::FileLocal { .. }) {
+            return None;
+        }
+        self.functions.iter().find(|function| {
+            function.base.symbol == *symbol
+                && crate::metadata::semantic::declares_local_visibility(function.base.flags)
+        })
+    }
+
     /// The class of this arena that declares `class` as a member.
     pub(crate) fn enclosing_class(&self, class: &KlibIrClass) -> Option<&KlibIrClass> {
         self.classes.iter().find(|candidate| {

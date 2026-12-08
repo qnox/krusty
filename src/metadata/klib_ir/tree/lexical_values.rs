@@ -14,7 +14,7 @@ impl KlibIrArena {
         self.lexical_references_in_body(function).0
     }
 
-    /// The value and constructor symbols reachable from an initializer.
+    /// The value symbols reachable from an initializer, and the callees it calls or constructs.
     pub(crate) fn lexical_references_in_expression(
         &self,
         initializer: KlibIrExprId,
@@ -22,7 +22,9 @@ impl KlibIrArena {
         self.lexical_reads_from(vec![initializer], HashSet::default())
     }
 
-    /// The value and constructor symbols reachable through a function and its nested closures.
+    /// The value symbols reachable through a function and its nested closures, and the callees
+    /// they call or construct: a local function or class they reach captures in turn what its
+    /// declaration captures.
     pub(crate) fn lexical_references_in_body<'a>(
         &'a self,
         function: &'a KlibIrFunction,
@@ -34,13 +36,13 @@ impl KlibIrArena {
         self.lexical_reads_from(pending, declarations)
     }
 
-    /// The value symbols a body reads and the constructor symbols it calls.
+    /// The value symbols a body reads and the function and constructor symbols it calls.
     fn lexical_reads_from(
         &self,
         mut pending: Vec<KlibIrExprId>,
         mut declarations: HashSet<KlibIrSymbol>,
     ) -> (Vec<&KlibIrSymbol>, Vec<&KlibIrSymbol>) {
-        let mut constructors = Vec::new();
+        let mut callees = Vec::new();
         let mut expressions = HashSet::default();
         let mut values = Vec::new();
         while let Some(id) = pending.pop() {
@@ -61,7 +63,8 @@ impl KlibIrArena {
             match &expression.kind {
                 KlibIrExprKind::GetValue { symbol, .. }
                 | KlibIrExprKind::SetValue { symbol, .. } => values.push(symbol),
-                KlibIrExprKind::ConstructorCall { access, .. } => constructors.push(&access.symbol),
+                KlibIrExprKind::ConstructorCall { access, .. }
+                | KlibIrExprKind::Call { access, .. } => callees.push(&access.symbol),
                 KlibIrExprKind::FunctionExpression { function, .. }
                 | KlibIrExprKind::RichFunctionReference {
                     invoke: function, ..
@@ -79,7 +82,7 @@ impl KlibIrArena {
             }
             pending[start..].reverse();
         }
-        (values, constructors)
+        (values, callees)
     }
 
     fn push_lexical_body(

@@ -238,8 +238,12 @@ impl KlibIrArena {
             }
             sams.extend((forms.converted_closure)(self, expression));
             push_child_expressions(self, &expression.kind, &mut pending);
-            if let Some(nested) = (forms.closure)(self, expression) {
-                let nested = self.function(nested);
+            // A local function a body calls is lowered with that body, as a closure is.
+            let nested = match (forms.closure)(self, expression) {
+                Some(nested) => Some(self.function(nested)),
+                None => self.called_local_function(expression),
+            };
+            if let Some(nested) = nested {
                 if functions.insert(nested.base.symbol.clone()) {
                     if let Some(KlibIrBody::Block(statements)) = &nested.body {
                         let mut roots = Vec::new();
@@ -256,6 +260,14 @@ impl KlibIrArena {
             sams,
             enum_entries,
             supers,
+        }
+    }
+
+    /// The local function `expression` calls, when it calls one this arena declares.
+    fn called_local_function(&self, expression: &KlibIrExpr) -> Option<&KlibIrFunction> {
+        match &expression.kind {
+            KlibIrExprKind::Call { access, .. } => self.local_function(&access.symbol),
+            _ => None,
         }
     }
 
