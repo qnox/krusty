@@ -150,7 +150,12 @@ impl<'a> ModuleSymbols<'a> {
     /// Build the classifier half of this provider's single symbol record. Kept private so callers
     /// cannot publish a classifier shape independently of its declaration record.
     fn classifier_record(&self, internal: TypeName) -> Option<std::sync::Arc<LibraryType>> {
-        if self.syms.module_cache_enabled() {
+        let use_cache = self.syms.module_cache_enabled()
+            && !self.syms.has_retained_expect(internal)
+            && !self
+                .source_file
+                .is_some_and(|source| self.syms.source_fragments.has_fragment(source));
+        if use_cache {
             if let Some(shape) = self.syms.module_shape_cache.borrow().get(&internal) {
                 return shape.clone();
             }
@@ -159,6 +164,13 @@ impl<'a> ModuleSymbols<'a> {
             .class_by_type_name(internal)
             .map(|c| std::sync::Arc::new(self.type_shape_for(c)))
             .or_else(|| {
+                if !self
+                    .syms
+                    .source_fragments
+                    .sees_alias(self.source_file, internal)
+                {
+                    return None;
+                }
                 let target = *self.syms.source_alias_fqns.get(&internal)?;
                 let mut shape = self.type_shape_for(self.class_by_type_name(target)?);
                 shape.alias_target = Some(target);
@@ -171,10 +183,10 @@ impl<'a> ModuleSymbols<'a> {
             // inference, so this temporary header cannot outlive the immutable table snapshot.
             .or_else(|| {
                 self.syms
-                    .source_class_header_shape(internal)
+                    .source_class_header_shape(internal, self.source_file)
                     .map(std::sync::Arc::new)
             });
-        if self.syms.module_cache_enabled() {
+        if use_cache {
             self.syms
                 .module_shape_cache
                 .borrow_mut()
@@ -184,7 +196,7 @@ impl<'a> ModuleSymbols<'a> {
     }
 
     fn class_by_type_name(&self, internal: TypeName) -> Option<&'a FrontendClassSig> {
-        self.syms.class_by_type_name(internal)
+        self.syms.class_in_source(internal, self.source_file)
     }
 
     fn type_shape_for(&self, c: &'a FrontendClassSig) -> LibraryType {
@@ -1345,7 +1357,7 @@ impl SymbolSource for ModuleSymbols<'_> {
                 .map(|class| class.declaration_name.clone())
                 .or_else(|| {
                     self.syms
-                        .source_class_header_shape(identity)
+                        .source_class_header_shape(identity, self.source_file)
                         .map(|shape| shape.declaration_name)
                 }),
         }

@@ -740,6 +740,43 @@ fn a_common_call_of_an_alias_target_member_is_kotlincs_unresolved_reference() {
 }
 
 #[test]
+fn a_common_member_call_distinguishes_expects_with_the_same_actual_type() {
+    let common = "package p\nexpect class First\nexpect class Second\nexpect interface Contract { fun acceptToken(value: First): Int }\nfun rejected(contract: Contract, value: Second): Int = contract.acceptToken(value)\n";
+    let platform = "package p\nclass Shared\nactual typealias First = Shared\nactual typealias Second = Shared\nactual interface Contract { actual fun acceptToken(value: Shared): Int }\n";
+    let compiled = compile_sources(common, platform, |common, platform| {
+        let mut arguments = common_and_jvm(common, platform);
+        arguments.push("-Xrender-internal-diagnostic-names".into());
+        arguments
+    });
+    let (exit, diagnostics, _) = compiled.kotlinc;
+    assert_eq!(exit, 1, "{diagnostics}");
+    assert_eq!(
+        diagnostics.matches("[ARGUMENT_TYPE_MISMATCH]").count(),
+        1,
+        "{diagnostics}"
+    );
+    assert_eq!((compiled.krusty.0, compiled.krusty.1), (exit, diagnostics));
+}
+
+#[test]
+fn a_common_expect_supertype_remains_visible_through_platform_inheritance() {
+    let source = include_str!(
+        "box_regressions/multimodule/commonExpectSupertypeThroughPlatformInheritance.kt"
+    );
+    let modules =
+        krusty::conformance::split_modules(source).expect("the fixture declares its fragments");
+    let [common, platform] = modules.as_slice() else {
+        panic!("the fixture has one common and one platform fragment");
+    };
+    let compiled = compile_sources(&common.files[0].1, &platform.files[0].1, common_and_jvm);
+    assert_eq!(compiled.kotlinc.0, 0, "kotlinc: {}", compiled.kotlinc.1);
+    assert_eq!(
+        (compiled.krusty.0, &compiled.krusty.2),
+        (compiled.kotlinc.0, &compiled.kotlinc.2)
+    );
+}
+
+#[test]
 fn a_common_alias_actualized_class_is_not_its_target_as_kotlinc_says() {
     rejected_in_common(
         "package p\nexpect open class Lock()\nfun c(lock: Lock): java.util.concurrent.locks.ReentrantLock = lock\n",
