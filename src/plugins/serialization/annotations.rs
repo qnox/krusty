@@ -187,7 +187,10 @@ pub(super) fn generated_serializer_annotations() -> DeclarationAnnotations {
                 ),
                 (
                     "level".to_string(),
-                    AnnoValue::Enum(type_name("kotlin/DeprecationLevel"), "HIDDEN".to_string()),
+                    AnnoValue::enum_entry(
+                        type_name("kotlin/DeprecationLevel"),
+                        "HIDDEN".to_string(),
+                    ),
                 ),
             ],
         },

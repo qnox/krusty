@@ -65,6 +65,31 @@ pub(crate) fn classifier_callable_signature(source: &dyn SymbolSource, ty: Ty) -
         .next()
 }
 
+/// Whether the checked supertypes inherit both suspend and non-suspend function classifiers.
+/// Nominal parents and expanded type aliases contribute through the same hierarchy.
+pub(crate) fn mixes_function_supertypes(
+    oracle: &dyn crate::assignable::TypeOracle,
+    parents: impl Iterator<Item = Ty>,
+) -> bool {
+    use crate::libraries::function_classifiers::{classifier, supertype_classifier};
+
+    let mut kinds = [false; 2];
+    for parent in parents {
+        let root = supertype_classifier(parent.non_null());
+        for (identity, _, _) in crate::assignable::applied_hierarchy_through(root, |_, applied| {
+            oracle.direct_supertypes(applied)
+        }) {
+            if let Some(function) = classifier(identity) {
+                kinds[usize::from(function.is_suspend())] = true;
+                if kinds == [true, true] {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
 /// Normalize an applied Kotlin function classifier (`Function0<R>`, `Function2<A, B, R>`, …) to
 /// its semantic function type. Callable nominal classifiers remain nominal even when their
 /// hierarchy supplies an `invoke` signature.
