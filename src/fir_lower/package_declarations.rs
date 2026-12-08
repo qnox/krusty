@@ -182,7 +182,7 @@ pub(super) fn publish(
                         .unwrap_or_default(),
                     source_order,
                     signature_span: package_function_signature_span(
-                        index.package_function_signature_span(declaration),
+                        index.callable_signature_span(declaration),
                         declaration,
                     )?,
                 });

@@ -1429,6 +1429,8 @@ impl<'a> CommonIrBodySink<'a> {
                 self.ir.companion_blocks.place_function(function, owner);
             }
             self.ir.facts_mut(function).source_name = Some(source_name);
+            self.ir.facts_mut(function).signature_span =
+                class.and(index.callable_signature_span(declaration));
             self.ir.facts_mut(function).source_order = Some(
                 index
                     .source_order(declaration)

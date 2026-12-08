@@ -1126,6 +1126,16 @@ fn compose_lambdas_in_member_functions_are_byte_identical_to_kotlinc() {
 }
 
 #[test]
+fn compose_member_functions_are_byte_identical_to_kotlinc() {
+    assert_compose_fixture_matches_kotlinc("memberFunctions");
+}
+
+#[test]
+fn compose_member_call_stability_follows_tracked_order_like_kotlinc() {
+    assert_compose_fixture_matches_kotlinc("memberRuntimeStability");
+}
+
+#[test]
 fn compose_layout_calls_are_byte_identical_to_kotlinc() {
     assert_compose_fixture_matches_kotlinc("layoutCalls");
 }
