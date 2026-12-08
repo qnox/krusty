@@ -4,7 +4,7 @@
 use crate::fir::DeclarationFlags;
 use crate::fx_hash::{HashMap, HashSet};
 
-use super::{semantic_type_with_classifier_captures, ProductionSignatureSemantics};
+use super::{ProductionSignatureSemantics, semantic_type_with_classifier_captures};
 use crate::resolve::ClassSig;
 use crate::types::{Ty, TypeName};
 
@@ -171,15 +171,7 @@ pub(super) fn compact_classifier_parents(
         let owner = parent.non_null().kotlin_class_internal()?;
         semantics
             .table
-            .class_in_source(owner, Some(source.raw()))
-            .map(ClassSig::is_interface)
-            .or_else(|| {
-                semantics
-                    .table
-                    .libraries
-                    .classifier(owner)
-                    .map(|classifier| classifier.is_interface())
-            })
+            .classifier_interface_in_source(owner, source)
     };
     let source_superclass = if explicit_base.is_some() {
         None

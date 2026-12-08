@@ -91,7 +91,7 @@ pub(crate) use local_signatures::{
     publish_checked_local_signatures_in_pass_two_root,
 };
 use postponed_argument_mapping::MappedTopLevelSelection;
-pub(crate) use source_contracts::{extract_source_contract_candidates, SourceContractCandidate};
+pub(crate) use source_contracts::{SourceContractCandidate, extract_source_contract_candidates};
 
 pub(super) struct ProductionSignatureSemantics<'a> {
     pub(super) headers: &'a crate::fir::StreamedHeaderModule,
@@ -3467,7 +3467,8 @@ pub(crate) fn finalized_streamed_signature_index(
             "signature",
             "streamed declaration={:?} name={:?} kind={:?} parameters={parameters:?} result={result:?} receiver={receiver:?}",
             stub.id,
-            stub.lookup_name.and_then(|name| headers.lookup_names.get(name)),
+            stub.lookup_name
+                .and_then(|name| headers.lookup_names.get(name)),
             stub.kind,
         );
         if let Some(receiver) = receiver {
@@ -4202,14 +4203,7 @@ pub(crate) fn finalized_streamed_signature_index(
                 .map(|bound| {
                     let is_interface =
                         crate::fir::ResolvedTypeParameterBound::is_interface_type(bound, |owner| {
-                            table
-                                .classes
-                                .get(&owner)
-                                .is_some_and(|classifier| classifier.is_interface())
-                                || table
-                                    .libraries
-                                    .classifier(owner)
-                                    .is_some_and(|classifier| classifier.is_interface())
+                            table.classifier_interface_in_source(owner, stub.source) == Some(true)
                         });
                     (bound, is_interface)
                 });
@@ -4301,14 +4295,7 @@ pub(crate) fn finalized_streamed_signature_index(
             let ordinal = own_count + captured_ordinal;
             let is_interface =
                 crate::fir::ResolvedTypeParameterBound::is_interface_type(bound, |owner| {
-                    table
-                        .classes
-                        .get(&owner)
-                        .is_some_and(|classifier| classifier.is_interface())
-                        || table
-                            .libraries
-                            .classifier(owner)
-                            .is_some_and(|classifier| classifier.is_interface())
+                    table.classifier_interface_in_source(owner, stub.source) == Some(true)
                 });
             if index
                 .publish_type_parameter(
