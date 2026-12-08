@@ -1176,6 +1176,11 @@ fn compose_member_functions_are_byte_identical_to_kotlinc() {
 }
 
 #[test]
+fn compose_abstract_members_are_byte_identical_to_kotlinc() {
+    assert_compose_fixture_matches_kotlinc("abstractMembers");
+}
+
+#[test]
 fn compose_member_call_stability_follows_tracked_order_like_kotlinc() {
     assert_compose_fixture_matches_kotlinc("memberRuntimeStability");
 }
