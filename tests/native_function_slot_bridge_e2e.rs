@@ -191,42 +191,17 @@ fn a_subclass_adds_an_arity_and_overrides_another() {
 /// table and the class's agree on the number each arity is read from.
 #[test]
 fn lambdas_and_multi_function_classes_share_the_numbers() {
-    let source = "class Pair2 : (String) -> String, (String, String) -> String {\n\
-         \x20   override fun invoke(p1: String): String = p1 + \"1\"\n\
-         \x20   override fun invoke(p1: String, p2: String): String = p1 + p2\n\
-         }\n\
-         fun twice(f: (String) -> String, s: String): String = f(f(s))\n\
-         fun both(f: (String, String) -> String): String = f(\"O\", \"K\")\n\
-         fun box(): String {\n\
-         \x20   val p = Pair2()\n\
-         \x20   if (twice(p, \"x\") != \"x11\") return \"fail unary\"\n\
-         \x20   if (twice({ it + \"!\" }, \"x\") != \"x!!\") return \"fail lambda\"\n\
-         \x20   if (both(p) != \"OK\") return \"fail binary\"\n\
-         \x20   return both { a, b -> a + b }\n\
-         }\n";
-    every_backend_agrees_with_kotlinc("LambdasAndMultiFunctionClasses", source);
+    every_backend_agrees_with_kotlinc(
+        "LambdasAndMultiFunctionClasses",
+        include_str!("box_regressions/LambdasAndMultiFunctionClasses.kt"),
+    );
 }
 
 /// A lambda wider than the 22 operands `Function22` declares is a `FunctionN`, whose `invoke` every
 /// wide arity shares one number for.
 #[test]
 fn a_lambda_wider_than_22_operands_is_called_through_the_wide_number() {
-    let params = (1..=23)
-        .map(|n| format!("p{n}: Int"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let types = ["Int"; 23].join(", ");
-    let args = (1..=23)
-        .map(|n| n.to_string())
-        .collect::<Vec<_>>()
-        .join(", ");
-    let source = format!(
-        "fun box(): String {{\n\
-         \x20   val f: ({types}) -> Int = {{ {params} -> p23 + p1 }}\n\
-         \x20   return if (f({args}) == 24) \"OK\" else \"fail\"\n\
-         }}\n"
-    );
-    every_backend_agrees_with_kotlinc("WideLambda", &source);
+    every_backend_agrees_with_kotlinc("WideLambda", include_str!("box_regressions/WideLambda.kt"));
 }
 
 /// A function type of more than 22 parameters has no `Function23` or wider to declare `invoke` on,
