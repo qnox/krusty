@@ -916,7 +916,7 @@ fn value_member_closure_captures_the_following_parameter_without_receiver_facts(
     };
     assert_eq!(captures.len(), 1);
     assert!(matches!(ir.expr(captures[0]), IrExpr::GetValue(1)));
-    let info = &ir.fn_params[impl_fn];
+    let info = &ir.facts(*impl_fn).params.as_ref().unwrap();
     assert_eq!(info.captured_receivers, []);
     let [identity] = info.identities.as_slice() else {
         panic!("one captured value")
@@ -965,7 +965,7 @@ fn value_member_closure_captures_its_explicit_instance_with_the_full_declared_ty
     };
     assert_eq!(captures.len(), 1);
     assert!(matches!(ir.expr(captures[0]), IrExpr::GetValue(0)));
-    let info = &ir.fn_params[impl_fn];
+    let info = &ir.facts(*impl_fn).params.as_ref().unwrap();
     assert_eq!(
         info.captured_receivers,
         [crate::ir::IrCapturedReceiver::Enclosing {

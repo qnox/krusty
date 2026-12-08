@@ -110,7 +110,7 @@ use annotation_bindings::{BoundAnnotation, BoundAnnotations};
 mod anonymous_extension_functions;
 mod anonymous_object_capture;
 mod backing_field_binding;
-mod dependency_annotation_defaults;
+pub(crate) mod dependency_annotation_defaults;
 mod dependency_body_call_edges;
 pub(crate) use anonymous_object_capture::discover_inline_anonymous_object_captures;
 pub use anonymous_object_capture::{
@@ -136,7 +136,6 @@ pub(crate) use builtin_implementation::{
 };
 pub(crate) use checked_annotation_publication::publish_checked_declaration_annotations;
 pub(crate) use checked_constant_publication::publish_checked_compile_time_constants;
-pub(crate) use lexical_policies::publish_file_annotations;
 pub(crate) use type_use_annotation_publication::publish_checked_type_use_annotations;
 pub(crate) use upper_bound_violations::check_finalized_top_level_type_alias_bounds;
 mod body_local_hierarchy;
@@ -249,6 +248,7 @@ pub use enum_entry_properties::EnumEntryProperty;
 use enum_entry_properties::{EnumEntryPropertyBinding, EnumEntryStorage};
 mod enum_entry_method_owner;
 pub(crate) use enum_entry_method_owner::owns_storage as enum_entry_storage_owner_matches;
+mod callable_reference_function_type;
 mod callable_reference_result;
 mod explicit_backing_fields;
 mod explicit_property_write;
@@ -549,8 +549,8 @@ use lambda_expectation::{
     functional_argument_expectation, module_member_lambda_shape, shaped_argument_inlining,
     written_inline_modifier, FunctionalArgumentExpectation, MemberLambdaShape,
 };
-pub use lambda_returns::ReturnTarget;
 use lambda_returns::{call_implicit_lambda_label, LambdaResultConstraint, LambdaReturnScopes};
+pub use lambda_returns::{LambdaBodyFacts, ReturnTarget};
 use local_class_scope::EnclosingTypeParameterDeclaration;
 pub(crate) use local_class_scope::{pass_one_local_class_context, PassOneLocalClassContext};
 use loop_flow::collect_all_reassigned;
@@ -1351,11 +1351,8 @@ pub struct TypeInfo {
     /// the checker resolves through imports (`var res: Result<T>? = null`) keeps its (value-)class type
     /// instead of collapsing to the initializer's type. Absent for an inferred (no-annotation) local.
     pub local_decl_types: HashMap<StmtId, Ty>,
-    /// Every checked lambda body's inferred result before coercion to the selected function type's
-    /// return, keyed by the lambda expression. Checked FIR publishes it with the lambda's callable
-    /// so a target specializing the implementation method's signature reads the body's own type,
-    /// not the caller-facing boundary.
-    pub lambda_body_results: HashMap<ExprId, Ty>,
+    /// Checked implementation facts, keyed by the source lambda expression.
+    pub lambda_body_facts: HashMap<ExprId, LambdaBodyFacts>,
     /// Checker-resolved property declaration types, keyed by the declaration span. Property lowering
     /// consumes this exact type; it must not re-resolve an annotation or replace it with the getter/body
     /// expression type, because that can change an overriding accessor's JVM descriptor.
@@ -23472,7 +23469,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         return_allowed: true,
         lambda_returns: LambdaReturnScopes::default(),
         local_function_execution: None,
-        lambda_body_results: HashMap::default(),
+        lambda_body_facts: HashMap::default(),
     };
     if resolved_index.is_none() {
         let (annotations, arguments): (Vec<_>, Vec<_>) =
@@ -23986,6 +23983,12 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
     let scope = &root;
     c.discover_anonymous_captures = capture_discovery;
 
+    // Pass 1 resolves the policies once for all checking units of this source.
+    if let Some(index) = resolved_index {
+        let source = crate::fir::SourceFileId::from_raw(file_index);
+        c.push_file_policies(index.file_lexical_policies(source));
+    }
+
     // File annotations belong to the active source unit, not to any one declaration body. Pass 2
     // reparses them alongside every bounded declaration unit, so validate and fold them in the
     // same checked sidecar that will immediately hand this unit's declaration metadata to common
@@ -24000,13 +24003,7 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
             c.check_annotation_application(scope, &annotation, &arguments);
         }
     }
-    if let Some(index) = resolved_index {
-        // Every checking unit of a source opens the file annotations' policies that Pass 1
-        // resolved once for it, whether or not this unit still holds the annotations' syntax.
-        let policies = index
-            .file_lexical_policies(crate::fir::SourceFileId::from_raw(file_index))
-            .to_vec();
-        c.push_file_policies(&policies);
+    if resolved_index.is_some() {
         c.report_unresolved_command_line_opt_ins();
     }
 
@@ -24374,7 +24371,7 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
         checked_local_classifier_type_arguments,
         failed_local_declaration_bindings,
         checked_operator_equals_relations,
-        lambda_body_results,
+        lambda_body_facts,
         inferred_expression_intersections,
         intersection_override_calls,
         ..
@@ -24698,7 +24695,7 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
         delegate_provide_targets,
         delegated_property_references,
         context_args,
-        lambda_body_results,
+        lambda_body_facts,
     }
 }
 
@@ -25677,7 +25674,7 @@ struct Checker<'a> {
     /// Every checked lambda body's inferred result before coercion to the selected function type's
     /// return, keyed by the lambda expression. A rechecked lambda's committed result overwrites a
     /// probing one. Body state (`take_body_state`) deliberately does not swap this published fact.
-    lambda_body_results: HashMap<ExprId, Ty>,
+    lambda_body_facts: HashMap<ExprId, LambdaBodyFacts>,
 }
 
 /// What a local class reads from its enclosing scope, split by whether the reference is modelled.
@@ -37909,6 +37906,15 @@ impl<'a> Checker<'a> {
                 }
             }
         }
+        // A reference already adapted to one instantiation (`(String) -> Unit` from `""`) still
+        // offers its declared type (`(Any?) -> Unit`). Parameters are contravariant, so that
+        // declared type is what a wider expected instantiation (`String?`, or a supertype of the
+        // value inferred from the first argument) has to accept.
+        if let Some(declared) = self.declared_callable_reference_function_type(expression) {
+            if !types.contains(&declared) {
+                types.push(declared);
+            }
+        }
         if types.is_empty() {
             self.nominal_function_types(scope, nominal)
                 .into_iter()
@@ -42646,67 +42652,9 @@ impl<'a> Checker<'a> {
         match self.expr_lowers.get(&expression)? {
             ExprLowering::AdaptedCallableReference { signature, .. } => Some(*signature),
             ExprLowering::AdaptedLocalFunctionRef { signature, .. } => Some(*signature),
-            ExprLowering::CallableReference { binding, target } => match target {
-                CallableReferenceTarget::Classifier(member) => Some(if member.suspend() {
-                    Ty::fun_suspend(member.params.clone(), member.ret)
-                } else {
-                    Ty::fun(member.params.clone(), member.ret)
-                }),
-                CallableReferenceTarget::ClassifierProperty { property, .. } => {
-                    Some(Ty::fun(Vec::new(), property.ty))
-                }
-                CallableReferenceTarget::Property(property) => {
-                    let unbound = matches!(binding, CallableReferenceBinding::Unbound);
-                    let extension = property.extension_facade.is_some();
-                    let params = if unbound {
-                        vec![property.reflection_owner]
-                    } else {
-                        Vec::new()
-                    };
-                    // An unbound extension-property reference has the same receiver-function
-                    // callable view as an unbound extension-function reference. Its nominal API
-                    // remains `KProperty1<Receiver, Value>`, but a functional expectation such as
-                    // `Receiver.() -> Value` consumes this exact receiver-bearing shape. Ordinary
-                    // member properties stay plain `(Receiver) -> Value` function values.
-                    Some(Ty::fun_with_shape(
-                        params,
-                        property.prop_ty,
-                        0,
-                        unbound && extension,
-                        false,
-                    ))
-                }
-                CallableReferenceTarget::TopLevelProperty(property) => {
-                    Some(Ty::fun(Vec::new(), property.ty))
-                }
-                CallableReferenceTarget::Member { receiver, member } => {
-                    let mut params = Vec::new();
-                    if matches!(binding, CallableReferenceBinding::Unbound) {
-                        params.push(*receiver);
-                    }
-                    params.extend(member.params.iter().copied());
-                    Some(if member.suspend() {
-                        Ty::fun_suspend(params, member.ret)
-                    } else {
-                        Ty::fun(params, member.ret)
-                    })
-                }
-                CallableReferenceTarget::Extension { callable, .. } => {
-                    let unbound = matches!(binding, CallableReferenceBinding::Unbound);
-                    let params = if !unbound {
-                        callable.params.get(1..).unwrap_or_default().to_vec()
-                    } else {
-                        callable.params.clone()
-                    };
-                    Some(Ty::fun_with_shape(
-                        params,
-                        callable.ret,
-                        0,
-                        unbound,
-                        callable.suspend,
-                    ))
-                }
-            },
+            ExprLowering::CallableReference { binding, target } => {
+                self.callable_reference_target_function_type(binding, target)
+            }
             ExprLowering::TopLevelFunctionRef(reference) => Some(if reference.target.suspend {
                 Ty::fun_suspend(reference.target.params.clone(), reference.target.ret)
             } else {
@@ -46301,6 +46249,7 @@ impl<'a> Checker<'a> {
                 mode.coerce_return_to_unit || unit_from_exits,
                 mode.result_constraint,
             );
+            self.record_lambda_receiver(e, extension_receiver.filter(|_| mode.suspend));
             let ty = Ty::fun_with_shape(
                 pts,
                 ret,

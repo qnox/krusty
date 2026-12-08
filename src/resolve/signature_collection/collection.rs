@@ -357,7 +357,7 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
         };
         for &d in &file.decls {
             let compact_declaration = compact_headers.and_then(|headers| {
-                compact_parser_declaration_stub(headers, compact_local_contexts, i, d)
+                checked_compact_stub(headers, compact_local_contexts, (i, d), file, diags)
             });
             if compact_headers.is_some() && compact_declaration.is_none() {
                 continue;

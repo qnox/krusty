@@ -1738,6 +1738,54 @@ pub fn actualization(
     }
 }
 
+impl super::StreamedHeaderModule {
+    /// Remove declaration subtrees selected out of the module before signature extraction. Stable
+    /// anchors remain interned, but no excluded header can contribute lookup candidates,
+    /// constraints, or ordinary body-unit work. This is used by expect/actual actualization after compact
+    /// matching has selected an actual declaration and before ordinary signature resolution runs.
+    pub fn exclude_declaration_subtrees(&mut self, roots: &crate::fx_hash::HashSet<DeclarationId>) {
+        fn is_excluded(
+            declarations: &DeclarationIds,
+            roots: &crate::fx_hash::HashSet<DeclarationId>,
+            declaration: DeclarationId,
+        ) -> bool {
+            let mut current = Some(declaration);
+            let mut remaining = declarations.len().saturating_add(1);
+            while let Some(candidate) = current {
+                if roots.contains(&candidate) {
+                    return true;
+                }
+                if remaining == 0 {
+                    panic!("stable declaration ownership graph contains a cycle");
+                }
+                remaining -= 1;
+                current = declarations
+                    .anchor(candidate)
+                    .and_then(|anchor| anchor.owner);
+            }
+            false
+        }
+
+        let excluded = self
+            .stubs
+            .iter()
+            .filter(|stub| is_excluded(&self.declarations, roots, stub.id))
+            .map(|stub| stub.id)
+            .collect::<Vec<_>>();
+        self.excluded.extend(excluded);
+        self.stubs.retain(|stub| !self.excluded.contains(&stub.id));
+        self.reindex_stubs();
+        // `source_declarations` is positional with the transient parser's `File::decls` array.
+        // Keep excluded identities in that positional map; consumers cross-check `stubs`, where
+        // exclusion is authoritative. Removing an element here would shift every later source
+        // declaration onto the preceding parser sibling during compact signature publication.
+    }
+
+    pub(crate) fn declaration_was_excluded(&self, declaration: DeclarationId) -> bool {
+        self.excluded.contains(&declaration)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

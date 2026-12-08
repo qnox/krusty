@@ -182,8 +182,9 @@ pub(super) fn declare(
     };
     let modes = expansion_modes(header.params(), receiver, &modifiers)?;
     let info = ir
-        .fn_params
-        .get_mut(&function)
+        .facts_mut(function)
+        .params
+        .as_mut()
         .expect("a declared function publishes its parameters");
     info.inline_modifiers = modifiers_with_receiver(&modifiers, receiver);
     info.expansion_modes = modes;

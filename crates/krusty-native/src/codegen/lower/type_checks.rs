@@ -109,21 +109,32 @@ impl<'a> FileLowering<'a> {
     /// The descriptor of the class of this file that `target` names. An unsigned array names none:
     /// its instances are the runtime's views, which wear the runtime's descriptor even when this
     /// file declares the class to lower the library's members of it.
-    pub(super) fn declared_class_descriptor(&self, target: Ty) -> Option<DataId> {
+    pub(super) fn declared_class_descriptor(
+        &mut self,
+        target: Ty,
+    ) -> Result<Option<DataId>, Unsupported> {
+        // A materialized KLIB body can declare helpers of a class whose box is still owned by
+        // the runtime. Type checks must name the descriptor the runtime put on the object.
+        if let Some(runtime) = target
+            .obj_internal()
+            .and_then(super::super::super::intrinsics::runtime_value_box)
+        {
+            return self.import_data(runtime.descriptor).map(Some);
+        }
         if target.is_unsigned_array() {
-            return None;
+            return Ok(None);
         }
         let class = target
             .obj_internal()
-            .and_then(|name| self.ir.class_id_by_name(name))?;
-        Some(self.classes[class as usize].descriptor)
+            .and_then(|name| self.ir.class_id_by_name(name));
+        Ok(class.map(|class| self.classes[class as usize].descriptor))
     }
 
     /// The runtime descriptor for a represented type: a class of this file or of another file of
     /// the module, or a built-in.
     pub(super) fn type_descriptor(&mut self, ty: Ty) -> Result<Option<DataId>, Unsupported> {
         let target = ty.non_null();
-        if let Some(descriptor) = self.declared_class_descriptor(target) {
+        if let Some(descriptor) = self.declared_class_descriptor(target)? {
             return Ok(Some(descriptor));
         }
         // A named class another file of the module declares: that file defines its descriptor
@@ -383,11 +394,8 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             };
             return self.file.import_data(symbol).map(Some);
         }
-        if let Some(descriptor) = self.file.declared_class_descriptor(target) {
-            return Ok(Some(descriptor));
-        }
         if self.carrier(target) != Carrier::Ref {
-            return Ok(None);
+            return self.file.declared_class_descriptor(target);
         }
         self.file.type_descriptor(target)
     }

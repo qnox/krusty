@@ -242,7 +242,11 @@ pub(crate) fn member_order(
                 .filter(|(index, _)| !ranges.synthesized.contains(index))
                 .map(|(index, fid)| {
                     (
-                        ir.fn_source_order.get(fid).copied().unwrap_or(u32::MAX),
+                        ir.facts(*fid)
+                            .source_order
+                            .as_ref()
+                            .copied()
+                            .unwrap_or(u32::MAX),
                         ClassMemberOrder::Function(index),
                     )
                 }),

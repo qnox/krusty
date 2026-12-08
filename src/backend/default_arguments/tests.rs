@@ -32,8 +32,7 @@ fn with_defaults(ir: &mut IrFile, function: FunId, defaults: Vec<Option<ExprId>>
     let names = (0..defaults.len())
         .map(|ordinal| format!("p{ordinal}"))
         .collect();
-    ir.fn_params
-        .insert(function, FnParamInfo::source_defaults(names, defaults));
+    ir.facts_mut(function).params = Some(FnParamInfo::source_defaults(names, defaults));
 }
 
 /// A member `function` of the class `owner`, as its class lists it.
@@ -628,8 +627,9 @@ fn overriding_members_do_not_publish_the_inherited_default_provider_twice() {
         );
         let default = int(&mut ir, 2);
         with_defaults(&mut ir, function, vec![Some(default)]);
-        ir.fn_params
-            .get_mut(&function)
+        ir.facts_mut(function)
+            .params
+            .as_mut()
             .unwrap()
             .inherited_default_provider = Some(ResolvedFunctionOverrideTarget::Module(provider));
         let implementation = CallableId::from_raw(21 + ordinal);
@@ -659,8 +659,9 @@ fn an_actual_member_publishes_its_entry_under_its_expect() {
     ir.checked_callable_functions.insert(actual, function);
     let default = int(&mut ir, 1);
     with_defaults(&mut ir, function, vec![Some(default)]);
-    ir.fn_params
-        .get_mut(&function)
+    ir.facts_mut(function)
+        .params
+        .as_mut()
         .unwrap()
         .inherited_default_provider = Some(ResolvedFunctionOverrideTarget::Module(expected));
 
@@ -921,7 +922,7 @@ fn an_actual_entry_is_keyed_by_its_expect_and_calls_the_actual() {
     let text = ir.add_expr(IrExpr::Const(IrConst::String("OK".into())));
     let mut parameters = FnParamInfo::source_defaults(vec!["value".to_owned()], vec![Some(text)]);
     parameters.inherited_default_provider = Some(ResolvedFunctionOverrideTarget::Module(expect));
-    ir.fn_params.insert(function, parameters);
+    ir.facts_mut(function).params = Some(parameters);
     let call = ir.add_expr(IrExpr::Call {
         callee: Box::new(Callee::ModuleWithDefaults {
             target: actual,
