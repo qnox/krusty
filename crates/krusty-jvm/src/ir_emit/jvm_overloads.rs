@@ -606,116 +606,159 @@ fn constructor_versions<'a>(
     krusty::ir::version_overloads::plan(&versions)
 }
 
-/// The first duplicate physical slot published for a versioned primary constructor.
-pub(crate) enum PrimaryVersionClash {
-    JvmOverload {
-        descriptor: String,
-        versioned: Vec<usize>,
-        jvm: Vec<usize>,
-    },
-    Secondary {
-        descriptor: String,
-        versioned: Vec<usize>,
-        ordinal: usize,
-        secondary: Vec<usize>,
-        secondary_has_defaults: bool,
-    },
+/// The source owner of an emitted JVM constructor slot.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(crate) enum ConstructorSlotOwner {
+    Primary,
+    Secondary(usize),
 }
 
-pub(crate) fn primary_version_clash(ir: &IrFile, class: &IrClass) -> Option<PrimaryVersionClash> {
-    if !class.has_primary_ctor || class.ctor_param_annotations.is_empty() {
-        return None;
+pub(crate) struct ConstructorVersionSlot {
+    pub(crate) owner: ConstructorSlotOwner,
+    pub(crate) kept: Vec<usize>,
+    pub(crate) renders_defaults: bool,
+}
+
+pub(crate) struct ConstructorVersionClash {
+    pub(crate) descriptor: String,
+    pub(crate) slots: Vec<ConstructorVersionSlot>,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum ConstructorSlotKind {
+    Declared,
+    JvmOverload,
+    Versioned,
+}
+
+struct ConstructorSlots<'a> {
+    owner: ConstructorSlotOwner,
+    prefix: &'a [Ty],
+    source: &'a [Ty],
+    defaults: &'a [Option<u32>],
+    jvm_overloads: bool,
+    versions: Vec<krusty::ir::version_overloads::VersionOverload>,
+}
+
+impl ConstructorSlots<'_> {
+    fn collect(
+        self,
+        owner_prefix: &OwnerConstructorPrefix,
+        slots: &mut Vec<(String, ConstructorSlotKind, ConstructorVersionSlot)>,
+    ) {
+        let mut push = |kind, kept: Vec<usize>| {
+            let parameters = owner_prefix
+                .types
+                .iter()
+                .chain(self.prefix)
+                .copied()
+                .chain(kept.iter().map(|&index| self.source[index]))
+                .collect::<Vec<_>>();
+            slots.push((
+                method_descriptor(&parameters, Ty::Unit),
+                kind,
+                ConstructorVersionSlot {
+                    owner: self.owner,
+                    kept,
+                    renders_defaults: kind != ConstructorSlotKind::JvmOverload,
+                },
+            ));
+        };
+        push(
+            ConstructorSlotKind::Declared,
+            (0..self.source.len()).collect(),
+        );
+        if self.jvm_overloads {
+            let defaults = self
+                .defaults
+                .iter()
+                .map(Option::is_some)
+                .collect::<Vec<_>>();
+            for kept in kept_parameters(&defaults) {
+                push(ConstructorSlotKind::JvmOverload, kept);
+            }
+        }
+        for version in self.versions {
+            push(ConstructorSlotKind::Versioned, version.kept);
+        }
     }
-    let source_parameters = primary_ctor_source_parameters(ir, class);
-    let versioned = primary_version_overloads(&source_parameters);
-    if versioned.is_empty() {
-        return None;
+}
+
+pub(crate) fn constructor_version_clashes(
+    ir: &IrFile,
+    class: &IrClass,
+) -> Vec<ConstructorVersionClash> {
+    let primary_versions = if class.has_primary_ctor && !class.ctor_param_annotations.is_empty() {
+        primary_version_overloads(&primary_ctor_source_parameters(ir, class))
+    } else {
+        Vec::new()
+    };
+    let secondary_versions = class
+        .secondary_ctors
+        .iter()
+        .map(|constructor| constructor_versions(constructor.parameter_annotations.iter().map(Some)))
+        .collect::<Vec<_>>();
+    if primary_versions.is_empty() && secondary_versions.iter().all(Vec::is_empty) {
+        return Vec::new();
     }
-    let defaults = crate::default_wrappers::primary_constructor(ir, class)?;
-    let prefix_count = class.constructor_prefix_count as usize;
-    let physical = class_ctor_jvm_tys(ir, class);
-    let (captures, parameters) = physical.split_at(prefix_count);
+
     let owner_prefix = if class.is_enum {
         OwnerConstructorPrefix::enum_class()
     } else {
         OwnerConstructorPrefix::none()
     };
-    let descriptor_for = |kept: &[usize]| {
-        let physical = owner_prefix
-            .types
-            .iter()
-            .chain(captures)
-            .copied()
-            .chain(kept.iter().map(|&index| parameters[index]))
-            .collect::<Vec<_>>();
-        method_descriptor(&physical, Ty::Unit)
-    };
-    let jvm_overloads = if declared_on(&class.primary_ctor_annotations) {
-        let defaults = defaults[prefix_count..]
-            .iter()
-            .map(Option::is_some)
-            .collect::<Vec<_>>();
-        kept_parameters(&defaults)
-            .into_iter()
-            .map(|kept| (descriptor_for(&kept), kept))
-            .collect::<Vec<_>>()
-    } else {
-        Vec::new()
-    };
-    let mut secondary_slots = krusty::fx_hash::HashMap::default();
-    for (ordinal, constructor) in class.secondary_ctors.iter().enumerate() {
-        let prefix = secondary_prefix_jvm_tys(ir, class, constructor);
-        let source = jvm_tys(&constructor.params);
-        let descriptor_for = |kept: &[usize]| {
-            let parameters = owner_prefix
-                .types
-                .iter()
-                .chain(&prefix)
-                .copied()
-                .chain(kept.iter().map(|&index| source[index]))
-                .collect::<Vec<_>>();
-            method_descriptor(&parameters, Ty::Unit)
-        };
-        let declared = (0..source.len()).collect::<Vec<_>>();
-        secondary_slots
-            .entry(descriptor_for(&declared))
-            .or_insert((ordinal, declared, true));
-        if declared_on(&constructor.annotations) {
-            if let Some(defaults) = crate::default_wrappers::secondary_constructor(constructor) {
-                let defaults = defaults.iter().map(Option::is_some).collect::<Vec<_>>();
-                for kept in kept_parameters(&defaults) {
-                    secondary_slots
-                        .entry(descriptor_for(&kept))
-                        .or_insert((ordinal, kept, false));
-                }
-            }
+    let mut slots = Vec::new();
+    if class.has_primary_ctor {
+        let prefix_count = class.constructor_prefix_count as usize;
+        let physical = class_ctor_jvm_tys(ir, class);
+        let (prefix, source) = physical.split_at(prefix_count);
+        let defaults = crate::default_wrappers::primary_constructor(ir, class)
+            .map_or(&[][..], |defaults| &defaults[prefix_count..]);
+        ConstructorSlots {
+            owner: ConstructorSlotOwner::Primary,
+            prefix,
+            source,
+            defaults,
+            jvm_overloads: declared_on(&class.primary_ctor_annotations),
+            versions: primary_versions,
         }
+        .collect(&owner_prefix, &mut slots);
     }
-    for version in versioned {
-        let descriptor = descriptor_for(&version.kept);
-        if let Some((_, jvm)) = jvm_overloads
-            .iter()
-            .find(|(candidate, _)| *candidate == descriptor)
-        {
-            return Some(PrimaryVersionClash::JvmOverload {
-                descriptor,
-                versioned: version.kept,
-                jvm: jvm.clone(),
-            });
+    for (ordinal, (constructor, versions)) in class
+        .secondary_ctors
+        .iter()
+        .zip(secondary_versions)
+        .enumerate()
+    {
+        ConstructorSlots {
+            owner: ConstructorSlotOwner::Secondary(ordinal),
+            prefix: &secondary_prefix_jvm_tys(ir, class, constructor),
+            source: &jvm_tys(&constructor.params),
+            defaults: &constructor.defaults,
+            jvm_overloads: declared_on(&constructor.annotations),
+            versions,
         }
-        if let Some((ordinal, secondary, secondary_has_defaults)) =
-            secondary_slots.remove(&descriptor)
-        {
-            return Some(PrimaryVersionClash::Secondary {
+        .collect(&owner_prefix, &mut slots);
+    }
+
+    // The version wrappers lead the candidate list in the clash diagnostic, before the
+    // declared constructors and JVM overloads that take the same physical slot.
+    slots.sort_by_key(|(_, kind, _)| *kind != ConstructorSlotKind::Versioned);
+    let mut clashes = Vec::<ConstructorVersionClash>::new();
+    let mut indices = krusty::fx_hash::HashMap::<String, usize>::default();
+    for (descriptor, kind, slot) in slots {
+        if let Some(&index) = indices.get(&descriptor) {
+            clashes[index].slots.push(slot);
+        } else if kind == ConstructorSlotKind::Versioned {
+            indices.insert(descriptor.clone(), clashes.len());
+            clashes.push(ConstructorVersionClash {
                 descriptor,
-                versioned: version.kept,
-                ordinal,
-                secondary,
-                secondary_has_defaults,
+                slots: vec![slot],
             });
         }
     }
-    None
+    clashes.retain(|clash| clash.slots.len() > 1);
+    clashes
 }
 
 fn emit_primary_overloads(

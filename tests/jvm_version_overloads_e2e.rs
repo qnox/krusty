@@ -361,3 +361,61 @@ fun descending(@IntroducedAt("2") a: Int = 0, @IntroducedAt("1") b: Int = 1) = a
         assert_eq!(lines.next(), Some(expected.as_str()));
     }
 }
+
+#[test]
+fn versioned_secondary_constructors_match_kotlinc() {
+    let source = r#"@file:OptIn(ExperimentalVersionOverloading::class)
+package p
+
+class Versioned {
+    val result: String
+
+    constructor(
+        prefix: String = "O",
+        @IntroducedAt("1") suffix: String = "K",
+        @IntroducedAt("2") end: String = "",
+    )
+    {
+        result = prefix + suffix + end
+    }
+
+    constructor(flag: Boolean) : this(if (flag) "O" else "X")
+}
+
+class Enclosing<T> {
+    inner class VersionedInner {
+        val result: T
+
+        constructor(prefix: T, @IntroducedAt("1") replacement: T = prefix) {
+            result = replacement
+        }
+    }
+}
+"#;
+    assert_classes_identical_on_2_5(
+        "SecondaryVersions",
+        source,
+        &["p/Versioned", "p/Enclosing", "p/Enclosing$VersionedInner"],
+    );
+}
+
+#[test]
+fn versioned_secondary_constructor_clashes_name_every_declaration() {
+    let source = r#"@file:OptIn(ExperimentalVersionOverloading::class)
+class Ordinary {
+    constructor(first: String)
+    constructor(second: String, @IntroducedAt("1") suffix: Int = 0)
+}
+class Primary(base: Int) {
+    constructor(other: Int, @IntroducedAt("1") suffix: String = "") : this(other)
+}
+class TwoVersioned {
+    constructor(value: String, @IntroducedAt("1") extra: Int = 0)
+    constructor(label: String, @IntroducedAt("1") extra: Boolean = false)
+}
+class BothAnnotations {
+    @JvmOverloads constructor(value: Int, @IntroducedAt("1") suffix: String = "")
+}
+"#;
+    common::assert_named_error_blocks_match_kotlinc(&[("SecondaryClashes.kt", source)]);
+}

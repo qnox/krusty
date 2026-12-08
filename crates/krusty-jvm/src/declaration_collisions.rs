@@ -125,17 +125,16 @@ pub(super) fn validate(
         | report_delegated_property_array_clashes(ir, delegated_arrays, diags);
     let mut constructor_clash = false;
     for (class_id, class) in ir.classes.iter().enumerate() {
-        if let Some(clash) = crate::ir_emit::jvm_overloads::primary_version_clash(ir, class) {
+        for clash in crate::ir_emit::jvm_overloads::constructor_version_clashes(ir, class) {
             let primary = ir
                 .primary_constructor_diagnostic_span(class_id as krusty::ir::ClassId)
                 .or_else(|| class_clash_span(ir, class_id as krusty::ir::ClassId))
                 .unwrap_or_else(|| Span::new(0, 0));
-            let (secondary, message) = primary_version_clash_diagnostic(class, clash);
-            if let Some(secondary) = secondary {
-                report_clash(diags, primary, message.clone());
-                report_clash(diags, secondary, message);
-            } else {
-                report_clash(diags, primary, message);
+            let (mut spans, message) = constructor_version_clash_diagnostic(class, primary, clash);
+            spans.sort_by_key(|span| (span.lo, span.hi));
+            spans.dedup();
+            for span in spans {
+                report_clash(diags, span, message.clone());
             }
             constructor_clash = true;
         }
@@ -1458,57 +1457,51 @@ fn semantic_function_parameters(ir: &IrFile, function: FunId) -> &[krusty::types
         .unwrap_or(&ir.functions[function as usize].params)
 }
 
-fn primary_version_clash_diagnostic(
+fn constructor_version_clash_diagnostic(
     class: &krusty::ir::IrClass,
-    clash: crate::ir_emit::jvm_overloads::PrimaryVersionClash,
-) -> (Option<Span>, String) {
-    use crate::ir_emit::jvm_overloads::PrimaryVersionClash;
+    primary: Span,
+    clash: crate::ir_emit::jvm_overloads::ConstructorVersionClash,
+) -> (Vec<Span>, String) {
+    use crate::ir_emit::jvm_overloads::ConstructorSlotOwner;
 
     let owner = class.fq_name().replace('/', ".");
     let short_name = owner.rsplit(['.', '$']).next().unwrap_or(&owner);
     let params = &class.ctor_args[class.constructor_prefix_count as usize..];
-    let primary = |kept: &[usize], include_defaults: bool| {
-        let parameters = kept.iter().map(|&index| {
-            let argument = &params[index];
-            (
-                argument.name.as_deref().unwrap_or("_"),
-                argument.declared_ty.unwrap_or(argument.ty),
-                include_defaults && argument.has_default,
-            )
-        });
-        render_constructor(short_name, &owner, parameters)
-    };
-    let (descriptor, versioned, secondary_span, other) = match clash {
-        PrimaryVersionClash::JvmOverload {
-            descriptor,
-            versioned,
-            jvm,
-        } => (descriptor, versioned, None, primary(&jvm, false)),
-        PrimaryVersionClash::Secondary {
-            descriptor,
-            versioned,
-            ordinal,
-            secondary,
-            secondary_has_defaults,
-        } => {
-            let constructor = &class.secondary_ctors[ordinal];
-            let parameters = secondary.iter().map(|&index| {
-                let (name, ty) = &constructor.named_params[index];
-                let default = secondary_has_defaults
-                    && constructor.defaults.get(index).is_some_and(Option::is_some);
-                (name.as_str(), *ty, default)
-            });
-            (
-                descriptor,
-                versioned,
-                constructor.lines.signature_span,
-                render_constructor(short_name, &owner, parameters),
-            )
+    let mut spans = Vec::new();
+    let mut declarations = Vec::new();
+    for slot in clash.slots {
+        match slot.owner {
+            ConstructorSlotOwner::Primary => {
+                let parameters = slot.kept.iter().map(|&index| {
+                    let argument = &params[index];
+                    (
+                        argument.name.as_deref().unwrap_or("_"),
+                        argument.declared_ty.unwrap_or(argument.ty),
+                        slot.renders_defaults && argument.has_default,
+                    )
+                });
+                spans.push(primary);
+                declarations.push(render_constructor(short_name, &owner, parameters));
+            }
+            ConstructorSlotOwner::Secondary(ordinal) => {
+                let constructor = &class.secondary_ctors[ordinal];
+                let parameters = slot.kept.iter().map(|&index| {
+                    let (name, ty) = &constructor.named_params[index];
+                    let default = slot.renders_defaults
+                        && constructor.defaults.get(index).is_some_and(Option::is_some);
+                    (name.as_str(), *ty, default)
+                });
+                spans.extend(constructor.lines.signature_span);
+                declarations.push(render_constructor(short_name, &owner, parameters));
+            }
         }
-    };
+    }
+    if spans.is_empty() {
+        spans.push(primary);
+    }
     (
-        secondary_span,
-        clash_message("<init>", &descriptor, &[primary(&versioned, true), other]),
+        spans,
+        clash_message("<init>", &clash.descriptor, &declarations),
     )
 }
 
