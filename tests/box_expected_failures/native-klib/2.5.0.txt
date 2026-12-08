@@ -231,7 +231,6 @@ reflection/typeOf/nonReifiedTypeParameters/innerGeneric.kt
 reflection/typeOf/nonReifiedTypeParameters/typeParameterFlags.kt
 reflection/typeOf/nonReifiedTypeParameters/upperBoundUsesOuterClassParameter.kt
 reflection/typeOf/nonReifiedTypeParameters/upperBounds.kt
-reflection/typeOf/typeOfCapturedStar.kt
 reflection/types/innerGenericArguments.kt
 reflection/types/typeArguments.kt
 reflection/types/useSiteVariance.kt
@@ -241,7 +240,6 @@ regressions/kt2246.kt
 regressions/kt5056.kt
 regressions/kt6434.kt
 regressions/objectCaptureOuterConstructorProperty.kt
-reified/callableReferenceInlinedFun.kt
 reified/callableReferenceInlinedFunFromOtherModule.kt
 reified/reifiedIntersectionTypeArgumentCrossModule.kt
 sam/constructors/sameWrapperClass2.kt
