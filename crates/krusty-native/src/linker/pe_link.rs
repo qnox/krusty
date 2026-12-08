@@ -237,13 +237,16 @@ fn runtime_import(symbol: &str) -> Option<ImportName<'_>> {
         | "ExitProcess"
         | "FreeEnvironmentStringsW"
         | "GetCommandLineW"
+        | "GetConsoleMode"
         | "GetCurrentThreadId"
         | "GetEnvironmentStringsW"
         | "GetLastError"
         | "GetStdHandle"
         | "LocalFree"
+        | "MultiByteToWideChar"
         | "QueryPerformanceCounter"
         | "QueryPerformanceFrequency"
+        | "ReadConsoleW"
         | "ReadFile"
         | "ReleaseSRWLockExclusive"
         | "VirtualAlloc"
@@ -251,6 +254,7 @@ fn runtime_import(symbol: &str) -> Option<ImportName<'_>> {
         | "VirtualProtect"
         | "WaitForSingleObject"
         | "WideCharToMultiByte"
+        | "WriteConsoleW"
         | "WriteFile" => "KERNEL32.dll",
         _ => return None,
     };
