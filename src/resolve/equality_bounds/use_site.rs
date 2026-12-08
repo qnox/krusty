@@ -208,18 +208,16 @@ impl Checker<'_> {
         )
     }
 
-    /// Test the declaration selected for this call. The stable override relation carries the
-    /// same proof when an intersection dispatch view did not retain the inherited semantic role.
+    /// Only the checked override relation of the selected declaration can prove this bound.
     pub(in crate::resolve) fn is_checked_equality_call(&self, expression: ExprId) -> bool {
         let Some(ResolvedCall::Member(selected)) = self.resolved_calls.get(&expression) else {
             return false;
         };
-        selected.member.semantic_role == Some(crate::types::SemanticCallRole::KotlinAnyEquals)
-            || selected
-                .member
-                .stable_declaration
-                .and_then(|declaration| self.selected_any_equals_override(declaration))
-                .is_some()
+        selected
+            .member
+            .stable_declaration
+            .and_then(|declaration| self.selected_any_equals_override(declaration))
+            .is_some()
     }
 
     pub(in crate::resolve) fn equality_bound_narrowing(
