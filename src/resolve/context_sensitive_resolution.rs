@@ -67,20 +67,18 @@ impl Checker<'_> {
         expression: ExprId,
         classifier: TypeName,
     ) -> Ty {
-        let source = self.fed_source();
-        let kind = if source
-            .classifier(classifier)
-            .is_some_and(|class| class.is_interface())
-        {
-            "interface"
-        } else {
-            "class"
-        };
-        let name = self.diagnostic_type_name(Ty::obj_name(classifier), &[]);
+        let declaration = self
+            .resolved_index
+            .and_then(|index| {
+                let declaration = index.classifier_declaration(classifier)?;
+                super::symbol_display::source_declaration_display(index, declaration)
+            })
+            .or_else(|| self.classifier_access_display(classifier))
+            .unwrap_or_else(|| self.diagnostic_type_name(Ty::obj_name(classifier), &[]));
         self.diags.error_named(
             self.span(expression),
             crate::diag::names::NO_COMPANION_OBJECT,
-            format!("Classifier '{kind} {name} : Any' does not have a companion object, so it cannot be used as an expression."),
+            format!("Classifier '{declaration}' does not have a companion object, so it cannot be used as an expression."),
         );
         Ty::Unit
     }

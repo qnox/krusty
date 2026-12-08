@@ -545,6 +545,27 @@ fun <T> declaration() = fixed<T> { }
                 "FixedResult.kt:11:19: error: [CANNOT_INFER_PARAMETER_TYPE] Cannot infer type for type parameter 'T'. Specify it explicitly.",
             ],
         },
+        Case {
+            file: "ClassifierWithoutValue.kt",
+            source: r#"open class Parent
+interface Marker
+class Child : Parent(), Marker
+interface ChildInterface : Marker
+enum class Choice { One }
+
+fun probe() {
+    Child
+    ChildInterface
+    Choice
+}
+"#,
+            arguments: &[],
+            diagnostics: &[
+                "ClassifierWithoutValue.kt:8:5: error: [NO_COMPANION_OBJECT] Classifier 'class Child : Parent, Marker' does not have a companion object, so it cannot be used as an expression.",
+                "ClassifierWithoutValue.kt:9:5: error: [NO_COMPANION_OBJECT] Classifier 'interface ChildInterface : Marker' does not have a companion object, so it cannot be used as an expression.",
+                "ClassifierWithoutValue.kt:10:5: error: [NO_COMPANION_OBJECT] Classifier 'enum class Choice : Enum<Choice>' does not have a companion object, so it cannot be used as an expression.",
+            ],
+        },
         // Equally specific top-level, member and `invoke` candidates, listed in declaration order.
         Case {
             file: "Amb.kt",
