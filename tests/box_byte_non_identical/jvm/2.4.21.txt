@@ -845,7 +845,6 @@ function/manglingImportedFromObjectWithNI.kt
 function/referenceBigArity.kt
 functions/bigArity/function255.kt
 functions/bigArity/invokeLambda.kt
-functions/bigArity/nestedBigArityFunCalls.kt
 functions/defaultargs.kt
 functions/defaultargs4.kt
 functions/defaultargs6.kt
@@ -1117,8 +1116,6 @@ inlineClasses/kt38680b.kt
 inlineClasses/kt38680bGeneric.kt
 inlineClasses/kt44141.kt
 inlineClasses/kt44867.kt
-inlineClasses/kt45084.kt
-inlineClasses/kt45084Generic.kt
 inlineClasses/kt45991.kt
 inlineClasses/kt47762.kt
 inlineClasses/kt47762Generic.kt
