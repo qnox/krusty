@@ -8,13 +8,19 @@ use krusty::kotlin_version::KotlinVersion;
 use std::path::Path;
 
 const SOURCE: &str = "\
-fun box(a: UInt, b: UInt): String {
+fun box(a: UInt, b: UInt, values: Array<UInt>, index: Int): String {
     val ints = 3u..5u
     val longs = 3uL..5uL
     val ordinary = 3..5
     val locals = a..b
     val leading = a..5u
     val trailing = 3u..b
+    val compoundStart = values.get(
+        index
+    )..b
+    val compoundEnd = a..values.get(
+        index
+    )
     return if (ints.first == 3u && longs.last == 5uL && ordinary.last == 5) \"OK\" else \"FAIL\"
 }
 ";

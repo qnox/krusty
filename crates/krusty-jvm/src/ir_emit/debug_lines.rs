@@ -13,7 +13,7 @@ use super::Emitter;
 pub(super) struct OperandLines {
     /// The `&&`/`||` operand whose line is marked again before the jump that consumes it.
     pub(super) short_circuit_operand_line: Option<ExprId>,
-    /// A plain local operand of an unsigned bitwise member is being loaded, so it records no line.
+    /// A plain local supplied in place to an inline call loads without its own line.
     pub(super) suppress_unsigned_local_line: bool,
     /// The variable being emitted binds an operand of a library inline expansion, before the
     /// expansion's lambda frame opens.

@@ -4925,10 +4925,7 @@ impl<'a> Emitter<'a> {
         let suspension = self.machine_before(e, code);
         self.open_transformed_suspension(e, code);
         let node = self.ir.expr(e).clone();
-        let saved = self.operand_lines.suppress_unsigned_local_line;
-        self.operand_lines.suppress_unsigned_local_line |= in_place;
         self.emit_value_node(e, &node, code);
-        self.operand_lines.suppress_unsigned_local_line = saved;
         if in_place {
             if let Some(line) = self.expression_start_line(e, code) {
                 code.mark_in_place_call_line(call_anchor.0, call_anchor.1, line);
