@@ -20,9 +20,8 @@ use super::*;
 /// written in.
 #[derive(Default)]
 pub(super) struct SuspensionPoints {
-    /// Every function body being checked, innermost last: the expression depth its body starts
-    /// at and whether it is a suspend function.
-    functions: Vec<(usize, bool)>,
+    /// Named and anonymous callable bodies, in lexical order with the depth each starts at.
+    bodies: Vec<(usize, Enclosing)>,
     pending: Vec<PendingSuspensionPoint>,
     /// A body is checked again on inference revisits; each call reports once.
     reported: crate::fx_hash::HashSet<ExprId>,
@@ -38,27 +37,48 @@ struct PendingSuspensionPoint {
 enum Enclosing {
     Expression(ExprId),
     Function { suspend: bool },
+    Lambda(ExprId),
+}
+
+enum SuspensionError {
+    OutsideCoroutine,
+    NonLocal,
+    CriticalSection,
 }
 
 impl SuspensionPoints {
     /// Enter the body of named function `function`; the expressions checked from now on are
     /// written inside it.
     pub(super) fn enter_function(&mut self, expression_depth: usize, function: &FunDecl) {
-        self.functions
-            .push((expression_depth, function.is_suspend()));
+        self.bodies.push((
+            expression_depth,
+            Enclosing::Function {
+                suspend: function.is_suspend(),
+            },
+        ));
     }
 
     pub(super) fn leave_function(&mut self) {
-        self.functions.pop();
+        let body = self.bodies.pop();
+        debug_assert!(matches!(body, Some((_, Enclosing::Function { .. }))));
+    }
+
+    pub(super) fn enter_lambda(&mut self, expression_depth: usize, lambda: ExprId) {
+        self.bodies
+            .push((expression_depth, Enclosing::Lambda(lambda)));
+    }
+
+    pub(super) fn leave_lambda(&mut self) {
+        let body = self.bodies.pop();
+        debug_assert!(matches!(body, Some((_, Enclosing::Lambda(_)))));
     }
 }
 
 impl Checker<'_> {
-    /// Record `expression` when it calls a suspend function on a platform with critical sections.
+    /// Record `expression` when it calls a suspend function.
     /// Its frame is the innermost of the expressions being checked.
     pub(super) fn record_suspension_point(&mut self, expression: ExprId) {
         if self.discover_anonymous_captures
-            || !self.libraries.rejects_suspension_in_critical_sections()
             || !matches!(
                 self.file.expr(expression),
                 Expr::Call { .. } | Expr::SafeCall { args: Some(_), .. }
@@ -77,19 +97,15 @@ impl Checker<'_> {
         let ancestors = frames.collect::<Vec<_>>();
         let ancestors = &ancestors[..ancestors.len().saturating_sub(1)];
         let points = &self.suspension_points;
-        let mut functions = points.functions.iter().peekable();
-        let mut enclosing = Vec::with_capacity(ancestors.len() + points.functions.len());
+        let mut bodies = points.bodies.iter().peekable();
+        let mut enclosing = Vec::with_capacity(ancestors.len() + points.bodies.len());
         for (depth, expression) in ancestors.iter().enumerate() {
-            while let Some(&(_, suspend)) = functions.next_if(|(floor, _)| *floor <= depth) {
-                enclosing.push(Enclosing::Function { suspend });
-            }
-            // A lambda is not an expression frame of its own: its root body is.
-            if let Some(lambda) = self.lambda_returns.active_lambda_of_body(*expression) {
-                enclosing.push(Enclosing::Expression(lambda));
+            while let Some(&(_, body)) = bodies.next_if(|(floor, _)| *floor <= depth) {
+                enclosing.push(body);
             }
             enclosing.push(Enclosing::Expression(*expression));
         }
-        enclosing.extend(functions.map(|&(_, suspend)| Enclosing::Function { suspend }));
+        enclosing.extend(bodies.map(|&(_, body)| body));
         if points
             .pending
             .iter()
@@ -113,13 +129,44 @@ impl Checker<'_> {
             {
                 continue;
             }
-            if !self.suspension_points.reported.contains(&point.call)
+            if self.suspension_points.reported.contains(&point.call) {
+                continue;
+            }
+            if let Some(problem) = self.suspension_context_error(&point.enclosing) {
+                self.suspension_points.reported.insert(point.call);
+                self.report_suspension_point(point.call, problem);
+            } else if self.libraries.rejects_suspension_in_critical_sections()
                 && self.inside_critical_section(&point.enclosing)
             {
                 self.suspension_points.reported.insert(point.call);
-                self.report_suspension_point(point.call);
+                self.report_suspension_point(point.call, SuspensionError::CriticalSection);
             }
         }
+    }
+
+    fn suspension_context_error(&self, enclosing: &[Enclosing]) -> Option<SuspensionError> {
+        let mut crossed_boundary = false;
+        for element in enclosing.iter().rev() {
+            match *element {
+                Enclosing::Function { suspend: true } => {
+                    return crossed_boundary.then_some(SuspensionError::NonLocal);
+                }
+                Enclosing::Function { suspend: false } => crossed_boundary = true,
+                Enclosing::Lambda(lambda) => {
+                    let is_suspend = self.file.suspend_lambdas.contains(&lambda.0)
+                        || matches!(
+                            self.expr_types[lambda.0 as usize].kind(),
+                            TyKind::Fun(signature) if signature.suspend
+                        );
+                    if is_suspend {
+                        return crossed_boundary.then_some(SuspensionError::NonLocal);
+                    }
+                    crossed_boundary |= self.argument_lambda_inlining.get(&lambda) != Some(&true);
+                }
+                Enclosing::Expression(_) => {}
+            }
+        }
+        Some(SuspensionError::OutsideCoroutine)
     }
 
     fn inside_critical_section(&self, enclosing: &[Enclosing]) -> bool {
@@ -131,14 +178,10 @@ impl Checker<'_> {
                 Enclosing::Function { suspend: false } => {}
                 // `suspend { … }` is kotlinc's call of `kotlin.suspend`, whose parameter is a
                 // suspend function type.
-                Enclosing::Expression(lambda) if self.file.suspend_lambdas.contains(&lambda.0) => {
+                Enclosing::Lambda(lambda) if self.file.suspend_lambdas.contains(&lambda.0) => {
                     return locked;
                 }
-                Enclosing::Expression(lambda)
-                    if matches!(self.file.expr(lambda), Expr::Lambda { .. }) =>
-                {
-                    argument = Some(lambda);
-                }
+                Enclosing::Lambda(lambda) => argument = Some(lambda),
                 Enclosing::Expression(call) => {
                     // A lambda passed to a suspend function type parameter is a suspend body.
                     if argument.is_some_and(|lambda| self.suspend_lambda_argument(call, lambda)) {
@@ -211,7 +254,7 @@ impl Checker<'_> {
             .is_some_and(|name| name == "block")
     }
 
-    fn report_suspension_point(&mut self, call: ExprId) {
+    fn report_suspension_point(&mut self, call: ExprId, problem: SuspensionError) {
         let span = match self.file.expr(call) {
             Expr::Call { callee, .. } => match self.file.expr(*callee) {
                 Expr::Member { name, .. } => self.member_name_span(*callee, name),
@@ -220,18 +263,79 @@ impl Checker<'_> {
             Expr::SafeCall { name, .. } => self.member_name_span(call, name),
             _ => return,
         };
-        let Some(name) = self
-            .resolved_calls
-            .get(&call)
-            .and_then(|resolved| self.declared_callable_name(resolved))
-        else {
+        let Some(resolved) = self.resolved_calls.get(&call) else {
             return;
         };
-        self.diags.error_named(
-            span,
-            crate::diag::names::SUSPENSION_POINT_INSIDE_CRITICAL_SECTION,
-            format!("The '{name}' suspension point is inside a critical section."),
-        );
+        let Some(name) = self.declared_callable_name(resolved) else {
+            return;
+        };
+        use crate::diag::names;
+        let (diagnostic, message) = match problem {
+            SuspensionError::OutsideCoroutine => {
+                let symbol = self.suspension_call_display(resolved).unwrap_or(name);
+                (
+                    names::ILLEGAL_SUSPEND_FUNCTION_CALL,
+                    format!(
+                        "Suspend function '{symbol}' can only be called from a coroutine or another suspend function."
+                    ),
+                )
+            }
+            SuspensionError::NonLocal => (
+                names::NON_LOCAL_SUSPENSION_POINT,
+                "Suspension functions can only be called within coroutine body.".to_owned(),
+            ),
+            SuspensionError::CriticalSection => (
+                names::SUSPENSION_POINT_INSIDE_CRITICAL_SECTION,
+                format!("The '{name}' suspension point is inside a critical section."),
+            ),
+        };
+        self.diags.error_named(span, diagnostic, message);
+    }
+
+    /// Render the declaration selected for the call, with its own parameter types and names.
+    fn suspension_call_display(&self, call: &ResolvedCall) -> Option<String> {
+        if let Some(declaration) = super::deprecation_usage::call_declaration(call) {
+            return super::symbol_display::source_declaration_display(
+                self.resolved_index?,
+                declaration,
+            );
+        }
+        let external = match call {
+            ResolvedCall::Member(call) => call.member.external_identity,
+            ResolvedCall::Companion(member) => member.external_identity,
+            ResolvedCall::TopLevel(call) => call.callable.external_identity,
+            ResolvedCall::Extension(call) => call.callable.external_identity,
+            ResolvedCall::MemberExtension {
+                external_identity, ..
+            } => *external_identity,
+            ResolvedCall::LocalFunction(call) => {
+                let Stmt::LocalFun(function) = self.file.stmt(call.stmt_id) else {
+                    return None;
+                };
+                let signature = call.sig.generic_sig.clone().unwrap_or_else(|| GenericSig {
+                    formals: Vec::new(),
+                    formal_bounds: Vec::new(),
+                    receiver: None,
+                    params: call.sig.params.clone(),
+                    ret: call.sig.ret,
+                    return_policy: GenericReturnPolicy::Exact,
+                });
+                return Some(Self::semantic_callable_display(
+                    &function.name,
+                    &signature,
+                    &call.sig.call_sig(),
+                    call.context_args.len(),
+                    true,
+                    false,
+                    signature.receiver,
+                ));
+            }
+        };
+        let callable = self.fed_source().external_callable(external?)?;
+        Some(Self::generic_callable_display(
+            &callable.callable.name,
+            &callable,
+        ))
     }
 
     /// The name the selected declaration declares, which an import alias does not change.
