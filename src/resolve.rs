@@ -19122,8 +19122,8 @@ fun box(): String {
                 .map(|diagnostic| diagnostic.msg.as_str())
                 .collect::<Vec<_>>(),
             [
-                "none of the following candidates is applicable:\n\nfun conflictingNames(a: Int, c: Int): Int\nfun conflictingNames(b: String, d: String): Int",
-                "none of the following candidates is applicable:\n\nfun String.conflictingNamesExt(a: Int, c: Int): Int\nfun String.conflictingNamesExt(b: String, d: String): Int",
+                "None of the following candidates is applicable:\n\nfun conflictingNames(a: Int, c: Int): Int:\n  Argument already passed for this parameter.\n  No value passed for parameter 'c'.\n\nfun conflictingNames(b: String, d: String): Int:\n  No parameter with name 'a' found.\n  No parameter with name 'a' found.\n  No value passed for parameter 'b'.\n  No value passed for parameter 'd'.",
+                "None of the following candidates is applicable:\n\nfun String.conflictingNamesExt(a: Int, c: Int): Int:\n  Argument already passed for this parameter.\n  No value passed for parameter 'c'.\n\nfun String.conflictingNamesExt(b: String, d: String): Int:\n  No parameter with name 'a' found.\n  No parameter with name 'a' found.\n  No value passed for parameter 'b'.\n  No value passed for parameter 'd'.",
             ],
         );
         assert_eq!(

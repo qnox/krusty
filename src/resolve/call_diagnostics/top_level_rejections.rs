@@ -494,15 +494,15 @@ fn report_competing_argument_mappings(
         let mut detail = format!("\n\n{display}:");
         for error in &failure.errors {
             use std::fmt::Write as _;
-            let reason = match error {
+            let mut reason = match error {
                 CallArgMappingError::TooManyArguments { .. } => {
                     format!("Too many arguments for '{display}'.")
                 }
-                CallArgMappingError::NoParameterNamed { name, .. } => {
-                    format!("No parameter with name '{name}' found.")
-                }
                 _ => error.finding().message,
             };
+            if let Some(first) = reason.get_mut(..1) {
+                first.make_ascii_uppercase();
+            }
             write!(detail, "\n  {reason}").expect("write to string");
             if message.len().saturating_add(detail.len()) > MAX_OVERLOAD_DIAGNOSTIC_BYTES {
                 break;
