@@ -40925,6 +40925,7 @@ impl<'a> Checker<'a> {
                 });
                 let mut deferred_receivers = Vec::new();
                 let mut context_parameter_receivers = Vec::new();
+                let mut qualifier_without_value = None;
                 let implicit_receivers = self.implicit_receivers(scope);
                 // A class's static scope directly follows its own receiver; see the call tower.
                 // Context-parameter receivers are held until after a top-level property: they are
@@ -41117,17 +41118,10 @@ impl<'a> Checker<'a> {
                     self.set(e, ty)
                 } else if let Some(ty) = self.imported_classifier_value_ty(scope, e, &n) {
                     ty
-                } else if let (InheritedNestedClassifier::Found(internal), _, selected_alias, _) =
-                    self.select_classifier_binding(scope, &n)
+                } else if let Some(ty) =
+                    self.classifier_name_value(scope, e, &n, &mut qualifier_without_value)
                 {
-                    if let Some(ty) =
-                        self.classifier_value_ty(e, internal, selected_alias.is_some())
-                    {
-                        return self.set(e, ty);
-                    }
-                    self.diags
-                        .report_error(self.span(e), unresolved_reference(&n));
-                    Ty::Error
+                    ty
                 } else if let Some(property) = self.imported_associated_property(&n) {
                     self.record_associated_property(Some(e), property, true)
                 } else if let Some((implicit_receiver, member)) =
@@ -41164,6 +41158,8 @@ impl<'a> Checker<'a> {
                     ty
                 } else if let Some(ty) = self.context_sensitive_name_ty(scope, e, &n, expected) {
                     ty
+                } else if let Some(qualifier) = qualifier_without_value {
+                    self.classifier_without_companion(e, qualifier)
                 } else if let Some(ty) = name_read_demand::unresolved_name(self, scope, e, &n) {
                     // Every ordinary rung has been tried and none knew the name. When this checker
                     // is typing one declaration for the resolution engine, that can simply mean the

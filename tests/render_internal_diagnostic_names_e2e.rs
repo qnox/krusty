@@ -471,6 +471,27 @@ fun f(): String = a
         },
         // Checker errors that kotlinc reports under their own names.
         Case {
+            file: "ClassifierWithoutValue.kt",
+            source: r#"open class Parent
+interface Marker
+class Child : Parent(), Marker
+interface ChildInterface : Marker
+enum class Choice { One }
+
+fun probe() {
+    Child
+    ChildInterface
+    Choice
+}
+"#,
+            arguments: &[],
+            diagnostics: &[
+                "ClassifierWithoutValue.kt:8:5: error: [NO_COMPANION_OBJECT] Classifier 'class Child : Parent, Marker' does not have a companion object, so it cannot be used as an expression.",
+                "ClassifierWithoutValue.kt:9:5: error: [NO_COMPANION_OBJECT] Classifier 'interface ChildInterface : Marker' does not have a companion object, so it cannot be used as an expression.",
+                "ClassifierWithoutValue.kt:10:5: error: [NO_COMPANION_OBJECT] Classifier 'enum class Choice : Enum<Choice>' does not have a companion object, so it cannot be used as an expression.",
+            ],
+        },
+        Case {
             file: "Checks.kt",
             source: "\
 annotation class A(val x: Int)
