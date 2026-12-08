@@ -2193,7 +2193,7 @@ fn kotlin_codegen_box_conformance() {
         let mut report = String::from("case\truntime\tbytes\n");
         for (file, outcome, byte_case) in &results {
             let runtime = match outcome {
-                TestResult::NotApplicable => "not applicable",
+                TestResult::NotApplicable { .. } => "not applicable",
                 TestResult::Pass => "pass",
                 TestResult::Fail(_) => "fail",
             };
