@@ -20,6 +20,7 @@ mod declaration;
 mod executable_owners;
 mod flags;
 mod inventory_args;
+mod multiplatform_declarations;
 mod nested_classifiers;
 pub(crate) mod property_flags;
 mod source_classifiers;
@@ -1500,24 +1501,19 @@ fn extract_file_stub_inventory(
                 .flags
                 .with(DeclarationFlags::ANONYMOUS_OBJECT, true);
         }
-        if let Some(expect) = file
-            .expect_decls
-            .iter()
-            .find(|expect| expect.declaration == *declaration)
-        {
-            stubs[first_stub].flags = stubs[first_stub].flags.with(DeclarationFlags::EXPECT, true);
-            expect_keywords.push((stubs[first_stub].id, expect.keyword));
-        }
-        // The mirror of the `expect` keyword: the parser records which declaration WROTE `actual`,
-        // including a classifier hoisted out of a body, which carries the modifier only when it
-        // wrote one itself. Nothing later can recover it — the keyword is gone by then, and the
-        // shape a declaration happens to have says nothing about whether it claimed to implement
-        // anything.
-        if file.actual_decls.contains(declaration) {
-            stubs[first_stub].flags = stubs[first_stub].flags.with(DeclarationFlags::ACTUAL, true);
-        }
+        multiplatform_declarations::record(
+            file,
+            *declaration,
+            &mut stubs[first_stub],
+            &mut expect_keywords,
+        );
         declaration_blocks.push((*declaration, first_stub..stubs.len()));
     }
+    multiplatform_declarations::retain_expect_constructor_signatures(
+        &mut stubs,
+        ids,
+        &expect_keywords,
+    );
     // A companion classifier is emitted recursively with its owning class rather than as a second
     // file-root block. Its stable anchor is nevertheless exact and occupies its parser declaration
     // slot, so later signature publication does not need to rediscover it from names or ranges.
@@ -2117,18 +2113,18 @@ pub fn extract_file_header_syntax(
             |_| false,
             |_| false,
         );
-        let target = headers.add_type(&alias.target, names);
-        headers.insert_declaration(HeaderDeclaration {
+        let header = HeaderDeclaration {
             declaration,
             name_span: Some(alias.name_span),
-            annotations: HeaderTypeRange::default(),
-            annotation_class_literals: HeaderParameterAnnotationClassLiteralRange::default(),
             kind: HeaderDeclarationKind::TypeAlias {
                 type_parameters,
-                target,
+                target: headers.add_type(&alias.target, names),
                 declaration: alias.declaration_span,
             },
-        });
+            annotations: annotation_types(headers, names, &alias.annotations),
+            annotation_class_literals: HeaderParameterAnnotationClassLiteralRange::default(),
+        };
+        headers.insert_declaration(header);
     }
 
     fn classifier(

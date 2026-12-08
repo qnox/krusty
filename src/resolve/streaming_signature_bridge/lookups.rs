@@ -178,6 +178,12 @@ impl ProductionSignatureSemantics<'_> {
                 annotations,
             );
             let function = function.filter(|_| !unresolved)?;
+            let function = self.record_function_alias_receiver_markers(
+                scope,
+                reference,
+                selected_site,
+                function,
+            );
             return Some(if reference.nullable() {
                 Ty::nullable(function)
             } else {

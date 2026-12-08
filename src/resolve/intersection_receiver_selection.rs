@@ -299,6 +299,27 @@ impl Checker<'_> {
         (proven.len() > 1).then(|| Ty::intersection(&proven))
     }
 
+    /// Keep a read's intersection while its checking scope is still available. A short-circuit
+    /// operand can read under facts that no longer hold where the enclosing condition is analyzed.
+    pub(super) fn record_checked_read_intersection(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        expression: ExprId,
+    ) {
+        if !self.file.language.strict_equality {
+            return;
+        }
+        let view = self.flow_read_path(expression).and_then(|path| {
+            let constituents = self.lookup_intersection_narrowing(scope, &path);
+            (constituents.len() > 1).then(|| Ty::intersection(&constituents))
+        });
+        if let Some(view) = view {
+            self.checked_read_intersections.insert(expression, view);
+        } else {
+            self.checked_read_intersections.remove(&expression);
+        }
+    }
+
     /// Project a flow intersection onto the constituent that supplies the selected property facet.
     /// A write requires a setter on that constituent; a read accepts the ordinary getter facet.
     pub(super) fn flow_intersection_property_receiver(

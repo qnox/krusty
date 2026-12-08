@@ -10,6 +10,7 @@ use crate::ast::{ClassDecl, Decl, DeclId, File, FunBody, FunDecl, PropDecl, Type
 use crate::diag::Span;
 use crate::types::{Ty, TyKind, TypeName};
 
+use super::type_spellings::SelectedTypeSite;
 use super::{ClassSig, Signature, SymbolTable};
 
 mod bound_local_alias_templates;
@@ -91,7 +92,6 @@ pub(crate) use local_signatures::{
 };
 use postponed_argument_mapping::MappedTopLevelSelection;
 pub(crate) use source_contracts::{extract_source_contract_candidates, SourceContractCandidate};
-use type_resolution::SelectedTypeSite;
 
 pub(super) struct ProductionSignatureSemantics<'a> {
     pub(super) headers: &'a crate::fir::StreamedHeaderModule,
@@ -156,7 +156,7 @@ impl ProductionSignatureSemantics<'_> {
     ) -> Option<&ClassSig> {
         self.classifier_types
             .get(&declaration)
-            .and_then(|classifier| self.table.class_by_type_name(*classifier))
+            .and_then(|classifier| self.table.class_with_declaration(*classifier, declaration))
     }
 
     fn enclosing_constructor_parameter(
@@ -1198,11 +1198,7 @@ impl ProductionSignatureSemantics<'_> {
             let slots = crate::libraries::map_call_args(
                 &source_indices,
                 Some(&names),
-                &call_sig.param_names,
-                parameter_indices.len(),
-                call_sig.required,
-                &call_sig.param_defaults,
-                call_sig.vararg_index,
+                crate::libraries::ParameterSlots::of(&call_sig, parameter_indices.len()),
                 trailing_lambda,
             )
             .ok()?;
@@ -1277,11 +1273,10 @@ impl ProductionSignatureSemantics<'_> {
         let slots = crate::libraries::map_call_args(
             &source_indices,
             Some(names),
-            &candidate.call_sig.param_names,
-            candidate.semantic_params().len(),
-            candidate.call_sig.required,
-            &candidate.call_sig.param_defaults,
-            candidate.call_sig.vararg_index,
+            crate::libraries::ParameterSlots::of(
+                &candidate.call_sig,
+                candidate.semantic_params().len(),
+            ),
             trailing_lambda,
         )
         .ok()?;
@@ -1400,11 +1395,10 @@ impl ProductionSignatureSemantics<'_> {
                 crate::libraries::map_call_args(
                     &source_indices,
                     Some(names),
-                    &candidate.call_sig.param_names,
-                    candidate.semantic_params().len(),
-                    candidate.call_sig.required,
-                    &candidate.call_sig.param_defaults,
-                    candidate.call_sig.vararg_index,
+                    crate::libraries::ParameterSlots::of(
+                        &candidate.call_sig,
+                        candidate.semantic_params().len(),
+                    ),
                     trailing_lambda,
                 )
                 .is_ok()
@@ -1531,11 +1525,7 @@ impl ProductionSignatureSemantics<'_> {
         let slots = crate::libraries::map_call_args(
             &sources,
             Some(&names),
-            &call_sig.param_names,
-            parameters.len(),
-            call_sig.required,
-            &call_sig.param_defaults,
-            call_sig.vararg_index,
+            crate::libraries::ParameterSlots::of(call_sig, parameters.len()),
             trailing_lambda,
         )
         .ok()?;
@@ -2569,8 +2559,9 @@ fn stable_function_signature<'a>(
                 .declarations
                 .anchor(declaration)
                 .and_then(|anchor| anchor.owner)
-                .and_then(|owner| classifier_types.get(&owner))
-                .and_then(|classifier| table.class_by_type_name(*classifier));
+                .and_then(|owner| {
+                    table.class_with_declaration(*classifier_types.get(&owner)?, owner)
+                });
             match owner_class {
                 Some(class) => {
                     if let Some(signature) =
@@ -2704,24 +2695,6 @@ pub(crate) fn finalized_streamed_signature_index(
         }
     }
 
-    fn stable_function<'a>(
-        table: &'a SymbolTable,
-        headers: &crate::fir::StreamedHeaderModule,
-        classifier_types: &HashMap<crate::fir::DeclarationId, TypeName>,
-        declaration: crate::fir::DeclarationId,
-    ) -> Option<(&'a Signature, Option<Ty>)> {
-        stable_function_signature(table, headers, classifier_types, declaration)
-    }
-
-    fn generated_function<'a>(
-        table: &'a SymbolTable,
-        headers: &crate::fir::StreamedHeaderModule,
-        classifier_types: &HashMap<crate::fir::DeclarationId, TypeName>,
-        stub: &crate::fir::DeclarationStub,
-    ) -> Option<(&'a Signature, Option<Ty>)> {
-        stable_function_signature(table, headers, classifier_types, stub.id)
-    }
-
     fn generated_data_object_method_is_suppressed(
         headers: &crate::fir::StreamedHeaderModule,
         table: &SymbolTable,
@@ -2754,7 +2727,8 @@ pub(crate) fn finalized_streamed_signature_index(
         else {
             return false;
         };
-        let Some((generated, _)) = generated_function(table, headers, classifier_types, stub)
+        let Some((generated, _)) =
+            stable_function_signature(table, headers, classifier_types, stub.id)
         else {
             return false;
         };
@@ -3029,7 +3003,7 @@ pub(crate) fn finalized_streamed_signature_index(
                 .flags
                 .has(crate::fir::DeclarationFlags::COMPILER_GENERATED)
         {
-            generated_function(table, headers, &classifier_types, stub).map(
+            stable_function_signature(table, headers, &classifier_types, stub.id).map(
                 |(signature, receiver)| {
                     (
                         semantic_parameters(signature),
@@ -3039,19 +3013,16 @@ pub(crate) fn finalized_streamed_signature_index(
                 },
             )
         } else {
+            let in_enum_entry = anchor
+                .owner
+                .and_then(|owner| headers.declarations.anchor(owner))
+                .is_some_and(|owner| owner.kind == DeclarationKind::EnumEntry);
             match stub.kind {
                 DeclarationKind::Function => {
-                    let enum_entry = anchor.owner.and_then(|owner| {
-                        headers
-                            .declarations
-                            .anchor(owner)
-                            .is_some_and(|owner| owner.kind == DeclarationKind::EnumEntry)
-                            .then_some(owner)
-                    });
-                    if enum_entry.is_some() {
+                    if in_enum_entry {
                         compact_header_seed(headers, stub.id)
                     } else {
-                        stable_function(table, headers, &classifier_types, stub.id).map(
+                        stable_function_signature(table, headers, &classifier_types, stub.id).map(
                             |(signature, receiver)| {
                                 (
                                     semantic_parameters(signature),
@@ -3063,14 +3034,7 @@ pub(crate) fn finalized_streamed_signature_index(
                     }
                 }
                 DeclarationKind::Property => {
-                    let enum_entry = anchor.owner.and_then(|owner| {
-                        headers
-                            .declarations
-                            .anchor(owner)
-                            .is_some_and(|owner| owner.kind == DeclarationKind::EnumEntry)
-                            .then_some(owner)
-                    });
-                    if enum_entry.is_some() {
+                    if in_enum_entry {
                         compact_header_seed(headers, stub.id)
                     } else {
                         stable_members.property(stub.id)
@@ -3080,8 +3044,9 @@ pub(crate) fn finalized_streamed_signature_index(
                     (anchor.sibling == 0)
                         .then_some(anchor.owner)
                         .flatten()
-                        .and_then(|owner| classifier_types.get(&owner))
-                        .and_then(|owner| table.class_by_type_name(*owner))
+                        .and_then(|owner| {
+                            table.class_with_declaration(*classifier_types.get(&owner)?, owner)
+                        })
                         .map(|class| {
                             (
                                 class
@@ -3598,7 +3563,7 @@ pub(crate) fn finalized_streamed_signature_index(
         };
         let parameters = match stub.kind {
             DeclarationKind::Function => {
-                stable_function(table, headers, &classifier_types, stub.id)
+                stable_function_signature(table, headers, &classifier_types, stub.id)
                     .map(|(signature, _)| semantic_parameters(signature))
             }
             DeclarationKind::Property => stable_members
@@ -3735,6 +3700,7 @@ pub(crate) fn finalized_streamed_signature_index(
         }
     }
     let (mut index, mut finalization_failures) = solver.finalize_recovering(&evaluator);
+    index.publish_source_fragments(table.source_fragments.clone());
     type_parameter_publication::publish_declared_counts(headers, &mut index);
     finalization_failures.extend(auxiliary_failures);
     finalization_failures.sort_by_key(|(declaration, _)| declaration.raw());
@@ -3901,14 +3867,14 @@ pub(crate) fn finalized_streamed_signature_index(
         }
         let annotations = match stub.kind {
             DeclarationKind::Function => {
-                stable_function(table, headers, &classifier_types, stub.id)
+                stable_function_signature(table, headers, &classifier_types, stub.id)
                     .map(|(signature, _)| signature.annotations.as_slice())
             }
             DeclarationKind::Property => stable_members.property_annotations(stub.id),
             DeclarationKind::Constructor => stable_members.constructor_annotations(stub.id),
             DeclarationKind::Classifier => classifier_types
                 .get(&stub.id)
-                .and_then(|name| table.class_by_type_name(*name))
+                .and_then(|name| table.class_with_declaration(*name, stub.id))
                 .map(|class| class.annotations.as_slice()),
             _ => None,
         };
@@ -4017,10 +3983,7 @@ pub(crate) fn finalized_streamed_signature_index(
                 continue 'classifier_publication;
             }};
         }
-        let Some(classifier) = classifier_types
-            .get(&stub.id)
-            .and_then(|classifier| table.class_by_type_name(*classifier))
-        else {
+        let Some(classifier) = semantics.classifier_signature(stub.id) else {
             crate::trace_compiler!(
                 "fir",
                 "signature finalization declined {:?}: classifier stub has no collected classifier signature",
@@ -4215,7 +4178,8 @@ pub(crate) fn finalized_streamed_signature_index(
             && headers.syntax.declaration(stub.id).is_none()
             && !suppressed_generated_callables.contains(&stub.id)
     }) {
-        let Some((signature, _)) = stable_function(table, headers, &classifier_types, stub.id)
+        let Some((signature, _)) =
+            stable_function_signature(table, headers, &classifier_types, stub.id)
         else {
             stop_with_failure!(stub.id);
         };
@@ -4404,7 +4368,7 @@ pub(crate) fn finalized_streamed_signature_index(
             continue;
         }
         let Some((signature, receiver)) =
-            stable_function(table, headers, &classifier_types, stub.id)
+            stable_function_signature(table, headers, &classifier_types, stub.id)
         else {
             continue;
         };
@@ -4658,10 +4622,9 @@ pub(crate) fn finalized_streamed_signature_index(
             .extend(roles);
     }
     for &declaration in &deferred_local_headers {
-        // An aggregate header may defer after all of its explicit graph roles were selected (for
-        // example, an inferred result remains unavailable). Preserve an empty role set so the
-        // spelling assembler emits Selected semantic+spelling facts for those graph-owned roles
-        // instead of a Complete record that assumes an aggregate signature exists.
+        // An aggregate header can defer even after every explicit graph role was selected, such
+        // as when its inferred result is unavailable. An empty role set preserves those selected
+        // spelling facts until the aggregate signature exists.
         deferred_spelling_roles.entry(declaration).or_default();
     }
     let (
@@ -4672,6 +4635,7 @@ pub(crate) fn finalized_streamed_signature_index(
     ) = finalized_compact_declared_spellings(
         &semantics,
         &index,
+        &classifier_parents,
         &deferred_local_headers,
         &deferred_spelling_roles,
     );

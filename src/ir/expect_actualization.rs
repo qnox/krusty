@@ -34,12 +34,28 @@ impl super::IrFile {
             let package = self
                 .package_functions
                 .iter_mut()
-                .map(|fun| &mut fun.spellings);
+                .map(|fun| &mut fun.spellings)
+                .chain(
+                    self.package_properties
+                        .iter_mut()
+                        .map(|property| &mut property.spellings),
+                );
             let members = self
                 .class_declarations
                 .values_mut()
                 .flatten()
-                .flat_map(|class| class.methods.iter_mut().map(|fun| &mut fun.spellings));
+                .flat_map(|class| {
+                    class
+                        .methods
+                        .iter_mut()
+                        .map(|fun| &mut fun.spellings)
+                        .chain(
+                            class
+                                .props
+                                .iter_mut()
+                                .map(|property| &mut property.spellings),
+                        )
+                });
             for spellings in package.chain(members) {
                 spellings.record_actualized_aliases(aliases);
             }
