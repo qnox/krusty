@@ -90,7 +90,7 @@ fn receiver_type_args_match(
         .iter()
         .zip(recv.type_args().iter())
         .all(|(&d, &r)| {
-            if declared_wildcard(d) || nullable_declared_wildcard(d) || erased_top(r) {
+            if declared_wildcard(d) || nullable_declared_wildcard(d) || r.is_raw_projection() {
                 return true;
             }
             match d.kind() {
@@ -281,10 +281,14 @@ impl ReceiverMro {
             && (applied_args.is_empty()
                 || (recv_args.len() == applied_args.len()
                     && applied_args.iter().all(|arg| {
-                        if arg.is_ty_param() {
-                            !recv_args.contains(arg)
+                        // A Java element `A!` is the receiver's own `A` just as a Kotlin one.
+                        let argument = arg.non_null();
+                        if argument.is_ty_param() {
+                            !recv_args
+                                .iter()
+                                .any(|supplied| supplied.non_null() == argument)
                         } else {
-                            arg.is_erased_top()
+                            argument.is_erased_top()
                         }
                     })))
         {

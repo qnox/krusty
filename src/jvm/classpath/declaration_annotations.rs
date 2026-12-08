@@ -4,8 +4,16 @@
 //! borrow the existing classpath and leave its class/field records and caches unchanged.
 
 use super::Classpath;
-use crate::jvm::classreader::{self, FieldAnnotations, MethodAnnotations};
+use crate::jvm::classreader::{self, FieldAnnotations, MethodAnnotationTable, MethodAnnotations};
 use crate::types::{ResolvedAnnotation, TypeName};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+/// Each class's method annotation table, `None` for a class without a readable class file. Library
+/// registration asks for the annotations of every method of a class in turn, so the class file is
+/// read and its constant pool parsed once per class instead of once per method.
+pub(super) type MethodAnnotationTables =
+    RefCell<crate::lru::LruCache<TypeName, Option<Rc<MethodAnnotationTable>>>>;
 
 struct DeclarationAnnotations<'a> {
     classpath: &'a Classpath,
@@ -24,8 +32,34 @@ impl DeclarationAnnotations<'_> {
         name: &str,
         descriptor: &str,
     ) -> Option<Vec<ResolvedAnnotation>> {
-        let bytes = self.class_bytes(internal)?;
-        classreader::read_method_annotations(&bytes, name, descriptor)
+        let table = self.method_table(internal)?;
+        let applications = table.method(name, descriptor)?;
+        Some(
+            applications
+                .iter()
+                .map(|(_, application)| application.clone())
+                .collect(),
+        )
+    }
+
+    fn method_table(&self, internal: TypeName) -> Option<Rc<MethodAnnotationTable>> {
+        if let Some(cached) = self
+            .classpath
+            .method_annotation_tables
+            .borrow_mut()
+            .get(&internal)
+        {
+            return cached.clone();
+        }
+        let table = self
+            .class_bytes(internal)
+            .and_then(|bytes| MethodAnnotationTable::read(&bytes))
+            .map(Rc::new);
+        self.classpath
+            .method_annotation_tables
+            .borrow_mut()
+            .insert(internal, table.clone());
+        table
     }
 
     fn fields(&self, internal: TypeName) -> Option<Vec<FieldAnnotations>> {

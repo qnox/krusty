@@ -778,8 +778,8 @@ pub(super) struct Frame {
     /// The function whose parameter list this frame's slots index: [`Self::function`], or the
     /// inline lambda's method, whose captures lead its list.
     numbering: FunId,
-    /// The value slot holding each argument position of a self-call: the capture prefix, then the
-    /// logical parameters. In an inline lambda's frame a position is `None` where the lambda does
+    /// The value slot holding each argument position of a self-call: the logical parameters, with
+    /// a local function's captures at [`Self::captures`]. In an inline lambda's frame a position is `None` where the lambda does
     /// not capture the slot of the enclosing frame that holds it.
     slots: Vec<Option<u32>>,
     count: usize,
@@ -799,12 +799,12 @@ pub(super) struct Frame {
     /// inliner binds to the caller's own slots, and evaluates no default: a default reads the
     /// function's frame.
     inline_lambda: bool,
-    /// Arguments a self-call passes AHEAD of the logical parameters: a LOCAL function's captures,
-    /// which lifting added to its declaration and therefore to every call to it. The loop must
-    /// leave those slots exactly as they are — a self-call re-reads the frame's own capture
-    /// parameters, so the values are already what the next turn needs — and reassign only what
-    /// follows. 0 for any frame that has no such prefix.
-    capture_prefix: usize,
+    /// The argument positions of a self-call that pass a LOCAL function's captures, which lifting
+    /// added to its declaration (after its context parameters and extension receiver) and
+    /// therefore to every call to it. The loop must leave those slots exactly as they are — a
+    /// self-call re-reads the frame's own capture parameters, so the values are already what the
+    /// next turn needs — and reassign only the others. Empty for any frame that has no captures.
+    captures: std::ops::Range<usize>,
     /// The next value slot a loop step may take for a temporary. Set by [`finish_tailrec_body`]
     /// above every slot the body already uses.
     next_slot: std::cell::Cell<u32>,
@@ -838,23 +838,30 @@ impl Frame {
             this_slots: slots.dispatch_receiver.into_iter().collect(),
             floor: slots.first_parameter + count_slots,
             inline_lambda: false,
-            capture_prefix: 0,
+            captures: 0..0,
             next_slot: std::cell::Cell::new(0),
             fixed_temporaries: crate::fx_hash::HashSet::default(),
             spill_inits: crate::fx_hash::HashMap::default(),
         }
     }
 
-    /// The frame of a LOCAL function, whose parameter list — and every call to it — leads with the
-    /// values lifting captured. `count` is the LOGICAL parameters that follow: the context
-    /// parameters, an extension receiver where there is one, then the declared value parameters.
-    pub(super) fn of_local_body(function: FunId, slots: super::BodySlots, count: usize) -> Self {
-        let mut frame = Self::of_body(function, slots, count);
-        // The captures take the slots below the first parameter, each at its own position.
-        frame
-            .slots
-            .splice(0..0, (0..slots.first_parameter).map(Some));
-        frame.capture_prefix = slots.first_parameter as usize;
+    /// The frame of a LOCAL function, a static whose `parameters` — and every call to it — hold
+    /// the values lifting captured at the positions `captures`, between its context parameters
+    /// and extension receiver and its declared value parameters. Each parameter's slot is its
+    /// position.
+    pub(super) fn of_local_body(
+        function: FunId,
+        parameters: usize,
+        captures: std::ops::Range<usize>,
+    ) -> Self {
+        let count = parameters - captures.len();
+        let slots = super::BodySlots {
+            dispatch_receiver: None,
+            first_parameter: 0,
+        };
+        let mut frame = Self::of_body(function, slots, parameters);
+        frame.count = count;
+        frame.captures = captures;
         frame
     }
 
@@ -894,7 +901,7 @@ impl Frame {
             floor: u32::try_from(ir.functions[impl_fn as usize].params.len())
                 .expect("lambda parameter count exceeds packed value ids"),
             inline_lambda: true,
-            capture_prefix: outer.capture_prefix,
+            captures: outer.captures.clone(),
             next_slot: std::cell::Cell::new(0),
             fixed_temporaries: crate::fx_hash::HashSet::default(),
             spill_inits: crate::fx_hash::HashMap::default(),
@@ -913,13 +920,16 @@ impl Frame {
     }
 
     /// The value slot of the parameter at `position` in a self-call's argument list, which counts
-    /// the capture prefix. Only a frame that [`Self::holds_every_position`] steps a call.
+    /// the captures. Only a frame that [`Self::holds_every_position`] steps a call.
     fn parameter_slot(&self, position: usize) -> u32 {
         self.slots[position].expect("a stepped frame holds every parameter")
     }
 
     fn is_parameter_slot(&self, slot: u32) -> bool {
-        self.slots[self.capture_prefix..].contains(&Some(slot))
+        self.slots
+            .iter()
+            .enumerate()
+            .any(|(position, held)| !self.captures.contains(&position) && *held == Some(slot))
     }
 
     /// Whether every argument position has a slot in this frame, which a step writes or re-reads.
@@ -984,7 +994,7 @@ fn is_self_call(ir: &IrFile, call: ExprId, frame: &Frame) -> bool {
         {
             !frame.member
                 && *target == frame.function
-                && args.len() + defaults.len() == frame.capture_prefix + frame.count
+                && args.len() + defaults.len() == frame.captures.len() + frame.count
                 && passes_its_own_captures(ir, args, frame)
                 && fillable_defaults(
                     ir,
@@ -1007,7 +1017,7 @@ fn is_self_call(ir: &IrFile, call: ExprId, frame: &Frame) -> bool {
         {
             !frame.member
                 && *target == frame.function
-                && args.len() == frame.capture_prefix + frame.count
+                && args.len() == frame.captures.len() + frame.count
                 && passes_its_own_captures(ir, args, frame)
         }
         IrExpr::MethodCall {
@@ -1031,7 +1041,7 @@ fn is_self_call(ir: &IrFile, call: ExprId, frame: &Frame) -> bool {
             };
             owner.methods.get(*index as usize) == Some(&frame.function)
                 && same_instance
-                && args.len() == frame.capture_prefix + frame.count
+                && args.len() == frame.captures.len() + frame.count
                 && fillable_defaults(
                     ir,
                     frame,
@@ -1189,15 +1199,17 @@ fn reads_value(ir: &IrFile, root: ExprId, matches: &dyn Fn(u32) -> bool) -> bool
     false
 }
 
-/// Whether a self-call's capture prefix re-reads this frame's OWN capture parameters.
+/// Whether a self-call's capture arguments re-read this frame's OWN capture parameters.
 ///
 /// It always does when the call is what it looks like: inside the lifted function the captured
-/// values ARE its leading parameters, and the call site reloads them. Checking it is what makes
+/// values ARE its capture parameters, and the call site reloads them. Checking it is what makes
 /// dropping those arguments sound — the loop step does not reassign a capture slot, so an argument
 /// that was anything but a re-read of the slot it fills would be lost.
 fn passes_its_own_captures(ir: &IrFile, args: &[ExprId], frame: &Frame) -> bool {
-    args.iter().take(frame.capture_prefix).enumerate().all(|(position, argument)| {
-        matches!(ir.expr(*argument), IrExpr::GetValue(source) if frame.slots[position] == Some(*source))
+    frame.captures.clone().all(|position| {
+        args.get(position).is_some_and(|argument| {
+            matches!(ir.expr(*argument), IrExpr::GetValue(source) if frame.slots[position] == Some(*source))
+        })
     })
 }
 
@@ -1244,7 +1256,7 @@ fn loop_step(
 ) -> IrExpr {
     let args = self_call_arguments(ir, call);
     let mut updates = Vec::with_capacity(frame.count + 1);
-    // The capture prefix is skipped, not written: those slots already hold what the next turn
+    // The captures are skipped, not written: those slots already hold what the next turn
     // reads, and `is_self_call` established that the dropped arguments are re-reads of them.
     // kotlinc builds the step's temporaries at the call, so each store is on the call's line.
     let held = Held {
@@ -1358,7 +1370,11 @@ fn step_assignments(
         NewValue::Slot(held.declare(ir, parameter_types[position], init, statements))
     };
     let mut new_values: Vec<(usize, NewValue)> = Vec::new();
-    for (position, argument) in args.iter().enumerate().skip(frame.capture_prefix) {
+    for (position, argument) in args
+        .iter()
+        .enumerate()
+        .filter(|(position, _)| !frame.captures.contains(position))
+    {
         let Some(argument) = *argument else {
             continue;
         };
@@ -1384,8 +1400,7 @@ fn step_assignments(
     for (position, _) in args
         .iter()
         .enumerate()
-        .skip(frame.capture_prefix)
-        .filter(|(_, argument)| argument.is_none())
+        .filter(|(position, argument)| !frame.captures.contains(position) && argument.is_none())
     {
         let default = defaults[position].expect("checked: the omitted parameter has a default");
         let (copy, _) = crate::ir::clone_expression_dag(ir, default);

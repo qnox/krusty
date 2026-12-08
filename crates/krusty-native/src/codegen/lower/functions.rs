@@ -613,6 +613,21 @@ impl<'a> FileLowering<'a> {
                         vtable.push(thunk);
                         vtable.push(name);
                         self.define_reference_name(name, &base, declared)?;
+                        let IrExpr::CallableReference(reference) = self.ir.expr(index as u32)
+                        else {
+                            return Err("a callable name without its checked reference".into());
+                        };
+                        let result = match &reference.target {
+                            krusty::ir::IrCallableReferenceTarget::Module(callable) => {
+                                self.ir
+                                    .referenced_module_callables
+                                    .get(callable)
+                                    .ok_or("a callable return type without its module declaration")?
+                                    .result
+                            }
+                            _ => reference.declaration_result,
+                        };
+                        vtable.push(self.reference_return_type(&base, result)?);
                     }
                     // `toString` on a function value prints this name, as `Function1` would on the
                     // JVM.
@@ -778,10 +793,8 @@ impl<'a> FileLowering<'a> {
                 }
                 LambdaEntry::Body(slot) => model::Slot::lambda_object_body(slot),
                 LambdaEntry::ModuleFunction(callable) => model::Slot::ModuleFunction(callable),
-                LambdaEntry::ModuleAccessor { .. } => {
-                    return Err(declined!(
-                        "a functional interface property default declared in another file"
-                    ));
+                LambdaEntry::ModuleAccessor { property, setter } => {
+                    model::Slot::ModuleAccessor { property, setter }
                 }
             };
         }

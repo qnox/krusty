@@ -111,7 +111,6 @@ main/suspendMain.kt
 multifileClasses/jvmSynthetic.kt
 multifileClasses/kt43519.kt
 multiplatform/optionalExpectation.kt
-nullabilityAnnotationInInnerClasses.kt
 privateCompanionFields.kt
 sam/callableRefGenericFunInterface.kt
 sam/indySamConversionViaProxyFun.kt

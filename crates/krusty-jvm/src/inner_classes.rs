@@ -36,7 +36,7 @@ impl InnerClasses {
         ir: &IrFile,
         override_results: &crate::override_results::OverrideResults,
         facade: &str,
-        lambda_modes: crate::ir_emit::LambdaModes,
+        lambda_modes: crate::ir_emit::LambdaClassLookup<'_>,
     ) -> Self {
         let declared: HashMap<TypeName, &IrClass> = ir
             .classes
@@ -320,7 +320,7 @@ impl InnerClasses {
 fn copied_inline_capture_holders(
     ir: &IrFile,
     facade: &str,
-    lambda_modes: crate::ir_emit::LambdaModes,
+    lambda_modes: crate::ir_emit::LambdaClassLookup<'_>,
 ) -> HashMap<String, HashSet<String>> {
     let mut omitted = HashMap::<String, HashSet<String>>::default();
     for class in &ir.classes {
@@ -388,7 +388,7 @@ fn independent_capture_holders(
     ir: &IrFile,
     override_results: &crate::override_results::OverrideResults,
     facade: &str,
-    lambda_modes: crate::ir_emit::LambdaModes,
+    lambda_modes: crate::ir_emit::LambdaClassLookup<'_>,
 ) -> HashMap<String, HashSet<String>> {
     let mut introduced = HashMap::<String, HashSet<String>>::default();
     for class in &ir.classes {
@@ -912,7 +912,11 @@ mod tests {
         realized_specialized_lambda(&mut ir, None);
 
         assert_eq!(
-            copied_inline_capture_holders(&ir, "sample/FacadeKt", LambdaModes::default(),),
+            copied_inline_capture_holders(
+                &ir,
+                "sample/FacadeKt",
+                crate::ir_emit::LambdaClassLookup::Lowering(crate::ir_emit::LambdaModes::default()),
+            ),
             HashMap::from_iter([
                 (
                     "sample/FacadeKt".to_string(),
@@ -961,10 +965,10 @@ mod tests {
         });
         ir.functions[caller as usize].body = Some(own_holder);
         realized_specialized_lambda(&mut ir, Some(IrEnclosure::Lambda(caller)));
-        let modes = LambdaModes {
+        let modes = crate::ir_emit::LambdaClassLookup::Lowering(LambdaModes {
             lambdas: LambdaMode::Class,
             sam_conversions: LambdaMode::Indy,
-        };
+        });
         let copied = HashMap::from_iter([
             (
                 "sample/FacadeKt$box$1".to_string(),
@@ -1010,7 +1014,7 @@ mod tests {
             &ir,
             &crate::override_results::OverrideResults::default(),
             "sample/ConsumerKt",
-            LambdaModes::default(),
+            crate::ir_emit::LambdaClassLookup::Lowering(crate::ir_emit::LambdaModes::default()),
         )
         .is_empty());
     }
@@ -1050,7 +1054,7 @@ mod tests {
             &ir,
             &crate::override_results::OverrideResults::default(),
             "sample/FacadeKt",
-            crate::ir_emit::LambdaModes::default(),
+            crate::ir_emit::LambdaClassLookup::Lowering(crate::ir_emit::LambdaModes::default()),
         );
         assert_eq!(
             prepared.specs,
@@ -1103,7 +1107,7 @@ mod tests {
             &ir,
             &crate::override_results::OverrideResults::default(),
             "table/ownership/FacadeKt",
-            crate::ir_emit::LambdaModes::default(),
+            crate::ir_emit::LambdaClassLookup::Lowering(crate::ir_emit::LambdaModes::default()),
         );
         assert_eq!(
             prepared.specs,
@@ -1154,7 +1158,7 @@ mod tests {
                 &ir,
                 &crate::override_results::OverrideResults::default(),
                 "sample/FacadeKt",
-                crate::ir_emit::LambdaModes::default(),
+                crate::ir_emit::LambdaClassLookup::Lowering(crate::ir_emit::LambdaModes::default()),
             )
             .specs,
             [
@@ -1188,7 +1192,7 @@ mod tests {
             &ir,
             &crate::override_results::OverrideResults::default(),
             "sample/FacadeKt",
-            crate::ir_emit::LambdaModes::default(),
+            crate::ir_emit::LambdaClassLookup::Lowering(crate::ir_emit::LambdaModes::default()),
         );
     }
 }

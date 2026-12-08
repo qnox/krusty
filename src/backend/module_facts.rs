@@ -417,6 +417,9 @@ impl BackendModuleFacts {
                 };
                 continue;
             }
+            if index.source_fragments().is_replaced_expect(declaration) {
+                continue;
+            }
             for generated in index.generated_classifiers(declaration) {
                 assert_eq!(
                     generated.lexical_owner, classifier.classifier,
@@ -812,9 +815,7 @@ impl BackendModuleFacts {
         );
         let realizes = crate::ir::IdentityRemap::classifiers(&names);
         self.classes = super::class_tables::module_classes::ModuleClasses::from_resolved_index(
-            index,
-            represents,
-            &|classifier| realizes.classifier(classifier),
+            index, represents, &realizes,
         );
         self
     }

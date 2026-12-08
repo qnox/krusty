@@ -25,7 +25,7 @@ impl<'a> FileLowering<'a> {
         statics_may_throw: bool,
         takes_arguments: bool,
     ) -> Result<(), Unsupported> {
-        let void = Signature::new(CallConv::SystemV);
+        let void = self.module.make_signature();
         let entry_id = self
             .module
             .declare_function(PROGRAM_ENTRY, Linkage::Export, &void)

@@ -63,3 +63,66 @@ fn non_exhaustive_when_over_classpath_java_enum_still_rejected() {
         ]
     );
 }
+
+#[test]
+fn exhaustive_when_warns_only_while_a_java_platform_value_may_be_null() {
+    use krusty::kotlin_version::{environment_release, KotlinVersion};
+
+    let java = r#"
+public class Conditions {
+    public static Boolean flag() { return null; }
+}
+"#;
+    let kotlin = r#"
+fun unchecked() = when (Conditions.flag()) {
+    true -> 1
+    false -> 2
+}
+
+fun negated() = when (Conditions.flag()) {
+    !is Boolean -> 0
+    true -> 1
+    false -> 2
+}
+
+fun explicitNull() = when (Conditions.flag()) {
+    true -> 1
+    false, null -> 2
+}
+
+fun elseCoversNull() = when (Conditions.flag()) {
+    true -> 1
+    else -> 2
+}
+
+fun checked(): Int {
+    val flag = Conditions.flag()
+    if (flag == null) return 0
+    return when (flag) {
+        true -> 1
+        false -> 2
+    }
+}
+"#;
+    let result = common::compiler_diagnostics_with_shared_args(
+        &[("Conditions.java", java), ("PlatformWhen.kt", kotlin)],
+        &[common::stdlib_jar()],
+        &["-Xrender-internal-diagnostic-names".to_owned()],
+    );
+    let actual = format!("{}{}", result.krusty_stderr, result.krusty_stdout);
+    assert_eq!(
+        (result.reference_code, result.krusty_code),
+        (0, 0),
+        "{}\n{actual}",
+        result.reference_stderr
+    );
+    let reference = common::compiler_warnings(&result.reference_stderr);
+    let expected_count = 2 * usize::from(environment_release() >= KotlinVersion::V2_5_0);
+    assert_eq!(
+        reference.len(),
+        expected_count,
+        "{}",
+        result.reference_stderr
+    );
+    assert_eq!(common::compiler_warnings(&actual), reference);
+}

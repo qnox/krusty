@@ -32,8 +32,8 @@ pub(crate) fn nullability_qualifier(identity: TypeName) -> Option<NullabilityQua
 
 /// The recognized qualifier identities, interned once. A classfile reader asks about every
 /// annotation of every member, so the table must not re-intern its own names on each question.
-fn qualifiers() -> &'static [(TypeName, NullabilityQualifier); 4] {
-    static QUALIFIERS: OnceLock<[(TypeName, NullabilityQualifier); 4]> = OnceLock::new();
+fn qualifiers() -> &'static [(TypeName, NullabilityQualifier); 8] {
+    static QUALIFIERS: OnceLock<[(TypeName, NullabilityQualifier); 8]> = OnceLock::new();
     QUALIFIERS.get_or_init(|| {
         let qualifier = |internal, nullability, permits_declaration_site| {
             (
@@ -62,6 +62,26 @@ fn qualifiers() -> &'static [(TypeName, NullabilityQualifier); 4] {
             ),
             qualifier(
                 "org/checkerframework/checker/nullness/qual/Nullable",
+                JavaNullability::Nullable,
+                false,
+            ),
+            qualifier(
+                "org/jspecify/annotations/NonNull",
+                JavaNullability::NotNull,
+                false,
+            ),
+            qualifier(
+                "org/jspecify/annotations/Nullable",
+                JavaNullability::Nullable,
+                false,
+            ),
+            qualifier(
+                "org/jspecify/nullness/NonNull",
+                JavaNullability::NotNull,
+                false,
+            ),
+            qualifier(
+                "org/jspecify/nullness/Nullable",
                 JavaNullability::Nullable,
                 false,
             ),
