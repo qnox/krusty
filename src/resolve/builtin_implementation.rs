@@ -59,6 +59,12 @@ pub(super) fn for_checked_unit(checker: &Checker<'_>) -> Result<Facts, ExternalC
         record_member(&mut facts, source, compare_to.function)?;
     }
 
+    // Range realization also widens a narrower unsigned operand with the member `toUInt()` or
+    // `toULong()` of its class.
+    for widening in super::range_runtime::unsigned_widenings(source) {
+        record_member(&mut facts, source, widening.function.function)?;
+    }
+
     if let Some(index) = checker.resolved_index {
         record_override_edges(&mut facts, index, source, checker.file_index)?;
     }

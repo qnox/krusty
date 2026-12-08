@@ -335,6 +335,7 @@ impl Emitter<'_> {
                         code.set_stack(entry_height);
                         continue;
                     }
+                    self.mark_line_before_converted_arm(*body, code);
                     if !self.emit_when_arm(*body, is_stmt, result_ty, code) {
                         // Fall through only across empty ELSE branches. An empty conditional branch
                         // still evaluates its condition, which the selected arm must skip.

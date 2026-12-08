@@ -182,12 +182,6 @@ pub(super) fn recognize(
             if !operands.iter().copied().all(is_comparable_scalar) {
                 return None;
             }
-            // Unsigned membership is compared only between operands of one type; a mixed one
-            // calls the overload the stdlib declares for it.
-            let uniform = operands[0] == operands[1] && operands[1] == operands[2];
-            if !uniform && operands.iter().any(|operand| operand.is_unsigned()) {
-                return None;
-            }
             let comparison = Ty::range_comparison_type(operands[0], operands[1], operands[2])?;
             if comparison.is_unsigned() && ir.range_runtime.unsigned_compare(comparison).is_none() {
                 return None;
@@ -374,6 +368,8 @@ fn is_comparable_scalar(ty: Ty) -> bool {
             | Ty::Float
             | Ty::UInt
             | Ty::ULong
+            | Ty::UByte
+            | Ty::UShort
     )
 }
 
@@ -447,6 +443,24 @@ fn range_builder(
     fact: &BackendCallableFact,
     classifiers: &dyn BackendClassifierSource,
 ) -> Option<LiteralKind> {
+    if let (Some(SemanticCallableOwner::Classifier(owner)), ExternalCallableKind::Member) =
+        (fact.declaration_owner, fact.kind)
+    {
+        // `UByte.rangeTo(UByte)` and `UShort.rangeTo(UShort)` build a `UIntRange`; kotlinc's
+        // `RangeToHandler` matches them with the other progression element types.
+        let narrow = [Ty::UByte, Ty::UShort]
+            .into_iter()
+            .find(|ty| ty.kotlin_class_internal() == Some(owner))?;
+        return match (fact.name.as_str(), fact.params.as_slice()) {
+            ("rangeTo", [end]) if *end == narrow => {
+                Some(LiteralKind::Scalar(FirRangeOperation::Through))
+            }
+            ("rangeUntil", [end]) if *end == narrow => {
+                Some(LiteralKind::Scalar(FirRangeOperation::OpenEnd))
+            }
+            _ => None,
+        };
+    }
     let (Some(SemanticCallableOwner::Package(package)), ExternalCallableKind::Extension) =
         (fact.declaration_owner, fact.kind)
     else {

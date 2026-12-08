@@ -20,6 +20,25 @@ pub(super) struct OperandLines {
     pub(super) binds_external_operand: bool,
 }
 
+/// Whether `expression` or a node under it is a call of an inline conversion member a backend
+/// lowering realized in place.
+fn holds_inlined_conversion(ir: &IrFile, expression: ExprId) -> bool {
+    if matches!(
+        ir.fir_origins.get(&expression),
+        Some(krusty::ir::IrNodeOrigin::Synthetic {
+            kind: krusty::fir::SyntheticOriginKind::InlinedConversion,
+            ..
+        })
+    ) {
+        return true;
+    }
+    let mut found = false;
+    krusty::ir::for_each_child(&ir.exprs, expression, &mut |child| {
+        found = found || holds_inlined_conversion(ir, child);
+    });
+    found
+}
+
 fn first_block_expression(ir: &IrFile, block: ExprId) -> ExprId {
     let mut expression = block;
     loop {
@@ -267,6 +286,22 @@ impl Emitter<'_> {
             self.note_inlined_expression(expression, code);
             let line = self.mapped_expression_line(expression, line);
             code.mark_line(line);
+        }
+    }
+
+    /// Mark the line of a conditional branch's body before its first instruction when that
+    /// body converts a value with an inlined call: kotlinc registers the line again there
+    /// whatever line the mapper last marked.
+    pub(super) fn mark_line_before_converted_arm(
+        &mut self,
+        operand: ExprId,
+        code: &mut CodeBuilder,
+    ) {
+        let Some(line) = self.ir.source_line(operand).filter(|&line| line != 0) else {
+            return;
+        };
+        if holds_inlined_conversion(self.ir, operand) {
+            code.inlined_line(line.min(u32::from(u16::MAX)) as u16);
         }
     }
 

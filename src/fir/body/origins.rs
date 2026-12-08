@@ -17,6 +17,10 @@ pub enum SyntheticOriginKind {
     /// inlines, such as the `toInt()` an unsigned counted loop converts a bound with: the call
     /// leaves no dispatch of its own, only the end of an inlined call.
     InlinedCall,
+    /// A backend lowering's call of an inline conversion member that kotlinc inlines in the
+    /// middle of an operand, such as the `toUInt()` a mixed-width unsigned membership converts a
+    /// bound with. The operand holding it is marked at its line before its first instruction.
+    InlinedConversion,
     /// An implicit context argument a call passes. kotlinc builds it without source offsets, so it
     /// carries no line of its own: the call's line is marked at its dispatch.
     ContextArgument,
