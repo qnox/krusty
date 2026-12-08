@@ -123,42 +123,6 @@ fun versioned(@IntroducedAt("1") a: Int = later, @IntroducedAt("2") later: Int =
 }
 
 #[test]
-fn versioned_overrides_forward_to_the_inherited_default_provider() {
-    let parents = r#"package p
-open class Base {
-    open fun render(prefix: String = "O", suffix: String = "K"): String = prefix + suffix
-}
-interface Renderer {
-    fun render(prefix: String = "O", suffix: String = "K"): String
-}
-"#;
-    let overrides = r#"class Child : Base() {
-    override fun render(prefix: String, @IntroducedAt("1") suffix: String): String = prefix + suffix
-}
-class InterfaceChild : Renderer {
-    override fun render(prefix: String, @IntroducedAt("1") suffix: String): String = prefix + suffix
-}
-"#;
-    let opt_in = "@file:OptIn(ExperimentalVersionOverloading::class)\n";
-    let classes = &["p/Child", "p/InterfaceChild"];
-    assert_classes_identical_on_2_5(
-        "InheritedVersionWrappers",
-        &format!("{opt_in}{parents}{overrides}"),
-        classes,
-    );
-    assert_source_set_classes_identical_on_2_5(
-        &[
-            ("ParentDefaults.kt", parents),
-            (
-                "InheritedVersionWrappers.kt",
-                &format!("{opt_in}package p\n{overrides}"),
-            ),
-        ],
-        classes,
-    );
-}
-
-#[test]
 fn version_wrappers_match_kotlinc() {
     assert_classes_identical_on_2_5(
         "VersionWrappers",
@@ -403,4 +367,40 @@ fun descending(@IntroducedAt("2") a: Int = 0, @IntroducedAt("1") b: Int = 1) = a
         assert_eq!(lines.next(), Some(line));
         assert_eq!(lines.next(), Some(expected.as_str()));
     }
+}
+
+#[test]
+fn versioned_overrides_forward_to_the_inherited_default_provider() {
+    let parents = r#"package p
+open class Base {
+    open fun render(prefix: String = "O", suffix: String = "K"): String = prefix + suffix
+}
+interface Renderer {
+    fun render(prefix: String = "O", suffix: String = "K"): String
+}
+"#;
+    let overrides = r#"class Child : Base() {
+    override fun render(prefix: String, @IntroducedAt("1") suffix: String): String = prefix + suffix
+}
+class InterfaceChild : Renderer {
+    override fun render(prefix: String, @IntroducedAt("1") suffix: String): String = prefix + suffix
+}
+"#;
+    let opt_in = "@file:OptIn(ExperimentalVersionOverloading::class)\n";
+    let classes = &["p/Child", "p/InterfaceChild"];
+    assert_classes_identical_on_2_5(
+        "InheritedVersionWrappers",
+        &format!("{opt_in}{parents}{overrides}"),
+        classes,
+    );
+    assert_source_set_classes_identical_on_2_5(
+        &[
+            ("ParentDefaults.kt", parents),
+            (
+                "InheritedVersionWrappers.kt",
+                &format!("{opt_in}package p\n{overrides}"),
+            ),
+        ],
+        classes,
+    );
 }
