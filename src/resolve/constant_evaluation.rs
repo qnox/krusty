@@ -644,8 +644,10 @@ pub(super) fn ordinary_property_declaration(
         ExprLowering::TopLevelPropertyGet(access)
         | ExprLowering::ExtensionPropertyGet { access } => {
             let property = &access.property;
-            (!property.is_const && !is_character_code_property(property))
-                .then_some(property.stable_declaration)
+            (!property.is_const
+                && !property.metadata_constant_read
+                && !is_character_code_property(property))
+            .then_some(property.stable_declaration)
         }
         ExprLowering::MemberPropertyRead {
             accessor: Some(accessor),
