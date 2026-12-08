@@ -23258,6 +23258,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         contextual_constructor_signatures: HashMap::default(),
         selected_generic_calls: HashMap::default(),
         inferred_expression_intersections: HashMap::default(),
+        checked_read_intersections: HashMap::default(),
         intersection_override_calls: Default::default(),
         selected_value_smartcasts: HashMap::default(),
         selected_bound_receivers: HashMap::default(),
@@ -25346,6 +25347,8 @@ struct Checker<'a> {
     /// Calls whose result is the intersection of an intersection override's results. See
     /// [`TypeInfo::intersection_override_results`].
     intersection_override_calls: crate::fx_hash::HashSet<ExprId>,
+    /// Full lexical intersection at a checked value read, for later condition analysis.
+    checked_read_intersections: HashMap<ExprId, Ty>,
     selected_value_smartcasts: HashMap<ExprId, Ty>,
     selected_bound_receivers: HashMap<ExprId, Ty>,
     unnarrowed_dispatch_calls: HashMap<ExprId, Ty>,
@@ -31087,20 +31090,8 @@ impl<'a> Checker<'a> {
             return out;
         }
         if !for_else {
-            if let Expr::Call { callee, args } = self.file.expr(cond) {
-                if let (Expr::Member { receiver, .. }, [operand]) =
-                    (self.file.expr(*callee), args.as_slice())
-                {
-                    if self.is_checked_equality_call(cond) {
-                        if let Some(narrowing) =
-                            self.equality_bound_narrowing(scope, *receiver, *operand, true)
-                        {
-                            out.push(narrowing);
-                        }
-                    }
-                }
-            }
-            if !out.is_empty() {
+            if let Some(narrowing) = self.direct_equality_bound_narrowing(scope, cond) {
+                out.push(narrowing);
                 return out;
             }
         }
