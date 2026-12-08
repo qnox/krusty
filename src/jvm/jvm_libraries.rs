@@ -1626,6 +1626,17 @@ impl JvmLibraries {
                     })
                     .flatten()
                     {
+                        if type_safe_builtin_overrides::is_shadowed_by_explicit_declaration(
+                            &ci,
+                            &type_safe_builtin_overrides::JavaMethod {
+                                name: &m.name,
+                                descriptor: &m.descriptor,
+                                parameter_nullability: &m.parameter_nullability,
+                            },
+                            &params,
+                        ) {
+                            continue;
+                        }
                         member
                             .generic_sig
                             .get_or_insert_with(|| GenericSig {

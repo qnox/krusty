@@ -25,6 +25,28 @@ pub(super) struct JavaMethod<'a> {
     pub(super) parameter_nullability: &'a [Option<JavaNullability>],
 }
 
+/// Whether the class also declares the method `params` spell out, which then stands for the
+/// override on its own. kotlinc hides the erased `contains(Object)` of `Collection<String>` beside
+/// an explicit `contains(String)`, so a call sees one candidate.
+pub(super) fn is_shadowed_by_explicit_declaration(
+    class: &ClassInfo,
+    method: &JavaMethod<'_>,
+    params: &[Ty],
+) -> bool {
+    let erased = params
+        .iter()
+        .map(|parameter| crate::jvm::bridge_erasure::bridge_erasure(*parameter))
+        .collect::<Vec<_>>();
+    let descriptor = crate::jvm::names::method_descriptor(&erased, Ty::obj("kotlin/Any"));
+    let wanted = descriptor.split(')').next();
+    class.methods.iter().any(|other| {
+        other.name == method.name
+            && other.descriptor != method.descriptor
+            && !other.is_static()
+            && other.descriptor.split(')').next() == wanted
+    })
+}
+
 impl JvmLibraries {
     /// The Kotlin parameter types of the type-safe collection declaration `method` overrides, as
     /// `class` applies it, or `None` when `method` overrides no such declaration.
@@ -49,10 +71,30 @@ impl JvmLibraries {
             .iter()
             .map(|formal| Some(Ty::ty_param(formal, *class_bounds.get(formal)?)))
             .collect::<Option<Vec<_>>>()?;
-        let (_, arguments) = self.receiver_type_application_name(
-            Ty::obj_args_name(class.this_class, &own_arguments),
-            declaration_owner,
-        )?;
+        // A class that purely implements the declaration's interface states its arguments
+        // rigidly, so the override takes the declaration's types exactly. Any other Java class
+        // reaches the declaration through its own edges, whose arguments stay flexible.
+        let bounds = formals
+            .iter()
+            .map(|formal| class_bounds.get(formal).map(|bound| vec![*bound]))
+            .collect::<Option<Vec<_>>>()?;
+        let rigid = crate::jvm::pure_implementations::purely_implemented_supertypes(
+            class.this_class,
+            &class.annotations,
+            &formals,
+            &bounds,
+            self.concurrent_map_purely_implemented,
+        )
+        .into_iter()
+        .find_map(|supertype| self.receiver_type_application_name(supertype, declaration_owner));
+        let is_rigid = rigid.is_some();
+        let (_, arguments) = match rigid {
+            Some(application) => application,
+            None => self.receiver_type_application_name(
+                Ty::obj_args_name(class.this_class, &own_arguments),
+                declaration_owner,
+            )?,
+        };
         let declaration_formals = self
             .cp
             .builtin_class_signature_name(declaration_owner)?
@@ -68,11 +110,11 @@ impl JvmLibraries {
                 .enumerate()
                 .map(|(index, parameter)| {
                     let parameter = ty_subst(parameter, &bindings);
-                    // An unqualified Java parameter is flexible, but the Kotlin declaration it
-                    // overrides states the type exactly (`remove(key: K, value: V)`).
+                    // An unqualified Java parameter is flexible, except where the class purely
+                    // implements the declaration's interface (`ConcurrentHashMap.remove(key, value)`).
                     match method.parameter_nullability.get(index).copied().flatten() {
-                        Some(nullability) => java_type_nullability(parameter, Some(nullability)),
-                        None => parameter,
+                        None if is_rigid => parameter,
+                        nullability => java_type_nullability(parameter, nullability),
                     }
                 })
                 .collect(),
