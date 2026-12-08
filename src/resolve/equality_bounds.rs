@@ -4,10 +4,10 @@ mod use_site;
 
 use super::{Checker, CheckerScope, Ty};
 use crate::ast::{AnnotationRef, Expr, ExprId, Param};
-use crate::diag::{Span, names};
+use crate::diag::{names, Span};
 use crate::fir::{
-    CallableId, DeclarationId, ResolvedFunctionOverrideTarget, ResolvedModuleIndex,
-    ResolvedParameterIdentity, ResolvedTy,
+    CallableId, DeclarationId, ResolvedDelegatedMember, ResolvedFunctionOverrideTarget,
+    ResolvedModuleIndex, ResolvedParameterIdentity, ResolvedTy,
 };
 use crate::symbol_source::SymbolSource;
 
@@ -234,7 +234,6 @@ impl Checker<'_> {
             || diagnostic
                 .severity(self.file.language.reference.release())
                 .is_none()
-            || self.suppresses_diagnostic(diagnostic.as_str())
         {
             return;
         }
@@ -244,6 +243,17 @@ impl Checker<'_> {
         let Some(classifier) = index.classifier_declaration(owner) else {
             return;
         };
+        if let Some(message) = self.delegated_equality_mismatch(index, classifier, owner) {
+            self.diags.error_named(
+                class.span,
+                names::EQUALITY_BOUND_MISMATCH_BY_DELEGATION,
+                message,
+            );
+            return;
+        }
+        if self.suppresses_diagnostic(diagnostic.as_str()) {
+            return;
+        }
         let source = self.fed_source();
         let mismatched = index.function_overrides(classifier).iter().find(|edge| {
             if edge.implementation_owner == owner {
@@ -285,28 +295,92 @@ impl Checker<'_> {
         }
     }
 
+    /// A forwarding declaration gets its contract from the delegated interface,
+    /// even when the receiver's implementation narrows that contract further.
+    fn delegated_equality_mismatch(
+        &self,
+        index: &ResolvedModuleIndex,
+        classifier: DeclarationId,
+        owner: crate::types::TypeName,
+    ) -> Option<String> {
+        let diagnostic = names::EQUALITY_BOUND_MISMATCH_BY_DELEGATION;
+        if diagnostic
+            .severity(self.file.language.reference.release())
+            .is_none()
+            || self.suppresses_diagnostic(diagnostic.as_str())
+        {
+            return None;
+        }
+        let source = self.fed_source();
+        let header = index.classifier_header(classifier)?;
+        header
+            .interface_delegations
+            .iter()
+            .flat_map(|delegation| delegation.members.iter())
+            .find_map(|member| {
+                let ResolvedDelegatedMember::Function(function) = member else {
+                    return None;
+                };
+                let (forwarded, overridden) = function.overridden.split_first()?;
+                let conflicting = overridden.iter().find(|obligation| {
+                    declared_equality_bound(index, &source, obligation.target).is_some_and(
+                        |required| {
+                            let bound = declared_equality_bound(index, &source, forwarded.target)
+                                .unwrap_or_else(|| Ty::nullable(Ty::obj("kotlin/Any")));
+                            !self.receiver_is_assignable(
+                                self.equality_bound_type(bound),
+                                self.equality_bound_type(required),
+                            )
+                        },
+                    )
+                })?;
+                let forwarder = self.equality_declaration_text(
+                    owner,
+                    &function.parameter_identities,
+                    forwarded.parameters.first()?.get(),
+                    forwarded.result.get(),
+                );
+                let conflicting = self.equality_declaration_text(
+                    conflicting.owner,
+                    &conflicting.parameter_identities,
+                    conflicting.parameters.first()?.get(),
+                    conflicting.result.get(),
+                );
+                Some(format!(
+                    "{forwarder} clashes with {conflicting} from delegation: equality bounds are incompatible."
+                ))
+            })
+    }
+
+    fn equality_declaration_text(
+        &self,
+        owner: crate::types::TypeName,
+        parameters: &[ResolvedParameterIdentity],
+        ty: Ty,
+        result: Ty,
+    ) -> String {
+        let owner = self.diagnostic_type_name(Ty::obj_name(owner), &[]);
+        let parameter = match parameters.first() {
+            Some(ResolvedParameterIdentity::Source(name)) => name.as_ref(),
+            _ => "other",
+        };
+        let parameter_ty = self.diagnostic_type_name(ty, &[ty]);
+        let result = self.diagnostic_type_name(result, &[result]);
+        format!("'fun equals({parameter}: {parameter_ty}): {result}' defined in '{owner}'")
+    }
+
     fn equality_bound_mismatch_message(
         &self,
         edge: &crate::fir::ResolvedFunctionOverride,
         implementation_owner: crate::types::TypeName,
     ) -> String {
-        let declaration_text = |owner, parameters: &[ResolvedParameterIdentity], ty, result| {
-            let owner = self.diagnostic_type_name(Ty::obj_name(owner), &[]);
-            let parameter = match parameters.first() {
-                Some(ResolvedParameterIdentity::Source(name)) => name.as_ref(),
-                _ => "other",
-            };
-            let parameter_ty = self.diagnostic_type_name(ty, &[ty]);
-            let result = self.diagnostic_type_name(result, &[result]);
-            format!("'fun equals({parameter}: {parameter_ty}): {result}' defined in '{owner}'")
-        };
-        let implementation = declaration_text(
+        let implementation = self.equality_declaration_text(
             implementation_owner,
             &edge.implementation_parameter_identities,
             edge.implementation_parameters[0].get(),
             edge.implementation_result.get(),
         );
-        let overridden = declaration_text(
+        let overridden = self.equality_declaration_text(
             edge.overridden_owner,
             &edge.overridden_parameter_identities,
             edge.declared_parameters[0].get(),
